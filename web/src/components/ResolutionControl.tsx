@@ -3,6 +3,20 @@ import { RESOLUTIONS } from './StreamSettings';
 /** Resoluções aceitas pelo encoder (mesma lista do StreamSettings). */
 export type StreamResolution = '2160' | '1080' | '720' | '480';
 
+const DETAIL: Record<StreamResolution, { label: string; badge: string; desc: string }> = {
+  '2160': { label: '4K', badge: '2160p', desc: 'Máxima qualidade' },
+  '1080': { label: 'Full HD', badge: '1080p', desc: 'Recomendado' },
+  '720': { label: 'HD', badge: '720p', desc: 'Economiza banda' },
+  '480': { label: 'SD', badge: '480p', desc: 'Conexão lenta' },
+};
+
+/** Largura×altura, sem a taxa de quadros que o texto da captura às vezes cola no fim. */
+export function measuredSizeLabel(measured: string | null): string | null {
+  if (!measured) return null;
+  const size = measured.split('·')[0]?.trim() ?? '';
+  return /^\d+×\d+$/.test(size) ? size : null;
+}
+
 interface ResolutionControlProps {
   /** Resolução selecionada. */
   resolution: StreamResolution;
@@ -33,22 +47,24 @@ export default function ResolutionControl({
   const choices = qualityLimited
     ? RESOLUTIONS.filter((item) => item.value === '720' || item.value === '480')
     : RESOLUTIONS;
+  const size = measuredSizeLabel(measured);
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-outline font-label-md">
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">
           Resolução
         </span>
         <span
-          className="text-[10px] font-label-mono text-primary"
+          className="text-[11px] font-label-mono text-primary"
           aria-live="polite"
           aria-label="Resolução medida"
         >
-          {busy ? 'Aplicando…' : measured ?? 'n/d'}
+          {busy ? 'Aplicando…' : size}
         </span>
       </div>
-      <div className="grid grid-cols-4 gap-1">
+      <div className="grid grid-cols-2 gap-2.5">
         {choices.map((item) => {
+          const detail = DETAIL[item.value];
           const active = item.value === resolution;
           return (
             <button
@@ -56,16 +72,25 @@ export default function ResolutionControl({
               type="button"
               onClick={() => onSelect(item.value)}
               disabled={busy}
-              aria-label={`Resolução ${item.desc}`}
-              title={busy ? 'Aplicando a nova resolução…' : `Mudar para ${item.label} (${item.desc})`}
-              className={`px-1 py-1.5 rounded-lg border text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+              aria-label={`Resolução ${detail.badge}`}
+              title={busy ? 'Aplicando a nova resolução…' : `Mudar para ${detail.label} (${detail.badge})`}
+              className={`flex flex-col items-start px-3.5 py-2.5 rounded-xl text-left transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
                 active
-                  ? 'border-primary bg-primary/10 text-primary'
-                  : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface hover:bg-surface-container-high hover:border-outline-variant/40'
+                  ? 'bg-primary/10 border-2 border-primary shadow-sm'
+                  : 'bg-surface-container border border-transparent hover:border-outline-variant'
               }`}
             >
-              <span className="block text-[11px] font-label-md font-semibold leading-none">{item.label}</span>
-              <span className="block text-[9px] font-label-mono opacity-60 mt-0.5 leading-none">{item.desc}</span>
+              <div className="flex items-center justify-between w-full gap-2">
+                <span className={`font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
+                  {detail.label}
+                </span>
+                <span className={`text-[11px] font-label-mono ${active ? 'text-primary font-semibold' : 'text-on-surface-variant'}`}>
+                  {detail.badge}
+                </span>
+              </div>
+              <span className={`text-[11px] pt-0.5 ${active ? 'text-on-surface font-medium' : 'text-on-surface-variant'}`}>
+                {detail.desc}
+              </span>
             </button>
           );
         })}

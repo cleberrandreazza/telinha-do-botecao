@@ -62,7 +62,7 @@ const CHAT_MAX_LENGTH = 500;        // caracteres por mensagem
 const CHAT_HISTORY_LIMIT = 50;      // mensagens guardadas por sala
 const CHAT_RATE_LIMIT_MS = 500;     // intervalo mínimo entre mensagens do mesmo peer
 const CHAT_CLIENT_ID_MAX_LENGTH = 64; // tamanho máximo do clientId vindo do cliente
-const PRESENCE_NOTICE_GRACE_MS = parseInt(process.env.PRESENCE_NOTICE_GRACE_MS || '12000', 10);
+const PRESENCE_NOTICE_GRACE_MS = parseInt(process.env.PRESENCE_NOTICE_GRACE_MS || '0', 10);
 
 let nextChatId = 1;
 const presence = createPresenceTracker({ graceMs: PRESENCE_NOTICE_GRACE_MS });
@@ -196,7 +196,7 @@ function assignIdentity(peer, msg, discordProfile) {
   peer.avatarUrl = readAvatarUrl(discordProfile?.avatarUrl);
 }
 
-/** Entrada nova vira linha no chat. Reconexão dentro da espera não escreve nada. */
+/** Entrada nova vira linha no chat. A saída também, na hora. */
 function announceArrival(room, peer) {
   if (!Array.isArray(room.history)) room.history = [];
   if (presence.noteJoin(room.code, peer.presenceKey) === 'reconnect') return null;

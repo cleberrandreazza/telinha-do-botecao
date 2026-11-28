@@ -91,6 +91,8 @@ interface RoomProps {
   showDesktopStabilityHint?: boolean;
   /** Preset da live travado em 720p / 30 fps. */
   qualityLimited?: boolean;
+  /** Captura do app: o menu troca janela ou tela, sem os alvos do navegador. */
+  desktopCapture?: boolean;
   /** Oculta o código no Rich Presence do Discord. */
   hideDiscordActivity?: boolean;
   /** Handshake do pipe local já concluído. Sem isto o interruptor fica fora da barra. */
@@ -144,6 +146,7 @@ export default function Room({
   showDesktopCta = false,
   showDesktopStabilityHint = false,
   qualityLimited = false,
+  desktopCapture = false,
   hideDiscordActivity = false,
   discordConnected = false,
   onHideDiscordActivity,
@@ -528,6 +531,7 @@ export default function Room({
                           notice={streamerNotice}
                           informative={streamerNoticeInformative}
                           qualityLimited={qualityLimited}
+                          desktop={desktopCapture}
                         />
                       }
                     />

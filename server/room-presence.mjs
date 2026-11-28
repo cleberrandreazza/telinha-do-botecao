@@ -73,10 +73,10 @@ export function roomNoticePayload(entry) {
 }
 
 /**
- * A saída só vira linha no chat depois da espera. Se a mesma pessoa
- * reconectar antes, o aviso some e a nova entrada também não é escrita.
+ * A saída entra no chat na hora. graceMs só existe para um teste segurar
+ * o aviso e cancelar se a mesma pessoa voltar antes.
  */
-export function createPresenceTracker({ graceMs = 12_000, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+export function createPresenceTracker({ graceMs = 0, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const pending = new Map();
   const slot = (roomCode, key) => `${roomCode}:${key}`;
 
@@ -92,6 +92,11 @@ export function createPresenceTracker({ graceMs = 12_000, setTimer = setTimeout,
       const id = slot(roomCode, key);
       const previous = pending.get(id);
       if (previous) clearTimer(previous.timer);
+      if (!(graceMs > 0)) {
+        pending.delete(id);
+        commit();
+        return;
+      }
       const timer = setTimer(() => {
         if (pending.get(id)?.timer !== timer) return;
         pending.delete(id);

@@ -99,6 +99,14 @@ test('F5 dentro da espera não escreve saída nem nova entrada', () => {
   assert.equal(tracker.noteJoin('AB234C', 'abc12345'), 'arrived');
 });
 
+test('a saída entra no chat na hora', () => {
+  let committed = 0;
+  const tracker = createPresenceTracker({ graceMs: 0, setTimer() { throw new Error('não espera'); } });
+  tracker.noteLeave('AB234C', 'abc12345', () => { committed += 1; });
+  assert.equal(committed, 1);
+  assert.equal(tracker.noteJoin('AB234C', 'abc12345'), 'arrived');
+});
+
 test('a saída vira aviso quando a espera acaba', () => {
   let fire = null;
   const tracker = createPresenceTracker({

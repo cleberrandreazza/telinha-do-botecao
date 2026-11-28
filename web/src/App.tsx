@@ -1766,6 +1766,7 @@ export default function App() {
             peers,
           })}
           qualityLimited={webQualityLimited}
+          desktopCapture={isTauriDesktop()}
           hideDiscordActivity={hideDiscord}
           discordConnected={discordHideSwitchVisible(isTauriDesktop(), discordConnected)}
           onHideDiscordActivity={(hidden) => {

@@ -86,7 +86,7 @@ export default function StreamControls({
   return (
     <div data-player-controls className="flex w-full min-w-0 flex-col justify-end">
       {settingsActive && settingsPanel && (
-        <div className="mb-2 mr-2 max-h-80 min-h-0 self-end overflow-y-auto rounded-xl bg-[#111318]/95 shadow-2xl backdrop-blur-xl">
+        <div className="mb-2 mr-2 max-h-[min(40rem,75vh)] min-h-0 self-end overflow-y-auto">
           {settingsPanel}
         </div>
       )}

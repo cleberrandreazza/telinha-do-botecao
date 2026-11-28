@@ -27,6 +27,8 @@ interface StreamerBarProps {
   informative?: boolean;
   /** Sem relay desktop, a resolução não passa de 720p. */
   qualityLimited?: boolean;
+  /** App desktop: a troca abre o seletor de janela, sem os alvos do navegador. */
+  desktop?: boolean;
 }
 
 /**
@@ -35,10 +37,8 @@ interface StreamerBarProps {
  * Reúne as três coisas que o transmissor mexe durante a live: trocar o
  * conteúdo capturado, a resolução e a taxa de quadros.
  *
- * A fonte que aparece como ativa é a MEDIDA (o que o navegador entregou),
- * não a pedida: o seletor nativo é quem decide aba, janela ou tela, e a
- * escolha aqui é só uma dica. Todo número mostrado vem da faixa capturada
- * — sem dado do navegador, "n/d" (docs/diagnostics.md).
+ * A fonte que aparece como ativa é a medida. Sem superfície, o rótulo fica
+ * vazio. Taxa 0 da captura por canvas também fica vazia: não é um fps real.
  */
 export default function StreamerBar({
   measuredSurface,
@@ -53,11 +53,16 @@ export default function StreamerBar({
   notice,
   informative = false,
   qualityLimited = false,
+  desktop = false,
 }: StreamerBarProps) {
   const activeSource = measuredSurface ?? null;
+  const knownSource = sourceLabel(activeSource);
+  const fpsLabel = measuredFrameRate !== null && measuredFrameRate > 0
+    ? `${Math.round(measuredFrameRate)} fps`
+    : null;
 
   return (
-    <div className="flex flex-col gap-2 items-stretch max-w-[min(22rem,calc(100vw-2rem))]">
+    <div className="flex flex-col gap-2 items-stretch w-[min(24rem,calc(100vw-2rem))]">
       {/* Falha: faixa âmbar. Aviso da captura: faixa neutra, não é defeito. */}
       {notice && (
         <div
@@ -73,47 +78,60 @@ export default function StreamerBar({
         </div>
       )}
 
-      <div className="flex flex-col gap-2 rounded-xl bg-[#111318]/95 backdrop-blur-xl border border-[#272a37] p-2">
+      <div className="flex flex-col gap-4 rounded-2xl bg-[#18191c] border border-surface-container-highest p-3.5 shadow-2xl">
         {/* ── Trocar conteúdo ── */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-outline font-label-md">
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">
               Trocar conteúdo
             </span>
             <span
-              className="text-[10px] font-label-mono text-primary"
+              className="text-[11px] font-label-mono text-primary"
               aria-live="polite"
               aria-label="Fonte capturada"
             >
-              {busy ? 'Trocando…' : sourceLabel(activeSource)}
+              {busy ? 'Trocando…' : knownSource === 'n/d' ? null : knownSource}
             </span>
           </div>
-          <div className="flex p-1 rounded-xl bg-[#111318]/95 backdrop-blur-xl border border-[#272a37]">
-            {SOURCE_OPTIONS.map((option) => {
-              const active = option.value === activeSource;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => onSelectSource(option.value)}
-                  disabled={busy}
-                  aria-label={`Trocar conteúdo: ${option.label}`}
-                  aria-pressed={active}
-                  title={busy ? 'Aplicando a nova fonte…' : option.hint}
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-label-md transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
-                    active
-                      ? 'bg-primary/15 text-primary border border-primary/40'
-                      : 'border-transparent text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
-          </div>
-          <p className="px-0.5 text-[10px] leading-snug text-outline">
-            O navegador decide o que capturar no seletor nativo.
-          </p>
+          {desktop ? (
+            <button
+              type="button"
+              onClick={() => onSelectSource('window')}
+              disabled={busy}
+              className="px-3.5 py-2.5 rounded-xl bg-surface-container border border-transparent hover:border-outline-variant text-on-surface font-medium text-left transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Trocar janela ou tela
+            </button>
+          ) : (
+            <div className="grid grid-cols-3 gap-2.5">
+              {SOURCE_OPTIONS.map((option) => {
+                const active = option.value === activeSource;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() => onSelectSource(option.value)}
+                    disabled={busy}
+                    aria-label={`Trocar conteúdo: ${option.label}`}
+                    aria-pressed={active}
+                    title={busy ? 'Aplicando a nova fonte…' : option.hint}
+                    className={`py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+                      active
+                        ? 'bg-primary/10 border-2 border-primary text-primary font-semibold shadow-sm'
+                        : 'bg-surface-container border border-transparent text-on-surface hover:border-outline-variant'
+                    }`}
+                  >
+                    <span className="block text-[13px] font-medium leading-none">{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {!desktop && (
+            <p className="text-[11px] leading-snug text-on-surface-variant">
+              O navegador decide o que capturar no seletor nativo.
+            </p>
+          )}
         </div>
 
         {/* ── Qualidade (resolução) ── */}
@@ -126,41 +144,42 @@ export default function StreamerBar({
         />
 
         {/* ── Taxa de quadros ── */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-outline font-label-md">
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">
               Taxa de quadros
             </span>
             <span
-              className="text-[10px] font-label-mono text-primary"
+              className="text-[11px] font-label-mono text-primary"
               aria-live="polite"
               aria-label="Taxa de quadros medida"
             >
-              {busy ? 'Aplicando…' : measuredFrameRate === null ? 'n/d' : `${measuredFrameRate} fps`}
+              {busy ? 'Aplicando…' : fpsLabel}
             </span>
           </div>
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-3 gap-2.5">
             {FRAMERATES.map((item) => {
               const active = item.value === frameRate;
+              const desc = item.value === 5 ? 'Só apresentação' : item.desc;
               return (
                 <button
                   key={item.value}
                   type="button"
                   onClick={() => onSelectFrameRate(item.value as StreamFrameRate)}
                   disabled={busy}
-                  aria-label={`Taxa de quadros ${item.desc}`}
-                  title={busy ? 'Aplicando a nova taxa de quadros…' : `${item.label} — ${item.desc}`}
-                  className={`px-1 py-1.5 rounded-lg border text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+                  aria-label={`Taxa de quadros ${item.label}`}
+                  title={busy ? 'Aplicando a nova taxa de quadros…' : `${item.label} — ${desc}`}
+                  className={`flex flex-col items-center justify-center py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
                     active
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface hover:bg-surface-container-high hover:border-outline-variant/40'
+                      ? 'bg-primary/10 border-2 border-primary shadow-sm'
+                      : 'bg-surface-container border border-transparent hover:border-outline-variant'
                   }`}
                 >
-                  <span className="block text-[11px] font-label-md font-semibold leading-none">
-                    {item.value}
+                  <span className={`font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
+                    {item.label}
                   </span>
-                  <span className="block text-[9px] font-label-mono opacity-60 mt-0.5 leading-none">
-                    {item.desc}
+                  <span className={`text-[11px] pt-0.5 ${active ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
+                    {desc}
                   </span>
                 </button>
               );
