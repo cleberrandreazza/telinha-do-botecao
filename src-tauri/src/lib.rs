@@ -2,6 +2,7 @@ mod ai_router;
 mod capture;
 mod deep_link;
 mod discord_rpc;
+mod external_url;
 mod json_export;
 mod loopback;
 mod packet_buffer;
@@ -42,6 +43,7 @@ pub fn run() {
             packet_buffer::drain_ready_frames,
             discord_rpc::update_discord_presence,
             discord_rpc::get_discord_rpc_status,
+            external_url::open_external_url,
             deep_link::take_pending_join,
             json_export::save_json_file,
         ])

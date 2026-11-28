@@ -1,16 +1,17 @@
 //! Rich Presence. Sala privada não leva código, party nem botão ao Discord.
 //! Se o Discord não está aberto, a falha fica neste processo.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
-use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use serde::Deserialize;
+use serde_json::{json, Value};
 
 const DEFAULT_WEB_ORIGIN: &str = "https://telinha-do-botecao.vercel.app";
 /// ID público do aplicativo. O Rich Presence precisa dele mesmo sem o `.env` do servidor.
 const DISCORD_APP_ID: &str = "1576204543526703144";
-const JOIN_LABEL: &str = "Entrar na Sala";
+const JOIN_LABEL: &str = "Abrir o app";
 const CODE_ALPHABET: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -81,7 +82,7 @@ pub fn plan_activity(state: &PresenceState) -> ActivityPlan {
     let code = normalize_room_code(&state.room_code);
     let join_url = code
         .as_ref()
-        .map(|room| format!("{}/{}", web_origin(), room));
+        .map(|room| format!("{}/abrir/{}", web_origin(), room));
     ActivityPlan::Public { join_url }
 }
 
@@ -97,34 +98,266 @@ fn plan_text(plan: &ActivityPlan) -> String {
     }
 }
 
-/// Opcode 3 do IPC do Discord: ping. Não mexe na atividade.
-const IPC_PING: u8 = 3;
-
-fn pipe_accepts(client: &mut DiscordIpcClient) -> bool {
-    client.send(serde_json::json!({}), IPC_PING).is_ok()
+/// O cliente atual do Discord mostra `{label, url}`. O formato antigo,
+/// rótulo numa lista e URL em `metadata.button_urls`, fica de reserva.
+#[derive(Clone, Copy)]
+enum ButtonShape {
+    Objects,
+    Metadata,
+    None,
 }
 
-/// Liga no `discord-ipc-*` e só guarda o cliente depois do handshake.
-fn connect_only(client: &mut Option<DiscordIpcClient>) -> bool {
-    let Some(id) = client_id() else {
-        *client = None;
-        return false;
+/// `Playing` com o nome do aplicativo. Sala pública ganha o botão que abre o app.
+fn activity_value(plan: &ActivityPlan, shape: ButtonShape) -> Option<Value> {
+    let details = match plan {
+        ActivityPlan::Clear => return None,
+        ActivityPlan::Private => "🔴 LIVE — Transmitindo tela em sala privada",
+        ActivityPlan::Public { .. } => "🔴 LIVE — Transmitindo tela",
     };
-    let mut created = DiscordIpcClient::new(&id);
-    if created.connect().is_err() {
-        *client = None;
-        return false;
+    let mut activity = json!({
+        "type": 0,
+        "status_display_type": 0,
+        "name": "Telinha do Botecão",
+        "details": details,
+    });
+    if let ActivityPlan::Public { join_url: Some(url) } = plan {
+        match shape {
+            ButtonShape::Objects => {
+                activity["buttons"] = json!([{ "label": JOIN_LABEL, "url": url }]);
+            }
+            ButtonShape::Metadata => {
+                activity["buttons"] = json!([JOIN_LABEL]);
+                activity["metadata"] = json!({ "button_urls": [url] });
+            }
+            ButtonShape::None => {}
+        }
     }
-    *client = Some(created);
-    true
+    Some(activity)
 }
 
-/// `true` só com handshake feito e o pipe ainda aceitando escrita.
-fn is_handshake_up(client: &mut Option<DiscordIpcClient>, last: Option<&PresenceState>) -> bool {
-    if let Some(current) = client.as_mut() {
-        if pipe_accepts(current) {
-            return true;
+fn frame_rejected(value: &Value) -> bool {
+    value.get("evt").and_then(|item| item.as_str()) == Some("ERROR")
+}
+
+#[cfg(windows)]
+mod ipc {
+    use std::fs::{File, OpenOptions};
+    use std::io::{Read, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::FromRawHandle;
+
+    use super::*;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+    use windows::Win32::System::Pipes::{PeekNamedPipe, WaitNamedPipeW};
+
+    const OP_HANDSHAKE: u32 = 0;
+    const OP_FRAME: u32 = 1;
+    /// O pipe do Discord recusa GENERIC_* sem o nível de identificação.
+    const PIPE_QOS: u32 = 0x0010_0000 | 0x0001_0000;
+
+    pub struct DiscordPipe {
+        file: File,
+    }
+
+    impl DiscordPipe {
+        pub fn connect() -> Result<Self, ()> {
+            let id = client_id().ok_or(())?;
+            let file = open_discord_pipe().map_err(|err| {
+                remember("abrir", &err);
+            })?;
+            let mut pipe = Self { file };
+            let hello = json!({ "v": 1, "client_id": id });
+            if let Err(err) = pipe.write_frame(OP_HANDSHAKE, &hello) {
+                remember("handshake", &format!("{err:?}"));
+                return Err(());
+            }
+            match pipe.read_frame() {
+                Ok(reply) if !frame_rejected(&reply) => Ok(pipe),
+                Ok(reply) => {
+                    remember("handshake", &reply.to_string());
+                    Err(())
+                }
+                Err(err) => {
+                    remember("handshake", &format!("{err:?}"));
+                    Err(())
+                }
+            }
         }
+
+        pub fn alive(&self) -> bool {
+            use std::os::windows::io::AsRawHandle;
+            let mut available = 0u32;
+            unsafe {
+                PeekNamedPipe(
+                    windows::Win32::Foundation::HANDLE(self.file.as_raw_handle()),
+                    None,
+                    0,
+                    None,
+                    Some(&mut available),
+                    None,
+                )
+                .is_ok()
+            }
+        }
+
+        pub fn publish(&mut self, plan: &ActivityPlan) -> Result<(), ()> {
+            let shapes: &[ButtonShape] = match plan {
+                ActivityPlan::Public { join_url: Some(_) } => {
+                    &[ButtonShape::Objects, ButtonShape::Metadata, ButtonShape::None]
+                }
+                _ => &[ButtonShape::None],
+            };
+            for shape in shapes {
+                match self.set_activity(activity_value(plan, *shape)) {
+                    Ok(()) => return Ok(()),
+                    Err(IpcError::Rejected(message)) if !matches!(shape, ButtonShape::None) => {
+                        remember("botao", &message);
+                    }
+                    Err(IpcError::Rejected(_)) => {}
+                    Err(IpcError::Dead) => {
+                        remember("atividade", "conexao encerrada");
+                        return Err(());
+                    }
+                }
+            }
+            Err(())
+        }
+
+        fn set_activity(&mut self, activity: Option<Value>) -> Result<(), IpcError> {
+            let nonce = next_nonce();
+            let body = json!({
+                "cmd": "SET_ACTIVITY",
+                "nonce": nonce,
+                "args": {
+                    "pid": std::process::id(),
+                    "activity": activity,
+                }
+            });
+            self.write_frame(OP_FRAME, &body)?;
+            let reply = self.read_frame()?;
+            if frame_rejected(&reply) {
+                let message: String = reply.to_string().chars().filter(|c| !c.is_control()).take(300).collect();
+                Err(IpcError::Rejected(message))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn write_frame(&mut self, opcode: u32, payload: &Value) -> Result<(), IpcError> {
+            let bytes = payload.to_string().into_bytes();
+            let mut header = [0u8; 8];
+            header[..4].copy_from_slice(&opcode.to_le_bytes());
+            header[4..].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            self.write_all(&header)?;
+            self.write_all(&bytes)
+        }
+
+        fn write_all(&mut self, data: &[u8]) -> Result<(), IpcError> {
+            self.file.write_all(data).map_err(|_| IpcError::Dead)
+        }
+
+        fn read_frame(&mut self) -> Result<Value, IpcError> {
+            let mut header = [0u8; 8];
+            self.file.read_exact(&mut header).map_err(|_| IpcError::Dead)?;
+            let opcode = u32::from_le_bytes(header[..4].try_into().unwrap());
+            let length = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+            if opcode == 2 || length > 65_536 {
+                return Err(IpcError::Dead);
+            }
+            let mut body = vec![0u8; length];
+            self.file.read_exact(&mut body).map_err(|_| IpcError::Dead)?;
+            serde_json::from_slice(&body).map_err(|_| IpcError::Dead)
+        }
+    }
+
+    #[derive(Debug)]
+    enum IpcError {
+        Dead,
+        Rejected(String),
+    }
+
+    fn open_discord_pipe() -> Result<File, String> {
+        let mut last = String::from("canal ausente");
+        for index in 0..10 {
+            for path in [
+                format!(r"\\?\pipe\discord-ipc-{index}"),
+                format!(r"\\.\pipe\discord-ipc-{index}"),
+            ] {
+                match OpenOptions::new().access_mode(0x3).open(&path) {
+                    Ok(file) => return Ok(file),
+                    Err(err) => last = format!("{path} aberto pelo modo dev: {err}"),
+                }
+                if let Some(file) = open_with_qos(&path, &mut last) {
+                    return Ok(file);
+                }
+            }
+        }
+        Err(last)
+    }
+
+    fn open_with_qos(path: &str, last: &mut String) -> Option<File> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = std::ffi::OsStr::new(path).encode_wide().chain(Some(0)).collect();
+        let name = PCWSTR(wide.as_ptr());
+        for _attempt in 0..2 {
+            let opened = unsafe {
+                CreateFileW(
+                    name,
+                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0),
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAGS_AND_ATTRIBUTES(PIPE_QOS),
+                    None,
+                )
+            };
+            match opened {
+                Ok(handle) => {
+                    return Some(unsafe { File::from_raw_handle(handle.0) });
+                }
+                Err(err) => {
+                    let code = (err.code().0 as u32) & 0xFFFF;
+                    *last = format!("{path} qos {code}");
+                    if code == 231 {
+                        unsafe { let _ = WaitNamedPipeW(name, 400); }
+                        continue;
+                    }
+                    return None;
+                }
+            }
+        }
+        None
+    }
+}
+
+fn remember(stage: &str, detail: &str) {
+    let path = std::env::temp_dir().join("telinha-discord.txt");
+    let _ = std::fs::write(path, format!("{stage}: {detail}\n"));
+}
+
+#[cfg(windows)]
+fn connect_only(client: &mut Option<ipc::DiscordPipe>) -> bool {
+    match ipc::DiscordPipe::connect() {
+        Ok(pipe) => {
+            *client = Some(pipe);
+            true
+        }
+        Err(()) => {
+            *client = None;
+            false
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_handshake_up(client: &mut Option<ipc::DiscordPipe>, last: Option<&PresenceState>) -> bool {
+    if client.as_ref().is_some_and(|pipe| pipe.alive()) {
+        return true;
     }
     *client = None;
     match last {
@@ -133,44 +366,45 @@ fn is_handshake_up(client: &mut Option<DiscordIpcClient>, last: Option<&Presence
     }
 }
 
-fn apply(client: &mut Option<DiscordIpcClient>, plan: &ActivityPlan) -> Result<(), ()> {
-    let Some(id) = client_id() else {
+#[cfg(windows)]
+fn apply(client: &mut Option<ipc::DiscordPipe>, plan: &ActivityPlan) -> Result<(), ()> {
+    if client_id().is_none() {
         return Ok(());
-    };
+    }
     if client.is_none() {
-        let mut created = DiscordIpcClient::new(&id);
-        created.connect().map_err(|_| ())?;
-        *client = Some(created);
+        connect_only(client);
     }
-    let result = {
-        let connected = client.as_mut().ok_or(())?;
-        match plan {
-            ActivityPlan::Clear => connected.clear_activity().map_err(|_| ()),
-            ActivityPlan::Private => connected
-                .set_activity(live_activity("🔴 LIVE — Transmitindo tela em sala privada"))
-                .map_err(|_| ()),
-            ActivityPlan::Public { join_url } => {
-                let mut act = live_activity("🔴 LIVE — Transmitindo tela");
-                if let Some(url) = join_url.as_ref() {
-                    act = act.buttons(vec![activity::Button::new(JOIN_LABEL, url.as_str())]);
-                }
-                connected.set_activity(act).map_err(|_| ())
-            }
-        }
+    let Some(pipe) = client.as_mut() else {
+        return Err(());
     };
-    if result.is_err() {
+    if pipe.publish(plan).is_err() {
         *client = None;
+        return Err(());
     }
-    result
+    Ok(())
 }
 
-/// `Playing` é o tipo que coloca o ícone do aplicativo ao lado do nome no canal de voz.
-fn live_activity(details: &str) -> activity::Activity<'_> {
-    activity::Activity::new()
-        .activity_type(activity::ActivityType::Playing)
-        .status_display_type(activity::StatusDisplayType::Name)
-        .name("Telinha do Botecão")
-        .details(details)
+#[cfg(not(windows))]
+fn connect_only(client: &mut Option<()>) -> bool {
+    *client = None;
+    false
+}
+
+#[cfg(not(windows))]
+fn is_handshake_up(client: &mut Option<()>, _last: Option<&PresenceState>) -> bool {
+    *client = None;
+    false
+}
+
+#[cfg(not(windows))]
+fn apply(client: &mut Option<()>, _plan: &ActivityPlan) -> Result<(), ()> {
+    *client = None;
+    Err(())
+}
+
+fn next_nonce() -> String {
+    static N: AtomicU64 = AtomicU64::new(1);
+    format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
 }
 
 enum PresenceJob {
@@ -183,8 +417,13 @@ enum PresenceJob {
     },
 }
 
+#[cfg(windows)]
+type PresenceClient = ipc::DiscordPipe;
+#[cfg(not(windows))]
+type PresenceClient = ();
+
 fn worker(rx: mpsc::Receiver<PresenceJob>) {
-    let mut client: Option<DiscordIpcClient> = None;
+    let mut client: Option<PresenceClient> = None;
     let mut last: Option<PresenceState> = None;
     while let Ok(job) = rx.recv() {
         match job {
@@ -265,7 +504,7 @@ mod tests {
         assert_eq!(
             plan,
             ActivityPlan::Public {
-                join_url: Some("https://telinha-do-botecao.vercel.app/AB234C".to_string())
+                join_url: Some("https://telinha-do-botecao.vercel.app/abrir/AB234C".to_string())
             }
         );
         let text = plan_text(&plan);
@@ -297,5 +536,38 @@ mod tests {
         let mut state = sample(false);
         state.room_code = "IO0000".into();
         assert_eq!(plan_activity(&state), ActivityPlan::Public { join_url: None });
+    }
+
+    #[test]
+    fn public_button_opens_the_app() {
+        let plan = plan_activity(&sample(false));
+        let activity = activity_value(&plan, ButtonShape::Objects).expect("atividade");
+        assert_eq!(activity["buttons"][0]["label"], "Abrir o app");
+        assert_eq!(activity["buttons"][0]["url"], "https://telinha-do-botecao.vercel.app/abrir/AB234C");
+        assert!(activity.get("metadata").is_none());
+    }
+
+    #[test]
+    fn public_button_keeps_the_old_ipc_shape() {
+        let plan = plan_activity(&sample(false));
+        let activity = activity_value(&plan, ButtonShape::Metadata).expect("atividade");
+        assert_eq!(activity["buttons"][0], "Abrir o app");
+        assert_eq!(activity["metadata"]["button_urls"][0], "https://telinha-do-botecao.vercel.app/abrir/AB234C");
+    }
+
+    #[test]
+    fn rejected_button_falls_back_without_link() {
+        let plan = plan_activity(&sample(false));
+        let activity = activity_value(&plan, ButtonShape::None).expect("atividade");
+        assert!(activity.get("buttons").is_none());
+        assert!(activity.get("metadata").is_none());
+        assert_eq!(activity["type"], 0);
+        assert_eq!(activity["name"], "Telinha do Botecão");
+    }
+
+    #[test]
+    fn private_room_has_no_open_button() {
+        let activity = activity_value(&plan_activity(&sample(true)), ButtonShape::Objects).expect("atividade");
+        assert!(activity.get("buttons").is_none());
     }
 }

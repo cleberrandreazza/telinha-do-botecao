@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { installExternalLinkOpener } from './lib/externalUrl';
 import { isTauriDesktop } from './lib/utils';
 import './index.css';
 
@@ -74,6 +75,7 @@ function openEditMenu(x: number, y: number, field: EditableField) {
 }
 
 if (isTauriDesktop()) {
+  installExternalLinkOpener();
   document.addEventListener('contextmenu', (event) => {
     event.preventDefault();
     const field = editableField(event.target);

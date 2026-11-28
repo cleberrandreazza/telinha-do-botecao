@@ -35,8 +35,6 @@ function hex(color) {
 
 function raster(size) {
   const pixels = Buffer.alloc(size * size * 4);
-  const background = hex('#0c0e13');
-  for (let i = 0; i < size * size; i++) pixels.set(background, i * 4);
   const grid = Array.from({ length: 24 }, () => Array.from({ length: 24 }, () => null));
   for (const [x, y, w, h, color] of rects) {
     for (let py = y; py < y + h; py++) {
