@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CHAT_MAX_LENGTH, formatChatTime, isOwnMessage, sanitizeChatText } from './chat.ts';
+import { CHAT_MAX_LENGTH, discordAvatarSrc, formatChatTime, isOwnMessage, sanitizeChatText } from './chat.ts';
 
 test('texto vazio ou só com espaços fica vazio', () => {
   assert.equal(sanitizeChatText(''), '');
@@ -82,6 +82,16 @@ test('mensagem de outra pessoa não é minha', () => {
 
 test('mensagem sem nenhum dado de identidade não é minha', () => {
   assert.equal(isOwnMessage({}, {}), false);
+});
+
+test('a foto da sala só aceita a CDN do Discord', () => {
+  assert.equal(
+    discordAvatarSrc('https://cdn.discordapp.com/avatars/1576204543526703144/a1b2c3d4.png?size=64'),
+    'https://cdn.discordapp.com/avatars/1576204543526703144/a1b2c3d4.png?size=64',
+  );
+  assert.equal(discordAvatarSrc('https://cdn.discordapp.com/embed/avatars/3.png'), 'https://cdn.discordapp.com/embed/avatars/3.png');
+  assert.equal(discordAvatarSrc('https://example.com/avatars/1.png'), undefined);
+  assert.equal(discordAvatarSrc('javascript:alert(1)'), undefined);
 });
 
 test('clientId em branco é ignorado (cai no peerId)', () => {

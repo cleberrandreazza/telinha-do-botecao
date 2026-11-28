@@ -9,22 +9,37 @@ export function readIsDesktop(value) {
   return value === true;
 }
 
+export function readAvatarUrl(value) {
+  if (typeof value !== 'string' || value.length > 200) return '';
+  if (
+    value.startsWith('https://cdn.discordapp.com/avatars/')
+    || value.startsWith('https://cdn.discordapp.com/embed/avatars/')
+  ) return value;
+  return '';
+}
+
 export function publicPeer(peer) {
-  return {
+  const result = {
     id: peer.id,
     nickname: peer.nickname,
     isSharing: !!peer.isSharing,
     isDesktop: peer.isDesktop === true,
   };
+  const avatarUrl = readAvatarUrl(peer.avatarUrl);
+  if (avatarUrl) result.avatarUrl = avatarUrl;
+  return result;
 }
 
 /** Aviso de entrada: não inventa `isSharing`, só anuncia a capacidade nova. */
 export function announcedPeer(peer) {
-  return {
+  const result = {
     id: peer.id,
     nickname: peer.nickname,
     isDesktop: peer.isDesktop === true,
   };
+  const avatarUrl = readAvatarUrl(peer.avatarUrl);
+  if (avatarUrl) result.avatarUrl = avatarUrl;
+  return result;
 }
 
 function finite(value) {

@@ -18,6 +18,19 @@ export function sanitizeChatText(input: string): string {
     .slice(0, CHAT_MAX_LENGTH);
 }
 
+/** Só a CDN do Discord. Qualquer outro endereço não vira foto da sala. */
+export function discordAvatarSrc(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 200) return undefined;
+  try {
+    const url = new URL(value);
+    const pathOk = url.pathname.startsWith('/avatars/') || url.pathname.startsWith('/embed/avatars/');
+    if (url.protocol === 'https:' && url.hostname === 'cdn.discordapp.com' && pathOk) return url.toString();
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /** Formata o horário da mensagem como `HH:MM` (24h, padrão pt-BR). */
 export function formatChatTime(ts: number): string {
   const date = new Date(ts);

@@ -24,12 +24,21 @@ if (existsSync(envFile)) {
 import {
   announcedPeer,
   publicPeer,
+  readAvatarUrl,
   readIsDesktop,
   relayLinkRole,
   relayPurpose,
   summarizePlan,
   summarizeTelemetry,
 } from './relay-protocol.mjs';
+import {
+  appendRoomNotice,
+  createPresenceTracker,
+  presenceKey,
+  readClientId,
+  roomNickname,
+  roomNoticePayload,
+} from './room-presence.mjs';
 import { startDiscordBot } from './discord-bot.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
@@ -53,8 +62,10 @@ const CHAT_MAX_LENGTH = 500;        // caracteres por mensagem
 const CHAT_HISTORY_LIMIT = 50;      // mensagens guardadas por sala
 const CHAT_RATE_LIMIT_MS = 500;     // intervalo mínimo entre mensagens do mesmo peer
 const CHAT_CLIENT_ID_MAX_LENGTH = 64; // tamanho máximo do clientId vindo do cliente
+const PRESENCE_NOTICE_GRACE_MS = parseInt(process.env.PRESENCE_NOTICE_GRACE_MS || '12000', 10);
 
 let nextChatId = 1;
+const presence = createPresenceTracker({ graceMs: PRESENCE_NOTICE_GRACE_MS });
 
 // ── State ───────────────────────────────────────────────
 /** @type {Map<string, Room>} code → Room */
@@ -70,7 +81,7 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, lastSeen: number, lastChatAt: number }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
  * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null }} Room
  */
@@ -150,6 +161,7 @@ function scheduleRoomCleanup(room) {
       return;
     }
     room.history = [];
+    presence.clearRoom(room.code);
     rooms.delete(room.code);
     console.log(`[sala] removida: ${room.code}`);
   }, ROOM_EMPTY_GRACE_MS);
@@ -166,12 +178,56 @@ function cancelRoomCleanup(room) {
   room.emptySince = null;
 }
 
+function commitNotice(room, peer, notice) {
+  return appendRoomNotice(room.history, {
+    id: `m${nextChatId++}`,
+    from: peer.id,
+    nickname: peer.nickname,
+    notice,
+    ts: Date.now(),
+    clientId: peer.clientId || null,
+  });
+}
+
+function assignIdentity(peer, msg, discordProfile) {
+  peer.clientId = readClientId(msg.clientId);
+  peer.presenceKey = presenceKey({ clientId: peer.clientId, peerId: peer.id });
+  peer.nickname = roomNickname(msg.nickname, discordProfile?.username);
+  peer.avatarUrl = readAvatarUrl(discordProfile?.avatarUrl);
+}
+
+/** Entrada nova vira linha no chat. Reconexão dentro da espera não escreve nada. */
+function announceArrival(room, peer) {
+  if (!Array.isArray(room.history)) room.history = [];
+  if (presence.noteJoin(room.code, peer.presenceKey) === 'reconnect') return null;
+  return commitNotice(room, peer, 'join');
+}
+
 function removeFromRoom(peer) {
   if (!peer.roomCode) return;
   const room = rooms.get(peer.roomCode);
   if (!room) return;
 
+  const roomCode = peer.roomCode;
+  const key = peer.presenceKey || peer.id;
+  const nickname = peer.nickname || 'Anônimo';
+  const from = peer.id;
+  const clientId = peer.clientId || null;
   room.peers.delete(peer.id);
+  presence.noteLeave(roomCode, key, () => {
+    const current = rooms.get(roomCode);
+    if (!current) return;
+    if (!Array.isArray(current.history)) current.history = [];
+    const entry = appendRoomNotice(current.history, {
+      id: `m${nextChatId++}`,
+      from,
+      nickname,
+      notice: 'leave',
+      ts: Date.now(),
+      clientId,
+    });
+    broadcast(current, roomNoticePayload(entry));
+  });
 
   // notifica os outros
   broadcast(room, { type: 'peer-left', peerId: peer.id });
@@ -226,6 +282,9 @@ wss.on('connection', (ws) => {
     id: peerId,
     ws,
     nickname: '',
+    avatarUrl: '',
+    clientId: '',
+    presenceKey: '',
     roomCode: null,
     isSharing: false,
     isDesktop: false,
@@ -258,9 +317,9 @@ wss.on('connection', (ws) => {
         removeFromRoom(peer);
 
         const code = generateCode();
-        peer.nickname = (msg.nickname || 'Anônimo').slice(0, 30);
         peer.isDesktop = readIsDesktop(msg.isDesktop);
         peer.roomCode = code;
+        assignIdentity(peer, msg, null);
 
         /** @type {Room} */
         const room = {
@@ -277,6 +336,7 @@ wss.on('connection', (ws) => {
           discordHoldTimer: null,
         };
         rooms.set(code, room);
+        const arrival = announceArrival(room, peer);
 
         send(ws, {
           type: 'room-created',
@@ -285,6 +345,7 @@ wss.on('connection', (ws) => {
           hasPassword: !!room.password,
           isPrivate: roomPrivateFlag(room),
         });
+        if (arrival) send(ws, roomNoticePayload(arrival));
         console.log(`[sala] criada: ${code} por ${peer.nickname}`);
         break;
       }
@@ -305,6 +366,7 @@ wss.on('connection', (ws) => {
           send(ws, { type: 'error', message: 'Senha incorreta.' });
           return;
         }
+        let discordProfile = null;
         if (room.discordRestricted) {
           const sessionToken = typeof msg.discordSession === 'string' ? msg.discordSession : '';
           const authorization = discordOAuth ? await discordOAuth.validateSession(sessionToken, code) : null;
@@ -315,14 +377,16 @@ wss.on('connection', (ws) => {
           await discordOAuth.consumeSession(sessionToken);
           peer.discordUserId = authorization.discordUserId;
           peer.discordVoiceChannelId = authorization.voiceChannelId;
+          discordProfile = authorization;
         }
         // sai de sala anterior
         removeFromRoom(peer);
 
-        peer.nickname = (msg.nickname || 'Anônimo').slice(0, 30);
+        assignIdentity(peer, msg, discordProfile);
         peer.isDesktop = readIsDesktop(msg.isDesktop);
         peer.roomCode = code;
         room.peers.set(peerId, peer);
+        const arrival = announceArrival(room, peer);
         // a sala voltou a ter gente: cancela a remoção pendente (F5)
         cancelRoomCleanup(room);
 
@@ -338,6 +402,8 @@ wss.on('connection', (ws) => {
           type: 'room-joined',
           code,
           peerId,
+          nickname: peer.nickname,
+          ...(peer.avatarUrl ? { avatarUrl: peer.avatarUrl } : {}),
           peers: peerList,
           isPrivate: roomPrivateFlag(room),
           discordRoom: room.discordRestricted === true,
@@ -354,6 +420,7 @@ wss.on('connection', (ws) => {
           type: 'peer-joined',
           peer: announcedPeer(peer),
         }, peerId);
+        if (arrival) broadcast(room, roomNoticePayload(arrival), peerId);
 
         console.log(`[sala] ${peer.nickname} entrou em ${code}`);
         break;
@@ -422,6 +489,7 @@ wss.on('connection', (ws) => {
           text,
           ts: now,
           clientId: clientId || null,
+          ...(peer.avatarUrl ? { avatarUrl: peer.avatarUrl } : {}),
         };
 
         // guarda no histórico da sala (últimas 50)
@@ -438,6 +506,7 @@ wss.on('connection', (ws) => {
           ts: entry.ts,
         };
         if (entry.clientId) payload.clientId = entry.clientId;
+        if (entry.avatarUrl) payload.avatarUrl = entry.avatarUrl;
         broadcast(room, payload);
         break;
       }

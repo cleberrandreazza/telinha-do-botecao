@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { ChatMessage, PeerInfo } from '../lib/types';
 import { CHAT_MAX_LENGTH, formatChatTime, isOwnMessage } from '../lib/chat';
 import { getInitials, colorFromString } from '../lib/profile';
@@ -10,6 +10,34 @@ import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
  * então o cliente trava o envio pelo mesmo tempo — sem isso a mensagem
  * simplesmente desapareceria.
  */
+function PersonMark({ nickname, avatarUrl, self = false, large = false, initialsClassName, initialsStyle }: {
+  nickname: string;
+  avatarUrl?: string;
+  self?: boolean;
+  large?: boolean;
+  initialsClassName: string;
+  initialsStyle?: CSSProperties;
+}) {
+  const [broken, setBroken] = useState(false);
+  const box = large ? 'w-7 h-7 rounded-full text-[11px]' : 'w-5 h-5 rounded-md text-[9px]';
+  if (avatarUrl && !broken) {
+    return (
+      <img
+        src={avatarUrl}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={() => setBroken(true)}
+        className={`${box} object-cover shrink-0 ${self ? 'ring-1 ring-primary/70' : ''}`}
+      />
+    );
+  }
+  return (
+    <div className={`${box} shrink-0 flex items-center justify-center font-semibold ${initialsClassName}`} style={initialsStyle} title={nickname}>
+      {getInitials(nickname)}
+    </div>
+  );
+}
+
 const SEND_COOLDOWN_MS = 500;
 
 /** Distância do fim (px) a partir da qual o auto-scroll deixa de rolar sozinho. */
@@ -301,6 +329,13 @@ export default function ChatPanel({
             });
             const nickname = message.nickname || 'Anônimo';
             const color = colorFromString(nickname);
+            if (message.notice === 'join' || message.notice === 'leave') {
+              return (
+                <p key={message.id} className="py-1 text-center text-[11px] leading-snug text-outline">
+                  {message.text}
+                </p>
+              );
+            }
             return (
               <div
                 key={message.id}
@@ -308,17 +343,17 @@ export default function ChatPanel({
                   message.failed ? 'opacity-60' : ''
                 }`}
               >
-                <div
-                  className="w-7 h-7 rounded-full shrink-0 flex items-center justify-center font-label-md text-[11px] font-semibold"
-                  style={{
+                <PersonMark
+                  nickname={nickname}
+                  avatarUrl={message.avatarUrl}
+                  large
+                  initialsClassName="font-label-md"
+                  initialsStyle={{
                     backgroundColor: `${color}22`,
                     border: `1px solid ${color}55`,
                     color,
                   }}
-                  title={nickname}
-                >
-                  {getInitials(nickname)}
-                </div>
+                />
                 <div className="min-w-0 flex-1">
                   <div
                     className={`rounded-xl px-2.5 py-2 border ${
@@ -397,12 +432,13 @@ export default function ChatPanel({
                 const isSelf = peer.id === myPeerId;
                 return (
                   <div key={`pop-${peer.id}`} className="flex items-center gap-2 px-1.5 py-1 rounded-lg">
-                    <div
-                      className="w-5 h-5 rounded-md bg-surface-container-high border border-outline-variant/30 text-on-surface flex items-center justify-center text-[9px] font-semibold font-label-md shrink-0"
-                      style={isSelf ? { backgroundColor: 'rgba(78, 222, 163, 0.15)', borderColor: 'rgba(78, 222, 163, 0.4)', color: '#4edea3' } : {}}
-                    >
-                      {getInitials(peer.nickname)}
-                    </div>
+                    <PersonMark
+                      nickname={peer.nickname}
+                      avatarUrl={peer.avatarUrl}
+                      self={isSelf}
+                      initialsClassName="font-label-md bg-surface-container-high border border-outline-variant/30 text-on-surface"
+                      initialsStyle={isSelf ? { backgroundColor: 'rgba(78, 222, 163, 0.15)', borderColor: 'rgba(78, 222, 163, 0.4)', color: '#4edea3' } : undefined}
+                    />
                     <span className={`text-[11px] truncate ${isSelf ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
                       {peer.nickname}
                     </span>

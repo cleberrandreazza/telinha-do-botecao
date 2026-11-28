@@ -5,6 +5,8 @@ export interface PeerInfo {
   isSharing: boolean;
   /** App desktop Tauri. Ausente em clientes antigos, que seguem no WebRTC direto. */
   isDesktop?: boolean;
+  /** Foto pública do Discord. Ausente fora da sala do Discord. */
+  avatarUrl?: string;
 }
 
 export interface PeerTelemetryReport {
@@ -55,6 +57,10 @@ export interface ChatMessage {
    * contrário do `from` (peerId), que muda a cada conexão.
    */
   clientId?: string;
+  /** Foto do Discord de quem escreveu. Aviso de entrada e saída não usa. */
+  avatarUrl?: string;
+  /** Linha do sistema: alguém entrou ou saiu. Não é mensagem digitada. */
+  notice?: 'join' | 'leave';
   /** Mensagem otimista: enviada pelo cliente, aguardando o eco do servidor. */
   pending?: boolean;
   /** O eco do servidor não chegou — a mensagem pode ter sido descartada. */
@@ -63,8 +69,8 @@ export interface ChatMessage {
 
 // ── Signaling messages (client → server) ───────────────
 export type ClientMessage =
-  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean }
-  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string }
+  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string }
+  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string }
   | { type: 'leave-room' }
   | { type: 'start-sharing' }
   | { type: 'stop-sharing' }
@@ -81,7 +87,7 @@ export type ClientMessage =
 // ── Signaling messages (server → client) ───────────────
 export type ServerMessage =
   | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean }
-  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean }
+  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string }
   | { type: 'left-room' }
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }
@@ -92,7 +98,8 @@ export type ServerMessage =
   | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
   /** `linkRole` propagado pelo servidor; ausente significa "sem papel definido". */
   | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay' }
-  | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string }
+  | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string }
+  | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
   | { type: 'chat-history'; messages: ChatMessage[] }
   | { type: 'error'; message: string }
   | { type: 'heartbeat-ack' }

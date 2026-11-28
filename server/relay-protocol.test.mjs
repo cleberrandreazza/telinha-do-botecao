@@ -20,6 +20,14 @@ test('peer antigo continua sem virar relay desktop', () => {
   assert.deepEqual(announcedPeer(peer), { id: 'p1', nickname: 'Ana', isDesktop: false });
 });
 
+test('só a foto do CDN do Discord acompanha o peer', () => {
+  const photo = 'https://cdn.discordapp.com/avatars/1576204543526703144/a1b2c3d4.png?size=64';
+  const peer = { id: 'p1', nickname: 'zk', isSharing: false, isDesktop: true, avatarUrl: photo };
+  assert.equal(publicPeer(peer).avatarUrl, photo);
+  assert.equal(announcedPeer(peer).avatarUrl, photo);
+  assert.equal(publicPeer({ ...peer, avatarUrl: 'https://example.com/a.png' }).avatarUrl, undefined);
+});
+
 test('telemetria resumida aceita o resumo e recusa lixo', () => {
   assert.equal(summarizeTelemetry(null), null);
   assert.equal(summarizeTelemetry({ rttMs: 12 }), null);

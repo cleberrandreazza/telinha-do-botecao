@@ -53,6 +53,7 @@ export function createDiscordStore(databaseUrl) {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `);
+      await pool.query('ALTER TABLE discord_authorizations ADD COLUMN IF NOT EXISTS avatar_hash TEXT');
       await pool.query(`
         CREATE TABLE IF NOT EXISTS discord_voice_rooms (
           guild_id TEXT NOT NULL,
@@ -117,8 +118,8 @@ export function createDiscordStore(databaseUrl) {
 
     async getWebSession(rawToken) {
       const hash = createHash('sha256').update(String(rawToken || '')).digest('hex');
-      const result = await pool.query(`SELECT a.discord_user_id, a.username FROM discord_web_sessions s JOIN discord_authorizations a USING (discord_user_id) WHERE s.session_hash = $1 AND s.expires_at > NOW()`, [hash]);
-      return result.rows[0] ? { discordUserId: result.rows[0].discord_user_id, username: result.rows[0].username } : null;
+      const result = await pool.query(`SELECT a.discord_user_id, a.username, a.avatar_hash FROM discord_web_sessions s JOIN discord_authorizations a USING (discord_user_id) WHERE s.session_hash = $1 AND s.expires_at > NOW()`, [hash]);
+      return result.rows[0] ? { discordUserId: result.rows[0].discord_user_id, username: result.rows[0].username, avatarHash: result.rows[0].avatar_hash || '' } : null;
     },
 
     async deleteWebSession(rawToken) {
@@ -141,25 +142,26 @@ export function createDiscordStore(databaseUrl) {
       return row ? { guildId: row.guild_id, voiceChannelId: row.voice_channel_id } : null;
     },
 
-    async saveAuthorization({ discordUserId, username, refreshToken, scope = 'identify' }) {
+    async saveAuthorization({ discordUserId, username, refreshToken, scope = 'identify', avatarHash = null }) {
       await pool.query(`
-        INSERT INTO discord_authorizations (discord_user_id, username, encrypted_refresh_token, scope)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO discord_authorizations (discord_user_id, username, encrypted_refresh_token, scope, avatar_hash)
+        VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (discord_user_id) DO UPDATE SET
           username = EXCLUDED.username,
           encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
           scope = EXCLUDED.scope,
+          avatar_hash = EXCLUDED.avatar_hash,
           updated_at = NOW()
-      `, [discordUserId, username, encryptDiscordToken(refreshToken), scope]);
+      `, [discordUserId, username, encryptDiscordToken(refreshToken), scope, avatarHash || null]);
     },
 
     async getAuthorization(discordUserId) {
       const result = await pool.query(
-        'SELECT discord_user_id, username, encrypted_refresh_token, scope FROM discord_authorizations WHERE discord_user_id = $1',
+        'SELECT discord_user_id, username, encrypted_refresh_token, scope, avatar_hash FROM discord_authorizations WHERE discord_user_id = $1',
         [discordUserId],
       );
       const row = result.rows[0];
-      return row ? { discordUserId: row.discord_user_id, username: row.username, refreshToken: decryptDiscordToken(row.encrypted_refresh_token), scope: row.scope } : null;
+      return row ? { discordUserId: row.discord_user_id, username: row.username, refreshToken: decryptDiscordToken(row.encrypted_refresh_token), scope: row.scope, avatarHash: row.avatar_hash || '' } : null;
     },
 
     async saveVoiceRoom(guildId, voiceChannelId, roomCode) {

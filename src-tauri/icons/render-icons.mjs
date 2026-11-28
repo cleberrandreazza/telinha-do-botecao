@@ -1,50 +1,75 @@
-import { deflateSync } from 'node:zlib';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { deflateSync, inflateSync } from 'node:zlib';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dir = dirname(fileURLToPath(import.meta.url));
+const sourcePath = join(dir, '../../web/public/favicon-1024.png');
 
-const rects = [
-  [5, 2, 2, 2, '#10b981'],
-  [7, 4, 2, 2, '#10b981'],
-  [17, 2, 2, 2, '#10b981'],
-  [15, 4, 2, 2, '#10b981'],
-  [11, 5, 2, 2, '#34d399'],
-  [2, 6, 20, 15, '#1e293b'],
-  [2, 6, 20, 2, '#334155'],
-  [2, 6, 2, 15, '#334155'],
-  [20, 6, 2, 15, '#0f172a'],
-  [2, 19, 20, 2, '#0f172a'],
-  [4, 8, 13, 10, '#064e3b'],
-  [5, 9, 11, 8, '#10b981'],
-  [6, 10, 4, 2, '#a7f3d0'],
-  [6, 13, 2, 2, '#6ee7b7'],
-  [12, 14, 3, 2, '#047857'],
-  [18, 9, 2, 2, '#34d399'],
-  [18, 13, 2, 2, '#94a3b8'],
-  [18, 16, 2, 1, '#475569'],
-  [5, 21, 3, 1, '#0f172a'],
-  [16, 21, 3, 1, '#0f172a'],
-];
-
-function hex(color) {
-  const value = Number.parseInt(color.slice(1), 16);
-  return [(value >> 16) & 255, (value >> 8) & 255, value & 255, 255];
+function paeth(left, up, upLeft) {
+  const estimate = left + up - upLeft;
+  const leftDistance = Math.abs(estimate - left);
+  const upDistance = Math.abs(estimate - up);
+  const upLeftDistance = Math.abs(estimate - upLeft);
+  if (leftDistance <= upDistance && leftDistance <= upLeftDistance) return left;
+  if (upDistance <= upLeftDistance) return up;
+  return upLeft;
 }
 
-function raster(size) {
-  const pixels = Buffer.alloc(size * size * 4);
-  const grid = Array.from({ length: 24 }, () => Array.from({ length: 24 }, () => null));
-  for (const [x, y, w, h, color] of rects) {
-    for (let py = y; py < y + h; py++) {
-      for (let px = x; px < x + w; px++) grid[py][px] = hex(color);
+function readPng(path) {
+  const data = readFileSync(path);
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let compressed = Buffer.alloc(0);
+  while (pos < data.length) {
+    const length = data.readUInt32BE(pos);
+    const type = data.toString('ascii', pos + 4, pos + 8);
+    const chunk = data.subarray(pos + 8, pos + 8 + length);
+    pos += 12 + length;
+    if (type === 'IHDR') {
+      width = chunk.readUInt32BE(0);
+      height = chunk.readUInt32BE(4);
+    } else if (type === 'IDAT') {
+      compressed = Buffer.concat([compressed, chunk]);
+    } else if (type === 'IEND') {
+      break;
     }
   }
+  const raw = inflateSync(compressed);
+  const stride = width * 4;
+  const pixels = Buffer.alloc(width * height * 4);
+  let offset = 0;
+  const previous = Buffer.alloc(stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[offset];
+    offset += 1;
+    const row = Buffer.from(raw.subarray(offset, offset + stride));
+    offset += stride;
+    for (let x = 0; x < stride; x++) {
+      const left = x >= 4 ? row[x - 4] : 0;
+      const up = previous[x];
+      const upLeft = x >= 4 ? previous[x - 4] : 0;
+      if (filter === 1) row[x] = (row[x] + left) & 255;
+      else if (filter === 2) row[x] = (row[x] + up) & 255;
+      else if (filter === 3) row[x] = (row[x] + ((left + up) >> 1)) & 255;
+      else if (filter === 4) row[x] = (row[x] + paeth(left, up, upLeft)) & 255;
+    }
+    row.copy(pixels, y * stride);
+    row.copy(previous);
+  }
+  return { width, height, pixels };
+}
+
+function scale(source, size) {
+  const pixels = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) {
+    const sy = Math.min(source.height - 1, Math.floor((y * source.height) / size));
     for (let x = 0; x < size; x++) {
-      const sample = grid[Math.min(23, Math.floor((y * 24) / size))][Math.min(23, Math.floor((x * 24) / size))];
-      if (sample) pixels.set(sample, (y * size + x) * 4);
+      const sx = Math.min(source.width - 1, Math.floor((x * source.width) / size));
+      const from = (sy * source.width + sx) * 4;
+      const to = (y * size + x) * 4;
+      pixels.set(source.pixels.subarray(from, from + 4), to);
     }
   }
   return pixels;
@@ -93,6 +118,33 @@ function png(size, pixels) {
   ]);
 }
 
+/** BMP com máscara. O Windows pinta de preto o PNG transparente dentro do .ico. */
+function bmp(size, pixels) {
+  const header = Buffer.alloc(40);
+  header.writeUInt32LE(40, 0);
+  header.writeInt32LE(size, 4);
+  header.writeInt32LE(size * 2, 8);
+  header.writeUInt16LE(1, 12);
+  header.writeUInt16LE(32, 14);
+  const xor = Buffer.alloc(size * size * 4);
+  const maskStride = Math.ceil(size / 32) * 4;
+  const mask = Buffer.alloc(maskStride * size);
+  for (let y = 0; y < size; y++) {
+    const sourceY = size - 1 - y;
+    for (let x = 0; x < size; x++) {
+      const source = (sourceY * size + x) * 4;
+      const target = (y * size + x) * 4;
+      const alpha = pixels[source + 3];
+      xor[target] = pixels[source + 2];
+      xor[target + 1] = pixels[source + 1];
+      xor[target + 2] = pixels[source];
+      xor[target + 3] = alpha;
+      if (alpha < 128) mask[y * maskStride + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  }
+  return Buffer.concat([header, xor, mask]);
+}
+
 function ico(images) {
   const header = Buffer.alloc(6);
   header.writeUInt16LE(1, 2);
@@ -105,17 +157,21 @@ function ico(images) {
     entries[at + 1] = image.size >= 256 ? 0 : image.size;
     entries.writeUInt16LE(1, at + 4);
     entries.writeUInt16LE(32, at + 6);
-    entries.writeUInt32LE(image.png.length, at + 8);
+    entries.writeUInt32LE(image.dib.length, at + 8);
     entries.writeUInt32LE(offset, at + 12);
-    offset += image.png.length;
+    offset += image.dib.length;
   }
-  return Buffer.concat([header, entries, ...images.map((image) => image.png)]);
+  return Buffer.concat([header, entries, ...images.map((image) => image.dib)]);
 }
 
-mkdirSync(dir, { recursive: true });
-const sizes = [32, 128, 256];
-const images = sizes.map((size) => ({ size, png: png(size, raster(size)) }));
-writeFileSync(join(dir, '32x32.png'), images[0].png);
-writeFileSync(join(dir, '128x128.png'), images[1].png);
-writeFileSync(join(dir, '128x128@2x.png'), images[2].png);
-writeFileSync(join(dir, 'icon.ico'), ico(images));
+const source = readPng(sourcePath);
+const pngSizes = [32, 128, 256];
+for (const size of pngSizes) {
+  const name = size === 256 ? '128x128@2x.png' : `${size}x${size}.png`;
+  writeFileSync(join(dir, name), png(size, scale(source, size)));
+}
+const icoSizes = [16, 24, 32, 48, 64, 128, 256];
+writeFileSync(join(dir, 'icon.ico'), ico(icoSizes.map((size) => ({
+  size,
+  dib: bmp(size, scale(source, size)),
+}))));

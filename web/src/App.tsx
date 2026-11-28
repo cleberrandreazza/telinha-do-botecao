@@ -10,7 +10,7 @@ import {
   SHARE_CANCEL_NOTICE,
 } from './lib/screenShare';
 import type { AppScreen, ChatMessage, GridMode, PeerInfo, StreamInfo, ServerMessage } from './lib/types';
-import { sanitizeChatText, isOwnMessage } from './lib/chat';
+import { discordAvatarSrc, sanitizeChatText, isOwnMessage } from './lib/chat';
 import { installAudioUnlock, playSound, setSoundsEnabled } from './lib/sounds';
 import { loadSettings, setHideDiscordActivity } from './components/SettingsModal';
 import { gridModeForSharers, limitNoticeForMode, loadGridMode, remoteSlotsForMode, saveGridMode } from './lib/grid';
@@ -456,11 +456,25 @@ export default function App() {
       }
 
       case 'room-joined': {
-        const selfJoined: PeerInfo = { id: msg.peerId, nickname: nickRef.current, isSharing: false, isDesktop: isTauriDesktop() };
+        const joinedNick = msg.nickname?.trim() || nickRef.current;
+        if (joinedNick && joinedNick !== nickRef.current) {
+          nickRef.current = joinedNick;
+          setNickname(joinedNick);
+        }
+        const selfJoined: PeerInfo = {
+          id: msg.peerId,
+          nickname: joinedNick,
+          isSharing: false,
+          isDesktop: isTauriDesktop(),
+          avatarUrl: discordAvatarSrc(msg.avatarUrl),
+        };
         joinedCodeRef.current = msg.code;
-        const peersWithSelf = msg.peers.some((p: PeerInfo) => p.id === msg.peerId)
+        const peersWithSelf = (msg.peers.some((p: PeerInfo) => p.id === msg.peerId)
           ? msg.peers
-          : [...msg.peers, selfJoined];
+          : [...msg.peers, selfJoined]).map((peer) => ({
+          ...peer,
+          avatarUrl: discordAvatarSrc(peer.avatarUrl),
+        }));
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || pendingSecretRef.current));
         if (msg.discordRoom) setDiscordEntry(true);
@@ -502,11 +516,13 @@ export default function App() {
         break;
       }
 
-      case 'peer-joined':
-        peersRef.current = [...peersRef.current, msg.peer];
-        setPeers(prev => [...prev, msg.peer]);
+      case 'peer-joined': {
+        const arrived = { ...msg.peer, avatarUrl: discordAvatarSrc(msg.peer.avatarUrl) };
+        peersRef.current = [...peersRef.current, arrived];
+        setPeers(prev => [...prev, arrived]);
         playSound('peer-joined');
         break;
+      }
 
       case 'peer-left':
         peersRef.current = peersRef.current.filter(p => p.id !== msg.peerId);
@@ -547,6 +563,20 @@ export default function App() {
         resetRoom();
         break;
 
+      case 'room-notice': {
+        const entry: ChatMessage = {
+          id: msg.id,
+          from: msg.from,
+          nickname: msg.nickname,
+          text: msg.text,
+          ts: msg.ts,
+          clientId: msg.clientId,
+          notice: msg.notice,
+        };
+        setChatMessages((prev) => appendChat(prev, entry));
+        break;
+      }
+
       case 'chat-message': {
         const entry: ChatMessage = {
           id: `srv-${msg.from}-${msg.ts}`,
@@ -555,6 +585,7 @@ export default function App() {
           text: msg.text,
           ts: msg.ts,
           clientId: msg.clientId,
+          avatarUrl: discordAvatarSrc(msg.avatarUrl),
         };
         // O broadcast não devolve `id`: a mensagem otimista é casada por
         // from + ts + text e substituída pelo eco do servidor. O casamento é
@@ -595,7 +626,10 @@ export default function App() {
 
       case 'chat-history': {
         // Histórico da sala: substitui a lista (não conta como não lida)
-        setChatMessages(msg.messages.slice(-CHAT_HISTORY_MAX));
+        setChatMessages(msg.messages.slice(-CHAT_HISTORY_MAX).map((message) => ({
+          ...message,
+          avatarUrl: discordAvatarSrc(message.avatarUrl),
+        })));
         break;
       }
 
@@ -683,7 +717,7 @@ export default function App() {
 
     try {
       const signal = await ensureConnected();
-      signal.send({ type: 'create-room', nickname: nick, password, isDesktop: isTauriDesktop() });
+      signal.send({ type: 'create-room', nickname: nick, password, isDesktop: isTauriDesktop(), clientId: myClientIdRef.current || undefined });
     } catch (err) {
       setError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
       setConnecting(false);
@@ -705,6 +739,7 @@ export default function App() {
         nickname: nick,
         password,
         isDesktop: isTauriDesktop(),
+        ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
         ...(ticket ? { ticket } : {}),
         ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
       });
@@ -1381,7 +1416,7 @@ export default function App() {
       // (o servidor remove e reinsere o mesmo peer).
       if (joinedCodeRef.current !== session.code) {
         joinedCodeRef.current = session.code;
-        signal.send({ type: 'join-room', code: session.code, nickname: session.nickname, isDesktop: isTauriDesktop(), ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}) });
+        signal.send({ type: 'join-room', code: session.code, nickname: session.nickname, isDesktop: isTauriDesktop(), ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}), ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}) });
       }
     } catch {
       if (reconnectCancelledRef.current) return;

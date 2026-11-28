@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { normalizeWebOrigin } from './discord-rooms.mjs';
+import { discordAvatarUrl } from './room-presence.mjs';
 
 const STATE_TTL_MS = 10 * 60_000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -150,6 +151,7 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership }) {
       await store.saveAuthorization({
         discordUserId: user.id,
         username: user.global_name || user.username || user.id,
+        avatarHash: typeof user.avatar === 'string' ? user.avatar : null,
         refreshToken: tokens.refresh_token,
         scope: tokens.scope || 'identify',
       });
@@ -186,9 +188,25 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership }) {
           }),
         });
         if (!refreshed.refresh_token) throw new Error('Discord não retornou refresh token.');
+        let username = current.username;
+        let avatarHash = current.avatarHash || null;
+        if (refreshed.access_token) {
+          try {
+            const user = await discordRequest('/users/@me', {
+              headers: { Authorization: `Bearer ${refreshed.access_token}` },
+            });
+            if (user?.id) {
+              username = user.global_name || user.username || username;
+              avatarHash = typeof user.avatar === 'string' ? user.avatar : null;
+            }
+          } catch (profileError) {
+            console.warn('[discord-oauth] perfil não atualizado:', profileError.message);
+          }
+        }
         await store.saveAuthorization({
           discordUserId: session.discordUserId,
-          username: current.username,
+          username,
+          avatarHash,
           refreshToken: refreshed.refresh_token,
           scope: refreshed.scope || current.scope,
         });
@@ -210,7 +228,14 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership }) {
 
     const membership = await getVoiceMembership(session.discordUserId, roomCode);
     if (!membership?.allowed) return null;
-    return { ...session, guildId: membership.guildId, voiceChannelId: membership.voiceChannelId };
+    const fresh = await store.getAuthorization(session.discordUserId);
+    return {
+      discordUserId: session.discordUserId,
+      username: fresh?.username || session.username,
+      avatarUrl: discordAvatarUrl(session.discordUserId, fresh?.avatarHash),
+      guildId: membership.guildId,
+      voiceChannelId: membership.voiceChannelId,
+    };
   }
 
   function allowExchangeOrigin(req, res) {
