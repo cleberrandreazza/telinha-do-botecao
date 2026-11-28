@@ -3,6 +3,9 @@ import { cleanCode, formatCode, isTauriDesktop } from '../lib/utils';
 import { loadProfile, saveProfile } from '../lib/profile';
 import { DesktopDownloadCard } from './DesktopAppPrompt';
 
+const DISCORD_BOT_INVITE_URL =
+  'https://discord.com/oauth2/authorize?client_id=1576204543526703144&permissions=0&scope=bot%20applications.commands';
+
 interface HomeProps {
   onCreateRoom: (nickname: string, password?: string) => void;
   onJoinRoom: (code: string, nickname: string, password?: string) => void;
@@ -306,6 +309,18 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
 
       {/* Footer */}
       <footer className="relative z-10 text-center py-4">
+        <p className="mb-2 text-[11px] leading-snug text-slate-500">
+          Gostou do projeto e quer ele no Discord?{' '}
+          <a
+            href={DISCORD_BOT_INVITE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-slate-400 underline decoration-slate-600 underline-offset-2 transition-colors duration-200 hover:text-emerald-400"
+          >
+            Convide o bot para o seu servidor
+          </a>
+          .
+        </p>
         <div className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-slate-500 tracking-wide">
           <span>P2P via WebRTC</span>
           <span className="text-slate-700 select-none">•</span>

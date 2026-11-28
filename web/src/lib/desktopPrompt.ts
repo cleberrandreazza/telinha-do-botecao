@@ -11,6 +11,10 @@ export const DESKTOP_SHARE_PROMPT =
 export const DESKTOP_VIEWER_HINT =
   'Ajude a melhorar a estabilidade da sala para todos usando o App Desktop';
 
+/** Primeira execução registra o protocolo telinha:// no Windows. */
+export const DESKTOP_FIRST_OPEN_NOTICE =
+  'Abra o app logo depois de baixar. Na primeira execução o Windows registra o Telinha e a integração com o sistema passa a funcionar.';
+
 /** Teto da Web quando a sala não tem relay desktop. */
 export const WEB_LIMITED_MAX_RESOLUTION = '720' as const;
 export const WEB_LIMITED_MAX_FRAME_RATE = 30;

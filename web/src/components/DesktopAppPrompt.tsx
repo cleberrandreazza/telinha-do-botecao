@@ -1,6 +1,7 @@
 import {
   DESKTOP_APP_BENEFIT,
   DESKTOP_APP_DOWNLOAD_URL,
+  DESKTOP_FIRST_OPEN_NOTICE,
   DESKTOP_SHARE_PROMPT,
   DESKTOP_VIEWER_HINT,
 } from '../lib/desktopPrompt';
@@ -16,8 +17,11 @@ export function DesktopDownloadCard() {
           <p className="mt-1 text-xs leading-snug text-slate-300">
             Transmissão nativa 1080p/60fps, áudio isolado por programa e distribuição P2P para até 50 pessoas
           </p>
-          <p className="mt-1.5 text-[11px] leading-snug text-slate-500">
-            Sem instalador • Na primeira abertura, se o Windows alertar, clique em &apos;Mais informações&apos; → &apos;Executar assim mesmo&apos;.
+          <p className="mt-1.5 text-[11px] leading-snug text-slate-400">
+            {DESKTOP_FIRST_OPEN_NOTICE}
+          </p>
+          <p className="mt-1 text-[11px] leading-snug text-slate-500">
+            Sem instalador. Se o Windows alertar, clique em &apos;Mais informações&apos; e depois em &apos;Executar assim mesmo&apos;.
           </p>
         </div>
         <a
@@ -35,14 +39,19 @@ export function DesktopDownloadCard() {
 
 export function DesktopDownloadCapsule({ fullWidth = false }: { fullWidth?: boolean }) {
   return (
-    <a
-      href={DESKTOP_APP_DOWNLOAD_URL}
-      title={DESKTOP_APP_BENEFIT}
-      className={`${fullWidth ? 'flex w-full justify-center' : 'inline-flex max-w-full'} items-center gap-1.5 rounded-full border border-emerald-500/30 bg-[#111318]/95 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-2xl backdrop-blur-xl hover:border-emerald-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70`}
-    >
-      <span className="material-symbols-outlined text-[14px]" aria-hidden="true">download</span>
-      <span className="truncate">{DOWNLOAD_LABEL}</span>
-    </a>
+    <div className={fullWidth ? 'flex w-full flex-col items-stretch gap-1' : 'inline-flex max-w-sm flex-col items-start gap-1'}>
+      <a
+        href={DESKTOP_APP_DOWNLOAD_URL}
+        title={`${DESKTOP_APP_BENEFIT} ${DESKTOP_FIRST_OPEN_NOTICE}`}
+        className={`${fullWidth ? 'flex w-full justify-center' : 'inline-flex max-w-full'} items-center gap-1.5 rounded-full border border-emerald-500/30 bg-[#111318]/95 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-2xl backdrop-blur-xl hover:border-emerald-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70`}
+      >
+        <span className="material-symbols-outlined text-[14px]" aria-hidden="true">download</span>
+        <span className="truncate">{DOWNLOAD_LABEL}</span>
+      </a>
+      <p className={`text-[10px] leading-snug text-slate-400 ${fullWidth ? 'text-center' : ''}`}>
+        {DESKTOP_FIRST_OPEN_NOTICE}
+      </p>
+    </div>
   );
 }
 
@@ -53,13 +62,14 @@ export function DesktopViewerHint({ onDismiss }: { onDismiss: () => void }) {
       className="flex max-w-md items-start gap-2 rounded-xl border border-white/10 bg-[#111318]/95 px-3 py-2 text-[12px] leading-snug text-on-surface shadow-2xl backdrop-blur-xl"
     >
       <p className="min-w-0">
-        {DESKTOP_VIEWER_HINT}{' '}
+        {DESKTOP_VIEWER_HINT}.{' '}
         <a
           href={DESKTOP_APP_DOWNLOAD_URL}
           className="font-semibold text-emerald-300 underline decoration-emerald-500/50 underline-offset-2"
         >
           {DOWNLOAD_LABEL}
         </a>
+        . {DESKTOP_FIRST_OPEN_NOTICE}
       </p>
       <button
         type="button"
@@ -86,6 +96,7 @@ export function DesktopSharePrompt({ onContinue }: { onContinue: () => void }) {
           Transmita pelo app desktop
         </h2>
         <p className="mt-2 text-sm leading-relaxed text-on-surface-variant">{DESKTOP_SHARE_PROMPT}</p>
+        <p className="mt-2 text-xs leading-relaxed text-on-surface-variant">{DESKTOP_FIRST_OPEN_NOTICE}</p>
         <div className="mt-5 flex flex-col gap-2">
           <a
             href={DESKTOP_APP_DOWNLOAD_URL}
