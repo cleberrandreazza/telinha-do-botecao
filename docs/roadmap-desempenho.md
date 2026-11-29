@@ -86,6 +86,90 @@ O relay atual só acrescenta upload, IPC e PLI no host, justamente durante o jog
 
 **Critério de saída:** com o relay desligado, o upload e a CPU do host ficam iguais ou menores que antes, e ninguém perde imagem.
 
+## Fase 0c: correções do ABR e do diagnóstico (2 a 3 dias)
+
+Origem: relatórios reais de 29/11 (dois de quem assiste, 9 e 20 min, e um de quem transmite, 36 s). A rede estava ótima (direto UDP srflx, RTT 31–37 ms, perda ~0, jitter 4–9 ms) e a decodificação também (2–3 ms, sem descarte). O problema estava no host.
+
+O que os dados mostraram:
+
+- **ABR preso no piso.** O bitrate recebido seguiu os degraus do ABR (8 → 5,6 → 3,9 → 2,7 → 2,0 Mbps) e ficou em ~2 Mbps por 20 min, sem perda que justificasse. Para subir, o ABR exige FPS de 90% do alvo (≥ 27 em 30) por 15 avaliações (`abr.ts:30–34`), mas a fonte entrega ~25 FPS. Qualquer corte vira permanente.
+- **Gatilhos dos cortes:** um buraco de 20,4 s sem quadro (FPS ~0 conta como queda) e o `qualityLimitationReason = bandwidth` que o Chrome reporta enquanto estima a banda no início da conexão.
+- **Resolução oscilando** entre 720p e 1080p a cada 5–60 s (~30 trocas em 20 min, 19 keyframes com só 2 PLIs), com 17 congelamentos (5,8 s) perto das trocas. Efeito do bitrate preso com `balanced`.
+- **Fonte abaixo de 30 FPS** em quem transmite (mediana 26,8, p5 10), ultrawide 2560×1080 codificado inteiro com o teto de 1080p, VP9 com 13,7 ms por quadro (p95 24 ms).
+- **Alarme falso no diagnóstico:** `composition-delay` em 86–96% das amostras.
+
+Tarefas:
+
+- [ ] `abr.ts`: medir o "FPS bom" contra o FPS que a fonte entrega (`sourceFps`), não contra o alvo configurado. Alternativa: limite de aumento em ~75%.
+- [ ] `abr.ts`: ignorar `bandwidth` nos primeiros ~10 s de cada conexão (estimativa de banda ainda subindo).
+- [ ] `abr.ts`: não contar FPS ~0 como queda quando a fonte (`sourceFps`) também parou.
+- [ ] Atualizar `docs/diagnostics.md` com as regras novas do ABR e os testes em `diagnostics.test.ts`.
+- [ ] Teto de bitrate pelos pixels reais da captura (ultrawide ganha proporcionalmente) ou limitar também a largura.
+- [ ] `playback.ts:247`: `leadSeconds` subtrai valores em ms e compara com `0.05` s. Converter para segundos.
+- [ ] Em quem assiste, `availableOutgoingBitrate` aparece fixo em 300000 (padrão do lado receptor). Deixar `null`, como manda `docs/diagnostics.md`.
+
+**Critério de saída:** numa live de 20 min sem perda de rede, o bitrate volta ao teto depois de um corte e a resolução não troca mais de 2 vezes por minuto.
+
+## Fase R: relatórios automáticos (em paralelo às fases 0c e 1, 2 a 3 semanas)
+
+Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chegam em formatos diferentes, em horários diferentes, e não dá para cruzar host e espectador da mesma live. Sem infraestrutura paga: o servidor de sinalização só repassa e o armazenamento é um canal privado do Discord, pelo bot que já existe (`server/discord-bot.mjs`).
+
+### R1. Formato do relatório
+
+- [ ] `schemaVersion` em todo relatório.
+- [ ] Campos estáticos uma única vez no cabeçalho; histórico em colunas (`{ timestamp: [...], decodedFps: [...] }`); gzip antes do envio. Hoje são ~6 MB para 20 min porque cada amostra repete `audio`, `captureFormat` e a negociação.
+- [ ] Bloco `summary` calculado no cliente, com as mesmas fórmulas para todos: FPS p5/p50, tempo por resolução, trocas de resolução, keyframes sem PLI, congelamentos, bitrate por minuto, distribuição de `qualityLimitationReason`, estado do ABR.
+- [ ] Três camadas: resumo por minuto da sessão inteira (hoje só ficam as últimas 600 amostras), detalhe dos últimos 5 a 10 min e janelas de ±30 s em volta de cada incidente.
+- [ ] Campos novos:
+
+| Campo | Para quê |
+|---|---|
+| App ou web, versão do app, modo de captura (nativa ou `getDisplayMedia`), superfície | Separar o app do navegador |
+| `encoderImplementation`, `powerEfficientEncoder`, `decoderImplementation` | Confirmar encode em hardware ou software |
+| QP (`qpSum / framesEncoded`, nos dois lados) | Medir a qualidade da imagem, não só o bitrate |
+| Estado do ABR por amostra (teto, decisão, motivo) | Ver cortes e travamentos do ABR direto |
+| Parâmetros do sender (`maxBitrate`, `minBitrate`, `scaleResolutionDownBy`, `degradationPreference`, `contentHint`, codec) | Saber o que foi pedido ao encoder |
+| Áudio: `concealedSamples`, `concealmentEvents`, `insertedSamplesForDeceleration`, `removedSamplesForAcceleration`, jitter buffer de áudio | Medir cortes e chiados no som (seguir `docs/audio.md`) |
+| GPU, núcleos, memória, resolução e frequência do monitor | Separar "PC fraco" de "algoritmo ruim" |
+| CPU total, CPU do processo, rede (`sysinfo` no app) | Ver o jogo disputando recursos com a live |
+| Captura nativa (fase 2): quadros do WGC, descartes, envio→confirmação | Explicar a fonte abaixo de 30 FPS |
+| Relay: ligado, papel, PLIs gerados | Ver se o relay gera keyframes |
+| Eventos `user-mark` com texto opcional | O momento em que a pessoa sentiu o problema |
+
+### R2. Identidade da live e relógio comum
+
+- [ ] O servidor cria um `liveId` quando alguém começa a transmitir e o espalha pela sala (`server/index.mjs`). Todo relatório leva `liveId`, papel e `linkId` (par host↔espectador).
+- [ ] O heartbeat da sinalização (`web/src/lib/signaling.ts:136`) carrega a hora do servidor. O cliente estima a diferença de relógio (ida e volta / 2) e grava todos os timestamps na hora do servidor.
+- [ ] ID anônimo de instalação (UUID aleatório), para agrupar sessões da mesma máquina sem identificar a pessoa.
+
+### R3. Servidor e Discord
+
+- [ ] `POST /report/chunk` no `server/index.mjs`: valida `schemaVersion` e tamanho (até ~2 MB comprimido), limita a frequência por instalação e por IP (IP não é gravado) e repassa pelo bot.
+- [ ] Uma thread por live no canal privado (ex.: "Sala ABCD · host · 29/11 21:03 · 4 espectadores"), com o resumo final no topo e os pedaços de todos os participantes dentro.
+- [ ] O servidor não guarda nada (plano gratuito do Render, 512 MB).
+- [ ] Variáveis novas: `DISCORD_REPORT_CHANNEL_ID` e `REPORT_SAMPLE_RATE` (100% no laboratório, ajustável sem nova versão). Não mexer nas variáveis existentes.
+- [ ] Respeitar o limite do Discord (~5 mensagens por 5 s por canal). Acima de 10 a 20 pessoas por sala, juntar pedaços antes de postar.
+
+### R4. Coletor automático e opção nas configurações
+
+- [ ] `SettingsModal.tsx`: chave "Enviar relatórios de transmissão automaticamente", com explicação do que é enviado (métricas técnicas; nada de imagem, som, IP ou apelido) e link "Ver o último relatório enviado".
+- [ ] Perguntar uma única vez (primeira live ou primeira vez assistindo). Padrão desligado (LGPD); pode mudar a qualquer momento.
+- [ ] Envio a cada 5 min, em cada incidente (congelamento, mudança do ABR, `user-mark`), no fim da conexão e no `pagehide` (só o resumo, por `sendBeacon`, limite de ~64 KB).
+- [ ] Atalho "Marcar problema agora" (ex.: Ctrl+Shift+M ou botão no player).
+- [ ] Sem a opção ligada, o botão de download manual continua como hoje (`export.ts:178`, `json_export.rs`).
+
+### R5. Fila de saída
+
+- [ ] Envio que falha vai para uma fila local (IndexedDB na web, pasta de dados no app), com reenvio por espera crescente e na próxima abertura.
+- [ ] Fila com limite (ex.: 5 MB ou 7 dias).
+
+### R6. Análise
+
+- [ ] `scripts/fetch-reports.mjs`: baixa pelo bot os pedaços de uma thread e monta a live inteira, host e espectadores alinhados.
+- [ ] `scripts/analyze-report.mjs`: gera o diagnóstico (ABR no piso, oscilação de resolução, fonte abaixo do alvo, congelamentos por causa).
+
+**Critério de saída:** uma live com host e 3 espectadores, todos com a opção ligada, gera uma thread no Discord com os 4 relatórios completos, no mesmo formato e alinhados no tempo, sem ninguém clicar em nada.
+
 ## Fase 1: ganhos rápidos a 30 FPS, sem mudar a arquitetura (1 a 2 semanas)
 
 Encoder:
@@ -213,6 +297,8 @@ A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`web
 |---|---|---|---|
 | 0 | Trava em 30 FPS e 1080p, linha de base | 1–2 dias | — |
 | 0b | Desligar o relay e corrigir o README | 1 dia | 0 |
+| 0c | Correções do ABR e do diagnóstico (dados reais) | 2–3 dias | 0 |
+| R | Relatórios automáticos, alinhados e agrupados por live | 2–3 sem | 0 (paralela à 0c e à 1) |
 | 1 | H.264 em hardware, captura sem espera, limite de encodes | 1–2 sem | 0 |
 | 2 | Telemetria da captura nativa | ~1 sem | 0 (paralela à 1) |
 | 3 | Captura, encode em hardware e WebRTC no Rust | 4–8 sem | 1 e 2 |
