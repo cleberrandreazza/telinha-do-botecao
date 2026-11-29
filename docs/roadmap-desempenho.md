@@ -198,6 +198,15 @@ Com o relay de verdade funcionando (fase 3b), o objetivo é crescer a árvore P2
 - [ ] Teto de saltos pelo atraso total medido, não por fórmula fixa.
 - [ ] Teste real com vídeo em salas de 10, 20 e 50 pessoas antes de anunciar qualquer número no README.
 
+## Infraestrutura provisória (avaliar no futuro)
+
+A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`webrtc.ts`, `ICE_SERVERS`) entraram só para dar início ao projeto. Quando o algoritmo estiver maduro, avaliar a substituição:
+
+- [ ] Medir quantas sessões dependem de TURN (candidato `relay` no par ICE escolhido) e a qualidade nesses casos.
+- [ ] Sinalização: alternativas sem custo ou autohospedáveis por quem usa (ex.: o próprio app desktop como ponto de encontro, ou sinalização P2P depois da entrada na sala).
+- [ ] TURN: usar relays desktop da própria sala como ponto de passagem para quem está atrás de NAT restrito, ou permitir configurar um TURN próprio (coturn) sem quebrar o padrão.
+- [ ] Manter `VITE_SIGNAL_HOST` e `render.yaml` funcionando durante a transição.
+
 ## Resumo
 
 | Fase | Entrega | Esforço | Depende de |
