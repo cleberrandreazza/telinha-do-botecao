@@ -83,12 +83,12 @@ O que a branch já entrega (vale quando entrar na `main`):
 Bloqueiam o merge:
 
 - [ ] **Confirmação fora de sincronia** (`capture.rs`, `video_socket`): quando a confirmação passa do tempo (33 ms), o byte atrasado é lido como confirmação do quadro seguinte. Cada estouro adianta o Rust em um quadro, e sob carga quadros de 8 MB se acumulam no WebSocket do WebView2 (atraso e memória crescentes). Sintoma: `ackWaitMs` cai enquanto `drawMs` sobe. Correção: número de sequência no cabeçalho do quadro, a página devolve o número, e no máximo 1 ou 2 quadros sem confirmação, sem depender de tempo.
-- [ ] **Troca de fonte apaga a sessão nova** (`nativePipeline.ts`): no `switchScreenShare`, a sessão nova abre antes de a track antiga parar (`webrtc.ts:644`), e o `shutdown` antigo chama `closeNativePipeline()`, que zera o estado global da sessão nova (relatório com `nativePipeline: null`, repetição e ritmo por espectador param). Correção: `closeNativePipeline(id)` só limpa se `id === sessionId`, e chamar `syncNativePace()` depois da troca.
+- [x] **Troca de fonte apaga a sessão nova** (`nativePipeline.ts`): no `switchScreenShare`, a sessão nova abre antes de a track antiga parar (`webrtc.ts:644`), e o `shutdown` antigo chama `closeNativePipeline()`, que zera o estado global da sessão nova (relatório com `nativePipeline: null`, repetição e ritmo por espectador param). Correção: `closeNativePipeline(id)` só limpa se `id === sessionId`, e chamar `syncNativePace()` depois da troca.
 - [ ] `cargo check` no Windows.
 
 Ajustar logo depois do merge:
 
-- [ ] **Quadros repetidos inflam o FPS e podem engasgar**: o timer repete o último quadro quando nenhum quadro real chega em 33 ms. Com variação normal de chegada, entra repetição logo antes do quadro real, e `sourceFps`/`encodedFps` mostram ~30 mesmo com o jogo entregando 20. Isso esconde o problema do ABR em vez de corrigi-lo. Repetir só depois de ~2× o período (66 ms), gravar o FPS real (Δ`sent` por segundo) e registrar em `docs/diagnostics.md` que, no app, o `sourceFps` inclui repetições.
+- [x] **Quadros repetidos inflam o FPS e podem engasgar**: o timer repetia o último quadro quando nenhum quadro real chegava em 33 ms. Com variação normal de chegada, entrava repetição logo antes do quadro real, e `sourceFps`/`encodedFps` mostravam ~30 mesmo com o jogo entregando 20. A repetição agora espera 2× o período (66 ms em 30 fps). `nativePipeline.sentFps` grava o FPS real (Δ`sent` por segundo) e `docs/diagnostics.md` registra que, no app, o `sourceFps` inclui repetições.
 - [ ] Contadores `nativePipeline` por amostra no `history`, não só a foto final acumulada.
 - [ ] 3 buffers em vez de 2, para o "mais novo vence" valer sempre (hoje, com os dois em uso, o quadro novo cai em `droppedPool`).
 - [ ] Ultrawide agora sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.

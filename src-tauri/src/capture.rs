@@ -3,11 +3,12 @@
 //! As miniaturas do seletor são JPEG. Se o GDI não consegue ler a janela, entra
 //! um JPEG escuro no lugar: a fonte continua na lista e o quadro ao vivo segue
 //! pelo Windows Graphics Capture. O quadro ao vivo vem do
-//! Windows Graphics Capture (Direct3D11) em BGRA8, com cabeçalho de largura e
-//! altura, num WebSocket local. A troca de R e B fica no shader. Só existe um
-//! quadro em voo. O que ainda não foi enviado é trocado pelo mais novo. A
-//! confirmação da página espera no máximo um quadro, não 250 ms. O áudio vai
-//! noutro WebSocket, já em 48 kHz estéreo.
+//! Windows Graphics Capture (Direct3D11) em BGRA8, com cabeçalho de largura,
+//! altura e número de sequência, num WebSocket local. A troca de R e B fica no
+//! shader. Só existe um quadro em voo. O que ainda não foi enviado é trocado
+//! pelo mais novo. A página devolve o número daquele quadro; o próximo só sai
+//! quando esse número chega. O tempo não confirma. O áudio vai noutro
+//! WebSocket, já em 48 kHz estéreo.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -46,6 +47,9 @@ use crate::ws_local;
 
 const THUMB_WIDTH: u32 = 320;
 const THUMB_QUALITY: u8 = 70;
+/// Largura, altura e sequência, cada um `u32` little-endian.
+const FRAME_HEADER_LEN: usize = 12;
+const FRAME_SEQ_OFFSET: usize = 8;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -632,7 +636,7 @@ fn boot_capture(
     source_id: u32,
     kind: String,
     target_height: u32,
-    fps: u32,
+    _fps: u32,
     capture_audio: bool,
     stop: Arc<StopFlag>,
     stats: Arc<CaptureStats>,
@@ -649,7 +653,6 @@ fn boot_capture(
     let pool = Arc::new(FramePool::with_two_buffers());
     let inflight = Arc::new(AtomicBool::new(false));
     let reopen = Arc::new(AtomicBool::new(false));
-    let frame_budget = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
     let stop_video = Arc::clone(&stop);
     let inflight_video = Arc::clone(&inflight);
     let pool_video = Arc::clone(&pool);
@@ -665,7 +668,6 @@ fn boot_capture(
                 pool_video,
                 inflight_video,
                 stats_video,
-                frame_budget,
                 stop_video,
             )
         })
@@ -911,7 +913,6 @@ fn video_socket(
     pool: Arc<FramePool>,
     inflight: Arc<AtomicBool>,
     stats: Arc<CaptureStats>,
-    frame_budget: Duration,
     stop: Arc<StopFlag>,
 ) {
     raise_thread_priority();
@@ -919,11 +920,11 @@ fn video_socket(
         inflight.store(false, Ordering::Release);
         return;
     };
-    // Sem a confirmação, o próximo quadro sai no ritmo pedido. 250 ms prendia a origem em 4 fps.
-    let ack_wait = frame_budget.clamp(Duration::from_millis(8), Duration::from_millis(50));
-    let _ = stream.set_read_timeout(Some(ack_wait));
+    // O tempo só reconsulta a parada. Um byte atrasado não confirma o quadro seguinte.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let mut next_sequence: u32 = 1;
     while !stop.requested() {
-        let buffer = if let Some(buffer) = frames.take() {
+        let mut buffer = if let Some(buffer) = frames.take() {
             buffer
         } else {
             match wake.recv_timeout(Duration::from_millis(50)) {
@@ -936,6 +937,12 @@ fn video_socket(
             }
         };
         while wake.try_recv().is_ok() {}
+        let sequence = next_sequence;
+        next_sequence = next_sequence.wrapping_add(1);
+        if !stamp_frame_sequence(&mut buffer, sequence) {
+            pool.give(buffer);
+            continue;
+        }
         inflight.store(true, Ordering::Release);
         if ws_local::write_binary(&mut stream, &buffer).is_err() {
             inflight.store(false, Ordering::Release);
@@ -944,13 +951,57 @@ fn video_socket(
         }
         stats.sent.fetch_add(1, Ordering::Relaxed);
         let waited = Instant::now();
-        let _ = ws_local::read_client(&mut stream);
-        let micros = waited.elapsed().as_micros() as u64;
-        stats.ack_wait_us.fetch_add(micros, Ordering::Relaxed);
-        stats.ack_samples.fetch_add(1, Ordering::Relaxed);
-        pool.give(buffer);
-        inflight.store(false, Ordering::Release);
+        match wait_for_ack(&mut stream, sequence, &stop) {
+            AckWait::Matched => {
+                let micros = waited.elapsed().as_micros() as u64;
+                stats.ack_wait_us.fetch_add(micros, Ordering::Relaxed);
+                stats.ack_samples.fetch_add(1, Ordering::Relaxed);
+                pool.give(buffer);
+                inflight.store(false, Ordering::Release);
+            }
+            AckWait::Stopped | AckWait::Closed => {
+                pool.give(buffer);
+                inflight.store(false, Ordering::Release);
+                break;
+            }
+        }
     }
+}
+
+enum AckWait {
+    Matched,
+    Stopped,
+    Closed,
+}
+
+/// Um quadro enviado fica sem confirmação. Outro número não libera o próximo.
+fn wait_for_ack(stream: &mut std::net::TcpStream, sequence: u32, stop: &StopFlag) -> AckWait {
+    loop {
+        if stop.requested() {
+            return AckWait::Stopped;
+        }
+        match ws_local::read_client(stream) {
+            Ok(None) => continue,
+            Ok(Some(payload)) if ack_matches(&payload, sequence) => return AckWait::Matched,
+            Ok(Some(_)) => continue,
+            Err(_) => return AckWait::Closed,
+        }
+    }
+}
+
+fn stamp_frame_sequence(packet: &mut [u8], sequence: u32) -> bool {
+    let Some(slot) = packet.get_mut(FRAME_SEQ_OFFSET..FRAME_SEQ_OFFSET + 4) else {
+        return false;
+    };
+    slot.copy_from_slice(&sequence.to_le_bytes());
+    true
+}
+
+fn ack_matches(payload: &[u8], sequence: u32) -> bool {
+    let Some(bytes) = payload.get(..4) else {
+        return false;
+    };
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == sequence
 }
 
 fn audio_socket(listener: std::net::TcpListener, pcm: Receiver<Vec<f32>>, stop: Arc<StopFlag>) {
@@ -975,7 +1026,8 @@ fn audio_socket(listener: std::net::TcpListener, pcm: Receiver<Vec<f32>>, stop: 
     }
 }
 
-/// `u32` little-endian de largura, `u32` de altura, depois BGRA8 sem folga.
+/// `u32` little-endian de largura, `u32` de altura, `u32` de sequência (o envio
+/// preenche), depois BGRA8 sem folga.
 ///
 /// Os bytes saem como o Windows Graphics Capture entregou. O shader troca R e B.
 /// A imagem entra na caixa 16:9 da altura pedida. Zero mantém o tamanho nativo.
@@ -1008,9 +1060,10 @@ fn pack_live_frame(
         .and_then(|count| count.checked_mul(4))
         .ok_or("Quadro grande demais.")?;
     dest.clear();
-    dest.reserve(8 + pixels);
+    dest.reserve(FRAME_HEADER_LEN + pixels);
     dest.extend_from_slice(&dst_w.to_le_bytes());
     dest.extend_from_slice(&dst_h.to_le_bytes());
+    dest.extend_from_slice(&0u32.to_le_bytes());
     let src_w = even_dim(src_width);
     let src_h = even_dim(src_height);
     if dst_w == src_w && dst_h == src_h {
@@ -1080,7 +1133,7 @@ fn scale_nearest(
     }
 }
 
-/// `u32` little-endian de largura, `u32` de altura, depois RGBA8 sem folga.
+/// `u32` little-endian de largura, `u32` de altura, `u32` de sequência, depois RGBA8 sem folga.
 #[cfg(test)]
 fn pack_into(buf: &mut Vec<u8>, image: &RgbaImage) -> Result<(), String> {
     let raw = image.as_raw();
@@ -1092,9 +1145,10 @@ fn pack_into(buf: &mut Vec<u8>, image: &RgbaImage) -> Result<(), String> {
         return Err("Buffer de vídeo inconsistente.".into());
     }
     buf.clear();
-    buf.reserve(8 + bytes);
+    buf.reserve(FRAME_HEADER_LEN + bytes);
     buf.extend_from_slice(&image.width().to_le_bytes());
     buf.extend_from_slice(&image.height().to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
     buf.extend_from_slice(raw);
     Ok(())
 }
@@ -1477,13 +1531,34 @@ mod tests {
     }
 
     #[test]
-    fn rgba_header_is_width_height_then_pixels() {
+    fn rgba_header_is_width_height_sequence_then_pixels() {
         let image = RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
         let packed = pack_rgba(&image);
         assert_eq!(&packed[..4], &2u32.to_le_bytes());
         assert_eq!(&packed[4..8], &2u32.to_le_bytes());
-        assert_eq!(packed.len(), 8 + 2 * 2 * 4);
-        assert_eq!(&packed[8..12], &[1, 2, 3, 255]);
+        assert_eq!(&packed[8..12], &0u32.to_le_bytes());
+        assert_eq!(packed.len(), FRAME_HEADER_LEN + 2 * 2 * 4);
+        assert_eq!(&packed[12..16], &[1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn ack_matches_only_the_sent_sequence() {
+        assert!(ack_matches(&7u32.to_le_bytes(), 7));
+        assert!(!ack_matches(&6u32.to_le_bytes(), 7));
+        assert!(!ack_matches(&[1], 1));
+        assert!(!ack_matches(&[], 0));
+    }
+
+    #[test]
+    fn stamp_writes_the_sequence_without_touching_pixels() {
+        let mut packet = vec![0u8; 16];
+        packet[0..4].copy_from_slice(&2u32.to_le_bytes());
+        packet[4..8].copy_from_slice(&2u32.to_le_bytes());
+        packet[12..16].copy_from_slice(&[1, 2, 3, 255]);
+        assert!(stamp_frame_sequence(&mut packet, 7));
+        assert_eq!(&packet[8..12], &7u32.to_le_bytes());
+        assert_eq!(&packet[12..16], &[1, 2, 3, 255]);
+        assert!(!stamp_frame_sequence(&mut [0u8; 11], 8));
     }
 
     #[test]
@@ -1506,11 +1581,12 @@ mod tests {
         assert_eq!((width, height), (2, 2));
         assert_eq!(&packed[..4], &2u32.to_le_bytes());
         assert_eq!(&packed[4..8], &2u32.to_le_bytes());
-        assert_eq!(&packed[8..12], &[1, 2, 3, 255]);
-        assert_eq!(&packed[12..16], &[4, 5, 6, 255]);
-        assert_eq!(&packed[16..20], &[7, 8, 9, 255]);
-        assert_eq!(&packed[20..24], &[10, 11, 12, 255]);
-        assert_eq!(packed.len(), 8 + 16);
+        assert_eq!(&packed[8..12], &0u32.to_le_bytes());
+        assert_eq!(&packed[12..16], &[1, 2, 3, 255]);
+        assert_eq!(&packed[16..20], &[4, 5, 6, 255]);
+        assert_eq!(&packed[20..24], &[7, 8, 9, 255]);
+        assert_eq!(&packed[24..28], &[10, 11, 12, 255]);
+        assert_eq!(packed.len(), FRAME_HEADER_LEN + 16);
     }
 
     #[test]
@@ -1544,14 +1620,15 @@ mod tests {
         let mut native = Vec::new();
         let native_size = pack_live_frame(&src, 4, 4, 16, 0, &mut native).unwrap();
         assert_eq!(native_size, (4, 4));
-        assert_eq!(&native[8..12], &[0, 0, 9, 255]);
+        assert_eq!(&native[8..12], &0u32.to_le_bytes());
+        assert_eq!(&native[12..16], &[0, 0, 9, 255]);
 
         let mut scaled = Vec::new();
         let scaled_size = pack_live_frame(&src, 4, 4, 16, 2, &mut scaled).unwrap();
         assert_eq!(scaled_size, (2, 2));
-        assert_eq!(&scaled[8..12], &[0, 0, 9, 255]);
-        assert_eq!(&scaled[12..16], &[2, 0, 9, 255]);
-        assert_eq!(&scaled[16..20], &[0, 2, 9, 255]);
+        assert_eq!(&scaled[12..16], &[0, 0, 9, 255]);
+        assert_eq!(&scaled[16..20], &[2, 0, 9, 255]);
+        assert_eq!(&scaled[20..24], &[0, 2, 9, 255]);
     }
 
     /// Cabe a imagem em largura e altura. O `output_size` de 1080p usa 1920×1080.
@@ -1649,16 +1726,16 @@ mod tests {
              orçamento: {budget_30:.0} ms a 30 fps, {budget_60:.0} ms a 60 fps",
             copy_med = ms(copy.median_us),
             copy_p95 = ms(copy.p95_us),
-            copy_mb = (8 + 2560 * 1080 * 4) as f64 / (1024.0 * 1024.0),
+            copy_mb = (FRAME_HEADER_LEN + 2560 * 1080 * 4) as f64 / (1024.0 * 1024.0),
             hd_med = ms(hd.median_us),
             hd_p95 = ms(hd.p95_us),
-            hd_mb = (8 + 1920 * 1080 * 4) as f64 / (1024.0 * 1024.0),
+            hd_mb = (FRAME_HEADER_LEN + 1920 * 1080 * 4) as f64 / (1024.0 * 1024.0),
             fit_med = ms(fitted.median_us),
             fit_p95 = ms(fitted.p95_us),
-            fit_mb = (8 + 1920 * 810 * 4) as f64 / (1024.0 * 1024.0),
+            fit_mb = (FRAME_HEADER_LEN + 1920 * 810 * 4) as f64 / (1024.0 * 1024.0),
             low_med = ms(scaled_720.median_us),
             low_p95 = ms(scaled_720.p95_us),
-            low_mb = (8 + 1280 * 540 * 4) as f64 / (1024.0 * 1024.0),
+            low_mb = (FRAME_HEADER_LEN + 1280 * 540 * 4) as f64 / (1024.0 * 1024.0),
             budget_30 = budget_30_us as f64 / 1000.0,
             budget_60 = budget_60_us as f64 / 1000.0,
         );

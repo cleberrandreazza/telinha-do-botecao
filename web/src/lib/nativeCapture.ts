@@ -6,6 +6,7 @@ import {
   currentRepeatHoldMs,
   noteDraw,
   noteRepeat,
+  noteSentSample,
   openNativePipeline,
   patchNativePipeline,
 } from './nativePipeline.ts';
@@ -163,16 +164,16 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
     if (typeof requester.requestFrame === 'function') requester.requestFrame();
   };
   const draw = (bytes: Uint8Array) => {
+    const frame = readRgbaFrame(bytes);
+    if (!frame) return;
     try {
-      const frame = readRgbaFrame(bytes);
-      if (!frame) return;
       const started = performance.now();
       surface.draw(frame.width, frame.height, frame.pixels);
       noteDraw(performance.now() - started);
       lastRealAt = performance.now();
       requestVideoFrame();
     } finally {
-      if (videoSocket.readyState === WebSocket.OPEN) videoSocket.send(new Uint8Array([1]));
+      if (videoSocket.readyState === WebSocket.OPEN) videoSocket.send(frameAckBytes(frame.sequence));
     }
   };
   const publishLast = () => {
@@ -190,12 +191,12 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
   const statsTimer = window.setInterval(() => {
     void invoke<RustCaptureStats>('native_capture_stats', { sessionId: session.sessionId })
       .then((stats) => {
+        noteSentSample(stats.sent, performance.now());
         patchNativePipeline({
           arrived: stats.arrived,
           droppedInflight: stats.droppedInflight,
           droppedBudget: stats.droppedBudget,
           droppedPool: stats.droppedPool,
-          sent: stats.sent,
           ackWaitMs: stats.ackWaitMs,
           reopened: stats.reopened,
         });
@@ -205,14 +206,13 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
   videoSocket.addEventListener('message', (event) => {
     const bytes = asBytes(event.data);
     if (bytes) draw(bytes);
-    else if (videoSocket.readyState === WebSocket.OPEN) videoSocket.send(new Uint8Array([1]));
   });
   try {
     await videoLink.opened;
   } catch (error) {
     window.clearInterval(repeatTimer);
     window.clearInterval(statsTimer);
-    closeNativePipeline();
+    closeNativePipeline(session.sessionId);
     throw error;
   }
 
@@ -242,7 +242,7 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
     closed = true;
     window.clearInterval(repeatTimer);
     window.clearInterval(statsTimer);
-    closeNativePipeline();
+    closeNativePipeline(session.sessionId);
     try { videoSocket.close(); } catch { /* já fechado */ }
     try { audioSocket?.close(); } catch { /* já fechado */ }
     void audioCtx?.close().catch(() => {});
@@ -337,18 +337,28 @@ async function attachPcm(): Promise<{
   return { context, destination, push };
 }
 
-export function readRgbaFrame(bytes: Uint8Array): { width: number; height: number; pixels: Uint8ClampedArray } | null {
-  if (bytes.byteLength < 8) return null;
+const FRAME_HEADER_BYTES = 12;
+
+export function frameAckBytes(sequence: number): Uint8Array {
+  const ack = new Uint8Array(4);
+  new DataView(ack.buffer).setUint32(0, sequence >>> 0, true);
+  return ack;
+}
+
+export function readRgbaFrame(bytes: Uint8Array): { width: number; height: number; sequence: number; pixels: Uint8ClampedArray } | null {
+  if (bytes.byteLength < FRAME_HEADER_BYTES) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const width = view.getUint32(0, true);
   const height = view.getUint32(4, true);
+  const sequence = view.getUint32(8, true);
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 2 || height < 2) return null;
   const size = width * height * 4;
-  if (bytes.byteLength < 8 + size) return null;
+  if (bytes.byteLength < FRAME_HEADER_BYTES + size) return null;
   return {
     width,
     height,
-    pixels: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 8, size),
+    sequence,
+    pixels: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + FRAME_HEADER_BYTES, size),
   };
 }
 

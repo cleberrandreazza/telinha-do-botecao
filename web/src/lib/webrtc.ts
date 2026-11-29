@@ -656,6 +656,7 @@ export class WebRTCManager {
     this.notePreparedAudio(prepared, mode, preparedAudio);
     this.bindCaptureTrack(sendVideo, surface === 'unknown' ? null : surface);
     await this.reconfigureActiveSenders();
+    this.syncNativePace();
     return {
       ok: true,
       reason: preparedAudio.message,
