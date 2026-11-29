@@ -35,7 +35,7 @@ import type { StreamFrameRate } from './components/StreamSettings';
 import { describeSwitchError, type DisplaySource } from './lib/sourceSwitch';
 import type { StreamConfig } from './lib/webrtc';
 import { loadProfile } from './lib/profile';
-import { buildPresence, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus } from './lib/discordPresence';
+import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
 import { desktopRoomUrl, DISCORD_SESSION_KEY, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
@@ -199,8 +199,11 @@ function clearChatPendingTimer(timers: Map<string, number>, id: string): void {
 export default function App() {
   const version = useVersionCheck();
   const desktopUpdate = useDesktopUpdate();
+  const requireDesktopUpdateRef = useRef(desktopUpdate.require);
+  requireDesktopUpdateRef.current = desktopUpdate.require;
   // ── Estado da aplicação ──
   const [screen, setScreen] = useState<AppScreen>('home');
+  const [onlineNow, setOnlineNow] = useState<{ total: number; web: number; desktop: number } | null>(null);
   const [discordEntry, setDiscordEntry] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -209,7 +212,11 @@ export default function App() {
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
-  const [discordConnected, setDiscordConnected] = useState(false);
+  const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({
+    connected: false,
+    adminRequired: false,
+    isElevated: false,
+  });
   const [linkedCode, setLinkedCode] = useState<string | null>(null);
   const [myPeerId, setMyPeerId] = useState('');
   const [nickname, setNickname] = useState('');
@@ -291,6 +298,10 @@ export default function App() {
    * chega duplicada.
    */
   const connectPromiseRef = useRef<Promise<SignalingClient> | null>(null);
+  const signalEpochRef = useRef(0);
+  const homeRetryRef = useRef<number | null>(null);
+  const homeMountedRef = useRef(true);
+  const connectHomeRef = useRef<() => void>(() => {});
   /** Código da sala para o qual o join-room já foi enviado (evita entrar 2x). */
   const joinedCodeRef = useRef<string | null>(null);
   const endRoomRef = useRef<(message: string) => void>(() => {});
@@ -633,7 +644,25 @@ export default function App() {
         break;
       }
 
+      case 'presence-stats':
+        if (Number.isFinite(msg.total) && Number.isFinite(msg.web) && Number.isFinite(msg.desktop)) {
+          setOnlineNow({ total: msg.total, web: msg.web, desktop: msg.desktop });
+        }
+        break;
+
       case 'error':
+        if (msg.code === 'UPDATE_REQUIRED' && isTauriDesktop()) {
+          requireDesktopUpdateRef.current();
+          setConnecting(false);
+          joinedCodeRef.current = null;
+          if (reconnectTimerRef.current !== null) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+          }
+          reconnectingRef.current = false;
+          setReconnectState('idle');
+          break;
+        }
         if (reconnectingRef.current) {
           // Não deu para restaurar a sessão (ex.: sala não existe mais):
           // a sessão salva é apagada e a tela de reconexão vira estado de falha.
@@ -674,6 +703,7 @@ export default function App() {
       return connectPromiseRef.current;
     }
 
+    const epoch = signalEpochRef.current;
     const pending = (async (): Promise<SignalingClient> => {
       const signal = new SignalingClient(getSignalingUrl());
 
@@ -688,7 +718,7 @@ export default function App() {
 
       // A conexão pode ter sido derrubada enquanto conectava (ex.: resetRoom):
       // nesse caso ela não vale mais.
-      if (!signal.connected) {
+      if (epoch !== signalEpochRef.current || !signal.connected) {
         rtc.destroy();
         signal.disconnect();
         throw new Error('conexão encerrada antes de ficar pronta');
@@ -708,6 +738,34 @@ export default function App() {
     }
   };
 
+  // A Home já conta como online: o mesmo socket serve para criar ou entrar depois.
+  // Sair da sala derruba esse socket; connectHome abre outro para a contagem voltar.
+  connectHomeRef.current = () => {
+    if (homeRetryRef.current !== null) {
+      window.clearTimeout(homeRetryRef.current);
+      homeRetryRef.current = null;
+    }
+    ensureConnected().catch(() => {
+      if (!homeMountedRef.current) return;
+      homeRetryRef.current = window.setTimeout(() => {
+        homeRetryRef.current = null;
+        connectHomeRef.current();
+      }, 3000);
+    });
+  };
+
+  useEffect(() => {
+    homeMountedRef.current = true;
+    connectHomeRef.current();
+    return () => {
+      homeMountedRef.current = false;
+      if (homeRetryRef.current !== null) {
+        window.clearTimeout(homeRetryRef.current);
+        homeRetryRef.current = null;
+      }
+    };
+  }, []);
+
   // ── Ações ──
   const handleCreateRoom = async (nick: string, password?: string) => {
     setError(null);
@@ -717,7 +775,7 @@ export default function App() {
 
     try {
       const signal = await ensureConnected();
-      signal.send({ type: 'create-room', nickname: nick, password, isDesktop: isTauriDesktop(), clientId: myClientIdRef.current || undefined });
+      signal.send({ type: 'create-room', nickname: nick, password, isDesktop: isTauriDesktop(), clientVersion: __DESKTOP_VERSION__, clientId: myClientIdRef.current || undefined });
     } catch (err) {
       setError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
       setConnecting(false);
@@ -739,6 +797,7 @@ export default function App() {
         nickname: nick,
         password,
         isDesktop: isTauriDesktop(),
+        clientVersion: __DESKTOP_VERSION__,
         ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
         ...(ticket ? { ticket } : {}),
         ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
@@ -1245,13 +1304,15 @@ export default function App() {
     requestedSharersRef.current.clear();
     unwatchedRef.current.clear();
 
-    // Cleanup
+    // Cleanup. A época invalida um socket que ainda estava abrindo.
+    signalEpochRef.current += 1;
     rtcRef.current?.destroy();
     signalRef.current?.disconnect();
     signalRef.current = null;
     rtcRef.current = null;
     connectPromiseRef.current = null;
     joinedCodeRef.current = null;
+    connectHomeRef.current();
   };
 
   endRoomRef.current = (message: string) => {
@@ -1404,11 +1465,14 @@ export default function App() {
     try {
       const signal = await ensureConnected();
       if (reconnectCancelledRef.current) {
-        // Cancelou enquanto conectava: derruba a conexão que acabou de abrir.
-        rtcRef.current?.destroy();
-        signalRef.current?.disconnect();
-        signalRef.current = null;
-        rtcRef.current = null;
+        // Só derruba o socket desta tentativa. A Home já pode ter aberto outro.
+        if (signalRef.current === signal) {
+          rtcRef.current?.destroy();
+          signal.disconnect();
+          signalRef.current = null;
+          rtcRef.current = null;
+          connectHomeRef.current();
+        }
         return;
       }
       // Só entra na sala uma vez por código: o StrictMode monta o efeito de
@@ -1416,7 +1480,7 @@ export default function App() {
       // (o servidor remove e reinsere o mesmo peer).
       if (joinedCodeRef.current !== session.code) {
         joinedCodeRef.current = session.code;
-        signal.send({ type: 'join-room', code: session.code, nickname: session.nickname, isDesktop: isTauriDesktop(), ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}), ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}) });
+        signal.send({ type: 'join-room', code: session.code, nickname: session.nickname, isDesktop: isTauriDesktop(), clientVersion: __DESKTOP_VERSION__, ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}), ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}) });
       }
     } catch {
       if (reconnectCancelledRef.current) return;
@@ -1568,8 +1632,8 @@ export default function App() {
     if (!isTauriDesktop()) return;
     let cancelled = false;
     const timer = window.setInterval(() => {
-      void readDiscordRpcStatus().then((connected) => {
-        if (!cancelled) setDiscordConnected(connected);
+      void readDiscordRpcStatus().then((status) => {
+        if (!cancelled) setDiscordStatus(status);
       });
     }, 3000);
     return () => {
@@ -1635,7 +1699,13 @@ export default function App() {
       isStreaming: isSharing,
       viewerCount: peers.length,
     })).then((connected) => {
-      if (!cancelled) setDiscordConnected(connected);
+      if (!cancelled) {
+        setDiscordStatus((current) => ({
+          ...current,
+          connected,
+          adminRequired: connected ? false : current.adminRequired,
+        }));
+      }
     });
     return () => {
       cancelled = true;
@@ -1695,13 +1765,14 @@ export default function App() {
       {!desktopUpdate.active && version.hasUpdate && (
         <UpdateNotice onUpdate={version.reload} onDismiss={version.dismiss} />
       )}
-      {desktopUpdate.update && (
+      {desktopUpdate.blocking && (
         <DesktopUpdateNotice
-          version={desktopUpdate.update.version}
+          currentVersion={desktopUpdate.currentVersion}
+          version={desktopUpdate.update?.version ?? null}
           installing={desktopUpdate.installing}
           progress={desktopUpdate.progress}
           error={desktopUpdate.error}
-          onUpdate={desktopUpdate.install}
+          onRetry={desktopUpdate.retry}
         />
       )}
 
@@ -1712,6 +1783,7 @@ export default function App() {
           error={error}
           connecting={connecting}
           initialCode={linkedCode ?? undefined}
+          onlineNow={onlineNow}
         />
       )}
 
@@ -1768,7 +1840,8 @@ export default function App() {
           qualityLimited={webQualityLimited}
           desktopCapture={isTauriDesktop()}
           hideDiscordActivity={hideDiscord}
-          discordConnected={discordHideSwitchVisible(isTauriDesktop(), discordConnected)}
+          discordConnected={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
+          discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
           onHideDiscordActivity={(hidden) => {
             setHideDiscordActivity(hidden);
             setHideDiscord(hidden);

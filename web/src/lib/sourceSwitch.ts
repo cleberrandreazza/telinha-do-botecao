@@ -1,5 +1,5 @@
 /**
- * Troca da fonte capturada (aba / janela / tela) durante a live.
+ * Troca da fonte capturada (janela / tela) durante a live.
  *
  * O navegador decide o que capturar no seletor nativo: a escolha aqui é
  * só uma dica (`displaySurface`), e o que vale no fim é o que o navegador
@@ -22,15 +22,20 @@ export const SOURCE_OPTIONS: readonly {
   label: string;
   hint: string;
 }[] = [
-  { value: 'browser', label: 'Aba', hint: 'Sugere uma aba — o navegador decide no seletor' },
   { value: 'window', label: 'Janela', hint: 'Sugere uma janela — o navegador decide no seletor' },
   { value: 'monitor', label: 'Tela', hint: 'Sugere a tela inteira — o navegador decide no seletor' },
 ];
 
+const SOURCE_LABELS: Record<string, string> = {
+  browser: 'Aba',
+  window: 'Janela',
+  monitor: 'Tela',
+};
+
 /** Rótulo da fonte; "n/d" quando não se sabe o que foi capturado. */
 export function sourceLabel(source: string | null | undefined): string {
-  const found = SOURCE_OPTIONS.find((option) => option.value === source);
-  return found ? found.label : 'n/d';
+  if (!source) return 'n/d';
+  return SOURCE_LABELS[source] ?? 'n/d';
 }
 
 /** Sender mínimo para o `replaceTrack` (é o que o teste precisa). */

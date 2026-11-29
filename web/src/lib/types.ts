@@ -69,8 +69,9 @@ export interface ChatMessage {
 
 // ── Signaling messages (client → server) ───────────────
 export type ClientMessage =
-  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string }
-  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string }
+  | { type: 'hello'; clientVersion?: string; isDesktop?: boolean; clientType?: 'desktop' | 'web' }
+  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string }
+  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string }
   | { type: 'leave-room' }
   | { type: 'start-sharing' }
   | { type: 'stop-sharing' }
@@ -101,7 +102,8 @@ export type ServerMessage =
   | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string }
   | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
   | { type: 'chat-history'; messages: ChatMessage[] }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; code?: string }
+  | { type: 'presence-stats'; total: number; web: number; desktop: number }
   | { type: 'heartbeat-ack' }
   | ({ type: 'peer-telemetry'; from: string } & PeerTelemetryReport)
   | ({ type: 'relay-plan'; from: string } & RelayPlanReport);

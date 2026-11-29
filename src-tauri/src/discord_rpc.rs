@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const DEFAULT_WEB_ORIGIN: &str = "https://telinha-do-botecao.vercel.app";
@@ -22,8 +22,20 @@ pub struct PresenceState {
     pub room_code: String,
     pub is_private: bool,
     pub is_streaming: bool,
+    /// A atividade não mostra a contagem. O campo segue no estado enviado pelo app.
+    #[allow(dead_code)]
     pub viewer_count: u32,
+    /// A atividade não mostra o teto da sala. O campo segue no estado enviado pelo app.
+    #[allow(dead_code)]
     pub max_peers: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordRpcStatus {
+    pub connected: bool,
+    pub admin_required: bool,
+    pub is_elevated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +294,7 @@ mod ipc {
     }
 
     fn open_discord_pipe() -> Result<File, String> {
+        let mut denied = false;
         let mut last = String::from("canal ausente");
         for index in 0..10 {
             for path in [
@@ -289,18 +302,31 @@ mod ipc {
                 format!(r"\\.\pipe\discord-ipc-{index}"),
             ] {
                 match OpenOptions::new().access_mode(0x3).open(&path) {
-                    Ok(file) => return Ok(file),
-                    Err(err) => last = format!("{path} aberto pelo modo dev: {err}"),
+                    Ok(file) => {
+                        pipe_admin_required_store(false);
+                        return Ok(file);
+                    }
+                    Err(err) => {
+                        let code = pipe_error_code(err.kind(), err.raw_os_error());
+                        note_pipe_failure(
+                            &mut denied,
+                            &mut last,
+                            format!("{path} aberto pelo modo dev: {err}"),
+                            code,
+                        );
+                    }
                 }
-                if let Some(file) = open_with_qos(&path, &mut last) {
+                if let Some(file) = open_with_qos(&path, &mut denied, &mut last) {
+                    pipe_admin_required_store(false);
                     return Ok(file);
                 }
             }
         }
+        pipe_admin_required_store(denied);
         Err(last)
     }
 
-    fn open_with_qos(path: &str, last: &mut String) -> Option<File> {
+    fn open_with_qos(path: &str, denied: &mut bool, last: &mut String) -> Option<File> {
         use std::os::windows::ffi::OsStrExt;
         let wide: Vec<u16> = std::ffi::OsStr::new(path).encode_wide().chain(Some(0)).collect();
         let name = PCWSTR(wide.as_ptr());
@@ -322,7 +348,7 @@ mod ipc {
                 }
                 Err(err) => {
                     let code = (err.code().0 as u32) & 0xFFFF;
-                    *last = format!("{path} qos {code}");
+                    note_pipe_failure(denied, last, format!("{path} qos {code}"), code);
                     if code == 231 {
                         unsafe { let _ = WaitNamedPipeW(name, 400); }
                         continue;
@@ -338,6 +364,73 @@ mod ipc {
 fn remember(stage: &str, detail: &str) {
     let path = std::env::temp_dir().join("telinha-discord.txt");
     let _ = std::fs::write(path, format!("{stage}: {detail}\n"));
+}
+
+static PIPE_ADMIN_REQUIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn pipe_admin_required_store(value: bool) {
+    PIPE_ADMIN_REQUIRED.store(value, Ordering::Relaxed);
+}
+
+fn pipe_admin_required() -> bool {
+    PIPE_ADMIN_REQUIRED.load(Ordering::Relaxed)
+}
+
+/// Código Win32 do `CreateFile` / `OpenOptions`. Sem código nativo, o tipo da
+/// `io::Error` ainda distingue acesso negado de arquivo ausente.
+fn pipe_error_code(kind: std::io::ErrorKind, raw: Option<i32>) -> u32 {
+    if let Some(code) = raw {
+        return code as u32;
+    }
+    match kind {
+        std::io::ErrorKind::PermissionDenied => 5,
+        std::io::ErrorKind::NotFound => 2,
+        _ => 0,
+    }
+}
+
+/// O acesso negado (5) do pipe que existe fica. Um `FILE_NOT_FOUND` (2) posterior
+/// não substitui essa causa.
+fn note_pipe_failure(denied: &mut bool, last: &mut String, detail: String, code: u32) {
+    if code == 5 {
+        *denied = true;
+        *last = detail;
+        return;
+    }
+    if *denied {
+        return;
+    }
+    *last = detail;
+}
+
+#[cfg(windows)]
+fn process_is_elevated() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut returned = 0u32;
+        let read = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut TOKEN_ELEVATION as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        );
+        let _ = CloseHandle(token);
+        read.is_ok() && elevation.TokenIsElevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn process_is_elevated() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -413,7 +506,7 @@ enum PresenceJob {
         reply: mpsc::Sender<bool>,
     },
     Status {
-        reply: mpsc::Sender<bool>,
+        reply: mpsc::Sender<DiscordRpcStatus>,
     },
 }
 
@@ -434,7 +527,14 @@ fn worker(rx: mpsc::Receiver<PresenceJob>) {
             }
             PresenceJob::Status { reply } => {
                 let up = is_handshake_up(&mut client, last.as_ref());
-                let _ = reply.send(up);
+                if up {
+                    pipe_admin_required_store(false);
+                }
+                let _ = reply.send(DiscordRpcStatus {
+                    connected: up,
+                    admin_required: !up && pipe_admin_required(),
+                    is_elevated: process_is_elevated(),
+                });
             }
         }
     }
@@ -452,7 +552,7 @@ fn sender() -> &'static mpsc::Sender<PresenceJob> {
     })
 }
 
-fn roundtrip(build: impl FnOnce(mpsc::Sender<bool>) -> PresenceJob) -> Result<bool, String> {
+fn roundtrip<T: Send + 'static>(build: impl FnOnce(mpsc::Sender<T>) -> PresenceJob) -> Result<T, String> {
     let (reply, rx) = mpsc::channel();
     sender()
         .send(build(reply))
@@ -466,10 +566,57 @@ pub fn update_discord_presence(state: PresenceState) -> Result<bool, String> {
     roundtrip(|reply| PresenceJob::Update { state, reply })
 }
 
-/// `true` depois do handshake no `discord-ipc-*`. `false` se o Discord fechou.
+/// Handshake no `discord-ipc-*`, e se a falha foi acesso negado por Discord elevado.
 #[tauri::command]
-pub fn get_discord_rpc_status() -> Result<bool, String> {
+pub fn get_discord_rpc_status() -> Result<DiscordRpcStatus, String> {
     roundtrip(|reply| PresenceJob::Status { reply })
+}
+
+/// Abre de novo este executável com o verbo `runas`. O app atual só fecha
+/// depois que o Windows aceita o UAC. Cancelar o prompt devolve erro e fica.
+#[tauri::command]
+pub fn restart_as_admin(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+        let file = wide_null(exe.as_os_str());
+        let verb = wide_null(std::ffi::OsStr::new("runas"));
+        let launched = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        let code = launched.0 as isize;
+        if code <= 32 {
+            return Err(if code == 5 {
+                "A permissão de Administrador foi cancelada.".into()
+            } else {
+                format!("O Windows não abriu o Telinha como Administrador ({code}).")
+            });
+        }
+        app.exit(0);
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("Disponível só no Windows.".into())
+    }
+}
+
+#[cfg(windows)]
+fn wide_null(value: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    value.encode_wide().chain(Some(0)).collect()
 }
 
 #[cfg(test)]
@@ -563,6 +710,33 @@ mod tests {
         assert!(activity.get("metadata").is_none());
         assert_eq!(activity["type"], 0);
         assert_eq!(activity["name"], "Telinha do Botecão");
+    }
+
+    #[test]
+    fn access_denied_is_not_replaced_by_a_missing_pipe() {
+        let mut denied = false;
+        let mut last = String::from("canal ausente");
+        note_pipe_failure(&mut denied, &mut last, r"\\.\pipe\discord-ipc-0 qos 5".into(), 5);
+        note_pipe_failure(&mut denied, &mut last, r"\\.\pipe\discord-ipc-9 qos 2".into(), 2);
+        assert!(denied);
+        assert_eq!(last, r"\\.\pipe\discord-ipc-0 qos 5");
+    }
+
+    #[test]
+    fn a_later_access_denied_replaces_file_not_found() {
+        let mut denied = false;
+        let mut last = String::new();
+        note_pipe_failure(&mut denied, &mut last, r"\\.\pipe\discord-ipc-0 qos 2".into(), 2);
+        note_pipe_failure(&mut denied, &mut last, r"\\.\pipe\discord-ipc-0 qos 5".into(), 5);
+        assert!(denied);
+        assert!(last.ends_with("qos 5"));
+    }
+
+    #[test]
+    fn permission_denied_without_raw_code_is_access_denied() {
+        assert_eq!(pipe_error_code(std::io::ErrorKind::PermissionDenied, None), 5);
+        assert_eq!(pipe_error_code(std::io::ErrorKind::NotFound, None), 2);
+        assert_eq!(pipe_error_code(std::io::ErrorKind::Other, Some(5)), 5);
     }
 
     #[test]

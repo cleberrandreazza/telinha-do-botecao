@@ -13,6 +13,23 @@ interface HomeProps {
   connecting: boolean;
   /** Código vindo de um link, já preenchido em Entrar. */
   initialCode?: string;
+  /** Null enquanto o servidor não confirmou a contagem. */
+  onlineNow?: { total: number; web: number; desktop: number } | null;
+}
+
+function OnlineNow({ stats }: { stats: { total: number; web: number; desktop: number } | null }) {
+  if (!stats) {
+    return <p className="mt-3 text-[12px] font-medium text-outline">Conectando...</p>;
+  }
+  return (
+    <p className="mt-3 inline-flex items-center gap-2 text-[12px] font-semibold text-on-surface">
+      <span className="relative flex h-2 w-2" aria-hidden="true">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+      </span>
+      {stats.total} online agora
+    </p>
+  );
 }
 
 /** Erro de campo: aparece colado ao input que-o causou. */
@@ -24,7 +41,7 @@ type FieldError = { field: 'nickname' | 'code'; message: string } | null;
 const INPUT = 'w-full h-12 bg-surface-input/90 text-white placeholder:text-slate-500 border rounded-xl px-4 text-sm leading-5 transition-all outline-none';
 const LABEL = 'block text-xs font-semibold uppercase tracking-wider text-slate-300';
 
-export default function Home({ onCreateRoom, onJoinRoom, error, connecting, initialCode = '' }: HomeProps) {
+export default function Home({ onCreateRoom, onJoinRoom, error, connecting, initialCode = '', onlineNow = null }: HomeProps) {
   // No desktop as duas colunas aparecem juntas; no mobile o segmented
   // control escolhe qual delas fica visível.
   const [tab, setTab] = useState<'create' | 'join'>(initialCode ? 'join' : 'create');
@@ -121,6 +138,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
           <p className="text-slate-400 text-sm font-medium tracking-normal max-w-xs sm:max-w-sm">
             Compartilhe sua tela sem travar, sem conta, sem custo
           </p>
+          <OnlineNow stats={onlineNow} />
         </header>
 
         {/* Segmented control — só no mobile (no desktop as colunas ficam lado a lado) */}

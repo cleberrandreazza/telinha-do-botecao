@@ -137,12 +137,14 @@ pub fn start(
         };
         match started {
             Ok(pump) => return Ok(AudioPump { kind: pump }),
+            // ACCESS_DENIED do anti-cheat, PID ilegível ou ativação recusada
+            // não deixam a transmissão muda: segue o áudio de todo o dispositivo.
             Err(err) => {
                 let what = match choice {
                     ProcessCapture::ExcludeOwnTree => "exclusão do próprio processo",
                     ProcessCapture::IncludeWindow => "loopback do processo",
                 };
-                eprintln!("[captura] {what} falhou ({err}). Seguindo com o loopback do dispositivo.");
+                eprintln!("[captura] {what} falhou ({err}). Seguindo com o loopback do dispositivo de saída.");
             }
         }
     }

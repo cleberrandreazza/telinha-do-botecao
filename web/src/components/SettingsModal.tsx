@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import DiscordAdminNotice from './DiscordAdminNotice';
 import { getInitials } from '../lib/profile';
 import { migrateAudioMode, type AudioMode } from '../lib/diagnostics/audio';
 import { resolveEventSounds, setSoundsEnabled } from '../lib/sounds';
@@ -85,9 +86,11 @@ interface SettingsModalProps {
   onSave: (settings: BotecaoSettings) => void;
   /** Some quando o Discord não está no pipe local. */
   showDiscordHide?: boolean;
+  /** Discord elevado e este processo ainda no nível do usuário. */
+  discordAdminRestart?: boolean;
 }
 
-export default function SettingsModal({ nickname, onClose, onSave, showDiscordHide = false }: SettingsModalProps) {
+export default function SettingsModal({ nickname, onClose, onSave, showDiscordHide = false, discordAdminRestart = false }: SettingsModalProps) {
   const [settings, setSettings] = useState<BotecaoSettings>(() => {
     const loaded = loadSettings();
     if (!loaded.displayName) loaded.displayName = nickname;
@@ -320,6 +323,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 />
               </button>
             </div>
+
+            {discordAdminRestart && <DiscordAdminNotice />}
 
             {showDiscordHide && <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
               <div className="flex flex-col gap-0.5 pr-3">

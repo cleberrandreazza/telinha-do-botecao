@@ -126,9 +126,9 @@ test('fonte desconhecida vira n/d', () => {
   assert.equal(sourceLabel(undefined), 'n/d');
 });
 
-test('as opcoes cobrem aba, janela e tela', () => {
+test('as opcoes cobrem janela e tela', () => {
   assert.deepEqual(
     SOURCE_OPTIONS.map((option) => option.value),
-    ['browser', 'window', 'monitor'],
+    ['window', 'monitor'],
   );
 });

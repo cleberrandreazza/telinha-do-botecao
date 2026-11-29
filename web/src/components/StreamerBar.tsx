@@ -103,7 +103,7 @@ export default function StreamerBar({
               Trocar janela ou tela
             </button>
           ) : (
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
               {SOURCE_OPTIONS.map((option) => {
                 const active = option.value === activeSource;
                 return (
@@ -141,6 +141,7 @@ export default function StreamerBar({
           busy={busy}
           onSelect={onSelectResolution}
           qualityLimited={qualityLimited}
+          desktop={desktop}
         />
 
         {/* ── Taxa de quadros ── */}
@@ -157,18 +158,24 @@ export default function StreamerBar({
               {busy ? 'Aplicando…' : fpsLabel}
             </span>
           </div>
-          <div className="grid grid-cols-3 gap-2.5">
-            {FRAMERATES.map((item) => {
+          <div className={`grid gap-2.5 ${desktop ? 'grid-cols-2' : 'grid-cols-3'}`}>
+            {(desktop
+              ? [{ value: 30 as StreamFrameRate, label: '30 FPS', desc: 'Padrão' }, { value: 60 as StreamFrameRate, label: '60 FPS', desc: 'Fluido' }]
+              : FRAMERATES.map((item) => ({
+                value: item.value as StreamFrameRate,
+                label: item.label,
+                desc: item.value === 5 ? 'Só apresentação' : item.desc,
+              }))
+            ).map((item) => {
               const active = item.value === frameRate;
-              const desc = item.value === 5 ? 'Só apresentação' : item.desc;
               return (
                 <button
                   key={item.value}
                   type="button"
-                  onClick={() => onSelectFrameRate(item.value as StreamFrameRate)}
+                  onClick={() => onSelectFrameRate(item.value)}
                   disabled={busy}
                   aria-label={`Taxa de quadros ${item.label}`}
-                  title={busy ? 'Aplicando a nova taxa de quadros…' : `${item.label} — ${desc}`}
+                  title={busy ? 'Aplicando a nova taxa de quadros…' : `${item.label} — ${item.desc}`}
                   className={`flex flex-col items-center justify-center py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
                     active
                       ? 'bg-primary/10 border-2 border-primary shadow-sm'
@@ -179,7 +186,7 @@ export default function StreamerBar({
                     {item.label}
                   </span>
                   <span className={`text-[11px] pt-0.5 ${active ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
-                    {desc}
+                    {item.desc}
                   </span>
                 </button>
               );

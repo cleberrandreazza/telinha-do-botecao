@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildPresence, discordHideSwitchVisible, presenceIsPrivate } from './discordPresence.ts';
+import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, presenceIsPrivate } from './discordPresence.ts';
 
 const base = {
   inRoom: true,
@@ -35,6 +35,14 @@ test('sala pública leva status, contagem e o código', () => {
   assert.equal(state.isStreaming, true);
   assert.equal(state.viewerCount, 4);
   assert.equal(state.maxPeers, 50);
+});
+
+test('o reinício como administrador só aparece com o Discord elevado', () => {
+  const blocked = { connected: false, adminRequired: true, isElevated: false };
+  assert.equal(discordAdminRestartVisible(true, blocked), true);
+  assert.equal(discordAdminRestartVisible(true, { ...blocked, isElevated: true }), false);
+  assert.equal(discordAdminRestartVisible(true, { ...blocked, adminRequired: false }), false);
+  assert.equal(discordAdminRestartVisible(false, blocked), false);
 });
 
 test('o interruptor só aparece no app com o Discord conectado', () => {

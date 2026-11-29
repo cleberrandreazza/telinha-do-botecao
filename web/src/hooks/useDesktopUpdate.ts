@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface DesktopUpdate {
   version: string;
@@ -21,22 +21,44 @@ function tauriShell(): boolean {
 }
 
 /**
- * Aviso da release publicada no GitHub. No site isto não consulta nada:
- * só o shell do Tauri tem os comandos.
+ * Atualização obrigatória do .exe. Falha ao consultar o GitHub na abertura
+ * não bloqueia o uso. Falha no meio do download fica no modal, com nova tentativa.
  */
 export function useDesktopUpdate(): {
   active: boolean;
   update: DesktopUpdate | null;
+  currentVersion: string;
   installing: boolean;
   progress: number | null;
   error: string | null;
-  install: () => void;
+  blocking: boolean;
+  require: () => void;
+  retry: () => void;
 } {
   const active = tauriShell();
+  const currentVersion = __DESKTOP_VERSION__;
   const [update, setUpdate] = useState<DesktopUpdate | null>(null);
+  const [serverRequired, setServerRequired] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const installingRef = useRef(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const lookForUpdate = useCallback(async (demanded: boolean) => {
+    if (!tauriShell()) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const found = await invoke<DesktopUpdate | null>('check_for_update');
+      if (found) {
+        setUpdate(found);
+        setError(null);
+        return;
+      }
+      if (demanded) setError('Não encontrei uma versão mais nova para baixar.');
+    } catch (cause) {
+      if (demanded) setError(updateError(cause));
+    }
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -45,10 +67,10 @@ export function useDesktopUpdate(): {
 
     void (async () => {
       const { listen } = await import('@tauri-apps/api/event');
-      const { invoke } = await import('@tauri-apps/api/core');
       if (cancelled) return;
       const stopAvailable = await listen<DesktopUpdate>('desktop-update-available', (event) => {
         setUpdate(event.payload);
+        setError(null);
       });
       if (cancelled) {
         stopAvailable();
@@ -64,34 +86,58 @@ export function useDesktopUpdate(): {
         return;
       }
       stops.push(stopProgress);
-      try {
-        const found = await invoke<DesktopUpdate | null>('check_for_update');
-        if (!cancelled && found) setUpdate(found);
-      } catch {
-        // Sem rede ou sem release: a janela segue.
-      }
+      if (!cancelled) void lookForUpdate(false);
     })();
 
     return () => {
       cancelled = true;
       for (const stop of stops) stop();
     };
-  }, [active]);
+  }, [active, lookForUpdate]);
 
   const install = useCallback(() => {
-    if (!active || installing) return;
+    if (!active || installingRef.current) return;
+    installingRef.current = true;
     setInstalling(true);
     setError(null);
+    setProgress(null);
     void (async () => {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         await invoke('install_portable_update');
       } catch (cause) {
+        installingRef.current = false;
         setInstalling(false);
         setError(updateError(cause));
       }
     })();
-  }, [active, installing]);
+  }, [active]);
 
-  return { active, update, installing, progress, error, install };
+  useEffect(() => {
+    if (!update || installing || error) return;
+    install();
+  }, [update, installing, error, install]);
+
+  const require = useCallback(() => {
+    setServerRequired(true);
+    setError(null);
+    void lookForUpdate(true);
+  }, [lookForUpdate]);
+
+  const retry = useCallback(() => {
+    setError(null);
+    if (!update) void lookForUpdate(true);
+  }, [lookForUpdate, update]);
+
+  return {
+    active,
+    update,
+    currentVersion,
+    installing,
+    progress,
+    error,
+    blocking: active && (update !== null || serverRequired),
+    require,
+    retry,
+  };
 }

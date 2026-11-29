@@ -1,14 +1,14 @@
 {
   "name": "telinha-server",
-  "version": "1.0.0",
+  "version": "0.1.7",
   "type": "module",
   "description": "Servidor de sinalizacao WebSocket para telinha-do-botecao",
   "main": "index.mjs",
   "scripts": {
     "start": "node index.mjs",
     "dev": "node index.mjs",
-    "test": "node --test relay-protocol.test.mjs room-presence.test.mjs discord-rooms.test.mjs discord-store.test.mjs discord-oauth.test.mjs",
-    "build": "node --check index.mjs && node --check discord-bot.mjs && node --check discord-oauth.mjs && node --check discord-rooms.mjs && node --check discord-store.mjs && node --check relay-protocol.mjs && node --check room-presence.mjs"
+    "test": "node --test relay-protocol.test.mjs room-presence.test.mjs discord-rooms.test.mjs discord-store.test.mjs discord-oauth.test.mjs client-version.test.mjs",
+    "build": "node --check index.mjs && node --check discord-bot.mjs && node --check discord-oauth.mjs && node --check discord-rooms.mjs && node --check discord-store.mjs && node --check relay-protocol.mjs && node --check room-presence.mjs && node --check client-version.mjs"
   },
   "dependencies": {
     "discord.js": "^14.28.1",

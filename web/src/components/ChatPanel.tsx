@@ -3,6 +3,7 @@ import type { ChatMessage, PeerInfo } from '../lib/types';
 import { CHAT_MAX_LENGTH, formatChatTime, isOwnMessage } from '../lib/chat';
 import { getInitials, colorFromString } from '../lib/profile';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
+import DiscordAdminNotice from './DiscordAdminNotice';
 
 /**
  * Intervalo mínimo entre dois envios. O servidor descarta silenciosamente
@@ -77,6 +78,8 @@ interface ChatPanelProps {
   /** Oculta código e botão no Rich Presence. */
   hideDiscordActivity?: boolean;
   onHideDiscordActivity?: (hidden: boolean) => void;
+  /** Discord elevado: oferece reiniciar o app pelo UAC. */
+  discordAdminRestart?: boolean;
 }
 
 /** Acima de 80% do limite o contador de caracteres aparece. */
@@ -110,6 +113,7 @@ export default function ChatPanel({
   onDismissDesktopHint,
   hideDiscordActivity = false,
   onHideDiscordActivity,
+  discordAdminRestart = false,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
@@ -250,6 +254,11 @@ export default function ChatPanel({
           <span className="font-body text-[11px] font-medium">Sair</span>
         </button>
       </div>
+      {discordAdminRestart && (
+        <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
+          <DiscordAdminNotice />
+        </div>
+      )}
       {onHideDiscordActivity && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2 border-b border-[#1f222e] shrink-0">
           <span className="text-[11px] leading-snug text-on-surface-variant">Ocultar atividade no Discord</span>
@@ -417,9 +426,9 @@ export default function ChatPanel({
       {/* ── Rodapé: campo + envio ── */}
       <div className="border-t border-[#1f222e] p-3 shrink-0">
         <div className="relative group/online mb-2">
-          <div className="flex items-center gap-1.5 cursor-default px-0.5">
+          <div className="flex items-center gap-1.5 px-0.5 cursor-default">
             <span className="material-symbols-outlined text-[14px] text-outline">group</span>
-            <span className="text-[11px] font-label-md text-outline font-medium">
+            <span className="text-[11px] font-label-md text-outline font-medium truncate">
               {peers.length} {peers.length === 1 ? 'pessoa' : 'pessoas'} na sala
             </span>
           </div>

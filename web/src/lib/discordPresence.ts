@@ -49,9 +49,24 @@ export function buildPresence(input: PresenceInput): DiscordPresenceState {
   };
 }
 
+export interface DiscordRpcStatus {
+  connected: boolean;
+  /** O pipe existe, mas o Discord elevado devolveu acesso negado. */
+  adminRequired: boolean;
+  /** Este processo já está elevado. */
+  isElevated: boolean;
+}
+
+const DISCORD_DOWN: DiscordRpcStatus = { connected: false, adminRequired: false, isElevated: false };
+
 /** O interruptor só existe no app, com o pipe do Discord aceitando o handshake. */
 export function discordHideSwitchVisible(desktop: boolean, connected: boolean): boolean {
   return desktop && connected;
+}
+
+/** Reinício com UAC só quando o Discord está elevado e este processo não. */
+export function discordAdminRestartVisible(desktop: boolean, status: DiscordRpcStatus): boolean {
+  return desktop && status.adminRequired && !status.isElevated;
 }
 
 async function invokeDiscord<T>(command: string, args?: Record<string, unknown>): Promise<T | null> {
@@ -71,8 +86,28 @@ export async function pushDiscordPresence(state: DiscordPresenceState): Promise<
   return connected === true;
 }
 
-/** `true` só depois do handshake no pipe local. Discord fechado devolve `false`. */
-export async function readDiscordRpcStatus(): Promise<boolean> {
-  const connected = await invokeDiscord<boolean>('get_discord_rpc_status');
-  return connected === true;
+/** Handshake e se a falha foi o Discord elevado. Fora do app, tudo fica desligado. */
+export async function readDiscordRpcStatus(): Promise<DiscordRpcStatus> {
+  const status = await invokeDiscord<DiscordRpcStatus>('get_discord_rpc_status');
+  if (!status || typeof status.connected !== 'boolean') return DISCORD_DOWN;
+  return {
+    connected: status.connected === true,
+    adminRequired: status.adminRequired === true,
+    isElevated: status.isElevated === true,
+  };
+}
+
+/** `null` quando o Windows aceitou e o processo atual vai fechar. Texto quando o UAC foi cancelado. */
+export async function restartAsAdmin(): Promise<string | null> {
+  const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  if (!desktop) return 'Disponível só no aplicativo.';
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('restart_as_admin');
+    return null;
+  } catch (error) {
+    if (typeof error === 'string' && error.trim()) return error;
+    if (error instanceof Error && error.message) return error.message;
+    return 'O Windows não abriu o Telinha como Administrador.';
+  }
 }

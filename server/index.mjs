@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import { randomBytes } from 'node:crypto';
 
 // No Render as variáveis já vêm do painel. Aqui o .env local só preenche o que falta.
@@ -25,7 +25,6 @@ import {
   announcedPeer,
   publicPeer,
   readAvatarUrl,
-  readIsDesktop,
   relayLinkRole,
   relayPurpose,
   summarizePlan,
@@ -43,9 +42,32 @@ import { startDiscordBot } from './discord-bot.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { restoreVoiceRoom } from './discord-rooms.mjs';
+import { clientNeedsUpdate } from './client-version.mjs';
 
 // ── Config ──────────────────────────────────────────────
 const PORT = parseInt(process.env.PORT || '4000', 10);
+/** Piso do app desktop. `MIN_CLIENT_VERSION` ganha; sem ela vale a versão deste package.json. */
+const MIN_CLIENT_VERSION = readMinClientVersion();
+
+function readMinClientVersion() {
+  const fromEnv = (process.env.MIN_CLIENT_VERSION || '').trim();
+  if (fromEnv) return fromEnv.replace(/^v/i, '');
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+    if (typeof pkg.version === 'string' && pkg.version.trim()) return pkg.version.trim().replace(/^v/i, '');
+  } catch { /* sem package.json ao lado do processo */ }
+  return '0.0.0';
+}
+
+function rejectIfUpdateRequired(ws, msg) {
+  if (!clientNeedsUpdate(msg?.clientVersion, MIN_CLIENT_VERSION, msg?.isDesktop === true)) return false;
+  send(ws, {
+    type: 'error',
+    code: 'UPDATE_REQUIRED',
+    message: 'Atualize o aplicativo para continuar.',
+  });
+  return true;
+}
 const MAX_ROOMS = 256;
 const MAX_CONNECTIONS = 512;
 const HEARTBEAT_INTERVAL = 30_000; // 30s
@@ -81,7 +103,7 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
  * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null }} Room
  */
@@ -106,6 +128,59 @@ function sanitizeChatText(input) {
     .replace(/[\x00-\x09\x0B-\x1F\x7F]/g, '')
     .trim()
     .slice(0, CHAT_MAX_LENGTH);
+}
+
+function readClientType(msg) {
+  if (msg?.clientType === 'desktop' || msg?.clientType === 'web') return msg.clientType;
+  return msg?.isDesktop === true ? 'desktop' : 'web';
+}
+
+/** Conta só sockets abertos. Não inclui sala, apelido nem identificador. */
+function presenceSnapshot() {
+  let web = 0;
+  let desktop = 0;
+  for (const peer of peers.values()) {
+    if (peer.ws.readyState !== WebSocket.OPEN) continue;
+    if (peer.clientType === 'desktop') desktop += 1;
+    else web += 1;
+  }
+  return { total: web + desktop, web, desktop };
+}
+
+function activeRoomCount() {
+  let count = 0;
+  for (const room of rooms.values()) {
+    if (room.peers.size > 0) count += 1;
+  }
+  return count;
+}
+
+let presenceTimer = null;
+
+function broadcastPresenceStats() {
+  clearTimeout(presenceTimer);
+  presenceTimer = setTimeout(() => {
+    presenceTimer = null;
+    const stats = { type: 'presence-stats', ...presenceSnapshot() };
+    for (const peer of peers.values()) {
+      if (peer.ws.readyState === WebSocket.OPEN) send(peer.ws, stats);
+    }
+  }, 500);
+}
+
+function sendPresenceNow(ws) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  send(ws, { type: 'presence-stats', ...presenceSnapshot() });
+}
+
+function applyClientType(ws, peer, msg) {
+  const next = readClientType(msg);
+  peer.isDesktop = next === 'desktop';
+  if (peer.clientType === next && ws.clientType === next) return;
+  peer.clientType = next;
+  ws.clientType = next;
+  sendPresenceNow(ws);
+  broadcastPresenceStats();
 }
 
 function send(ws, msg) {
@@ -251,6 +326,12 @@ function removeFromRoom(peer) {
 const httpServer = createServer(async (req, res) => {
   if (discordOAuth && await discordOAuth.handle(req, res)) return;
   // health check
+  const requestPath = (req.url || '').split('?')[0];
+  if (requestPath === '/stats' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ...presenceSnapshot(), activeRooms: activeRoomCount() }));
+    return;
+  }
   if (req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
@@ -288,13 +369,17 @@ wss.on('connection', (ws) => {
     roomCode: null,
     isSharing: false,
     isDesktop: false,
+    clientType: 'web',
     lastSeen: Date.now(),
     lastChatAt: 0,
     discordUserId: null,
     discordVoiceChannelId: null,
   };
   peers.set(ws, peer);
+  ws.clientType = 'web';
   console.log(`[peer] conectado: ${peerId}`);
+  sendPresenceNow(ws);
+  broadcastPresenceStats();
 
   ws.on('message', async (data) => {
     let msg;
@@ -307,8 +392,15 @@ wss.on('connection', (ws) => {
     peer.lastSeen = Date.now();
 
     switch (msg.type) {
+      case 'hello': {
+        applyClientType(ws, peer, msg);
+        rejectIfUpdateRequired(ws, msg);
+        break;
+      }
+
       // ── Criar sala ──
       case 'create-room': {
+        if (rejectIfUpdateRequired(ws, msg)) return;
         if (rooms.size >= MAX_ROOMS) {
           send(ws, { type: 'error', message: 'Limite de salas atingido.' });
           return;
@@ -317,7 +409,7 @@ wss.on('connection', (ws) => {
         removeFromRoom(peer);
 
         const code = generateCode();
-        peer.isDesktop = readIsDesktop(msg.isDesktop);
+        applyClientType(ws, peer, msg);
         peer.roomCode = code;
         assignIdentity(peer, msg, null);
 
@@ -352,6 +444,7 @@ wss.on('connection', (ws) => {
 
       // ── Entrar na sala ──
       case 'join-room': {
+        if (rejectIfUpdateRequired(ws, msg)) return;
         const code = (msg.code || '').toUpperCase().trim();
         let room = rooms.get(code);
         if (!room && discordStore) {
@@ -383,7 +476,7 @@ wss.on('connection', (ws) => {
         removeFromRoom(peer);
 
         assignIdentity(peer, msg, discordProfile);
-        peer.isDesktop = readIsDesktop(msg.isDesktop);
+        applyClientType(ws, peer, msg);
         peer.roomCode = code;
         room.peers.set(peerId, peer);
         const arrival = announceArrival(room, peer);
@@ -581,12 +674,14 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     removeFromRoom(peer);
     peers.delete(ws);
+    broadcastPresenceStats();
     console.log(`[peer] desconectado: ${peerId}`);
   });
 
   ws.on('error', () => {
     removeFromRoom(peer);
     peers.delete(ws);
+    broadcastPresenceStats();
   });
 });
 

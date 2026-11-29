@@ -1,4 +1,5 @@
 import type { ClientMessage, ServerMessage } from './types';
+import { isTauriDesktop } from './utils';
 
 type MessageHandler = (msg: ServerMessage) => void;
 
@@ -6,10 +7,12 @@ export class SignalingClient {
   private ws: WebSocket | null = null;
   private url: string;
   private handlers = new Set<MessageHandler>();
+  private statusHandlers = new Set<(connected: boolean) => void>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect = false;
   private _connected = false;
+  private pendingConnect: { resolve: () => void; reject: (err: Error) => void } | null = null;
 
   constructor(url: string) {
     this.url = url;
@@ -26,10 +29,13 @@ export class SignalingClient {
         return;
       }
 
+      this.pendingConnect = { resolve, reject };
+
       try {
         this.ws = new WebSocket(this.url);
       } catch (err) {
-        reject(err);
+        this.pendingConnect = null;
+        reject(err instanceof Error ? err : new Error('Falha ao conectar ao servidor'));
         return;
       }
 
@@ -37,6 +43,9 @@ export class SignalingClient {
         this._connected = true;
         this.shouldReconnect = true;
         this.startHeartbeat();
+        this.send(this.helloMessage());
+        this.emitStatus(true);
+        this.pendingConnect = null;
         resolve();
       };
 
@@ -54,6 +63,7 @@ export class SignalingClient {
       this.ws.onclose = () => {
         this._connected = false;
         this.stopHeartbeat();
+        this.emitStatus(false);
         if (this.shouldReconnect) {
           this.scheduleReconnect();
         }
@@ -61,6 +71,7 @@ export class SignalingClient {
 
       this.ws.onerror = () => {
         if (!this._connected) {
+          this.pendingConnect = null;
           reject(new Error('Falha ao conectar ao servidor'));
         }
       };
@@ -74,11 +85,20 @@ export class SignalingClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
-    }
+    const pending = this.pendingConnect;
+    this.pendingConnect = null;
+    const socket = this.ws;
+    this.ws = null;
     this._connected = false;
+    if (socket) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      socket.close();
+    }
+    this.emitStatus(false);
+    pending?.reject(new Error('conexão encerrada'));
   }
 
   send(msg: ClientMessage) {
@@ -90,6 +110,25 @@ export class SignalingClient {
   onMessage(handler: MessageHandler): () => void {
     this.handlers.add(handler);
     return () => this.handlers.delete(handler);
+  }
+
+  onStatus(handler: (connected: boolean) => void): () => void {
+    this.statusHandlers.add(handler);
+    return () => this.statusHandlers.delete(handler);
+  }
+
+  private emitStatus(connected: boolean) {
+    for (const handler of this.statusHandlers) handler(connected);
+  }
+
+  private helloMessage(): ClientMessage {
+    const desktop = isTauriDesktop();
+    return {
+      type: 'hello',
+      clientType: desktop ? 'desktop' : 'web',
+      clientVersion: __DESKTOP_VERSION__,
+      isDesktop: desktop,
+    };
   }
 
   private startHeartbeat() {

@@ -97,6 +97,8 @@ interface RoomProps {
   hideDiscordActivity?: boolean;
   /** Handshake do pipe local já concluído. Sem isto o interruptor fica fora da barra. */
   discordConnected?: boolean;
+  /** Discord elevado e o app ainda sem privilégio. */
+  discordAdminRestart?: boolean;
   onHideDiscordActivity?: (hidden: boolean) => void;
 }
 
@@ -149,6 +151,7 @@ export default function Room({
   desktopCapture = false,
   hideDiscordActivity = false,
   discordConnected = false,
+  discordAdminRestart = false,
   onHideDiscordActivity,
 }: RoomProps) {
   const [mouseInactive, setMouseInactive] = useState(false);
@@ -474,6 +477,7 @@ export default function Room({
           nickname={nickname}
           onClose={() => setShowSettings(false)}
           showDiscordHide={discordConnected}
+          discordAdminRestart={discordAdminRestart}
           onSave={(settings) => onHideDiscordActivity?.(settings.hideDiscordActivity)}
         />
       )}
@@ -708,6 +712,7 @@ export default function Room({
           onDismissDesktopHint={() => setDesktopHintDismissed(true)}
           hideDiscordActivity={hideDiscordActivity}
           onHideDiscordActivity={discordConnected ? onHideDiscordActivity : undefined}
+          discordAdminRestart={discordAdminRestart}
         />
       </div>
 

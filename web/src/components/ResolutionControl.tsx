@@ -10,6 +10,13 @@ const DETAIL: Record<StreamResolution, { label: string; badge: string; desc: str
   '480': { label: 'SD', badge: '480p', desc: 'Conexão lenta' },
 };
 
+/** Mesmas opções do seletor do app: 720p, 1080p e o tamanho original da fonte. */
+const DESKTOP_CHOICES: { value: StreamResolution; label: string; badge: string; desc: string }[] = [
+  { value: '720', label: '720p', badge: 'HD', desc: 'Mais leve' },
+  { value: '1080', label: '1080p', badge: 'Full HD', desc: 'Recomendado' },
+  { value: '2160', label: 'Nativa', badge: 'Original', desc: 'Tamanho da fonte' },
+];
+
 /** Largura×altura, sem a taxa de quadros que o texto da captura às vezes cola no fim. */
 export function measuredSizeLabel(measured: string | null): string | null {
   if (!measured) return null;
@@ -28,6 +35,8 @@ interface ResolutionControlProps {
   onSelect: (resolution: StreamResolution) => void;
   /** Sem relay desktop, 1080p e 4K ficam fora do preset. */
   qualityLimited?: boolean;
+  /** App: 720p, 1080p e Nativa, como no seletor de compartilhar. */
+  desktop?: boolean;
 }
 
 /**
@@ -43,10 +52,13 @@ export default function ResolutionControl({
   busy,
   onSelect,
   qualityLimited = false,
+  desktop = false,
 }: ResolutionControlProps) {
-  const choices = qualityLimited
-    ? RESOLUTIONS.filter((item) => item.value === '720' || item.value === '480')
-    : RESOLUTIONS;
+  const choices = desktop
+    ? DESKTOP_CHOICES
+    : qualityLimited
+      ? RESOLUTIONS.filter((item) => item.value === '720' || item.value === '480')
+      : RESOLUTIONS;
   const size = measuredSizeLabel(measured);
   return (
     <div className="flex flex-col gap-2">
@@ -62,9 +74,11 @@ export default function ResolutionControl({
           {busy ? 'Aplicando…' : size}
         </span>
       </div>
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className={`grid gap-2.5 ${desktop ? 'grid-cols-3' : 'grid-cols-2'}`}>
         {choices.map((item) => {
-          const detail = DETAIL[item.value];
+          const detail = desktop
+            ? DESKTOP_CHOICES.find((choice) => choice.value === item.value) ?? DETAIL[item.value]
+            : DETAIL[item.value];
           const active = item.value === resolution;
           return (
             <button
