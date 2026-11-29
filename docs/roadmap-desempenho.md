@@ -1,5 +1,7 @@
 # Roadmap de desempenho do app desktop (jogos)
 
+> **Missão:** projeto open source e gratuito, laboratório de um algoritmo de transmissão entre várias pessoas **sem infraestrutura paga**, com qualidade de vídeo e áudio para todos que assistem. A capacidade vem dos participantes; o servidor só faz sinalização. Por isso o relay P2P (fase 3b) é o coração do projeto, e SFU em servidor está fora do escopo.
+
 Objetivo: transmitir jogos com qualidade para quem assiste, sem pesar para quem transmite.
 Até o pipeline novo existir, o app desktop fica travado em **30 FPS** e **1080p no máximo**.
 
@@ -149,7 +151,7 @@ Escolher **um** caminho, do mais simples ao mais robusto:
 
 1. **Repasse RTP no navegador do relay.** O relay recebe o fluxo normal do host e, para cada filho, abre um `RTCPeerConnection` com uma track qualquer e um `RTCRtpScriptTransform` no sender que **substitui** os quadros pelos que chegaram do host. O filho recebe WebRTC padrão, sem `VideoDecoder`. Cuidados: alinhar keyframes, repassar PLI até o host, mesmo codec nos dois lados.
 2. **Relay nativo no Rust.** Com o WebRTC nativo da fase 3 (str0m ou webrtc-rs), cada app desktop vira um mini-SFU que repassa pacotes RTP sem tocar no vídeo. Se a fase 3 for feita, é o melhor custo-benefício.
-3. **SFU no servidor** (LiveKit ou mediasoup). Único caminho confiável para ~50 pessoas, incluindo a web. Custo de infraestrutura. É a fase 5.
+3. ~~SFU no servidor~~: **fora do escopo** (exige infraestrutura paga, contra a missão do projeto). Serve só como referência de comportamento a imitar no relay P2P.
 
 Em qualquer caminho:
 
@@ -185,9 +187,16 @@ Em qualquer caminho:
 
 **Critério de saída:** em 60 FPS, os mesmos critérios de carga da fase 3, com no máximo +50% de CPU em relação a 30 FPS.
 
-## Fase 5 (opcional): muitos espectadores
+## Fase 5: escala sem infraestrutura (o algoritmo do laboratório)
 
-Se as salas passarem de 5 ou 6 espectadores, o relay P2P vira gargalo. Um SFU (LiveKit ou mediasoup numa VPS) recebe um único fluxo com simulcast e replica. Só vale o custo se o tamanho das salas justificar.
+Com o relay de verdade funcionando (fase 3b), o objetivo é crescer a árvore P2P sem servidor de mídia:
+
+- [ ] Árvore com vários saltos, cada relay desktop repassando para 2 a 4 filhos conforme a capacidade medida.
+- [ ] Simulcast ou SVC no host (ex.: 1080p e 540p), e cada relay repassa a camada que o filho aguenta, sem re-codificar.
+- [ ] Espectadores web atrás de relays desktop (hoje vão sempre direto no host).
+- [ ] Reparo rápido: um relay que cai tem um substituto já escolhido, e os filhos trocam de pai sem tela preta (keyframe sob demanda).
+- [ ] Teto de saltos pelo atraso total medido, não por fórmula fixa.
+- [ ] Teste real com vídeo em salas de 10, 20 e 50 pessoas antes de anunciar qualquer número no README.
 
 ## Resumo
 
@@ -200,4 +209,4 @@ Se as salas passarem de 5 ou 6 espectadores, o relay P2P vira gargalo. Um SFU (L
 | 3 | Captura, encode em hardware e WebRTC no Rust | 4–8 sem | 1 e 2 |
 | 3b | Relay de verdade (repasse RTP, sem conexão direta) | 3–6 sem | 3 (ou 1, no caminho do navegador) |
 | 4 | 60 FPS automático | 2–3 sem | 3 |
-| 5 | SFU | variável | 3 |
+| 5 | Árvore P2P multi-salto com simulcast, sem servidor de mídia | variável | 3b |

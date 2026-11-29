@@ -1,5 +1,11 @@
 # AGENTS.md — Telinha do Botecao
 
+## Missao do Projeto
+Projeto **open source e totalmente gratuito**, que funciona como **laboratorio** para criar um algoritmo de transmissao entre varias pessoas **sem investir em infraestrutura**. O algoritmo precisa entregar **qualidade de video e audio para todos que estao assistindo**, sem pesar para quem transmite.
+- A capacidade vem dos proprios participantes (P2P, relays entre apps desktop), nao de servidores pagos. SFU, TURN pago ou VPS de midia estao fora do escopo; o servidor so faz sinalizacao (plano gratuito do Render).
+- Toda decisao de arquitetura deve ser medida (CPU e upload de quem transmite, FPS e qualidade de quem assiste) antes de ser anunciada no README.
+- Roadmap atual em `docs/roadmap-desempenho.md`.
+
 ## Visao Geral
 Compartilhador de tela P2P gratuito via WebRTC (sem cadastro).
 - **Frontend (`web/`):** React 18, TypeScript, Vite 6, Tailwind CSS 3 + Material Design 3 tokens.
