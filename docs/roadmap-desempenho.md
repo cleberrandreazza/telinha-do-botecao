@@ -4,6 +4,7 @@
 
 Objetivo: transmitir jogos com qualidade para quem assiste, sem pesar para quem transmite.
 Até o pipeline novo existir, o app desktop fica travado em **30 FPS** e **1080p no máximo**.
+A versão web tem metas próprias e mais modestas para quem transmite (ver "Web e desktop: tratamentos diferentes").
 
 Cada fase entrega valor sozinha e só destrava a próxima quando bate o critério de saída medido.
 Regras do `AGENTS.md` continuam valendo em todas as fases:
@@ -65,6 +66,26 @@ O que mudou em relação à ordem anterior:
 - **O envio automático (R2–R5) desceu para o sprint 3**: com a bancada, o projeto depende menos de usuários para descobrir problemas, e o formato precisa estar fechado antes.
 - **Fase 1 dividida em 1a e 1b**: o encoder é rápido e de alto impacto; a captura dá mais trabalho.
 - **3 ou 3b primeiro passa a ser decisão por dado**, não por plano.
+
+## Web e desktop: tratamentos diferentes
+
+A versão web **não precisa** entregar a mesma performance do app desktop para quem transmite. Cada plataforma tem um papel:
+
+| | App desktop (Tauri) | Web (navegador) |
+|---|---|---|
+| Papel | Plataforma de desempenho: jogos, várias pessoas, relay | Porta de entrada: abrir o link e usar, sem instalar |
+| Transmitir | Meta das fases 1 a 5: 1080p30 sólido, depois 60 FPS automático | Presets limitados (`clampWebPreset`, `desktopPrompt.ts:74`), `getDisplayMedia` do navegador, sem promessa de jogo pesado. Sugerir o app (`DesktopAppPrompt`) quando a pessoa quer mais |
+| Assistir | Pode virar relay (fase 3b) | **Precisa receber boa qualidade**: a missão vale para todos que assistem. Nunca vira relay; na fase 5, recebe de relays desktop |
+| Captura e encode | WGC nativo, encode em hardware, WebRTC no Rust (fase 3) | O que o navegador oferecer |
+| Relay | Sim (fase 3b) | Não |
+
+Regras para todas as fases:
+
+- [ ] Toda mudança pensada para o desktop fica atrás de `isTauriDesktop()` e **não pode piorar a web**. A web roda os mesmos testes (`npm test`, `npm run build`) e entra na bancada (T2) como caso próprio.
+- [ ] Parâmetros podem ser diferentes por plataforma: codec preferido, bitrate, `degradationPreference`, limites do ABR. Na web, priorizar o que funciona em todos os navegadores (Chrome, Edge, Firefox, Safari).
+- [ ] Os relatórios marcam a plataforma (fase R1), e as metas e os critérios de saída são medidos **separadamente** para web e desktop. Um número do app nunca vale como número da web no README, e o contrário também.
+- [ ] Correções que valem para os dois, como a do ABR (fase 0c), entram nos dois e são medidas nos dois.
+- [ ] Na web, o esforço vai para estabilidade e compatibilidade (não travar, não quebrar o áudio, avisar com clareza o limite), não para espremer desempenho.
 
 ## Diagnóstico atual (por que jogo pesa)
 
