@@ -1,0 +1,73 @@
+# Espectador-robô para uma sala DESCARTÁVEL e sem senha.
+# Não dispare contra uma sala em uso: o repositório é público, o código entra
+# mascarado no log e os JSON ficam 7 dias como artefato. O bot não envia senha.
+
+name: Espectador-robô
+
+on:
+  workflow_dispatch:
+    inputs:
+      sala:
+        description: Código da sala descartável (sem senha)
+        required: true
+        type: string
+      viewers:
+        description: Espectadores em abas independentes
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+      minutos:
+        description: Minutos assistindo (inteiro de 1 a 60)
+        required: true
+        default: "2"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  assistir:
+    name: Assistir e exportar
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(inputs.minutos) + 20 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/viewer-bot/package-lock.json
+
+      - name: Dependências do espectador
+        run: npm ci --prefix scripts/viewer-bot
+
+      - name: Chromium
+        run: npm exec --prefix scripts/viewer-bot -- playwright install --with-deps chromium
+
+      - name: Mascarar a sala
+        env:
+          VIEWER_BOT_SALA: ${{ inputs.sala }}
+        run: node -e "console.log('::add-mask::' + process.env.VIEWER_BOT_SALA)"
+
+      - name: Assistir
+        env:
+          VIEWER_BOT_SALA: ${{ inputs.sala }}
+          VIEWER_BOT_VIEWERS: ${{ inputs.viewers }}
+          VIEWER_BOT_MINUTOS: ${{ inputs.minutos }}
+        run: node scripts/viewer-bot/viewer-bot.mjs
+
+      - name: Relatórios
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewer-reports
+          path: reports/
+          retention-days: 7
+          if-no-files-found: warn
