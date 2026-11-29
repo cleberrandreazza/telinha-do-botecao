@@ -59,6 +59,10 @@ test('o mesmo tamanho atualiza a textura com texSubImage2D e desenha o quad', ()
   assert.equal(draws.length, 2);
   assert.deepEqual(draws[0]?.args, [gl.TRIANGLE_STRIP, 0, 4]);
   assert.equal(canvas.width, 2);
+  calls.length = 0;
+  assert.equal(drawer.repeat(), true);
+  assert.equal(calls.filter((call) => call.name === 'drawArrays').length, 1);
+  assert.equal(calls.filter((call) => call.name === 'texImage2D').length, 0);
 });
 
 test('mudar a resolução volta a alocar a textura com texImage2D', () => {

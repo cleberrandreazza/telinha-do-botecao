@@ -1,5 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { createFrameDrawer } from './nativeFrameSurface.ts';
+import {
+  bindNativeRepeat,
+  closeNativePipeline,
+  currentRepeatHoldMs,
+  noteDraw,
+  noteRepeat,
+  openNativePipeline,
+  patchNativePipeline,
+} from './nativePipeline.ts';
 import type { StreamConfig } from './webrtc';
 
 export interface CaptureSource {
@@ -147,23 +156,65 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
 
   const videoLink = connectSocket(session.videoUrl);
   const videoSocket = videoLink.socket;
+  openNativePipeline(session.sessionId);
+  let lastRealAt = 0;
+  const requestVideoFrame = () => {
+    const requester = videoTrack as CanvasCaptureMediaStreamTrack;
+    if (typeof requester.requestFrame === 'function') requester.requestFrame();
+  };
   const draw = (bytes: Uint8Array) => {
     try {
       const frame = readRgbaFrame(bytes);
       if (!frame) return;
+      const started = performance.now();
       surface.draw(frame.width, frame.height, frame.pixels);
-      const requester = videoTrack as CanvasCaptureMediaStreamTrack;
-      if (typeof requester.requestFrame === 'function') requester.requestFrame();
+      noteDraw(performance.now() - started);
+      lastRealAt = performance.now();
+      requestVideoFrame();
     } finally {
       if (videoSocket.readyState === WebSocket.OPEN) videoSocket.send(new Uint8Array([1]));
     }
   };
+  const publishLast = () => {
+    if (!surface.repeat()) return;
+    requestVideoFrame();
+    noteRepeat();
+  };
+  bindNativeRepeat(publishLast);
+  const period = Math.max(1000 / fps, 16);
+  const repeatTimer = window.setInterval(() => {
+    const hold = currentRepeatHoldMs(period);
+    if (performance.now() - lastRealAt < hold) return;
+    publishLast();
+  }, period);
+  const statsTimer = window.setInterval(() => {
+    void invoke<RustCaptureStats>('native_capture_stats', { sessionId: session.sessionId })
+      .then((stats) => {
+        patchNativePipeline({
+          arrived: stats.arrived,
+          droppedInflight: stats.droppedInflight,
+          droppedBudget: stats.droppedBudget,
+          droppedPool: stats.droppedPool,
+          sent: stats.sent,
+          ackWaitMs: stats.ackWaitMs,
+          reopened: stats.reopened,
+        });
+      })
+      .catch(() => {});
+  }, 1000);
   videoSocket.addEventListener('message', (event) => {
     const bytes = asBytes(event.data);
     if (bytes) draw(bytes);
     else if (videoSocket.readyState === WebSocket.OPEN) videoSocket.send(new Uint8Array([1]));
   });
-  await videoLink.opened;
+  try {
+    await videoLink.opened;
+  } catch (error) {
+    window.clearInterval(repeatTimer);
+    window.clearInterval(statsTimer);
+    closeNativePipeline();
+    throw error;
+  }
 
   let audioCtx: AudioContext | null = null;
   let destination: MediaStreamAudioDestinationNode | null = null;
@@ -189,6 +240,9 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
   const shutdown = () => {
     if (closed) return;
     closed = true;
+    window.clearInterval(repeatTimer);
+    window.clearInterval(statsTimer);
+    closeNativePipeline();
     try { videoSocket.close(); } catch { /* já fechado */ }
     try { audioSocket?.close(); } catch { /* já fechado */ }
     void audioCtx?.close().catch(() => {});
@@ -211,6 +265,16 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
     tracks.push(audioTrack);
   }
   return new MediaStream(tracks);
+}
+
+interface RustCaptureStats {
+  arrived: number;
+  droppedInflight: number;
+  droppedBudget: number;
+  droppedPool: number;
+  sent: number;
+  ackWaitMs: number | null;
+  reopened: number;
 }
 
 function connectSocket(url: string): { socket: WebSocket; opened: Promise<void> } {

@@ -1,3 +1,4 @@
+import { readNativePipeline, type NativePipelineStats } from '../nativePipeline.ts';
 import { isTauriDesktop } from '../utils.ts';
 import { classifyAudio } from './audio.ts';
 import { resolutionFacts, type CaptureProbe, type EncoderProbe, type ResolutionFacts } from './resolution.ts';
@@ -49,6 +50,8 @@ export interface DiagnosticReport {
   audioDiagnosis: AudioDiagnosis | null;
   capture: CaptureProbe | null;
   encoder: EncoderProbe | null;
+  /** Contadores da captura do app. null no navegador e antes da primeira sessão nativa. */
+  nativePipeline: NativePipelineStats | null;
   resolution: ResolutionFacts;
   ice: {
     route: string;
@@ -145,6 +148,7 @@ export function buildReport(input: {
     audioDiagnosis: latest?.audio ? classifyAudio(latest.audio, latest.timestamp) : null,
     capture: input.capture ?? null,
     encoder: input.encoder ?? null,
+    nativePipeline: readNativePipeline(),
     resolution: resolutionFacts(input.capture ?? null, latest),
     ice: latest ? {
       route: latest.network.route,

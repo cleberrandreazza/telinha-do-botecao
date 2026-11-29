@@ -246,5 +246,6 @@ function finite(value: unknown): number | null {
 
 function leadSeconds(frame: CompositorFrameInfo | null): number | null {
   if (!frame || frame.expectedDisplayTime === null || frame.presentationTime === null) return null;
-  return frame.expectedDisplayTime - frame.presentationTime;
+  // expectedDisplayTime e presentationTime são DOMHighResTimeStamp, em milissegundos.
+  return (frame.expectedDisplayTime - frame.presentationTime) / 1000;
 }

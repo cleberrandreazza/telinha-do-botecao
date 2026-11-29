@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { equal, ok } from 'node:assert/strict';
+import { deepEqual, equal, ok } from 'node:assert/strict';
 import { AdaptiveBitrateController, evaluateAbr, initialAbrState, outboundFpsForAbr, senderMinBitrate } from './abr.ts';
 import { classifyDiagnosis, diagnosisSummary } from './classify.ts';
 import { detectEvents } from './events.ts';
@@ -469,17 +469,24 @@ test('ABR usa FPS outbound, trata zero e ignora métrica ausente', () => {
   equal(unavailable.reason, 'unavailable');
   equal(unavailable.state.lowFpsCount, 0);
 
-  state = evaluateAbr(state, 0).state;
-  state = evaluateAbr(state, 0).state;
-  const third = evaluateAbr(state, 0);
+  const stalled = evaluateAbr(state, 0);
+  equal(stalled.action, 'hold');
+  equal(stalled.reason, 'capture-stall');
+  equal(stalled.state.currentMaxBitrate, 1_000_000);
+  equal(stalled.state.lowFpsCount, 0);
+
+  state = initialAbrState(30, 1_000_000);
+  state = evaluateAbr(state, 4).state;
+  state = evaluateAbr(state, 4).state;
+  const third = evaluateAbr(state, 4);
   equal(third.action, 'hold');
   equal(third.reason, 'low-fps');
   state = third.state;
-  state = evaluateAbr(state, 0).state;
-  const fifth = evaluateAbr(state, 0);
+  state = evaluateAbr(state, 4).state;
+  const fifth = evaluateAbr(state, 4);
   equal(fifth.action, 'decrease');
   equal(fifth.nextBitrate, 700_000);
-  equal(fifth.fps, 0);
+  equal(fifth.fps, 4);
 
   const mixed = sample({
     timestamp: 1,
@@ -495,7 +502,10 @@ test('ABR usa FPS outbound, trata zero e ignora métrica ausente', () => {
     30,
     1_000_000,
   );
-  const low = sample({ timestamp: 0, role: 'sender', outbound: outbound({ encodedFps: 0 }) });
+  const stopped = sample({ timestamp: 0, role: 'sender', outbound: outbound({ encodedFps: 0 }) });
+  for (let i = 0; i < 10; i += 1) controller.onSample({ ...stopped, timestamp: i });
+  equal(applied.length, 0);
+  const low = sample({ timestamp: 0, role: 'sender', outbound: outbound({ encodedFps: 4 }) });
   for (let i = 0; i < 9; i += 1) controller.onSample({ ...low, timestamp: i });
   equal(applied.length, 0);
   controller.onSample({ ...low, timestamp: 9 });
@@ -712,7 +722,7 @@ test('reprodução distingue aba visível, oculta, pausa, descartes e APIs ausen
   const slow = fakeVideo();
   const delay = new PlaybackMonitor(slow, () => {}, 60_000, visible);
   delay.start();
-  slow.emit(100, 1, { processingDuration: 0.08, expectedDisplayTime: 100.12, presentationTime: 100 });
+  slow.emit(100, 1, { processingDuration: 0.08, expectedDisplayTime: 100120, presentationTime: 100000 });
   const late = delay.collect();
   equal(late.stall, 'composition-delay');
   equal(late.freezeSuspected, false);
@@ -870,6 +880,31 @@ function fakeVideo(): PlaybackVideo & {
   };
   return video;
 }
+
+test('carga: origem parada sem limite de banda segura o teto', () => {
+  const replay = (fps: number, reason: string | null = 'none') => {
+    let state = initialAbrState(30, 8_000_000);
+    const cuts: number[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const decision = evaluateAbr(state, fps, reason);
+      if (decision.action === 'decrease') cuts.push(decision.nextBitrate);
+      state = decision.state;
+    }
+    return { cuts, ceiling: state.currentMaxBitrate };
+  };
+
+  const stalled = replay(0);
+  deepEqual(stalled.cuts, []);
+  equal(stalled.ceiling, 8_000_000);
+
+  const sparse = replay(4);
+  deepEqual(sparse.cuts, [5_600_000, 3_920_000, 2_744_000, 2_000_000]);
+  equal(sparse.ceiling, 2_000_000);
+
+  const stalledBand = replay(0, 'bandwidth');
+  deepEqual(stalledBand.cuts, [5_600_000, 3_920_000, 2_744_000, 2_000_000]);
+  equal(stalledBand.ceiling, 2_000_000);
+});
 
 test('o app sugere telinha-stats com horário seguro para o nome do arquivo', () => {
   const name = statsExportFilename(new Date('2026-11-28T11:50:00.123Z'));

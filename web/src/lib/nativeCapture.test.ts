@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readRgbaFrame, streamConfigForShare, targetHeightForQuality } from './nativeCapture.ts';
+import { repeatHoldMs } from './nativePipeline.ts';
+
+test('sem espectador a repetição espera 250 ms', () => {
+  assert.equal(repeatHoldMs(0, 33), 250);
+  assert.equal(repeatHoldMs(1, 33), 33);
+  assert.equal(repeatHoldMs(2, 16), 16);
+});
 
 test('qualidade nativa não pede redução de altura', () => {
   assert.equal(targetHeightForQuality('native'), 0);

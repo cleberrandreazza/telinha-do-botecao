@@ -19,6 +19,7 @@ import { configureAudioSenderParameters, configureOpusReceiverSdp, configureOpus
 import { assertScreenShareSupported, captureFrameRateConstraints, captureVideoConstraints, contentHintForSurface, orderVideoCodecs } from './screenShare';
 import { asLinkRole, linkKey, oppositeRole, parseLinkKey, type LinkRole } from './links';
 import { describeSwitchError, errorNameOf, replaceTrackOnSenders, type DisplaySource, type TrackSenderLike } from './sourceSwitch';
+import { noteNativeViewers, repeatNativeFrame } from './nativePipeline';
 import { resolutionScaleDownBy, scalesWithCanvas, SurfaceFramePump } from './windowUpscale';
 import type { ServerMessage, StreamInfo } from './types';
 import {
@@ -334,6 +335,7 @@ export class WebRTCManager {
       startSharing: () => {
         this.signal.send({ type: 'start-sharing' });
         this.timeline.transmissionStarted();
+        this.syncNativePace();
       },
     });
     return this.localStream ?? stream;
@@ -869,6 +871,7 @@ export class WebRTCManager {
    */
   private async createOfferForViewer(viewerId: string) {
     if (!this.localStream) return;
+    repeatNativeFrame();
 
     const pc = this.createPeerConnection(viewerId, 'sender');
     const key = linkKey('sender', viewerId);
@@ -1175,6 +1178,7 @@ export class WebRTCManager {
     });
     monitor.start();
     this.timeline.setViewerCount(this.activeViewerCount());
+    if (role === 'sender') this.syncNativePace();
     this.timeline.peerConnectionCreated(monitor.connectionId);
     if (replaced) {
       this.timeline.reconnected(monitor.connectionId);
@@ -1376,6 +1380,10 @@ export class WebRTCManager {
     return null;
   }
 
+  private syncNativePace() {
+    noteNativeViewers(this.localStream ? this.activeViewerCount() : 0);
+  }
+
   private activeViewerCount(): number {
     let count = 0;
     for (const monitor of this.monitors.values()) {
@@ -1422,6 +1430,7 @@ export class WebRTCManager {
     this.bindCaptureTrack(videoTrack, prepared.surface === 'unknown' ? null : prepared.surface);
     this.signal.send({ type: 'start-sharing' });
     this.timeline.transmissionStarted();
+    this.syncNativePace();
     return stream;
   }
 
@@ -1695,7 +1704,10 @@ export class WebRTCManager {
       this.encoderProbes.delete(monitor.connectionId);
       monitor.stop();
       this.monitors.delete(key);
-      if (cause === 'leave') this.timeline.setViewerCount(this.activeViewerCount());
+      if (cause === 'leave') {
+        this.timeline.setViewerCount(this.activeViewerCount());
+        if (parsed?.role === 'sender') this.syncNativePace();
+      }
       this.timeline.connectionClosed(monitor.connectionId);
       if (cause === 'leave' && monitor.role === 'sender') {
         this.timeline.viewerDisconnected(monitor.connectionId);

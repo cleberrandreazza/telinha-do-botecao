@@ -5,8 +5,9 @@
 //! pelo Windows Graphics Capture. O quadro ao vivo vem do
 //! Windows Graphics Capture (Direct3D11) em BGRA8, com cabeçalho de largura e
 //! altura, num WebSocket local. A troca de R e B fica no shader. Só existe um
-//! quadro em voo: se o frontend ainda não confirmou o anterior, o novo é
-//! descartado. O áudio vai noutro WebSocket, já em 48 kHz estéreo.
+//! quadro em voo. O que ainda não foi enviado é trocado pelo mais novo. A
+//! confirmação da página espera no máximo um quadro, não 250 ms. O áudio vai
+//! noutro WebSocket, já em 48 kHz estéreo.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -37,7 +38,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible,
+    IsWindow, IsWindowVisible,
 };
 
 use crate::loopback;
@@ -99,6 +100,143 @@ struct Session {
     stop: Arc<StopFlag>,
     shutdown: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    stats: Arc<CaptureStats>,
+    pace_us: Arc<AtomicU64>,
+    live_pace_us: u64,
+}
+
+/// Sem espectador o quadro segue saindo, só que devagar, para a imagem não ficar velha.
+const IDLE_PACE_US: u64 = 250_000;
+
+fn pace_for_viewers(live_us: u64, viewers: u32) -> u64 {
+    if viewers == 0 { IDLE_PACE_US } else { live_us.max(1_000) }
+}
+
+/// Contadores da captura nativa. Um campo sem amostra fica ausente no JSON, nunca zero emprestado.
+struct CaptureStats {
+    arrived: AtomicU64,
+    dropped_inflight: AtomicU64,
+    dropped_budget: AtomicU64,
+    dropped_pool: AtomicU64,
+    sent: AtomicU64,
+    ack_wait_us: AtomicU64,
+    ack_samples: AtomicU64,
+    reopened: AtomicU64,
+}
+
+impl CaptureStats {
+    fn new() -> Self {
+        Self {
+            arrived: AtomicU64::new(0),
+            dropped_inflight: AtomicU64::new(0),
+            dropped_budget: AtomicU64::new(0),
+            dropped_pool: AtomicU64::new(0),
+            sent: AtomicU64::new(0),
+            ack_wait_us: AtomicU64::new(0),
+            ack_samples: AtomicU64::new(0),
+            reopened: AtomicU64::new(0),
+        }
+    }
+
+    fn snapshot(&self) -> CaptureStatsDto {
+        let samples = self.ack_samples.load(Ordering::Relaxed);
+        let ack_wait_ms = if samples == 0 {
+            None
+        } else {
+            let waited = self.ack_wait_us.load(Ordering::Relaxed);
+            Some(waited as f64 / samples as f64 / 1000.0)
+        };
+        CaptureStatsDto {
+            arrived: self.arrived.load(Ordering::Relaxed),
+            dropped_inflight: self.dropped_inflight.load(Ordering::Relaxed),
+            dropped_budget: self.dropped_budget.load(Ordering::Relaxed),
+            dropped_pool: self.dropped_pool.load(Ordering::Relaxed),
+            sent: self.sent.load(Ordering::Relaxed),
+            ack_wait_ms,
+            reopened: self.reopened.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureStatsDto {
+    pub arrived: u64,
+    pub dropped_inflight: u64,
+    pub dropped_budget: u64,
+    pub dropped_pool: u64,
+    pub sent: u64,
+    pub ack_wait_ms: Option<f64>,
+    pub reopened: u64,
+}
+
+/// Um buffer livre. O socket devolve o mesmo vetor; reabrir a captura não perde o canal.
+struct FramePool {
+    slots: Mutex<Vec<Vec<u8>>>,
+}
+
+impl FramePool {
+    fn with_two_buffers() -> Self {
+        Self {
+            slots: Mutex::new(vec![Vec::new(), Vec::new()]),
+        }
+    }
+
+    fn take(&self) -> Option<Vec<u8>> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .pop()
+    }
+
+    fn give(&self, buffer: Vec<u8>) {
+        let mut slots = self.slots.lock().unwrap_or_else(|err| err.into_inner());
+        if slots.len() < 2 {
+            slots.push(buffer);
+        }
+    }
+
+    fn ensure_one(&self) {
+        let mut slots = self.slots.lock().unwrap_or_else(|err| err.into_inner());
+        if slots.is_empty() {
+            slots.push(Vec::new());
+        }
+    }
+}
+
+/// O socket envia um quadro. Outro pode esperar, e um mais novo substitui esse.
+struct FrameQueue {
+    pending: Mutex<Option<Vec<u8>>>,
+    wake: SyncSender<()>,
+}
+
+impl FrameQueue {
+    fn publish(&self, packet: Vec<u8>) -> Result<Option<Vec<u8>>, ()> {
+        let previous = {
+            let mut slot = self.pending.lock().unwrap_or_else(|err| err.into_inner());
+            slot.replace(packet)
+        };
+        match self.wake.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(())) => Ok(previous),
+            Err(TrySendError::Disconnected(())) => Err(()),
+        }
+    }
+
+    fn take(&self) -> Option<Vec<u8>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+    }
+}
+
+fn raise_thread_priority() {
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
 }
 
 pub struct CaptureHost {
@@ -132,11 +270,16 @@ impl CaptureHost {
             .parse()
             .map_err(|_| "Identificador da fonte inválido.".to_string())?;
         let fps = fps.clamp(1, 60);
+        let live_pace_us = (1_000_000 / u64::from(fps)).max(1_000);
+        let pace_us = Arc::new(AtomicU64::new(live_pace_us));
         let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let stop = Arc::new(StopFlag::new());
+        let stats = Arc::new(CaptureStats::new());
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel();
         let stop_thread = Arc::clone(&stop);
+        let stats_thread = Arc::clone(&stats);
+        let pace_thread = Arc::clone(&pace_us);
         let thread = std::thread::Builder::new()
             .name("telinha-capture".into())
             .spawn(move || {
@@ -149,6 +292,8 @@ impl CaptureHost {
                     stop_thread,
                     shutdown_rx,
                     ready_tx,
+                    stats_thread,
+                    pace_thread,
                 );
             })
             .map_err(|err| err.to_string())?;
@@ -181,6 +326,9 @@ impl CaptureHost {
                 stop,
                 shutdown: Some(shutdown_tx),
                 thread: Some(thread),
+                stats,
+                pace_us,
+                live_pace_us,
             },
         );
         Ok(CaptureSessionInfo {
@@ -197,6 +345,22 @@ impl CaptureHost {
             height: ready.height,
             audio: ready.audio,
         })
+    }
+
+    fn set_viewers(&self, session_id: u64, viewers: u32) -> Result<(), String> {
+        let sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        let session = sessions
+            .get(&session_id)
+            .ok_or_else(|| "Sessão de captura encerrada.".to_string())?;
+        session
+            .pace_us
+            .store(pace_for_viewers(session.live_pace_us, viewers), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn stats(&self, session_id: u64) -> Option<CaptureStatsDto> {
+        let sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        sessions.get(&session_id).map(|session| session.stats.snapshot())
     }
 
     fn detach(&self, session_id: u64) -> Option<Session> {
@@ -228,48 +392,86 @@ fn capture_thread(
     stop: Arc<StopFlag>,
     shutdown_rx: std::sync::mpsc::Receiver<()>,
     ready_tx: std::sync::mpsc::Sender<Result<ReadyFrame, String>>,
+    stats: Arc<CaptureStats>,
+    pace_us: Arc<AtomicU64>,
 ) {
-    let booted = match boot_capture(source_id, kind, target_height, fps, capture_audio, Arc::clone(&stop)) {
-        Ok(booted) => booted,
+    raise_thread_priority();
+    let mut runtime = match boot_capture(
+        source_id,
+        kind.clone(),
+        target_height,
+        fps,
+        capture_audio,
+        Arc::clone(&stop),
+        stats,
+        pace_us,
+    ) {
+        Ok(runtime) => runtime,
         Err(err) => {
             let _ = ready_tx.send(Err(err));
             return;
         }
     };
     let ready = ReadyFrame {
-        width: booted.width,
-        height: booted.height,
-        sample_rate: booted.sample_rate,
-        channels: booted.channels,
-        audio: booted.audio,
-        video_port: booted.video_port,
-        audio_port: booted.audio_port,
+        width: runtime.width,
+        height: runtime.height,
+        sample_rate: runtime.sample_rate,
+        channels: runtime.channels,
+        audio: runtime.audio,
+        video_port: runtime.video_port,
+        audio_port: runtime.audio_port,
     };
     if ready_tx.send(Ok(ready)).is_err() {
         release_side_threads(
             &stop,
-            Some(booted.control),
-            booted.audio_pump,
-            booted.video_thread,
-            booted.audio_thread,
+            runtime.control.take(),
+            runtime.audio_pump.take(),
+            runtime.video_thread.take(),
+            runtime.audio_thread.take(),
         );
         return;
     }
-    let _ = shutdown_rx.recv();
+    // A sessão fechada com a janela ainda viva reabre no máximo uma vez a cada 2 s.
+    loop {
+        match shutdown_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                if stop.requested() {
+                    break;
+                }
+                if !runtime.reopen.swap(false, Ordering::SeqCst) {
+                    continue;
+                }
+                if !source_still_open(&kind, source_id) {
+                    stop.request();
+                    break;
+                }
+                reopen_capture(&mut runtime, &kind, source_id);
+            }
+        }
+    }
     release_side_threads(
         &stop,
-        Some(booted.control),
-        booted.audio_pump,
-        booted.video_thread,
-        booted.audio_thread,
+        runtime.control.take(),
+        runtime.audio_pump.take(),
+        runtime.video_thread.take(),
+        runtime.audio_thread.take(),
     );
 }
 
 struct BootedCapture {
-    control: CaptureControl<LiveVideo, String>,
+    control: Option<CaptureControl<LiveVideo, String>>,
     audio_pump: Option<loopback::AudioPump>,
     video_thread: Option<JoinHandle<()>>,
     audio_thread: Option<JoinHandle<()>>,
+    frames: Arc<FrameQueue>,
+    pool: Arc<FramePool>,
+    inflight: Arc<AtomicBool>,
+    reopen: Arc<AtomicBool>,
+    stats: Arc<CaptureStats>,
+    pace_us: Arc<AtomicU64>,
+    target_height: u32,
+    stop: Arc<StopFlag>,
     width: u32,
     height: u32,
     sample_rate: u32,
@@ -281,12 +483,13 @@ struct BootedCapture {
 
 struct LiveFlags {
     target_height: u32,
-    frame_budget: Duration,
-    frames: SyncSender<Vec<u8>>,
-    free: Receiver<Vec<u8>>,
-    free_back: SyncSender<Vec<u8>>,
-    inflight: Arc<AtomicBool>,
+    frames: Arc<FrameQueue>,
+    pool: Arc<FramePool>,
     stop: Arc<AtomicBool>,
+    reopen: Arc<AtomicBool>,
+    stats: Arc<CaptureStats>,
+    pace_us: Arc<AtomicU64>,
+    start_announced: bool,
     ready: Mutex<Option<std::sync::mpsc::Sender<Result<(u32, u32), String>>>>,
 }
 
@@ -301,10 +504,12 @@ impl GraphicsCaptureApiHandler for LiveVideo {
     type Error = String;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        raise_thread_priority();
+        let announced = ctx.flags.start_announced;
         Ok(Self {
             flags: ctx.flags,
             last_sent: None,
-            announced: false,
+            announced,
         })
     }
 
@@ -313,28 +518,37 @@ impl GraphicsCaptureApiHandler for LiveVideo {
         frame: &mut Frame,
         capture_control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
+        self.flags.stats.arrived.fetch_add(1, Ordering::Relaxed);
         if self.flags.stop.load(Ordering::SeqCst) {
             capture_control.stop();
             return Ok(());
         }
         let now = Instant::now();
-        if self.inflight_or_early(now) {
+        if self.too_early(now) {
+            self.flags
+                .stats
+                .dropped_budget
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
-        let Ok(mut packet) = self.flags.free.try_recv() else {
+        let Some(mut packet) = self.flags.pool.take() else {
+            self.flags
+                .stats
+                .dropped_pool
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(());
         };
 
         let mut buffer = match frame.buffer() {
             Ok(buffer) => buffer,
             Err(err) => {
-                let _ = self.flags.free_back.try_send(packet);
+                self.flags.pool.give(packet);
                 return self.fail_frame(err.to_string());
             }
         };
         if buffer.color_format() != ColorFormat::Bgra8 {
             drop(buffer);
-            let _ = self.flags.free_back.try_send(packet);
+            self.flags.pool.give(packet);
             return self.fail_frame("Formato de cor da captura não é BGRA8.".into());
         }
         let width = buffer.width();
@@ -352,7 +566,7 @@ impl GraphicsCaptureApiHandler for LiveVideo {
         let (width, height) = match packed {
             Ok(size) => size,
             Err(err) => {
-                let _ = self.flags.free_back.try_send(packet);
+                self.flags.pool.give(packet);
                 return self.fail_frame(err);
             }
         };
@@ -361,38 +575,38 @@ impl GraphicsCaptureApiHandler for LiveVideo {
             self.announced = true;
             self.notify_ready(Ok((width, height)));
         }
-        self.flags.inflight.store(true, Ordering::Release);
-        match self.flags.frames.try_send(packet) {
-            Ok(()) => self.last_sent = Some(now),
-            Err(TrySendError::Full(packet)) => {
-                self.flags.inflight.store(false, Ordering::Release);
-                let _ = self.flags.free_back.try_send(packet);
+        match self.flags.frames.publish(packet) {
+            Ok(replaced) => {
+                self.last_sent = Some(now);
+                if let Some(previous) = replaced {
+                    self.flags
+                        .stats
+                        .dropped_inflight
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.flags.pool.give(previous);
+                }
             }
-            Err(TrySendError::Disconnected(packet)) => {
-                self.flags.inflight.store(false, Ordering::Release);
-                let _ = self.flags.free_back.try_send(packet);
-                capture_control.stop();
-            }
+            Err(()) => capture_control.stop(),
         }
         Ok(())
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
+        // Antes do primeiro quadro isso falha a sessão. Depois, a thread reabre se a janela seguir viva.
         self.notify_ready(Err("A janela de captura foi fechada.".into()));
+        self.flags.reopen.store(true, Ordering::SeqCst);
         Ok(())
     }
 }
 
 impl LiveVideo {
-    fn inflight_or_early(&self, now: Instant) -> bool {
-        if self.flags.inflight.load(Ordering::Acquire) {
-            return true;
-        }
+    fn too_early(&self, now: Instant) -> bool {
         let Some(last) = self.last_sent else {
             return false;
         };
         // Folga de 2 ms para um monitor a 60 Hz não cair para metade da taxa.
-        let budget = self.flags.frame_budget.saturating_sub(Duration::from_millis(2));
+        let pace_us = self.flags.pace_us.load(Ordering::Relaxed).max(1_000);
+        let budget = Duration::from_micros(pace_us).saturating_sub(Duration::from_millis(2));
         now.saturating_duration_since(last) < budget
     }
 
@@ -421,20 +635,40 @@ fn boot_capture(
     fps: u32,
     capture_audio: bool,
     stop: Arc<StopFlag>,
+    stats: Arc<CaptureStats>,
+    pace_us: Arc<AtomicU64>,
 ) -> Result<BootedCapture, String> {
     let (video_listener, video_port) = ws_local::bind()?;
     let audio_bound = if capture_audio { ws_local::bind().ok() } else { None };
 
-    let (frame_tx, frame_rx) = sync_channel::<Vec<u8>>(1);
-    let (free_tx, free_rx) = sync_channel::<Vec<u8>>(1);
-    let _ = free_tx.send(Vec::new());
+    let (wake_tx, wake_rx) = sync_channel::<()>(1);
+    let frames = Arc::new(FrameQueue {
+        pending: Mutex::new(None),
+        wake: wake_tx,
+    });
+    let pool = Arc::new(FramePool::with_two_buffers());
     let inflight = Arc::new(AtomicBool::new(false));
+    let reopen = Arc::new(AtomicBool::new(false));
+    let frame_budget = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
     let stop_video = Arc::clone(&stop);
     let inflight_video = Arc::clone(&inflight);
-    let free_for_socket = free_tx.clone();
+    let pool_video = Arc::clone(&pool);
+    let stats_video = Arc::clone(&stats);
+    let frames_video = Arc::clone(&frames);
     let video_thread = std::thread::Builder::new()
         .name("telinha-video-ws".into())
-        .spawn(move || video_socket(video_listener, frame_rx, free_for_socket, inflight_video, stop_video))
+        .spawn(move || {
+            video_socket(
+                video_listener,
+                wake_rx,
+                frames_video,
+                pool_video,
+                inflight_video,
+                stats_video,
+                frame_budget,
+                stop_video,
+            )
+        })
         .ok();
 
     let (audio_tx, audio_rx) = sync_channel::<Vec<f32>>(loopback::PCM_QUEUE);
@@ -458,49 +692,122 @@ fn boot_capture(
         None
     };
 
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let flags = LiveFlags {
-        target_height,
-        frame_budget: Duration::from_secs_f64(1.0 / f64::from(fps.max(1))),
-        frames: frame_tx,
-        free: free_rx,
-        free_back: free_tx,
-        inflight,
-        stop: stop.share(),
-        ready: Mutex::new(Some(ready_tx)),
-    };
-    let control = match open_graphics_capture(&kind, source_id, flags) {
-        Ok(control) => control,
-        Err(err) => {
-            release_side_threads(&stop, None, audio_pump, video_thread, audio_thread);
-            return Err(err);
-        }
-    };
-    let size = match ready_rx.recv_timeout(Duration::from_secs(8)) {
-        Ok(Ok(size)) => size,
-        Ok(Err(err)) => {
-            release_side_threads(&stop, Some(control), audio_pump, video_thread, audio_thread);
-            return Err(err);
-        }
-        Err(_) => {
-            release_side_threads(&stop, Some(control), audio_pump, video_thread, audio_thread);
-            return Err("A captura não devolveu o primeiro quadro.".into());
-        }
-    };
-    let audio_on = audio_pump.is_some();
-    Ok(BootedCapture {
-        control,
+    let mut runtime = BootedCapture {
+        control: None,
         audio_pump,
         video_thread,
         audio_thread,
-        width: size.0,
-        height: size.1,
-        sample_rate: if audio_on { 48_000 } else { 0 },
-        channels: if audio_on { 2 } else { 0 },
-        audio: audio_on,
+        frames,
+        pool,
+        inflight,
+        reopen,
+        stats,
+        pace_us,
+        target_height,
+        stop,
+        width: 0,
+        height: 0,
+        sample_rate: 0,
+        channels: 0,
+        audio: false,
         video_port,
-        audio_port: if audio_on { audio_port } else { 0 },
-    })
+        audio_port,
+    };
+    let (control, size) = match open_announced(&kind, source_id, &runtime) {
+        Ok(opened) => opened,
+        Err(err) => {
+            release_side_threads(
+                &runtime.stop,
+                None,
+                runtime.audio_pump.take(),
+                runtime.video_thread.take(),
+                runtime.audio_thread.take(),
+            );
+            return Err(err);
+        }
+    };
+    let audio_on = runtime.audio_pump.is_some();
+    runtime.control = Some(control);
+    runtime.width = size.0;
+    runtime.height = size.1;
+    runtime.sample_rate = if audio_on { 48_000 } else { 0 };
+    runtime.channels = if audio_on { 2 } else { 0 };
+    runtime.audio = audio_on;
+    runtime.audio_port = if audio_on { audio_port } else { 0 };
+    Ok(runtime)
+}
+
+fn open_announced(
+    kind: &str,
+    source_id: u32,
+    runtime: &BootedCapture,
+) -> Result<(CaptureControl<LiveVideo, String>, (u32, u32)), String> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let flags = live_flags(runtime, false, Some(ready_tx));
+    let control = match open_graphics_capture(kind, source_id, flags) {
+        Ok(control) => control,
+        Err(err) => return Err(err),
+    };
+    match ready_rx.recv_timeout(Duration::from_secs(8)) {
+        Ok(Ok(size)) => Ok((control, size)),
+        Ok(Err(err)) => {
+            if let Err(stop_err) = control.stop() {
+                eprintln!("[captura] encerrar WGC: {stop_err}");
+            }
+            Err(err)
+        }
+        Err(_) => {
+            if let Err(stop_err) = control.stop() {
+                eprintln!("[captura] encerrar WGC: {stop_err}");
+            }
+            Err("A captura não devolveu o primeiro quadro.".into())
+        }
+    }
+}
+
+fn reopen_capture(runtime: &mut BootedCapture, kind: &str, source_id: u32) {
+    if let Some(control) = runtime.control.take() {
+        if let Err(err) = control.stop() {
+            eprintln!("[captura] reabrir: {err}");
+        }
+    }
+    runtime.inflight.store(false, Ordering::Release);
+    runtime.pool.ensure_one();
+    match open_graphics_capture(kind, source_id, live_flags(runtime, true, None)) {
+        Ok(control) => {
+            runtime.control = Some(control);
+            runtime.stats.reopened.fetch_add(1, Ordering::Relaxed);
+        }
+        Err(err) => {
+            eprintln!("[captura] reabrir: {err}");
+            runtime.reopen.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+fn live_flags(
+    runtime: &BootedCapture,
+    start_announced: bool,
+    ready: Option<std::sync::mpsc::Sender<Result<(u32, u32), String>>>,
+) -> LiveFlags {
+    LiveFlags {
+        target_height: runtime.target_height,
+        frames: Arc::clone(&runtime.frames),
+        pool: Arc::clone(&runtime.pool),
+        stop: runtime.stop.share(),
+        reopen: Arc::clone(&runtime.reopen),
+        stats: Arc::clone(&runtime.stats),
+        pace_us: Arc::clone(&runtime.pace_us),
+        start_announced,
+        ready: Mutex::new(ready),
+    }
+}
+
+fn source_still_open(kind: &str, source_id: u32) -> bool {
+    if kind == "monitor" {
+        return find_monitor(source_id).is_ok();
+    }
+    unsafe { IsWindow(Some(HWND(handle_from_id(source_id)))).as_bool() }
 }
 
 fn open_graphics_capture(
@@ -599,28 +906,49 @@ fn release_side_threads(
 
 fn video_socket(
     listener: std::net::TcpListener,
-    frames: Receiver<Vec<u8>>,
-    free: SyncSender<Vec<u8>>,
+    wake: Receiver<()>,
+    frames: Arc<FrameQueue>,
+    pool: Arc<FramePool>,
     inflight: Arc<AtomicBool>,
+    stats: Arc<CaptureStats>,
+    frame_budget: Duration,
     stop: Arc<StopFlag>,
 ) {
+    raise_thread_priority();
     let Ok(mut stream) = ws_local::accept(&listener, &stop.share()) else {
         inflight.store(false, Ordering::Release);
         return;
     };
+    // Sem a confirmação, o próximo quadro sai no ritmo pedido. 250 ms prendia a origem em 4 fps.
+    let ack_wait = frame_budget.clamp(Duration::from_millis(8), Duration::from_millis(50));
+    let _ = stream.set_read_timeout(Some(ack_wait));
     while !stop.requested() {
-        let buffer = match frames.recv_timeout(Duration::from_millis(50)) {
-            Ok(buffer) => buffer,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+        let buffer = if let Some(buffer) = frames.take() {
+            buffer
+        } else {
+            match wake.recv_timeout(Duration::from_millis(50)) {
+                Ok(()) => match frames.take() {
+                    Some(buffer) => buffer,
+                    None => continue,
+                },
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
         };
+        while wake.try_recv().is_ok() {}
+        inflight.store(true, Ordering::Release);
         if ws_local::write_binary(&mut stream, &buffer).is_err() {
             inflight.store(false, Ordering::Release);
+            pool.give(buffer);
             break;
         }
-        // O frontend manda um byte depois do putImageData. Sem isso o quadro fica em voo.
+        stats.sent.fetch_add(1, Ordering::Relaxed);
+        let waited = Instant::now();
         let _ = ws_local::read_client(&mut stream);
-        let _ = free.send(buffer);
+        let micros = waited.elapsed().as_micros() as u64;
+        stats.ack_wait_us.fetch_add(micros, Ordering::Relaxed);
+        stats.ack_samples.fetch_add(1, Ordering::Relaxed);
+        pool.give(buffer);
         inflight.store(false, Ordering::Release);
     }
 }
@@ -650,7 +978,7 @@ fn audio_socket(listener: std::net::TcpListener, pcm: Receiver<Vec<f32>>, stop: 
 /// `u32` little-endian de largura, `u32` de altura, depois BGRA8 sem folga.
 ///
 /// Os bytes saem como o Windows Graphics Capture entregou. O shader troca R e B.
-/// Redimensionar só acontece quando a altura passa de `target_height`.
+/// A imagem entra na caixa 16:9 da altura pedida. Zero mantém o tamanho nativo.
 fn pack_live_frame(
     src: &[u8],
     src_width: u32,
@@ -698,12 +1026,23 @@ fn pack_live_frame(
 fn output_size(src_width: u32, src_height: u32, target_height: u32) -> (u32, u32) {
     let src_w = even_dim(src_width).max(2);
     let src_h = even_dim(src_height).max(2);
-    if target_height == 0 || src_h <= target_height {
+    if target_height == 0 {
         return (src_w, src_h);
     }
-    let dst_h = even_dim(target_height).max(2);
-    let dst_w = even_dim(((u64::from(src_w) * u64::from(dst_h)) / u64::from(src_h)) as u32).max(2);
-    (dst_w, dst_h)
+    let max_h = even_dim(target_height).max(2);
+    let max_w = even_dim(max_h.saturating_mul(16) / 9).max(2);
+    if src_w <= max_w && src_h <= max_h {
+        return (src_w, src_h);
+    }
+    let width_bound = u64::from(max_w) * u64::from(src_h);
+    let height_bound = u64::from(max_h) * u64::from(src_w);
+    if width_bound <= height_bound {
+        let dst_h = even_dim(((u64::from(src_h) * u64::from(max_w)) / u64::from(src_w)) as u32).max(2);
+        (max_w, dst_h)
+    } else {
+        let dst_w = even_dim(((u64::from(src_w) * u64::from(max_h)) / u64::from(src_h)) as u32).max(2);
+        (dst_w, max_h)
+    }
 }
 
 fn copy_plane(src: &[u8], pitch: usize, width: u32, height: u32, dest: &mut Vec<u8>) {
@@ -1069,6 +1408,24 @@ pub async fn start_native_capture(
 }
 
 #[tauri::command]
+pub async fn set_native_capture_viewers(
+    host: tauri::State<'_, CaptureHost>,
+    session_id: u64,
+    viewers: u32,
+) -> Result<(), String> {
+    host.set_viewers(session_id, viewers)
+}
+
+#[tauri::command]
+pub async fn native_capture_stats(
+    host: tauri::State<'_, CaptureHost>,
+    session_id: u64,
+) -> Result<CaptureStatsDto, String> {
+    host.stats(session_id)
+        .ok_or_else(|| "Sessão de captura encerrada.".to_string())
+}
+
+#[tauri::command]
 pub async fn stop_native_capture(
     host: tauri::State<'_, CaptureHost>,
     session_id: u64,
@@ -1157,7 +1514,23 @@ mod tests {
     }
 
     #[test]
-    fn live_frame_scales_only_when_taller_than_the_target() {
+    fn idle_pace_is_four_frames_a_second_until_someone_watches() {
+        assert_eq!(pace_for_viewers(33_333, 0), 250_000);
+        assert_eq!(pace_for_viewers(33_333, 1), 33_333);
+        assert_eq!(pace_for_viewers(16_666, 3), 16_666);
+    }
+
+    #[test]
+    fn output_fits_inside_the_16_by_9_box() {
+        assert_eq!(output_size(2560, 1080, 1080), (1920, 810));
+        assert_eq!(output_size(2560, 1080, 720), (1280, 540));
+        assert_eq!(output_size(1920, 1080, 1080), (1920, 1080));
+        assert_eq!(output_size(1280, 720, 0), (1280, 720));
+        assert_eq!(output_size(3440, 1440, 1080), (1920, 802));
+    }
+
+    #[test]
+    fn live_frame_scales_when_it_does_not_fit_the_box() {
         let mut src = vec![0u8; 4 * 4 * 4];
         for y in 0..4 {
             for x in 0..4 {
@@ -1179,5 +1552,135 @@ mod tests {
         assert_eq!(&scaled[8..12], &[0, 0, 9, 255]);
         assert_eq!(&scaled[12..16], &[2, 0, 9, 255]);
         assert_eq!(&scaled[16..20], &[0, 2, 9, 255]);
+    }
+
+    /// Cabe a imagem em largura e altura. O `output_size` de 1080p usa 1920×1080.
+    fn fit_box(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+        let w = even_dim(src_w).max(2);
+        let h = even_dim(src_h).max(2);
+        if w <= max_w && h <= max_h {
+            return (w, h);
+        }
+        let scale = (f64::from(max_w) / f64::from(w)).min(f64::from(max_h) / f64::from(h));
+        let out_w = even_dim((f64::from(w) * scale).round() as u32).max(2);
+        let out_h = even_dim((f64::from(h) * scale).round() as u32).max(2);
+        (out_w, out_h)
+    }
+
+    fn percentile(samples: &[u128], fraction: f64) -> u128 {
+        let index = ((samples.len() - 1) as f64 * fraction).round() as usize;
+        samples[index]
+    }
+
+    struct Pace {
+        median_us: u128,
+        p95_us: u128,
+    }
+
+    fn measure(frames: usize, mut step: impl FnMut()) -> Pace {
+        step();
+        let mut samples = Vec::with_capacity(frames);
+        for _ in 0..frames {
+            let started = Instant::now();
+            step();
+            samples.push(started.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        Pace {
+            median_us: percentile(&samples, 0.50),
+            p95_us: percentile(&samples, 0.95),
+        }
+    }
+
+    fn paint(width: u32, height: u32) -> Vec<u8> {
+        vec![0u8; width as usize * height as usize * 4]
+    }
+
+    /// Empacota a ultrawide do teste com o Alex e a redução por largura e altura.
+    ///
+    /// O orçamento é o de um quadro: 33 ms a 30 fps e 16 ms a 60 fps. Em debug o
+    /// teste só confere tamanho, porque o tempo não representa o app.
+    #[test]
+    fn load_ultrawide_pack_stays_inside_the_frame_budget() {
+        let frames = if cfg!(debug_assertions) { 4 } else { 90 };
+        let budget_30_us = 33_000;
+        let budget_60_us = 16_000;
+
+        let native = output_size(2560, 1080, 0);
+        let boxed = output_size(2560, 1080, 1080);
+        let down_720 = output_size(2560, 1080, 720);
+        assert_eq!(native, (2560, 1080));
+        assert_eq!(boxed, (1920, 810));
+        assert_eq!(fit_box(2560, 1080, 1920, 1080), boxed);
+        assert_eq!(down_720, (1280, 540));
+        assert_eq!(output_size(1920, 1080, 1080), (1920, 1080));
+
+        let ultrawide = paint(2560, 1080);
+        let full_hd = paint(1920, 1080);
+        let mut packed = Vec::new();
+        let copy = measure(frames, || {
+            let size = pack_live_frame(&ultrawide, 2560, 1080, 2560 * 4, 0, &mut packed).unwrap();
+            assert_eq!(size, (2560, 1080));
+            std::hint::black_box(packed.len());
+        });
+        let hd = measure(frames, || {
+            let size = pack_live_frame(&full_hd, 1920, 1080, 1920 * 4, 1080, &mut packed).unwrap();
+            assert_eq!(size, (1920, 1080));
+            std::hint::black_box(packed.len());
+        });
+        let fitted = measure(frames, || {
+            let size = pack_live_frame(&ultrawide, 2560, 1080, 2560 * 4, 1080, &mut packed).unwrap();
+            assert_eq!(size, boxed);
+            std::hint::black_box(packed.len());
+        });
+        let scaled_720 = measure(frames, || {
+            let size = pack_live_frame(&ultrawide, 2560, 1080, 2560 * 4, 720, &mut packed).unwrap();
+            assert_eq!(size, down_720);
+            std::hint::black_box(packed.len());
+        });
+
+        let ms = |us: u128| us as f64 / 1000.0;
+        eprintln!(
+            "carga de empacotamento, {frames} quadros, sem WebSocket e sem encoder\n\
+             ultrawide 2560x1080 cópia nativa: mediana {copy_med:.2} ms, p95 {copy_p95:.2} ms, pacote {copy_mb:.1} MB\n\
+             full hd 1920x1080 cópia: mediana {hd_med:.2} ms, p95 {hd_p95:.2} ms, pacote {hd_mb:.1} MB\n\
+             ultrawide em 1080p (1920x810): mediana {fit_med:.2} ms, p95 {fit_p95:.2} ms, pacote {fit_mb:.1} MB\n\
+             ultrawide em 720p (1280x540): mediana {low_med:.2} ms, p95 {low_p95:.2} ms, pacote {low_mb:.1} MB\n\
+             orçamento: {budget_30:.0} ms a 30 fps, {budget_60:.0} ms a 60 fps",
+            copy_med = ms(copy.median_us),
+            copy_p95 = ms(copy.p95_us),
+            copy_mb = (8 + 2560 * 1080 * 4) as f64 / (1024.0 * 1024.0),
+            hd_med = ms(hd.median_us),
+            hd_p95 = ms(hd.p95_us),
+            hd_mb = (8 + 1920 * 1080 * 4) as f64 / (1024.0 * 1024.0),
+            fit_med = ms(fitted.median_us),
+            fit_p95 = ms(fitted.p95_us),
+            fit_mb = (8 + 1920 * 810 * 4) as f64 / (1024.0 * 1024.0),
+            low_med = ms(scaled_720.median_us),
+            low_p95 = ms(scaled_720.p95_us),
+            low_mb = (8 + 1280 * 540 * 4) as f64 / (1024.0 * 1024.0),
+            budget_30 = budget_30_us as f64 / 1000.0,
+            budget_60 = budget_60_us as f64 / 1000.0,
+        );
+
+        if cfg!(debug_assertions) {
+            return;
+        }
+        assert!(
+            copy.median_us <= budget_60_us && copy.p95_us <= budget_30_us,
+            "a cópia da ultrawide passou do orçamento de quadro"
+        );
+        assert!(
+            hd.median_us <= budget_60_us && hd.p95_us <= budget_30_us,
+            "a cópia de 1920x1080 passou do orçamento de quadro"
+        );
+        assert!(
+            fitted.median_us <= budget_60_us && fitted.p95_us <= budget_30_us,
+            "reduzir a ultrawide para 1920x810 passou do orçamento de quadro"
+        );
+        assert!(
+            scaled_720.median_us <= budget_60_us && scaled_720.p95_us <= budget_30_us,
+            "encaixar a ultrawide em 720p passou do orçamento de quadro"
+        );
     }
 }

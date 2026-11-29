@@ -11,7 +11,7 @@ export interface AbrState {
 
 export interface AbrDecision {
   action: 'decrease' | 'increase' | 'hold';
-  reason: 'low-fps' | 'bandwidth-limited' | 'stable-fps' | 'mid' | 'unavailable' | 'already-min' | 'already-max';
+  reason: 'low-fps' | 'bandwidth-limited' | 'stable-fps' | 'mid' | 'unavailable' | 'already-min' | 'already-max' | 'capture-stall';
   fps: number | null;
   previousBitrate: number;
   nextBitrate: number;
@@ -80,6 +80,12 @@ export function evaluateAbr(
   const ratio = fps / state.targetFps;
   const bandwidthLimited = qualityLimitationReason === 'bandwidth';
   const cpuLimited = qualityLimitationReason === 'cpu';
+  // Origem em zero sem banda limitada: a captura parou. Cortar o teto não devolve quadro.
+  if (fps <= 0 && !bandwidthLimited) {
+    next.lowFpsCount = 0;
+    next.highFpsCount = 0;
+    return hold('capture-stall');
+  }
   if (bandwidthLimited || (ratio < LOW_FPS_THRESHOLD && !cpuLimited)) {
     next.lowFpsCount = state.lowFpsCount + 1;
     next.highFpsCount = 0;
