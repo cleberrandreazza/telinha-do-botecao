@@ -27,7 +27,8 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável.
+0. **Branch `fix/captura-carga`** (1–2 dias): corrigir os dois bugs que bloqueiam o merge (ver "Status" abaixo), rodar `cargo check` no Windows e fazer o merge. Ela já adianta parte das fases 0c, 1b e 2.
+1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
 
@@ -66,6 +67,33 @@ O que mudou em relação à ordem anterior:
 - **O envio automático (R2–R5) desceu para o sprint 3**: com a bancada, o projeto depende menos de usuários para descobrir problemas, e o formato precisa estar fechado antes.
 - **Fase 1 dividida em 1a e 1b**: o encoder é rápido e de alto impacto; a captura dá mais trabalho.
 - **3 ou 3b primeiro passa a ser decisão por dado**, não por plano.
+
+## Status: branch `fix/captura-carga` (commit `a687f2d`, ainda sem merge)
+
+Avaliada em 29/11. Web: `npm test` (212/212) e `npm run build` passaram. Rust: `cargo check` não foi rodado fora do Windows (a dependência `ring` exige MSVC); rodar no Windows antes do merge.
+
+O que a branch já entrega (vale quando entrar na `main`):
+
+- Flags do WebView2 contra a desaceleração da janela coberta pelo jogo (`--disable-background-timer-throttling`, `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding`), mantendo as flags padrão do Tauri. Não estava no roadmap e é uma das correções mais importantes para jogo.
+- Fase 0c: ABR mantém o teto com FPS 0 sem limitação de banda (`capture-stall`), `compositionLeadSec` em segundos, ultrawide limitado a uma caixa 16:9 (2560×1080 → 1920×810 em 1080p).
+- Fase 1b (parcial): confirmação da página espera no máximo 1 quadro (antes 250 ms), quadro pendente trocado pelo mais novo, 2 buffers.
+- Fase 2 (parcial): contadores `nativePipeline` no relatório (`arrived`, descartes por motivo, `sent`, `ackWaitMs`, `drawMs`, `repeatedFrames`, `reopened`), com `docs/diagnostics.md` atualizado.
+- Extras: 4 FPS quando ninguém assiste, captura reabre se o WGC fechar com a janela viva, threads de captura com prioridade acima do normal, teste de desempenho do empacotamento no Rust (só em `--release`).
+
+Bloqueiam o merge:
+
+- [ ] **Confirmação fora de sincronia** (`capture.rs`, `video_socket`): quando a confirmação passa do tempo (33 ms), o byte atrasado é lido como confirmação do quadro seguinte. Cada estouro adianta o Rust em um quadro, e sob carga quadros de 8 MB se acumulam no WebSocket do WebView2 (atraso e memória crescentes). Sintoma: `ackWaitMs` cai enquanto `drawMs` sobe. Correção: número de sequência no cabeçalho do quadro, a página devolve o número, e no máximo 1 ou 2 quadros sem confirmação, sem depender de tempo.
+- [ ] **Troca de fonte apaga a sessão nova** (`nativePipeline.ts`): no `switchScreenShare`, a sessão nova abre antes de a track antiga parar (`webrtc.ts:644`), e o `shutdown` antigo chama `closeNativePipeline()`, que zera o estado global da sessão nova (relatório com `nativePipeline: null`, repetição e ritmo por espectador param). Correção: `closeNativePipeline(id)` só limpa se `id === sessionId`, e chamar `syncNativePace()` depois da troca.
+- [ ] `cargo check` no Windows.
+
+Ajustar logo depois do merge:
+
+- [ ] **Quadros repetidos inflam o FPS e podem engasgar**: o timer repete o último quadro quando nenhum quadro real chega em 33 ms. Com variação normal de chegada, entra repetição logo antes do quadro real, e `sourceFps`/`encodedFps` mostram ~30 mesmo com o jogo entregando 20. Isso esconde o problema do ABR em vez de corrigi-lo. Repetir só depois de ~2× o período (66 ms), gravar o FPS real (Δ`sent` por segundo) e registrar em `docs/diagnostics.md` que, no app, o `sourceFps` inclui repetições.
+- [ ] Contadores `nativePipeline` por amostra no `history`, não só a foto final acumulada.
+- [ ] 3 buffers em vez de 2, para o "mais novo vence" valer sempre (hoje, com os dois em uso, o quadro novo cai em `droppedPool`).
+- [ ] Ultrawide agora sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.
+
+Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (fase 0), linha de base, relay desligado (fase 0b), ABR que não sobe com ~25 FPS e `bandwidth` no início da conexão (fase 0c), `availableOutgoingBitrate` fixo em 300000 em quem assiste.
 
 ## Web e desktop: tratamentos diferentes
 
@@ -165,10 +193,10 @@ Tarefas:
 
 - [ ] `abr.ts`: medir o "FPS bom" contra o FPS que a fonte entrega (`sourceFps`), não contra o alvo configurado. Alternativa: limite de aumento em ~75%.
 - [ ] `abr.ts`: ignorar `bandwidth` nos primeiros ~10 s de cada conexão (estimativa de banda ainda subindo).
-- [ ] `abr.ts`: não contar FPS ~0 como queda quando a fonte (`sourceFps`) também parou.
+- [x] `abr.ts`: não contar FPS ~0 como queda quando a fonte (`sourceFps`) também parou. *(branch `fix/captura-carga`: `capture-stall`, falta merge)*
 - [ ] Atualizar `docs/diagnostics.md` com as regras novas do ABR e os testes em `diagnostics.test.ts`.
-- [ ] Teto de bitrate pelos pixels reais da captura (ultrawide ganha proporcionalmente) ou limitar também a largura.
-- [ ] `playback.ts:247`: `leadSeconds` subtrai valores em ms e compara com `0.05` s. Converter para segundos.
+- [x] Teto de bitrate pelos pixels reais da captura (ultrawide ganha proporcionalmente) ou limitar também a largura. *(branch `fix/captura-carga`: caixa 16:9 no app, falta merge; na web continua aberto)*
+- [x] `playback.ts:247`: `leadSeconds` subtrai valores em ms e compara com `0.05` s. Converter para segundos. *(branch `fix/captura-carga`, falta merge)*
 - [ ] Em quem assiste, `availableOutgoingBitrate` aparece fixo em 300000 (padrão do lado receptor). Deixar `null`, como manda `docs/diagnostics.md`.
 
 **Critério de saída:** numa live de 20 min sem perda de rede, o bitrate volta ao teto depois de um corte e a resolução não troca mais de 2 vezes por minuto.
@@ -328,7 +356,7 @@ Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chega
 
 **1b. Captura** (`src-tauri/src/capture.rs`):
 
-- [ ] Acabar com o "um quadro em voo com espera": 2 ou 3 buffers em rodízio (`:428`, `:622`), ou mandar a confirmação no `onmessage`, antes do upload para a GPU (`nativeCapture.ts:158`).
+- [ ] *(parcial na branch `fix/captura-carga`: espera de 1 quadro, mais novo vence, 2 buffers; falta a confirmação com número de sequência e 3 buffers)* Acabar com o "um quadro em voo com espera": 2 ou 3 buffers em rodízio (`:428`, `:622`), ou mandar a confirmação no `onmessage`, antes do upload para a GPU (`nativeCapture.ts:158`).
 - [ ] Trocar `scale_nearest` (`:722`) por filtro box ou bilinear com tabela de `sx`/`sy` pré-calculada, ou não escalar no Rust e usar `scaleResolutionDownBy` no encoder.
 - [ ] Reaproveitar o buffer de `read_client` em `src-tauri/src/ws_local.rs` (hoje aloca um `Vec` a cada confirmação).
 
@@ -347,7 +375,7 @@ Vários espectadores:
 
 Hoje o diagnóstico só enxerga o WebRTC. O trecho do Rust até o canvas é invisível.
 
-- [ ] No Rust, contar por segundo: quadros recebidos do WGC, descartados (motivo: em voo, cedo ou sem buffer), tempo de `Map` e cópia, tempo de escala e tempo entre envio e confirmação.
+- [ ] *(parcial na branch `fix/captura-carga`: `nativePipeline` com totais acumulados; falta por amostra, tempo de `Map` e de escala)* No Rust, contar por segundo: quadros recebidos do WGC, descartados (motivo: em voo, cedo ou sem buffer), tempo de `Map` e cópia, tempo de escala e tempo entre envio e confirmação.
 - [ ] Expor por um comando (ex.: `get_capture_stats`) e mostrar no `StatsPanel` numa seção "Captura". Sem dado, o campo fica vazio.
 - [ ] Medir CPU e GPU do próprio processo, não só da máquina (o `sysinfo` já está no projeto).
 
