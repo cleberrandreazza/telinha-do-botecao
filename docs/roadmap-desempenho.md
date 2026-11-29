@@ -27,6 +27,39 @@ WGC (GPU) → Map para CPU (BGRA) → [escala nearest na CPU] → Vec → WebSoc
 - VP9 na frente da lista de codecs (`screenShare.ts:159`): no WebView2 costuma ser libvpx em software e disputa CPU com o jogo.
 - Mesh: cada espectador direto é mais um encoder (`webrtc.ts:889`), e o teto de bitrate é dividido entre eles (`relayPath.ts:44`).
 - Relay: várias chamadas `invoke` com base64 por quadro (`webrtc.ts:2191`), e o DataChannel usa `maxRetransmits: 0` com fragmentos de 16 KB (`relayPath.ts:13`). Perder um fragmento perde o keyframe inteiro e gera tempestade de PLI.
+- O motor de relay (UCB1 + Kalman) hoje **soma** carga ao host em vez de tirar. Detalhes na seção "Avaliação do motor P2P multi-salto".
+
+## Avaliação do motor P2P multi-salto
+
+O README promete: "UCB1 + Kalman 1D escolhe relays desktop saudáveis e mantém um único fluxo saindo do Host para até 50 participantes". O código não entrega isso.
+
+| Promessa | Situação real |
+|---|---|
+| Um único fluxo saindo do host | O host abre RTP direto, com encode próprio, para **cada** espectador |
+| Multi-salto | Só existe 1 salto. A árvore do Rust não chega a ninguém |
+| Até 50 participantes | O 50 é o limite de bots do `scripts/load-test.mjs`, que testa só sinalização, sem vídeo |
+| Relays saudáveis | A métrica de upload mede o tráfego atual, não a capacidade |
+
+Problemas críticos:
+
+1. **O relay não substitui a conexão direta.** `webrtc.ts:870` cria uma conexão `sender` para todo `stream-requested`, sem pular quem está atrás de um relay, e `webrtc.ts:875` ainda abre um DataChannel de relay nela. O host envia N fluxos RTP **mais** uma cópia dos quadros codificados para o relay. O `applyUplinkCaps` só divide o bitrate entre as diretas: piora a qualidade sem tirar carga.
+2. **Quem recebe pelo relay nunca decodifica.** `canPlayEncodedLocally` (`relayPath.ts:249`) só é usado em teste. Não há `VideoDecoder` nem `MediaStreamTrackGenerator` no projeto. Na folha, os pacotes chegam em `forwardRelayBytes` (`webrtc.ts:2328`) e são descartados. A imagem só aparece por causa da conexão direta.
+3. **A árvore não sai do host.** `publishRoutingPlan` (`webrtc.ts:2129`) envia só `primaryRelayId`, `secondaryRelayId`, `splitEvenOdd` e `canLocalNodeRelay`, e `summarizePlan` (`server/relay-protocol.mjs:80`) também descarta `hops`. `split_even_odd` é sempre `false` (`ai_router.rs:463`), e `viewersForRelay` limita a 2 filhos (`relayPath.ts:79`). Teto real: 1 relay com 2 filhos por live. Espectadores web sempre vão direto no host.
+4. **O critério de relay saudável está invertido.** `ai_router.rs:243–255` mede `upload_kbps` como o que a máquina está enviando agora, não a capacidade. Espectador parado fica abaixo de 2.500 kbps e nunca é elegível; quem já faz upload parece capaz.
+
+Problemas no algoritmo:
+
+5. **UCB1 sem bandit.** Todos os peers são "puxados" a cada 2 s, eleitos ou não (`ai_router.rs:319–321`). Com `pulls` iguais, o bônus de exploração se anula e sobra uma média desde o início da sessão, que nunca esquece.
+6. **Kalman equivale a EMA.** Com Q=0,05 e R=1 fixos, o ganho converge para ~0,2 (`ema(α≈0,2)`).
+7. **Mede o trecho errado.** RTT, jitter e perda vêm de host → candidato. A qualidade para os filhos depende do upload do candidato e de candidato → filhos, que ninguém mede.
+
+Problemas no transporte:
+
+8. `relayFrameThroughRust` (`webrtc.ts:2191`) passa os quadros do **próprio host** pelo jitter buffer: +45 a 250 ms na origem e PLI sem necessidade. Base64 e vários `invoke` por quadro, numa única fila (`enqueueRelay`).
+9. `streamId` constante no buffer Rust (1 para saída, 2 para toda entrada, `webrtc.ts:2286`), e `RouterState` é um motor global: lives diferentes se misturam.
+10. `maxRetransmits: 0` com fragmentos de 16 KB: um fragmento perdido derruba o keyframe e dispara PLI em cascata.
+
+O que aproveitar: código Rust limpo e testado (trata `NaN`/infinito), a ideia de `createEncodedStreams` para repassar sem re-codificar, o replanejamento imediato na saída de um peer (`replanAfterPeerLeft`), o fallback quando a API falta e o load test de sinalização.
 
 ## Fase 0: trava em 30 FPS e linha de base (1 a 2 dias)
 
@@ -39,6 +72,17 @@ WGC (GPU) → Map para CPU (BGRA) → [escala nearest na CPU] → Vec → WebSoc
 - [ ] Linha de base: 3 sessões (jogo leve, médio, pesado), exportando o JSON do diagnóstico dos dois lados.
 
 **Critério de saída:** a live fica em 30 FPS do início ao fim, e há números de "antes" para comparar.
+
+## Fase 0b: desligar o relay e corrigir o README (1 dia)
+
+O relay atual só acrescenta upload, IPC e PLI no host, justamente durante o jogo.
+
+- [ ] Não iniciar o `startRelayLoop` (`webrtc.ts:2001`) nem o `openRelayChannel` (`webrtc.ts:875`) no desktop. Deixar atrás de uma flag desligada, sem apagar o código.
+- [ ] Sem relay, o `applyUplinkCaps` não deve mais dividir o bitrate por causa de um plano (`relayPath.ts:44`). Revisar junto com o limite de encodes diretos da fase 1.
+- [ ] `README.md:87`: trocar a promessa por algo como "relay experimental entre apps desktop (desligado por padrão)".
+- [ ] Linha de base da fase 0 gravada **com** e **sem** relay, para confirmar a queda de carga no host.
+
+**Critério de saída:** com o relay desligado, o upload e a CPU do host ficam iguais ou menores que antes, e ninguém perde imagem.
 
 ## Fase 1: ganhos rápidos a 30 FPS, sem mudar a arquitetura (1 a 2 semanas)
 
@@ -56,9 +100,7 @@ Captura (`src-tauri/src/capture.rs`):
 
 Vários espectadores:
 
-- [ ] Limitar a 2 encodes diretos; o restante vai pelo relay.
-- [ ] Relay: IPC binário do Tauri v2 no lugar de base64, ou fragmentação e reordenação em JS (`webrtc.ts:2191`).
-- [ ] Testar `maxPacketLifeTime` de ~80 ms no lugar de `maxRetransmits: 0` (`relayPath.ts:13`).
+- [ ] Medir quantos encodes diretos o PC aguenta a 1080p30 com H.264 em hardware e avisar o host acima disso. Com o relay desligado (fase 0b), não há para onde mandar o excedente até a fase 3b.
 
 **Critério de saída** (comparado à linha de base da fase 0):
 
@@ -101,6 +143,27 @@ WGC (textura D3D11) → conversão de cor/escala na GPU (VideoProcessor) → NV1
 - O FPS do jogo cai menos de 5% com a live ligada.
 - Qualidade percebida igual ou melhor que a da fase 1, com o mesmo bitrate.
 
+## Fase 3b: relay de verdade (3 a 6 semanas, junto ou depois da fase 3)
+
+Escolher **um** caminho, do mais simples ao mais robusto:
+
+1. **Repasse RTP no navegador do relay.** O relay recebe o fluxo normal do host e, para cada filho, abre um `RTCPeerConnection` com uma track qualquer e um `RTCRtpScriptTransform` no sender que **substitui** os quadros pelos que chegaram do host. O filho recebe WebRTC padrão, sem `VideoDecoder`. Cuidados: alinhar keyframes, repassar PLI até o host, mesmo codec nos dois lados.
+2. **Relay nativo no Rust.** Com o WebRTC nativo da fase 3 (str0m ou webrtc-rs), cada app desktop vira um mini-SFU que repassa pacotes RTP sem tocar no vídeo. Se a fase 3 for feita, é o melhor custo-benefício.
+3. **SFU no servidor** (LiveKit ou mediasoup). Único caminho confiável para ~50 pessoas, incluindo a web. Custo de infraestrutura. É a fase 5.
+
+Em qualquer caminho:
+
+- [ ] O host **não** abre conexão direta para quem está atrás de um relay (`createOfferForViewer`, `webrtc.ts:870`).
+- [ ] Medir a **capacidade** de upload do candidato (teste curto, `availableOutgoingBitrate` do próprio candidato ou o plano informado pelo usuário), não o tráfego atual (`ai_router.rs:243`).
+- [ ] Trocar a média que nunca esquece por EMA ou janela de 30 a 60 s. Usar UCB1 só com escolha sequencial e observação parcial de verdade.
+- [ ] Medir o trecho relay → filhos e usar isso na escolha.
+- [ ] Publicar a árvore inteira (`hops`) pela sinalização (`webrtc.ts:2129`, `server/relay-protocol.mjs:80`).
+- [ ] Um buffer e um plano por live (`streamId` por transmissão, motor por stream).
+- [ ] Nada de jitter buffer na origem. Sem base64 no IPC.
+- [ ] Teste real com vídeo, não só sinalização: 1 host + 4 a 8 espectadores, medindo upload e CPU do host e FPS de quem assiste pelo relay.
+
+**Critério de saída:** com 6 espectadores desktop, o host envia no máximo 2 fluxos, quem está atrás do relay vê imagem sem conexão direta com o host, e o atraso extra por salto fica abaixo de ~100 ms.
+
 ## Fase 4: liberar 60 FPS (2 a 3 semanas, depois da fase 3)
 
 - [ ] FPS ajustável em tempo real no Rust (atômico no lugar do `frame_budget` fixo do `boot_capture`).
@@ -131,8 +194,10 @@ Se as salas passarem de 5 ou 6 espectadores, o relay P2P vira gargalo. Um SFU (L
 | Fase | Entrega | Esforço | Depende de |
 |---|---|---|---|
 | 0 | Trava em 30 FPS e 1080p, linha de base | 1–2 dias | — |
-| 1 | H.264 em hardware, captura sem espera, menos encodes | 1–2 sem | 0 |
+| 0b | Desligar o relay e corrigir o README | 1 dia | 0 |
+| 1 | H.264 em hardware, captura sem espera, limite de encodes | 1–2 sem | 0 |
 | 2 | Telemetria da captura nativa | ~1 sem | 0 (paralela à 1) |
 | 3 | Captura, encode em hardware e WebRTC no Rust | 4–8 sem | 1 e 2 |
+| 3b | Relay de verdade (repasse RTP, sem conexão direta) | 3–6 sem | 3 (ou 1, no caminho do navegador) |
 | 4 | 60 FPS automático | 2–3 sem | 3 |
 | 5 | SFU | variável | 3 |
