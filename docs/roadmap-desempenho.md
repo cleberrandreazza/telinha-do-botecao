@@ -1,0 +1,489 @@
+# Roadmap de desempenho do app desktop (jogos)
+
+> **Missão:** projeto open source e gratuito, laboratório de um algoritmo de transmissão entre várias pessoas **sem infraestrutura paga**, com qualidade de vídeo e áudio para todos que assistem. A capacidade vem dos participantes; o servidor só faz sinalização. Por isso o relay P2P (fase 3b) é o coração do projeto, e SFU em servidor está fora do escopo.
+
+Objetivo: transmitir jogos com qualidade para quem assiste, sem pesar para quem transmite.
+Até o pipeline novo existir, o app desktop fica travado em **30 FPS** e **1080p no máximo**.
+A versão web tem metas próprias e mais modestas para quem transmite (ver "Web e desktop: tratamentos diferentes").
+
+Cada fase entrega valor sozinha e só destrava a próxima quando bate o critério de saída medido.
+Regras do `AGENTS.md` continuam valendo em todas as fases:
+
+- Frontend: `npm test` e `npm run build` dentro de `web/`.
+- Rust: `cargo check --manifest-path src-tauri/Cargo.toml`.
+- `web/src/lib/diagnostics/` e `webrtc.ts` seguem `docs/diagnostics.md` e `docs/audio.md` (valor ausente fica vazio, nunca copiado de outra métrica).
+- Release desktop (`vX.Y.Z` + tag) só quando pedido explicitamente.
+
+## Ordem de execução (prioridade)
+
+Critérios, nesta ordem:
+
+1. O que **já prejudica todo mundo hoje**, comprovado em dados reais.
+2. Custo baixo e risco baixo.
+3. O que é **pré-requisito para medir** o resto (a missão exige medir antes de anunciar).
+4. O que destrava a missão (relay P2P de verdade).
+
+As fases mantêm os nomes; as seções abaixo seguem esta ordem.
+
+### Sprint 1: esta semana (estancar o que piora a live)
+
+0. **Branch `fix/captura-carga`** (1–2 dias): corrigir os dois bugs que bloqueiam o merge (ver "Status" abaixo), rodar `cargo check` no Windows e fazer o merge. Ela já adianta parte das fases 0c, 1b e 2.
+1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
+2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
+3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
+
+### Sprint 2: próxima semana (enxergar antes de otimizar)
+
+4. **Fase R1 + R6** (3–5 dias): formato compacto e campos novos (`encoderImplementation`, QP, app ou web, ABR por amostra, parâmetros do sender, qualidade do áudio, GPU) e o script de análise. Barato, já funciona com o download manual, e sem esses campos a fase 1 seria feita às cegas.
+5. **Fase T3 mínima, com o script da T2** (1 semana): você transmite e 1 a 3 espectadores na VPS assistem, no modo livre, medindo o peso no host. O modo referência com VMAF pode entrar logo depois.
+
+### Sprint 3: 2 a 3 semanas (ganhos rápidos, medidos na bancada)
+
+6. **Fase 1a, encoder**: H.264 em hardware, `maintain-resolution`, bitrates. Muito ganho por pouco código.
+7. **Fase 1b, captura**: fim do quadro único com espera, escala melhor, buffers reaproveitados.
+8. **Fase 2**: telemetria da captura nativa, em paralelo à 1b. Diz se a 1b basta.
+9. **Fase R2 a R5**: envio automático, em paralelo, para quando houver mais gente testando.
+
+### Ponto de decisão (fim do sprint 3)
+
+Com os números da T3 e da fase 2:
+
+- **Gargalo é CPU ou captura de quem transmite** → Fase 3 primeiro.
+- **Host leve, mas o upload não aguenta vários espectadores** → Fase 3b pelo caminho 1 (repasse RTP no navegador) antes da fase 3.
+
+### Sprint 4 em diante: arquitetura (meses)
+
+10. **Fase 3**: captura e encode em hardware e WebRTC no Rust.
+11. **Fase 3b**: relay de verdade, o coração da missão.
+12. **Fase T4**: regressão automática no GitHub Actions e host-robô, assim que houver algo grande a proteger (idealmente junto da fase 3).
+13. **Fase 4**: 60 FPS, só com 30 FPS sólido.
+14. **Fase 5**: escala sem infraestrutura.
+15. **Infraestrutura provisória**: só depois que a fase R medir quantas sessões dependem do TURN.
+
+O que mudou em relação à ordem anterior:
+
+- **0c subiu**: os relatórios mostraram que ela é a maior perda de qualidade hoje.
+- **A bancada (T) e os campos do relatório (R1) vêm antes da fase 1**: mudar o encoder sem saber se ele é software ou hardware seria trabalho às cegas.
+- **O envio automático (R2–R5) desceu para o sprint 3**: com a bancada, o projeto depende menos de usuários para descobrir problemas, e o formato precisa estar fechado antes.
+- **Fase 1 dividida em 1a e 1b**: o encoder é rápido e de alto impacto; a captura dá mais trabalho.
+- **3 ou 3b primeiro passa a ser decisão por dado**, não por plano.
+
+## Status: branch `fix/captura-carga` (commit `a687f2d`, ainda sem merge)
+
+Avaliada em 29/11. Web: `npm test` (212/212) e `npm run build` passaram. Rust: `cargo check` não foi rodado fora do Windows (a dependência `ring` exige MSVC); rodar no Windows antes do merge.
+
+O que a branch já entrega (vale quando entrar na `main`):
+
+- Flags do WebView2 contra a desaceleração da janela coberta pelo jogo (`--disable-background-timer-throttling`, `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding`), mantendo as flags padrão do Tauri. Não estava no roadmap e é uma das correções mais importantes para jogo.
+- Fase 0c: ABR mantém o teto com FPS 0 sem limitação de banda (`capture-stall`), `compositionLeadSec` em segundos, ultrawide limitado a uma caixa 16:9 (2560×1080 → 1920×810 em 1080p).
+- Fase 1b (parcial): confirmação da página espera no máximo 1 quadro (antes 250 ms), quadro pendente trocado pelo mais novo, 2 buffers.
+- Fase 2 (parcial): contadores `nativePipeline` no relatório (`arrived`, descartes por motivo, `sent`, `ackWaitMs`, `drawMs`, `repeatedFrames`, `reopened`), com `docs/diagnostics.md` atualizado.
+- Extras: 4 FPS quando ninguém assiste, captura reabre se o WGC fechar com a janela viva, threads de captura com prioridade acima do normal, teste de desempenho do empacotamento no Rust (só em `--release`).
+
+Bloqueiam o merge:
+
+- [ ] **Confirmação fora de sincronia** (`capture.rs`, `video_socket`): quando a confirmação passa do tempo (33 ms), o byte atrasado é lido como confirmação do quadro seguinte. Cada estouro adianta o Rust em um quadro, e sob carga quadros de 8 MB se acumulam no WebSocket do WebView2 (atraso e memória crescentes). Sintoma: `ackWaitMs` cai enquanto `drawMs` sobe. Correção: número de sequência no cabeçalho do quadro, a página devolve o número, e no máximo 1 ou 2 quadros sem confirmação, sem depender de tempo.
+- [ ] **Troca de fonte apaga a sessão nova** (`nativePipeline.ts`): no `switchScreenShare`, a sessão nova abre antes de a track antiga parar (`webrtc.ts:644`), e o `shutdown` antigo chama `closeNativePipeline()`, que zera o estado global da sessão nova (relatório com `nativePipeline: null`, repetição e ritmo por espectador param). Correção: `closeNativePipeline(id)` só limpa se `id === sessionId`, e chamar `syncNativePace()` depois da troca.
+- [ ] `cargo check` no Windows.
+
+Ajustar logo depois do merge:
+
+- [ ] **Quadros repetidos inflam o FPS e podem engasgar**: o timer repete o último quadro quando nenhum quadro real chega em 33 ms. Com variação normal de chegada, entra repetição logo antes do quadro real, e `sourceFps`/`encodedFps` mostram ~30 mesmo com o jogo entregando 20. Isso esconde o problema do ABR em vez de corrigi-lo. Repetir só depois de ~2× o período (66 ms), gravar o FPS real (Δ`sent` por segundo) e registrar em `docs/diagnostics.md` que, no app, o `sourceFps` inclui repetições.
+- [ ] Contadores `nativePipeline` por amostra no `history`, não só a foto final acumulada.
+- [ ] 3 buffers em vez de 2, para o "mais novo vence" valer sempre (hoje, com os dois em uso, o quadro novo cai em `droppedPool`).
+- [ ] Ultrawide agora sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.
+
+Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (fase 0), linha de base, relay desligado (fase 0b), ABR que não sobe com ~25 FPS e `bandwidth` no início da conexão (fase 0c), `availableOutgoingBitrate` fixo em 300000 em quem assiste.
+
+## Web e desktop: tratamentos diferentes
+
+A versão web **não precisa** entregar a mesma performance do app desktop para quem transmite. Cada plataforma tem um papel:
+
+| | App desktop (Tauri) | Web (navegador) |
+|---|---|---|
+| Papel | Plataforma de desempenho: jogos, várias pessoas, relay | Porta de entrada: abrir o link e usar, sem instalar |
+| Transmitir | Meta das fases 1 a 5: 1080p30 sólido, depois 60 FPS automático | Presets limitados (`clampWebPreset`, `desktopPrompt.ts:74`), `getDisplayMedia` do navegador, sem promessa de jogo pesado. Sugerir o app (`DesktopAppPrompt`) quando a pessoa quer mais |
+| Assistir | Pode virar relay (fase 3b) | **Precisa receber boa qualidade**: a missão vale para todos que assistem. Nunca vira relay; na fase 5, recebe de relays desktop |
+| Captura e encode | WGC nativo, encode em hardware, WebRTC no Rust (fase 3) | O que o navegador oferecer |
+| Relay | Sim (fase 3b) | Não |
+
+Regras para todas as fases:
+
+- [ ] Toda mudança pensada para o desktop fica atrás de `isTauriDesktop()` e **não pode piorar a web**. A web roda os mesmos testes (`npm test`, `npm run build`) e entra na bancada (T2) como caso próprio.
+- [ ] Parâmetros podem ser diferentes por plataforma: codec preferido, bitrate, `degradationPreference`, limites do ABR. Na web, priorizar o que funciona em todos os navegadores (Chrome, Edge, Firefox, Safari).
+- [ ] Os relatórios marcam a plataforma (fase R1), e as metas e os critérios de saída são medidos **separadamente** para web e desktop. Um número do app nunca vale como número da web no README, e o contrário também.
+- [ ] Correções que valem para os dois, como a do ABR (fase 0c), entram nos dois e são medidas nos dois.
+- [ ] Na web, o esforço vai para estabilidade e compatibilidade (não travar, não quebrar o áudio, avisar com clareza o limite), não para espremer desempenho.
+
+## Diagnóstico atual (por que jogo pesa)
+
+O quadro da captura nativa faz este caminho:
+
+```
+WGC (GPU) → Map para CPU (BGRA) → [escala nearest na CPU] → Vec → WebSocket TCP local
+→ WebView2 (ArrayBuffer) → texSubImage2D (volta à GPU) → canvas
+→ captureStream → encoder do WebRTC (um por espectador)
+```
+
+- 1080p em BGRA tem 8,3 MB por quadro: ~250 MB/s a 30 FPS, ~500 MB/s a 60 FPS.
+- Um único quadro em voo, com espera do byte de confirmação do JS (`capture.rs:428`, `capture.rs:622`, `nativeCapture.ts:158`). Se o ciclo passa do orçamento, o FPS cai.
+- Escala `scale_nearest` na CPU, em uma única thread, com divisão `u64` por pixel (`capture.rs:722`). Gera cintilação no HUD.
+- VP9 na frente da lista de codecs (`screenShare.ts:159`): no WebView2 costuma ser libvpx em software e disputa CPU com o jogo.
+- Mesh: cada espectador direto é mais um encoder (`webrtc.ts:889`), e o teto de bitrate é dividido entre eles (`relayPath.ts:44`).
+- Relay: várias chamadas `invoke` com base64 por quadro (`webrtc.ts:2191`), e o DataChannel usa `maxRetransmits: 0` com fragmentos de 16 KB (`relayPath.ts:13`). Perder um fragmento perde o keyframe inteiro e gera tempestade de PLI.
+- O motor de relay (UCB1 + Kalman) hoje **soma** carga ao host em vez de tirar. Detalhes na seção "Avaliação do motor P2P multi-salto".
+
+## Avaliação do motor P2P multi-salto
+
+O README promete: "UCB1 + Kalman 1D escolhe relays desktop saudáveis e mantém um único fluxo saindo do Host para até 50 participantes". O código não entrega isso.
+
+| Promessa | Situação real |
+|---|---|
+| Um único fluxo saindo do host | O host abre RTP direto, com encode próprio, para **cada** espectador |
+| Multi-salto | Só existe 1 salto. A árvore do Rust não chega a ninguém |
+| Até 50 participantes | O 50 é o limite de bots do `scripts/load-test.mjs`, que testa só sinalização, sem vídeo |
+| Relays saudáveis | A métrica de upload mede o tráfego atual, não a capacidade |
+
+Problemas críticos:
+
+1. **O relay não substitui a conexão direta.** `webrtc.ts:870` cria uma conexão `sender` para todo `stream-requested`, sem pular quem está atrás de um relay, e `webrtc.ts:875` ainda abre um DataChannel de relay nela. O host envia N fluxos RTP **mais** uma cópia dos quadros codificados para o relay. O `applyUplinkCaps` só divide o bitrate entre as diretas: piora a qualidade sem tirar carga.
+2. **Quem recebe pelo relay nunca decodifica.** `canPlayEncodedLocally` (`relayPath.ts:249`) só é usado em teste. Não há `VideoDecoder` nem `MediaStreamTrackGenerator` no projeto. Na folha, os pacotes chegam em `forwardRelayBytes` (`webrtc.ts:2328`) e são descartados. A imagem só aparece por causa da conexão direta.
+3. **A árvore não sai do host.** `publishRoutingPlan` (`webrtc.ts:2129`) envia só `primaryRelayId`, `secondaryRelayId`, `splitEvenOdd` e `canLocalNodeRelay`, e `summarizePlan` (`server/relay-protocol.mjs:80`) também descarta `hops`. `split_even_odd` é sempre `false` (`ai_router.rs:463`), e `viewersForRelay` limita a 2 filhos (`relayPath.ts:79`). Teto real: 1 relay com 2 filhos por live. Espectadores web sempre vão direto no host.
+4. **O critério de relay saudável está invertido.** `ai_router.rs:243–255` mede `upload_kbps` como o que a máquina está enviando agora, não a capacidade. Espectador parado fica abaixo de 2.500 kbps e nunca é elegível; quem já faz upload parece capaz.
+
+Problemas no algoritmo:
+
+5. **UCB1 sem bandit.** Todos os peers são "puxados" a cada 2 s, eleitos ou não (`ai_router.rs:319–321`). Com `pulls` iguais, o bônus de exploração se anula e sobra uma média desde o início da sessão, que nunca esquece.
+6. **Kalman equivale a EMA.** Com Q=0,05 e R=1 fixos, o ganho converge para ~0,2 (`ema(α≈0,2)`).
+7. **Mede o trecho errado.** RTT, jitter e perda vêm de host → candidato. A qualidade para os filhos depende do upload do candidato e de candidato → filhos, que ninguém mede.
+
+Problemas no transporte:
+
+8. `relayFrameThroughRust` (`webrtc.ts:2191`) passa os quadros do **próprio host** pelo jitter buffer: +45 a 250 ms na origem e PLI sem necessidade. Base64 e vários `invoke` por quadro, numa única fila (`enqueueRelay`).
+9. `streamId` constante no buffer Rust (1 para saída, 2 para toda entrada, `webrtc.ts:2286`), e `RouterState` é um motor global: lives diferentes se misturam.
+10. `maxRetransmits: 0` com fragmentos de 16 KB: um fragmento perdido derruba o keyframe e dispara PLI em cascata.
+
+O que aproveitar: código Rust limpo e testado (trata `NaN`/infinito), a ideia de `createEncodedStreams` para repassar sem re-codificar, o replanejamento imediato na saída de um peer (`replanAfterPeerLeft`), o fallback quando a API falta e o load test de sinalização.
+
+## Fase 0: trava em 30 FPS e linha de base (1 a 2 dias)
+
+- [ ] `web/src/components/DesktopSourcePicker.tsx:178`: remover a opção 60 (o estado em `:30` já começa em 30).
+- [ ] `web/src/components/StreamerBar.tsx:163`: no desktop, não oferecer 60 FPS durante a live.
+- [ ] `src-tauri/src/capture.rs:126`: `fps.clamp(1, 60)` → `fps.clamp(1, 30)`, como defesa contra chamadas antigas.
+- [ ] `DesktopSourcePicker.tsx:19`: esconder a qualidade "Nativa" (ou limitar a altura a 1080).
+- [ ] `capture.rs:528`: `MinimumUpdateIntervalSettings` em ~33 ms, para o WGC não produzir quadros que seriam descartados.
+- [ ] `web/src/lib/nativeCapture.ts:20`: tipo `fps: 30` no desktop, sem afrouxar o `types.ts`.
+- [ ] Linha de base: 3 sessões (jogo leve, médio, pesado), exportando o JSON do diagnóstico dos dois lados.
+
+**Critério de saída:** a live fica em 30 FPS do início ao fim, e há números de "antes" para comparar.
+
+## Fase 0c: correções do ABR e do diagnóstico (2 a 3 dias)
+
+Origem: relatórios reais de 29/11 (dois de quem assiste, 9 e 20 min, e um de quem transmite, 36 s). A rede estava ótima (direto UDP srflx, RTT 31–37 ms, perda ~0, jitter 4–9 ms) e a decodificação também (2–3 ms, sem descarte). O problema estava no host.
+
+O que os dados mostraram:
+
+- **ABR preso no piso.** O bitrate recebido seguiu os degraus do ABR (8 → 5,6 → 3,9 → 2,7 → 2,0 Mbps) e ficou em ~2 Mbps por 20 min, sem perda que justificasse. Para subir, o ABR exige FPS de 90% do alvo (≥ 27 em 30) por 15 avaliações (`abr.ts:30–34`), mas a fonte entrega ~25 FPS. Qualquer corte vira permanente.
+- **Gatilhos dos cortes:** um buraco de 20,4 s sem quadro (FPS ~0 conta como queda) e o `qualityLimitationReason = bandwidth` que o Chrome reporta enquanto estima a banda no início da conexão.
+- **Resolução oscilando** entre 720p e 1080p a cada 5–60 s (~30 trocas em 20 min, 19 keyframes com só 2 PLIs), com 17 congelamentos (5,8 s) perto das trocas. Efeito do bitrate preso com `balanced`.
+- **Fonte abaixo de 30 FPS** em quem transmite (mediana 26,8, p5 10), ultrawide 2560×1080 codificado inteiro com o teto de 1080p, VP9 com 13,7 ms por quadro (p95 24 ms).
+- **Alarme falso no diagnóstico:** `composition-delay` em 86–96% das amostras.
+
+Tarefas:
+
+- [ ] `abr.ts`: medir o "FPS bom" contra o FPS que a fonte entrega (`sourceFps`), não contra o alvo configurado. Alternativa: limite de aumento em ~75%.
+- [ ] `abr.ts`: ignorar `bandwidth` nos primeiros ~10 s de cada conexão (estimativa de banda ainda subindo).
+- [x] `abr.ts`: não contar FPS ~0 como queda quando a fonte (`sourceFps`) também parou. *(branch `fix/captura-carga`: `capture-stall`, falta merge)*
+- [ ] Atualizar `docs/diagnostics.md` com as regras novas do ABR e os testes em `diagnostics.test.ts`.
+- [x] Teto de bitrate pelos pixels reais da captura (ultrawide ganha proporcionalmente) ou limitar também a largura. *(branch `fix/captura-carga`: caixa 16:9 no app, falta merge; na web continua aberto)*
+- [x] `playback.ts:247`: `leadSeconds` subtrai valores em ms e compara com `0.05` s. Converter para segundos. *(branch `fix/captura-carga`, falta merge)*
+- [ ] Em quem assiste, `availableOutgoingBitrate` aparece fixo em 300000 (padrão do lado receptor). Deixar `null`, como manda `docs/diagnostics.md`.
+
+**Critério de saída:** numa live de 20 min sem perda de rede, o bitrate volta ao teto depois de um corte e a resolução não troca mais de 2 vezes por minuto.
+
+## Fase 0b: desligar o relay e corrigir o README (1 dia)
+
+O relay atual só acrescenta upload, IPC e PLI no host, justamente durante o jogo.
+
+- [ ] Não iniciar o `startRelayLoop` (`webrtc.ts:2001`) nem o `openRelayChannel` (`webrtc.ts:875`) no desktop. Deixar atrás de uma flag desligada, sem apagar o código.
+- [ ] Sem relay, o `applyUplinkCaps` não deve mais dividir o bitrate por causa de um plano (`relayPath.ts:44`). Revisar junto com o limite de encodes diretos da fase 1.
+- [ ] `README.md:87`: trocar a promessa por algo como "relay experimental entre apps desktop (desligado por padrão)".
+- [ ] Linha de base da fase 0 gravada **com** e **sem** relay, para confirmar a queda de carga no host.
+
+**Critério de saída:** com o relay desligado, o upload e a CPU do host ficam iguais ou menores que antes, e ninguém perde imagem.
+
+## Fase T: bancada de testes sem depender de usuários (T1 no sprint 1, T2/T3 no sprint 2, T4 depois)
+
+Objetivo: medir cada mudança com números repetíveis antes de pedir relatório a alguém. Os relatórios de usuários (fase R) passam a confirmar o que a bancada mediu, em vez de ser a única forma de achar problemas. Tudo com custo zero; a VPS e os runners servem só para testar e não entram no produto.
+
+### T1. Reprodução de relatórios (sem rede)
+
+- [ ] Teste que alimenta o `evaluateAbr` com a sequência segundo a segundo de um relatório real (FPS, `sourceFps`, `qualityLimitationReason`, bitrate) e confere as decisões. Os relatórios de 29/11 viram o primeiro caso: com aquela sequência, o ABR precisa voltar ao teto em até X segundos.
+- [ ] Cada relatório novo com problema vira mais um caso. Roda dentro do `npm test`.
+- [ ] Guardar no repositório só a sequência mínima extraída (sem apelidos nem IDs), não o JSON inteiro.
+- [ ] Depois: modelo simples de rede (upload, perda) no `scripts/load-test.mjs` para testar a escolha de relays.
+
+### T2. Espectadores automáticos com vídeo falso (Linux ou no seu PC)
+
+- [ ] Script Playwright que abre host e N espectadores em Chromium headless na mesma sala.
+- [ ] Fonte de vídeo fixa: `--use-fake-device-for-media-stream`, `--use-file-for-fake-video-capture=<trecho>.y4m`, `--auto-select-desktop-capture-source`.
+- [ ] Rede ruim de propósito: `tc netem` por espectador (network namespace ou container) com perda, atraso, jitter e limite de banda. No Windows, clumsy. A emulação de rede do DevTools não afeta o UDP do WebRTC.
+- [ ] Cada espectador grava o que recebeu; `ffmpeg` com `libvmaf` calcula VMAF/SSIM/PSNR contra o original. Áudio: faixa conhecida comparada com ViSQOL, mais `concealedSamples`.
+- [ ] Relatórios de todos exportados sozinhos ao final e analisados por `scripts/analyze-report.mjs` (fase R6).
+
+### T3. Bancada principal: você transmite, a VPS assiste
+
+```
+Seu PC (Windows, app desktop)                     VPS gratuita (Linux ARM)
+ ├─ carga de GPU repetível (Superposition)         ├─ 1 a N espectadores headless (script da T2)
+ ├─ vídeo de referência em tela cheia ──captura──► ├─ gravam o que receberam
+ └─ relatório do host                              ├─ VMAF contra o mesmo vídeo
+                                                   └─ relatórios dos espectadores
+```
+
+Testa a pergunta central: captura WGC, WebView2, encode no hardware real, o jogo disputando a GPU, upload real e rota real de internet.
+
+- [ ] VPS: plano gratuito do Oracle Cloud (VM ARM, até 4 núcleos e 24 GB, ~10 TB/mês de saída). Não tem GPU nem Windows: lá rodam só os espectadores, `ffmpeg` e `tc netem`.
+- [ ] Modo referência: um vídeo fixo em tela cheia no seu PC (`mpv`, sempre com o mesmo player, sem escala e com o mesmo vsync), com número do quadro e relógio gravados na imagem. A VPS tem o mesmo arquivo e calcula VMAF. O relógio na imagem mede o atraso de ponta a ponta (as duas máquinas sincronizadas por NTP).
+- [ ] Carga de GPU ao mesmo tempo: Unigine Superposition ou Heaven numa janela ou num segundo monitor.
+- [ ] Modo livre: transmitir o jogo de verdade. Mede FPS (fonte, encode, quem assiste), congelamentos, bitrate, resolução, QP, CPU e GPU do host e queda de FPS do jogo. Sem VMAF; o QP é o substituto aproximado da qualidade.
+- [ ] Espectadores ruins simulados na VPS com `tc netem` por espectador (ex.: um com 2% de perda, outro com 3 Mbps).
+- [ ] Um espectador forçado a passar pelo TURN (`iceTransportPolicy: 'relay'`): a VPS tem IP público e conecta direto com facilidade, o que não representa quem está atrás de NAT restrito.
+- [ ] Medir o host: FPS do benchmark com e sem a live, CPU e GPU do processo, FPS da fonte e do encode, e quantos espectadores o PC aguenta.
+- [ ] Depois (opcional): no modo de teste, o app desenha o número do quadro num canto (shader de `nativeFrameSurface.ts`) e salva um quadro sem compressão a cada 5 s; a VPS salva o quadro recebido de mesmo número. Dá VMAF por amostragem até com o jogo real.
+
+Bateria fixa de trechos (1 a 2 min cada), para comparar versões:
+
+| Trecho | O que estressa |
+|---|---|
+| FPS rápido (tiro em primeira pessoa, giro de câmera) | Movimento: pior caso de bitrate |
+| Corrida | Movimento contínuo com fundo passando |
+| MOBA ou estratégia | Texto e HUD pequenos: nitidez |
+| Cena escura (terror, noite) | Faixas de cor e blocos no escuro |
+| Folhagem, partículas, chuva | O que mais quebra os encoders |
+| Navegador ou desktop | Controle: o caso que já funciona |
+| Ultrawide 2560×1080 | O caso dos relatórios de 29/11 |
+| Origem a 60 FPS | Para a fase 4 |
+
+Cuidados:
+
+- [ ] Os vídeos **não** vão para o repositório (direito autoral e tamanho). No repositório ficam o script, a lista de trechos e o hash de cada arquivo. Os arquivos ficam no seu PC e na VPS.
+- [ ] Credenciais e IP da VPS fora do repositório.
+- [ ] Oracle: cadastro pede cartão, a região pode ficar sem capacidade ARM, e instância gratuita ociosa por dias pode ser recolhida. Ligar nos dias de teste ou manter o host-robô (T4) rodando.
+- [ ] Para resultados publicáveis, usar material aberto (vídeos de teste da Xiph, Netflix Open Content), que outras pessoas conseguem reproduzir.
+
+### T4. Host-robô e regressão automática
+
+- [ ] Opção inversa: a VPS transmite (vídeo falso, encode por software) e você assiste. Uma sala de teste ligada 24 horas para testar o lado de quem assiste e, na fase 3b, o relay (VPS host → seu PC relay → espectadores na VPS). Não representa o host real (sem jogo, sem WebView2, sem GPU).
+- [ ] GitHub Actions (gratuito em repositório público): rodar a T2 em cada push ou PR, com limites que bloqueiam piora, por exemplo FPS p5 ≥ 25, congelamentos ≤ 2, VMAF ≥ 80. Lá o encode é sempre por software.
+
+| Nível | Responde | Não responde |
+|---|---|---|
+| T1. Reproduzir relatórios | O ABR ou o relay decide certo? | Nada de mídia real |
+| T2. Playwright, vídeo falso e netem | Qualidade (VMAF) para N espectadores com rede ruim | Captura do app e GPU |
+| T3. Você transmite, VPS assiste | Peso no host, qualidade e atraso numa rota real | Diversidade de redes e NAT difícil |
+| T4. Host-robô e Actions | Regressões automáticas e o lado de quem assiste | Encode em hardware |
+
+**Critério de saída:** com um comando, a bateria fixa roda no seu PC com espectadores na VPS e gera, por trecho, VMAF, atraso, FPS (fonte, encode, quem assiste), congelamentos e o peso no host, comparável entre duas versões do app.
+
+## Fase R: relatórios automáticos (R1 e R6 no sprint 2; R2 a R5 no sprint 3)
+
+Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chegam em formatos diferentes, em horários diferentes, e não dá para cruzar host e espectador da mesma live. Sem infraestrutura paga: o servidor de sinalização só repassa e o armazenamento é um canal privado do Discord, pelo bot que já existe (`server/discord-bot.mjs`).
+
+### R1. Formato do relatório
+
+- [ ] `schemaVersion` em todo relatório.
+- [ ] Campos estáticos uma única vez no cabeçalho; histórico em colunas (`{ timestamp: [...], decodedFps: [...] }`); gzip antes do envio. Hoje são ~6 MB para 20 min porque cada amostra repete `audio`, `captureFormat` e a negociação.
+- [ ] Bloco `summary` calculado no cliente, com as mesmas fórmulas para todos: FPS p5/p50, tempo por resolução, trocas de resolução, keyframes sem PLI, congelamentos, bitrate por minuto, distribuição de `qualityLimitationReason`, estado do ABR.
+- [ ] Três camadas: resumo por minuto da sessão inteira (hoje só ficam as últimas 600 amostras), detalhe dos últimos 5 a 10 min e janelas de ±30 s em volta de cada incidente.
+- [ ] Campos novos:
+
+| Campo | Para quê |
+|---|---|
+| App ou web, versão do app, modo de captura (nativa ou `getDisplayMedia`), superfície | Separar o app do navegador |
+| `encoderImplementation`, `powerEfficientEncoder`, `decoderImplementation` | Confirmar encode em hardware ou software |
+| QP (`qpSum / framesEncoded`, nos dois lados) | Medir a qualidade da imagem, não só o bitrate |
+| Estado do ABR por amostra (teto, decisão, motivo) | Ver cortes e travamentos do ABR direto |
+| Parâmetros do sender (`maxBitrate`, `minBitrate`, `scaleResolutionDownBy`, `degradationPreference`, `contentHint`, codec) | Saber o que foi pedido ao encoder |
+| Áudio: `concealedSamples`, `concealmentEvents`, `insertedSamplesForDeceleration`, `removedSamplesForAcceleration`, jitter buffer de áudio | Medir cortes e chiados no som (seguir `docs/audio.md`) |
+| GPU, núcleos, memória, resolução e frequência do monitor | Separar "PC fraco" de "algoritmo ruim" |
+| CPU total, CPU do processo, rede (`sysinfo` no app) | Ver o jogo disputando recursos com a live |
+| Captura nativa (fase 2): quadros do WGC, descartes, envio→confirmação | Explicar a fonte abaixo de 30 FPS |
+| Relay: ligado, papel, PLIs gerados | Ver se o relay gera keyframes |
+| Eventos `user-mark` com texto opcional | O momento em que a pessoa sentiu o problema |
+
+### R2. Identidade da live e relógio comum
+
+- [ ] O servidor cria um `liveId` quando alguém começa a transmitir e o espalha pela sala (`server/index.mjs`). Todo relatório leva `liveId`, papel e `linkId` (par host↔espectador).
+- [ ] O heartbeat da sinalização (`web/src/lib/signaling.ts:136`) carrega a hora do servidor. O cliente estima a diferença de relógio (ida e volta / 2) e grava todos os timestamps na hora do servidor.
+- [ ] ID anônimo de instalação (UUID aleatório), para agrupar sessões da mesma máquina sem identificar a pessoa.
+
+### R3. Servidor e Discord
+
+- [ ] `POST /report/chunk` no `server/index.mjs`: valida `schemaVersion` e tamanho (até ~2 MB comprimido), limita a frequência por instalação e por IP (IP não é gravado) e repassa pelo bot.
+- [ ] Uma thread por live no canal privado (ex.: "Sala ABCD · host · 29/11 21:03 · 4 espectadores"), com o resumo final no topo e os pedaços de todos os participantes dentro.
+- [ ] O servidor não guarda nada (plano gratuito do Render, 512 MB).
+- [ ] Variáveis novas: `DISCORD_REPORT_CHANNEL_ID` e `REPORT_SAMPLE_RATE` (100% no laboratório, ajustável sem nova versão). Não mexer nas variáveis existentes.
+- [ ] Respeitar o limite do Discord (~5 mensagens por 5 s por canal). Acima de 10 a 20 pessoas por sala, juntar pedaços antes de postar.
+
+### R4. Coletor automático e opção nas configurações
+
+- [ ] `SettingsModal.tsx`: chave "Enviar relatórios de transmissão automaticamente", com explicação do que é enviado (métricas técnicas; nada de imagem, som, IP ou apelido) e link "Ver o último relatório enviado".
+- [ ] Perguntar uma única vez (primeira live ou primeira vez assistindo). Padrão desligado (LGPD); pode mudar a qualquer momento.
+- [ ] Envio a cada 5 min, em cada incidente (congelamento, mudança do ABR, `user-mark`), no fim da conexão e no `pagehide` (só o resumo, por `sendBeacon`, limite de ~64 KB).
+- [ ] Atalho "Marcar problema agora" (ex.: Ctrl+Shift+M ou botão no player).
+- [ ] Sem a opção ligada, o botão de download manual continua como hoje (`export.ts:178`, `json_export.rs`).
+
+### R5. Fila de saída
+
+- [ ] Envio que falha vai para uma fila local (IndexedDB na web, pasta de dados no app), com reenvio por espera crescente e na próxima abertura.
+- [ ] Fila com limite (ex.: 5 MB ou 7 dias).
+
+### R6. Análise
+
+- [ ] `scripts/fetch-reports.mjs`: baixa pelo bot os pedaços de uma thread e monta a live inteira, host e espectadores alinhados.
+- [ ] `scripts/analyze-report.mjs`: gera o diagnóstico (ABR no piso, oscilação de resolução, fonte abaixo do alvo, congelamentos por causa).
+
+**Critério de saída:** uma live com host e 3 espectadores, todos com a opção ligada, gera uma thread no Discord com os 4 relatórios completos, no mesmo formato e alinhados no tempo, sem ninguém clicar em nada.
+
+## Fase 1: ganhos rápidos a 30 FPS, sem mudar a arquitetura (sprint 3, 1 a 2 semanas)
+
+**1a. Encoder** (primeiro, alto impacto e pouco código):
+
+- [ ] Preferir **H.264** no desktop (`screenShare.ts:159`, `orderVideoCodecs`). Conferir no painel se `encoderImplementation` é de hardware (MediaFoundation) e não `libvpx`.
+- [ ] `degradationPreference = 'maintain-resolution'` no desktop a 30 FPS (`webrtc.ts:57`): em 30 FPS a prioridade é nitidez.
+- [ ] Bitrate 1080p30 entre 8 e 10 Mbps e 720p30 entre 4 e 5 Mbps (`BITRATE_MAP`, `webrtc.ts:105`). Revisar o piso de 25% (`senderMinBitrate`, `abr.ts:37`).
+
+**1b. Captura** (`src-tauri/src/capture.rs`):
+
+- [ ] *(parcial na branch `fix/captura-carga`: espera de 1 quadro, mais novo vence, 2 buffers; falta a confirmação com número de sequência e 3 buffers)* Acabar com o "um quadro em voo com espera": 2 ou 3 buffers em rodízio (`:428`, `:622`), ou mandar a confirmação no `onmessage`, antes do upload para a GPU (`nativeCapture.ts:158`).
+- [ ] Trocar `scale_nearest` (`:722`) por filtro box ou bilinear com tabela de `sx`/`sy` pré-calculada, ou não escalar no Rust e usar `scaleResolutionDownBy` no encoder.
+- [ ] Reaproveitar o buffer de `read_client` em `src-tauri/src/ws_local.rs` (hoje aloca um `Vec` a cada confirmação).
+
+Vários espectadores:
+
+- [ ] Medir quantos encodes diretos o PC aguenta a 1080p30 com H.264 em hardware e avisar o host acima disso. Com o relay desligado (fase 0b), não há para onde mandar o excedente até a fase 3b.
+
+**Critério de saída** (comparado à linha de base da fase 0):
+
+- `encodedFps` acima de 29 durante 95% do tempo no jogo pesado.
+- `qualityLimitationReason = cpu` em menos de 5% das amostras.
+- Encoder de hardware confirmado.
+- Quem assiste: congelamento raro e sem tempestade de PLI.
+
+## Fase 2: telemetria da captura nativa (em paralelo à fase 1, ~1 semana)
+
+Hoje o diagnóstico só enxerga o WebRTC. O trecho do Rust até o canvas é invisível.
+
+- [ ] *(parcial na branch `fix/captura-carga`: `nativePipeline` com totais acumulados; falta por amostra, tempo de `Map` e de escala)* No Rust, contar por segundo: quadros recebidos do WGC, descartados (motivo: em voo, cedo ou sem buffer), tempo de `Map` e cópia, tempo de escala e tempo entre envio e confirmação.
+- [ ] Expor por um comando (ex.: `get_capture_stats`) e mostrar no `StatsPanel` numa seção "Captura". Sem dado, o campo fica vazio.
+- [ ] Medir CPU e GPU do próprio processo, não só da máquina (o `sysinfo` já está no projeto).
+
+**Critério de saída:** numa sessão real, dá para dizer qual etapa consome os 33 ms de cada quadro. Essa resposta confirma a fase 3.
+
+## Fase 3: um único encode em hardware no Rust (4 a 8 semanas)
+
+```
+WGC (textura D3D11) → conversão de cor/escala na GPU (VideoProcessor) → NV12
+→ encoder H.264 de hardware (Media Foundation: NVENC/AMF/QSV)
+→ WebRTC nativo no Rust (str0m ou webrtc-rs)
+→ o mesmo fluxo RTP para N espectadores
+```
+
+- [ ] Captura e encode sem passar pela CPU: a textura do WGC vai direto para o encoder, sem `Map` e sem `Vec` de 8 MB.
+- [ ] WebRTC no Rust só para quem transmite. O SDP continua no servidor de sinalização atual (o JS só repassa offer e answer). Quem assiste continua num navegador comum.
+- [ ] Um encode para todos: pacotes duplicados para cada espectador. A CPU deixa de crescer com o número de espectadores.
+  - Início: bitrate pelo espectador direto mais fraco; os mais fracos vão para o relay.
+  - Depois: simulcast em duas camadas (ex.: 1080p e 540p).
+- [ ] Controle de taxa no Rust com REMB/TWCC. Intra-refresh no lugar de keyframe completo.
+- [ ] Áudio: o loopback já está no Rust (`loopback.rs`). Codificar Opus lá, seguindo `docs/audio.md`.
+- [ ] Plano B: manter o pipeline atual como "captura compatível" para GPU ou driver sem encoder de hardware.
+
+**Critério de saída:**
+
+- CPU de quem transmite abaixo de 10% a 1080p30, com 1 ou com 4 espectadores.
+- O FPS do jogo cai menos de 5% com a live ligada.
+- Qualidade percebida igual ou melhor que a da fase 1, com o mesmo bitrate.
+
+## Fase 3b: relay de verdade (3 a 6 semanas, junto ou depois da fase 3)
+
+Escolher **um** caminho, do mais simples ao mais robusto:
+
+1. **Repasse RTP no navegador do relay.** O relay recebe o fluxo normal do host e, para cada filho, abre um `RTCPeerConnection` com uma track qualquer e um `RTCRtpScriptTransform` no sender que **substitui** os quadros pelos que chegaram do host. O filho recebe WebRTC padrão, sem `VideoDecoder`. Cuidados: alinhar keyframes, repassar PLI até o host, mesmo codec nos dois lados.
+2. **Relay nativo no Rust.** Com o WebRTC nativo da fase 3 (str0m ou webrtc-rs), cada app desktop vira um mini-SFU que repassa pacotes RTP sem tocar no vídeo. Se a fase 3 for feita, é o melhor custo-benefício.
+3. ~~SFU no servidor~~: **fora do escopo** (exige infraestrutura paga, contra a missão do projeto). Serve só como referência de comportamento a imitar no relay P2P.
+
+Em qualquer caminho:
+
+- [ ] O host **não** abre conexão direta para quem está atrás de um relay (`createOfferForViewer`, `webrtc.ts:870`).
+- [ ] Medir a **capacidade** de upload do candidato (teste curto, `availableOutgoingBitrate` do próprio candidato ou o plano informado pelo usuário), não o tráfego atual (`ai_router.rs:243`).
+- [ ] Trocar a média que nunca esquece por EMA ou janela de 30 a 60 s. Usar UCB1 só com escolha sequencial e observação parcial de verdade.
+- [ ] Medir o trecho relay → filhos e usar isso na escolha.
+- [ ] Publicar a árvore inteira (`hops`) pela sinalização (`webrtc.ts:2129`, `server/relay-protocol.mjs:80`).
+- [ ] Um buffer e um plano por live (`streamId` por transmissão, motor por stream).
+- [ ] Nada de jitter buffer na origem. Sem base64 no IPC.
+- [ ] Teste real com vídeo, não só sinalização: 1 host + 4 a 8 espectadores, medindo upload e CPU do host e FPS de quem assiste pelo relay.
+
+**Critério de saída:** com 6 espectadores desktop, o host envia no máximo 2 fluxos, quem está atrás do relay vê imagem sem conexão direta com o host, e o atraso extra por salto fica abaixo de ~100 ms.
+
+## Fase 4: liberar 60 FPS (2 a 3 semanas, depois da fase 3)
+
+- [ ] FPS ajustável em tempo real no Rust (atômico no lugar do `frame_budget` fixo do `boot_capture`).
+- [ ] Bitrate por resolução e FPS (ex.: 1080p60 com 12 a 14 Mbps).
+- [ ] `setStreamFrameRate` (`webrtc.ts:673`) chama `restartAbr` com o novo FPS-alvo.
+- [ ] Controlador de promoção com histerese, ao lado do `abr.ts`. Começa em 30 e sobe para 60 quando, por 10 a 15 s seguidos:
+
+| Sinal | Condição |
+|---|---|
+| `encodedFps` | Pelo menos 95% de 30 |
+| `qualityLimitationReason` | `none` |
+| `availableOutgoingBitrate` | Pelo menos 1,3 × o teto de 60 FPS |
+| Perda / RTT | Perda abaixo de 1% e RTT estável |
+| CPU local | Abaixo de ~70% |
+| Encoder | Hardware (`powerEfficientEncoder = true`) |
+
+  Volta a 30 com `cpu` ou `bandwidth` por ~4 s, ou `encodedFps` abaixo de 75% de 60. Depois de cada queda, espera mais antes de tentar de novo (30 s, 60 s...). Sem dado, não promove.
+- [ ] Interface: "Automático" (padrão), "Travar 30" e "Forçar 60".
+
+**Critério de saída:** em 60 FPS, os mesmos critérios de carga da fase 3, com no máximo +50% de CPU em relação a 30 FPS.
+
+## Fase 5: escala sem infraestrutura (o algoritmo do laboratório)
+
+Com o relay de verdade funcionando (fase 3b), o objetivo é crescer a árvore P2P sem servidor de mídia:
+
+- [ ] Árvore com vários saltos, cada relay desktop repassando para 2 a 4 filhos conforme a capacidade medida.
+- [ ] Simulcast ou SVC no host (ex.: 1080p e 540p), e cada relay repassa a camada que o filho aguenta, sem re-codificar.
+- [ ] Espectadores web atrás de relays desktop (hoje vão sempre direto no host).
+- [ ] Reparo rápido: um relay que cai tem um substituto já escolhido, e os filhos trocam de pai sem tela preta (keyframe sob demanda).
+- [ ] Teto de saltos pelo atraso total medido, não por fórmula fixa.
+- [ ] Teste real com vídeo em salas de 10, 20 e 50 pessoas antes de anunciar qualquer número no README.
+
+## Infraestrutura provisória (avaliar no futuro)
+
+A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`webrtc.ts`, `ICE_SERVERS`) entraram só para dar início ao projeto. Quando o algoritmo estiver maduro, avaliar a substituição:
+
+- [ ] Medir quantas sessões dependem de TURN (candidato `relay` no par ICE escolhido) e a qualidade nesses casos.
+- [ ] Sinalização: alternativas sem custo ou autohospedáveis por quem usa (ex.: o próprio app desktop como ponto de encontro, ou sinalização P2P depois da entrada na sala).
+- [ ] TURN: usar relays desktop da própria sala como ponto de passagem para quem está atrás de NAT restrito, ou permitir configurar um TURN próprio (coturn) sem quebrar o padrão.
+- [ ] Manter `VITE_SIGNAL_HOST` e `render.yaml` funcionando durante a transição.
+
+## Resumo (em ordem de prioridade)
+
+| Ordem | Fase | Entrega | Esforço | Depende de |
+|---|---|---|---|---|
+| 1 | 0 | Trava em 30 FPS e 1080p, linha de base | 1–2 dias | — |
+| 2 | 0c + T1 | Correções do ABR e do diagnóstico, provadas com relatórios reais | 2–3 dias | 0 |
+| 3 | 0b | Desligar o relay e corrigir o README | 1 dia | 0 |
+| 4 | R1 + R6 | Formato do relatório, campos novos e script de análise | 3–5 dias | 0 |
+| 5 | T2 + T3 | Bancada: você transmite, a VPS assiste | ~1 sem | R1 |
+| 6 | 1a | Encoder: H.264 em hardware, `maintain-resolution`, bitrates | 2–4 dias | T3, R1 |
+| 7 | 1b | Captura sem espera, escala melhor | ~1 sem | T3 |
+| 8 | 2 | Telemetria da captura nativa | ~1 sem | 0 (paralela à 1b) |
+| 9 | R2–R5 | Envio automático, alinhado e agrupado por live | 2–3 sem | R1 |
+| — | decisão | 3 ou 3b primeiro, pelos números da T3 e da fase 2 | — | 1, 2 |
+| 10 | 3 | Captura, encode em hardware e WebRTC no Rust | 4–8 sem | 1 e 2 |
+| 11 | 3b | Relay de verdade (repasse RTP, sem conexão direta) | 3–6 sem | 3 (ou 1, no caminho do navegador) |
+| 12 | T4 | Regressão automática no Actions e host-robô | ~1 sem | T2 |
+| 13 | 4 | 60 FPS automático | 2–3 sem | 3 |
+| 14 | 5 | Árvore P2P multi-salto com simulcast, sem servidor de mídia | variável | 3b |
+| 15 | Infra | Avaliar a troca da sinalização e do TURN | — | R (medir uso do TURN) |
