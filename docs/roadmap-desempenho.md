@@ -170,6 +170,80 @@ Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chega
 
 **Critério de saída:** uma live com host e 3 espectadores, todos com a opção ligada, gera uma thread no Discord com os 4 relatórios completos, no mesmo formato e alinhados no tempo, sem ninguém clicar em nada.
 
+## Fase T: bancada de testes sem depender de usuários (em paralelo, começa junto da 0c)
+
+Objetivo: medir cada mudança com números repetíveis antes de pedir relatório a alguém. Os relatórios de usuários (fase R) passam a confirmar o que a bancada mediu, em vez de ser a única forma de achar problemas. Tudo com custo zero; a VPS e os runners servem só para testar e não entram no produto.
+
+### T1. Reprodução de relatórios (sem rede)
+
+- [ ] Teste que alimenta o `evaluateAbr` com a sequência segundo a segundo de um relatório real (FPS, `sourceFps`, `qualityLimitationReason`, bitrate) e confere as decisões. Os relatórios de 29/11 viram o primeiro caso: com aquela sequência, o ABR precisa voltar ao teto em até X segundos.
+- [ ] Cada relatório novo com problema vira mais um caso. Roda dentro do `npm test`.
+- [ ] Guardar no repositório só a sequência mínima extraída (sem apelidos nem IDs), não o JSON inteiro.
+- [ ] Depois: modelo simples de rede (upload, perda) no `scripts/load-test.mjs` para testar a escolha de relays.
+
+### T2. Espectadores automáticos com vídeo falso (Linux ou no seu PC)
+
+- [ ] Script Playwright que abre host e N espectadores em Chromium headless na mesma sala.
+- [ ] Fonte de vídeo fixa: `--use-fake-device-for-media-stream`, `--use-file-for-fake-video-capture=<trecho>.y4m`, `--auto-select-desktop-capture-source`.
+- [ ] Rede ruim de propósito: `tc netem` por espectador (network namespace ou container) com perda, atraso, jitter e limite de banda. No Windows, clumsy. A emulação de rede do DevTools não afeta o UDP do WebRTC.
+- [ ] Cada espectador grava o que recebeu; `ffmpeg` com `libvmaf` calcula VMAF/SSIM/PSNR contra o original. Áudio: faixa conhecida comparada com ViSQOL, mais `concealedSamples`.
+- [ ] Relatórios de todos exportados sozinhos ao final e analisados por `scripts/analyze-report.mjs` (fase R6).
+
+### T3. Bancada principal: você transmite, a VPS assiste
+
+```
+Seu PC (Windows, app desktop)                     VPS gratuita (Linux ARM)
+ ├─ carga de GPU repetível (Superposition)         ├─ 1 a N espectadores headless (script da T2)
+ ├─ vídeo de referência em tela cheia ──captura──► ├─ gravam o que receberam
+ └─ relatório do host                              ├─ VMAF contra o mesmo vídeo
+                                                   └─ relatórios dos espectadores
+```
+
+Testa a pergunta central: captura WGC, WebView2, encode no hardware real, o jogo disputando a GPU, upload real e rota real de internet.
+
+- [ ] VPS: plano gratuito do Oracle Cloud (VM ARM, até 4 núcleos e 24 GB, ~10 TB/mês de saída). Não tem GPU nem Windows: lá rodam só os espectadores, `ffmpeg` e `tc netem`.
+- [ ] Modo referência: um vídeo fixo em tela cheia no seu PC (`mpv`, sempre com o mesmo player, sem escala e com o mesmo vsync), com número do quadro e relógio gravados na imagem. A VPS tem o mesmo arquivo e calcula VMAF. O relógio na imagem mede o atraso de ponta a ponta (as duas máquinas sincronizadas por NTP).
+- [ ] Carga de GPU ao mesmo tempo: Unigine Superposition ou Heaven numa janela ou num segundo monitor.
+- [ ] Modo livre: transmitir o jogo de verdade. Mede FPS (fonte, encode, quem assiste), congelamentos, bitrate, resolução, QP, CPU e GPU do host e queda de FPS do jogo. Sem VMAF; o QP é o substituto aproximado da qualidade.
+- [ ] Espectadores ruins simulados na VPS com `tc netem` por espectador (ex.: um com 2% de perda, outro com 3 Mbps).
+- [ ] Um espectador forçado a passar pelo TURN (`iceTransportPolicy: 'relay'`): a VPS tem IP público e conecta direto com facilidade, o que não representa quem está atrás de NAT restrito.
+- [ ] Medir o host: FPS do benchmark com e sem a live, CPU e GPU do processo, FPS da fonte e do encode, e quantos espectadores o PC aguenta.
+- [ ] Depois (opcional): no modo de teste, o app desenha o número do quadro num canto (shader de `nativeFrameSurface.ts`) e salva um quadro sem compressão a cada 5 s; a VPS salva o quadro recebido de mesmo número. Dá VMAF por amostragem até com o jogo real.
+
+Bateria fixa de trechos (1 a 2 min cada), para comparar versões:
+
+| Trecho | O que estressa |
+|---|---|
+| FPS rápido (tiro em primeira pessoa, giro de câmera) | Movimento: pior caso de bitrate |
+| Corrida | Movimento contínuo com fundo passando |
+| MOBA ou estratégia | Texto e HUD pequenos: nitidez |
+| Cena escura (terror, noite) | Faixas de cor e blocos no escuro |
+| Folhagem, partículas, chuva | O que mais quebra os encoders |
+| Navegador ou desktop | Controle: o caso que já funciona |
+| Ultrawide 2560×1080 | O caso dos relatórios de 29/11 |
+| Origem a 60 FPS | Para a fase 4 |
+
+Cuidados:
+
+- [ ] Os vídeos **não** vão para o repositório (direito autoral e tamanho). No repositório ficam o script, a lista de trechos e o hash de cada arquivo. Os arquivos ficam no seu PC e na VPS.
+- [ ] Credenciais e IP da VPS fora do repositório.
+- [ ] Oracle: cadastro pede cartão, a região pode ficar sem capacidade ARM, e instância gratuita ociosa por dias pode ser recolhida. Ligar nos dias de teste ou manter o host-robô (T4) rodando.
+- [ ] Para resultados publicáveis, usar material aberto (vídeos de teste da Xiph, Netflix Open Content), que outras pessoas conseguem reproduzir.
+
+### T4. Host-robô e regressão automática
+
+- [ ] Opção inversa: a VPS transmite (vídeo falso, encode por software) e você assiste. Uma sala de teste ligada 24 horas para testar o lado de quem assiste e, na fase 3b, o relay (VPS host → seu PC relay → espectadores na VPS). Não representa o host real (sem jogo, sem WebView2, sem GPU).
+- [ ] GitHub Actions (gratuito em repositório público): rodar a T2 em cada push ou PR, com limites que bloqueiam piora, por exemplo FPS p5 ≥ 25, congelamentos ≤ 2, VMAF ≥ 80. Lá o encode é sempre por software.
+
+| Nível | Responde | Não responde |
+|---|---|---|
+| T1. Reproduzir relatórios | O ABR ou o relay decide certo? | Nada de mídia real |
+| T2. Playwright, vídeo falso e netem | Qualidade (VMAF) para N espectadores com rede ruim | Captura do app e GPU |
+| T3. Você transmite, VPS assiste | Peso no host, qualidade e atraso numa rota real | Diversidade de redes e NAT difícil |
+| T4. Host-robô e Actions | Regressões automáticas e o lado de quem assiste | Encode em hardware |
+
+**Critério de saída:** com um comando, a bateria fixa roda no seu PC com espectadores na VPS e gera, por trecho, VMAF, atraso, FPS (fonte, encode, quem assiste), congelamentos e o peso no host, comparável entre duas versões do app.
+
 ## Fase 1: ganhos rápidos a 30 FPS, sem mudar a arquitetura (1 a 2 semanas)
 
 Encoder:
@@ -299,6 +373,7 @@ A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`web
 | 0b | Desligar o relay e corrigir o README | 1 dia | 0 |
 | 0c | Correções do ABR e do diagnóstico (dados reais) | 2–3 dias | 0 |
 | R | Relatórios automáticos, alinhados e agrupados por live | 2–3 sem | 0 (paralela à 0c e à 1) |
+| T | Bancada de testes sem usuários (reprodução, Playwright, VPS assistindo, Actions) | T1: dias · T3: 1–2 sem | 0 (T1 junto da 0c) |
 | 1 | H.264 em hardware, captura sem espera, limite de encodes | 1–2 sem | 0 |
 | 2 | Telemetria da captura nativa | ~1 sem | 0 (paralela à 1) |
 | 3 | Captura, encode em hardware e WebRTC no Rust | 4–8 sem | 1 e 2 |
