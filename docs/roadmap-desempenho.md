@@ -613,6 +613,34 @@ App de compartilhamento em Rust que já implementa o desenho desta fase (último
 - **Fazer melhor:** o Mira não adapta o bitrate (o REMB só vai para o log), não é zero-copy (NV12, e no modelo do NVENC até BGRA, passa pela CPU), usa x264 `ultrafast` baseline como padrão e não tem simulcast nem relay.
 - **Licença:** o Mira é **GPL-3.0** (o `Cargo.toml` e o `LICENSE.txt`; o selo MIT do README está errado). Com a Telinha em MIT, **não copiar código do Mira**: usar como referência de desenho e reescrever. As bibliotecas que ele usa (`webrtc-rs`, `windows`, `windows-capture`) e as nossas (`str0m`, `ffmpeg-next`) têm licença permissiva e podem ser usadas livremente. Copiar código do Mira só se o projeto mudar para GPL-3.0 (o que também liberaria o x264).
 
+### Referência: Pears / Holepunch (`docs.pears.com`, `github.com/holepunchto`)
+
+Pilha P2P da Holepunch (a mesma do Keet) para achar e conectar computadores sem servidor central. Lida em 30/11 pelos README no GitHub (o site `docs.pears.com` não abriu neste ambiente).
+
+| Peça | O que faz | Licença |
+|---|---|---|
+| **HyperDHT** | DHT para achar um computador pela chave pública ou por um tópico; faz *holepunching* UDP ("roda servidor em computador de casa") e cifra a conexão com Noise | MIT |
+| **Hyperswarm** | Camada acima da HyperDHT: entrar num tópico (ex.: o código da sala) e receber conexões com os outros que entraram | MIT |
+| **blind-relay** | Um computador da rede repassa o fluxo entre dois outros que não conseguiram se conectar direto, "parecido com o TURN" | Apache-2.0 |
+| **@hyperswarm/dht-relay** | Leva a DHT a quem não tem UDP (ex.: navegador) por um fluxo como WebSocket; **experimental, "não usar em produção"** | ISC |
+| **Bare / Pear** | Runtime JavaScript para desktop e celular e plataforma para distribuir apps P2P | Apache-2.0 |
+
+- **Licenças compatíveis com o MIT** do projeto.
+- **Bootstrap:** os nós iniciais padrão são servidos pela Holepunch "em nome do bem comum". Dá para rodar uma DHT isolada com nós próprios (`DHT.bootstrapper`), e qualquer app desktop pode ser um nó.
+
+**Onde pode servir aqui:**
+
+- **Sinalização e descoberta entre apps desktop** (infraestrutura provisória): o código da sala vira um tópico do Hyperswarm, e os apps se acham e trocam offer/answer e candidatos do `str0m` pelo canal cifrado, sem o servidor do Render. É exatamente "sinalização P2P" do item de infraestrutura.
+- **Atravessar NAT entre desktops** (fases 3b e 5): o *holepunching* da HyperDHT e o `blind-relay` (um participante repassando para outro) são a ideia de "relays desktop da própria sala no lugar do TURN", já implementada e testada.
+
+**Limites (por que não substitui o WebRTC):**
+
+- **Só JavaScript** (Node ou Bare). O app é Rust com WebView: entraria como processo auxiliar (sidecar) ou exigiria reescrever as partes usadas em Rust. Nenhuma implementação Rust é citada nos README.
+- **Navegador não fala UDP:** quem assiste pela web continua só por WebRTC. O `dht-relay` para navegador é experimental.
+- **Feito para fluxo de dados confiável** (streams UDX, replicação do Hypercore), não para mídia em tempo real: sem RTP, sem descarte de quadro atrasado, sem controle de banda para vídeo. O vídeo e o áudio continuam no WebRTC (`str0m`); a Pears entraria só para **achar e conectar** os participantes.
+
+**Próximo passo, se for adiante:** uma prova de conceito pequena, separada do app, com dois PCs em redes diferentes (ex.: celular roteando 4G) entrando no mesmo tópico e trocando offer/answer do `str0m` pela HyperDHT. Medir a taxa de sucesso do *holepunching* e do `blind-relay` contra o STUN/TURN de hoje.
+
 ### 3.0 Pré-requisitos (decisões)
 
 - [x] **Licença do projeto: MIT** (`LICENSE` na raiz, 30/11). Consequência: o FFmpeg entra só em versão **LGPL**, carregado como DLL, e o **x264 fica fora** (é GPL). Texto original do item: criar o `LICENSE` antes de entrar qualquer biblioteca de terceiros. **MIT ou Apache-2.0** com FFmpeg LGPL é o caminho mais simples para um laboratório aberto (não permite x264); **GPL-3.0** permite o x264 e obriga derivados a ficarem abertos.
@@ -713,8 +741,8 @@ Com o relay de verdade funcionando (fase 3b), o objetivo é crescer a árvore P2
 A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`webrtc.ts`, `ICE_SERVERS`) entraram só para dar início ao projeto. Quando o algoritmo estiver maduro, avaliar a substituição:
 
 - [ ] Medir quantas sessões dependem de TURN (candidato `relay` no par ICE escolhido) e a qualidade nesses casos.
-- [ ] Sinalização: alternativas sem custo ou autohospedáveis por quem usa (ex.: o próprio app desktop como ponto de encontro, ou sinalização P2P depois da entrada na sala).
-- [ ] TURN: usar relays desktop da própria sala como ponto de passagem para quem está atrás de NAT restrito, ou permitir configurar um TURN próprio (coturn) sem quebrar o padrão.
+- [ ] Sinalização: alternativas sem custo ou autohospedáveis por quem usa (ex.: o próprio app desktop como ponto de encontro, ou sinalização P2P depois da entrada na sala). Candidato: Hyperswarm/HyperDHT (ver "Referência: Pears / Holepunch" na fase 3), só entre apps desktop; a web continua precisando de um ponto de entrada.
+- [ ] TURN: usar relays desktop da própria sala como ponto de passagem para quem está atrás de NAT restrito, ou permitir configurar um TURN próprio (coturn) sem quebrar o padrão. Referência pronta: `blind-relay` da Holepunch (Apache-2.0).
 - [ ] Manter `VITE_SIGNAL_HOST` e `render.yaml` funcionando durante a transição.
 
 ## Resumo (em ordem de prioridade)
