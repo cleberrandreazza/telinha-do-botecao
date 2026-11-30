@@ -247,14 +247,14 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 
 - **A fase 3 está justificada.** Com 1 encode de cada lado, a prova de conceito já supera a Telinha para quem joga: 1% low 82,8 contra 78,2 e CPU 13,9% contra 18,5%. A vantagem cresce com mais espectadores (a Telinha faz um VP9 por espectador; a fase 3, um encode para todos).
 - **O custo de GPU que sobra vem quase todo da captura** (~+10 pontos e ~0,6 ms por quadro do jogo). Conversão: ~+2 pontos. NVENC: ~+2,6 pontos.
-- **Pendência:** a captura da prova de conceito gastou mais GPU (51%) que a Telinha inteira (47%), embora as duas usem o mesmo `Settings` do WGC e o mesmo intervalo de 31 ms. Suspeito principal: **a prova de conceito captura o monitor e o seletor do app abre em janela** (capturar o monitor com jogo em tela cheia pode forçar o Windows a compor a tela inteira). Outros: o `Gpu::new` na captura (`SetMultithreadProtected`, video device, fence) e ruído (uma rodada por cenário).
+- **Pendência:** a captura da prova de conceito gastou mais GPU (51%) que a Telinha inteira (47%), embora as duas usem o mesmo `Settings` do WGC e o mesmo intervalo de 31 ms. As duas capturaram o **monitor** (a Telinha foi transmitida escolhendo "tela" no seletor), então o alvo não explica a diferença. Suspeitos: o `Gpu::new` na captura da prova de conceito (`SetMultithreadProtected(true)`, video device, fence), que o app não faz, e ruído (uma rodada por cenário). Conferir também se as duas receberam ~30 quadros/s do WGC.
 - Espera por fence (`ID3D11Fence`): abaixo de 2 ms em ~96% dos quadros, máximo de 7,8 ms, fora da thread de captura.
 - VBR com `maxrate` e `qmin=24` acabou com o enchimento do CBR: quadro repetido caiu de ~25.000 para **~500 bytes**.
 - Mudar o bitrate no meio do fluxo funciona sem recriar o encoder, mas **o NVENC pelo FFmpeg força um IDR a cada mudança** (57–113 KB). Na fase 3.2, mudar o bitrate com histerese e pouca frequência, ou avaliar o Media Foundation/SDK do NVENC.
 - Notas da rodada: o "sem nada" do dia teve só 56 s e 1% low de 73,9 (inválido; usada a referência anterior); a etapa completa rodou com `--vbv-ms 1000`.
 - Achado sobre o app: `frame.buffer()` do `windows-capture` **cria uma textura staging nova a cada quadro aceito** (ver fase 1b).
 
-**Próxima rodada** (limite 120, 120 s cada): sem nada ×2; `--etapa captura` no monitor; `--etapa captura --janela "Delta Force"`; o mesmo com `--sem-gpu-extra`; o mesmo com `--captura-igual-ao-app`. Anotar se a Telinha mediu janela ou tela.
+**Próxima rodada** (limite 120, 120 s cada, monitor como a Telinha): sem nada ×2; `--etapa captura` ×2; `--etapa captura --sem-gpu-extra`; `--etapa captura --captura-igual-ao-app`. Opcional, sem prioridade: as mesmas com `--janela "Delta Force"` (capturar a janela pode custar menos que o monitor; é o antigo cenário E).
 
 ### Próxima medição
 
