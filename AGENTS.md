@@ -6,6 +6,7 @@ Projeto **open source e totalmente gratuito**, que funciona como **laboratorio**
 - Toda decisao de arquitetura deve ser medida (CPU e upload de quem transmite, FPS e qualidade de quem assiste) antes de ser anunciada no README.
 - A sinalizacao no Render e o TURN gratuito do Open Relay sao provisorios, so para dar inicio ao projeto. A substituicao sera avaliada no futuro (ver "Infraestrutura provisoria" no roadmap).
 - **Web e desktop tem tratamentos diferentes.** O app desktop (Tauri) e a plataforma de desempenho: captura nativa, encode em hardware, relay e jogos. A versao web e a porta de entrada: compatibilidade e simplicidade, com presets limitados (`clampWebPreset`), sem prometer a mesma performance para quem transmite. Quem **assiste** pela web continua precisando receber boa qualidade. Mudancas pensadas para o desktop nao podem quebrar a web; separe por `isTauriDesktop()` e meca cada plataforma separadamente (ver "Web e desktop" no roadmap).
+- **Licenca MIT.** Dependencias novas precisam ter licenca compativel (MIT, Apache-2.0, BSD, LGPL carregada como DLL). Codigo GPL (ex.: Mira Screenshare, x264) serve so como referencia de desenho: aprender as ideias e reescrever, nunca copiar trechos.
 - Roadmap atual em `docs/roadmap-desempenho.md`.
 
 ## Visao Geral
