@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
 import StatsPanel from './StatsPanel';
 import StreamControls, { ZOOM_LEVELS } from './StreamControls';
 import { useZoomPan } from '../lib/useZoomPan';
@@ -334,6 +335,9 @@ export default function StreamViewer({
   // ── Live diagnostics: playback always, React only while the panel is open ──
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
   const [livePlayback, setLivePlayback] = useState<PlaybackSample | null>(null);
+  const holdSnapshot = useHeldVisualDispatch(setSnapshot);
+  const holdLivePlayback = useHeldVisualDispatch(setLivePlayback);
+  const holdLiveAudio = useHeldVisualDispatch(setLiveAudio);
   const showStatsRef = useRef(false);
   const latestPlayback = useRef<PlaybackSample | null>(null);
   const pushPlaybackRef = useRef(pushPlayback);
@@ -354,7 +358,7 @@ export default function StreamViewer({
     const monitor = new PlaybackMonitor(video, (sample) => {
       latestPlayback.current = sample;
       const accepted = pushPlaybackRef.current?.(sample) ?? false;
-      if (showStatsRef.current && !accepted) setLivePlayback(sample);
+      if (showStatsRef.current && !accepted) holdLivePlayback(sample);
     });
     monitor.start();
     const reportAudio = () => {
@@ -369,7 +373,7 @@ export default function StreamViewer({
         readyState: video.readyState,
       };
       const accepted = pushAudioRef.current?.(report) ?? false;
-      if (showStatsRef.current && !accepted) setLiveAudio(report);
+      if (showStatsRef.current && !accepted) holdLiveAudio(report);
     };
     reportAudio();
     const audioTimer = setInterval(reportAudio, 1000);
@@ -381,11 +385,11 @@ export default function StreamViewer({
 
   useEffect(() => {
     if (!showStats) return;
-    setLivePlayback(latestPlayback.current);
+    holdLivePlayback(latestPlayback.current);
     if (!subscribeStats) return;
     let active = true;
     const unsubscribe = subscribeStats((next) => {
-      if (active) setSnapshot(next);
+      if (active) holdSnapshot(next);
     });
     return () => {
       active = false;

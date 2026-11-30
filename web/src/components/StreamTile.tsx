@@ -9,6 +9,7 @@ import {
   type DiagnosticsSnapshot,
   type PlaybackSample,
 } from '../lib/diagnostics/index';
+import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
 
 interface StreamTileProps {
   /** Stream de vídeo mostrada neste tile. */
@@ -84,6 +85,9 @@ export default function StreamTile({
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
   const [livePlayback, setLivePlayback] = useState<PlaybackSample | null>(null);
   const [liveAudio, setLiveAudio] = useState<AudioPlaybackReport | null>(null);
+  const holdSnapshot = useHeldVisualDispatch(setSnapshot);
+  const holdLivePlayback = useHeldVisualDispatch(setLivePlayback);
+  const holdLiveAudio = useHeldVisualDispatch(setLiveAudio);
   const showStatsRef = useRef(false);
   const latestPlayback = useRef<PlaybackSample | null>(null);
   const subscribeRef = useRef(subscribeStats);
@@ -173,7 +177,7 @@ export default function StreamTile({
     const monitor = new PlaybackMonitor(video, (sample) => {
       latestPlayback.current = sample;
       const accepted = pushPlaybackRef.current?.(sample) ?? false;
-      if (showStatsRef.current && !accepted) setLivePlayback(sample);
+      if (showStatsRef.current && !accepted) holdLivePlayback(sample);
     });
     monitor.start();
     const reportAudio = () => {
@@ -188,7 +192,7 @@ export default function StreamTile({
         readyState: video.readyState,
       };
       const accepted = pushAudioRef.current?.(report) ?? false;
-      if (showStatsRef.current && !accepted) setLiveAudio(report);
+      if (showStatsRef.current && !accepted) holdLiveAudio(report);
     };
     reportAudio();
     const audioTimer = setInterval(reportAudio, 1000);
@@ -200,12 +204,12 @@ export default function StreamTile({
 
   useEffect(() => {
     if (!showStats) return;
-    setLivePlayback(latestPlayback.current);
+    holdLivePlayback(latestPlayback.current);
     const subscribe = subscribeRef.current;
     if (!subscribe) return;
     let active = true;
     const unsubscribe = subscribe((next) => {
-      if (active) setSnapshot(next);
+      if (active) holdSnapshot(next);
     });
     return () => {
       active = false;

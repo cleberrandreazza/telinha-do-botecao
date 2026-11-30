@@ -1,3 +1,9 @@
+import {
+  readNativePipeline,
+  readNativePipelineDelta,
+  type NativePipelineDelta,
+  type NativePipelineStats,
+} from '../nativePipeline.ts';
 import { isTauriDesktop } from '../utils.ts';
 import { classifyAudio } from './audio.ts';
 import { resolutionFacts, type CaptureProbe, type EncoderProbe, type ResolutionFacts } from './resolution.ts';
@@ -18,7 +24,15 @@ export interface BrowserInfo {
   version: string | null;
 }
 
+/** Versão deste formato. Sobe quando um campo muda de significado. */
+export const DIAGNOSTICS_SCHEMA_VERSION = 1;
+
 export interface DiagnosticReport {
+  schemaVersion: number;
+  /** `desktop` no app Tauri. `web` no navegador. */
+  platform: 'desktop' | 'web';
+  /** Versão de `src-tauri/tauri.conf.json`. null no site. */
+  appVersion: string | null;
   sessionId: string;
   connectionId: string;
   role: 'sender' | 'receiver';
@@ -49,6 +63,8 @@ export interface DiagnosticReport {
   audioDiagnosis: AudioDiagnosis | null;
   capture: CaptureProbe | null;
   encoder: EncoderProbe | null;
+  /** Contadores da captura do app. null no navegador e antes da primeira sessão nativa. */
+  nativePipeline: NativePipelineStats | null;
   resolution: ResolutionFacts;
   ice: {
     route: string;
@@ -59,6 +75,34 @@ export interface DiagnosticReport {
     selection: string;
   } | null;
   limitations: string[];
+}
+
+/** Motivo gravado quando uma conexão de envio fecha. */
+export type SenderCloseReason = 'leave' | 'failed' | 'replaced';
+
+/** Relatório final de uma conexão de envio, no instante em que ela fechou. */
+export interface ClosedSenderConnection {
+  /** Relógio da sessão no fechamento. */
+  closedAt: number;
+  reason: SenderCloseReason;
+  report: DiagnosticReport;
+}
+
+/** Quantas conexões de envio fechadas o host guarda. A mais antiga sai. */
+export const CLOSED_SENDER_LIMIT = 10;
+
+/**
+ * Acrescenta uma conexão fechada e descarta as mais antigas além do teto.
+ * A lista fica da mais antiga retida para a mais nova.
+ */
+export function retainClosedSender(
+  closed: ClosedSenderConnection[],
+  next: ClosedSenderConnection,
+  limit = CLOSED_SENDER_LIMIT,
+): ClosedSenderConnection[] {
+  const kept = [...closed, next];
+  if (kept.length <= limit) return kept;
+  return kept.slice(kept.length - limit);
 }
 
 const BANNED_KEY = /^(ip|address|ipaddress|relatedaddress|candidate|url|username|credential|password|token|authorization|cookie|cpf|nickname|sdp|peerid)$/i;
@@ -81,6 +125,39 @@ export function parseBrowser(userAgent: string): BrowserInfo {
 export function currentBrowser(): BrowserInfo {
   const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
   return parseBrowser(ua);
+}
+
+export function reportPlatform(): 'desktop' | 'web' {
+  return isTauriDesktop() ? 'desktop' : 'web';
+}
+
+/** Versão do executável, a mesma gravada em `tauri.conf.json` no build. null no site. */
+export function reportAppVersion(): string | null {
+  if (!isTauriDesktop()) return null;
+  const value = typeof __DESKTOP_VERSION__ === 'string' ? __DESKTOP_VERSION__.trim() : '';
+  return value || null;
+}
+
+export interface HostDiagnosticsEnvelope {
+  schemaVersion: number;
+  role: 'sender';
+  platform: 'desktop' | 'web';
+  appVersion: string | null;
+  sessionId: string;
+  /** Foto acumulada da captura. null no navegador e antes da sessão nativa. */
+  nativePipeline: NativePipelineStats | null;
+  /**
+   * Série da sessão, uma leitura do Rust por ponto. Independente das conexões.
+   * null fora da captura nativa. [] antes da primeira leitura.
+   */
+  nativePipelineDelta: NativePipelineDelta[] | null;
+  /** Conexões de envio ainda abertas. [] quando não há espectador. */
+  connections: DiagnosticReport[];
+  /**
+   * Relatório final das conexões de envio que já fecharam nesta página.
+   * [] quando nenhuma fechou. No máximo CLOSED_SENDER_LIMIT, da mais antiga à mais nova.
+   */
+  closedConnections: ClosedSenderConnection[];
 }
 
 export function sanitize<T>(value: T): T {
@@ -123,6 +200,9 @@ export function buildReport(input: {
 }): DiagnosticReport {
   const latest = input.history[input.history.length - 1] ?? null;
   const report: DiagnosticReport = {
+    schemaVersion: DIAGNOSTICS_SCHEMA_VERSION,
+    platform: reportPlatform(),
+    appVersion: reportAppVersion(),
     sessionId: input.sessionId,
     connectionId: latest?.connectionId ?? 'sem-conexao',
     role: latest?.role ?? 'receiver',
@@ -145,6 +225,7 @@ export function buildReport(input: {
     audioDiagnosis: latest?.audio ? classifyAudio(latest.audio, latest.timestamp) : null,
     capture: input.capture ?? null,
     encoder: input.encoder ?? null,
+    nativePipeline: readNativePipeline(),
     resolution: resolutionFacts(input.capture ?? null, latest),
     ice: latest ? {
       route: latest.network.route,
@@ -167,6 +248,29 @@ export function buildReport(input: {
     ],
   };
   return sanitize(report);
+}
+
+export function buildHostEnvelope(input: {
+  sessionId: string;
+  connections: DiagnosticReport[];
+  closedConnections?: ClosedSenderConnection[];
+  platform?: 'desktop' | 'web';
+  appVersion?: string | null;
+  nativePipeline?: NativePipelineStats | null;
+  nativePipelineDelta?: NativePipelineDelta[] | null;
+}): HostDiagnosticsEnvelope {
+  const envelope: HostDiagnosticsEnvelope = {
+    schemaVersion: DIAGNOSTICS_SCHEMA_VERSION,
+    role: 'sender',
+    platform: input.platform ?? reportPlatform(),
+    appVersion: input.appVersion === undefined ? reportAppVersion() : input.appVersion,
+    sessionId: input.sessionId,
+    nativePipeline: input.nativePipeline === undefined ? readNativePipeline() : input.nativePipeline,
+    nativePipelineDelta: input.nativePipelineDelta === undefined ? readNativePipelineDelta() : input.nativePipelineDelta,
+    connections: input.connections,
+    closedConnections: input.closedConnections ?? [],
+  };
+  return sanitize(envelope);
 }
 
 /** Nome sugerido no seletor do app. O navegador continua com `reportFilename`. */

@@ -30,6 +30,8 @@ interface StatsPanelProps {
   liveAudio?: AudioPlaybackReport | null;
   onClose: () => void;
   onExport: () => void;
+  /** O host exporta o envelope mesmo sem conexão de espectador. */
+  canExportWithoutSnapshot?: boolean;
   connections?: { connectionId: string; label: string }[];
   selectedConnectionId?: string | null;
   onSelectConnection?: (connectionId: string) => void;
@@ -43,6 +45,7 @@ export default function StatsPanel({
   liveAudio = null,
   onClose,
   onExport,
+  canExportWithoutSnapshot = false,
   connections,
   selectedConnectionId,
   onSelectConnection,
@@ -184,7 +187,7 @@ export default function StatsPanel({
 
       <button
         onClick={onExport}
-        disabled={!snapshot}
+        disabled={!snapshot && !canExportWithoutSnapshot}
         className="mt-1 h-7 rounded-lg border border-white/15 hover:bg-white/10 text-white disabled:opacity-40 disabled:hover:bg-transparent cursor-pointer"
       >
         Exportar JSON

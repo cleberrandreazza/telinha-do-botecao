@@ -6,6 +6,7 @@ import {
   MAX_PACKET_BYTES,
   canPlayEncodedLocally,
   directBitrateCeiling,
+  shouldRefreshUplinkCap,
   directSenderIds,
   fragmentPayload,
   parsePacket,
@@ -19,6 +20,20 @@ test('o teto direto divide o bitrate e não passa de um quarto do piso', () => {
   assert.equal(directBitrateCeiling(8_000_000, 3), Math.floor(8_000_000 / 3));
   assert.equal(directBitrateCeiling(8_000_000, 8), 2_000_000);
   assert.equal(directBitrateCeiling(0, 4), 0);
+});
+
+test('a divisão não desce abaixo da cota da banda medida', () => {
+  assert.equal(directBitrateCeiling(8_000_000, 2, 11_700_000), 5_850_000);
+  assert.equal(directBitrateCeiling(8_000_000, 2, 30_000_000), 8_000_000);
+  assert.equal(directBitrateCeiling(8_000_000, 2, null), 4_000_000);
+});
+
+test('teto novo só entra acima de 20% e depois de 10 s', () => {
+  assert.equal(shouldRefreshUplinkCap(undefined, 8_000_000, null), true);
+  assert.equal(shouldRefreshUplinkCap(8_000_000, 5_850_000, 10_000), true);
+  assert.equal(shouldRefreshUplinkCap(8_000_000, 5_850_000, 9_999), false);
+  assert.equal(shouldRefreshUplinkCap(8_000_000, 6_400_000, 10_000), false);
+  assert.equal(shouldRefreshUplinkCap(8_000_000, 6_390_000, 10_000), true);
 });
 
 test('fragmento cabe no MTU e remonta fora de ordem', () => {

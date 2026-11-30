@@ -12,3 +12,11 @@ export function readString(report: { [key: string]: unknown } | null | undefined
   if (typeof value !== 'string' || value.length === 0) return null;
   return value;
 }
+
+/** true ou false medidos. Qualquer outro valor, inclusive ausente, fica null. */
+export function readBoolean(report: { [key: string]: unknown } | null | undefined, key: string): boolean | null {
+  if (!report || !(key in report)) return null;
+  const value = report[key];
+  if (typeof value !== 'boolean') return null;
+  return value;
+}

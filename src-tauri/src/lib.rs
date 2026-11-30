@@ -34,6 +34,8 @@ pub fn run() {
             capture::list_capture_sources,
             capture::start_native_capture,
             capture::stop_native_capture,
+            capture::native_capture_stats,
+            capture::set_native_capture_viewers,
             ai_router::update_peer_telemetry,
             ai_router::forget_routing_peer,
             ai_router::compute_routing_plan,

@@ -107,6 +107,7 @@ function sample(role: 'sender' | 'receiver', connectionId: string, size: { sourc
       frameWidth: size.encW ?? null, frameHeight: size.encH ?? null,
       keyFramesEncoded: null, keyFramesPerSec: null, nackCount: null, nackPerSec: null,
       pliCount: null, pliPerSec: null, firCount: null, firPerSec: null,
+      encoderImplementation: null, powerEfficientEncoder: null,
     } : null,
     inbound: role === 'receiver' ? {
       reportedFps: null, receivedFps: null, framesReceived: null, decodedFps: null,
@@ -117,6 +118,7 @@ function sample(role: 'sender' | 'receiver', connectionId: string, size: { sourc
       freezeDurationSec: null, totalFreezesDuration: null, nackCount: null, nackPerSec: null,
       pliCount: null, pliPerSec: null, firCount: null, firPerSec: null, bytesReceived: null, bitrate: null,
       frameWidth: size.recW ?? null, frameHeight: size.recH ?? null,
+      decoderImplementation: null,
     } : null,
     remoteInbound: null,
     network: {

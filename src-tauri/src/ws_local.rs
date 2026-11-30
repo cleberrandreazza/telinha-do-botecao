@@ -68,8 +68,10 @@ pub fn write_binary(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String
     stream.flush().map_err(|err| err.to_string())
 }
 
-/// Lê um quadro do cliente. `Ok(None)` é timeout: o quadro anterior segue valendo.
-pub fn read_client(stream: &mut TcpStream) -> Result<Option<u8>, String> {
+/// Lê um quadro do cliente. `Ok(None)` é timeout ou um quadro que não é dado
+/// (ping já respondido). O payload binário volta inteiro; quem chama decide
+/// se aqueles bytes confirmam o quadro que está em voo.
+pub fn read_client(stream: &mut TcpStream) -> Result<Option<Vec<u8>>, String> {
     let mut head = [0u8; 2];
     match stream.read_exact(&mut head) {
         Ok(()) => {}
@@ -115,8 +117,12 @@ pub fn read_client(stream: &mut TcpStream) -> Result<Option<u8>, String> {
         frame.push(payload.len() as u8);
         frame.extend_from_slice(&payload);
         stream.write_all(&frame).map_err(|err| err.to_string())?;
+        return Ok(None);
     }
-    Ok(Some(opcode))
+    if opcode != 0x2 {
+        return Ok(None);
+    }
+    Ok(Some(payload))
 }
 
 fn handshake(mut stream: &TcpStream) -> Result<(), String> {

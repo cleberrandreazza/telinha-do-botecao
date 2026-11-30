@@ -23,6 +23,15 @@ body {
   flex-direction: column;
 }
 
+/* Desktop, janela sem foco ou minimizada: animações contínuas param.
+   O atalho `animation` inline (orbes) recoloca play-state em running, por isso o !important.
+   Transições de hover não entram aqui. Captura, envio e áudio não usam esta classe. */
+html.visual-pause *,
+html.visual-pause *::before,
+html.visual-pause *::after {
+  animation-play-state: paused !important;
+}
+
 /* Selection */
 ::selection {
   background: rgba(16, 185, 129, 0.3);
