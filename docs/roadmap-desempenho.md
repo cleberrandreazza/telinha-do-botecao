@@ -682,16 +682,16 @@ Pilha P2P da Holepunch (a mesma do Keet) para achar e conectar computadores sem 
 
 - [ ] **PRIORIDADE antes do app — trocar o bitrate sem IDR.** Com vários espectadores, o IDR forçado a cada troca virou a principal perda de qualidade (teste de 30/11, ~30 IDRs em 150 s). No FFmpeg 9.1, `reconfig_encoder` (`libavcodec/nvenc.c`) liga `resetEncoder = 1` e `forceIDR = 1` sempre que o bitrate, o maxrate ou o VBV mudam, e nenhuma opção desliga isso; na API do NVENC os dois campos são opcionais. Caminhos: patch pequeno no FFmpeg (build LGPL própria, patch publicado), NVENC direto com os headers `ffnvcodec` (MIT, só NVIDIA), ou Media Foundation com `ICodecAPI`. Decidir depois de medir quantas trocas acontecem numa sessão real.
 - [ ] **Navegadores que bloqueiam UDP direto.** No teste de 30/11, o Brave (configuração de WebRTC do PC) não conectou à prova de conceito, que só oferece candidato host UDP; no Chrome anônimo e no celular funciona. Antes de trocar o app, o lado nativo precisa de uma saída para esses espectadores (TURN, ICE por TCP ou o pipeline atual como plano B) e o relatório deve registrar quando o ICE não conecta.
-- [ ] **Teste de troca de bitrate por encoder (30/11, `--teste-troca-bitrate`, 4↔8 Mbps a cada 2 s):**
+- [ ] **Teste de troca de bitrate por encoder (30/11, `--teste-troca-bitrate`, 1280×720 com detalhe em movimento, 4↔8 Mbps a cada 2 s):**
 
-  | Encoder | GPU | Segue o alvo | IDR na troca | Observações |
+  | Encoder | GPU | Bitrate efetivo (4/8/4/8/4) | IDR nas trocas | Observações |
   |---|---|---|---|---|
-  | FFmpeg `h264_nvenc` | RTX 3070 Ti | (conteúdo fácil demais para medir) | **sim** | o `qmax` padrão 31 do FFmpeg fazia cena difícil ignorar o bitrate; corrigido para 51 |
-  | NVIDIA H.264 Encoder MFT | RTX 3070 Ti | sim (4,6 / 8,3 / 4,0 / 8,1 / 4,1) | **sim** | GOP ficou em 30 (IDR a cada 1 s) e perfil/B-frames recusados |
-  | **AMDh264Encoder MFT** | **Radeon integrada** | **sim (4,3 / 8,9 / 4,8 / 8,9 / 4,8)** | **não (1 IDR no total)** | GOP infinito, baixa latência, High, sem B-frames: tudo o que a fase 3 pede |
-  | Microsoft AVC DX12 Encoder | RTX e Radeon | — | — | falhou por falta de duração na amostra; repetir |
+  | FFmpeg `h264_nvenc` | RTX 3070 Ti | 4,5 / 9,5 / 4,5 / 9,6 / 4,5 | **sim, 1 por troca** | o `qmax` padrão 31 fazia cena difícil ignorar o bitrate; corrigido para 51 |
+  | **NVIDIA H.264 Encoder MFT** | RTX 3070 Ti | 5,4 / 8,4 / 4,0 / 8,0 / 3,9 | **não (1 IDR no total)** | GOP configurado pelo tipo de saída; mas aplicou rc=0 (CBR?) e baixa latência desligada: conferir enchimento e atraso |
+  | **AMDh264Encoder MFT** | Radeon integrada | 7,3 / 9,9 / 4,1 / 9,9 / 4,2 | **não (1 IDR no total)** | GOP infinito, baixa latência, High; passa ~20% do alvo na subida |
+  | Microsoft AVC DX12 Encoder | RTX e Radeon | — | — | recusa trocar o bitrate no meio (`SetValue` 0x80070057) e GOP 90: descartado |
 
-  Achado: o encoder da GPU integrada AMD troca o bitrate sem keyframe e tira o encode da RTX. Falta: levar o quadro da RTX à Radeon (ou capturar direto na Radeon) e medir; testar o DX12 Encoder; NVENC direto como caminho para quem só tem NVIDIA.
+  **Conclusão:** o **Media Foundation** troca o bitrate sem keyframe na NVIDIA e na AMD, já vem no Windows e dispensa as DLLs do FFmpeg (e o instalador por causa delas). Passa a ser o encoder preferido da fase 3; o FFmpeg fica como alternativa. Falta conferir no NVIDIA MFT o modo de controle de taxa, a baixa latência e o tamanho do quadro repetido, e testar Intel (QuickSync MFT). O encode na GPU integrada AMD vira otimização opcional, não requisito.
 - [ ] Nível H.264 no SDP: o navegador oferece `64001f` (nível 3.1) e o encoder escreve nível 4.0 no SPS para 1080p. O Chromium decodifica; conferir Safari e Android antes da troca no app.
 
 ### 3.3 Depois
