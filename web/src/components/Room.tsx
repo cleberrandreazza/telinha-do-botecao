@@ -38,7 +38,7 @@ interface RoomProps {
   exportDiagnostics?: (peerId: string) => void;
   subscribeSenderDiagnostics?: (cb: () => void) => () => void;
   getSenderSnapshots?: () => DiagnosticsSnapshot[];
-  exportSenderDiagnostics?: (connectionId: string) => void;
+  exportSenderDiagnostics?: () => void;
   /** Mensagens do chat da sala. */
   chatMessages?: ChatMessage[];
   /** Identificador estável do cliente (sobrevive ao F5). */
@@ -673,9 +673,8 @@ export default function Room({
               <StatsPanel
                 snapshot={selectedSender}
                 onClose={() => setShowSenderStats(false)}
-                onExport={() => {
-                  if (selectedSender) exportSenderDiagnostics?.(selectedSender.sample.connectionId);
-                }}
+                onExport={() => exportSenderDiagnostics?.()}
+                canExportWithoutSnapshot
                 connections={senderSnapshots.map((item, index) => ({
                   connectionId: item.sample.connectionId,
                   label: `Conexão ${index + 1}`,

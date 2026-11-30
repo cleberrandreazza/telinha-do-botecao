@@ -1755,8 +1755,8 @@ export default function App() {
     return rtcRef.current?.subscribeDiagnostics(cb) ?? (() => {});
   }, []);
   const getSenderSnapshots = useCallback(() => rtcRef.current?.getSenderSnapshots() ?? [], []);
-  const exportSenderDiagnostics = useCallback((connectionId: string) => {
-    rtcRef.current?.downloadDiagnosticsByConnection(connectionId);
+  const exportSenderDiagnostics = useCallback(() => {
+    rtcRef.current?.downloadSenderDiagnostics();
   }, []);
 
   // ── Render ──

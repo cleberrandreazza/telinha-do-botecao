@@ -4,6 +4,7 @@ import {
   RELAY_CHANNEL_LABEL,
   RELAY_CHANNEL_OPTIONS,
   directBitrateCeiling,
+  shouldRefreshUplinkCap,
   directSenderIds,
   gamingModeForFrameRate,
   packetizeEncodedFrame,
@@ -37,6 +38,7 @@ import {
   readCaptureProbe,
   readDisplaySurface,
   readEncoderEncoding,
+  buildHostEnvelope,
   reportFilename,
   requestDisplayMedia,
   stripDisallowedAudio,
@@ -230,6 +232,7 @@ export class WebRTCManager {
   private readonly relayPumps = new Map<string, { stop: () => void }>();
   private readonly fanoutPcs = new Map<string, RTCPeerConnection>();
   private readonly uplinkCaps = new Map<string, number>();
+  private readonly uplinkAppliedAt = new Map<string, number>();
   private relayPlan: RelayPlan | null = null;
   /** Uma árvore por transmissão. A chave é o `streamId` daquela live. */
   private readonly relayPlans = new Map<number, RelayPlan>();
@@ -1025,6 +1028,7 @@ export class WebRTCManager {
    */
   private restartAbr(pc: RTCPeerConnection, key: string, maxBitrate: number) {
     const existingAbr = this.abrControllers.get(key);
+    const startedAt = existingAbr?.startedAtMs() ?? null;
     if (existingAbr) existingAbr.stop();
 
     const monitor = this.monitors.get(key);
@@ -1039,7 +1043,7 @@ export class WebRTCManager {
         message: change.action === 'decrease' ? 'ABR reduziu o bitrate.' : 'ABR aumentou o bitrate.',
         data: { de: change.from, para: change.to, fps: change.fps },
       });
-    });
+    }, startedAt);
     this.abrControllers.set(key, abr);
     monitor?.setSampleListener((sample) => abr.onSample(sample));
   }
@@ -1350,13 +1354,15 @@ export class WebRTCManager {
     triggerJsonDownload(reportFilename(report.role, report.connectionId), report);
   }
 
-  downloadDiagnosticsByConnection(connectionId: string) {
+  /** Um arquivo com todas as conexões de envio. Sem espectador, `connections` fica vazio. */
+  downloadSenderDiagnostics() {
+    const connections = [];
     for (const monitor of this.monitors.values()) {
-      if (monitor.connectionId !== connectionId || monitor.isStopped) continue;
-      const report = monitor.exportReport();
-      triggerJsonDownload(reportFilename(report.role, report.connectionId), report);
-      return;
+      if (monitor.role !== 'sender' || monitor.isStopped) continue;
+      connections.push(monitor.exportReport());
     }
+    const envelope = buildHostEnvelope({ sessionId: this.sessionId, connections });
+    triggerJsonDownload(reportFilename('sender', 'sessao'), envelope);
   }
 
   /** PeerIds conectados, sem o prefixo de papel e sem repetição. */
@@ -1972,6 +1978,7 @@ export class WebRTCManager {
     this.relayAnnouncements.delete(peerId);
     this.relayChannels.delete(peerId);
     this.uplinkCaps.delete(peerId);
+    this.uplinkAppliedAt.delete(peerId);
     this.closeFanout(peerId);
   }
 
@@ -1988,21 +1995,37 @@ export class WebRTCManager {
     return BITRATE_MAP[this.currentConfig.resolution] || 8_000_000;
   }
 
+  /** Maior `availableOutgoingBitrate` das conexões de quem transmite. null se nenhuma mediu. */
+  private measuredOutgoingBitrate(): number | null {
+    let best: number | null = null;
+    for (const peerId of this.senderPeerIds()) {
+      const value = this.monitors.get(linkKey('sender', peerId))?.getSnapshot()?.sample.network.availableOutgoingBitrate;
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) continue;
+      best = best === null ? value : Math.max(best, value);
+    }
+    return best;
+  }
+
   /** Desktop divide o teto entre as conexões diretas. Web e Safari ficam no teto da resolução. */
   private uplinkCap(peerId: string): number {
     const base = this.baseUplink();
     if (!isTauriDesktop()) return base;
     if (relayTargetIds(this.relayPlan).includes(peerId)) return base;
     const directs = directSenderIds(this.senderPeerIds(), this.relayPlan);
-    return directBitrateCeiling(base, Math.max(1, directs.length));
+    return directBitrateCeiling(base, Math.max(1, directs.length), this.measuredOutgoingBitrate());
   }
 
   private applyUplinkCaps() {
     if (!isTauriDesktop()) return;
+    const now = Date.now();
     for (const peerId of this.senderPeerIds()) {
       const cap = this.uplinkCap(peerId);
-      if (this.uplinkCaps.get(peerId) === cap) continue;
+      const previous = this.uplinkCaps.get(peerId);
+      const appliedAt = this.uplinkAppliedAt.get(peerId);
+      const elapsed = appliedAt === undefined ? null : now - appliedAt;
+      if (!shouldRefreshUplinkCap(previous, cap, elapsed)) continue;
       this.uplinkCaps.set(peerId, cap);
+      this.uplinkAppliedAt.set(peerId, now);
       const key = linkKey('sender', peerId);
       const pc = this.connections.get(key);
       if (!pc) continue;

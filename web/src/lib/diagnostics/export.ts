@@ -1,4 +1,9 @@
-import { readNativePipeline, type NativePipelineStats } from '../nativePipeline.ts';
+import {
+  readNativePipeline,
+  readNativePipelineDelta,
+  type NativePipelineDelta,
+  type NativePipelineStats,
+} from '../nativePipeline.ts';
 import { isTauriDesktop } from '../utils.ts';
 import { classifyAudio } from './audio.ts';
 import { resolutionFacts, type CaptureProbe, type EncoderProbe, type ResolutionFacts } from './resolution.ts';
@@ -19,7 +24,15 @@ export interface BrowserInfo {
   version: string | null;
 }
 
+/** Versão deste formato. Sobe quando um campo muda de significado. */
+export const DIAGNOSTICS_SCHEMA_VERSION = 1;
+
 export interface DiagnosticReport {
+  schemaVersion: number;
+  /** `desktop` no app Tauri. `web` no navegador. */
+  platform: 'desktop' | 'web';
+  /** Versão de `src-tauri/tauri.conf.json`. null no site. */
+  appVersion: string | null;
   sessionId: string;
   connectionId: string;
   role: 'sender' | 'receiver';
@@ -86,6 +99,33 @@ export function currentBrowser(): BrowserInfo {
   return parseBrowser(ua);
 }
 
+export function reportPlatform(): 'desktop' | 'web' {
+  return isTauriDesktop() ? 'desktop' : 'web';
+}
+
+/** Versão do executável, a mesma gravada em `tauri.conf.json` no build. null no site. */
+export function reportAppVersion(): string | null {
+  if (!isTauriDesktop()) return null;
+  const value = typeof __DESKTOP_VERSION__ === 'string' ? __DESKTOP_VERSION__.trim() : '';
+  return value || null;
+}
+
+export interface HostDiagnosticsEnvelope {
+  schemaVersion: number;
+  role: 'sender';
+  platform: 'desktop' | 'web';
+  appVersion: string | null;
+  sessionId: string;
+  /** Foto acumulada da captura. null no navegador e antes da sessão nativa. */
+  nativePipeline: NativePipelineStats | null;
+  /**
+   * Série da sessão, uma leitura do Rust por ponto. Independente das conexões.
+   * null fora da captura nativa. [] antes da primeira leitura.
+   */
+  nativePipelineDelta: NativePipelineDelta[] | null;
+  connections: DiagnosticReport[];
+}
+
 export function sanitize<T>(value: T): T {
   return sanitizeValue(value) as T;
 }
@@ -126,6 +166,9 @@ export function buildReport(input: {
 }): DiagnosticReport {
   const latest = input.history[input.history.length - 1] ?? null;
   const report: DiagnosticReport = {
+    schemaVersion: DIAGNOSTICS_SCHEMA_VERSION,
+    platform: reportPlatform(),
+    appVersion: reportAppVersion(),
     sessionId: input.sessionId,
     connectionId: latest?.connectionId ?? 'sem-conexao',
     role: latest?.role ?? 'receiver',
@@ -171,6 +214,27 @@ export function buildReport(input: {
     ],
   };
   return sanitize(report);
+}
+
+export function buildHostEnvelope(input: {
+  sessionId: string;
+  connections: DiagnosticReport[];
+  platform?: 'desktop' | 'web';
+  appVersion?: string | null;
+  nativePipeline?: NativePipelineStats | null;
+  nativePipelineDelta?: NativePipelineDelta[] | null;
+}): HostDiagnosticsEnvelope {
+  const envelope: HostDiagnosticsEnvelope = {
+    schemaVersion: DIAGNOSTICS_SCHEMA_VERSION,
+    role: 'sender',
+    platform: input.platform ?? reportPlatform(),
+    appVersion: input.appVersion === undefined ? reportAppVersion() : input.appVersion,
+    sessionId: input.sessionId,
+    nativePipeline: input.nativePipeline === undefined ? readNativePipeline() : input.nativePipeline,
+    nativePipelineDelta: input.nativePipelineDelta === undefined ? readNativePipelineDelta() : input.nativePipelineDelta,
+    connections: input.connections,
+  };
+  return sanitize(envelope);
 }
 
 /** Nome sugerido no seletor do app. O navegador continua com `reportFilename`. */

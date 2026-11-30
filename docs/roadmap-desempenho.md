@@ -89,7 +89,7 @@ Bloqueiam o merge:
 Ajustar logo depois do merge:
 
 - [x] **Quadros repetidos inflam o FPS e podem engasgar**: o timer repetia o último quadro quando nenhum quadro real chegava em 33 ms. Com variação normal de chegada, entrava repetição logo antes do quadro real, e `sourceFps`/`encodedFps` mostravam ~30 mesmo com o jogo entregando 20. A repetição agora espera 2× o período (66 ms em 30 fps). `nativePipeline.sentFps` grava o FPS real (Δ`sent` por segundo) e `docs/diagnostics.md` registra que, no app, o `sourceFps` inclui repetições.
-- [ ] Contadores `nativePipeline` por amostra no `history`, não só a foto final acumulada.
+- [x] Contadores `nativePipeline` por segundo na série `nativePipelineDelta` do envelope do host (1 Hz, intervalo real da leitura no Rust), além da foto acumulada. Não entra em cada amostra de `history`.
 - [ ] 3 buffers em vez de 2, para o "mais novo vence" valer sempre (hoje, com os dois em uso, o quadro novo cai em `droppedPool`).
 - [ ] Ultrawide agora sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.
 

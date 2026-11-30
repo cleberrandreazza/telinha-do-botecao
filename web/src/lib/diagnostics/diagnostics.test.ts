@@ -3,7 +3,7 @@ import { deepEqual, equal, ok } from 'node:assert/strict';
 import { AdaptiveBitrateController, evaluateAbr, initialAbrState, outboundFpsForAbr, senderMinBitrate } from './abr.ts';
 import { classifyDiagnosis, diagnosisSummary } from './classify.ts';
 import { detectEvents } from './events.ts';
-import { buildReport, parseBrowser, sanitize, statsExportFilename } from './export.ts';
+import { DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, parseBrowser, sanitize, statsExportFilename } from './export.ts';
 import { formatMeasuredFps, pipelineFps } from './format.ts';
 import { selectNetwork } from './ice.ts';
 import { avgMsPerFrame, bitrateFromBytes, diffCounter, lossPercent, perSecond, rmsFromEnergy } from './math.ts';
@@ -20,6 +20,7 @@ function outbound(partial: Partial<OutboundMetrics> = {}): OutboundMetrics {
     qualityLimitationDurations: null, targetBitrate: null, bytesSent: null, bitrate: null,
     frameWidth: null, frameHeight: null, keyFramesEncoded: null, keyFramesPerSec: null,
     nackCount: null, nackPerSec: null, pliCount: null, pliPerSec: null, firCount: null, firPerSec: null,
+    encoderImplementation: null, powerEfficientEncoder: null,
     ...partial,
   };
 }
@@ -33,6 +34,7 @@ function inbound(partial: Partial<InboundMetrics> = {}): InboundMetrics {
     freezes: null, freezeCount: null, freezeDurationSec: null, totalFreezesDuration: null,
     nackCount: null, nackPerSec: null, pliCount: null, pliPerSec: null, firCount: null, firPerSec: null,
     bytesReceived: null, bitrate: null, frameWidth: null, frameHeight: null,
+    decoderImplementation: null,
     ...partial,
   };
 }
@@ -141,12 +143,15 @@ test('parse separa inbound de outbound e preserva zero e campo ausente', () => {
   equal(first.sample.outbound?.reportedFps, 24);
   equal(first.sample.inbound?.reportedFps, 5);
   equal(first.sample.outbound?.encodedFps, null);
+  equal(first.sample.outbound?.encoderImplementation, null);
+  equal(first.sample.outbound?.powerEfficientEncoder, null);
+  equal(first.sample.inbound?.decoderImplementation, null);
   equal(first.sample.videoCodec, 'H264');
 
   const second = buildSample({
     reports: [
-      { id: 'out', type: 'outbound-rtp', kind: 'video', timestamp: 2000, framesEncoded: 130, framesPerSecond: 24, bytesSent: 126000 },
-      { id: 'in', type: 'inbound-rtp', kind: 'video', timestamp: 2000, framesReceived: 90, framesDecoded: 88, framesPerSecond: 5, bytesReceived: 500, packetsReceived: 95, packetsLost: 5, jitter: 0.012, totalDecodeTime: 0.3 },
+      { id: 'out', type: 'outbound-rtp', kind: 'video', timestamp: 2000, framesEncoded: 130, framesPerSecond: 24, bytesSent: 126000, encoderImplementation: 'ExternalEncoder', powerEfficientEncoder: false },
+      { id: 'in', type: 'inbound-rtp', kind: 'video', timestamp: 2000, framesReceived: 90, framesDecoded: 88, framesPerSecond: 5, bytesReceived: 500, packetsReceived: 95, packetsLost: 5, jitter: 0.012, totalDecodeTime: 0.3, decoderImplementation: 'ExternalDecoder' },
     ],
     previous: first.counters,
     role: 'sender',
@@ -164,6 +169,9 @@ test('parse separa inbound de outbound e preserva zero e campo ausente', () => {
   equal(second.sample.inbound?.jitterMs, 12);
   equal(second.sample.inbound?.lossPct, 5);
   equal(second.sample.outbound?.bitrate, 1_000_000);
+  equal(second.sample.outbound?.encoderImplementation, 'ExternalEncoder');
+  equal(second.sample.outbound?.powerEfficientEncoder, false);
+  equal(second.sample.inbound?.decoderImplementation, 'ExternalDecoder');
   ok(second.sample.outbound?.encodedFps !== second.sample.inbound?.receivedFps);
 
   const reset = buildSample({
@@ -460,6 +468,130 @@ test('ABR corta bitrate sob limitação de banda e não corta por CPU', () => {
   }
   equal(state.currentMaxBitrate, 1_000_000);
   equal(state.lowFpsCount, 0);
+});
+
+test('bandwidth sem medida corta; com 11,7 Mbps e teto de 4 Mbps não corta', () => {
+  let absent = initialAbrState(30, 4_000_000);
+  for (let i = 0; i < 4; i += 1) {
+    const decision = evaluateAbr(absent, 30, 'bandwidth', { ageMs: 20_000 + i * 2_000 });
+    equal(decision.action, 'hold');
+    equal(decision.reason, 'bandwidth-limited');
+    absent = decision.state;
+  }
+  const cut = evaluateAbr(absent, 30, 'bandwidth', { ageMs: 30_000 });
+  equal(cut.action, 'decrease');
+  equal(cut.nextBitrate, 2_800_000);
+
+  let state = initialAbrState(30, 4_000_000);
+  const cuts: number[] = [];
+  for (let i = 0; i < 40; i += 1) {
+    const decision = evaluateAbr(state, 30, 'bandwidth', {
+      availableOutgoingBitrate: 11_700_000,
+      targetBitrate: 4_000_000,
+      ageMs: 12_000 + i * 2_000,
+    });
+    if (decision.action === 'decrease') cuts.push(decision.nextBitrate);
+    state = decision.state;
+  }
+  deepEqual(cuts, []);
+  equal(state.currentMaxBitrate, 4_000_000);
+});
+
+test('bandwidth nos primeiros 12 s da conexão não corta', () => {
+  let state = initialAbrState(30, 4_000_000);
+  for (let ageMs = 0; ageMs < 12_000; ageMs += 2_000) {
+    const decision = evaluateAbr(state, 30, 'bandwidth', { ageMs });
+    equal(decision.action, 'hold');
+    equal(decision.state.currentMaxBitrate, 4_000_000);
+    equal(decision.state.lowFpsCount, 0);
+    state = decision.state;
+  }
+  for (let i = 0; i < 4; i += 1) {
+    const decision = evaluateAbr(state, 30, 'bandwidth', { ageMs: 12_000 + i * 2_000 });
+    equal(decision.action, 'hold');
+    equal(decision.reason, 'bandwidth-limited');
+    state = decision.state;
+  }
+  const cut = evaluateAbr(state, 30, 'bandwidth', { ageMs: 20_000 });
+  equal(cut.action, 'decrease');
+  equal(cut.nextBitrate, 2_800_000);
+});
+
+test('ABR sobe com teto reduzido, banda alta e FPS ~24', () => {
+  let state = initialAbrState(30, 4_000_000);
+  state = { ...state, currentMaxBitrate: 2_000_000 };
+  for (let i = 0; i < 14; i += 1) {
+    const decision = evaluateAbr(state, 24, 'bandwidth', {
+      availableOutgoingBitrate: 11_700_000,
+      sourceFps: 25,
+      ageMs: 20_000 + i * 2_000,
+    });
+    equal(decision.action, 'hold');
+    equal(decision.reason, 'stable-fps');
+    state = decision.state;
+  }
+  const raised = evaluateAbr(state, 24, 'bandwidth', {
+    availableOutgoingBitrate: 11_700_000,
+    sourceFps: 25,
+    ageMs: 50_000,
+  });
+  equal(raised.action, 'increase');
+  equal(raised.reason, 'stable-fps');
+  equal(raised.nextBitrate, Math.round(2_000_000 * 1.15));
+
+  state = { ...initialAbrState(30, 4_000_000), currentMaxBitrate: 2_000_000 };
+  const below = evaluateAbr(state, 22, 'bandwidth', {
+    availableOutgoingBitrate: 11_700_000,
+    ageMs: 20_000,
+  });
+  equal(below.action, 'hold');
+  equal(below.reason, 'mid');
+  for (let i = 0; i < 14; i += 1) {
+    state = evaluateAbr(state, 24, 'bandwidth', {
+      availableOutgoingBitrate: 11_700_000,
+      ageMs: 20_000 + i * 2_000,
+    }).state;
+  }
+  const withoutSource = evaluateAbr(state, 24, 'bandwidth', {
+    availableOutgoingBitrate: 11_700_000,
+    ageMs: 50_000,
+  });
+  equal(withoutSource.action, 'increase');
+  equal(withoutSource.nextBitrate, Math.round(2_000_000 * 1.15));
+});
+
+test('o controlador mantém 4 Mbps com bandwidth e banda de 11,7 Mbps', () => {
+  const applied: number[] = [];
+  const controller = new AdaptiveBitrateController(
+    { applyMaxBitrate: (bitrate) => applied.push(bitrate) },
+    30,
+    4_000_000,
+  );
+  for (let i = 0; i < 80; i += 1) {
+    controller.onSample(sample({
+      timestamp: i * 1_000,
+      role: 'sender',
+      outbound: outbound({
+        encodedFps: 30,
+        qualityLimitationReason: 'bandwidth',
+        targetBitrate: 4_000_000,
+        sourceFps: 30,
+      }),
+      network: {
+        rttMs: 34,
+        route: 'direct',
+        localCandidateType: 'srflx',
+        remoteCandidateType: 'srflx',
+        protocol: 'udp',
+        availableOutgoingBitrate: 11_700_000,
+        availableIncomingBitrate: null,
+        selectedPairId: 'pair',
+        selection: 'transport',
+      },
+    }));
+  }
+  equal(applied.length, 0);
+  equal(controller.getState(), '4.0Mbps (100%)');
 });
 
 test('ABR usa FPS outbound, trata zero e ignora métrica ausente', () => {
@@ -820,6 +952,9 @@ test('eventos de queda e exportação sem IP', () => {
     diagnoses: [classifyDiagnosis(repeat(2, () => curr))],
     browser: parseBrowser('Mozilla/5.0 Chrome/131.0.0.0'),
   });
+  equal(report.schemaVersion, DIAGNOSTICS_SCHEMA_VERSION);
+  equal(report.platform, 'web');
+  equal(report.appVersion, null);
   equal(report.role, 'receiver');
   equal(report.browser.name, 'Chrome');
   equal(report.browser.version, '131.0.0.0');
@@ -832,6 +967,31 @@ test('eventos de queda e exportação sem IP', () => {
   ok(!('address' in (dirty as object)));
   ok(!('credential' in ((dirty as { nested: object }).nested)));
   ok(report.limitations.some((item) => item.includes('não medem fidelidade')));
+
+  const envelope = buildHostEnvelope({
+    sessionId: 'sess',
+    connections: [],
+    platform: 'desktop',
+    appVersion: '0.1.7',
+    nativePipeline: null,
+    nativePipelineDelta: [{
+      readAtMs: 1_000,
+      dtMs: null,
+      perSecond: {
+        arrived: null, droppedInflight: null, droppedBudget: null, droppedPool: null,
+        sent: null, reopened: null, repeatedFrames: null,
+      },
+      ackWaitMs: null,
+      drawMs: null,
+    }],
+  });
+  equal(envelope.schemaVersion, DIAGNOSTICS_SCHEMA_VERSION);
+  equal(envelope.role, 'sender');
+  equal(envelope.platform, 'desktop');
+  equal(envelope.appVersion, '0.1.7');
+  equal(envelope.connections.length, 0);
+  equal(envelope.nativePipeline, null);
+  equal(envelope.nativePipelineDelta?.[0].perSecond.sent, null);
 });
 
 test('estatística de áudio ausente não vira zero e não usa o contador de vídeo', () => {

@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { frameAckBytes, readRgbaFrame, streamConfigForShare, targetHeightForQuality } from './nativeCapture.ts';
+import { HISTORY_LIMIT } from './diagnostics/types.ts';
 import {
   bindNativeRepeat,
   closeNativePipeline,
+  noteDraw,
+  noteRepeat,
   openNativePipeline,
   noteSentSample,
   patchNativePipeline,
   readNativePipeline,
+  readNativePipelineDelta,
+  recordNativeCaptureStats,
   repeatHoldMs,
   repeatNativeFrame,
+  type NativeCaptureRead,
 } from './nativePipeline.ts';
 
 test('fechar a sessão antiga não apaga a sessão nova', () => {
@@ -57,6 +63,69 @@ test('o FPS real é o delta de quadros enviados por segundo', () => {
   openNativePipeline(2);
   assert.equal(readNativePipeline()?.sentFps, null);
   closeNativePipeline(2);
+});
+
+function captureRead(partial: Partial<NativeCaptureRead> = {}): NativeCaptureRead {
+  return {
+    readAtMs: null,
+    arrived: 0,
+    droppedInflight: 0,
+    droppedBudget: 0,
+    droppedPool: 0,
+    sent: 0,
+    ackWaitMs: null,
+    reopened: 0,
+    ...partial,
+  };
+}
+
+test('a série da sessão normaliza pelo horário da leitura no Rust', () => {
+  assert.equal(readNativePipelineDelta(), null);
+  openNativePipeline(7);
+  try {
+  assert.deepEqual(readNativePipelineDelta(), []);
+  recordNativeCaptureStats(captureRead({ readAtMs: 1_000, sent: 10, arrived: 12, ackWaitMs: 4 }));
+  assert.equal(readNativePipeline()?.sentFps, null);
+  assert.equal(readNativePipelineDelta()?.length, 1);
+  assert.equal(readNativePipelineDelta()?.[0].readAtMs, 1_000);
+  assert.equal(readNativePipelineDelta()?.[0].dtMs, null);
+  assert.equal(readNativePipelineDelta()?.[0].perSecond.sent, null);
+  assert.equal(readNativePipelineDelta()?.[0].ackWaitMs, 4);
+  noteDraw(3);
+  noteRepeat();
+  noteRepeat();
+  recordNativeCaptureStats(captureRead({ readAtMs: 2_500, sent: 40, arrived: 42, ackWaitMs: 9, reopened: 1 }));
+  const point = readNativePipelineDelta()?.[1];
+  assert.equal(point?.dtMs, 1_500);
+  assert.equal(point?.perSecond.sent, 20);
+  assert.equal(point?.perSecond.arrived, 20);
+  assert.equal(point?.perSecond.reopened, 1 / 1.5);
+  assert.equal(point?.perSecond.repeatedFrames, 2 / 1.5);
+  assert.equal(point?.ackWaitMs, 9);
+  assert.equal(point?.drawMs, 3);
+  assert.equal(readNativePipeline()?.sentFps, 20);
+  recordNativeCaptureStats(captureRead({ readAtMs: 2_600, sent: 41 }));
+  assert.equal(readNativePipelineDelta()?.[2].dtMs, 100);
+  assert.equal(readNativePipelineDelta()?.[2].perSecond.sent, null);
+  assert.equal(readNativePipeline()?.sentFps, null);
+  recordNativeCaptureStats(captureRead({ readAtMs: 4_000, sent: 1, arrived: 1 }));
+  assert.equal(readNativePipelineDelta()?.[3].perSecond.sent, null);
+  assert.equal(readNativePipeline()?.sent, 1);
+  recordNativeCaptureStats(captureRead({ readAtMs: null, sent: 11 }));
+  assert.equal(readNativePipelineDelta()?.[4].readAtMs, null);
+  assert.equal(readNativePipelineDelta()?.[4].perSecond.sent, null);
+  recordNativeCaptureStats(captureRead({ readAtMs: 5_000, sent: 21 }));
+  assert.equal(readNativePipelineDelta()?.[5].perSecond.sent, 20);
+  closeNativePipeline(1);
+  assert.equal(readNativePipelineDelta()?.length, 6);
+  for (let i = 0; i < HISTORY_LIMIT; i += 1) {
+    recordNativeCaptureStats(captureRead({ readAtMs: 6_000 + i * 1_000, sent: 21 }));
+  }
+  assert.equal(readNativePipelineDelta()?.length, HISTORY_LIMIT);
+  } finally {
+    closeNativePipeline(7);
+  }
+  assert.equal(readNativePipelineDelta(), null);
 });
 
 test('qualidade nativa não pede redução de altura', () => {

@@ -26,12 +26,63 @@ export interface AbrDecision {
 // ia até 0.5 Mbps. O corte só acontece abaixo de 25% do alvo (~7 fps em 30).
 // Isso continua valendo com degradation balanced: um mergulho curto não reduz o teto.
 // O piso do controlador é 25% do teto, o mesmo `minBitrate` do sender.
+//
+// A subida não usa 90% do FPS alvo: a fonte real fica perto de 25 fps e o corte
+// nunca desfazia. Com `sourceFps`, o patamar é 90% dessa medida. Sem ela, 75% do alvo.
 const LOW_FPS_THRESHOLD = 0.25;
 const HIGH_FPS_THRESHOLD = 0.90;
+const INCREASE_TARGET_RATIO = 0.75;
 const DECREASE_STEP = 0.7;
 const INCREASE_STEP = 1.15;
 const MIN_LOW_POLLS = 5;
 const MIN_HIGH_POLLS = 15;
+/** Banda medida abaixo disto, em relação ao teto aplicado, é congestionamento. */
+const BANDWIDTH_NETWORK_RATIO = 0.9;
+/** O Chromium reporta `bandwidth` enquanto a estimativa de banda ainda sobe. */
+const BANDWIDTH_GRACE_MS = 12_000;
+
+export interface AbrSignal {
+  availableOutgoingBitrate?: number | null;
+  targetBitrate?: number | null;
+  sourceFps?: number | null;
+  /** Idade da conexão, em ms. null não aplica a carência de 12 s. */
+  ageMs?: number | null;
+}
+
+function positiveBitrate(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  return value;
+}
+
+/** `availableOutgoingBitrate` primeiro. `targetBitrate` só quando a outra falta. */
+export function measuredLinkBitrate(
+  availableOutgoingBitrate: number | null | undefined,
+  targetBitrate: number | null | undefined,
+): number | null {
+  return positiveBitrate(availableOutgoingBitrate) ?? positiveBitrate(targetBitrate);
+}
+
+function bandwidthCountsAsNetwork(
+  qualityLimitationReason: string | null,
+  measured: number | null,
+  ceiling: number,
+  ageMs: number | null | undefined,
+): boolean {
+  if (qualityLimitationReason !== 'bandwidth') return false;
+  if (typeof ageMs === 'number' && Number.isFinite(ageMs) && ageMs >= 0 && ageMs < BANDWIDTH_GRACE_MS) {
+    return false;
+  }
+  if (measured === null) return true;
+  if (!Number.isFinite(ceiling) || ceiling <= 0) return true;
+  return measured < ceiling * BANDWIDTH_NETWORK_RATIO;
+}
+
+function increaseReady(fps: number, targetFps: number, sourceFps: number | null | undefined): boolean {
+  const source = positiveBitrate(sourceFps);
+  if (source !== null) return fps / source >= HIGH_FPS_THRESHOLD;
+  if (targetFps <= 0) return false;
+  return fps / targetFps >= INCREASE_TARGET_RATIO;
+}
 
 /** Piso do sender e do ABR: um quarto do teto da resolução escolhida. */
 export function senderMinBitrate(maxBitrate: number): number {
@@ -62,6 +113,7 @@ export function evaluateAbr(
   state: AbrState,
   fps: number | null,
   qualityLimitationReason: string | null = null,
+  signal: AbrSignal = {},
 ): AbrDecision {
   const next: AbrState = { ...state };
   const hold = (reason: AbrDecision['reason']): AbrDecision => ({
@@ -78,7 +130,13 @@ export function evaluateAbr(
   }
 
   const ratio = fps / state.targetFps;
-  const bandwidthLimited = qualityLimitationReason === 'bandwidth';
+  const measured = measuredLinkBitrate(signal.availableOutgoingBitrate, signal.targetBitrate);
+  const bandwidthLimited = bandwidthCountsAsNetwork(
+    qualityLimitationReason,
+    measured,
+    state.currentMaxBitrate,
+    signal.ageMs,
+  );
   const cpuLimited = qualityLimitationReason === 'cpu';
   // Origem em zero sem banda limitada: a captura parou. Cortar o teto não devolve quadro.
   if (fps <= 0 && !bandwidthLimited) {
@@ -108,7 +166,7 @@ export function evaluateAbr(
     return hold(bandwidthLimited ? 'bandwidth-limited' : 'low-fps');
   }
 
-  if (ratio >= HIGH_FPS_THRESHOLD && !bandwidthLimited) {
+  if (increaseReady(fps, state.targetFps, signal.sourceFps) && !bandwidthLimited) {
     next.highFpsCount = state.highFpsCount + 1;
     next.lowFpsCount = 0;
     if (next.highFpsCount >= MIN_HIGH_POLLS && state.currentMaxBitrate < state.initialBitrate) {
@@ -154,6 +212,7 @@ export class AdaptiveBitrateController {
   private state: AbrState;
   private samplesSinceEval = 0;
   private stopped = false;
+  private startedAt: number | null;
   private readonly applier: BitrateApplier;
   private readonly onChange?: (change: AbrChange) => void;
 
@@ -162,21 +221,38 @@ export class AdaptiveBitrateController {
     targetFps: number,
     maxBitrate: number,
     onChange?: (change: AbrChange) => void,
+    startedAt: number | null = null,
   ) {
     this.applier = applier;
     this.onChange = onChange;
+    this.startedAt = startedAt;
     this.state = initialAbrState(targetFps, maxBitrate, senderMinBitrate(maxBitrate));
+  }
+
+  /** Relógio da primeira amostra. Reiniciar o ABR da mesma conexão não zera a carência. */
+  startedAtMs(): number | null {
+    return this.startedAt;
   }
 
   onSample(sample: MetricSample) {
     if (this.stopped || sample.role !== 'sender') return;
+    if (this.startedAt === null && Number.isFinite(sample.timestamp)) this.startedAt = sample.timestamp;
     this.samplesSinceEval += 1;
     if (this.samplesSinceEval < 2) return;
     this.samplesSinceEval = 0;
+    const ageMs = this.startedAt === null || !Number.isFinite(sample.timestamp)
+      ? null
+      : sample.timestamp - this.startedAt;
     const decision = evaluateAbr(
       this.state,
       outboundFpsForAbr(sample),
       sample.outbound?.qualityLimitationReason ?? null,
+      {
+        availableOutgoingBitrate: sample.network?.availableOutgoingBitrate ?? null,
+        targetBitrate: sample.outbound?.targetBitrate ?? null,
+        sourceFps: sample.outbound?.sourceFps ?? null,
+        ageMs,
+      },
     );
     this.state = decision.state;
     if (decision.action === 'decrease' || decision.action === 'increase') {

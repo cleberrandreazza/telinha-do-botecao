@@ -95,6 +95,10 @@ export interface OutboundMetrics {
   pliPerSec: number | null;
   firCount: number | null;
   firPerSec: number | null;
+  /** Nome do encoder no `outbound-rtp`. null se o navegador não informou. */
+  encoderImplementation: string | null;
+  /** true quando o encoder se declara econômico. null se o stat não veio. false é medido. */
+  powerEfficientEncoder: boolean | null;
 }
 
 export interface InboundMetrics {
@@ -130,6 +134,8 @@ export interface InboundMetrics {
   bitrate: number | null;
   frameWidth: number | null;
   frameHeight: number | null;
+  /** Nome do decoder no `inbound-rtp`. null se o navegador não informou. */
+  decoderImplementation: string | null;
 }
 
 /** Sinais RTCP que o outro lado devolveu. Não são medição local daquele navegador. */

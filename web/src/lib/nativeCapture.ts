@@ -6,9 +6,8 @@ import {
   currentRepeatHoldMs,
   noteDraw,
   noteRepeat,
-  noteSentSample,
   openNativePipeline,
-  patchNativePipeline,
+  recordNativeCaptureStats,
 } from './nativePipeline.ts';
 import type { StreamConfig } from './webrtc';
 
@@ -191,12 +190,13 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
   const statsTimer = window.setInterval(() => {
     void invoke<RustCaptureStats>('native_capture_stats', { sessionId: session.sessionId })
       .then((stats) => {
-        noteSentSample(stats.sent, performance.now());
-        patchNativePipeline({
+        recordNativeCaptureStats({
+          readAtMs: stats.readAtMs,
           arrived: stats.arrived,
           droppedInflight: stats.droppedInflight,
           droppedBudget: stats.droppedBudget,
           droppedPool: stats.droppedPool,
+          sent: stats.sent,
           ackWaitMs: stats.ackWaitMs,
           reopened: stats.reopened,
         });
@@ -268,6 +268,7 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
 }
 
 interface RustCaptureStats {
+  readAtMs: number;
   arrived: number;
   droppedInflight: number;
   droppedBudget: number;

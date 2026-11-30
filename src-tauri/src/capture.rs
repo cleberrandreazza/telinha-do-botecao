@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
@@ -116,6 +116,14 @@ fn pace_for_viewers(live_us: u64, viewers: u32) -> u64 {
     if viewers == 0 { IDLE_PACE_US } else { live_us.max(1_000) }
 }
 
+/// Horário da leitura, em milissegundos desde o Unix epoch. As taxas usam a diferença entre leituras.
+fn wall_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 /// Contadores da captura nativa. Um campo sem amostra fica ausente no JSON, nunca zero emprestado.
 struct CaptureStats {
     arrived: AtomicU64,
@@ -151,6 +159,7 @@ impl CaptureStats {
             Some(waited as f64 / samples as f64 / 1000.0)
         };
         CaptureStatsDto {
+            read_at_ms: wall_time_ms(),
             arrived: self.arrived.load(Ordering::Relaxed),
             dropped_inflight: self.dropped_inflight.load(Ordering::Relaxed),
             dropped_budget: self.dropped_budget.load(Ordering::Relaxed),
@@ -165,6 +174,7 @@ impl CaptureStats {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureStatsDto {
+    pub read_at_ms: u64,
     pub arrived: u64,
     pub dropped_inflight: u64,
     pub dropped_budget: u64,
@@ -1500,6 +1510,17 @@ pub async fn stop_native_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_stats_stamp_the_read() {
+        let stats = CaptureStats::new();
+        let before = wall_time_ms();
+        let snap = stats.snapshot();
+        let after = wall_time_ms();
+        assert!(snap.read_at_ms >= before && snap.read_at_ms <= after);
+        assert_eq!(snap.sent, 0);
+        assert!(snap.ack_wait_ms.is_none());
+    }
 
     #[test]
     fn protected_window_without_exe_name_stays_listed() {
