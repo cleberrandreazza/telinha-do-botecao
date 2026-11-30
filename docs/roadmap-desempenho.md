@@ -251,6 +251,7 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 - Espera por fence (`ID3D11Fence`): abaixo de 2 ms em ~96% dos quadros, máximo de 7,8 ms, fora da thread de captura.
 - VBR com `maxrate` e `qmin=24` acabou com o enchimento do CBR: quadro repetido caiu de ~25.000 para **~500 bytes**.
 - Mudar o bitrate no meio do fluxo funciona sem recriar o encoder, mas **o NVENC pelo FFmpeg força um IDR a cada mudança** (57–113 KB). Na fase 3.2, mudar o bitrate com histerese e pouca frequência, ou avaliar o Media Foundation/SDK do NVENC.
+- Montagem: 3 monitores; Delta Force no primário (240 Hz), que é o que a prova de conceito captura; terminal e CapFrameX nos outros dois (60 Hz). Manter igual em todas as rodadas, inclusive no "sem nada".
 - Notas da rodada: o "sem nada" do dia teve só 56 s e 1% low de 73,9 (inválido; usada a referência anterior); a etapa completa rodou com `--vbv-ms 1000`.
 - Achado sobre o app: `frame.buffer()` do `windows-capture` **cria uma textura staging nova a cada quadro aceito** (ver fase 1b).
 
