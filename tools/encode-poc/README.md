@@ -73,7 +73,7 @@ O resumo das etapas `captura` e `conversao` traz `resumo wgc quadros_chegaram=N 
 4. Na primeira vez, o Firewall do Windows pede permissão para o `encode-poc.exe`. Libere em rede privada. Sem isso, só a mesma máquina conecta.
 5. Ctrl+C encerra e imprime o resumo. Com `--segundos N`, para sozinho N segundos depois da primeira conexão. Sem a opção, roda até o Ctrl+C.
 
-`--porta` (padrão 8080) só vale com `--etapa webrtc`. `--janela` e `--vbv-ms` também valem aqui.
+`--porta` (padrão 8080) só vale com `--etapa webrtc`. `--janela` e `--vbv-ms` também valem aqui. `--audio sistema` liga o áudio (ver "Áudio do sistema").
 
 Limites desta prova de conceito:
 
@@ -134,6 +134,23 @@ A cada segundo, desde a primeira conexão: `quadros`, `bytes`, `codificado` (sa�
 
 A página mostra, do `getStats` do `inbound-rtp`: fps, resolução, Mbps recebidos, `framesDecoded`, `framesDropped`, `packetsLost`, `jitterBufferDelay` médio por quadro, `freezeCount`, `pliCount`, `firCount`, `nackCount`, `keyFramesDecoded`, decoder, codec e fmtp. Com a tela parada, o `freezeCount` sobe: como só sai quadro novo, o Chrome vê intervalos longos entre quadros e conta como congelamento.
 
+### Áudio do sistema (`--audio sistema`)
+
+`--audio sistema` só vale com `--etapa webrtc`. Sem a opção, nada de áudio roda e o comportamento é o de antes (a página oferece uma m-line de áudio e o POC a recusa).
+
+- **Captura.** Loopback do dispositivo de saída padrão do Windows (WASAPI, via cpal), em f32, 48 kHz, estéreo, copiado do `src-tauri/src/loopback.rs` sem a parte de processo e janela. Sem cancelamento de eco, supressão de ruído nem controle de ganho.
+- **Opus.** libopus do FFmpeg LGPL já usado (sem dependência nova): 48 kHz, estéreo, quadros de 20 ms, **192 kbps** por padrão (o teto da Telinha) em VBR `constrained`, sem DTX. `--audio-kbps N` (6 a 510) troca o bitrate para testes A/B. `packet_loss=0`: o encoder não assume perda, então não gera redundância de FEC; o SDP continua anunciando `useinbandfec=1`, mas a 192 kbps o libopus trabalha em CELT, que não tem FEC em banda. Se o FFmpeg não tiver libopus, o POC para na partida com a mensagem. Confirme em `FFMPEG_DIR`, não no `ffmpeg` do PATH, que pode ser outro binário.
+- **SDP.** `opus/48000/2` com `stereo=1`, `maxaveragebitrate=192000`, `usedtx=0` e `useinbandfec=1` na answer (`docs/audio.md`). O `FormatParams` do str0m 0.26 não tem `maxaveragebitrate`, então a linha `a=fmtp` do Opus passa por `opus_answer_fmtp`. Se a offer não trouxer Opus, o POC avisa e segue só com vídeo.
+- **Banda.** O str0m estima a conexão inteira. Com áudio negociado, o vídeo recebe a estimativa menos o bitrate do Opus e mais 2 kbps de folga para os cabeçalhos (`rate::audio_reserve`: 194 kbps com os 192 padrão, 130 com `--audio-kbps 128`). A folga de 2 kbps é aproximação, não medida. O BWE começa e termina com essa reserva a mais.
+- **Sincronia.** Os dois relógios saem do QPC do Windows, em 100 ns: `SystemRelativeTime` do WGC (vídeo), `qpc_position` do WASAPI (áudio, pelo cpal, não a hora de chegada do bloco) e `Instant` do Rust. Uma âncora única (`MediaClock`) dá a origem do RTP: ticks de 90 kHz no vídeo e de 48 kHz no áudio contados dela. No áudio o RTP é só contagem de amostras, 960 por quadro. O `wallclock` do Sender Report do str0m (`rtp_último + (agora − wallclock)`) vem de uma reta "índice da amostra → QPC" ajustada por mínimos quadrados sobre os últimos 30 s de blocos (`ClockFit`). A reta tira o jitter do timestamp de cada bloco (alguns ms) e deixa a deriva do relógio da placa contra o QPC (dezenas de ppm), que chega ao navegador pelos Sender Reports; o navegador corrige a sincronia e nenhuma amostra é mexida. A deriva estimada aparece como `deriva_ppm` no log. No primeiro quadro de cada trilha o log mostra `relogio … na escala do QPC`; se a captura não estiver nessa escala, avisa e o alinhamento não vale. Sem `--audio`, o RTP do vídeo continua contado a partir do primeiro quadro.
+- **Amostras e lacunas.** As amostras saem na ordem em que chegam, sem corte nem inserção por causa do timestamp (a versão anterior recortava por ele, e o jitter do relógio da placa virava corte seguido de silêncio, ouvido como estalo). Só entra silêncio numa lacuna real: mais de 40 ms sem nenhum bloco, um quadro de 20 ms a cada 20 ms de espera, para o fluxo seguir contínuo, sem DTX. A lacuna fecha no bloco seguinte, e o QPC dele, comparado com a reta de antes da lacuna, diz o que foi. `silencio_sem_fonte`: o QPC pulou (o WASAPI não entrega bloco com nada tocando); o silêncio é completado até o tamanho do buraco, para o RTP acompanhar o tempo real. `lacuna`: o QPC é o esperado, havia áudio e os dados atrasaram; o silêncio enviado fica e o som atrasado segue depois dele. Enquanto a lacuna está aberta, conta como `silencio_sem_fonte`. Salto de relógio de mais de 1 s sem lacuna reinicia a reta (`resync`), sem tocar nas amostras. A fila entre o loopback e o encoder guarda ~100 ms; cheia, o bloco novo sai e conta em `amostras_descartadas`, o único descarte que sobra.
+
+No log, a cada segundo e no resumo: `pacotes` e `kbps` de áudio (pacotes RTP que o str0m enviou, com cabeçalho), `quadros_opus`, `amostras_descartadas` (fila cheia), `silencio_sem_fonte`, `lacuna`, `resync`, `deriva_ppm` e `atraso_ms_medio`/`atraso_ms_max` entre a captura e a escrita no str0m. As amostras são por canal (um quadro de 20 ms tem 960). Em condição normal, `amostras_descartadas`, `lacuna` e `resync` ficam em zero; `silencio_sem_fonte` sobe quando nada está tocando.
+
+A página oferece `addTransceiver('audio', {direction: 'recvonly'})`. O botão `conectar` chama `play()` com som dentro do clique; a conexão automática do load não tem gesto e começa muda. Se o navegador recusar (`NotAllowedError`, comum no iPhone), a imagem segue e aparece **Ativar áudio**. O painel mostra kbps e pacotes por segundo, `concealedSamples` (total e por segundo), `jitterBufferDelay` médio por amostra, perda, codec, canais, fmtp e o estado do elemento. Valor que o navegador não informa aparece como `n/d`.
+
+O que isso ainda não mediu: o som no iPhone, o alinhamento labial na prática e o custo de CPU e upload com o áudio ligado. Nada disso é anunciado antes de medir. Os testes de SDP usam offers reais do iPhone: `tests/fixtures/offer-iphone.sdp` (só vídeo) e `tests/fixtures/offer-iphone-audio.sdp` (vídeo e áudio, com Opus 111, RED 63, G.722, PCM, CN e telephone-event). Os testes da linha do tempo usam um fluxo sintético (jitter e deriva geradas, não medidas); a deriva real da sua placa aparece em `deriva_ppm`.
+
 ## Espera pela GPU
 
 O WGC só pode ter a textura devolvida depois que a GPU terminou de lê-la. A espera não consulta mais um `ID3D11Query` em laço com a trava do contexto presa:
@@ -192,4 +209,4 @@ cargo build --release --manifest-path tools/encode-poc/Cargo.toml
 cargo test --manifest-path tools/encode-poc/Cargo.toml
 ```
 
-O agendamento, a caixa 16:9, o VBV, a recusa do texto GPL, a histerese do bitrate, o relógio RTP, o parser HTTP, a leitura do SPS e a contagem de NACK e RTX rodam sem placa. A gravação em si precisa de monitor e de NVENC, AMF ou Quick Sync. Sem os três, o processo termina com o erro de cada um e não grava.
+O agendamento, a caixa 16:9, o VBV, a recusa do texto GPL, a histerese do bitrate, o relógio RTP, a linha do tempo contínua do áudio (jitter de ±5 ms e deriva de 50 ppm sem corte nem silêncio, pausa de 2 s), a negociação de H.264 e Opus sobre a offer real do iPhone, o parser HTTP, a leitura do SPS e a contagem de NACK e RTX rodam sem placa. A gravação em si precisa de monitor e de NVENC, AMF ou Quick Sync. Sem os três, o processo termina com o erro de cada um e não grava.

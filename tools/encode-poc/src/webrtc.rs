@@ -17,20 +17,28 @@ use std::time::{Duration, Instant};
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpOffer;
 use str0m::config::CryptoProvider;
-use str0m::format::Codec;
+use str0m::format::{Codec, FormatParams};
 use str0m::media::{Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::rtcp::Rtcp;
 use str0m::rtp::RawPacket;
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 
+use crate::audio::{self, AudioCounters, AudioUnit};
+use crate::clock::{self, MediaClock};
 use crate::convert::Gpu;
 use crate::encode::{self, Encoder, FrameAction};
 use crate::rate;
-use crate::schedule::RunConfig;
+use crate::schedule::{AudioSource, RunConfig};
 use crate::{latest, mbps, mbps_i, print_wait_summary, Session, FIRST_FRAME_WAIT, STOP};
 
 const PAGE: &str = include_str!("webrtc.html");
+/// Payload type local do Opus (o mesmo que o Chrome e o WebKit usam). Quando a offer vem
+/// com outro, o str0m responde com o da offer.
+const OPUS_PT: u8 = 111;
+/// Teto médio de recepção anunciado no `fmtp` do Opus (docs/audio.md). É preferência, não
+/// garantia de bitrate: o bitrate real do POC é o do encoder (192 kbps por padrão, `--audio-kbps`).
+const OPUS_MAX_AVERAGE_BITRATE: u32 = 192_000;
 /// H.264 nível 3.1 com packetization-mode=1, na ordem em que escolhemos.
 /// High, Constrained High (WebKit) e Constrained Baseline (WebKit).
 const H264_PROFILES: [(u8, u8, u32); 3] = [
@@ -128,6 +136,15 @@ pub struct RtpClock {
 }
 
 impl RtpClock {
+    /// Conta a partir de uma origem externa (a do `MediaClock`, comum ao áudio), em vez do
+    /// primeiro quadro.
+    pub fn from_origin(origin_100ns: i64) -> Self {
+        Self {
+            base_100ns: Some(origin_100ns),
+            last: None,
+        }
+    }
+
     pub fn ticks(&mut self, capture_100ns: i64) -> u64 {
         let base = *self.base_100ns.get_or_insert(capture_100ns);
         let raw = ticks_90khz(capture_100ns.saturating_sub(base));
@@ -142,7 +159,7 @@ impl RtpClock {
 
 /// 100 ns para ticks de 90 kHz: 1 tick = 111,1 unidades de 100 ns.
 pub fn ticks_90khz(delta_100ns: i64) -> u64 {
-    (delta_100ns.max(0) as u64).saturating_mul(9) / 1000
+    clock::ticks_at(clock::VIDEO_RATE, delta_100ns)
 }
 
 /// `(profile_idc, constraint_flags, level_idc)` do primeiro SPS (NAL 7) do Annex B.
@@ -265,20 +282,232 @@ pub fn offered_video_codecs(sdp: &str) -> Vec<OfferedVideoCodec> {
     codecs
 }
 
-/// `a=mid:` da primeira m-line de vídeo da offer.
-pub fn offered_video_mid(sdp: &str) -> Option<String> {
-    let mut in_video = false;
+/// `a=mid:` da primeira m-line do tipo `kind` ("video" ou "audio") da offer.
+fn offered_mid(sdp: &str, kind: &str) -> Option<String> {
+    let prefix = format!("{kind} ");
+    let mut inside = false;
     for line in sdp_lines(sdp) {
         if let Some(rest) = line.strip_prefix("m=") {
-            if in_video {
+            if inside {
                 return None;
             }
-            in_video = rest.starts_with("video ");
+            inside = rest.starts_with(&prefix);
             continue;
         }
-        if in_video {
+        if inside {
             if let Some(mid) = line.strip_prefix("a=mid:") {
                 return Some(mid.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// `a=mid:` da primeira m-line de vídeo da offer.
+pub fn offered_video_mid(sdp: &str) -> Option<String> {
+    offered_mid(sdp, "video")
+}
+
+/// `a=mid:` da primeira m-line de áudio da offer.
+pub fn offered_audio_mid(sdp: &str) -> Option<String> {
+    offered_mid(sdp, "audio")
+}
+
+/// Codec de áudio anunciado numa offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedAudioCodec {
+    pub pt: u8,
+    pub name: String,
+    pub clock_rate: u32,
+    pub channels: u8,
+    pub fmtp: Option<String>,
+}
+
+impl OfferedAudioCodec {
+    pub fn is_opus_stereo_48k(&self) -> bool {
+        self.name.eq_ignore_ascii_case("opus") && self.clock_rate == 48_000 && self.channels == 2
+    }
+}
+
+impl fmt::Display for OfferedAudioCodec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "pt={} {}/{}/{} fmtp={}",
+            self.pt,
+            self.name,
+            self.clock_rate,
+            self.channels,
+            self.fmtp.as_deref().unwrap_or("-"),
+        )
+    }
+}
+
+/// Codecs de áudio da primeira m-line `audio`, na ordem da offer.
+pub fn offered_audio_codecs(sdp: &str) -> Vec<OfferedAudioCodec> {
+    let mut lines = Vec::new();
+    let mut inside = false;
+    for line in sdp_lines(sdp) {
+        if let Some(rest) = line.strip_prefix("m=") {
+            if inside {
+                break;
+            }
+            inside = rest.starts_with("audio ");
+            continue;
+        }
+        if inside {
+            lines.push(line);
+        }
+    }
+    let mut codecs = Vec::new();
+    for line in &lines {
+        let Some(rest) = line.strip_prefix("a=rtpmap:") else {
+            continue;
+        };
+        let Some((pt, desc)) = rest.split_once(' ') else {
+            continue;
+        };
+        let Ok(pt) = pt.parse::<u8>() else {
+            continue;
+        };
+        let mut parts = desc.split('/');
+        let name = parts.next().unwrap_or("").to_string();
+        let clock_rate = parts.next().and_then(|rate| rate.parse().ok()).unwrap_or(0);
+        let channels = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+        codecs.push(OfferedAudioCodec {
+            pt,
+            name,
+            clock_rate,
+            channels,
+            fmtp: None,
+        });
+    }
+    for line in &lines {
+        let Some(rest) = line.strip_prefix("a=fmtp:") else {
+            continue;
+        };
+        let Some((pt, params)) = rest.split_once(|ch: char| ch.is_whitespace()) else {
+            continue;
+        };
+        let Ok(pt) = pt.parse::<u8>() else {
+            continue;
+        };
+        if let Some(codec) = codecs.iter_mut().find(|codec| codec.pt == pt) {
+            codec.fmtp = Some(params.trim().to_string());
+        }
+    }
+    codecs
+}
+
+/// Parâmetros que a answer do Opus precisa trazer (docs/audio.md, "Como o som chega ao
+/// espectador"). O str0m 0.26 escreve `stereo`, `usedtx` e `useinbandfec`, mas não tem
+/// `maxaveragebitrate`; por isso a linha `a=fmtp` do Opus passa por aqui.
+fn opus_fmtp_required() -> [(&'static str, String); 4] {
+    [
+        ("stereo", "1".to_string()),
+        ("maxaveragebitrate", OPUS_MAX_AVERAGE_BITRATE.to_string()),
+        ("usedtx", "0".to_string()),
+        ("useinbandfec", "1".to_string()),
+    ]
+}
+
+/// Troca ou acrescenta os parâmetros obrigatórios, preservando os demais na ordem.
+fn merge_opus_fmtp(existing: &str) -> String {
+    let required = opus_fmtp_required();
+    let mut parts: Vec<(String, Option<String>)> = existing
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.split_once('=') {
+            Some((key, value)) => (key.trim().to_string(), Some(value.trim().to_string())),
+            None => (part.to_string(), None),
+        })
+        .collect();
+    for (key, value) in &required {
+        match parts.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(key)) {
+            Some(entry) => *entry = ((*key).to_string(), Some(value.clone())),
+            None => parts.push(((*key).to_string(), Some(value.clone()))),
+        }
+    }
+    parts
+        .into_iter()
+        .map(|(key, value)| match value {
+            Some(value) => format!("{key}={value}"),
+            None => key,
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// Garante `stereo=1;maxaveragebitrate=192000;usedtx=0;useinbandfec=1` no `a=fmtp` do
+/// `opus/48000/2` da m-line de áudio da answer. Sem Opus na answer, devolve o texto igual.
+pub fn opus_answer_fmtp(sdp: &str) -> String {
+    let lines: Vec<&str> = sdp.lines().map(|line| line.trim_end_matches('\r')).collect();
+    let mut inside = false;
+    let mut opus_pt: Option<String> = None;
+    for line in &lines {
+        if let Some(rest) = line.strip_prefix("m=") {
+            inside = rest.starts_with("audio ");
+            continue;
+        }
+        if !inside || opus_pt.is_some() {
+            continue;
+        }
+        if let Some((pt, desc)) = line.strip_prefix("a=rtpmap:").and_then(|r| r.split_once(' ')) {
+            if desc.to_ascii_lowercase().starts_with("opus/48000/2") {
+                opus_pt = Some(pt.to_string());
+            }
+        }
+    }
+    let Some(pt) = opus_pt else {
+        return sdp.to_string();
+    };
+    let rtpmap = format!("a=rtpmap:{pt} ");
+    let fmtp = format!("a=fmtp:{pt} ");
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 1);
+    let mut inside = false;
+    let has_fmtp = {
+        let mut audio = false;
+        lines.iter().any(|line| {
+            if let Some(rest) = line.strip_prefix("m=") {
+                audio = rest.starts_with("audio ");
+                return false;
+            }
+            audio && line.starts_with(&fmtp)
+        })
+    };
+    for line in &lines {
+        if let Some(rest) = line.strip_prefix("m=") {
+            inside = rest.starts_with("audio ");
+            out.push((*line).to_string());
+            continue;
+        }
+        if inside && line.starts_with(&fmtp) {
+            out.push(format!("{fmtp}{}", merge_opus_fmtp(&line[fmtp.len()..])));
+            continue;
+        }
+        out.push((*line).to_string());
+        if inside && !has_fmtp && line.starts_with(&rtpmap) {
+            out.push(format!("{fmtp}{}", merge_opus_fmtp("")));
+        }
+    }
+    let mut text = out.join("\r\n");
+    text.push_str("\r\n");
+    text
+}
+
+/// Linha `a=fmtp` do `pt` na m-line de áudio. Serve para o log e para os testes.
+pub fn audio_fmtp(sdp: &str, pt: u8) -> Option<String> {
+    let prefix = format!("a=fmtp:{pt} ");
+    let mut inside = false;
+    for line in sdp_lines(sdp) {
+        if let Some(rest) = line.strip_prefix("m=") {
+            inside = rest.starts_with("audio ");
+            continue;
+        }
+        if inside {
+            if let Some(params) = line.strip_prefix(&prefix) {
+                return Some(params.trim().to_string());
             }
         }
     }
@@ -320,17 +549,29 @@ fn save_offer_next_to_exe(sdp: &str) {
     }
 }
 
-/// `Some(true)` se a m-line de vídeo da answer tem porta diferente de zero.
-/// `Some(false)` se foi rejeitada. `None` se a answer não tem vídeo.
-pub fn video_mline_accepted(sdp: &str) -> Option<bool> {
+/// `Some(true)` se a primeira m-line do tipo `kind` da answer tem porta diferente de zero.
+/// `Some(false)` se foi rejeitada. `None` se a answer não tem esse tipo.
+fn mline_accepted(sdp: &str, kind: &str) -> Option<bool> {
+    let prefix = format!("m={kind} ");
     for line in sdp_lines(sdp) {
-        let Some(rest) = line.strip_prefix("m=video ") else {
+        let Some(rest) = line.strip_prefix(&prefix) else {
             continue;
         };
         let port = rest.split_whitespace().next().unwrap_or("");
         return Some(!port.is_empty() && port != "0");
     }
     None
+}
+
+/// `Some(true)` se a m-line de vídeo da answer tem porta diferente de zero.
+/// `Some(false)` se foi rejeitada. `None` se a answer não tem vídeo.
+pub fn video_mline_accepted(sdp: &str) -> Option<bool> {
+    mline_accepted(sdp, "video")
+}
+
+/// O mesmo para a m-line de áudio.
+pub fn audio_mline_accepted(sdp: &str) -> Option<bool> {
+    mline_accepted(sdp, "audio")
 }
 
 fn video_mline_name(accepted: Option<bool>) -> &'static str {
@@ -633,9 +874,37 @@ struct Peer {
     mid: Option<Mid>,
     pt: Option<Pt>,
     rtx_pt: Option<Pt>,
+    /// `a=mid` e payload type do Opus. `None` sem `--audio` ou sem Opus na offer.
+    audio_mid: Option<Mid>,
+    audio_pt: Option<Pt>,
     connected_at: Option<Instant>,
     gone: bool,
     buf: Vec<u8>,
+}
+
+/// Ligação do áudio com a thread do str0m. Sem `--audio`, `enabled` é falso e nada mais
+/// é usado.
+#[derive(Clone, Default)]
+struct AudioLink {
+    enabled: bool,
+    /// Banda que o áudio tira do vídeo: bitrate do Opus mais a folga dos cabeçalhos.
+    reserve_bps: i64,
+    counters: Arc<AudioCounters>,
+    /// Ligado enquanto há espectador conectado com áudio negociado.
+    active: Arc<AtomicBool>,
+}
+
+/// O que só a thread do str0m enxerga do áudio: pacotes que o str0m de fato enviou e o
+/// atraso entre a captura e o `write`.
+#[derive(Default, Clone, Copy)]
+struct AudioRtcStats {
+    packets: u64,
+    rtp_bytes: u64,
+    writes: u64,
+    delay_sum_us: u64,
+    /// Maior atraso do segundo corrente; zera a cada linha do log.
+    delay_max_second_us: u64,
+    delay_max_total_us: u64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -649,6 +918,15 @@ struct Snapshot {
     requested: u64,
     retransmitted: u64,
     padding: u64,
+    audio_frames: u64,
+    audio_dropped: u64,
+    audio_no_source: u64,
+    audio_gap: u64,
+    audio_resyncs: u64,
+    audio_packets: u64,
+    audio_rtp_bytes: u64,
+    audio_writes: u64,
+    audio_delay_sum_us: u64,
 }
 
 #[derive(Default)]
@@ -665,11 +943,14 @@ struct RtcSummary {
     estimate_max: Option<i64>,
     estimate_sum: f64,
     estimate_count: u64,
+    audio: AudioRtcStats,
 }
 
 struct RtcLoop {
     wake: Sender<Wake>,
     counters: Arc<Counters>,
+    audio: AudioLink,
+    audio_rtc: AudioRtcStats,
     crypto: Arc<CryptoProvider>,
     nack: NackTracker,
     pli: u64,
@@ -697,6 +978,15 @@ impl RtcLoop {
                 h264_profile_name(id)
             );
         }
+        let offered_audio = offered_audio_codecs(sdp);
+        for codec in &offered_audio {
+            eprintln!("[encode-poc] offer audio {codec}");
+        }
+        if self.audio.enabled && !offered_audio.iter().any(OfferedAudioCodec::is_opus_stereo_48k) {
+            eprintln!(
+                "[encode-poc] aviso: --audio sistema, mas a offer não traz opus/48000/2; segue só com vídeo"
+            );
+        }
         let offer =
             SdpOffer::from_sdp_string(sdp).map_err(|err| format!("offer inválida: {err}"))?;
         let socket = UdpSocket::bind(SocketAddr::new(host, 0))
@@ -704,13 +994,27 @@ impl RtcLoop {
         let local = socket
             .local_addr()
             .map_err(|err| format!("endereço do UDP: {err}"))?;
+        let reserve = self.audio_reserve_configured();
         let mut config = RtcConfig::new()
             .set_crypto_provider(Arc::clone(&self.crypto))
             .clear_codecs()
-            .enable_bwe(Some(Bitrate::bps(rate::START_BPS as u64)))
+            .enable_bwe(Some(Bitrate::bps((rate::START_BPS + reserve) as u64)))
             .set_bwe_smoothing(false)
             .set_send_buffer_video(SEND_BUFFER_VIDEO)
             .enable_raw_packets(true);
+        // Opus 48 kHz estéreo (docs/audio.md). O `enable_opus` do str0m fixaria só
+        // `minptime=10;useinbandfec=1`. Sem `--audio`, nenhum codec de áudio entra e a
+        // m-line de áudio da página sai recusada.
+        if self.audio.enabled {
+            config.codec_config().add_config(
+                OPUS_PT.into(),
+                None,
+                Codec::Opus,
+                Frequency::FORTY_EIGHT_KHZ,
+                Some(2),
+                opus_format(),
+            );
+        }
         // `add_h264` com `resend` cria o par RTX e liga nack, pli, fir e transport-cc.
         // A ordem é a preferência: o str0m responde na ordem configurada.
         for (pt, rtx, profile_level_id) in H264_PROFILES {
@@ -729,6 +1033,8 @@ impl RtcLoop {
             mid: None,
             pt: None,
             rtx_pt: None,
+            audio_mid: None,
+            audio_pt: None,
             connected_at: None,
             gone: false,
             buf: vec![0; 2000],
@@ -746,7 +1052,7 @@ impl RtcLoop {
         self.drain(&mut peer, now)?;
         peer.rtc.bwe().set_bitrate(
             Bitrate::ZERO,
-            Bitrate::bps(rate::MAX_BPS as u64),
+            Bitrate::bps((rate::MAX_BPS + reserve) as u64),
         );
         self.drain(&mut peer, now)?;
         // O str0m só emite `MediaAdded` depois do handshake DTLS (`ready_for_srtp`).
@@ -755,12 +1061,36 @@ impl RtcLoop {
             peer.mid = Some(Mid::from(mid.as_str()));
             self.negotiated(&mut peer);
         }
-        let answer = answer.to_sdp_string();
+        if self.audio.enabled {
+            if let Some(mid) = offered_audio_mid(sdp) {
+                peer.audio_mid = Some(Mid::from(mid.as_str()));
+                self.negotiated_audio(&mut peer);
+            }
+        }
+        let mut answer = answer.to_sdp_string();
+        if peer.audio_pt.is_some() {
+            answer = opus_answer_fmtp(&answer);
+        }
         let mline = video_mline_accepted(&answer);
         eprintln!(
             "[encode-poc] answer video m-line={}",
             video_mline_name(mline)
         );
+        if self.audio.enabled || !offered_audio.is_empty() {
+            let accepted = audio_mline_accepted(&answer);
+            eprintln!(
+                "[encode-poc] answer audio m-line={}",
+                video_mline_name(accepted)
+            );
+            if let Some(pt) = peer.audio_pt {
+                eprintln!(
+                    "[encode-poc] audio negociado mid={} pt={} opus/48000/2 fmtp={}",
+                    peer.audio_mid.map_or_else(|| "-".to_string(), |mid| mid.to_string()),
+                    *pt,
+                    audio_fmtp(&answer, *pt).as_deref().unwrap_or("-"),
+                );
+            }
+        }
         if peer.pt.is_none() || mline != Some(true) {
             let reason = incompatible_reason(&offered);
             eprintln!("[encode-poc] {reason}");
@@ -796,8 +1126,17 @@ impl RtcLoop {
                     self.negotiated(peer);
                 }
             }
+            Event::MediaAdded(added) if added.kind == MediaKind::Audio => {
+                if self.audio.enabled && peer.audio_pt.is_none() {
+                    peer.audio_mid = Some(added.mid);
+                    self.negotiated_audio(peer);
+                }
+            }
             Event::Connected => {
                 peer.connected_at = Some(now);
+                if peer.audio_pt.is_some() {
+                    self.audio.active.store(true, Ordering::SeqCst);
+                }
                 self.summary.viewers += 1;
                 self.applied_bps = rate::START_BPS;
                 self.last_change = now;
@@ -833,6 +1172,12 @@ impl RtcLoop {
                 RawPacket::RtcpRx(Rtcp::Nack(nack)) => {
                     self.nack
                         .on_nack(nack.reports.iter().flat_map(|e| nack_seqs(e.pid, e.blp)));
+                }
+                RawPacket::RtpTx(header, packet)
+                    if peer.audio_pt.is_some() && Some(header.payload_type) == peer.audio_pt =>
+                {
+                    self.audio_rtc.packets += 1;
+                    self.audio_rtc.rtp_bytes += packet.len() as u64;
                 }
                 RawPacket::RtpTx(header, packet) if Some(header.payload_type) == peer.rtx_pt => {
                     if let Some(original) = rtx_original_seq(&packet, header.header_len) {
@@ -906,6 +1251,77 @@ impl RtcLoop {
         }
     }
 
+    /// Reserva de banda do áudio quando `--audio` está ligado. O str0m estima a conexão
+    /// inteira; o vídeo fica com o que sobra. Usada ao configurar o BWE, antes de saber
+    /// se a offer traz Opus.
+    fn audio_reserve_configured(&self) -> i64 {
+        if self.audio.enabled {
+            self.audio.reserve_bps
+        } else {
+            0
+        }
+    }
+
+    /// Reserva em vigor: só enquanto o áudio realmente está negociado neste peer.
+    fn audio_reserve(&self, peer: &Peer) -> i64 {
+        if peer.audio_pt.is_some() {
+            self.audio.reserve_bps
+        } else {
+            0
+        }
+    }
+
+    /// Procura o Opus entre os payloads aceitos pelo str0m na m-line de áudio.
+    fn negotiated_audio(&mut self, peer: &mut Peer) {
+        let Some(mid) = peer.audio_mid else {
+            return;
+        };
+        let Some(writer) = peer.rtc.writer(mid) else {
+            eprintln!("[encode-poc] mid {mid} (áudio) sem writer: a mídia não é de envio");
+            return;
+        };
+        let opus = writer
+            .payload_params()
+            .find(|params| params.spec().codec == Codec::Opus)
+            .map(|params| params.pt());
+        match opus {
+            Some(pt) => peer.audio_pt = Some(pt),
+            None => eprintln!(
+                "[encode-poc] aviso: o str0m não aceitou Opus em mid={mid}; segue só com vídeo"
+            ),
+        }
+    }
+
+    /// Escreve um quadro Opus de 20 ms. O `wallclock` é o instante da captura (mesma
+    /// origem do vídeo), por isso o Sender Report do áudio e o do vídeo se alinham.
+    fn write_audio(&mut self, peer: &mut Peer, unit: AudioUnit, now: Instant) -> Result<(), String> {
+        if peer.connected_at.is_none() {
+            return Ok(());
+        }
+        let (Some(mid), Some(pt)) = (peer.audio_mid, peer.audio_pt) else {
+            return Ok(());
+        };
+        let Some(writer) = peer.rtc.writer(mid) else {
+            return Ok(());
+        };
+        let delay_us = now.saturating_duration_since(unit.wallclock).as_micros() as u64;
+        writer
+            .write(
+                pt,
+                unit.wallclock,
+                MediaTime::new(unit.rtp_ticks, Frequency::FORTY_EIGHT_KHZ),
+                unit.data,
+            )
+            .map_err(|err| format!("writer.write (áudio): {err}"))?;
+        let stats = &mut self.audio_rtc;
+        stats.writes += 1;
+        stats.delay_sum_us += delay_us;
+        stats.delay_max_second_us = stats.delay_max_second_us.max(delay_us);
+        stats.delay_max_total_us = stats.delay_max_total_us.max(delay_us);
+        self.drain(peer, now)?;
+        Ok(())
+    }
+
     /// Aplica a histerese de `rate::decide` à estimativa mais recente.
     fn govern(&mut self, peer: &Peer, now: Instant) {
         if peer.connected_at.is_none() {
@@ -914,7 +1330,8 @@ impl RtcLoop {
         let Some(estimate) = self.estimate_bps else {
             return;
         };
-        let Some(change) = rate::decide(self.applied_bps, estimate, now - self.last_change) else {
+        let video_estimate = rate::video_estimate(estimate, self.audio_reserve(peer));
+        let Some(change) = rate::decide(self.applied_bps, video_estimate, now - self.last_change) else {
             return;
         };
         self.applied_bps = change.bps();
@@ -997,6 +1414,7 @@ impl RtcLoop {
         if peer.connected_at.is_some() {
             let _ = self.wake.send(Wake::Disconnected);
         }
+        self.audio.active.store(false, Ordering::SeqCst);
         peer.rtc.disconnect();
         eprintln!(
             "[encode-poc] espectador saiu motivo={why} conectado_s={:.1}",
@@ -1016,6 +1434,15 @@ impl RtcLoop {
             requested: self.nack.requested,
             retransmitted: self.nack.retransmitted,
             padding: self.nack.padding,
+            audio_frames: self.audio.counters.opus_frames.load(Ordering::SeqCst),
+            audio_dropped: self.audio.counters.queue_dropped.load(Ordering::SeqCst),
+            audio_no_source: self.audio.counters.silence_no_source.load(Ordering::SeqCst),
+            audio_gap: self.audio.counters.gap.load(Ordering::SeqCst),
+            audio_resyncs: self.audio.counters.resyncs.load(Ordering::SeqCst),
+            audio_packets: self.audio_rtc.packets,
+            audio_rtp_bytes: self.audio_rtc.rtp_bytes,
+            audio_writes: self.audio_rtc.writes,
+            audio_delay_sum_us: self.audio_rtc.delay_sum_us,
         }
     }
 
@@ -1052,10 +1479,42 @@ impl RtcLoop {
             now.retransmitted - previous.retransmitted,
             now.padding - previous.padding,
         );
+        if self.audio.enabled {
+            let packets = now.audio_packets - previous.audio_packets;
+            let rtp_bytes = now.audio_rtp_bytes - previous.audio_rtp_bytes;
+            let writes = now.audio_writes - previous.audio_writes;
+            let delay_mean_ms = if writes == 0 {
+                "-".to_string()
+            } else {
+                format!(
+                    "{:.1}",
+                    (now.audio_delay_sum_us - previous.audio_delay_sum_us) as f64
+                        / writes as f64
+                        / 1000.0
+                )
+            };
+            let delay_max_ms = if writes == 0 {
+                "-".to_string()
+            } else {
+                format!("{:.1}", self.audio_rtc.delay_max_second_us as f64 / 1000.0)
+            };
+            eprintln!(
+                "[encode-poc] audio seg={second} pacotes={packets} kbps={:.0} quadros_opus={} amostras_descartadas={} silencio_sem_fonte={} lacuna={} resync={} deriva_ppm={} atraso_ms_medio={delay_mean_ms} atraso_ms_max={delay_max_ms}",
+                rtp_bytes as f64 * 8.0 / 1000.0,
+                now.audio_frames - previous.audio_frames,
+                now.audio_dropped - previous.audio_dropped,
+                now.audio_no_source - previous.audio_no_source,
+                now.audio_gap - previous.audio_gap,
+                now.audio_resyncs - previous.audio_resyncs,
+                self.audio.counters.drift_ppm.load(Ordering::Relaxed),
+            );
+            self.audio_rtc.delay_max_second_us = 0;
+        }
         now
     }
 
     fn finish(mut self) -> RtcSummary {
+        self.summary.audio = self.audio_rtc;
         self.summary.pli = self.pli;
         self.summary.fir = self.fir;
         self.summary.nacks = self.nack.nacks;
@@ -1070,6 +1529,7 @@ fn rtc_loop(
     mut state: RtcLoop,
     offers: Receiver<OfferRequest>,
     units: Receiver<Unit>,
+    audio_units: Option<Receiver<AudioUnit>>,
     host: IpAddr,
     done: Arc<AtomicBool>,
 ) -> RtcSummary {
@@ -1113,6 +1573,16 @@ fn rtc_loop(
                     break;
                 }
             }
+            // O áudio vai antes do passo do socket e depois do vídeo; é leve (50 pacotes
+            // por segundo) e não passa por pacer.
+            if let (None, Some(audio_rx)) = (&failure, audio_units.as_ref()) {
+                while let Ok(unit) = audio_rx.try_recv() {
+                    if let Err(err) = state.write_audio(current, unit, Instant::now()) {
+                        failure = Some(err);
+                        break;
+                    }
+                }
+            }
             if failure.is_none() {
                 match state.step(current, timeout) {
                     Ok(next) => timeout = next,
@@ -1121,6 +1591,9 @@ fn rtc_loop(
             }
         } else {
             while units.try_recv().is_ok() {}
+            if let Some(audio_rx) = audio_units.as_ref() {
+                while audio_rx.try_recv().is_ok() {}
+            }
             thread::sleep(SOCKET_WAIT_MAX);
         }
         if let Some(err) = failure {
@@ -1165,6 +1638,37 @@ pub fn run(
     wake_tx: Sender<Wake>,
     wake_rx: Receiver<Wake>,
 ) -> Result<(), String> {
+    // Uma âncora só para o RTP de áudio (48 kHz) e o de vídeo (90 kHz): ver `clock.rs`.
+    let media = MediaClock::start();
+    // O áudio sobe antes do HTTP: sem libopus ou sem dispositivo de saída, falha aqui,
+    // sem deixar a página aberta para uma transmissão sem som.
+    let (audio_tx, audio_rx) = mpsc::channel();
+    let audio_bps = i64::from(config.audio_kbps) * 1000;
+    let audio_reserve_bps = rate::audio_reserve(audio_bps);
+    let audio_handle = match config.audio {
+        Some(AudioSource::System) => {
+            let handle = audio::start(media, audio_tx, audio_bps)?;
+            eprintln!(
+                "[encode-poc] audio {}: {}; vídeo desconta {} kbps do alvo",
+                AudioSource::System.name(),
+                handle.description,
+                audio_reserve_bps / 1000
+            );
+            Some(handle)
+        }
+        None => None,
+    };
+    let audio_link = match &audio_handle {
+        Some(handle) => AudioLink {
+            enabled: true,
+            reserve_bps: audio_reserve_bps,
+            counters: Arc::clone(&handle.counters),
+            active: Arc::clone(&handle.active),
+        },
+        None => AudioLink::default(),
+    };
+    let audio_rx = audio_handle.as_ref().map(|_| audio_rx);
+
     let lan = lan_ip();
     let host = lan.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let (offer_tx, offer_rx) = mpsc::channel();
@@ -1193,6 +1697,8 @@ pub fn run(
     let state = RtcLoop {
         wake: wake_tx,
         counters: Arc::clone(&counters),
+        audio: audio_link,
+        audio_rtc: AudioRtcStats::default(),
         crypto: Arc::new(str0m::crypto::from_feature_flags()),
         nack: NackTracker::default(),
         pli: 0,
@@ -1204,15 +1710,34 @@ pub fn run(
         summary: RtcSummary::default(),
     };
     let rtc_done = Arc::clone(&done);
-    let rtc_thread = thread::spawn(move || rtc_loop(state, offer_rx, unit_rx, host, rtc_done));
+    let rtc_thread =
+        thread::spawn(move || rtc_loop(state, offer_rx, unit_rx, audio_rx, host, rtc_done));
 
-    let result = encode_frames(session, gpu, config, &wake_rx, &unit_tx, &counters);
+    let result = encode_frames(
+        session,
+        gpu,
+        config,
+        &wake_rx,
+        &unit_tx,
+        &counters,
+        audio_handle.as_ref().map(|_| media),
+    );
     done.store(true, Ordering::SeqCst);
     drop(unit_tx);
-    let summary = rtc_thread
+    let joined = rtc_thread
         .join()
-        .map_err(|_| "a thread do str0m parou de forma inesperada".to_string())?;
+        .map_err(|_| "a thread do str0m parou de forma inesperada".to_string());
+    // Depois do join: a thread do str0m é quem ainda lê a fila de áudio.
+    let audio_totals = audio_handle.map(|handle| {
+        let counters = Arc::clone(&handle.counters);
+        handle.finish();
+        counters
+    });
+    let summary = joined?;
     print_summary(&counters, &summary);
+    if let Some(totals) = audio_totals {
+        print_audio_summary(&totals, &summary.audio);
+    }
     print_wait_summary(gpu);
     result
 }
@@ -1226,11 +1751,16 @@ fn encode_frames(
     wake: &Receiver<Wake>,
     units: &Sender<Unit>,
     counters: &Counters,
+    media: Option<MediaClock>,
 ) -> Result<(), String> {
     let wait_started = Instant::now();
     let duration = Duration::from_secs(config.seconds);
     let mut encoder: Option<Encoder> = None;
-    let mut clock = RtpClock::default();
+    // Com áudio, o RTP do vídeo conta da mesma origem do áudio; sem áudio, do primeiro quadro.
+    let mut clock = match media {
+        Some(media) => RtpClock::from_origin(media.origin_100ns()),
+        None => RtpClock::default(),
+    };
     let mut viewer = false;
     let mut first_viewer: Option<Instant> = None;
     let mut pending_key: Option<IdrReason> = None;
@@ -1376,7 +1906,7 @@ fn encode_frames(
             (None, Some(_)) => FrameAction::Keyframe,
             (None, None) => FrameAction::None,
         };
-        let (capture_100ns, wallclock) = if fresh {
+        let (capture_100ns, arrived) = if fresh {
             (published.capture_100ns, published.arrived)
         } else {
             let held = published.arrived.elapsed().as_nanos() / 100;
@@ -1384,6 +1914,12 @@ fn encode_frames(
                 published.capture_100ns.saturating_add(held as i64),
                 Instant::now(),
             )
+        };
+        // Com áudio, o wallclock do Sender Report é o instante da captura, pela mesma
+        // âncora do áudio. Sem áudio, o comportamento de antes (chegada do quadro).
+        let wallclock = match media {
+            Some(media) => media.instant(capture_100ns),
+            None => arrived,
         };
         let rtp_ticks = clock.ticks(capture_100ns);
         let mut encoded = encoder.encode(gpu, published.slot, action)?;
@@ -1524,6 +2060,39 @@ fn print_summary(counters: &Counters, summary: &RtcSummary) {
     );
 }
 
+fn print_audio_summary(counters: &AudioCounters, rtc: &AudioRtcStats) {
+    let mean_ms = if rtc.writes == 0 {
+        "-".to_string()
+    } else {
+        format!("{:.1}", rtc.delay_sum_us as f64 / rtc.writes as f64 / 1000.0)
+    };
+    eprintln!(
+        "[encode-poc] resumo audio quadros_opus={} bytes_opus={} pacotes_enviados={} bytes_rtp={} amostras_descartadas={} silencio_sem_fonte={} lacuna={} resync={} deriva_ppm={} atraso_ms_medio={mean_ms} atraso_ms_max={:.1}",
+        counters.opus_frames.load(Ordering::SeqCst),
+        counters.opus_bytes.load(Ordering::SeqCst),
+        rtc.packets,
+        rtc.rtp_bytes,
+        counters.queue_dropped.load(Ordering::SeqCst),
+        counters.silence_no_source.load(Ordering::SeqCst),
+        counters.gap.load(Ordering::SeqCst),
+        counters.resyncs.load(Ordering::SeqCst),
+        counters.drift_ppm.load(Ordering::SeqCst),
+        rtc.delay_max_total_us as f64 / 1000.0,
+    );
+}
+
+/// Parâmetros do Opus que o str0m escreve na answer. `maxaveragebitrate` fica por conta
+/// de `opus_answer_fmtp`, porque o `FormatParams` do str0m 0.26 não tem esse campo.
+fn opus_format() -> FormatParams {
+    FormatParams {
+        min_p_time: Some(10),
+        stereo: Some(true),
+        use_inband_fec: Some(true),
+        use_dtx: Some(false),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1531,10 +2100,20 @@ mod tests {
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
     fn test_loop() -> RtcLoop {
+        test_loop_audio(false)
+    }
+
+    fn test_loop_audio(audio: bool) -> RtcLoop {
         let (wake, _) = mpsc::channel();
         RtcLoop {
             wake,
             counters: Arc::new(Counters::default()),
+            audio: AudioLink {
+                enabled: audio,
+                reserve_bps: rate::audio_reserve(192_000),
+                ..AudioLink::default()
+            },
+            audio_rtc: AudioRtcStats::default(),
             crypto: Arc::new(str0m::crypto::from_feature_flags()),
             nack: NackTracker::default(),
             pli: 0,
@@ -1730,6 +2309,233 @@ a=fmtp:99 apt=98\r\n",
         let sdp = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n";
         assert_eq!(offered_video_mid(sdp).as_deref(), Some("1"));
         assert_eq!(offered_video_mid("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n"), None);
+    }
+
+    // ---- fixtures reais do iPhone: só vídeo e vídeo com áudio -------------------------
+
+    fn crlf(text: &str) -> String {
+        let mut text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        if !text.ends_with("\r\n") {
+            text.push_str("\r\n");
+        }
+        text
+    }
+
+    /// Offer real do iPhone, capturada pelo próprio POC (`offer-2.sdp`). Só tem vídeo.
+    fn fixture_iphone() -> String {
+        crlf(include_str!("../tests/fixtures/offer-iphone.sdp"))
+    }
+
+    /// Offer real do iPhone com `addTransceiver('video')` e `addTransceiver('audio')`
+    /// recvonly (`offer-3.sdp`): BUNDLE 0 1, Opus pt 111 com `minptime=10;useinbandfec=1`,
+    /// RED pt 63, G.722, PCMU, PCMA, CN e telephone-event.
+    fn fixture_iphone_audio() -> String {
+        crlf(include_str!("../tests/fixtures/offer-iphone-audio.sdp"))
+    }
+
+    fn fmtp_params(fmtp: &str) -> std::collections::BTreeMap<String, String> {
+        fmtp.split(';')
+            .filter_map(|part| part.split_once('='))
+            .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_real_iphone_fixture_negotiates_h264_high_and_no_audio() {
+        let sdp = fixture_iphone();
+        assert!(offered_audio_codecs(&sdp).is_empty());
+        let mut state = test_loop();
+        let (peer, answer, plid) = state
+            .accept(&sdp, LOOPBACK, Instant::now())
+            .unwrap_or_else(|err| panic!("offer recusada: {err}"));
+        assert_eq!(plid, 0x640c1f, "answer:\n{answer}");
+        assert_eq!(peer.pt.map(|pt| *pt), Some(96));
+        assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(97));
+        assert_eq!(video_mline_accepted(&answer), Some(true));
+        assert_eq!(audio_mline_accepted(&answer), None, "answer:\n{answer}");
+        assert!(peer.audio_pt.is_none());
+    }
+
+    #[test]
+    fn the_real_iphone_fixture_with_audio_enabled_still_runs_video_only() {
+        // `--audio sistema` com uma offer sem áudio: avisa e transmite só vídeo.
+        let mut state = test_loop_audio(true);
+        let (peer, answer, plid) = state
+            .accept(&fixture_iphone(), LOOPBACK, Instant::now())
+            .unwrap_or_else(|err| panic!("offer recusada: {err}"));
+        assert_eq!(plid, 0x640c1f, "answer:\n{answer}");
+        assert_eq!(video_mline_accepted(&answer), Some(true));
+        assert!(peer.audio_pt.is_none() && peer.audio_mid.is_none());
+        // O bitrate inicial do vídeo não muda, mas o BWE ganha a reserva.
+        assert_eq!(state.audio_reserve(&peer), 0);
+    }
+
+    #[test]
+    fn offered_audio_codecs_read_opus_and_its_fmtp() {
+        let sdp = fixture_iphone_audio();
+        let codecs = offered_audio_codecs(&sdp);
+        let opus = codecs.iter().find(|codec| codec.is_opus_stereo_48k()).expect("opus");
+        assert_eq!(opus.pt, 111);
+        assert_eq!(opus.fmtp.as_deref(), Some("minptime=10;useinbandfec=1"));
+        assert_eq!(codecs.iter().find(|c| c.name == "G722").map(|c| c.clock_rate), Some(8000));
+        // O que o WebKit manda além do Opus: RED sobre o próprio Opus, G.722, PCM e eventos.
+        let red = codecs.iter().find(|c| c.name == "red").expect("red");
+        assert_eq!((red.pt, red.clock_rate, red.channels), (63, 48_000, 2));
+        assert_eq!(red.fmtp.as_deref(), Some("111/111"));
+        assert_eq!(codecs.iter().map(|c| c.pt).collect::<Vec<_>>(), vec![111, 63, 9, 0, 8, 13, 110, 126]);
+        assert_eq!(offered_audio_mid(&sdp).as_deref(), Some("1"));
+        assert_eq!(offered_video_mid(&sdp).as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn h264_and_opus_are_negotiated_together_on_the_real_iphone_offer() {
+        let sdp = fixture_iphone_audio();
+        let mut state = test_loop_audio(true);
+        let (peer, answer, plid) = state
+            .accept(&sdp, LOOPBACK, Instant::now())
+            .unwrap_or_else(|err| panic!("offer recusada: {err}"));
+
+        // Vídeo intacto.
+        assert_eq!(plid, 0x640c1f, "answer:\n{answer}");
+        assert_eq!(peer.pt.map(|pt| *pt), Some(96));
+        assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(97));
+        assert_eq!(peer.mid.map(|mid| mid.to_string()), Some("0".to_string()));
+        assert_eq!(video_mline_accepted(&answer), Some(true));
+
+        // Áudio: m-line aceita, mid 1, Opus no payload type da offer.
+        assert_eq!(audio_mline_accepted(&answer), Some(true), "answer:\n{answer}");
+        assert_eq!(peer.audio_mid.map(|mid| mid.to_string()), Some("1".to_string()));
+        assert_eq!(peer.audio_pt.map(|pt| *pt), Some(111), "answer:\n{answer}");
+        assert!(answer.contains("a=rtpmap:111 opus/48000/2"), "answer:\n{answer}");
+
+        // Os quatro parâmetros de docs/audio.md.
+        let fmtp = audio_fmtp(&answer, 111).unwrap_or_else(|| panic!("sem fmtp do Opus:\n{answer}"));
+        let params = fmtp_params(&fmtp);
+        assert_eq!(params.get("stereo").map(String::as_str), Some("1"), "{fmtp}");
+        assert_eq!(params.get("maxaveragebitrate").map(String::as_str), Some("192000"), "{fmtp}");
+        assert_eq!(params.get("usedtx").map(String::as_str), Some("0"), "{fmtp}");
+        assert_eq!(params.get("useinbandfec").map(String::as_str), Some("1"), "{fmtp}");
+        assert_eq!(params.get("minptime").map(String::as_str), Some("10"), "{fmtp}");
+
+        // Só Opus: nada de G.722, PCMU ou PCMA na answer.
+        let codecs = offered_audio_codecs(&answer);
+        assert!(codecs.iter().all(|codec| codec.name.eq_ignore_ascii_case("opus")), "{codecs:?}");
+        // O RED (pt 63) da offer não entra: o POC envia Opus puro.
+        assert!(codecs.iter().all(|codec| codec.pt != 63), "{codecs:?}");
+        // O áudio está descontado do vídeo.
+        assert_eq!(state.audio_reserve(&peer), rate::audio_reserve(192_000));
+    }
+
+    #[test]
+    fn opus_follows_the_payload_type_of_the_offer() {
+        let sdp = fixture_iphone_audio()
+            .replace("SAVPF 111 63", "SAVPF 120 63")
+            .replace("a=rtpmap:111 ", "a=rtpmap:120 ")
+            .replace("a=rtcp-fb:111 ", "a=rtcp-fb:120 ")
+            .replace("a=fmtp:111 ", "a=fmtp:120 ")
+            .replace("a=fmtp:63 111/111", "a=fmtp:63 120/120");
+        assert!(!sdp.contains("rtpmap:111"), "o pt 111 devia ter sumido");
+        let mut state = test_loop_audio(true);
+        let (peer, answer, _) = state
+            .accept(&sdp, LOOPBACK, Instant::now())
+            .unwrap_or_else(|err| panic!("offer recusada: {err}"));
+        assert_eq!(peer.audio_pt.map(|pt| *pt), Some(120), "answer:\n{answer}");
+        assert!(audio_fmtp(&answer, 120).is_some(), "answer:\n{answer}");
+    }
+
+    #[test]
+    fn audio_in_the_offer_is_refused_when_audio_is_off() {
+        let sdp = fixture_iphone_audio();
+        let mut state = test_loop();
+        let (peer, answer, plid) = state
+            .accept(&sdp, LOOPBACK, Instant::now())
+            .unwrap_or_else(|err| panic!("offer recusada: {err}"));
+        assert_eq!(plid, 0x640c1f);
+        assert_eq!(video_mline_accepted(&answer), Some(true));
+        assert_ne!(audio_mline_accepted(&answer), Some(true), "answer:\n{answer}");
+        assert!(peer.audio_pt.is_none() && peer.audio_mid.is_none());
+        assert_eq!(state.audio_reserve(&peer), 0);
+    }
+
+    #[test]
+    fn opus_answer_fmtp_merges_with_what_str0m_wrote() {
+        let answer = "v=0\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n\
+a=rtpmap:111 opus/48000/2\r\n\
+a=fmtp:111 minptime=10;useinbandfec=1;stereo=0;usedtx=1\r\n\
+m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
+a=rtpmap:96 H264/90000\r\n\
+a=fmtp:96 packetization-mode=1;profile-level-id=640c1f\r\n";
+        let fixed = opus_answer_fmtp(answer);
+        let params = fmtp_params(&audio_fmtp(&fixed, 111).unwrap());
+        assert_eq!(params.get("minptime").map(String::as_str), Some("10"));
+        assert_eq!(params.get("stereo").map(String::as_str), Some("1"));
+        assert_eq!(params.get("usedtx").map(String::as_str), Some("0"));
+        assert_eq!(params.get("useinbandfec").map(String::as_str), Some("1"));
+        assert_eq!(params.get("maxaveragebitrate").map(String::as_str), Some("192000"));
+        // O vídeo não é tocado.
+        assert!(fixed.contains("a=fmtp:96 packetization-mode=1;profile-level-id=640c1f\r\n"));
+        // Idempotente.
+        assert_eq!(opus_answer_fmtp(&fixed), fixed);
+    }
+
+    #[test]
+    fn opus_answer_fmtp_inserts_a_line_when_the_answer_has_none() {
+        let answer = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\na=rtpmap:111 opus/48000/2\r\na=sendonly\r\n";
+        let fixed = opus_answer_fmtp(answer);
+        let lines: Vec<&str> = fixed.lines().collect();
+        let rtpmap = lines.iter().position(|line| line.starts_with("a=rtpmap:111")).unwrap();
+        assert!(lines[rtpmap + 1].starts_with("a=fmtp:111 "), "{fixed}");
+        let params = fmtp_params(&audio_fmtp(&fixed, 111).unwrap());
+        assert_eq!(params.len(), 4);
+        assert!(fixed.ends_with("a=sendonly\r\n"));
+    }
+
+    #[test]
+    fn opus_answer_fmtp_leaves_an_answer_without_opus_alone() {
+        let answer = "m=audio 0 UDP/TLS/RTP/SAVPF 0\r\na=mid:1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n";
+        assert_eq!(opus_answer_fmtp(answer), answer);
+    }
+
+    #[test]
+    fn audio_rtp_and_wallclock_come_from_the_same_origin_as_the_video() {
+        // O mesmo QPC de captura dá ticks de 48 kHz e de 90 kHz que descrevem o mesmo
+        // instante, e o wallclock (Sender Report) é o mesmo nas duas trilhas.
+        let anchor = Instant::now();
+        let media = MediaClock::from_parts(1_000_000_000, anchor);
+        let capture = 1_000_000_000 + 25_000_000; // 2,5 s depois da origem
+
+        let video_ticks = RtpClock::from_origin(media.origin_100ns()).ticks(capture);
+        let audio_ticks = media.rtp_ticks(clock::AUDIO_RATE, capture);
+        assert_eq!(video_ticks, 225_000);
+        assert_eq!(audio_ticks, 120_000);
+        assert_eq!(video_ticks * clock::AUDIO_RATE / clock::VIDEO_RATE, audio_ticks);
+
+        let now = anchor + Duration::from_secs(5);
+        let video_wall = media.instant_at(capture, now);
+        let audio_wall = media.instant_at(capture, now);
+        assert_eq!(video_wall, audio_wall);
+        assert_eq!(video_wall, anchor + Duration::from_millis(2500));
+    }
+
+    #[test]
+    fn audio_timestamps_are_converted_from_100ns_to_48khz() {
+        let media = MediaClock::from_parts(500, Instant::now());
+        assert_eq!(media.rtp_ticks(clock::AUDIO_RATE, 500), 0);
+        // 20 ms = 960 ticks; 1 s = 48.000.
+        assert_eq!(media.rtp_ticks(clock::AUDIO_RATE, 500 + 200_000), 960);
+        assert_eq!(media.rtp_ticks(clock::AUDIO_RATE, 500 + 10_000_000), 48_000);
+        // Antes da origem não anda para trás.
+        assert_eq!(media.rtp_ticks(clock::AUDIO_RATE, 0), 0);
+    }
+
+    #[test]
+    fn rtp_clock_from_origin_counts_from_the_shared_origin() {
+        let mut clock = RtpClock::from_origin(10_000_000);
+        assert_eq!(clock.ticks(10_000_000), 0);
+        assert_eq!(clock.ticks(20_000_000), 90_000);
+        // Sem passar para trás nem repetir.
+        assert_eq!(clock.ticks(20_000_000), 90_001);
     }
 
     #[test]

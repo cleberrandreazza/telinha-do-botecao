@@ -13,6 +13,21 @@ pub const START_BPS: i64 = 4_000_000;
 pub const MIN_BPS: i64 = 2_000_000;
 pub const MAX_BPS: i64 = 10_000_000;
 
+/// Folga somada ao bitrate do Opus para os cabeçalhos RTP e SRTP. É uma aproximação, não
+/// uma medida: 50 pacotes por segundo.
+pub const AUDIO_OVERHEAD_BPS: i64 = 2_000;
+
+/// Banda que o áudio tira da estimativa do str0m, que mede a conexão toda: o bitrate do
+/// Opus mais a folga dos cabeçalhos. O vídeo recebe o resto.
+pub fn audio_reserve(audio_bps: i64) -> i64 {
+    audio_bps.max(0) + AUDIO_OVERHEAD_BPS
+}
+
+/// Estimativa que sobra para o vídeo depois de descontar o áudio. Nunca negativa.
+pub fn video_estimate(estimate_bps: i64, audio_reserve_bps: i64) -> i64 {
+    estimate_bps.saturating_sub(audio_reserve_bps.max(0)).max(0)
+}
+
 /// Alvo abaixo desta fração do bitrate aplicado reduz sem esperar os 3 s.
 pub const DROP_RATIO: f64 = 0.75;
 /// Intervalo mínimo entre trocas pela queda forte.
@@ -157,5 +172,30 @@ mod tests {
     #[test]
     fn same_target_never_changes() {
         assert_eq!(decide(START_BPS, START_BPS, secs(100.0)), None);
+    }
+
+    #[test]
+    fn audio_is_discounted_from_the_estimate_before_the_video_target() {
+        let reserve = audio_reserve(192_000);
+        assert_eq!(reserve, 194_000);
+        assert_eq!(audio_reserve(128_000), 130_000);
+        assert_eq!(video_estimate(5_000_000, reserve), 4_806_000);
+        assert_eq!(video_estimate(5_000_000, 0), 5_000_000);
+        // Nunca negativa, e reserva negativa não vira acréscimo.
+        assert_eq!(video_estimate(100_000, reserve), 0);
+        assert_eq!(video_estimate(5_000_000, -1), 5_000_000);
+        // O vídeo continua no bitrate inicial quando a estimativa é bitrate + reserva.
+        assert_eq!(clamp_target(video_estimate(START_BPS + reserve, reserve)), START_BPS);
+    }
+
+    #[test]
+    fn the_discount_can_hold_a_change_that_the_raw_estimate_would_make() {
+        // Estimativa 4,81 Mbps contra 4 aplicados passa dos 20% e trocaria sem desconto;
+        // com os 194 kbps do áudio sobram 4,616 Mbps (+15%), então não.
+        assert!(decide(4 * MBPS, 4_810_000, secs(10.0)).is_some());
+        assert_eq!(
+            decide(4 * MBPS, video_estimate(4_810_000, audio_reserve(192_000)), secs(10.0)),
+            None
+        );
     }
 }

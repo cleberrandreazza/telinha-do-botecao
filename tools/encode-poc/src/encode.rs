@@ -777,7 +777,7 @@ fn encoder_options(
     Ok(())
 }
 
-fn set_opt(ctx: *mut ffi::AVCodecContext, key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn set_opt(ctx: *mut ffi::AVCodecContext, key: &str, value: &str) -> Result<(), String> {
     let key_c = CString::new(key).map_err(|_| format!("opção {key}"))?;
     let value_c = CString::new(value).map_err(|_| format!("valor {value}"))?;
     let err = unsafe { ffi::av_opt_set((*ctx).priv_data, key_c.as_ptr(), value_c.as_ptr(), 0) };
@@ -950,7 +950,7 @@ fn unref(reference: &mut *mut ffi::AVBufferRef) {
     }
 }
 
-fn ff_err(code: i32) -> String {
+pub(crate) fn ff_err(code: i32) -> String {
     let mut buf = [0i8; 256];
     unsafe {
         ffi::av_strerror(code, buf.as_mut_ptr(), buf.len());
@@ -958,12 +958,12 @@ fn ff_err(code: i32) -> String {
     }
 }
 
-fn is_again(code: i32) -> bool {
+pub(crate) fn is_again(code: i32) -> bool {
     // O binding não exporta AVERROR_EAGAIN. No CRT do Windows, EAGAIN é 11.
     code == ffi::AVERROR(11)
 }
 
-fn is_eof(code: i32) -> bool {
+pub(crate) fn is_eof(code: i32) -> bool {
     code == ffi::AVERROR_EOF
 }
 

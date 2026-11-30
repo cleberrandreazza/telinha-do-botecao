@@ -58,6 +58,34 @@ impl Stage {
 /// Porta HTTP padrão da etapa `webrtc`.
 pub const DEFAULT_PORT: u16 = 8080;
 
+/// Bitrate padrão do Opus em kbps: o teto da Telinha (`maxaveragebitrate=192000`).
+pub const DEFAULT_AUDIO_KBPS: u32 = 192;
+/// Faixa do libopus para estéreo.
+pub const MIN_AUDIO_KBPS: u32 = 6;
+pub const MAX_AUDIO_KBPS: u32 = 510;
+
+/// De onde vem o áudio da etapa `webrtc`. Sem `--audio`, não há áudio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioSource {
+    /// Loopback do dispositivo de saída padrão do Windows.
+    System,
+}
+
+impl AudioSource {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "sistema" => Ok(Self::System),
+            other => Err(format!("--audio aceita sistema, recebeu {other}")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "sistema",
+        }
+    }
+}
+
 /// Como a etapa `captura` consome cada quadro do WGC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureMode {
@@ -92,6 +120,10 @@ pub struct RunConfig {
     pub window: Option<String>,
     /// Porta HTTP da etapa `webrtc`.
     pub port: u16,
+    /// Áudio da etapa `webrtc`. `None` mantém a etapa só com vídeo.
+    pub audio: Option<AudioSource>,
+    /// Bitrate do Opus em kbps (`--audio-kbps`). Só vale com `--audio`.
+    pub audio_kbps: u32,
 }
 
 impl Default for RunConfig {
@@ -104,6 +136,8 @@ impl Default for RunConfig {
             capture_mode: CaptureMode::Plain,
             window: None,
             port: DEFAULT_PORT,
+            audio: None,
+            audio_kbps: DEFAULT_AUDIO_KBPS,
         }
     }
 }
@@ -170,6 +204,7 @@ where
     let mut like_app = false;
     let mut no_extra_gpu = false;
     let mut port_given = false;
+    let mut audio_kbps_given = false;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_ref() {
@@ -186,6 +221,13 @@ where
             "--vbv-ms" => {
                 config.vbv_ms = parse_positive(next_value(&mut args, "--vbv-ms")?, "--vbv-ms")?;
             }
+            "--audio" => {
+                config.audio = Some(AudioSource::parse(&next_value(&mut args, "--audio")?)?);
+            }
+            "--audio-kbps" => {
+                config.audio_kbps = parse_audio_kbps(next_value(&mut args, "--audio-kbps")?)?;
+                audio_kbps_given = true;
+            }
             "--etapa" => {
                 config.stage = Stage::parse(&next_value(&mut args, "--etapa")?)?;
             }
@@ -200,13 +242,19 @@ where
             "--sem-gpu-extra" => no_extra_gpu = true,
             other => {
                 return Err(format!(
-                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc, --porta N, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
+                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc, --porta N, --audio sistema, --audio-kbps N, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
                 ));
             }
         }
     }
     if port_given && config.stage != Stage::WebRtc {
         return Err("--porta só vale com --etapa webrtc".into());
+    }
+    if config.audio.is_some() && config.stage != Stage::WebRtc {
+        return Err("--audio só vale com --etapa webrtc".into());
+    }
+    if audio_kbps_given && config.audio.is_none() {
+        return Err("--audio-kbps só vale com --audio sistema".into());
     }
     if like_app && no_extra_gpu {
         return Err("--captura-igual-ao-app e --sem-gpu-extra não podem ser usadas juntas".into());
@@ -241,6 +289,15 @@ fn parse_positive(value: String, flag: &str) -> Result<u64, String> {
     Ok(parsed)
 }
 
+fn parse_audio_kbps(value: String) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(kbps) if (MIN_AUDIO_KBPS..=MAX_AUDIO_KBPS).contains(&kbps) => Ok(kbps),
+        _ => Err(format!(
+            "--audio-kbps precisa de um inteiro de {MIN_AUDIO_KBPS} a {MAX_AUDIO_KBPS}, recebeu {value}"
+        )),
+    }
+}
+
 fn parse_port(value: String) -> Result<u16, String> {
     match value.parse::<u16>() {
         Ok(0) | Err(_) => Err(format!("--porta precisa de um inteiro de 1 a 65535, recebeu {value}")),
@@ -250,7 +307,8 @@ fn parse_port(value: String) -> Result<u16, String> {
 
 pub fn help_text() -> &'static str {
     "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo|webrtc]\n\
-     \x20          [--porta N] [--janela \"trecho\"] [--captura-igual-ao-app | --sem-gpu-extra]\n\
+     \x20          [--porta N] [--audio sistema [--audio-kbps N]] [--janela \"trecho\"]\n\
+     \x20          [--captura-igual-ao-app | --sem-gpu-extra]\n\
      \n\
      Grava saida.h264 a partir do monitor primário (ou da janela de --janela).\n\
      --segundos N   duração a partir do primeiro quadro (padrão 30). O ciclo de fronteiras se repete.\n\
@@ -261,6 +319,13 @@ pub fn help_text() -> &'static str {
                     webrtc: codifica só quadro novo e envia pelo str0m para um navegador.\n\
      --porta N      só com --etapa webrtc. Porta HTTP da página, em 127.0.0.1 e no IP da rede\n\
                     local (padrão 8080).\n\
+     --audio sistema\n\
+                    só com --etapa webrtc. Envia o áudio do dispositivo de saída padrão do Windows\n\
+                    (loopback, f32 48 kHz estéreo) como Opus (192 kbps por padrão). Sem a opção,\n\
+                    só vídeo.\n\
+     --audio-kbps N\n\
+                    só com --audio. Bitrate do Opus em kbps (6 a 510, padrão 192), para testes A/B.\n\
+                    O vídeo desconta esse valor mais uma folga de 2 kbps da estimativa de banda.\n\
      --janela T     captura a janela visível cujo título contém T (sem diferenciar maiúsculas),\n\
                     em vez do monitor primário. Vale para todas as etapas. Sem achar, lista as\n\
                     janelas visíveis e sai com erro.\n\
@@ -794,5 +859,46 @@ mod tests {
             extradata_to_annexb(&[0, 0, 0, 1, 0x67]),
             vec![0, 0, 0, 1, 0x67]
         );
+    }
+
+    #[test]
+    fn audio_is_off_unless_asked_and_only_reads_sistema() {
+        assert_eq!(run(&["--etapa", "webrtc"]).unwrap().audio, None);
+        assert_eq!(run(&[]).unwrap().audio, None);
+        let config = run(&["--etapa", "webrtc", "--audio", "sistema"]).unwrap();
+        assert_eq!(config.audio, Some(AudioSource::System));
+        assert_eq!(AudioSource::System.name(), "sistema");
+        assert!(run(&["--etapa", "webrtc", "--audio", "microfone"]).is_err());
+        assert!(run(&["--etapa", "webrtc", "--audio"]).is_err());
+    }
+
+    #[test]
+    fn audio_kbps_defaults_to_192_and_needs_audio() {
+        assert_eq!(DEFAULT_AUDIO_KBPS, 192);
+        assert_eq!(run(&["--etapa", "webrtc", "--audio", "sistema"]).unwrap().audio_kbps, 192);
+        let config = run(&["--etapa", "webrtc", "--audio", "sistema", "--audio-kbps", "96"]).unwrap();
+        assert_eq!(config.audio_kbps, 96);
+        // Em qualquer ordem.
+        let config = run(&["--audio-kbps", "128", "--etapa", "webrtc", "--audio", "sistema"]).unwrap();
+        assert_eq!(config.audio_kbps, 128);
+        // Sem --audio não há áudio para ajustar.
+        assert!(run(&["--etapa", "webrtc", "--audio-kbps", "96"]).is_err());
+        for bad in ["0", "5", "511", "abc", "-1", "1.5"] {
+            assert!(
+                run(&["--etapa", "webrtc", "--audio", "sistema", "--audio-kbps", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(run(&["--etapa", "webrtc", "--audio", "sistema", "--audio-kbps"]).is_err());
+        assert!(help_text().contains("--audio-kbps"));
+    }
+
+    #[test]
+    fn audio_needs_the_webrtc_stage() {
+        for stage in ["captura", "conversao", "completo"] {
+            assert!(run(&["--etapa", stage, "--audio", "sistema"]).is_err(), "{stage}");
+        }
+        assert!(run(&["--audio", "sistema"]).is_err());
+        assert!(help_text().contains("--audio sistema"));
     }
 }

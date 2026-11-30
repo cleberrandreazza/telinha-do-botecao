@@ -18,17 +18,58 @@
 <body>
 <video id="video" muted autoplay playsinline></video>
 <p id="reason" hidden></p>
-<div id="bar"><span id="state">parado</span><button id="connect">conectar</button></div>
+<div id="bar"><span id="state">parado</span><button id="sound" hidden>Ativar áudio</button><button id="connect">conectar</button></div>
 <div id="stats"></div>
 <script>
 const video = document.getElementById('video');
 const state = document.getElementById('state');
 const reason = document.getElementById('reason');
 const statsBox = document.getElementById('stats');
+const soundButton = document.getElementById('sound');
 let pc = null;
 let timer = null;
 let previous = null;
+let audioPrevious = null;
 let failure = '';
+// Tracks remotas da conexão atual. O <video> recebe um MediaStream novo a cada track, com
+// todas juntas: o Chromium não toca uma track adicionada a uma stream que já está em srcObject.
+let remoteTracks = [];
+// A pessoa clicou em "conectar": o play() com som roda dentro desse clique.
+let soundWanted = false;
+// Resultado do último play(): 'pendente', 'ok' ou o nome do erro.
+let playResult = 'pendente';
+
+function refreshSoundButton() {
+  const hasAudio = remoteTracks.some((track) => track.kind === 'audio');
+  soundButton.hidden = !(hasAudio && video.muted);
+}
+
+// Pede o play(). Com `sound`, desmutado; se o navegador recusar (NotAllowedError, comum no
+// iPhone sem gesto), volta para mudo, mantém a imagem tocando e mostra "Ativar áudio".
+function play(sound) {
+  video.muted = !sound;
+  const attempt = video.play();
+  if (!attempt) return;
+  attempt.then(() => {
+    playResult = 'ok';
+    refreshSoundButton();
+  }).catch((error) => {
+    // AbortError: um srcObject novo interrompeu este play(); o play() seguinte responde.
+    if (error && error.name === 'AbortError') return;
+    playResult = error && error.name ? error.name : String(error);
+    if (sound && error && error.name === 'NotAllowedError') {
+      video.muted = true;
+      video.play().catch(() => {});
+    }
+    refreshSoundButton();
+  });
+}
+
+soundButton.onclick = () => {
+  // Dentro do clique: é o que libera o som no iPhone e no Chrome.
+  soundWanted = true;
+  play(true);
+};
 
 function showLink() {
   if (!pc) return;
@@ -36,16 +77,33 @@ function showLink() {
   state.textContent = failure ? ('erro: ' + failure + ' | ' + link) : link;
 }
 
-async function connect() {
+// `gesture`: chamado direto do clique em "conectar". O play() com som precisa rodar aqui,
+// de forma síncrona, antes de qualquer await. A conexão automática do load não tem gesto e
+// começa muda.
+async function connect(gesture) {
+  if (gesture) {
+    soundWanted = true;
+    video.srcObject = new MediaStream();
+    play(true);
+  }
   if (pc) pc.close();
   clearInterval(timer);
   previous = null;
+  audioPrevious = null;
+  remoteTracks = [];
+  playResult = 'pendente';
   failure = '';
   reason.hidden = true;
   reason.textContent = '';
+  refreshSoundButton();
   pc = new RTCPeerConnection();
   pc.addTransceiver('video', { direction: 'recvonly' });
-  pc.ontrack = (event) => { video.srcObject = event.streams[0] || new MediaStream([event.track]); };
+  pc.addTransceiver('audio', { direction: 'recvonly' });
+  pc.ontrack = (event) => {
+    if (!remoteTracks.includes(event.track)) remoteTracks.push(event.track);
+    video.srcObject = new MediaStream(remoteTracks);
+    play(soundWanted);
+  };
   pc.onconnectionstatechange = showLink;
   pc.oniceconnectionstatechange = showLink;
   showLink();
@@ -73,17 +131,77 @@ function row(name, value) {
   return `<div>${name}: <b>${value ?? '-'}</b></div>`;
 }
 
+// Valor ausente aparece como "n/d"; zero é um valor.
+function arow(name, value) {
+  const missing = value === undefined || value === null || (typeof value === 'number' && Number.isNaN(value));
+  return `<div>${name}: <b>${missing ? 'n/d' : value}</b></div>`;
+}
+
+function perSecond(current, before, field, seconds) {
+  if (!before || !(seconds > 0)) return null;
+  if (typeof current[field] !== 'number' || typeof before[field] !== 'number') return null;
+  return (current[field] - before[field]) / seconds;
+}
+
+// Painel do áudio: bitrate e pacotes por segundo, concealedSamples e jitterBufferDelay do
+// inbound-rtp de áudio. O que o navegador não informa fica "n/d", nunca copiado de outra métrica.
+function audioRows(report, audio) {
+  const track = remoteTracks.find((item) => item.kind === 'audio');
+  const playing = [
+    'play=' + playResult,
+    'muted=' + video.muted,
+    'paused=' + video.paused,
+    'volume=' + video.volume,
+  ].join(' ');
+  const rows = [
+    arow('áudio track', track ? `${track.readyState}${track.muted ? ' (muted)' : ''}` : null),
+    arow('áudio elemento', playing),
+  ];
+  if (!audio) return rows.concat([arow('áudio inbound-rtp', 'ainda nao')]);
+  const codec = audio.codecId ? report.get(audio.codecId) : null;
+  const seconds = audioPrevious ? (audio.timestamp - audioPrevious.timestamp) / 1000 : null;
+  const bytesPerSecond = perSecond(audio, audioPrevious, 'bytesReceived', seconds);
+  const packetsPerSecond = perSecond(audio, audioPrevious, 'packetsReceived', seconds);
+  const concealedPerSecond = perSecond(audio, audioPrevious, 'concealedSamples', seconds);
+  const jitterMs = audio.jitterBufferEmittedCount > 0
+    ? (audio.jitterBufferDelay / audio.jitterBufferEmittedCount * 1000).toFixed(1)
+    : null;
+  audioPrevious = audio;
+  return rows.concat([
+    arow('áudio kbps', bytesPerSecond === null ? null : (bytesPerSecond * 8 / 1000).toFixed(1)),
+    arow('áudio pacotes/s', packetsPerSecond === null ? null : packetsPerSecond.toFixed(1)),
+    arow('áudio packetsReceived', audio.packetsReceived),
+    arow('áudio packetsLost', audio.packetsLost),
+    arow('áudio concealedSamples', audio.concealedSamples),
+    arow('áudio concealedSamples/s', concealedPerSecond === null ? null : concealedPerSecond.toFixed(0)),
+    arow('áudio concealmentEvents', audio.concealmentEvents),
+    arow('áudio totalSamplesReceived', audio.totalSamplesReceived),
+    arow('áudio jitterBufferDelay ms/amostra', jitterMs),
+    arow('áudio jitter s', audio.jitter),
+    arow('áudio codec', codec ? codec.mimeType : null),
+    arow('áudio canais', codec ? codec.channels : null),
+    arow('áudio fmtp', codec ? codec.sdpFmtpLine : null),
+  ]);
+}
+
 async function showStats() {
   if (!pc) return;
   const report = await pc.getStats();
   let inbound = null;
-  report.forEach((item) => { if (item.type === 'inbound-rtp' && item.kind === 'video') inbound = item; });
+  let audioInbound = null;
+  report.forEach((item) => {
+    if (item.type !== 'inbound-rtp') return;
+    if (item.kind === 'video') inbound = item;
+    if (item.kind === 'audio') audioInbound = item;
+  });
+  refreshSoundButton();
   const link = [
     row('connectionState', pc.connectionState),
     row('iceConnectionState', pc.iceConnectionState),
   ];
+  const audioPanel = audioRows(report, audioInbound);
   if (!inbound) {
-    statsBox.innerHTML = link.join('') + row('inbound-rtp', 'ainda nao');
+    statsBox.innerHTML = link.join('') + row('inbound-rtp', 'ainda nao') + audioPanel.join('');
     return;
   }
   const codec = inbound.codecId ? report.get(inbound.codecId) : null;
@@ -116,7 +234,7 @@ async function showStats() {
     row('decoder', inbound.decoderImplementation),
     row('codec', codec ? codec.mimeType : null),
     row('fmtp', codec ? codec.sdpFmtpLine : null),
-  ]).join('');
+  ]).concat(audioPanel).join('');
 }
 
 function fail(error) {
@@ -126,8 +244,9 @@ function fail(error) {
   showLink();
 }
 
-document.getElementById('connect').onclick = () => { connect().catch(fail); };
-connect().catch(fail);
+// O clique chama connect(true) de forma síncrona: o play() com som tem que ficar dentro do gesto.
+document.getElementById('connect').onclick = () => { connect(true).catch(fail); };
+connect(false).catch(fail);
 </script>
 </body>
 </html>

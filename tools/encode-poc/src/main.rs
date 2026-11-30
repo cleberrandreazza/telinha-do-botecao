@@ -1,8 +1,12 @@
 //! Captura o monitor, converte para NV12 na GPU e grava H.264 com o FFmpeg LGPL.
 //! Na etapa `webrtc`, envia o H.264 pelo str0m para um navegador.
 
+mod audio;
+mod clock;
 mod convert;
 mod encode;
+mod loopback;
+mod opus;
 mod rate;
 mod schedule;
 mod webrtc;
@@ -389,10 +393,15 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             .map(|previous| elapsed_ms(previous.elapsed()))
             .unwrap_or_else(|| elapsed_ms(self.started.elapsed()));
         self.last_arrival = Some(now);
+        // Sem `SystemRelativeTime`, o QPC de agora: o RTP do vídeo e o do áudio saem da
+        // mesma escala (ver `clock.rs`). Um relógio próprio quebraria o alinhamento.
         let capture_100ns = frame
             .timestamp()
             .map(|span| span.Duration)
-            .unwrap_or_else(|_| (self.started.elapsed().as_nanos() / 100) as i64);
+            .unwrap_or_else(|_| clock::qpc_now_100ns());
+        if self.seq == 0 && self.session.stage == Stage::WebRtc {
+            clock::report_scale("video", capture_100ns);
+        }
         let converted = if like_app {
             let result = self.copy_like_app(frame);
             if result.is_ok() {
