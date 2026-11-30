@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>encode-poc webrtc</title>
+<style>
+  body { margin: 0; background: #111; color: #ddd; font: 13px/1.4 ui-monospace, Consolas, monospace; }
+  video { display: block; width: 100%; max-height: 80vh; background: #000; }
+  #reason { margin: 0; padding: 12px 16px; background: #3a1d1d; color: #ffd2d2; white-space: pre-wrap; }
+  #reason[hidden] { display: none; }
+  #bar { display: flex; gap: 12px; align-items: center; padding: 8px 12px; }
+  #state { flex: 1; white-space: pre-wrap; }
+  #stats { padding: 0 12px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 2px 16px; }
+  button { font: inherit; padding: 4px 10px; }
+</style>
+</head>
+<body>
+<video id="video" muted autoplay playsinline></video>
+<p id="reason" hidden></p>
+<div id="bar"><span id="state">parado</span><button id="connect">conectar</button></div>
+<div id="stats"></div>
+<script>
+const video = document.getElementById('video');
+const state = document.getElementById('state');
+const reason = document.getElementById('reason');
+const statsBox = document.getElementById('stats');
+let pc = null;
+let timer = null;
+let previous = null;
+let failure = '';
+
+function showLink() {
+  if (!pc) return;
+  const link = 'connectionState=' + pc.connectionState + ' iceConnectionState=' + pc.iceConnectionState;
+  state.textContent = failure ? ('erro: ' + failure + ' | ' + link) : link;
+}
+
+async function connect() {
+  if (pc) pc.close();
+  clearInterval(timer);
+  previous = null;
+  failure = '';
+  reason.hidden = true;
+  reason.textContent = '';
+  pc = new RTCPeerConnection();
+  pc.addTransceiver('video', { direction: 'recvonly' });
+  pc.ontrack = (event) => { video.srcObject = event.streams[0] || new MediaStream([event.track]); };
+  pc.onconnectionstatechange = showLink;
+  pc.oniceconnectionstatechange = showLink;
+  showLink();
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((resolve) => {
+    if (pc.iceGatheringState === 'complete') return resolve();
+    pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') resolve(); };
+    setTimeout(resolve, 1000);
+  });
+  failure = '';
+  state.textContent = 'enviando offer | connectionState=' + pc.connectionState + ' iceConnectionState=' + pc.iceConnectionState;
+  const response = await fetch('/offer', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/sdp' },
+    body: pc.localDescription.sdp,
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(text);
+  await pc.setRemoteDescription({ type: 'answer', sdp: text });
+  showLink();
+  timer = setInterval(showStats, 1000);
+}
+
+function row(name, value) {
+  return `<div>${name}: <b>${value ?? '-'}</b></div>`;
+}
+
+async function showStats() {
+  if (!pc) return;
+  const report = await pc.getStats();
+  let inbound = null;
+  report.forEach((item) => { if (item.type === 'inbound-rtp' && item.kind === 'video') inbound = item; });
+  const link = [
+    row('connectionState', pc.connectionState),
+    row('iceConnectionState', pc.iceConnectionState),
+  ];
+  if (!inbound) {
+    statsBox.innerHTML = link.join('') + row('inbound-rtp', 'ainda nao');
+    return;
+  }
+  const codec = inbound.codecId ? report.get(inbound.codecId) : null;
+  let mbps = null;
+  let fps = inbound.framesPerSecond;
+  if (previous) {
+    const seconds = (inbound.timestamp - previous.timestamp) / 1000;
+    if (seconds > 0) {
+      mbps = ((inbound.bytesReceived - previous.bytesReceived) * 8 / seconds / 1e6).toFixed(2);
+      if (fps === undefined) fps = ((inbound.framesDecoded - previous.framesDecoded) / seconds).toFixed(1);
+    }
+  }
+  previous = inbound;
+  const jitterMs = inbound.jitterBufferEmittedCount > 0
+    ? (inbound.jitterBufferDelay / inbound.jitterBufferEmittedCount * 1000).toFixed(1)
+    : null;
+  statsBox.innerHTML = link.concat([
+    row('fps', fps),
+    row('resolucao', inbound.frameWidth ? `${inbound.frameWidth}x${inbound.frameHeight}` : null),
+    row('recebido Mbps', mbps),
+    row('framesDecoded', inbound.framesDecoded),
+    row('framesDropped', inbound.framesDropped),
+    row('packetsLost', inbound.packetsLost),
+    row('jitterBuffer ms/quadro', jitterMs),
+    row('freezeCount', inbound.freezeCount),
+    row('pliCount', inbound.pliCount),
+    row('firCount', inbound.firCount),
+    row('nackCount', inbound.nackCount),
+    row('keyFramesDecoded', inbound.keyFramesDecoded),
+    row('decoder', inbound.decoderImplementation),
+    row('codec', codec ? codec.mimeType : null),
+    row('fmtp', codec ? codec.sdpFmtpLine : null),
+  ]).join('');
+}
+
+function fail(error) {
+  failure = error && error.message ? error.message : String(error);
+  reason.hidden = false;
+  reason.textContent = failure;
+  showLink();
+}
+
+document.getElementById('connect').onclick = () => { connect().catch(fail); };
+connect().catch(fail);
+</script>
+</body>
+</html>

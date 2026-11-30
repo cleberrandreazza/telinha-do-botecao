@@ -2,14 +2,16 @@
 name = "encode-poc"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT"
 publish = false
-description = "Prova de conceito: captura WGC, NV12 na GPU e H.264 por hardware via FFmpeg LGPL"
+description = "Prova de conceito: captura WGC, NV12 na GPU, H.264 por hardware via FFmpeg LGPL e WebRTC pelo str0m"
 
 [dependencies]
 ffmpeg-next = "=9.1.0"
 parking_lot = "0.12.5"
+# wincrypto: DTLS em Rust (dimpl) com o Windows CNG, sem CMake nem NASM.
+str0m = { version = "0.26.0", default-features = false, features = ["wincrypto"] }
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

@@ -1,6 +1,6 @@
 # encode-poc
 
-Prova de conceito da fase 3, separada do app. Captura o monitor primário com Windows Graphics Capture, converte BGRA em NV12 na GPU (`ID3D11VideoProcessor`) e grava `saida.h264` com o FFmpeg **LGPL**, no device D3D11 da própria captura (`AV_HWDEVICE_TYPE_D3D11VA`).
+Prova de conceito da fase 3, separada do app. Captura o monitor primário com Windows Graphics Capture, converte BGRA em NV12 na GPU (`ID3D11VideoProcessor`) e grava `saida.h264` com o FFmpeg **LGPL**, no device D3D11 da própria captura (`AV_HWDEVICE_TYPE_D3D11VA`). Na etapa `webrtc`, o mesmo H.264 vai por WebRTC para um navegador (ver "Ver no navegador").
 
 O projeto é MIT. Esta ferramenta recusa uma build GPL e recusa `libx264`. A ordem de abertura é `h264_nvenc`, depois `h264_amf`, depois `h264_qsv`. Não há encoder de software.
 
@@ -29,7 +29,7 @@ Cada quadro imprime `captura_ms` (intervalo desde o quadro anterior do WGC), `co
 
 ## Medir cada etapa no jogo
 
-`--etapa captura|conversao|completo` (padrão `completo`) corta o pipeline para achar de onde vem o custo de GPU:
+`--etapa captura|conversao|completo` (padrão `completo`) corta o pipeline para achar de onde vem o custo de GPU. A quarta etapa, `webrtc`, tem seção própria.
 
 - `captura`: só recebe os quadros do WGC e os descarta. Sem blit, sem encoder, sem arquivo.
 - `conversao`: captura e converte para NV12 na GPU, e descarta o resultado. Sem encoder e sem arquivo.
@@ -58,6 +58,82 @@ A diferença entre a primeira e a segunda é o custo do `Gpu::new`; entre a segu
 
 O resumo das etapas `captura` e `conversao` traz `resumo wgc quadros_chegaram=N janela=…s wgc_fps=X`: todos os quadros que o WGC entregou ao callback desde o primeiro quadro medido, divididos pelo tempo decorrido, inclusive os descartados por ritmo. `quadros_capturados` do resumo seguinte conta só os publicados, então em `--captura-igual-ao-app` é menor que `quadros_chegaram`. Esse modo ainda imprime `resumo captura-igual-ao-app descartados_por_ritmo=… copiados_com_buffer=…`.
 
+## Ver no navegador (etapa webrtc)
+
+`--etapa webrtc` manda o H.264 por WebRTC com o [str0m](https://github.com/algesten/str0m) 0.26 (MIT/Apache). O DTLS usa o Windows CNG (feature `wincrypto`), sem CMake nem NASM. O servidor de sinalização do projeto não entra: o próprio POC serve a página e troca offer e answer por HTTP.
+
+1. Compile como em "Compilar no Windows".
+2. Rode:
+
+   ```text
+   cargo run --release --manifest-path tools/encode-poc/Cargo.toml -- --etapa webrtc --porta 8080
+   ```
+
+3. O log mostra dois endereços: `http://127.0.0.1:8080/` para a mesma máquina e `http://<IP da rede>:8080/` para outra máquina da rede. Abra um deles no Chrome ou no Edge. A página conecta sozinha; o botão `conectar` refaz a conexão.
+4. Na primeira vez, o Firewall do Windows pede permissão para o `encode-poc.exe`. Libere em rede privada. Sem isso, só a mesma máquina conecta.
+5. Ctrl+C encerra e imprime o resumo. Com `--segundos N`, para sozinho N segundos depois da primeira conexão. Sem a opção, roda até o Ctrl+C.
+
+`--porta` (padrão 8080) só vale com `--etapa webrtc`. `--janela` e `--vbv-ms` também valem aqui.
+
+Limites desta prova de conceito:
+
+- Um navegador por vez. Uma conexão nova derruba a anterior.
+- Firefox fica de fora: ele oferece só H.264 Constrained Baseline, e o encoder sai em High.
+- O candidato ICE é o IP da rede local, porque o Firefox recusa 127.0.0.1. Sem rede, cai para 127.0.0.1. Não há STUN nem TURN, então só funciona na rede local.
+
+### Como o quadro sai
+
+- Só quadro novo. A thread de encode acorda quando o WGC publica um quadro. Com a tela parada, não há encode nem pacote de mídia (só o padding do str0m).
+- O timestamp RTP é o `SystemRelativeTime` do quadro no WGC, convertido para 90 kHz a partir do primeiro quadro, e nunca anda para trás.
+- IDR só sob demanda, na conexão e em cada PLI ou FIR. O GOP é infinito. Se a tela está parada quando o IDR é pedido, depois de 50 ms o último quadro é recodificado como IDR (`reenvio_tela_parada` no resumo).
+- O encoder abre a 4 Mbps no primeiro quadro e volta a 4 Mbps em cada conexão.
+
+### Bitrate
+
+A estimativa de banda do str0m (TWCC) fica ligada, sem suavização, pedindo até 10 Mbps. `rate::decide` limita o alvo a 2–10 Mbps e aplica uma histerese assimétrica:
+
+- Queda forte: alvo abaixo de 75% do bitrate aplicado reduz na hora, no máximo uma vez por segundo (`motivo=queda`).
+- O resto (subida ou queda menor): precisa de mais de 20% de diferença e de 3 s desde a última troca (`motivo=histerese`).
+
+A decisão roda a cada estimativa nova e a cada segundo, porque sem suavização o str0m só emite estimativa quando ela muda mais de 5% ou a cada 3 s. Cada troca imprime `bitrate a->b Mbps motivo=… estimativa=… reconfigure=… idr=…`.
+
+### Por que cada troca de bitrate gera IDR (FFmpeg 9.1, `libavcodec/nvenc.c`)
+
+`nvenc_send_frame` chama `reconfig_encoder` em todo quadro. Quando `bit_rate`, `rc_max_rate` ou `rc_buffer_size` mudam, o rc não é `constqp` e o driver anuncia `NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE`, a função preenche `NV_ENC_RECONFIGURE_PARAMS` com `resetEncoder = 1` e `forceIDR = 1`, fixos. Nenhuma AVOption muda isso.
+
+No `nvEncodeAPI.h`, os dois campos são independentes e opcionais: a API do NVENC permite trocar o bitrate com `resetEncoder = 0` e `forceIDR = 0`, sem IDR. O IDR é escolha do FFmpeg, não exigência do driver. Isso não foi medido aqui.
+
+Com o FFmpeg como está, não dá para trocar sem IDR. Caminhos para avaliar:
+
+- Um patch de duas linhas no `nvenc.c` com uma AVOption. Exige manter uma build LGPL própria do FFmpeg.
+- Chamar o NVENC direto, com os headers do `ffnvcodec` (MIT) e `nvEncReconfigureEncoder` sem reset.
+- Media Foundation com `ICodecAPI` (`CODECAPI_AVEncCommonMeanBitRate`), que troca o bitrate em tempo real nos MFTs de hardware.
+
+Mexer no `NvencContext` privado pelo `priv_data` foi descartado: depende do layout interno de cada versão.
+
+É por isso que a histerese é assimétrica. Subir custa um IDR, então só sobe com folga e devagar. Cair tarde custa perda de pacote, então cai na hora.
+
+### Pacer, NACK e RTX
+
+- Pacer. Com a estimativa de banda ligada, o str0m 0.26 usa o `LeakyBucketPacer` (`session.rs`) a estimativa × 1,1 (`PACING_FACTOR` em `pacer/control.rs`). Todo RTP passa por ele: mídia (inclusive o IDR), reenvios por NACK e padding. Pela conta, um IDR de 150 KB a 4,4 Mbps leva cerca de 270 ms para sair inteiro, e isso aparece como atraso no quadro do IDR, não como rajada. Para IDRs menores, teste `--vbv-ms` entre 200 e 500. O log de negociação mostra `pacer=leaky_bucket fator=1.1`.
+- NACK e RTX. O POC registra só o H.264 High 3.1 (`profile-level-id=64001f`, `packetization-mode=1`) com RTX, e o str0m liga `nack`, `pli`, `fir` e `transport-cc` nele. A linha `negociado … rtx_pt=… nack=sim` confirma o que o navegador aceitou. O str0m guarda 2 000 pacotes para reenvio, cerca de 2 s a 10 Mbps.
+- Contagem. O str0m usa o PT de RTX também para o padding da sondagem de banda e não expõe o contador de reenvios. O POC lê os pacotes crus (`enable_raw_packets`): cada NACK recebido marca as sequências pedidas, e um RTX enviado cuja sequência original estava pedida conta como `retransmitidos`. O resto conta como `padding_rtx`.
+
+### O que o log e a página mostram
+
+Na conexão:
+
+```text
+[encode-poc] negociado mid=0 pt=119 profile-level-id=64001f (perfil 0x64 nivel 3.1) rtx_pt=120 nack=sim pli=sim fir=sim transport-cc=sim pacer=leaky_bucket fator=1.1
+[encode-poc] conexao profile-level-id=64001f (perfil 0x64 nivel 3.1) sps profile_idc=100 constraint=0x00 level_idc=40 (nivel 4.0)
+```
+
+A segunda linha compara o negociado com o SPS do primeiro IDR. O NVENC escolhe o nível pelo tamanho e pela taxa (4.0 em 1080p), acima do 3.1 da offer. No teste, o Chrome decodificou assim mesmo.
+
+A cada segundo, desde a primeira conexão: `quadros`, `bytes`, `codificado` (saída do encoder, sem RTP), `alvo`, `estimativa`, `idr` e `idr_motivos` (`conexao`, `pli`, `fir`, `troca_bitrate`, `espontaneo`), `pli`, `fir`, `nack` (pacotes de NACK), `nack_pedidos` (sequências pedidas), `retransmitidos` e `padding_rtx`. No fim, `resumo webrtc` soma tudo: tempo conectado, média codificada, trocas e quedas, IDR por motivo e estimativa mínima, média e máxima.
+
+A página mostra, do `getStats` do `inbound-rtp`: fps, resolução, Mbps recebidos, `framesDecoded`, `framesDropped`, `packetsLost`, `jitterBufferDelay` médio por quadro, `freezeCount`, `pliCount`, `firCount`, `nackCount`, `keyFramesDecoded`, decoder, codec e fmtp. Com a tela parada, o `freezeCount` sobe: como só sai quadro novo, o Chrome vê intervalos longos entre quadros e conta como congelamento.
+
 ## Espera pela GPU
 
 O WGC só pode ter a textura devolvida depois que a GPU terminou de lê-la. A espera não consulta mais um `ID3D11Query` em laço com a trava do contexto presa:
@@ -81,7 +157,7 @@ A checagem `troca=funcionou` compara o bitrate medido com o alvo. Em VBR, com a 
 
 ## Compilar no Windows
 
-Rust 1.85 ou mais novo. O `ffmpeg-sys-next` gera os bindings com bindgen, então o LLVM/libclang precisa estar no `PATH` (`clang --version`).
+Rust 1.89 ou mais novo (o str0m 0.26 exige). O `ffmpeg-sys-next` gera os bindings com bindgen, então o LLVM/libclang precisa estar no `PATH` (`clang --version`).
 
 As duas formas abaixo são DLL (LGPL). Não use o pacote “full” do Gyan nem as features `gpl`, `x264` ou `all-gpl`. Confira com `ffmpeg -buildconf`: não pode aparecer `--enable-gpl` nem `--enable-libx264`.
 
@@ -116,4 +192,4 @@ cargo build --release --manifest-path tools/encode-poc/Cargo.toml
 cargo test --manifest-path tools/encode-poc/Cargo.toml
 ```
 
-O agendamento, a caixa 16:9, o VBV e a recusa do texto GPL rodam sem placa. A gravação em si precisa de monitor e de NVENC, AMF ou Quick Sync. Sem os três, o processo termina com o erro de cada um e não grava.
+O agendamento, a caixa 16:9, o VBV, a recusa do texto GPL, a histerese do bitrate, o relógio RTP, o parser HTTP, a leitura do SPS e a contagem de NACK e RTX rodam sem placa. A gravação em si precisa de monitor e de NVENC, AMF ou Quick Sync. Sem os três, o processo termina com o erro de cada um e não grava.

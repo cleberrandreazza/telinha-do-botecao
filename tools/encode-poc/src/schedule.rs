@@ -28,6 +28,8 @@ pub enum Stage {
     Convert,
     /// Captura, converte, codifica e grava.
     Full,
+    /// Captura, converte e codifica só quadro novo; envia pelo str0m a um navegador.
+    WebRtc,
 }
 
 impl Stage {
@@ -36,8 +38,9 @@ impl Stage {
             "captura" => Ok(Self::Capture),
             "conversao" => Ok(Self::Convert),
             "completo" => Ok(Self::Full),
+            "webrtc" => Ok(Self::WebRtc),
             other => Err(format!(
-                "--etapa aceita captura, conversao ou completo, recebeu {other}"
+                "--etapa aceita captura, conversao, completo ou webrtc, recebeu {other}"
             )),
         }
     }
@@ -47,9 +50,13 @@ impl Stage {
             Self::Capture => "captura",
             Self::Convert => "conversao",
             Self::Full => "completo",
+            Self::WebRtc => "webrtc",
         }
     }
 }
+
+/// Porta HTTP padrão da etapa `webrtc`.
+pub const DEFAULT_PORT: u16 = 8080;
 
 /// Como a etapa `captura` consome cada quadro do WGC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,21 +83,27 @@ impl CaptureMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunConfig {
     pub seconds: u64,
+    /// `--segundos` veio na linha de comando. Sem ele, a etapa `webrtc` roda até o Ctrl+C.
+    pub seconds_explicit: bool,
     pub vbv_ms: u64,
     pub stage: Stage,
     pub capture_mode: CaptureMode,
     /// Trecho do título da janela a capturar. `None` captura o monitor primário.
     pub window: Option<String>,
+    /// Porta HTTP da etapa `webrtc`.
+    pub port: u16,
 }
 
 impl Default for RunConfig {
     fn default() -> Self {
         Self {
             seconds: 30,
+            seconds_explicit: false,
             vbv_ms: 1000,
             stage: Stage::Full,
             capture_mode: CaptureMode::Plain,
             window: None,
+            port: DEFAULT_PORT,
         }
     }
 }
@@ -156,6 +169,7 @@ where
     let mut config = RunConfig::default();
     let mut like_app = false;
     let mut no_extra_gpu = false;
+    let mut port_given = false;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_ref() {
@@ -163,6 +177,11 @@ where
             "--segundos" => {
                 config.seconds =
                     parse_positive(next_value(&mut args, "--segundos")?, "--segundos")?;
+                config.seconds_explicit = true;
+            }
+            "--porta" => {
+                config.port = parse_port(next_value(&mut args, "--porta")?)?;
+                port_given = true;
             }
             "--vbv-ms" => {
                 config.vbv_ms = parse_positive(next_value(&mut args, "--vbv-ms")?, "--vbv-ms")?;
@@ -181,10 +200,13 @@ where
             "--sem-gpu-extra" => no_extra_gpu = true,
             other => {
                 return Err(format!(
-                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
+                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc, --porta N, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
                 ));
             }
         }
+    }
+    if port_given && config.stage != Stage::WebRtc {
+        return Err("--porta só vale com --etapa webrtc".into());
     }
     if like_app && no_extra_gpu {
         return Err("--captura-igual-ao-app e --sem-gpu-extra não podem ser usadas juntas".into());
@@ -219,15 +241,26 @@ fn parse_positive(value: String, flag: &str) -> Result<u64, String> {
     Ok(parsed)
 }
 
+fn parse_port(value: String) -> Result<u16, String> {
+    match value.parse::<u16>() {
+        Ok(0) | Err(_) => Err(format!("--porta precisa de um inteiro de 1 a 65535, recebeu {value}")),
+        Ok(port) => Ok(port),
+    }
+}
+
 pub fn help_text() -> &'static str {
-    "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo]\n\
-     \x20          [--janela \"trecho\"] [--captura-igual-ao-app | --sem-gpu-extra]\n\
+    "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo|webrtc]\n\
+     \x20          [--porta N] [--janela \"trecho\"] [--captura-igual-ao-app | --sem-gpu-extra]\n\
      \n\
      Grava saida.h264 a partir do monitor primário (ou da janela de --janela).\n\
      --segundos N   duração a partir do primeiro quadro (padrão 30). O ciclo de fronteiras se repete.\n\
+                    Na etapa webrtc, conta a partir do primeiro espectador; sem ele, roda até o Ctrl+C.\n\
      --vbv-ms N      buffer VBV em milissegundos (padrão 1000).\n\
      --etapa E      captura: só recebe os quadros do WGC. conversao: converte para NV12 e descarta.\n\
                     completo: converte, codifica e grava (padrão). Só o completo grava arquivo.\n\
+                    webrtc: codifica só quadro novo e envia pelo str0m para um navegador.\n\
+     --porta N      só com --etapa webrtc. Porta HTTP da página, em 127.0.0.1 e no IP da rede\n\
+                    local (padrão 8080).\n\
      --janela T     captura a janela visível cujo título contém T (sem diferenciar maiúsculas),\n\
                     em vez do monitor primário. Vale para todas as etapas. Sem achar, lista as\n\
                     janelas visíveis e sai com erro.\n\
@@ -563,9 +596,58 @@ mod tests {
     #[test]
     fn help_mentions_the_new_flags() {
         let help = help_text();
-        for flag in ["--janela", "--captura-igual-ao-app", "--sem-gpu-extra"] {
+        for flag in [
+            "--janela",
+            "--captura-igual-ao-app",
+            "--sem-gpu-extra",
+            "--porta",
+            "webrtc",
+        ] {
             assert!(help.contains(flag), "{flag}");
         }
+    }
+
+    #[test]
+    fn webrtc_stage_reads_the_port_and_defaults_to_8080() {
+        let config = run(&["--etapa", "webrtc"]).unwrap();
+        assert_eq!(config.stage, Stage::WebRtc);
+        assert_eq!(Stage::WebRtc.name(), "webrtc");
+        assert_eq!(config.port, DEFAULT_PORT);
+        let config = run(&["--porta", "9000", "--etapa", "webrtc"]).unwrap();
+        assert_eq!(config.port, 9000);
+        let config = run(&["--etapa", "webrtc", "--porta", "65535"]).unwrap();
+        assert_eq!(config.port, 65535);
+    }
+
+    #[test]
+    fn port_must_be_valid_and_only_with_webrtc() {
+        for bad in ["0", "65536", "70000", "abc", "-1"] {
+            assert!(run(&["--etapa", "webrtc", "--porta", bad]).is_err(), "{bad}");
+        }
+        assert!(run(&["--etapa", "webrtc", "--porta"]).is_err());
+        for stage in ["captura", "conversao", "completo"] {
+            assert!(run(&["--etapa", stage, "--porta", "9000"]).is_err(), "{stage}");
+        }
+        assert!(run(&["--porta", "9000"]).is_err());
+    }
+
+    #[test]
+    fn webrtc_keeps_window_and_vbv_and_refuses_the_capture_flags() {
+        let config = run(&["--etapa", "webrtc", "--janela", "jogo", "--vbv-ms", "300"]).unwrap();
+        assert_eq!(config.window.as_deref(), Some("jogo"));
+        assert_eq!(config.vbv_ms, 300);
+        assert!(run(&["--etapa", "webrtc", "--captura-igual-ao-app"]).is_err());
+        assert!(run(&["--etapa", "webrtc", "--sem-gpu-extra"]).is_err());
+    }
+
+    #[test]
+    fn seconds_explicit_tracks_the_flag() {
+        let config = run(&["--etapa", "webrtc"]).unwrap();
+        assert!(!config.seconds_explicit);
+        assert_eq!(config.seconds, 30);
+        let config = run(&["--etapa", "webrtc", "--segundos", "90"]).unwrap();
+        assert!(config.seconds_explicit);
+        assert_eq!(config.seconds, 90);
     }
 
     #[test]

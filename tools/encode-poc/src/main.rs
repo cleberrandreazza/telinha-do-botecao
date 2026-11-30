@@ -1,11 +1,15 @@
 //! Captura o monitor, converte para NV12 na GPU e grava H.264 com o FFmpeg LGPL.
+//! Na etapa `webrtc`, envia o H.264 pelo str0m para um navegador.
 
 mod convert;
 mod encode;
+mod rate;
 mod schedule;
+mod webrtc;
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -68,6 +72,8 @@ struct Session {
     boot_cv: Condvar,
     latest: Mutex<Option<Published>>,
     fatal: Mutex<Option<String>>,
+    /// Só na etapa `webrtc`: acorda a thread de encode a cada quadro publicado.
+    wake: Option<mpsc::Sender<webrtc::Wake>>,
 }
 
 enum Boot {
@@ -87,6 +93,10 @@ struct Published {
     convert_ms: f64,
     wait_ms: f64,
     color_limited: bool,
+    /// `SystemRelativeTime` do quadro no WGC, em unidades de 100 ns do QPC.
+    capture_100ns: i64,
+    /// Quando o callback recebeu o quadro.
+    arrived: Instant,
 }
 
 struct Flags {
@@ -148,10 +158,10 @@ fn run() -> Result<(), String> {
         config.stage.name(),
         config.seconds,
         config.vbv_ms,
-        if config.stage == Stage::Full {
-            OUTPUT
-        } else {
-            "nenhuma"
+        match config.stage {
+            Stage::Full => OUTPUT,
+            Stage::WebRtc => "navegador",
+            Stage::Capture | Stage::Convert => "nenhuma",
         },
         target.describe(),
         config.capture_mode.name(),
@@ -176,6 +186,7 @@ fn run() -> Result<(), String> {
         }
     }
 
+    let wake = (config.stage == Stage::WebRtc).then(mpsc::channel::<webrtc::Wake>);
     let session = Arc::new(Session {
         stage: config.stage,
         capture_mode: config.capture_mode,
@@ -185,9 +196,10 @@ fn run() -> Result<(), String> {
         boot_cv: Condvar::new(),
         latest: Mutex::new(None),
         fatal: Mutex::new(None),
+        wake: wake.as_ref().map(|(sender, _)| sender.clone()),
     });
     let encode_session = Arc::clone(&session);
-    let encode_thread = thread::spawn(move || encode_loop(encode_session, config));
+    let encode_thread = thread::spawn(move || encode_loop(encode_session, config, wake));
 
     let capture = match start_capture(Arc::clone(&session), target) {
         Ok(control) => control,
@@ -377,6 +389,10 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             .map(|previous| elapsed_ms(previous.elapsed()))
             .unwrap_or_else(|| elapsed_ms(self.started.elapsed()));
         self.last_arrival = Some(now);
+        let capture_100ns = frame
+            .timestamp()
+            .map(|span| span.Duration)
+            .unwrap_or_else(|_| (self.started.elapsed().as_nanos() / 100) as i64);
         let converted = if like_app {
             let result = self.copy_like_app(frame);
             if result.is_ok() {
@@ -418,7 +434,12 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             convert_ms: converted.convert_ms,
             wait_ms: converted.wait_ms,
             color_limited: converted.color_limited,
+            capture_100ns,
+            arrived: now,
         });
+        if let Some(wake) = &self.session.wake {
+            let _ = wake.send(webrtc::Wake::Frame);
+        }
         Ok(())
     }
 
@@ -597,8 +618,18 @@ fn print_wait_summary(gpu: &Gpu) {
     );
 }
 
-fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
+fn encode_loop(
+    session: Arc<Session>,
+    config: RunConfig,
+    wake: Option<(mpsc::Sender<webrtc::Wake>, mpsc::Receiver<webrtc::Wake>)>,
+) -> Result<(), String> {
     let gpu = wait_gpu(&session)?;
+    if config.stage == Stage::WebRtc {
+        let gpu = gpu.ok_or_else(|| "o encode precisa do Gpu, que não foi criado".to_string())?;
+        let (sender, receiver) =
+            wake.ok_or_else(|| "a etapa webrtc precisa do canal de quadros".to_string())?;
+        return webrtc::run(&session, &gpu, &config, sender, receiver);
+    }
     if config.stage != Stage::Full {
         return observe_loop(&session, gpu.as_deref(), config);
     }
@@ -647,7 +678,8 @@ fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
                 published.height,
                 schedule::BITRATE_HIGH,
                 config.vbv_ms,
-                OUTPUT,
+                encode::Output::File(OUTPUT),
+                encode::H264EncodeProfile::High,
             )?;
             let vbv = vbv_bits(schedule::BITRATE_HIGH, config.vbv_ms)?;
             eprintln!(

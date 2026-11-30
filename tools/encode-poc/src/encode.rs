@@ -33,6 +33,8 @@ pub struct EncodedFrame {
     pub encode_ms: f64,
     pub reconfigure_ok: bool,
     pub had_packet: bool,
+    /// Annex B dos pacotes deste quadro. Só com `Output::Memory`; vazio com arquivo.
+    pub data: Vec<u8>,
 }
 
 pub enum FrameAction {
@@ -44,6 +46,85 @@ pub enum FrameAction {
     },
     /// Pede um quadro I. Não altera o bitrate.
     Keyframe,
+    /// Escreve o bitrate e pede um quadro I no mesmo quadro.
+    BitrateKeyframe {
+        bps: i64,
+        vbv_ms: u64,
+    },
+}
+
+/// Perfil H.264 pedido ao encoder. Constrained High continua em High: o fluxo
+/// já sai sem B-frames e os `constraint_set` são marcados no SPS depois.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum H264EncodeProfile {
+    High,
+    Baseline,
+}
+
+impl H264EncodeProfile {
+    /// `42e01f` abre Baseline. High e Constrained High abrem High.
+    /// Zero (ainda sem negociação) também fica em High.
+    pub fn for_negotiated(profile_level_id: u32) -> Self {
+        if profile_level_id == 0x42e01f {
+            Self::Baseline
+        } else {
+            Self::High
+        }
+    }
+
+    pub fn nvenc_name(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Baseline => "baseline",
+        }
+    }
+
+    fn av_profile(self) -> i32 {
+        match self {
+            Self::High => ffi::AV_PROFILE_H264_HIGH,
+            Self::Baseline => ffi::AV_PROFILE_H264_BASELINE,
+        }
+    }
+}
+
+/// Para onde vão os pacotes.
+pub enum Output<'a> {
+    /// Grava Annex B no arquivo, com o extradata na frente.
+    File(&'a str),
+    /// Devolve os pacotes de cada quadro em `EncodedFrame::data`. Sem
+    /// `AV_CODEC_FLAG_GLOBAL_HEADER`, o NVENC repete SPS e PPS em cada IDR.
+    Memory,
+}
+
+enum Sink {
+    File(BufWriter<File>),
+    Memory(Vec<u8>),
+}
+
+impl Sink {
+    fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::File(file) => file.write_all(data),
+            Self::Memory(buffer) => {
+                buffer.extend_from_slice(data);
+                Ok(())
+            }
+        }
+    }
+
+    fn take(&mut self) -> Vec<u8> {
+        match self {
+            Self::File(_) => Vec::new(),
+            Self::Memory(buffer) => std::mem::take(buffer),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::File(file) => file.flush(),
+            Self::Memory(_) => Ok(()),
+        }
+    }
 }
 
 pub struct Encoder {
@@ -55,10 +136,11 @@ pub struct Encoder {
     #[allow(dead_code)]
     device: HwDevice,
     name: String,
+    profile: H264EncodeProfile,
     width: u32,
     height: u32,
     pts: i64,
-    file: BufWriter<File>,
+    sink: Sink,
     wrote_header: bool,
 }
 
@@ -110,17 +192,33 @@ impl Encoder {
         height: u32,
         bitrate: i64,
         vbv_ms: u64,
-        path: &str,
+        output: Output<'_>,
+        profile: H264EncodeProfile,
     ) -> Result<Self, String> {
-        let file = File::create(path).map_err(|err| format!("não abri {path}: {err}"))?;
+        let sink = match output {
+            Output::File(path) => Sink::File(BufWriter::new(
+                File::create(path).map_err(|err| format!("não abri {path}: {err}"))?,
+            )),
+            Output::Memory => Sink::Memory(Vec::new()),
+        };
         let device = HwDevice::from_gpu(gpu)?;
+        let mut sink = Some(sink);
         let mut errors = Vec::new();
         for (name, kind) in [
             ("h264_nvenc", Surface::D3d11),
             ("h264_amf", Surface::D3d11),
             ("h264_qsv", Surface::Qsv),
         ] {
-            match open_candidate(name, kind, device.reference, width, height, bitrate, vbv_ms) {
+            match open_candidate(
+                name,
+                kind,
+                device.reference,
+                width,
+                height,
+                bitrate,
+                vbv_ms,
+                profile,
+            ) {
                 Ok(mut scratch) => {
                     let mut encoder = Self {
                         ctx: std::mem::replace(&mut scratch.ctx, ptr::null_mut()),
@@ -129,10 +227,11 @@ impl Encoder {
                         qsv_device: std::mem::replace(&mut scratch.qsv_device, ptr::null_mut()),
                         device,
                         name: name.to_string(),
+                        profile,
                         width,
                         height,
                         pts: 0,
-                        file: BufWriter::new(file),
+                        sink: sink.take().expect("o sink só sai no encoder que abriu"),
                         wrote_header: false,
                     };
                     drop(scratch);
@@ -155,6 +254,10 @@ impl Encoder {
         &self.name
     }
 
+    pub fn profile(&self) -> H264EncodeProfile {
+        self.profile
+    }
+
     pub fn context_ptr(&self) -> usize {
         self.ctx as usize
     }
@@ -170,9 +273,18 @@ impl Encoder {
         action: FrameAction,
     ) -> Result<EncodedFrame, String> {
         let started = Instant::now();
-        let ask_key = matches!(action, FrameAction::Keyframe);
-        let check_rate = matches!(action, FrameAction::Bitrate { .. });
-        if let FrameAction::Bitrate { bps, vbv_ms } = action {
+        let ask_key = matches!(
+            action,
+            FrameAction::Keyframe | FrameAction::BitrateKeyframe { .. }
+        );
+        let rate = match action {
+            FrameAction::Bitrate { bps, vbv_ms } | FrameAction::BitrateKeyframe { bps, vbv_ms } => {
+                Some((bps, vbv_ms))
+            }
+            FrameAction::None | FrameAction::Keyframe => None,
+        };
+        let check_rate = rate.is_some();
+        if let Some((bps, vbv_ms)) = rate {
             apply_rate(self.ctx, bps, vbv_ms)?;
             RECONFIG_FAILED.store(false, Ordering::SeqCst);
         }
@@ -203,7 +315,7 @@ impl Encoder {
         send_and_receive(
             self.ctx,
             send_ptr,
-            &mut self.file,
+            &mut self.sink,
             &mut self.wrote_header,
             &mut bytes,
             &mut key,
@@ -218,6 +330,7 @@ impl Encoder {
             encode_ms: started.elapsed().as_secs_f64() * 1000.0,
             reconfigure_ok: !check_rate || !RECONFIG_FAILED.load(Ordering::SeqCst),
             had_packet,
+            data: self.sink.take(),
         })
     }
 
@@ -229,13 +342,13 @@ impl Encoder {
         send_and_receive(
             self.ctx,
             ptr::null_mut(),
-            &mut self.file,
+            &mut self.sink,
             &mut self.wrote_header,
             &mut bytes,
             &mut key,
             &mut had_packet,
         )?;
-        self.file
+        self.sink
             .flush()
             .map_err(|err| format!("flush do arquivo: {err}"))?;
         Ok(EncodedFrame {
@@ -244,11 +357,12 @@ impl Encoder {
             encode_ms: started.elapsed().as_secs_f64() * 1000.0,
             reconfigure_ok: true,
             had_packet,
+            data: self.sink.take(),
         })
     }
 
     fn write_header(&mut self) -> Result<(), String> {
-        if self.wrote_header {
+        if self.wrote_header || matches!(self.sink, Sink::Memory(_)) {
             return Ok(());
         }
         let extra = unsafe {
@@ -266,7 +380,7 @@ impl Encoder {
         };
         if !extra.is_empty() {
             let annex = extradata_to_annexb(extra);
-            self.file
+            self.sink
                 .write_all(&annex)
                 .map_err(|err| format!("cabeçalho: {err}"))?;
         }
@@ -285,7 +399,7 @@ impl Drop for Encoder {
             unref(&mut self.frames);
             unref(&mut self.qsv_device);
         }
-        let _ = self.file.flush();
+        let _ = self.sink.flush();
     }
 }
 
@@ -369,10 +483,11 @@ fn open_candidate(
     height: u32,
     bitrate: i64,
     vbv_ms: u64,
+    profile: H264EncodeProfile,
 ) -> Result<Scratch, String> {
     match surface {
-        Surface::D3d11 => open_d3d(name, device, width, height, bitrate, vbv_ms),
-        Surface::Qsv => open_qsv(name, device, width, height, bitrate, vbv_ms),
+        Surface::D3d11 => open_d3d(name, device, width, height, bitrate, vbv_ms, profile),
+        Surface::Qsv => open_qsv(name, device, width, height, bitrate, vbv_ms, profile),
     }
 }
 
@@ -383,6 +498,7 @@ fn open_d3d(
     height: u32,
     bitrate: i64,
     vbv_ms: u64,
+    profile: H264EncodeProfile,
 ) -> Result<Scratch, String> {
     let with_encoder = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_VIDEO_ENCODER.0) as u32;
     let frames = match alloc_frames(
@@ -420,6 +536,7 @@ fn open_d3d(
         height,
         bitrate,
         vbv_ms,
+        profile,
     )?;
     Ok(scratch)
 }
@@ -431,6 +548,7 @@ fn open_qsv(
     height: u32,
     bitrate: i64,
     vbv_ms: u64,
+    profile: H264EncodeProfile,
 ) -> Result<Scratch, String> {
     let frames = alloc_frames(
         device,
@@ -491,6 +609,7 @@ fn open_qsv(
         height,
         bitrate,
         vbv_ms,
+        profile,
     )?;
     Ok(scratch)
 }
@@ -537,6 +656,7 @@ fn open_context(
     height: u32,
     bitrate: i64,
     vbv_ms: u64,
+    profile: H264EncodeProfile,
 ) -> Result<*mut ffi::AVCodecContext, String> {
     unsafe {
         let codec_name = CString::new(name).map_err(|_| "nome de encoder inválido".to_string())?;
@@ -559,7 +679,7 @@ fn open_context(
         if let Some(floor) = qp_floor(name) {
             (*ctx).qmin = floor;
         }
-        (*ctx).profile = ffi::AV_PROFILE_H264_HIGH;
+        (*ctx).profile = profile.av_profile();
         (*ctx).color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
         (*ctx).color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
         (*ctx).colorspace = ffi::AVColorSpace::AVCOL_SPC_BT709;
@@ -570,7 +690,7 @@ fn open_context(
         }
         (*ctx).hw_device_ctx = ffi::av_buffer_ref(device);
         (*ctx).hw_frames_ctx = ffi::av_buffer_ref(frames);
-        if let Err(err) = encoder_options(ctx, name) {
+        if let Err(err) = encoder_options(ctx, name, profile) {
             free_context(ctx);
             return Err(err);
         }
@@ -615,13 +735,19 @@ pub fn rate_control(name: &str) -> &'static str {
     }
 }
 
-fn encoder_options(ctx: *mut ffi::AVCodecContext, name: &str) -> Result<(), String> {
+fn encoder_options(
+    ctx: *mut ffi::AVCodecContext,
+    name: &str,
+    profile: H264EncodeProfile,
+) -> Result<(), String> {
+    let nvenc_profile = profile.nvenc_name();
     let required: &[(&str, &str)] = match name {
         "h264_nvenc" => &[
             ("preset", "p4"),
             ("tune", "ull"),
             ("rc", rate_control(name)),
             ("forced-idr", "1"),
+            ("profile", nvenc_profile),
         ],
         "h264_amf" => &[
             ("usage", "ultralowlatency"),
@@ -724,7 +850,7 @@ fn texture_of(frame: *mut ffi::AVFrame) -> Result<(ID3D11Texture2D, u32), String
 fn send_and_receive(
     ctx: *mut ffi::AVCodecContext,
     frame: *mut ffi::AVFrame,
-    file: &mut BufWriter<File>,
+    sink: &mut Sink,
     wrote_header: &mut bool,
     bytes: &mut u64,
     key: &mut bool,
@@ -737,7 +863,7 @@ fn send_and_receive(
                 break;
             }
             if is_again(err) {
-                let drained = receive_packets(ctx, file, wrote_header, bytes, key, had_packet)?;
+                let drained = receive_packets(ctx, sink, wrote_header, bytes, key, had_packet)?;
                 if drained == 0 {
                     return Err("o encoder não aceitou o quadro nem devolveu pacote".into());
                 }
@@ -745,14 +871,14 @@ fn send_and_receive(
             }
             return Err(format!("avcodec_send_frame: {}", ff_err(err)));
         }
-        receive_packets(ctx, file, wrote_header, bytes, key, had_packet)?;
+        receive_packets(ctx, sink, wrote_header, bytes, key, had_packet)?;
     }
     Ok(())
 }
 
 unsafe fn receive_packets(
     ctx: *mut ffi::AVCodecContext,
-    file: &mut BufWriter<File>,
+    sink: &mut Sink,
     wrote_header: &mut bool,
     bytes: &mut u64,
     key: &mut bool,
@@ -778,7 +904,7 @@ unsafe fn receive_packets(
         let size = unsafe { (*packet).size };
         if size > 0 {
             let data = unsafe { std::slice::from_raw_parts((*packet).data, size as usize) };
-            if let Err(err) = file.write_all(data) {
+            if let Err(err) = sink.write_all(data) {
                 free_packet(packet);
                 packet = ptr::null_mut();
                 break Err(format!("gravar pacote: {err}"));
