@@ -39,6 +39,7 @@ import {
   readDisplaySurface,
   readEncoderEncoding,
   buildHostEnvelope,
+  retainClosedSender,
   reportFilename,
   requestDisplayMedia,
   stripDisallowedAudio,
@@ -49,7 +50,9 @@ import {
   type AudioPlaybackReport,
   type DiagnosticsSnapshot,
   type CaptureProbe,
+  type ClosedSenderConnection,
   type EncoderProbe,
+  type SenderCloseReason,
   type PeerConnectionLike,
   type PlaybackSample,
   type PreparedShare,
@@ -58,6 +61,15 @@ import {
 
 /** Com banda, resolução nativa e 30 FPS ficam. Sem banda, o encoder equilibra os dois. */
 const VIDEO_DEGRADATION_PREFERENCE = 'balanced';
+
+/** Causa interna do fechamento. `replace` vira `replaced` no pacote. */
+type LinkCloseCause = 'leave' | 'replace' | 'failed';
+
+function archivedCloseReason(cause: LinkCloseCause): SenderCloseReason {
+  if (cause === 'replace') return 'replaced';
+  if (cause === 'failed') return 'failed';
+  return 'leave';
+}
 
 function displayScope(stream: MediaStream): ScopeStream {
   return {
@@ -214,6 +226,8 @@ export class WebRTCManager {
   private abrControllers = new Map<string, AdaptiveBitrateController>();
   /** Monitores de diagnóstico por `papel:peerId`. */
   private monitors = new Map<string, ConnectionMonitor>();
+  /** Relatório final das conexões de envio que já fecharam. Até 10, da mais antiga à mais nova. */
+  private closedSenders: ClosedSenderConnection[] = [];
   private readonly sessionId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `s_${Date.now().toString(36)}`;
@@ -1276,7 +1290,7 @@ export class WebRTCManager {
       console.log(`[WebRTC] Connection state (${key}): ${pc.connectionState}`);
       if (pc.connectionState === 'connected') monitor.markConnected();
       if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        this.closeLink(role, remotePeerId);
+        this.closeLink(role, remotePeerId, 'failed');
         this.onStreamEnd(remotePeerId);
       }
     };
@@ -1354,14 +1368,18 @@ export class WebRTCManager {
     triggerJsonDownload(reportFilename(report.role, report.connectionId), report);
   }
 
-  /** Um arquivo com todas as conexões de envio. Sem espectador, `connections` fica vazio. */
+  /** Um arquivo com as conexões de envio abertas e as que já fecharam. Sem espectador, `connections` fica vazio. */
   downloadSenderDiagnostics() {
     const connections = [];
     for (const monitor of this.monitors.values()) {
       if (monitor.role !== 'sender' || monitor.isStopped) continue;
       connections.push(monitor.exportReport());
     }
-    const envelope = buildHostEnvelope({ sessionId: this.sessionId, connections });
+    const envelope = buildHostEnvelope({
+      sessionId: this.sessionId,
+      connections,
+      closedConnections: this.closedSenders,
+    });
     triggerJsonDownload(reportFilename('sender', 'sessao'), envelope);
   }
 
@@ -1692,32 +1710,43 @@ export class WebRTCManager {
   }
 
   /** Fecha a conexão de um papel específico (`sender` ou `receiver`). */
-  private closeLink(role: LinkRole, peerId: string, cause: 'leave' | 'replace' = 'leave') {
+  private closeLink(role: LinkRole, peerId: string, cause: LinkCloseCause = 'leave') {
     this.closeLinkByKey(linkKey(role, peerId), cause);
   }
 
   /** Fecha os dois papéis de um peer. */
-  private closePeer(peerId: string, cause: 'leave' | 'replace' = 'leave') {
+  private closePeer(peerId: string, cause: LinkCloseCause = 'leave') {
     this.closeLink('receiver', peerId, cause);
     this.closeLink('sender', peerId, cause);
   }
 
-  private closeLinkByKey(key: string, cause: 'leave' | 'replace' = 'leave') {
+  private closeLinkByKey(key: string, cause: LinkCloseCause = 'leave') {
     const parsed = parseLinkKey(key);
     const monitor = this.monitors.get(key);
     const pc = this.connections.get(key);
     this.connections.delete(key);
     if (monitor) {
+      const archived = monitor.role === 'sender' ? monitor.exportReport() : null;
+      const closedAt = archived ? this.timeline.clock() : null;
       this.encoderProbes.delete(monitor.connectionId);
       monitor.stop();
       this.monitors.delete(key);
-      if (cause === 'leave') {
+      const countsAsLeave = cause === 'leave' || cause === 'failed';
+      if (countsAsLeave) {
         this.timeline.setViewerCount(this.activeViewerCount());
         if (parsed?.role === 'sender') this.syncNativePace();
       }
       this.timeline.connectionClosed(monitor.connectionId);
-      if (cause === 'leave' && monitor.role === 'sender') {
+      if (countsAsLeave && monitor.role === 'sender') {
         this.timeline.viewerDisconnected(monitor.connectionId);
+      }
+      if (archived && closedAt !== null) {
+        archived.timeline = this.timeline.snapshot();
+        this.closedSenders = retainClosedSender(this.closedSenders, {
+          closedAt,
+          reason: archivedCloseReason(cause),
+          report: archived,
+        });
       }
     }
     if (pc) {

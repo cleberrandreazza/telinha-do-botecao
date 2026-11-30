@@ -3,7 +3,7 @@ import { deepEqual, equal, ok } from 'node:assert/strict';
 import { AdaptiveBitrateController, evaluateAbr, initialAbrState, outboundFpsForAbr, senderMinBitrate } from './abr.ts';
 import { classifyDiagnosis, diagnosisSummary } from './classify.ts';
 import { detectEvents } from './events.ts';
-import { DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, parseBrowser, sanitize, statsExportFilename } from './export.ts';
+import { CLOSED_SENDER_LIMIT, DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, parseBrowser, retainClosedSender, sanitize, statsExportFilename, type ClosedSenderConnection } from './export.ts';
 import { formatMeasuredFps, pipelineFps } from './format.ts';
 import { selectNetwork } from './ice.ts';
 import { avgMsPerFrame, bitrateFromBytes, diffCounter, lossPercent, perSecond, rmsFromEnergy } from './math.ts';
@@ -971,6 +971,7 @@ test('eventos de queda e exportação sem IP', () => {
   const envelope = buildHostEnvelope({
     sessionId: 'sess',
     connections: [],
+    closedConnections: [],
     platform: 'desktop',
     appVersion: '0.1.7',
     nativePipeline: null,
@@ -990,8 +991,59 @@ test('eventos de queda e exportação sem IP', () => {
   equal(envelope.platform, 'desktop');
   equal(envelope.appVersion, '0.1.7');
   equal(envelope.connections.length, 0);
+  equal(envelope.closedConnections.length, 0);
   equal(envelope.nativePipeline, null);
   equal(envelope.nativePipelineDelta?.[0].perSecond.sent, null);
+});
+
+test('envelope conserva a conexão de envio fechada e descarta a mais antiga', () => {
+  const report = buildReport({
+    sessionId: 'sess',
+    collectedFrom: 1000,
+    streamConfig: { resolution: '1080', frameRate: 30, audio: true },
+    history: [sample({ timestamp: 2000, role: 'sender', connectionId: 'envio-1' })],
+    playback: [],
+    events: [],
+    diagnoses: [],
+    browser: parseBrowser('Mozilla/5.0 Chrome/131.0.0.0'),
+  });
+  const closed: ClosedSenderConnection = {
+    closedAt: 5_000,
+    reason: 'leave',
+    report,
+  };
+  const envelope = buildHostEnvelope({
+    sessionId: 'sess',
+    connections: [],
+    closedConnections: [closed],
+    platform: 'web',
+    appVersion: null,
+    nativePipeline: null,
+    nativePipelineDelta: null,
+  });
+  equal(envelope.closedConnections.length, 1);
+  equal(envelope.closedConnections[0].closedAt, 5_000);
+  equal(envelope.closedConnections[0].reason, 'leave');
+  equal(envelope.closedConnections[0].report.connectionId, 'envio-1');
+  equal(envelope.closedConnections[0].report.role, 'sender');
+  const dumped = JSON.stringify(envelope);
+  ok(dumped.includes('"closedAt":5000'));
+  ok(dumped.includes('"reason":"leave"'));
+  ok(dumped.includes('"connectionId":"envio-1"'));
+
+  let kept: ClosedSenderConnection[] = [];
+  for (let i = 0; i < CLOSED_SENDER_LIMIT + 1; i += 1) {
+    kept = retainClosedSender(kept, {
+      closedAt: i,
+      reason: i % 2 === 0 ? 'failed' : 'replaced',
+      report,
+    });
+  }
+  equal(kept.length, CLOSED_SENDER_LIMIT);
+  equal(kept[0].closedAt, 1);
+  equal(kept[kept.length - 1].closedAt, CLOSED_SENDER_LIMIT);
+  equal(kept[0].reason, 'replaced');
+  equal(kept[kept.length - 1].reason, 'failed');
 });
 
 test('estatística de áudio ausente não vira zero e não usa o contador de vídeo', () => {

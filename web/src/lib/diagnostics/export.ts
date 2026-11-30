@@ -77,6 +77,34 @@ export interface DiagnosticReport {
   limitations: string[];
 }
 
+/** Motivo gravado quando uma conexão de envio fecha. */
+export type SenderCloseReason = 'leave' | 'failed' | 'replaced';
+
+/** Relatório final de uma conexão de envio, no instante em que ela fechou. */
+export interface ClosedSenderConnection {
+  /** Relógio da sessão no fechamento. */
+  closedAt: number;
+  reason: SenderCloseReason;
+  report: DiagnosticReport;
+}
+
+/** Quantas conexões de envio fechadas o host guarda. A mais antiga sai. */
+export const CLOSED_SENDER_LIMIT = 10;
+
+/**
+ * Acrescenta uma conexão fechada e descarta as mais antigas além do teto.
+ * A lista fica da mais antiga retida para a mais nova.
+ */
+export function retainClosedSender(
+  closed: ClosedSenderConnection[],
+  next: ClosedSenderConnection,
+  limit = CLOSED_SENDER_LIMIT,
+): ClosedSenderConnection[] {
+  const kept = [...closed, next];
+  if (kept.length <= limit) return kept;
+  return kept.slice(kept.length - limit);
+}
+
 const BANNED_KEY = /^(ip|address|ipaddress|relatedaddress|candidate|url|username|credential|password|token|authorization|cookie|cpf|nickname|sdp|peerid)$/i;
 const KEEP_IP_LOOKING = /^(version|useragent|name|reason|message|value|codec|protocol|route|selection|state|category|severity|label|id)$/i;
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
@@ -123,7 +151,13 @@ export interface HostDiagnosticsEnvelope {
    * null fora da captura nativa. [] antes da primeira leitura.
    */
   nativePipelineDelta: NativePipelineDelta[] | null;
+  /** Conexões de envio ainda abertas. [] quando não há espectador. */
   connections: DiagnosticReport[];
+  /**
+   * Relatório final das conexões de envio que já fecharam nesta página.
+   * [] quando nenhuma fechou. No máximo CLOSED_SENDER_LIMIT, da mais antiga à mais nova.
+   */
+  closedConnections: ClosedSenderConnection[];
 }
 
 export function sanitize<T>(value: T): T {
@@ -219,6 +253,7 @@ export function buildReport(input: {
 export function buildHostEnvelope(input: {
   sessionId: string;
   connections: DiagnosticReport[];
+  closedConnections?: ClosedSenderConnection[];
   platform?: 'desktop' | 'web';
   appVersion?: string | null;
   nativePipeline?: NativePipelineStats | null;
@@ -233,6 +268,7 @@ export function buildHostEnvelope(input: {
     nativePipeline: input.nativePipeline === undefined ? readNativePipeline() : input.nativePipeline,
     nativePipelineDelta: input.nativePipelineDelta === undefined ? readNativePipelineDelta() : input.nativePipelineDelta,
     connections: input.connections,
+    closedConnections: input.closedConnections ?? [],
   };
   return sanitize(envelope);
 }

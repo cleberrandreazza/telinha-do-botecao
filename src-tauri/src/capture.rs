@@ -4,11 +4,14 @@
 //! um JPEG escuro no lugar: a fonte continua na lista e o quadro ao vivo segue
 //! pelo Windows Graphics Capture. O quadro ao vivo vem do
 //! Windows Graphics Capture (Direct3D11) em BGRA8, com cabeçalho de largura,
-//! altura e número de sequência, num WebSocket local. A troca de R e B fica no
-//! shader. Só existe um quadro em voo. O que ainda não foi enviado é trocado
-//! pelo mais novo. A página devolve o número daquele quadro; o próximo só sai
-//! quando esse número chega. O tempo não confirma. O áudio vai noutro
-//! WebSocket, já em 48 kHz estéreo.
+//! altura e número de sequência, num WebSocket local. O WGC recebe um intervalo
+//! mínimo igual ao período do FPS ao vivo, menos 2 ms. Sem espectador o descarte
+//! por ritmo continua em 250 ms. Se o Windows recusar o intervalo, a captura
+//! segue com o padrão do sistema. As threads de captura ficam em prioridade
+//! normal. A troca de R e B fica no shader. Só existe um quadro em voo. O que
+//! ainda não foi enviado é trocado pelo mais novo. A página devolve o número
+//! daquele quadro; o próximo só sai quando esse número chega. O tempo não
+//! confirma. O áudio vai noutro WebSocket, já em 48 kHz estéreo.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -111,9 +114,17 @@ struct Session {
 
 /// Sem espectador o quadro segue saindo, só que devagar, para a imagem não ficar velha.
 const IDLE_PACE_US: u64 = 250_000;
+/// Folga para um monitor a 60 Hz não cair para metade da taxa.
+const PACE_SLACK: Duration = Duration::from_millis(2);
 
 fn pace_for_viewers(live_us: u64, viewers: u32) -> u64 {
     if viewers == 0 { IDLE_PACE_US } else { live_us.max(1_000) }
+}
+
+/// Intervalo mínimo pedido ao Windows: período do FPS ao vivo, menos `PACE_SLACK`.
+/// O ritmo ocioso de 250 ms não entra aqui.
+fn capture_update_interval(live_pace_us: u64) -> Duration {
+    Duration::from_micros(live_pace_us.max(1_000)).saturating_sub(PACE_SLACK)
 }
 
 /// Horário da leitura, em milissegundos desde o Unix epoch. As taxas usam a diferença entre leituras.
@@ -244,7 +255,13 @@ impl FrameQueue {
     }
 }
 
+/// `false` deixa a thread em prioridade normal. `true` pede acima do normal.
+const CAPTURE_THREAD_PRIORITY_ABOVE_NORMAL: bool = false;
+
 fn raise_thread_priority() {
+    if !CAPTURE_THREAD_PRIORITY_ABOVE_NORMAL {
+        return;
+    }
     unsafe {
         use windows::Win32::System::Threading::{
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
@@ -308,6 +325,7 @@ impl CaptureHost {
                     ready_tx,
                     stats_thread,
                     pace_thread,
+                    live_pace_us,
                 );
             })
             .map_err(|err| err.to_string())?;
@@ -408,6 +426,7 @@ fn capture_thread(
     ready_tx: std::sync::mpsc::Sender<Result<ReadyFrame, String>>,
     stats: Arc<CaptureStats>,
     pace_us: Arc<AtomicU64>,
+    live_pace_us: u64,
 ) {
     raise_thread_priority();
     let mut runtime = match boot_capture(
@@ -419,6 +438,7 @@ fn capture_thread(
         Arc::clone(&stop),
         stats,
         pace_us,
+        live_pace_us,
     ) {
         Ok(runtime) => runtime,
         Err(err) => {
@@ -484,6 +504,7 @@ struct BootedCapture {
     reopen: Arc<AtomicBool>,
     stats: Arc<CaptureStats>,
     pace_us: Arc<AtomicU64>,
+    live_pace_us: u64,
     target_height: u32,
     stop: Arc<StopFlag>,
     width: u32,
@@ -503,8 +524,32 @@ struct LiveFlags {
     reopen: Arc<AtomicBool>,
     stats: Arc<CaptureStats>,
     pace_us: Arc<AtomicU64>,
+    live_pace_us: u64,
     start_announced: bool,
     ready: Mutex<Option<std::sync::mpsc::Sender<Result<(u32, u32), String>>>>,
+}
+
+impl LiveFlags {
+    /// Segunda cópia para repetir a abertura se o Windows recusar o intervalo.
+    fn duplicate(&self) -> Self {
+        let ready = self
+            .ready
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        Self {
+            target_height: self.target_height,
+            frames: Arc::clone(&self.frames),
+            pool: Arc::clone(&self.pool),
+            stop: Arc::clone(&self.stop),
+            reopen: Arc::clone(&self.reopen),
+            stats: Arc::clone(&self.stats),
+            pace_us: Arc::clone(&self.pace_us),
+            live_pace_us: self.live_pace_us,
+            start_announced: self.start_announced,
+            ready: Mutex::new(ready),
+        }
+    }
 }
 
 struct LiveVideo {
@@ -620,7 +665,7 @@ impl LiveVideo {
         };
         // Folga de 2 ms para um monitor a 60 Hz não cair para metade da taxa.
         let pace_us = self.flags.pace_us.load(Ordering::Relaxed).max(1_000);
-        let budget = Duration::from_micros(pace_us).saturating_sub(Duration::from_millis(2));
+        let budget = Duration::from_micros(pace_us).saturating_sub(PACE_SLACK);
         now.saturating_duration_since(last) < budget
     }
 
@@ -651,6 +696,7 @@ fn boot_capture(
     stop: Arc<StopFlag>,
     stats: Arc<CaptureStats>,
     pace_us: Arc<AtomicU64>,
+    live_pace_us: u64,
 ) -> Result<BootedCapture, String> {
     let (video_listener, video_port) = ws_local::bind()?;
     let audio_bound = if capture_audio { ws_local::bind().ok() } else { None };
@@ -715,6 +761,7 @@ fn boot_capture(
         reopen,
         stats,
         pace_us,
+        live_pace_us,
         target_height,
         stop,
         width: 0,
@@ -810,6 +857,7 @@ fn live_flags(
         reopen: Arc::clone(&runtime.reopen),
         stats: Arc::clone(&runtime.stats),
         pace_us: Arc::clone(&runtime.pace_us),
+        live_pace_us: runtime.live_pace_us,
         start_announced,
         ready: Mutex::new(ready),
     }
@@ -837,6 +885,37 @@ fn open_graphics_capture(
 
 fn start_live<T>(item: T, flags: LiveFlags) -> Result<CaptureControl<LiveVideo, String>, String>
 where
+    T: Copy + TryInto<windows_capture::settings::GraphicsCaptureItemType> + Send + 'static,
+{
+    let interval = MinimumUpdateIntervalSettings::Custom(capture_update_interval(flags.live_pace_us));
+    let retry_item = item;
+    let retry_flags = flags.duplicate();
+    match start_live_with(item, flags, interval) {
+        Ok(control) => Ok(control),
+        Err(err) if update_interval_refused(&err) => {
+            eprintln!(
+                "[captura] Windows recusou o intervalo mínimo ({err}); captura segue com o padrão"
+            );
+            start_live_with(
+                retry_item,
+                retry_flags,
+                MinimumUpdateIntervalSettings::Default,
+            )
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn update_interval_refused(err: &str) -> bool {
+    err.to_ascii_lowercase().contains("minimum update interval")
+}
+
+fn start_live_with<T>(
+    item: T,
+    flags: LiveFlags,
+    interval: MinimumUpdateIntervalSettings,
+) -> Result<CaptureControl<LiveVideo, String>, String>
+where
     T: TryInto<windows_capture::settings::GraphicsCaptureItemType> + Send + 'static,
 {
     let settings = Settings::new(
@@ -844,7 +923,7 @@ where
         CursorCaptureSettings::WithCursor,
         DrawBorderSettings::WithoutBorder,
         SecondaryWindowSettings::Default,
-        MinimumUpdateIntervalSettings::Default,
+        interval,
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
         flags,
@@ -1615,6 +1694,25 @@ mod tests {
         assert_eq!(pace_for_viewers(33_333, 0), 250_000);
         assert_eq!(pace_for_viewers(33_333, 1), 33_333);
         assert_eq!(pace_for_viewers(16_666, 3), 16_666);
+    }
+
+    #[test]
+    fn capture_update_interval_is_the_live_period_minus_two_ms() {
+        assert_eq!(
+            capture_update_interval(1_000_000 / 30),
+            Duration::from_micros(31_333)
+        );
+        assert_eq!(
+            capture_update_interval(1_000_000 / 60),
+            Duration::from_micros(14_666)
+        );
+    }
+
+    #[test]
+    fn refused_minimum_update_interval_falls_back_without_hiding_other_errors() {
+        let refused = "Graphics capture error: Setting a minimum update interval is not supported by the Graphics Capture API on this platform.";
+        assert!(update_interval_refused(refused));
+        assert!(!update_interval_refused("Tela não encontrada."));
     }
 
     #[test]
