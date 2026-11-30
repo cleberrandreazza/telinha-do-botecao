@@ -257,6 +257,17 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 
 **Próxima rodada:** no **Superposition** 1080p Medium, modo Game, câmera parada no mesmo ponto, limite de 120 pelo painel da NVIDIA (cena repetível; no Delta Force o mapa muda entre partidas). O Delta Force fica para a validação da fase 3.2. Captura pelo CapFrameX ou pelo PresentMon na linha de comando (o CapFrameX às vezes não salva). 120 s cada, monitor primário: sem nada ×2; `--etapa captura` ×2; `--etapa captura --sem-gpu-extra`; `--etapa captura --captura-igual-ao-app`. Opcional, sem prioridade: as mesmas com `--janela "Delta Force"` (capturar a janela pode custar menos que o monitor; é o antigo cenário E).
 
+### 30/11 · NVENC direto com 3 espectadores (Superposition e Delta Force, limite 120, GPU em desempenho máximo)
+
+| Jogo | 1% low | GPU por quadro | CPU (máquina) | Upload total | Enviado por espectador |
+|---|---|---|---|---|---|
+| Superposition | 82,2 | 5,26 ms | 6,6% | até ~20 Mbps | ~6–7 Mbps |
+| **Delta Force** | **86,7** | 3,06 ms | 8,0% | **~23 Mbps, travado** | **~7,5 Mbps, travado** |
+
+- **Para quem joga:** no Delta Force, 1% low de 86,7 com 3 espectadores (sem o app, na rodada de 29/11: 88,8; Telinha com 2 espectadores: 78–79,5). Custo da live perto de zero.
+- **Para quem assiste (iPhone):** imagem e áudio bons, mas **queda de FPS e atraso que cresce com o tempo**.
+- **Causa provável no log:** o alvo subiu para 9,5 Mbps (estimativas de ~11,5 por espectador, perda 0, RTT 0–2 ms), mas o enviado por espectador ficou parado em ~7,5 Mbps e o upload total em ~23 Mbps. O encoder produz mais do que o laço de envio consegue mandar; a fila cresce e o atraso aumenta sem parar. A CPU do processo está baixa (~8% de um núcleo), então o gargalo parece ser o ritmo do laço do `str0m` (despertar com granularidade grossa no Windows, um laço para todos os espectadores), não falta de CPU. Correções: medir a fila do pacer, laço de envio preciso (ou um por espectador), e nunca deixar o alvo passar do que realmente sai.
+
 ### 30/11 · prova de conceito com 1, 2 e 3 espectadores (um encode só), Superposition 1080p, limite 120, GPU em "desempenho máximo"
 
 | Fase | 1% low | GPU por quadro | Clock | CPU do `encode-poc` | Upload total |
