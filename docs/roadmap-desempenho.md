@@ -537,6 +537,14 @@ WGC (textura D3D11) → conversão de cor/escala na GPU (ID3D11VideoProcessor) �
 
 Por que esta fase: no Delta Force (30/11) o VP9 por software roda na CPU ("Video Encode" em 0%), derruba o 1% low de quem transmite, e cada espectador ganha um encode próprio com só ~3,9 Mbps. Um encode em hardware, repartido entre todos, resolve os dois lados.
 
+### Referência: Mira Screenshare (`github.com/mira-screen-share/sharer`)
+
+App de compartilhamento em Rust que já implementa o desenho desta fase (último commit em novembro de 2024): WGC → shaders HLSL convertem BGRA→NV12 na GPU → NV12 para a CPU → FFmpeg (`ac-ffmpeg`; x264, NVENC ou VP9 via `config.toml`) → `webrtc-rs` → espectador em navegador comum.
+
+- **Aprender:** uma trilha de vídeo (`TrackLocalStaticSample`) compartilhada por todas as conexões, ou seja, um encode para todos (`src/output/webrtc_output.rs`); keyframe ao conectar e em PLI/FIR (`src/output/webrtc_peer.rs`); conversão NV12 por shader (`src/capture/yuv_convert/`), alternativa ao `ID3D11VideoProcessor`; encoder configurável por arquivo.
+- **Fazer melhor:** o Mira não adapta o bitrate (o REMB só vai para o log), não é zero-copy (NV12, e no modelo do NVENC até BGRA, passa pela CPU), usa x264 `ultrafast` baseline como padrão e não tem simulcast nem relay.
+- **Licença:** o Mira é **GPL-3.0** (o `Cargo.toml` e o `LICENSE.txt`; o selo MIT do README está errado). Com a Telinha em MIT, **não copiar código do Mira**: usar como referência de desenho e reescrever. As bibliotecas que ele usa (`webrtc-rs`, `windows`, `windows-capture`) e as nossas (`str0m`, `ffmpeg-next`) têm licença permissiva e podem ser usadas livremente. Copiar código do Mira só se o projeto mudar para GPL-3.0 (o que também liberaria o x264).
+
 ### 3.0 Pré-requisitos (decisões)
 
 - [x] **Licença do projeto: MIT** (`LICENSE` na raiz, 30/11). Consequência: o FFmpeg entra só em versão **LGPL**, carregado como DLL, e o **x264 fica fora** (é GPL). Texto original do item: criar o `LICENSE` antes de entrar qualquer biblioteca de terceiros. **MIT ou Apache-2.0** com FFmpeg LGPL é o caminho mais simples para um laboratório aberto (não permite x264); **GPL-3.0** permite o x264 e obriga derivados a ficarem abertos.
