@@ -27,7 +27,7 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-0. **Branch `fix/captura-carga`** (1–2 dias): correções de captura, ABR e relatório feitas e medidas (ver "Status" e "Medições"). Antes do merge: folgar o ritmo com espectadores (26–27 → 30 FPS) e confirmar o `cargo check`. Em paralelo, o **teste de isolamento** do custo de "só capturar" (−21% de FPS no jogo com 0 espectadores), que decide o próximo trabalho.
+0. **Branch `fix/captura-carga`** (1–2 dias): correções de captura, ABR e relatório feitas e medidas (ver "Status" e "Medições"). Antes do merge: folgar o ritmo com espectadores (26–27 → 30 FPS) e confirmar o `cargo check`. Também antes do merge: parar a interface ociosa atrás do jogo (~6% de FPS só com o app aberto). Em seguida, a próxima medição (cenários B, A2, E e F em "Medições"); o teste de isolamento mostrou que a captura da Telinha custa o mesmo que a do OBS.
 1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
@@ -94,6 +94,7 @@ Resolvido nesta rodada:
 Pendente antes do merge:
 
 - [ ] **Ritmo ainda descarta ~10% dos quadros bons:** o WGC entrega a cada ~33 ms, mas o `too_early` exige 31 ms desde o último envio; com a variação normal, um quadro que chega em 30 ms cai e o próximo só vem 33 ms depois. Resultado: 26–27 quadros enviados por segundo em vez de 30. Com espectadores, folgar a checagem (ex.: metade do período), já que o WGC faz o ritmo; manter firme só no modo ocioso de 4 FPS.
+- [ ] **Interface ociosa atrás do jogo:** o app aberto, sem transmitir, custa ~6% de FPS (teste de isolamento). Parar o que é só visual quando a janela do app não está em foco ou está minimizada (eventos de foco e minimização do Tauri, porque com as flags do WebView2 o `visibilityState` continua `visible`): animações por `requestAnimationFrame` (começando pelo `CrtEmptyState.tsx`), animações CSS contínuas e a prévia local. Captura, envio e áudio não podem desacelerar.
 - [ ] `cargo check` no Windows (a branch já roda no app; confirmar antes do merge).
 
 Ajustar depois do merge:
@@ -159,23 +160,36 @@ Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (
 - Suspeitos do custo de "só capturar": o app renderizando interface, prévia e animações por trás do jogo (as flags do WebView2 impedem o Windows de desacelerar a janela coberta); o custo inerente do WGC capturando a tela inteira; o áudio do sistema capturado mesmo sem ninguém assistindo.
 - Faltaram: CapFrameX da 2ª rodada com 1 espectador e o cenário com limite de 60 FPS.
 
-### Próxima medição: teste de isolamento (sem mudar código)
+### 30/11 · teste de isolamento, Superposition 1080p Medium, 0 espectadores
 
-Superposition 1080p Medium, 2 minutos por cenário:
+| Cenário | FPS médio | 1% low | vs. referência |
+|---|---|---|---|
+| Referência, sem o app | 186,8 | 147,7 | — |
+| **A**: app aberto, sem transmitir | 175,6 | 138,9 | **−6% / −6%** |
+| **B**: transmitindo, janela minimizada, com áudio | *sem captura* | | |
+| **C** (04:03): transmitindo, minimizado, sem áudio | 155,1 | 112,5 | −17% / −24% |
+| **C** (04:07): mesmo cenário | 165,2 | 121,3 | −12% / −18% |
+| **D**: OBS, "Captura de tela" (WGC) com prévia, sem gravar | 148,1 | 103,2 | **−21% / −30%** |
+| *Segunda rodada: app, 0 espectadores, janela visível, com áudio* | *148,3* | *105,7* | *−21% / −30%* |
 
-| # | Cenário | Isola |
+- **O OBS custa o mesmo que a Telinha** (−21% / −30%). A captura nativa não é pior que a do OBS: boa parte do custo é do Windows capturando a tela com a GPU no limite. O tempo de GPU por quadro do jogo sobe de 5,15 ms para 5,3–5,6 ms com captura.
+- **O app aberto, sem capturar nada, custa ~6%.** Causa provável: as flags do WebView2 impedem o Windows de desacelerar a janela coberta, e a interface continua desenhando atrás do jogo (suspeito concreto: `CrtEmptyState.tsx`, animado por `requestAnimationFrame`).
+- **Minimizar e tirar o áudio ajuda:** C entre −12% e −17%, contra −21% com a janela visível e áudio. Sem o B não dá para separar janela de áudio.
+- Estimativa grosseira dos −21%: ~6 pontos do app parado, 5–9 da janela visível e/ou do áudio, ~8–10 da captura em si (o que o OBS também paga).
+- Lacunas: o CapFrameX da pasta `b` é cópia exata do da pasta `a`; as duas capturas de `c` divergem (155 e 165) e uma delas pode ser o B ou uma repetição. Confirmar.
+
+### Próxima medição
+
+| # | Cenário | Por quê |
 |---|---|---|
-| A | App aberto sem transmitir (só na sala) | Custo do app parado |
-| B | Transmitindo, 0 espectadores, janela do app minimizada | Prévia e interface desenhando |
-| C | Igual ao B, sem áudio | Custo da captura de áudio |
-| D | OBS com "Captura de tela" (WGC), prévia ligada, sem gravar | Custo do WGC "puro" |
+| B | Transmitindo, 0 espectadores, minimizado, **com** áudio | Separar janela de áudio |
+| A2 | Igual ao A, depois da correção da interface ociosa | Confirmar que os ~6% somem |
+| E | Jogo em janela sem borda, Telinha capturando **a janela do jogo** | Captura de janela pode custar menos que a de tela inteira |
+| F | 2 espectadores com o jogo limitado a 120 e a 60 FPS, sem e com o app | Cenário real de quem joga e transmite; com folga na GPU a disputa tende a sumir |
 
-- **D custa ~−20%:** o custo é do WGC e do Windows. Caminho: fase 3 (captura e encode na GPU sem o WebView) ou captura de janela em vez da tela inteira.
-- **D custa pouco e B melhora muito:** o culpado é o app desenhando por trás do jogo. Correção barata: parar prévia e animações com a janela coberta, sem desacelerar a captura.
-- **C melhora:** o caminho do áudio precisa de atenção.
-- Junto: olhar o "Video Encode" da GPU no Gerenciador de Tarefas durante uma live com espectador.
-
-Depois: Delta Force sem o app e com 2 espectadores, em tela cheia e em janela sem borda.
+- O **F** decide o próximo grande passo: se o custo cair muito com o FPS limitado, orientar o usuário ("limite o FPS do jogo") resolve boa parte enquanto a fase 3 não chega.
+- Junto: gráfico "Video Encode" da GPU no Gerenciador de Tarefas durante uma live com espectador.
+- Depois: Delta Force sem o app e com 2 espectadores, em tela cheia e em janela sem borda.
 
 ## Web e desktop: tratamentos diferentes
 
