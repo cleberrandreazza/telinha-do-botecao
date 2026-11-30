@@ -682,6 +682,16 @@ Pilha P2P da Holepunch (a mesma do Keet) para achar e conectar computadores sem 
 
 - [ ] **PRIORIDADE antes do app — trocar o bitrate sem IDR.** Com vários espectadores, o IDR forçado a cada troca virou a principal perda de qualidade (teste de 30/11, ~30 IDRs em 150 s). No FFmpeg 9.1, `reconfig_encoder` (`libavcodec/nvenc.c`) liga `resetEncoder = 1` e `forceIDR = 1` sempre que o bitrate, o maxrate ou o VBV mudam, e nenhuma opção desliga isso; na API do NVENC os dois campos são opcionais. Caminhos: patch pequeno no FFmpeg (build LGPL própria, patch publicado), NVENC direto com os headers `ffnvcodec` (MIT, só NVIDIA), ou Media Foundation com `ICodecAPI`. Decidir depois de medir quantas trocas acontecem numa sessão real.
 - [ ] **Navegadores que bloqueiam UDP direto.** No teste de 30/11, o Brave (configuração de WebRTC do PC) não conectou à prova de conceito, que só oferece candidato host UDP; no Chrome anônimo e no celular funciona. Antes de trocar o app, o lado nativo precisa de uma saída para esses espectadores (TURN, ICE por TCP ou o pipeline atual como plano B) e o relatório deve registrar quando o ICE não conecta.
+- [ ] **Teste de troca de bitrate por encoder (30/11, `--teste-troca-bitrate`, 4↔8 Mbps a cada 2 s):**
+
+  | Encoder | GPU | Segue o alvo | IDR na troca | Observações |
+  |---|---|---|---|---|
+  | FFmpeg `h264_nvenc` | RTX 3070 Ti | (conteúdo fácil demais para medir) | **sim** | o `qmax` padrão 31 do FFmpeg fazia cena difícil ignorar o bitrate; corrigido para 51 |
+  | NVIDIA H.264 Encoder MFT | RTX 3070 Ti | sim (4,6 / 8,3 / 4,0 / 8,1 / 4,1) | **sim** | GOP ficou em 30 (IDR a cada 1 s) e perfil/B-frames recusados |
+  | **AMDh264Encoder MFT** | **Radeon integrada** | **sim (4,3 / 8,9 / 4,8 / 8,9 / 4,8)** | **não (1 IDR no total)** | GOP infinito, baixa latência, High, sem B-frames: tudo o que a fase 3 pede |
+  | Microsoft AVC DX12 Encoder | RTX e Radeon | — | — | falhou por falta de duração na amostra; repetir |
+
+  Achado: o encoder da GPU integrada AMD troca o bitrate sem keyframe e tira o encode da RTX. Falta: levar o quadro da RTX à Radeon (ou capturar direto na Radeon) e medir; testar o DX12 Encoder; NVENC direto como caminho para quem só tem NVIDIA.
 - [ ] Nível H.264 no SDP: o navegador oferece `64001f` (nível 3.1) e o encoder escreve nível 4.0 no SPS para 1080p. O Chromium decodifica; conferir Safari e Android antes da troca no app.
 
 ### 3.3 Depois
