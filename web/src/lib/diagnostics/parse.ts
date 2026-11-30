@@ -1,7 +1,7 @@
 import { parseOpusFmtp } from './audio.ts';
 import { selectNetwork } from './ice.ts';
 import { avgMsPerFrame, bitrateFromBytes, diffCounter, lossPercent, perSecond, rmsFromEnergy } from './math.ts';
-import { readNumber, readString } from './read.ts';
+import { readBoolean, readNumber, readString } from './read.ts';
 import type {
   AudioInboundQuality,
   AudioSignalStats,
@@ -340,6 +340,8 @@ export function buildSample(input: BuildSampleInput): BuildSampleResult {
     pliPerSec: perSecond(pliOut.delta, dtMs),
     firCount: readNumber(outboundReport, 'firCount'),
     firPerSec: perSecond(firOut.delta, dtMs),
+    encoderImplementation: readString(outboundReport, 'encoderImplementation'),
+    powerEfficientEncoder: readBoolean(outboundReport, 'powerEfficientEncoder'),
   } : null;
 
   const jitterSec = readNumber(inboundReport, 'jitter');
@@ -376,6 +378,7 @@ export function buildSample(input: BuildSampleInput): BuildSampleResult {
     bitrate: bitrateFromBytes(bytesReceived.delta, dtMs),
     frameWidth: readNumber(inboundReport, 'frameWidth'),
     frameHeight: readNumber(inboundReport, 'frameHeight'),
+    decoderImplementation: readString(inboundReport, 'decoderImplementation'),
   } : null;
 
   const audioBytesNow = input.role === 'sender'

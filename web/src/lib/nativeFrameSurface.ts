@@ -43,6 +43,8 @@ export type FrameContextKind = 'webgl2' | 'webgl' | '2d';
 export interface FrameDrawer {
   kind: FrameContextKind;
   draw(width: number, height: number, pixels: ArrayBufferView): void;
+  /** Desenha de novo a textura que já está na GPU. False se ainda não houve quadro. */
+  repeat(): boolean;
 }
 
 type ContextHost = {
@@ -138,6 +140,13 @@ class GlFrameDrawer implements FrameDrawer {
     }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
+
+  repeat(): boolean {
+    if (this.textureWidth < 2 || this.textureHeight < 2) return false;
+    this.gl.bindTexture(this.gl.TEXTURE_2D, this.texture);
+    this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
+    return true;
+  }
 }
 
 class Canvas2dDrawer implements FrameDrawer {
@@ -173,6 +182,12 @@ class Canvas2dDrawer implements FrameDrawer {
       dest[index + 3] = view[index + 3];
     }
     this.ctx.putImageData(this.image, 0, 0);
+  }
+
+  repeat(): boolean {
+    if (!this.image) return false;
+    this.ctx.putImageData(this.image, 0, 0);
+    return true;
   }
 }
 

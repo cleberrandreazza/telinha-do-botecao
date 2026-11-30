@@ -4,6 +4,7 @@ import {
   RELAY_CHANNEL_LABEL,
   RELAY_CHANNEL_OPTIONS,
   directBitrateCeiling,
+  shouldRefreshUplinkCap,
   directSenderIds,
   gamingModeForFrameRate,
   packetizeEncodedFrame,
@@ -19,6 +20,7 @@ import { configureAudioSenderParameters, configureOpusReceiverSdp, configureOpus
 import { assertScreenShareSupported, captureFrameRateConstraints, captureVideoConstraints, contentHintForSurface, orderVideoCodecs } from './screenShare';
 import { asLinkRole, linkKey, oppositeRole, parseLinkKey, type LinkRole } from './links';
 import { describeSwitchError, errorNameOf, replaceTrackOnSenders, type DisplaySource, type TrackSenderLike } from './sourceSwitch';
+import { noteNativeViewers, repeatNativeFrame } from './nativePipeline';
 import { resolutionScaleDownBy, scalesWithCanvas, SurfaceFramePump } from './windowUpscale';
 import type { ServerMessage, StreamInfo } from './types';
 import {
@@ -36,6 +38,8 @@ import {
   readCaptureProbe,
   readDisplaySurface,
   readEncoderEncoding,
+  buildHostEnvelope,
+  retainClosedSender,
   reportFilename,
   requestDisplayMedia,
   stripDisallowedAudio,
@@ -46,7 +50,9 @@ import {
   type AudioPlaybackReport,
   type DiagnosticsSnapshot,
   type CaptureProbe,
+  type ClosedSenderConnection,
   type EncoderProbe,
+  type SenderCloseReason,
   type PeerConnectionLike,
   type PlaybackSample,
   type PreparedShare,
@@ -55,6 +61,15 @@ import {
 
 /** Com banda, resolução nativa e 30 FPS ficam. Sem banda, o encoder equilibra os dois. */
 const VIDEO_DEGRADATION_PREFERENCE = 'balanced';
+
+/** Causa interna do fechamento. `replace` vira `replaced` no pacote. */
+type LinkCloseCause = 'leave' | 'replace' | 'failed';
+
+function archivedCloseReason(cause: LinkCloseCause): SenderCloseReason {
+  if (cause === 'replace') return 'replaced';
+  if (cause === 'failed') return 'failed';
+  return 'leave';
+}
 
 function displayScope(stream: MediaStream): ScopeStream {
   return {
@@ -211,6 +226,8 @@ export class WebRTCManager {
   private abrControllers = new Map<string, AdaptiveBitrateController>();
   /** Monitores de diagnóstico por `papel:peerId`. */
   private monitors = new Map<string, ConnectionMonitor>();
+  /** Relatório final das conexões de envio que já fecharam. Até 10, da mais antiga à mais nova. */
+  private closedSenders: ClosedSenderConnection[] = [];
   private readonly sessionId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `s_${Date.now().toString(36)}`;
@@ -229,6 +246,7 @@ export class WebRTCManager {
   private readonly relayPumps = new Map<string, { stop: () => void }>();
   private readonly fanoutPcs = new Map<string, RTCPeerConnection>();
   private readonly uplinkCaps = new Map<string, number>();
+  private readonly uplinkAppliedAt = new Map<string, number>();
   private relayPlan: RelayPlan | null = null;
   /** Uma árvore por transmissão. A chave é o `streamId` daquela live. */
   private readonly relayPlans = new Map<number, RelayPlan>();
@@ -334,6 +352,7 @@ export class WebRTCManager {
       startSharing: () => {
         this.signal.send({ type: 'start-sharing' });
         this.timeline.transmissionStarted();
+        this.syncNativePace();
       },
     });
     return this.localStream ?? stream;
@@ -654,6 +673,7 @@ export class WebRTCManager {
     this.notePreparedAudio(prepared, mode, preparedAudio);
     this.bindCaptureTrack(sendVideo, surface === 'unknown' ? null : surface);
     await this.reconfigureActiveSenders();
+    this.syncNativePace();
     return {
       ok: true,
       reason: preparedAudio.message,
@@ -869,6 +889,7 @@ export class WebRTCManager {
    */
   private async createOfferForViewer(viewerId: string) {
     if (!this.localStream) return;
+    repeatNativeFrame();
 
     const pc = this.createPeerConnection(viewerId, 'sender');
     const key = linkKey('sender', viewerId);
@@ -1021,6 +1042,7 @@ export class WebRTCManager {
    */
   private restartAbr(pc: RTCPeerConnection, key: string, maxBitrate: number) {
     const existingAbr = this.abrControllers.get(key);
+    const startedAt = existingAbr?.startedAtMs() ?? null;
     if (existingAbr) existingAbr.stop();
 
     const monitor = this.monitors.get(key);
@@ -1035,7 +1057,7 @@ export class WebRTCManager {
         message: change.action === 'decrease' ? 'ABR reduziu o bitrate.' : 'ABR aumentou o bitrate.',
         data: { de: change.from, para: change.to, fps: change.fps },
       });
-    });
+    }, startedAt);
     this.abrControllers.set(key, abr);
     monitor?.setSampleListener((sample) => abr.onSample(sample));
   }
@@ -1175,6 +1197,7 @@ export class WebRTCManager {
     });
     monitor.start();
     this.timeline.setViewerCount(this.activeViewerCount());
+    if (role === 'sender') this.syncNativePace();
     this.timeline.peerConnectionCreated(monitor.connectionId);
     if (replaced) {
       this.timeline.reconnected(monitor.connectionId);
@@ -1267,7 +1290,7 @@ export class WebRTCManager {
       console.log(`[WebRTC] Connection state (${key}): ${pc.connectionState}`);
       if (pc.connectionState === 'connected') monitor.markConnected();
       if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        this.closeLink(role, remotePeerId);
+        this.closeLink(role, remotePeerId, 'failed');
         this.onStreamEnd(remotePeerId);
       }
     };
@@ -1345,13 +1368,19 @@ export class WebRTCManager {
     triggerJsonDownload(reportFilename(report.role, report.connectionId), report);
   }
 
-  downloadDiagnosticsByConnection(connectionId: string) {
+  /** Um arquivo com as conexões de envio abertas e as que já fecharam. Sem espectador, `connections` fica vazio. */
+  downloadSenderDiagnostics() {
+    const connections = [];
     for (const monitor of this.monitors.values()) {
-      if (monitor.connectionId !== connectionId || monitor.isStopped) continue;
-      const report = monitor.exportReport();
-      triggerJsonDownload(reportFilename(report.role, report.connectionId), report);
-      return;
+      if (monitor.role !== 'sender' || monitor.isStopped) continue;
+      connections.push(monitor.exportReport());
     }
+    const envelope = buildHostEnvelope({
+      sessionId: this.sessionId,
+      connections,
+      closedConnections: this.closedSenders,
+    });
+    triggerJsonDownload(reportFilename('sender', 'sessao'), envelope);
   }
 
   /** PeerIds conectados, sem o prefixo de papel e sem repetição. */
@@ -1374,6 +1403,10 @@ export class WebRTCManager {
     const senderKey = linkKey('sender', peerId);
     if (this.monitors.has(senderKey) || this.connections.has(senderKey)) return senderKey;
     return null;
+  }
+
+  private syncNativePace() {
+    noteNativeViewers(this.localStream ? this.activeViewerCount() : 0);
   }
 
   private activeViewerCount(): number {
@@ -1422,6 +1455,7 @@ export class WebRTCManager {
     this.bindCaptureTrack(videoTrack, prepared.surface === 'unknown' ? null : prepared.surface);
     this.signal.send({ type: 'start-sharing' });
     this.timeline.transmissionStarted();
+    this.syncNativePace();
     return stream;
   }
 
@@ -1676,29 +1710,43 @@ export class WebRTCManager {
   }
 
   /** Fecha a conexão de um papel específico (`sender` ou `receiver`). */
-  private closeLink(role: LinkRole, peerId: string, cause: 'leave' | 'replace' = 'leave') {
+  private closeLink(role: LinkRole, peerId: string, cause: LinkCloseCause = 'leave') {
     this.closeLinkByKey(linkKey(role, peerId), cause);
   }
 
   /** Fecha os dois papéis de um peer. */
-  private closePeer(peerId: string, cause: 'leave' | 'replace' = 'leave') {
+  private closePeer(peerId: string, cause: LinkCloseCause = 'leave') {
     this.closeLink('receiver', peerId, cause);
     this.closeLink('sender', peerId, cause);
   }
 
-  private closeLinkByKey(key: string, cause: 'leave' | 'replace' = 'leave') {
+  private closeLinkByKey(key: string, cause: LinkCloseCause = 'leave') {
     const parsed = parseLinkKey(key);
     const monitor = this.monitors.get(key);
     const pc = this.connections.get(key);
     this.connections.delete(key);
     if (monitor) {
+      const archived = monitor.role === 'sender' ? monitor.exportReport() : null;
+      const closedAt = archived ? this.timeline.clock() : null;
       this.encoderProbes.delete(monitor.connectionId);
       monitor.stop();
       this.monitors.delete(key);
-      if (cause === 'leave') this.timeline.setViewerCount(this.activeViewerCount());
+      const countsAsLeave = cause === 'leave' || cause === 'failed';
+      if (countsAsLeave) {
+        this.timeline.setViewerCount(this.activeViewerCount());
+        if (parsed?.role === 'sender') this.syncNativePace();
+      }
       this.timeline.connectionClosed(monitor.connectionId);
-      if (cause === 'leave' && monitor.role === 'sender') {
+      if (countsAsLeave && monitor.role === 'sender') {
         this.timeline.viewerDisconnected(monitor.connectionId);
+      }
+      if (archived && closedAt !== null) {
+        archived.timeline = this.timeline.snapshot();
+        this.closedSenders = retainClosedSender(this.closedSenders, {
+          closedAt,
+          reason: archivedCloseReason(cause),
+          report: archived,
+        });
       }
     }
     if (pc) {
@@ -1959,6 +2007,7 @@ export class WebRTCManager {
     this.relayAnnouncements.delete(peerId);
     this.relayChannels.delete(peerId);
     this.uplinkCaps.delete(peerId);
+    this.uplinkAppliedAt.delete(peerId);
     this.closeFanout(peerId);
   }
 
@@ -1975,21 +2024,37 @@ export class WebRTCManager {
     return BITRATE_MAP[this.currentConfig.resolution] || 8_000_000;
   }
 
+  /** Maior `availableOutgoingBitrate` das conexões de quem transmite. null se nenhuma mediu. */
+  private measuredOutgoingBitrate(): number | null {
+    let best: number | null = null;
+    for (const peerId of this.senderPeerIds()) {
+      const value = this.monitors.get(linkKey('sender', peerId))?.getSnapshot()?.sample.network.availableOutgoingBitrate;
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) continue;
+      best = best === null ? value : Math.max(best, value);
+    }
+    return best;
+  }
+
   /** Desktop divide o teto entre as conexões diretas. Web e Safari ficam no teto da resolução. */
   private uplinkCap(peerId: string): number {
     const base = this.baseUplink();
     if (!isTauriDesktop()) return base;
     if (relayTargetIds(this.relayPlan).includes(peerId)) return base;
     const directs = directSenderIds(this.senderPeerIds(), this.relayPlan);
-    return directBitrateCeiling(base, Math.max(1, directs.length));
+    return directBitrateCeiling(base, Math.max(1, directs.length), this.measuredOutgoingBitrate());
   }
 
   private applyUplinkCaps() {
     if (!isTauriDesktop()) return;
+    const now = Date.now();
     for (const peerId of this.senderPeerIds()) {
       const cap = this.uplinkCap(peerId);
-      if (this.uplinkCaps.get(peerId) === cap) continue;
+      const previous = this.uplinkCaps.get(peerId);
+      const appliedAt = this.uplinkAppliedAt.get(peerId);
+      const elapsed = appliedAt === undefined ? null : now - appliedAt;
+      if (!shouldRefreshUplinkCap(previous, cap, elapsed)) continue;
       this.uplinkCaps.set(peerId, cap);
+      this.uplinkAppliedAt.set(peerId, now);
       const key = linkKey('sender', peerId);
       const pc = this.connections.get(key);
       if (!pc) continue;

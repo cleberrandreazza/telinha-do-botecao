@@ -25,8 +25,8 @@ export { selectNetwork, classifyRoute } from './ice.ts';
 export { buildSample, emptyCounters, reportsFrom } from './parse.ts';
 export { classifyDiagnosis, diagnosisSummary } from './classify.ts';
 export { detectEvents } from './events.ts';
-export { AdaptiveBitrateController, evaluateAbr, initialAbrState, outboundFpsForAbr, senderMinBitrate } from './abr.ts';
-export type { AbrChange, AbrDecision, AbrState } from './abr.ts';
+export { AdaptiveBitrateController, evaluateAbr, initialAbrState, measuredLinkBitrate, outboundFpsForAbr, senderMinBitrate } from './abr.ts';
+export type { AbrChange, AbrDecision, AbrSignal, AbrState } from './abr.ts';
 export { PlaybackMonitor } from './playback.ts';
 export type { PlaybackVideo } from './playback.ts';
 export {
@@ -39,8 +39,8 @@ export {
   effectiveResolution,
   buildChart,
 } from './format.ts';
-export { buildReport, triggerJsonDownload, reportFilename, statsExportFilename, sanitize, parseBrowser } from './export.ts';
-export type { DiagnosticReport } from './export.ts';
+export { CLOSED_SENDER_LIMIT, DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, retainClosedSender, triggerJsonDownload, reportFilename, statsExportFilename, sanitize, parseBrowser, reportPlatform, reportAppVersion } from './export.ts';
+export type { ClosedSenderConnection, DiagnosticReport, HostDiagnosticsEnvelope, SenderCloseReason } from './export.ts';
 export {
   readCaptureProbe,
   readEncoderEncoding,

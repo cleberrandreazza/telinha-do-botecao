@@ -41,13 +41,41 @@ export interface EncodedFrame {
   timestamp?: number;
 }
 
-export function directBitrateCeiling(baseBitrate: number, directConnections: number): number {
+export function directBitrateCeiling(
+  baseBitrate: number,
+  directConnections: number,
+  measuredBitrate: number | null = null,
+): number {
   if (!Number.isFinite(baseBitrate) || baseBitrate <= 0) return 0;
   const count = Number.isFinite(directConnections) ? Math.floor(directConnections) : 1;
-  if (count <= 1) return Math.floor(baseBitrate);
+  const base = Math.floor(baseBitrate);
+  if (count <= 1) return base;
   const shared = Math.floor(baseBitrate / count);
   const floor = Math.floor(baseBitrate * MIN_DIRECT_BITRATE_RATIO);
-  return Math.max(shared, floor);
+  const divided = Math.max(shared, floor);
+  if (measuredBitrate == null || !Number.isFinite(measuredBitrate) || measuredBitrate <= 0) return divided;
+  // A cota da banda medida é o piso da divisão. O teto da resolução continua valendo.
+  const allowed = Math.floor(measuredBitrate / count);
+  return Math.min(base, Math.max(divided, allowed));
+}
+
+const UPLINK_CAP_MIN_DELTA = 0.2;
+const UPLINK_CAP_MIN_INTERVAL_MS = 10_000;
+
+/**
+ * Um teto novo só entra se a diferença passar de 20% e já tiverem passado 10 s
+ * desde a última aplicação. Sem teto anterior, aplica na hora.
+ */
+export function shouldRefreshUplinkCap(
+  previous: number | undefined,
+  next: number,
+  elapsedMs: number | null,
+): boolean {
+  if (previous === undefined || !Number.isFinite(previous) || previous <= 0) return true;
+  if (!Number.isFinite(next) || next < 0) return false;
+  if (Math.abs(next - previous) / previous <= UPLINK_CAP_MIN_DELTA) return false;
+  if (elapsedMs !== null && elapsedMs < UPLINK_CAP_MIN_INTERVAL_MS) return false;
+  return true;
 }
 
 export function gamingModeForFrameRate(frameRate: number): boolean {

@@ -27,7 +27,7 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-0. **Branch `fix/captura-carga`** (1–2 dias): corrigir os dois bugs que bloqueiam o merge (ver "Status" abaixo), rodar `cargo check` no Windows e fazer o merge. Ela já adianta parte das fases 0c, 1b e 2.
+0. **Branch `fix/captura-carga`** (1–2 dias): os bugs de confirmação e de troca de fonte e a espiral do ABR já foram corrigidos. Faltam o `MinimumUpdateInterval`, a prioridade normal das threads, o pacote do host com as conexões fechadas e o `cargo check` (ver "Status" abaixo). Depois, merge e a próxima rodada de medição (ver "Medições").
 1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
@@ -68,32 +68,69 @@ O que mudou em relação à ordem anterior:
 - **Fase 1 dividida em 1a e 1b**: o encoder é rápido e de alto impacto; a captura dá mais trabalho.
 - **3 ou 3b primeiro passa a ser decisão por dado**, não por plano.
 
-## Status: branch `fix/captura-carga` (commit `a687f2d`, ainda sem merge)
+## Status: branch `fix/captura-carga` (commits `a687f2d`, `4810d81`, `48ca598`, ainda sem merge)
 
-Avaliada em 29/11. Web: `npm test` (212/212) e `npm run build` passaram. Rust: `cargo check` não foi rodado fora do Windows (a dependência `ring` exige MSVC); rodar no Windows antes do merge.
+Revisada em 30/11. A branch roda no app (`appVersion` 0.1.7 nos relatórios); `cargo check` continua a confirmar no Windows antes do merge.
 
 O que a branch já entrega (vale quando entrar na `main`):
 
-- Flags do WebView2 contra a desaceleração da janela coberta pelo jogo (`--disable-background-timer-throttling`, `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding`), mantendo as flags padrão do Tauri. Não estava no roadmap e é uma das correções mais importantes para jogo.
-- Fase 0c: ABR mantém o teto com FPS 0 sem limitação de banda (`capture-stall`), `compositionLeadSec` em segundos, ultrawide limitado a uma caixa 16:9 (2560×1080 → 1920×810 em 1080p).
-- Fase 1b (parcial): confirmação da página espera no máximo 1 quadro (antes 250 ms), quadro pendente trocado pelo mais novo, 2 buffers.
-- Fase 2 (parcial): contadores `nativePipeline` no relatório (`arrived`, descartes por motivo, `sent`, `ackWaitMs`, `drawMs`, `repeatedFrames`, `reopened`), com `docs/diagnostics.md` atualizado.
-- Extras: 4 FPS quando ninguém assiste, captura reabre se o WGC fechar com a janela viva, threads de captura com prioridade acima do normal, teste de desempenho do empacotamento no Rust (só em `--release`).
+- Flags do WebView2 contra a desaceleração da janela coberta pelo jogo (`--disable-background-timer-throttling`, `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding`), mantendo as flags padrão do Tauri.
+- **Captura (fase 1b, parcial):** confirmação com número de sequência e no máximo 1 quadro sem confirmação; quadro pendente trocado pelo mais novo; 2 buffers; repetição do último quadro só depois de 2× o período (66 ms a 30 FPS); ultrawide limitado a uma caixa 16:9.
+- **ABR (fase 0c):** `capture-stall` (FPS 0 sem banda limitada mantém o teto); `bandwidth` só conta como rede quando a banda medida (`availableOutgoingBitrate`, ou `targetBitrate`) está abaixo de 90% do teto aplicado; carência de 12 s no início da conexão; subida comparada com 90% do `sourceFps` (ou 75% do alvo sem ele); divisão do teto entre espectadores limitada pela banda medida (`directBitrateCeiling`), com no mínimo 10 s e 20% de diferença entre trocas.
+- **Diagnóstico e relatório (fases 0c, 2 e R1, parcial):** `compositionLeadSec` em segundos; `schemaVersion`, `platform`, `appVersion`; host exporta um pacote com todas as conexões de envio; `encoderImplementation`, `powerEfficientEncoder`, `decoderImplementation`; `nativePipeline` acumulado e série `nativePipelineDelta` por segundo (com `sentFps` real).
+- Extras: 4 FPS quando ninguém assiste, captura reabre se o WGC fechar com a janela viva, teste de desempenho do empacotamento no Rust.
 
-Bloqueiam o merge:
+Resolvido nesta rodada:
 
-- [ ] **Confirmação fora de sincronia** (`capture.rs`, `video_socket`): quando a confirmação passa do tempo (33 ms), o byte atrasado é lido como confirmação do quadro seguinte. Cada estouro adianta o Rust em um quadro, e sob carga quadros de 8 MB se acumulam no WebSocket do WebView2 (atraso e memória crescentes). Sintoma: `ackWaitMs` cai enquanto `drawMs` sobe. Correção: número de sequência no cabeçalho do quadro, a página devolve o número, e no máximo 1 ou 2 quadros sem confirmação, sem depender de tempo.
-- [ ] **Troca de fonte apaga a sessão nova** (`nativePipeline.ts`): no `switchScreenShare`, a sessão nova abre antes de a track antiga parar (`webrtc.ts:644`), e o `shutdown` antigo chama `closeNativePipeline()`, que zera o estado global da sessão nova (relatório com `nativePipeline: null`, repetição e ritmo por espectador param). Correção: `closeNativePipeline(id)` só limpa se `id === sessionId`, e chamar `syncNativePace()` depois da troca.
+- [x] **Confirmação fora de sincronia** (`capture.rs`, `video_socket`): número de sequência no cabeçalho. Confirmado nos dados: `droppedInflight` 0, `ackWaitMs` ~8–10 ms, `drawMs` < 1 ms.
+- [x] **Troca de fonte apaga a sessão nova** (`nativePipeline.ts`). Ainda sem medição com troca de fonte.
+- [x] **Quadros repetidos inflam o FPS**: repetição a 2× o período e `sentFps` real; `docs/diagnostics.md` registra que, no app, o `sourceFps` inclui repetições.
+- [x] **Espiral do ABR** (ver "Medições"): corrigida; quem assiste passou de 2,7–3,9 Mbps para ~4,7 Mbps em 1080p.
+
+Pendente antes do merge:
+
+- [ ] **`MinimumUpdateIntervalSettings` no período do FPS** (`capture.rs`, `start_live`, ainda `Default`). Os dados mostram o Windows entregando ~54 quadros/s mesmo sem espectador (ritmo de 4 FPS) e ~27/s descartados por ritmo: o WGC copia na GPU todo quadro da tela e o app joga metade fora. Só ligar a captura custou ~7% de FPS no Superposition.
+- [ ] **Threads de captura em prioridade normal** (hoje `THREAD_PRIORITY_ABOVE_NORMAL`), atrás de uma constante para comparar as duas.
+- [ ] **Pacote do host com as conexões que fecharam:** hoje o histórico some quando a conexão fecha, e um pacote exportado depois que os espectadores saem vem com `connections: []`. Guardar o último relatório de cada conexão fechada, com hora e motivo.
 - [ ] `cargo check` no Windows.
 
-Ajustar logo depois do merge:
+Ajustar depois do merge:
 
-- [ ] **Quadros repetidos inflam o FPS e podem engasgar**: o timer repete o último quadro quando nenhum quadro real chega em 33 ms. Com variação normal de chegada, entra repetição logo antes do quadro real, e `sourceFps`/`encodedFps` mostram ~30 mesmo com o jogo entregando 20. Isso esconde o problema do ABR em vez de corrigi-lo. Repetir só depois de ~2× o período (66 ms), gravar o FPS real (Δ`sent` por segundo) e registrar em `docs/diagnostics.md` que, no app, o `sourceFps` inclui repetições.
-- [ ] Contadores `nativePipeline` por amostra no `history`, não só a foto final acumulada.
-- [ ] 3 buffers em vez de 2, para o "mais novo vence" valer sempre (hoje, com os dois em uso, o quadro novo cai em `droppedPool`).
-- [ ] Ultrawide agora sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.
+- [ ] 3 buffers em vez de 2, para o "mais novo vence" valer sempre.
+- [ ] Ultrawide sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.
+- [ ] Mensagens de commit descritivas (o `48ca598` está como "commit").
 
-Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (fase 0), linha de base, relay desligado (fase 0b), ABR que não sobe com ~25 FPS e `bandwidth` no início da conexão (fase 0c), `availableOutgoingBitrate` fixo em 300000 em quem assiste.
+Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (fase 0), relay desligado (fase 0b), `availableOutgoingBitrate` fixo em 300000 em quem assiste, campos novos nos relatórios de quem assiste pelo site (o site da Vercel roda a `main`).
+
+## Medições
+
+### 29/11 · Delta Force, tela cheia 1920×1080, 2 espectadores, antes da correção do ABR
+
+- Rede ótima: direto UDP, perda 0, RTT 22–37 ms, `availableOutgoingBitrate` ~11,7 Mbps.
+- **Espiral do ABR:** com o teto dividido entre 2 espectadores (4 Mbps), o Chromium reportou `bandwidth` pelo próprio `maxBitrate`, o ABR tratou como congestionamento e desceu 4 → 2,8 → 1,96 → 1,37 → 1,0 Mbps (piso). Quem assistia ficou ~7 min em 480–540p a ~1 Mbps.
+- **Captura:** `sentFps` ~8 com o jogo rodando, com repetições dominando (24.400 repetidos contra 17.293 reais no total). A página não era o gargalo (`ackWaitMs` 9,5 ms, `drawMs` 0,7 ms): o WGC entregava poucos quadros e em rajadas, provavelmente com a GPU saturada pelo jogo.
+- Relato: queda forte de FPS no jogo com a live ligada.
+
+### 30/11 · Unigine Superposition 1080p Medium (RTX 3070 Ti, Ryzen 9 7950X3D), espectadores: celular e robôs no GitHub Actions
+
+| Cenário | FPS médio | 1% low | vs. sem o app |
+|---|---|---|---|
+| Sem o app | 168,3 | 123,1 | referência |
+| App, 0 espectadores | 156,6 | 115,8 | −7% / −6% |
+| 2 espectadores, antes da correção do ABR | 152,5 | 100,4 | −9% / −18% |
+| 2 espectadores, depois da correção do ABR | 151,6 | 91,5 | −10% / −26% |
+
+| Quem assiste | Antes (robô + celular) | Depois (2 robôs) |
+|---|---|---|
+| Bitrate mediano | 2,7 e 3,9 Mbps | 4,7 Mbps |
+| FPS mediano | 26 | 28 |
+| Resolução (p5 → mediana) | 540p → 1080p | 720p → 1080p |
+
+- No host, com o Superposition: ~54 quadros/s chegando do WGC, ~27/s descartados por ritmo, ~27/s reais enviados, repetição mediana 0. Aqui a captura não foi o gargalo.
+- Os espectadores pesam mais no 1% low (engasgos) que na média. O "depois" ficou pior no 1% low porque os encoders voltaram a trabalhar em 1080p e com mais bitrate (CPU 12% → 14%).
+- Ressalvas: uma rodada por cenário; a rodada "sem o app" registrou outro modo de apresentação ("Windowed or Borderless" contra "Fullscreen Optimized") e sensores de GPU estranhos, então repetir a referência; faltaram 1 espectador e o limite de 60 FPS; o Superposition quase não usa CPU, então subestima o custo dos encoders VP9.
+
+Próxima rodada: depois do `MinimumUpdateInterval`, duas rodadas por cenário (sem o app, 0, 1 e 2 espectadores, 2 com limite de 60 FPS), exportando o host antes de os robôs saírem; depois Delta Force sem o app e com 2 espectadores, em tela cheia e em janela sem borda.
 
 ## Web e desktop: tratamentos diferentes
 
@@ -191,10 +228,11 @@ O que os dados mostraram:
 
 Tarefas:
 
-- [ ] `abr.ts`: medir o "FPS bom" contra o FPS que a fonte entrega (`sourceFps`), não contra o alvo configurado. Alternativa: limite de aumento em ~75%.
-- [ ] `abr.ts`: ignorar `bandwidth` nos primeiros ~10 s de cada conexão (estimativa de banda ainda subindo).
+- [x] `abr.ts`: medir o "FPS bom" contra o FPS que a fonte entrega (`sourceFps`), não contra o alvo configurado. Alternativa: limite de aumento em ~75%. *(branch `fix/captura-carga`, falta merge)*
+- [x] `abr.ts`: ignorar `bandwidth` nos primeiros ~10 s de cada conexão (estimativa de banda ainda subindo). *(branch `fix/captura-carga`: 12 s, falta merge)*
+- [x] `abr.ts`: só tratar `bandwidth` como rede quando a banda medida estiver abaixo do teto aplicado. O Chromium reporta `bandwidth` também pelo próprio `maxBitrate`, e o ABR descia em espiral até o piso (Delta Force, 29/11: 4 → 1 Mbps com 11,7 Mbps disponíveis). Divisão do teto entre espectadores limitada pela banda medida. *(branch `fix/captura-carga`, falta merge)*
 - [x] `abr.ts`: não contar FPS ~0 como queda quando a fonte (`sourceFps`) também parou. *(branch `fix/captura-carga`: `capture-stall`, falta merge)*
-- [ ] Atualizar `docs/diagnostics.md` com as regras novas do ABR e os testes em `diagnostics.test.ts`.
+- [x] Atualizar `docs/diagnostics.md` com as regras novas do ABR e os testes em `diagnostics.test.ts`. *(branch `fix/captura-carga`, falta merge)*
 - [x] Teto de bitrate pelos pixels reais da captura (ultrawide ganha proporcionalmente) ou limitar também a largura. *(branch `fix/captura-carga`: caixa 16:9 no app, falta merge; na web continua aberto)*
 - [x] `playback.ts:247`: `leadSeconds` subtrai valores em ms e compara com `0.05` s. Converter para segundos. *(branch `fix/captura-carga`, falta merge)*
 - [ ] Em quem assiste, `availableOutgoingBitrate` aparece fixo em 300000 (padrão do lado receptor). Deixar `null`, como manda `docs/diagnostics.md`.
@@ -292,7 +330,7 @@ Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chega
 
 ### R1. Formato do relatório
 
-- [ ] `schemaVersion` em todo relatório.
+- [x] `schemaVersion` em todo relatório. *(branch `fix/captura-carga`: pacote do host; quem assiste pelo site ainda no formato antigo)*
 - [ ] Campos estáticos uma única vez no cabeçalho; histórico em colunas (`{ timestamp: [...], decodedFps: [...] }`); gzip antes do envio. Hoje são ~6 MB para 20 min porque cada amostra repete `audio`, `captureFormat` e a negociação.
 - [ ] Bloco `summary` calculado no cliente, com as mesmas fórmulas para todos: FPS p5/p50, tempo por resolução, trocas de resolução, keyframes sem PLI, congelamentos, bitrate por minuto, distribuição de `qualityLimitationReason`, estado do ABR.
 - [ ] Três camadas: resumo por minuto da sessão inteira (hoje só ficam as últimas 600 amostras), detalhe dos últimos 5 a 10 min e janelas de ±30 s em volta de cada incidente.

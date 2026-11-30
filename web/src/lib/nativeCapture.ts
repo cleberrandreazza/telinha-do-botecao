@@ -1,5 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { createFrameDrawer } from './nativeFrameSurface.ts';
+import {
+  bindNativeRepeat,
+  closeNativePipeline,
+  currentRepeatHoldMs,
+  noteDraw,
+  noteRepeat,
+  openNativePipeline,
+  recordNativeCaptureStats,
+} from './nativePipeline.ts';
 import type { StreamConfig } from './webrtc';
 
 export interface CaptureSource {
@@ -147,23 +156,65 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
 
   const videoLink = connectSocket(session.videoUrl);
   const videoSocket = videoLink.socket;
+  openNativePipeline(session.sessionId);
+  let lastRealAt = 0;
+  const requestVideoFrame = () => {
+    const requester = videoTrack as CanvasCaptureMediaStreamTrack;
+    if (typeof requester.requestFrame === 'function') requester.requestFrame();
+  };
   const draw = (bytes: Uint8Array) => {
+    const frame = readRgbaFrame(bytes);
+    if (!frame) return;
     try {
-      const frame = readRgbaFrame(bytes);
-      if (!frame) return;
+      const started = performance.now();
       surface.draw(frame.width, frame.height, frame.pixels);
-      const requester = videoTrack as CanvasCaptureMediaStreamTrack;
-      if (typeof requester.requestFrame === 'function') requester.requestFrame();
+      noteDraw(performance.now() - started);
+      lastRealAt = performance.now();
+      requestVideoFrame();
     } finally {
-      if (videoSocket.readyState === WebSocket.OPEN) videoSocket.send(new Uint8Array([1]));
+      if (videoSocket.readyState === WebSocket.OPEN) videoSocket.send(frameAckBytes(frame.sequence));
     }
   };
+  const publishLast = () => {
+    if (!surface.repeat()) return;
+    requestVideoFrame();
+    noteRepeat();
+  };
+  bindNativeRepeat(publishLast);
+  const period = Math.max(1000 / fps, 16);
+  const repeatTimer = window.setInterval(() => {
+    const hold = currentRepeatHoldMs(period);
+    if (performance.now() - lastRealAt < hold) return;
+    publishLast();
+  }, period);
+  const statsTimer = window.setInterval(() => {
+    void invoke<RustCaptureStats>('native_capture_stats', { sessionId: session.sessionId })
+      .then((stats) => {
+        recordNativeCaptureStats({
+          readAtMs: stats.readAtMs,
+          arrived: stats.arrived,
+          droppedInflight: stats.droppedInflight,
+          droppedBudget: stats.droppedBudget,
+          droppedPool: stats.droppedPool,
+          sent: stats.sent,
+          ackWaitMs: stats.ackWaitMs,
+          reopened: stats.reopened,
+        });
+      })
+      .catch(() => {});
+  }, 1000);
   videoSocket.addEventListener('message', (event) => {
     const bytes = asBytes(event.data);
     if (bytes) draw(bytes);
-    else if (videoSocket.readyState === WebSocket.OPEN) videoSocket.send(new Uint8Array([1]));
   });
-  await videoLink.opened;
+  try {
+    await videoLink.opened;
+  } catch (error) {
+    window.clearInterval(repeatTimer);
+    window.clearInterval(statsTimer);
+    closeNativePipeline(session.sessionId);
+    throw error;
+  }
 
   let audioCtx: AudioContext | null = null;
   let destination: MediaStreamAudioDestinationNode | null = null;
@@ -189,6 +240,9 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
   const shutdown = () => {
     if (closed) return;
     closed = true;
+    window.clearInterval(repeatTimer);
+    window.clearInterval(statsTimer);
+    closeNativePipeline(session.sessionId);
     try { videoSocket.close(); } catch { /* já fechado */ }
     try { audioSocket?.close(); } catch { /* já fechado */ }
     void audioCtx?.close().catch(() => {});
@@ -211,6 +265,17 @@ async function mountSession(session: SessionInfo, fps: number): Promise<MediaStr
     tracks.push(audioTrack);
   }
   return new MediaStream(tracks);
+}
+
+interface RustCaptureStats {
+  readAtMs: number;
+  arrived: number;
+  droppedInflight: number;
+  droppedBudget: number;
+  droppedPool: number;
+  sent: number;
+  ackWaitMs: number | null;
+  reopened: number;
 }
 
 function connectSocket(url: string): { socket: WebSocket; opened: Promise<void> } {
@@ -273,18 +338,28 @@ async function attachPcm(): Promise<{
   return { context, destination, push };
 }
 
-export function readRgbaFrame(bytes: Uint8Array): { width: number; height: number; pixels: Uint8ClampedArray } | null {
-  if (bytes.byteLength < 8) return null;
+const FRAME_HEADER_BYTES = 12;
+
+export function frameAckBytes(sequence: number): Uint8Array {
+  const ack = new Uint8Array(4);
+  new DataView(ack.buffer).setUint32(0, sequence >>> 0, true);
+  return ack;
+}
+
+export function readRgbaFrame(bytes: Uint8Array): { width: number; height: number; sequence: number; pixels: Uint8ClampedArray } | null {
+  if (bytes.byteLength < FRAME_HEADER_BYTES) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const width = view.getUint32(0, true);
   const height = view.getUint32(4, true);
+  const sequence = view.getUint32(8, true);
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 2 || height < 2) return null;
   const size = width * height * 4;
-  if (bytes.byteLength < 8 + size) return null;
+  if (bytes.byteLength < FRAME_HEADER_BYTES + size) return null;
   return {
     width,
     height,
-    pixels: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 8, size),
+    sequence,
+    pixels: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + FRAME_HEADER_BYTES, size),
   };
 }
 
