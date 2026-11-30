@@ -27,7 +27,7 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-0. **Branch `fix/captura-carga`** (1–2 dias): os bugs de confirmação e de troca de fonte e a espiral do ABR já foram corrigidos. Faltam o `MinimumUpdateInterval`, a prioridade normal das threads, o pacote do host com as conexões fechadas e o `cargo check` (ver "Status" abaixo). Depois, merge e a próxima rodada de medição (ver "Medições").
+0. **Branch `fix/captura-carga`** (1–2 dias): correções de captura, ABR, relatório e interface ociosa feitas e medidas (ver "Status" e "Medições"). Capturar sem espectador caiu de −21% para ~−2% de FPS no jogo; com o jogo limitado a 60 FPS, 2 espectadores não custam nada mensurável. Ordem agora: (1) medir o Delta Force com a branch; (2) folgar o ritmo (26–27 → 30 FPS), `cargo check`, merge na `main` e release desktop quando pedida; (3) fase 1a (H.264 em hardware) para o custo que sobra, o encode na CPU.
 1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
@@ -68,9 +68,9 @@ O que mudou em relação à ordem anterior:
 - **Fase 1 dividida em 1a e 1b**: o encoder é rápido e de alto impacto; a captura dá mais trabalho.
 - **3 ou 3b primeiro passa a ser decisão por dado**, não por plano.
 
-## Status: branch `fix/captura-carga` (commits `a687f2d`, `4810d81`, `48ca598`, ainda sem merge)
+## Status: branch `fix/captura-carga` (commits `a687f2d`, `4810d81`, `48ca598`, `daf698c`, ainda sem merge)
 
-Revisada em 30/11. A branch roda no app (`appVersion` 0.1.7 nos relatórios); `cargo check` continua a confirmar no Windows antes do merge.
+Revisada em 30/11 (segunda rodada). A branch roda no app (`appVersion` 0.1.7 nos relatórios); `cargo check` continua a confirmar no Windows antes do merge.
 
 O que a branch já entrega (vale quando entrar na `main`):
 
@@ -87,18 +87,23 @@ Resolvido nesta rodada:
 - [x] **Quadros repetidos inflam o FPS**: repetição a 2× o período e `sentFps` real; `docs/diagnostics.md` registra que, no app, o `sourceFps` inclui repetições.
 - [x] **Espiral do ABR** (ver "Medições"): corrigida; quem assiste passou de 2,7–3,9 Mbps para ~4,7 Mbps em 1080p.
 
+- [x] **`MinimumUpdateIntervalSettings` no período do FPS** (`daf698c`). Confirmado: o WGC passou de ~54 para ~30 quadros/s e o descarte por ritmo de ~27/s para ~3/s. **Não devolveu FPS ao jogo** (2 espectadores: 151,6 antes e depois); as cópias extras não eram o custo principal.
+- [x] **Threads de captura em prioridade normal**, atrás de uma constante (`daf698c`).
+- [x] **Pacote do host com as conexões que fecharam** (`closedConnections`, com `closedAt`, motivo e relatório completo).
+
 Pendente antes do merge:
 
-- [ ] **`MinimumUpdateIntervalSettings` no período do FPS** (`capture.rs`, `start_live`, ainda `Default`). Os dados mostram o Windows entregando ~54 quadros/s mesmo sem espectador (ritmo de 4 FPS) e ~27/s descartados por ritmo: o WGC copia na GPU todo quadro da tela e o app joga metade fora. Só ligar a captura custou ~7% de FPS no Superposition.
-- [ ] **Threads de captura em prioridade normal** (hoje `THREAD_PRIORITY_ABOVE_NORMAL`), atrás de uma constante para comparar as duas.
-- [ ] **Pacote do host com as conexões que fecharam:** hoje o histórico some quando a conexão fecha, e um pacote exportado depois que os espectadores saem vem com `connections: []`. Guardar o último relatório de cada conexão fechada, com hora e motivo.
-- [ ] `cargo check` no Windows.
+- [ ] **Ritmo ainda descarta ~10% dos quadros bons:** o WGC entrega a cada ~33 ms, mas o `too_early` exige 31 ms desde o último envio; com a variação normal, um quadro que chega em 30 ms cai e o próximo só vem 33 ms depois. Resultado: 26–27 quadros enviados por segundo em vez de 30. Com espectadores, folgar a checagem (ex.: metade do período), já que o WGC faz o ritmo; manter firme só no modo ocioso de 4 FPS.
+- [x] **Interface ociosa atrás do jogo** (`c229cf6`): sem foco ou minimizada, a interface para animações, o `CrtEmptyState` e a prévia local; captura, envio e áudio seguem. Medido: GPU do WebView2 parado de 21,9% para 0,3%; Superposition com o app aberto sem transmitir de 175,6 para **187,1** FPS (referência 186,8), custo zero. Contexto original: o app aberto, sem transmitir, custava ~6% de FPS (teste de isolamento). Parar o que é só visual quando a janela do app não está em foco ou está minimizada (eventos de foco e minimização do Tauri, porque com as flags do WebView2 o `visibilityState` continua `visible`): animações por `requestAnimationFrame` (começando pelo `CrtEmptyState.tsx`), animações CSS contínuas e a prévia local. Captura, envio e áudio não podem desacelerar.
+- [ ] `cargo check` no Windows (a branch já roda no app; confirmar antes do merge).
 
 Ajustar depois do merge:
 
 - [ ] 3 buffers em vez de 2, para o "mais novo vence" valer sempre.
 - [ ] Ultrawide sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.
 - [ ] Mensagens de commit descritivas (o `48ca598` está como "commit").
+- [ ] Robô espectador sair da sala antes de fechar o navegador: hoje as conexões fecham como `failed` em vez de `leave`.
+- [ ] `encoderImplementation`, `powerEfficientEncoder` e `decoderImplementation` vêm `null` no app: o Chromium só expõe esses campos com câmera ou microfone em uso, e a captura nativa não usa `getUserMedia`. O `null` está certo pela regra do `docs/diagnostics.md`. Para saber se o VP9 roda em software, olhar o gráfico "Video Encode" da GPU no Gerenciador de Tarefas durante a live (~0% = encode na CPU); registrar a leitura no relatório como observação manual.
 
 Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (fase 0), relay desligado (fase 0b), `availableOutgoingBitrate` fixo em 300000 em quem assiste, campos novos nos relatórios de quem assiste pelo site (o site da Vercel roda a `main`).
 
@@ -128,9 +133,109 @@ Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (
 
 - No host, com o Superposition: ~54 quadros/s chegando do WGC, ~27/s descartados por ritmo, ~27/s reais enviados, repetição mediana 0. Aqui a captura não foi o gargalo.
 - Os espectadores pesam mais no 1% low (engasgos) que na média. O "depois" ficou pior no 1% low porque os encoders voltaram a trabalhar em 1080p e com mais bitrate (CPU 12% → 14%).
+- **Atenção:** a referência "sem o app" desta rodada (168,3) estava errada; a rodada de 30/11 (segunda) mediu 188,5 com duas rodadas consistentes. Os percentuais acima subestimam o custo.
 - Ressalvas: uma rodada por cenário; a rodada "sem o app" registrou outro modo de apresentação ("Windowed or Borderless" contra "Fullscreen Optimized") e sensores de GPU estranhos, então repetir a referência; faltaram 1 espectador e o limite de 60 FPS; o Superposition quase não usa CPU, então subestima o custo dos encoders VP9.
 
-Próxima rodada: depois do `MinimumUpdateInterval`, duas rodadas por cenário (sem o app, 0, 1 e 2 espectadores, 2 com limite de 60 FPS), exportando o host antes de os robôs saírem; depois Delta Force sem o app e com 2 espectadores, em tela cheia e em janela sem borda.
+### 30/11 · segunda rodada, Superposition 1080p Medium, depois do `MinimumUpdateInterval` (espectadores: robôs no GitHub Actions)
+
+| Cenário | Rodada 1 | Rodada 2 | Média | vs. sem o app |
+|---|---|---|---|---|
+| Sem o app | 189,9 / 151,9 | 187,0 / 148,8 | 188,5 / 150,4 | referência |
+| App, 0 espectadores | 148,6 / 105,1 | 148,0 / 106,2 | 148,3 / 105,7 | **−21% / −30%** |
+| 1 espectador | 151,5 / 100,5 | — | 151,5 / 100,5 | −20% / −33% |
+| 2 espectadores | 151,1 / 92,4 | 152,1 / 91,5 | 151,6 / 92,0 | −20% / −39% |
+
+*(FPS médio / 1% low.)*
+
+| Quem assiste | 1 espectador | 2 espectadores (cada) |
+|---|---|---|
+| Bitrate | 7,6 Mbps | 4,6–4,7 Mbps |
+| Resolução mediana | 1080p | 1080p |
+| FPS mediano | 27 | 26–27 |
+| Congelamentos | 0 | 1–2, curtos (0,2–0,5 s) |
+
+- **O custo está em "só capturar":** −21% na média e −30% no 1% low com 0 espectadores. Os espectadores somam pouco na média e pesam no 1% low (106 → 92).
+- **O `MinimumUpdateInterval` funcionou na captura** (WGC ~30/s, descarte ~3/s) **mas não no FPS do jogo.**
+- CPU: 5,4% sem o app, ~9–10% com 0 espectadores, ~15% com 2.
+- Suspeitos do custo de "só capturar": o app renderizando interface, prévia e animações por trás do jogo (as flags do WebView2 impedem o Windows de desacelerar a janela coberta); o custo inerente do WGC capturando a tela inteira; o áudio do sistema capturado mesmo sem ninguém assistindo.
+- Faltaram: CapFrameX da 2ª rodada com 1 espectador e o cenário com limite de 60 FPS.
+
+### 30/11 · teste de isolamento, Superposition 1080p Medium, 0 espectadores
+
+| Cenário | FPS médio | 1% low | vs. referência |
+|---|---|---|---|
+| Referência, sem o app | 186,8 | 147,7 | — |
+| **A**: app aberto, sem transmitir | 175,6 | 138,9 | **−6% / −6%** |
+| **B**: transmitindo, janela minimizada, com áudio | *sem captura* | | |
+| **C** (04:03): transmitindo, minimizado, sem áudio | 155,1 | 112,5 | −17% / −24% |
+| **C** (04:07): mesmo cenário | 165,2 | 121,3 | −12% / −18% |
+| **D**: OBS, "Captura de tela" (WGC) com prévia, sem gravar | 148,1 | 103,2 | **−21% / −30%** |
+| *Segunda rodada: app, 0 espectadores, janela visível, com áudio* | *148,3* | *105,7* | *−21% / −30%* |
+
+- **O OBS custa o mesmo que a Telinha** (−21% / −30%). A captura nativa não é pior que a do OBS: boa parte do custo é do Windows capturando a tela com a GPU no limite. O tempo de GPU por quadro do jogo sobe de 5,15 ms para 5,3–5,6 ms com captura.
+- **O app aberto, sem capturar nada, custa ~6%.** Causa provável: as flags do WebView2 impedem o Windows de desacelerar a janela coberta, e a interface continua desenhando atrás do jogo (suspeito concreto: `CrtEmptyState.tsx`, animado por `requestAnimationFrame`).
+- **Minimizar e tirar o áudio ajuda:** C entre −12% e −17%, contra −21% com a janela visível e áudio. Sem o B não dá para separar janela de áudio.
+- Estimativa grosseira dos −21%: ~6 pontos do app parado, 5–9 da janela visível e/ou do áudio, ~8–10 da captura em si (o que o OBS também paga).
+- **A2, depois da correção da interface ociosa:** app aberto sem transmitir com **187,1 / 149,5**, igual à referência (186,8 / 147,7). Os ~6% do app parado sumiram. GPU dos processos do WebView2 sem foco: 21,9% → 0,3%.
+- Lacunas: o CapFrameX da pasta `b` é cópia exata do da pasta `a`; as duas capturas de `c` divergem (155 e 165) e uma delas pode ser o B ou uma repetição. Confirmar.
+
+### 30/11 · terceira rodada, depois da correção da interface ociosa (Superposition 1080p Medium)
+
+**B: transmitindo, 0 espectadores, minimizado, com áudio**
+
+| | FPS médio | 1% low | vs. referência |
+|---|---|---|---|
+| Referência, sem o app | 186,8 | 147,7 | — |
+| Antes da correção (app capturando, 0 espectadores) | 148,3 | 105,7 | −21% / −30% |
+| **B, depois da correção** | **183,3** | **137,8** | **−2% / −7%** |
+
+**F: FPS do jogo limitado, 2 espectadores (robôs no GitHub Actions)**
+
+| Limite | Cenário | FPS médio | 1% low | GPU | CPU |
+|---|---|---|---|---|---|
+| 120 | sem o app (2 rodadas) | 117,7 / 117,8 | 100,2 / 99,5 | 66% | 4,5% |
+| 120 | 2 espectadores (2 rodadas) | 117,7 / 118,3 | 81,6 / 91,9 | 73–75% | 12–14% |
+| 60 | sem o app (2 rodadas) | 59,1 / 59,5 | 49,1 / 49,6 | 61% | 3,5% |
+| 60 | 2 espectadores (2 rodadas) | 59,3 / 59,7 | 49,5 / 49,2 | 67–73% | 10–12% |
+
+Quem assistiu (F): 1080p na maior parte do tempo, 27–29 FPS, 4,2–4,8 Mbps cada, perda 0, 0–3 congelamentos curtos (até 0,65 s somados).
+
+- **A maior parte dos −21% de "só capturar" era a interface do app** (prévia local na taxa do monitor e animações atrás do jogo), não a captura do Windows: depois da correção, capturar com 0 espectadores custa ~2% na média. O OBS também perdia ~21% por desenhar a prévia dele.
+- **Com o jogo limitado a 60 FPS, a live com 2 espectadores não tem custo mensurável.** A 120 FPS a média se mantém, mas o 1% low cai 8–18%: a GPU ainda tem folga (~75%) e a CPU sobe de 4,5% para 12–14%, o custo dos dois encoders VP9 por software.
+- **O custo que sobra é o encode na CPU.** Em jogo que usa muita CPU (Delta Force) deve pesar mais. É o argumento para a fase 1a (H.264 em hardware).
+- **Orientação para quem transmite, já válida:** limitar o FPS do jogo (60 a 120) deixa a live praticamente sem custo nesta máquina.
+- Ruído: o 0,1% low fica em ~16–34 em quase todas as rodadas, inclusive sem o app (transições de cena do Superposition); não usar para comparar.
+- Faltou o cenário E (captura da janela do jogo); perdeu prioridade.
+
+### 30/11 · Delta Force com a branch corrigida (tela cheia 1920×1080, preset Custom, V-sync desligado, 2 espectadores robôs)
+
+| Cenário | FPS médio | 1% low | CPU | GPU |
+|---|---|---|---|---|
+| "Sem limite" (220 pelo painel da NVIDIA), sem o app | 224,1 / 224,6 | 185,1 / 210,7 | 15–16% | 72–73% |
+| "Sem limite", 2 espectadores | 217,8 / 214,3 | **123,1 / 130,2** | **26%** | 84–93% |
+| Limite 120, sem o app | 119,0 / 119,0 | 88,8 / 88,3 | 10% | 40–41% |
+| Limite 120, 2 espectadores | 118,9 / 118,9 | **79,5 / 78,2** | **19–20%** | 46–47% |
+
+| Quem assistiu | Limite 120 | "Sem limite" |
+|---|---|---|
+| Quadros reais enviados (host) | ~27–28/s | **~21–22/s** |
+| Bitrate por espectador | ~3,85 Mbps | ~3,8–3,9 Mbps |
+| FPS mediano | 27–28 | 21–22 |
+| Resolução (p5 → mediana) | 360–540p → 1080p | 360–540p → 1080p |
+| Congelamentos | 1–3, até 0,8 s | 1–2, até 0,55 s |
+
+- **"Video Encode" da GPU em 0% durante a live** (Gerenciador de Tarefas): o VP9 codifica na CPU. O encoder de hardware não é usado.
+- **No Delta Force o custo da live é CPU, não GPU.** Com limite de 120 a média fica intacta, o 1% low cai ~11% e a CPU quase dobra (10% → ~19,5%), com a GPU em ~46%. Os dois encoders VP9 levam ~10,5 ms por quadro cada.
+- **Sem limite, os dois lados perdem:** o 1% low cai ~35% (~198 → ~127), a CPU vai a 26%, e a captura entrega só ~21–22 quadros reais por segundo, então quem assiste recebe ~21 FPS em vez de ~28.
+- **Banda por espectador apertada:** ~8,7–9 Mbps medidos por conexão, ~3,9 Mbps por espectador. Com o movimento rápido do Delta Force, isso não sustenta 1080p: nos trechos agitados o encoder desce para 360–540p.
+- **Orientação para quem transmite:** limitar o FPS do jogo com folga (aqui, 120 manteve a média e entregou ~28 FPS a quem assiste). Usar um limitador só, de preferência o do jogo; para jogar e transmitir, um limite abaixo do que o PC sustenta (ex.: 144–165 nesta máquina) deve deixar folga para os encoders. Nos testes, manter sempre o mesmo limitador e valor.
+- O PC tem duas GPUs (RTX 3070 Ti e a Radeon integrada do Ryzen): ideia para a fase 1a/3, estudar o encode em hardware na integrada para deixar a RTX ao jogo.
+
+### Próxima medição
+
+1. Depois da fase 1a, repetir o Delta Force (limite 120 e sem limite, 2 espectadores) e o F a 120 FPS no Superposition, medindo **os dois lados**: 1% low e CPU de quem transmite; resolução, bitrate e QP de quem assiste.
+2. Opcional: Delta Force com limite de 144 ou 165, para achar o ponto em que a live deixa de custar.
+3. Sem prioridade: cenário E (Telinha capturando a janela do jogo em janela sem borda).
 
 ## Web e desktop: tratamentos diferentes
 
@@ -387,6 +492,8 @@ Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chega
 ## Fase 1: ganhos rápidos a 30 FPS, sem mudar a arquitetura (sprint 3, 1 a 2 semanas)
 
 **1a. Encoder** (primeiro, alto impacto e pouco código):
+
+> Condição medida no Delta Force (30/11): o VP9 roda na CPU ("Video Encode" em 0%), e é ele que derruba o 1% low de quem transmite. Mas cada espectador já recebe só ~3,9 Mbps, e com o **mesmo bitrate** o H.264 do NVENC costuma ter imagem pior que o VP9 por software. A 1a só vale se for **medida dos dois lados**: 1% low e CPU de quem transmite, e resolução, bitrate e QP de quem assiste. O que resolve os dois lados de uma vez é um encode só para todos (fase 3).
 
 - [ ] Preferir **H.264** no desktop (`screenShare.ts:159`, `orderVideoCodecs`). Conferir no painel se `encoderImplementation` é de hardware (MediaFoundation) e não `libvpx`.
 - [ ] `degradationPreference = 'maintain-resolution'` no desktop a 30 FPS (`webrtc.ts:57`): em 30 FPS a prioridade é nitidez.
