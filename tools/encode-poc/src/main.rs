@@ -10,11 +10,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use convert::Gpu;
+use convert::{Converted, Gpu};
 use encode::{Encoder, FrameAction};
 use schedule::{
-    bitrate_close_enough, help_text, next_boundary, parse_cli, vbv_bits, BoundaryKind, Cli,
-    RunConfig, MEASURE_SECS,
+    bitrate_close_enough, help_text, next_boundary, parse_cli, vbv_bits, BoundaryKind, BytesStats,
+    Cli, RunConfig, Stage, MEASURE_SECS, REPEATED_SMALL_BYTES,
 };
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
@@ -34,6 +34,7 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(15);
 static STOP: AtomicBool = AtomicBool::new(false);
 
 struct Session {
+    stage: Stage,
     boot: Mutex<Boot>,
     boot_cv: Condvar,
     latest: Mutex<Option<Published>>,
@@ -46,6 +47,7 @@ enum Boot {
     Failed(String),
 }
 
+#[derive(Clone)]
 struct Published {
     seq: u64,
     slot: usize,
@@ -53,6 +55,7 @@ struct Published {
     height: u32,
     capture_ms: f64,
     convert_ms: f64,
+    wait_ms: f64,
     color_limited: bool,
 }
 
@@ -106,8 +109,15 @@ fn run() -> Result<(), String> {
     let license = encode::ensure_lgpl()?;
     eprintln!("[encode-poc] licenca ffmpeg: {license}");
     eprintln!(
-        "[encode-poc] segundos={} vbv_ms={} saida={OUTPUT}",
-        config.seconds, config.vbv_ms
+        "[encode-poc] etapa={} segundos={} vbv_ms={} saida={}",
+        config.stage.name(),
+        config.seconds,
+        config.vbv_ms,
+        if config.stage == Stage::Full {
+            OUTPUT
+        } else {
+            "nenhuma"
+        }
     );
     unsafe {
         if SetConsoleCtrlHandler(Some(ctrl_handler), true).is_err() {
@@ -116,6 +126,7 @@ fn run() -> Result<(), String> {
     }
 
     let session = Arc::new(Session {
+        stage: config.stage,
         boot: Mutex::new(Boot::Pending),
         boot_cv: Condvar::new(),
         latest: Mutex::new(None),
@@ -235,7 +246,20 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             .map(|previous| elapsed_ms(previous.elapsed()))
             .unwrap_or_else(|| elapsed_ms(self.started.elapsed()));
         self.last_arrival = Some(now);
-        let converted = match self.gpu.convert(frame) {
+        let converted = if self.session.stage == Stage::Capture {
+            // Só recebe o quadro: nada de GPU, e a textura volta ao pool ao sair daqui.
+            Ok(Converted {
+                slot: 0,
+                width: frame.width(),
+                height: frame.height(),
+                convert_ms: 0.0,
+                wait_ms: 0.0,
+                color_limited: false,
+            })
+        } else {
+            self.gpu.convert(frame)
+        };
+        let converted = match converted {
             Ok(converted) => converted,
             Err(err) => {
                 *self.session.fatal.lock().expect("fatal") = Some(err.clone());
@@ -252,6 +276,7 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             height: converted.height,
             capture_ms,
             convert_ms: converted.convert_ms,
+            wait_ms: converted.wait_ms,
             color_limited: converted.color_limited,
         });
         Ok(())
@@ -263,8 +288,118 @@ impl GraphicsCaptureApiHandler for CaptureApp {
     }
 }
 
+fn latest(session: &Session) -> Option<Published> {
+    session.latest.lock().expect("latest").clone()
+}
+
+/// Etapas `captura` e `conversao`: o mesmo relógio de 30 quadros por segundo e o
+/// mesmo log do modo completo, sem encoder e sem arquivo.
+fn observe_loop(session: &Session, gpu: &Gpu, config: RunConfig) -> Result<(), String> {
+    let duration = Duration::from_secs(config.seconds);
+    let wait_started = Instant::now();
+    let mut next_tick = Instant::now();
+    let mut recording_started: Option<Instant> = None;
+    let mut last_seq = 0u64;
+    let mut seen = 0u64;
+    let mut sampled = 0u64;
+    let mut sums = [0f64; 3];
+    let mut arrived = 0u64;
+    let convert = config.stage == Stage::Convert;
+
+    loop {
+        if STOP.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(err) = session.fatal.lock().expect("fatal").clone() {
+            return Err(err);
+        }
+        if let Some(start) = recording_started {
+            if start.elapsed() >= duration {
+                break;
+            }
+        } else if wait_started.elapsed() > FIRST_FRAME_WAIT {
+            return Err("a captura não entregou um quadro".into());
+        }
+        sleep_until(next_tick);
+        next_tick += FRAME_PERIOD;
+        if next_tick < Instant::now() {
+            next_tick = Instant::now();
+        }
+        let Some(published) = latest(session) else {
+            continue;
+        };
+        if recording_started.is_none() {
+            recording_started = Some(Instant::now());
+            eprintln!(
+                "[encode-poc] captura={}x{} etapa={} espera={}",
+                published.width,
+                published.height,
+                config.stage.name(),
+                if convert { gpu.wait_mode() } else { "nenhuma" },
+            );
+        }
+        arrived = published.seq;
+        let fresh = published.seq != last_seq;
+        last_seq = published.seq;
+        seen += 1;
+        if fresh {
+            sampled += 1;
+            sums[0] += published.capture_ms;
+            sums[1] += published.convert_ms;
+            sums[2] += published.wait_ms;
+        }
+        let tail = if !convert {
+            String::new()
+        } else if fresh {
+            format!(
+                " conversao_ms={:.2} espera_ms={:.2}",
+                published.convert_ms, published.wait_ms
+            )
+        } else {
+            " conversao_ms=0.00 espera_ms=0.00".to_string()
+        };
+        let capture_ms = if fresh { published.capture_ms } else { 0.0 };
+        eprintln!(
+            "[encode-poc] quadro={seen} {} captura_ms={capture_ms:.2}{tail}",
+            if fresh { "novo" } else { "repetido" },
+        );
+    }
+
+    let sampled = sampled.max(1) as f64;
+    eprintln!(
+        "[encode-poc] resumo etapa={} quadros_capturados={arrived} captura_ms_medio={:.2}{}",
+        config.stage.name(),
+        sums[0] / sampled,
+        if convert {
+            format!(
+                " conversao_ms_medio={:.2} espera_ms_medio={:.2}",
+                sums[1] / sampled,
+                sums[2] / sampled
+            )
+        } else {
+            String::new()
+        }
+    );
+    if convert {
+        print_wait_summary(gpu);
+    }
+    Ok(())
+}
+
+fn print_wait_summary(gpu: &Gpu) {
+    let stats = gpu.wait_stats();
+    eprintln!(
+        "[encode-poc] resumo espera modo={} esperas={} acima_de_2ms={} max_ms={:.2}",
+        stats.mode, stats.total, stats.slow, stats.max_ms
+    );
+}
+
 fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
     let gpu = wait_gpu(&session)?;
+    if config.stage != Stage::Full {
+        return observe_loop(&session, &gpu, config);
+    }
+    let mut stats = BytesStats::default();
     let mut encoder: Option<Encoder> = None;
     let mut logged_color = false;
     let mut next_tick = Instant::now();
@@ -297,21 +432,7 @@ fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
             next_tick = Instant::now();
         }
 
-        let published = session
-            .latest
-            .lock()
-            .expect("latest")
-            .as_ref()
-            .map(|item| Published {
-                seq: item.seq,
-                slot: item.slot,
-                width: item.width,
-                height: item.height,
-                capture_ms: item.capture_ms,
-                convert_ms: item.convert_ms,
-                color_limited: item.color_limited,
-            });
-        let Some(published) = published else {
+        let Some(published) = latest(&session) else {
             continue;
         };
 
@@ -326,8 +447,11 @@ fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
             )?;
             let vbv = vbv_bits(schedule::BITRATE_HIGH, config.vbv_ms)?;
             eprintln!(
-                "[encode-poc] encoder={} contexto=0x{:x} tamanho={}x{} vbv_ms={} vbv_bits={} bitrate={}Mbps",
+                "[encode-poc] encoder={} rc={} maxrate={}Mbps qp_min={} contexto=0x{:x} tamanho={}x{} vbv_ms={} vbv_bits={} bitrate={}Mbps",
                 opened.name(),
+                encode::rate_control(opened.name()),
+                mbps_i(schedule::BITRATE_HIGH),
+                encode::qp_floor(opened.name()).map_or_else(|| "padrao".to_string(), |qp| qp.to_string()),
                 opened.context_ptr(),
                 published.width,
                 published.height,
@@ -433,13 +557,18 @@ fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
         let fresh = published.seq != last_seq;
         last_seq = published.seq;
         frame_index += 1;
-        let (capture_ms, convert_ms) = if fresh {
-            (published.capture_ms, published.convert_ms)
+        stats.record(fresh, encoded.key, encoded.bytes);
+        let (capture_ms, convert_ms, wait_ms) = if fresh {
+            (
+                published.capture_ms,
+                published.convert_ms,
+                published.wait_ms,
+            )
         } else {
-            (0.0, 0.0)
+            (0.0, 0.0, 0.0)
         };
         eprintln!(
-            "[encode-poc] quadro={frame_index} {} captura_ms={capture_ms:.2} conversao_ms={convert_ms:.2} encode_ms={:.2} bytes={} key={}",
+            "[encode-poc] quadro={frame_index} {} captura_ms={capture_ms:.2} conversao_ms={convert_ms:.2} espera_ms={wait_ms:.2} encode_ms={:.2} bytes={} key={}",
             if fresh { "novo" } else { "repetido" },
             encoded.encode_ms,
             encoded.bytes,
@@ -470,8 +599,33 @@ fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
     if let Some(open) = watch.take() {
         print_watch(open);
     }
+    print_wait_summary(&gpu);
+    print_bytes_summary(&stats);
     eprintln!("[encode-poc] arquivo {OUTPUT}");
     Ok(())
+}
+
+/// Sem enchimento, o quadro repetido (tela parada) cabe em poucas centenas de bytes.
+/// Um CBR que enche o buffer deixaria cada um perto de bitrate/30 (25 KB a 6 Mbps).
+fn print_bytes_summary(stats: &BytesStats) {
+    let fresh = stats
+        .fresh_mean()
+        .map_or_else(|| "-".to_string(), |mean| format!("{mean:.0}"));
+    let (repeated, verdict) = match stats.repeated_mean() {
+        Some(mean) => (
+            format!("{mean:.0}"),
+            if mean < REPEATED_SMALL_BYTES {
+                "sim"
+            } else {
+                "não"
+            },
+        ),
+        None => ("-".to_string(), "sem_amostra"),
+    };
+    eprintln!(
+        "[encode-poc] resumo bytes novo_medio={fresh} repetido_medio={repeated} repetido_max={} repetidos={} novos={} keyframes={} repetido_poucos_bytes={verdict} limite={REPEATED_SMALL_BYTES:.0}",
+        stats.repeated_max, stats.repeated_count, stats.fresh_count, stats.keyframes,
+    );
 }
 
 fn print_probe(probe: Pending, key: bool, context: usize, vbv_ms: u64, had_packet: bool) {

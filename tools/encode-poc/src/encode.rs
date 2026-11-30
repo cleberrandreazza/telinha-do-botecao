@@ -556,6 +556,9 @@ fn open_context(
         (*ctx).sample_aspect_ratio = ffi::AVRational { num: 1, den: 1 };
         (*ctx).gop_size = GOP;
         (*ctx).max_b_frames = 0;
+        if let Some(floor) = qp_floor(name) {
+            (*ctx).qmin = floor;
+        }
         (*ctx).profile = ffi::AV_PROFILE_H264_HIGH;
         (*ctx).color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
         (*ctx).color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
@@ -591,18 +594,39 @@ fn apply_rate(ctx: *mut ffi::AVCodecContext, bitrate: i64, vbv_ms: u64) -> Resul
     Ok(())
 }
 
+/// Piso de QP do NVENC. Só o VBR não basta. Medido com a tela parada, o CBR enchia
+/// cada quadro repetido com 25 000 bytes (6 Mbps / 30 / 8), e o VBR sem piso baixava
+/// o QP até refinar a imagem parada: cerca de 6 700 bytes por quadro. Com o piso
+/// abaixo o quadro repetido fica perto de 140 bytes. Em movimento o QP fica bem acima do piso,
+/// então ele não limita a qualidade. Só vale para o NVENC; AMF e QSV não foram medidos.
+pub fn qp_floor(name: &str) -> Option<i32> {
+    (name == "h264_nvenc").then_some(24)
+}
+
+/// Modo de controle de taxa de cada encoder. VBR com `rc_max_rate` igual ao alvo
+/// (ver `apply_rate`): o teto é o mesmo do CBR, mas tela parada não gera dados de
+/// enchimento para fechar o bitrate. No QSV o FFmpeg escolhe o modo sozinho pelo
+/// `bit_rate` e pelo `rc_max_rate`, então não há opção a trocar.
+pub fn rate_control(name: &str) -> &'static str {
+    match name {
+        "h264_nvenc" => "vbr",
+        "h264_amf" => "vbr_peak",
+        _ => "padrao",
+    }
+}
+
 fn encoder_options(ctx: *mut ffi::AVCodecContext, name: &str) -> Result<(), String> {
     let required: &[(&str, &str)] = match name {
         "h264_nvenc" => &[
             ("preset", "p4"),
             ("tune", "ull"),
-            ("rc", "cbr"),
+            ("rc", rate_control(name)),
             ("forced-idr", "1"),
         ],
         "h264_amf" => &[
             ("usage", "ultralowlatency"),
             ("quality", "balanced"),
-            ("rc", "cbr"),
+            ("rc", rate_control(name)),
         ],
         "h264_qsv" => &[
             ("preset", "medium"),

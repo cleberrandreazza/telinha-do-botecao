@@ -13,10 +13,49 @@ pub const BITRATE_LOW: i64 = 3_000_000;
 /// Relativo ao alvo. 3,0 Mbps aceita de 1,65 a 4,35 Mbps.
 pub const BITRATE_TOLERANCE: f64 = 0.45;
 
+/// Acima disso a espera pela GPU entra na contagem do log.
+pub const WAIT_SLOW_MS: f64 = 2.0;
+/// Média de bytes de um quadro repetido (não keyframe) abaixo da qual não há enchimento.
+/// 10% do orçamento por quadro a 6 Mbps (25 000 bytes).
+pub const REPEATED_SMALL_BYTES: f64 = 2_500.0;
+
+/// Até onde o pipeline roda. Serve para medir no jogo o custo de cada parte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Só recebe os quadros do WGC e os descarta.
+    Capture,
+    /// Captura e converte para NV12 na GPU; descarta o resultado.
+    Convert,
+    /// Captura, converte, codifica e grava.
+    Full,
+}
+
+impl Stage {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "captura" => Ok(Self::Capture),
+            "conversao" => Ok(Self::Convert),
+            "completo" => Ok(Self::Full),
+            other => Err(format!(
+                "--etapa aceita captura, conversao ou completo, recebeu {other}"
+            )),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Capture => "captura",
+            Self::Convert => "conversao",
+            Self::Full => "completo",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunConfig {
     pub seconds: u64,
     pub vbv_ms: u64,
+    pub stage: Stage,
 }
 
 impl Default for RunConfig {
@@ -24,8 +63,48 @@ impl Default for RunConfig {
         Self {
             seconds: 30,
             vbv_ms: 1000,
+            stage: Stage::Full,
         }
     }
+}
+
+/// Bytes por quadro, separando quadro novo de repetido. Keyframes ficam de fora:
+/// o primeiro IDR pesa muito mais que qualquer P e esconderia o enchimento.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BytesStats {
+    pub fresh_count: u64,
+    pub fresh_bytes: u64,
+    pub repeated_count: u64,
+    pub repeated_bytes: u64,
+    pub repeated_max: u64,
+    pub keyframes: u64,
+}
+
+impl BytesStats {
+    pub fn record(&mut self, fresh: bool, key: bool, bytes: u64) {
+        if key {
+            self.keyframes += 1;
+        } else if fresh {
+            self.fresh_count += 1;
+            self.fresh_bytes += bytes;
+        } else {
+            self.repeated_count += 1;
+            self.repeated_bytes += bytes;
+            self.repeated_max = self.repeated_max.max(bytes);
+        }
+    }
+
+    pub fn fresh_mean(&self) -> Option<f64> {
+        mean(self.fresh_bytes, self.fresh_count)
+    }
+
+    pub fn repeated_mean(&self) -> Option<f64> {
+        mean(self.repeated_bytes, self.repeated_count)
+    }
+}
+
+fn mean(sum: u64, count: u64) -> Option<f64> {
+    (count > 0).then(|| sum as f64 / count as f64)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,9 +138,12 @@ where
             "--vbv-ms" => {
                 config.vbv_ms = parse_positive(next_value(&mut args, "--vbv-ms")?, "--vbv-ms")?;
             }
+            "--etapa" => {
+                config.stage = Stage::parse(&next_value(&mut args, "--etapa")?)?;
+            }
             other => {
                 return Err(format!(
-                    "argumento desconhecido: {other}. Use --segundos N e --vbv-ms N."
+                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N e --etapa captura|conversao|completo."
                 ));
             }
         }
@@ -90,11 +172,13 @@ fn parse_positive(value: String, flag: &str) -> Result<u64, String> {
 }
 
 pub fn help_text() -> &'static str {
-    "encode-poc [--segundos N] [--vbv-ms N]\n\
+    "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo]\n\
      \n\
      Grava saida.h264 a partir do monitor primário.\n\
      --segundos N   duração a partir do primeiro quadro (padrão 30). O ciclo de fronteiras se repete.\n\
-     --vbv-ms N      buffer VBV em milissegundos (padrão 1000).\n"
+     --vbv-ms N      buffer VBV em milissegundos (padrão 1000).\n\
+     --etapa E      captura: só recebe os quadros do WGC. conversao: converte para NV12 e descarta.\n\
+                    completo: converte, codifica e grava (padrão). Só o completo grava arquivo.\n"
 }
 
 /// Bits do VBV. O `AVCodecContext.rc_buffer_size` do FFmpeg é em bits.
@@ -268,6 +352,42 @@ mod tests {
         assert!(parse_cli(["--segundos", "0"]).is_err());
         assert!(parse_cli(["--vbv-ms"]).is_err());
         assert!(matches!(parse_cli(["--help"]), Ok(Cli::Help)));
+    }
+
+    #[test]
+    fn stage_defaults_to_full_and_reads_the_three_names() {
+        let Cli::Run(config) = parse_cli(std::iter::empty::<&str>()).unwrap() else {
+            panic!("sem argumentos grava");
+        };
+        assert_eq!(config.stage, Stage::Full);
+        for (text, stage) in [
+            ("captura", Stage::Capture),
+            ("conversao", Stage::Convert),
+            ("completo", Stage::Full),
+        ] {
+            let Cli::Run(config) = parse_cli(["--etapa", text]).unwrap() else {
+                panic!("deveria rodar");
+            };
+            assert_eq!(config.stage, stage);
+            assert_eq!(stage.name(), text);
+        }
+        assert!(parse_cli(["--etapa", "encode"]).is_err());
+        assert!(parse_cli(["--etapa"]).is_err());
+    }
+
+    #[test]
+    fn bytes_stats_split_fresh_repeated_and_skip_keyframes() {
+        let mut stats = BytesStats::default();
+        assert_eq!(stats.repeated_mean(), None);
+        stats.record(true, true, 90_000);
+        stats.record(true, false, 20_000);
+        stats.record(true, false, 10_000);
+        stats.record(false, false, 300);
+        stats.record(false, false, 100);
+        assert_eq!(stats.keyframes, 1);
+        assert_eq!(stats.fresh_mean(), Some(15_000.0));
+        assert_eq!(stats.repeated_mean(), Some(200.0));
+        assert_eq!(stats.repeated_max, 300);
     }
 
     #[test]

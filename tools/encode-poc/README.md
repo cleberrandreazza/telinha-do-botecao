@@ -21,9 +21,42 @@ A cada 10 s, enquanto ainda couber na gravação, a fronteira alterna:
 cargo run --release --manifest-path tools/encode-poc/Cargo.toml -- --segundos 150 --vbv-ms 200
 ```
 
+Uma etapa só, por exemplo: `... -- --segundos 150 --etapa conversao`.
+
 O `150` cobre uma medição do CapFrameX. Ctrl+C fecha o encoder com flush.
 
-Cada quadro imprime `captura_ms` (intervalo desde o quadro anterior do WGC), `conversao_ms` (blit até o query da GPU) e `encode_ms` (cópia para a textura do encoder, `send_frame` e `receive_packet`).
+Cada quadro imprime `captura_ms` (intervalo desde o quadro anterior do WGC), `conversao_ms` (do blit até a GPU terminar), `espera_ms` (só a espera pela GPU, parte de `conversao_ms`) e `encode_ms` (cópia para a textura do encoder, `send_frame` e `receive_packet`).
+
+## Medir cada etapa no jogo
+
+`--etapa captura|conversao|completo` (padrão `completo`) corta o pipeline para achar de onde vem o custo de GPU:
+
+- `captura`: só recebe os quadros do WGC e os descarta. Sem blit, sem encoder, sem arquivo.
+- `conversao`: captura e converte para NV12 na GPU, e descarta o resultado. Sem encoder e sem arquivo.
+- `completo`: captura, converte, codifica e grava `saida.h264`, com as fronteiras de 10 s.
+
+Rode as três com o mesmo `--segundos` e compare o uso da GPU e o tempo de GPU por quadro do jogo no CapFrameX. A diferença entre `captura` e `conversao` é o custo do blit; entre `conversao` e `completo`, o do encode. Ao fim, `resumo etapa=…` traz o total de quadros capturados e as médias de `captura_ms`, `conversao_ms` e `espera_ms` (só dos quadros novos).
+
+## Espera pela GPU
+
+O WGC só pode ter a textura devolvida depois que a GPU terminou de lê-la. A espera não consulta mais um `ID3D11Query` em laço com a trava do contexto presa:
+
+- Com D3D11.4 (`ID3D11Fence`): `Signal` depois do blit e `SetEventOnCompletion` num evento do Windows. A thread dorme em `WaitForSingleObject`, **fora** da trava e sem tocar no contexto. Foi o caminho usado nas medições (`modo=fence`).
+- Sem D3D11.4: `ID3D11Query` lido com `D3D11_ASYNC_GETDATA_DONOTFLUSH`, uma consulta por vez (a trava só cobre cada `GetData`) e uma pausa de 250 µs entre elas.
+
+Não há `Flush` por quadro. Ao fim, `resumo espera modo=… esperas=N acima_de_2ms=M max_ms=X` diz quantas esperas passaram de 2 ms.
+
+O `GetData` antigo comparava o resultado com `DXGI_ERROR_WAS_STILL_DRAWING`, mas o D3D11 devolve `S_FALSE` para “ainda não terminou”, e o wrapper do `windows` trata `S_FALSE` como sucesso. Pelo código, aquele laço saía na primeira chamada sem esperar nada (só o primeiro `GetData` descarregava a fila). Isso não foi medido à parte. O caminho com query lê o HRESULT cru pela vtable para distinguir `S_OK` de `S_FALSE`.
+
+## Sem enchimento
+
+O CBR do NVENC fechava o bitrate com dados de enchimento: com a tela parada, cada quadro repetido saía com 25 000 bytes (6 Mbps ÷ 30 ÷ 8). Agora o NVENC usa `rc=vbr` com `maxrate` igual ao alvo (o AMF usa `vbr_peak`) e piso de QP 24 (`qp_min=24` na abertura). O QSV não foi trocado: o FFmpeg escolhe o modo pelo `bit_rate` e pelo `rc_max_rate`.
+
+O piso é necessário. Só com VBR, o NVENC baixava o QP e passava a refinar a imagem parada: cerca de 6 700 bytes por quadro repetido. Com o piso, ficam perto de 140 bytes.
+
+O log confirma no fim: `resumo bytes novo_medio=… repetido_medio=… repetido_max=… repetido_poucos_bytes=sim|não`. Keyframes ficam fora da média. “Poucos” é média abaixo de 2 500 bytes.
+
+A checagem `troca=funcionou` compara o bitrate medido com o alvo. Em VBR, com a tela parada, o bitrate medido fica bem abaixo do alvo e a troca pode sair `falhou` sem que o reconfigure tenha falhado. Rode as fronteiras com movimento na tela.
 
 ## Compilar no Windows
 

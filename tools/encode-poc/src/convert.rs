@@ -1,18 +1,22 @@
 //! BGRA da captura para NV12 na GPU, com o mesmo encaixe 16:9 do app.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::lock_api::RawMutex as RawMutexApi;
 use parking_lot::{Mutex, RawMutex};
 use windows::core::Interface;
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, RECT, S_FALSE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Query, ID3D11Resource,
-    ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoContext1, ID3D11VideoDevice,
-    ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
-    ID3D11VideoProcessorOutputView, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC,
+    ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence,
+    ID3D11Multithread, ID3D11Query, ID3D11Resource, ID3D11Texture2D, ID3D11VideoContext,
+    ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView, D3D11_ASYNC_GETDATA_DONOTFLUSH,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_FENCE_FLAG_NONE, D3D11_QUERY_DESC,
+    D3D11_QUERY_EVENT, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
     D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT, D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
@@ -23,10 +27,15 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
-use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_capture::frame::Frame;
 
-use crate::schedule::{self, TARGET_HEIGHT};
+use crate::schedule::{self, TARGET_HEIGHT, WAIT_SLOW_MS};
+
+/// Limite para a GPU terminar um blit. Passou disso, o quadro é erro.
+const WAIT_LIMIT: Duration = Duration::from_millis(500);
+/// Intervalo entre consultas do query (só no caminho sem fence).
+const QUERY_POLL: Duration = Duration::from_micros(250);
 
 /// Trava o immediate context. O FFmpeg usa as mesmas funções no device D3D11VA.
 pub struct GpuLock<'a>(&'a RawMutex);
@@ -51,8 +60,58 @@ pub struct Gpu {
     video_device: ID3D11VideoDevice,
     video_context: ID3D11VideoContext,
     video_context1: Option<ID3D11VideoContext1>,
-    query: ID3D11Query,
+    done: DoneSignal,
+    waits: WaitCounters,
     state: Mutex<Option<Converter>>,
+}
+
+/// Como saber que a GPU terminou o blit sem esvaziar a fila a cada consulta.
+enum DoneSignal {
+    /// ID3D11Fence (D3D11.4): `Signal` na fila e evento do Windows para dormir.
+    Fence(FenceSignal),
+    /// ID3D11Query de evento, lido com `D3D11_ASYNC_GETDATA_DONOTFLUSH`.
+    Query(ID3D11Query),
+}
+
+struct FenceSignal {
+    fence: ID3D11Fence,
+    context: ID3D11DeviceContext4,
+    event: EventHandle,
+    last: AtomicU64,
+}
+
+/// O handle é do processo todo; o Windows aceita usá-lo de qualquer thread.
+struct EventHandle(HANDLE);
+
+unsafe impl Send for EventHandle {}
+unsafe impl Sync for EventHandle {}
+
+impl Drop for EventHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// O que o quadro precisa esperar, devolvido enquanto a trava ainda está presa.
+enum Ticket {
+    Fence,
+    Query,
+}
+
+#[derive(Default)]
+struct WaitCounters {
+    total: AtomicU64,
+    slow: AtomicU64,
+    max_micros: AtomicU64,
+}
+
+/// Resumo da espera pela GPU, para o log final.
+#[derive(Debug, Clone, Copy)]
+pub struct WaitStats {
+    pub mode: &'static str,
+    pub total: u64,
+    pub slow: u64,
+    pub max_ms: f64,
 }
 
 struct Converter {
@@ -73,7 +132,10 @@ pub struct Converted {
     pub slot: usize,
     pub width: u32,
     pub height: u32,
+    /// Do início do blit até a GPU terminar (inclui a espera).
     pub convert_ms: f64,
+    /// Só a espera pela GPU, fora da trava do contexto.
+    pub wait_ms: f64,
     pub color_limited: bool,
 }
 
@@ -93,7 +155,13 @@ impl Gpu {
             .cast()
             .map_err(|err| format!("ID3D11VideoContext indisponível: {err}"))?;
         let video_context1 = context.cast::<ID3D11VideoContext1>().ok();
-        let query = create_event_query(device)?;
+        let done = match create_fence(device, context) {
+            Ok(fence) => DoneSignal::Fence(fence),
+            Err(reason) => {
+                eprintln!("[encode-poc] sem ID3D11Fence ({reason}); espera por query DONOTFLUSH");
+                DoneSignal::Query(create_event_query(device)?)
+            }
+        };
 
         Ok(Self {
             lock: Arc::new(RawMutex::INIT),
@@ -102,9 +170,26 @@ impl Gpu {
             video_device,
             video_context,
             video_context1,
-            query,
+            done,
+            waits: WaitCounters::default(),
             state: Mutex::new(None),
         })
+    }
+
+    pub fn wait_mode(&self) -> &'static str {
+        match self.done {
+            DoneSignal::Fence(_) => "fence",
+            DoneSignal::Query(_) => "query_donotflush",
+        }
+    }
+
+    pub fn wait_stats(&self) -> WaitStats {
+        WaitStats {
+            mode: self.wait_mode(),
+            total: self.waits.total.load(Ordering::Relaxed),
+            slow: self.waits.slow.load(Ordering::Relaxed),
+            max_ms: self.waits.max_micros.load(Ordering::Relaxed) as f64 / 1000.0,
+        }
     }
 
     pub fn device(&self) -> &ID3D11Device {
@@ -116,6 +201,8 @@ impl Gpu {
     }
 
     /// Converte o quadro do WGC e espera a GPU antes de devolver a textura ao pool.
+    /// A trava do contexto só fica presa para enfileirar o blit e o sinal. A espera
+    /// roda fora dela, para o encoder e o WGC não ficarem parados atrás desta thread.
     pub fn convert(&self, frame: &Frame) -> Result<Converted, String> {
         let desc = frame.desc();
         if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
@@ -133,48 +220,136 @@ impl Gpu {
             return Err("quadro pequeno demais".into());
         }
 
-        let _gpu = GpuLock::new(&self.lock);
-        let started = Instant::now();
-        let mut state = self.state.lock();
-        let converter = self.converter_for(&mut state, src_width, src_height)?;
-        let slot = converter.write;
-        let input = match create_input_view(
-            &self.video_device,
-            &converter.enumerator,
-            frame.as_raw_texture(),
-        ) {
-            Ok(view) => view,
-            Err(_) => {
-                let fallback =
-                    fallback_texture(&mut converter.fallback, &self.device, src_width, src_height)?;
-                let source: ID3D11Resource = frame
-                    .as_raw_texture()
-                    .cast()
-                    .map_err(|err| format!("textura do WGC como ID3D11Resource: {err}"))?;
-                let destination: ID3D11Resource = fallback.cast().map_err(|err| {
-                    format!("textura BGRA intermediária como ID3D11Resource: {err}")
-                })?;
-                unsafe { self.context.CopyResource(&destination, &source) };
-                create_input_view(&self.video_device, &converter.enumerator, &fallback)
-                    .map_err(|err| format!("a textura BGRA não entrou no video processor: {err}"))?
-            }
+        let (mut converted, ticket, started) = {
+            let _gpu = GpuLock::new(&self.lock);
+            let started = Instant::now();
+            let mut state = self.state.lock();
+            let converter = self.converter_for(&mut state, src_width, src_height)?;
+            let slot = converter.write;
+            let input = match create_input_view(
+                &self.video_device,
+                &converter.enumerator,
+                frame.as_raw_texture(),
+            ) {
+                Ok(view) => view,
+                Err(_) => {
+                    let fallback = fallback_texture(
+                        &mut converter.fallback,
+                        &self.device,
+                        src_width,
+                        src_height,
+                    )?;
+                    let source: ID3D11Resource = frame
+                        .as_raw_texture()
+                        .cast()
+                        .map_err(|err| format!("textura do WGC como ID3D11Resource: {err}"))?;
+                    let destination: ID3D11Resource = fallback.cast().map_err(|err| {
+                        format!("textura BGRA intermediária como ID3D11Resource: {err}")
+                    })?;
+                    unsafe { self.context.CopyResource(&destination, &source) };
+                    create_input_view(&self.video_device, &converter.enumerator, &fallback)
+                        .map_err(|err| {
+                            format!("a textura BGRA não entrou no video processor: {err}")
+                        })?
+                }
+            };
+            blit(
+                &self.video_context,
+                &converter.processor,
+                &converter.outputs[slot],
+                input,
+            )?;
+            let ticket = self.mark_done()?;
+            converter.write ^= 1;
+            let converted = Converted {
+                slot,
+                width: converter.dst_width,
+                height: converter.dst_height,
+                convert_ms: 0.0,
+                wait_ms: 0.0,
+                color_limited: converter.color_limited,
+            };
+            (converted, ticket, started)
         };
-        blit(
-            &self.video_context,
-            &converter.processor,
-            &converter.outputs[slot],
-            input,
-        )?;
-        wait_query(&self.context, &self.query)?;
-        converter.write ^= 1;
-        let converted = Converted {
-            slot,
-            width: converter.dst_width,
-            height: converter.dst_height,
-            convert_ms: elapsed_ms(started),
-            color_limited: converter.color_limited,
-        };
+        converted.wait_ms = self.wait_done(ticket)?;
+        converted.convert_ms = elapsed_ms(started);
         Ok(converted)
+    }
+
+    /// Enfileira o marcador depois do blit. Chamar com a trava presa.
+    fn mark_done(&self) -> Result<Ticket, String> {
+        match &self.done {
+            DoneSignal::Fence(signal) => {
+                let value = signal.last.fetch_add(1, Ordering::Relaxed) + 1;
+                unsafe {
+                    signal
+                        .context
+                        .Signal(&signal.fence, value)
+                        .map_err(|err| format!("ID3D11DeviceContext4::Signal: {err}"))?;
+                    signal
+                        .fence
+                        .SetEventOnCompletion(value, signal.event.0)
+                        .map_err(|err| format!("ID3D11Fence::SetEventOnCompletion: {err}"))?;
+                }
+                Ok(Ticket::Fence)
+            }
+            DoneSignal::Query(query) => {
+                unsafe { self.context.End(query) };
+                Ok(Ticket::Query)
+            }
+        }
+    }
+
+    /// Espera o marcador sem trava e sem Flush. Devolve os milissegundos gastos.
+    fn wait_done(&self, ticket: Ticket) -> Result<f64, String> {
+        let started = Instant::now();
+        match (&self.done, ticket) {
+            (DoneSignal::Fence(signal), Ticket::Fence) => wait_fence(signal, started)?,
+            (DoneSignal::Query(query), Ticket::Query) => {
+                self.wait_query(query, started)?;
+            }
+            _ => return Err("o marcador não combina com o modo de espera".into()),
+        }
+        let waited = started.elapsed();
+        self.waits.total.fetch_add(1, Ordering::Relaxed);
+        if elapsed_ms(started) > WAIT_SLOW_MS {
+            self.waits.slow.fetch_add(1, Ordering::Relaxed);
+        }
+        self.waits
+            .max_micros
+            .fetch_max(waited.as_micros() as u64, Ordering::Relaxed);
+        Ok(waited.as_secs_f64() * 1000.0)
+    }
+
+    /// `DONOTFLUSH` e uma pausa curta entre consultas. A trava só prende cada GetData.
+    fn wait_query(&self, query: &ID3D11Query, started: Instant) -> Result<(), String> {
+        loop {
+            let mut done = 0u32;
+            // O wrapper do windows-rs devolve `Result<()>` e trata S_FALSE ("ainda não
+            // terminou") como sucesso. Por isso a chamada vai direto pela vtable.
+            let hr = {
+                let _gpu = GpuLock::new(&self.lock);
+                unsafe {
+                    (Interface::vtable(&self.context).GetData)(
+                        Interface::as_raw(&self.context),
+                        Interface::as_raw(query),
+                        (&mut done as *mut u32).cast(),
+                        std::mem::size_of::<u32>() as u32,
+                        D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+                    )
+                }
+            };
+            if hr == S_OK {
+                return Ok(());
+            }
+            if hr != S_FALSE {
+                return Err(format!("GetData: {}", windows::core::Error::from(hr)));
+            }
+            if started.elapsed() > WAIT_LIMIT {
+                return Err("o video processor não terminou em 500 ms".into());
+            }
+            std::thread::sleep(QUERY_POLL);
+        }
     }
 
     /// Copia o NV12 do slot para a textura do pool do FFmpeg. O caller não segura a trava.
@@ -475,29 +650,45 @@ fn blit(
     result.map_err(|err| format!("VideoProcessorBlt: {err}"))
 }
 
-fn wait_query(context: &ID3D11DeviceContext, query: &ID3D11Query) -> Result<(), String> {
-    unsafe { context.End(query) };
-    let started = Instant::now();
-    loop {
-        let mut done = 0u32;
-        match unsafe {
-            context.GetData(
-                query,
-                Some((&mut done as *mut u32).cast()),
-                std::mem::size_of::<u32>() as u32,
-                0,
-            )
-        } {
-            Ok(()) => return Ok(()),
-            Err(err) if err.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
-                if started.elapsed() > Duration::from_millis(500) {
-                    return Err("o video processor não terminou em 500 ms".into());
-                }
-                std::thread::yield_now();
-            }
-            Err(err) => return Err(format!("GetData: {err}")),
+/// Dorme no evento da fence. Não toca no contexto, então não há trava nem Flush.
+fn wait_fence(signal: &FenceSignal, started: Instant) -> Result<(), String> {
+    let slice = WAIT_SLOW_MS as u32;
+    let mut result = unsafe { WaitForSingleObject(signal.event.0, slice) };
+    while result == WAIT_TIMEOUT {
+        if started.elapsed() > WAIT_LIMIT {
+            return Err("o video processor não terminou em 500 ms".into());
         }
+        result = unsafe { WaitForSingleObject(signal.event.0, 10) };
     }
+    if result == WAIT_OBJECT_0 {
+        Ok(())
+    } else {
+        Err(format!("WaitForSingleObject devolveu {}", result.0))
+    }
+}
+
+fn create_fence(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+) -> Result<FenceSignal, String> {
+    let device5: ID3D11Device5 = device
+        .cast()
+        .map_err(|err| format!("ID3D11Device5 indisponível: {err}"))?;
+    let context4: ID3D11DeviceContext4 = context
+        .cast()
+        .map_err(|err| format!("ID3D11DeviceContext4 indisponível: {err}"))?;
+    let mut fence: Option<ID3D11Fence> = None;
+    unsafe { device5.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence) }
+        .map_err(|err| format!("CreateFence: {err}"))?;
+    let fence = fence.ok_or("CreateFence devolveu vazio")?;
+    let event = unsafe { CreateEventW(None, false, false, windows::core::PCWSTR::null()) }
+        .map_err(|err| format!("CreateEventW: {err}"))?;
+    Ok(FenceSignal {
+        fence,
+        context: context4,
+        event: EventHandle(event),
+        last: AtomicU64::new(0),
+    })
 }
 
 fn elapsed_ms(started: Instant) -> f64 {
