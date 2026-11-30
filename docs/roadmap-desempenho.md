@@ -27,7 +27,7 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-0. **Branch `fix/captura-carga`: concluída e publicada na v0.1.8** (captura, ABR, relatório e interface ociosa; capturar sem espectador caiu de −21% para ~−2% de FPS no jogo). Pendências que seguiram para a `main`: folgar o ritmo com espectadores (26–27 → 30 FPS reais) e os ajustes de "depois do merge" (3 buffers, escala melhor no ultrawide, robô saindo da sala antes de fechar). Licença decidida (MIT). Próximo: a prova de conceito da fase 3 já roda e supera a Telinha no Delta Force (ver Medições, 30/11); falta explicar o custo de GPU da captura e depois ir para a 3.2.
+0. **Branch `fix/captura-carga`: concluída e publicada na v0.1.8** (captura, ABR, relatório e interface ociosa; capturar sem espectador caiu de −21% para ~−2% de FPS no jogo). Pendências que seguiram para a `main`: folgar o ritmo com espectadores (26–27 → 30 FPS reais) e os ajustes de "depois do merge" (3 buffers, escala melhor no ultrawide, robô saindo da sala antes de fechar). Licença decidida (MIT). Próximo: a prova de conceito da fase 3 já roda e supera a Telinha no Delta Force (ver Medições, 30/11); o custo de GPU da captura foi explicado (é do WGC, igual ao do app). Próximo: 3.2.
 1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
@@ -256,6 +256,24 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 - Achado sobre o app: `frame.buffer()` do `windows-capture` **cria uma textura staging nova a cada quadro aceito** (ver fase 1b).
 
 **Próxima rodada:** no **Superposition** 1080p Medium, modo Game, câmera parada no mesmo ponto, limite de 120 pelo painel da NVIDIA (cena repetível; no Delta Force o mapa muda entre partidas). O Delta Force fica para a validação da fase 3.2. Captura pelo CapFrameX ou pelo PresentMon na linha de comando (o CapFrameX às vezes não salva). 120 s cada, monitor primário: sem nada ×2; `--etapa captura` ×2; `--etapa captura --sem-gpu-extra`; `--etapa captura --captura-igual-ao-app`. Opcional, sem prioridade: as mesmas com `--janela "Delta Force"` (capturar a janela pode custar menos que o monitor; é o antigo cenário E).
+
+### 30/11 · custo da captura da prova de conceito, Superposition 1080p Medium, limite 120 (NVIDIA), 120 s cada
+
+| Cenário | FPS médio | 1% low | p99 | CPU | GPU (uso, mediana) | GPU por quadro (mediana) | Clock da GPU |
+|---|---|---|---|---|---|---|---|
+| Sem nada 1 | 119,8 | 83,8 | 102,1 | 4,4% | 67% | 5,31 ms | 1887 MHz |
+| Sem nada 2 *(inválido: clock caiu)* | 119,9 | 86,6 | 102,3 | 4,1% | 75% | 6,32 ms | **1430 MHz (mín. 1110)** |
+| Só captura 1 | 119,6 | 74,3 *(1 travada de 168 ms)* | 102,3 | 5,9% | 73% | 5,49 ms | 1887 MHz |
+| Só captura 2 | 119,9 | 85,2 | 101,7 | 5,9% | 74% | 5,52 ms | 1886 MHz |
+| Captura sem `Gpu::new` (`--sem-gpu-extra`) | 116,7 | 29,7 *(travadas de até 635 ms; clock a 330 MHz num instante)* | 99,4 | 5,9% | 74% | 5,53 ms | 1865 MHz |
+| Captura igual ao app (`--captura-igual-ao-app`) | 119,8 | 81,7 | 101,7 | 6,3% | 75% | 5,52 ms | 1882 MHz |
+
+WGC entregou 28,1–29,5 quadros/s nos quatro cenários com captura.
+
+- **As três variantes da captura custam o mesmo:** ~+0,2 ms de GPU por quadro do jogo (+4%), ~+7 pontos de uso da GPU e ~+1,5 ponto de CPU. Nem o `Gpu::new` (`SetMultithreadProtected`, video device, fence) nem a cópia para a CPU fazem diferença mensurável. O custo é do próprio WGC.
+- **Os 51% contra 47% do Delta Force foram ruído** de uma rodada única. A fase 3 pode usar o device da captura para a conversão e o encode, como a prova de conceito já faz.
+- O 1% low e o p99 ficam dentro do ruído entre as rodadas. Travadas isoladas (168 ms, 635 ms) aparecem em cenários diferentes e não se repetem; a de `--sem-gpu-extra` veio com queda de clock, não da captura.
+- **Lição de método:** o "uso da GPU" em % depende do clock. Se a GPU baixar o clock (sem nada 2), o uso sobe sem haver mais trabalho. Comparar pelo tempo de GPU por quadro (`GpuActive`) e conferir o clock antes de aceitar uma rodada.
 
 ### Próxima medição
 
@@ -584,7 +602,7 @@ App de compartilhamento em Rust que já implementa o desenho desta fase (último
 - [ ] Ordem de tentativa no início: NVENC → AMF → QuickSync; sem nenhum, cair para o caminho atual (WebView2 com VP9) como "captura compatível".
 - [ ] Parâmetros de tempo real: sem B-frames; presets do meio (ex.: NVENC p4–p5 com `tune=ull`), não os extremos (`p1`, `ultrafast`), porque com ~4 Mbps por espectador a qualidade aparece; intra-refresh e IDR só sob pedido (espectador novo, PLI), em vez de keyframe periódico.
 - [ ] *(NVENC: (a) sim; (b) funciona, mas força IDR a cada mudança; (c) sim. Faltam AMF e QuickSync)* Verificar: (a) a textura do WGC entra no encoder sem passar pela CPU, nos três fabricantes; (b) dá para **mudar o bitrate no meio do fluxo** sem recriar o encoder (o WebRTC precisa disso continuamente; o suporte varia entre os encoders do FFmpeg); (c) keyframe sob demanda.
-- [ ] *(primeira rodada em 30/11, ver Medições: já supera a Telinha; falta explicar o custo de GPU da captura)* Medir no Delta Force com o CapFrameX: sem nada, com a Telinha atual e com a prova de conceito. Meta: custo no jogo perto de zero.
+- [x] *(30/11, ver Medições: no Delta Force já supera a Telinha; no Superposition a captura custa ~0,2 ms de GPU por quadro, igual em todas as variantes)* Medir no Delta Force com o CapFrameX: sem nada, com a Telinha atual e com a prova de conceito. Meta: custo no jogo perto de zero.
 - [ ] Se o FFmpeg falhar em (a), (b) ou (c) em algum fabricante, testar o **Media Foundation** (já vem no Windows, sem DLL nem licença; aceita textura D3D11 e muda bitrate pelo `ICodecAPI`) como alternativa.
 
 ### 3.2 WebRTC nativo e um encode para todos
