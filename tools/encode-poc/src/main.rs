@@ -1,0 +1,582 @@
+//! Captura o monitor, converte para NV12 na GPU e grava H.264 com o FFmpeg LGPL.
+
+mod convert;
+mod encode;
+mod schedule;
+
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use convert::Gpu;
+use encode::{Encoder, FrameAction};
+use schedule::{
+    bitrate_close_enough, help_text, next_boundary, parse_cli, vbv_bits, BoundaryKind, Cli,
+    RunConfig, MEASURE_SECS,
+};
+use windows::Win32::System::Console::SetConsoleCtrlHandler;
+use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
+use windows_capture::frame::Frame;
+use windows_capture::graphics_capture_api::InternalCaptureControl;
+use windows_capture::monitor::Monitor;
+use windows_capture::settings::{
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+};
+
+const OUTPUT: &str = "saida.h264";
+const FRAME_PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 30);
+const CAPTURE_INTERVAL: Duration = Duration::from_micros(31_333);
+const FIRST_FRAME_WAIT: Duration = Duration::from_secs(15);
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+struct Session {
+    boot: Mutex<Boot>,
+    boot_cv: Condvar,
+    latest: Mutex<Option<Published>>,
+    fatal: Mutex<Option<String>>,
+}
+
+enum Boot {
+    Pending,
+    Ready(Arc<Gpu>),
+    Failed(String),
+}
+
+struct Published {
+    seq: u64,
+    slot: usize,
+    width: u32,
+    height: u32,
+    capture_ms: f64,
+    convert_ms: f64,
+    color_limited: bool,
+}
+
+struct Flags {
+    session: Arc<Session>,
+}
+
+struct CaptureApp {
+    session: Arc<Session>,
+    gpu: Arc<Gpu>,
+    started: Instant,
+    last_arrival: Option<Instant>,
+    seq: u64,
+}
+
+struct Watch {
+    target: i64,
+    reconfigure: bool,
+    started: Instant,
+    bytes: u64,
+}
+
+enum Pending {
+    Bitrate {
+        from_bps: i64,
+        to_bps: i64,
+        reconfigure: bool,
+    },
+    Keyframe,
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("[encode-poc] {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let config = match parse_cli(std::env::args().skip(1)) {
+        Ok(Cli::Help) => {
+            println!("{}", help_text());
+            return Ok(());
+        }
+        Ok(Cli::Run(config)) => config,
+        Err(err) => return Err(err),
+    };
+    let license = encode::ensure_lgpl()?;
+    eprintln!("[encode-poc] licenca ffmpeg: {license}");
+    eprintln!(
+        "[encode-poc] segundos={} vbv_ms={} saida={OUTPUT}",
+        config.seconds, config.vbv_ms
+    );
+    unsafe {
+        if SetConsoleCtrlHandler(Some(ctrl_handler), true).is_err() {
+            eprintln!("[encode-poc] não instalei o handler de Ctrl+C; feche a janela para parar");
+        }
+    }
+
+    let session = Arc::new(Session {
+        boot: Mutex::new(Boot::Pending),
+        boot_cv: Condvar::new(),
+        latest: Mutex::new(None),
+        fatal: Mutex::new(None),
+    });
+    let encode_session = Arc::clone(&session);
+    let encode_thread = thread::spawn(move || encode_loop(encode_session, config));
+
+    let capture = match start_capture(Arc::clone(&session)) {
+        Ok(control) => control,
+        Err(err) => {
+            fail_boot(&session, err.clone());
+            STOP.store(true, Ordering::SeqCst);
+            let _ = encode_thread.join();
+            return Err(err);
+        }
+    };
+
+    let encoded = encode_thread
+        .join()
+        .unwrap_or_else(|_| Err("a thread de encode parou de forma inesperada".into()));
+    STOP.store(true, Ordering::SeqCst);
+    if let Err(err) = capture.stop() {
+        eprintln!("[encode-poc] parar a captura: {err}");
+    }
+    encoded
+}
+
+fn start_capture(
+    session: Arc<Session>,
+) -> Result<windows_capture::capture::CaptureControl<CaptureApp, String>, String> {
+    let flags = Flags { session };
+    match start_with(
+        flags.clone_session(),
+        MinimumUpdateIntervalSettings::Custom(CAPTURE_INTERVAL),
+    ) {
+        Ok(control) => Ok(control),
+        Err(err) if interval_refused(&err) => {
+            eprintln!("[encode-poc] o Windows recusou o intervalo mínimo ({err}); a captura segue no ritmo do sistema");
+            start_with(flags, MinimumUpdateIntervalSettings::Default)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn start_with(
+    flags: Flags,
+    interval: MinimumUpdateIntervalSettings,
+) -> Result<windows_capture::capture::CaptureControl<CaptureApp, String>, String> {
+    let monitor = Monitor::primary().map_err(|err| format!("monitor primário: {err}"))?;
+    let settings = Settings::new(
+        monitor,
+        CursorCaptureSettings::WithCursor,
+        DrawBorderSettings::WithoutBorder,
+        SecondaryWindowSettings::Default,
+        interval,
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        flags,
+    );
+    CaptureApp::start_free_threaded(settings).map_err(|err| err.to_string())
+}
+
+impl Flags {
+    fn clone_session(&self) -> Self {
+        Self {
+            session: Arc::clone(&self.session),
+        }
+    }
+}
+
+fn interval_refused(err: &str) -> bool {
+    err.to_ascii_lowercase().contains("minimum update interval")
+}
+
+impl GraphicsCaptureApiHandler for CaptureApp {
+    type Flags = Flags;
+    type Error = String;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        let session = ctx.flags.session;
+        match Gpu::new(&ctx.device, &ctx.device_context) {
+            Ok(gpu) => {
+                let gpu = Arc::new(gpu);
+                {
+                    let mut boot = session.boot.lock().expect("boot");
+                    *boot = Boot::Ready(Arc::clone(&gpu));
+                }
+                session.boot_cv.notify_all();
+                Ok(Self {
+                    session,
+                    gpu,
+                    started: Instant::now(),
+                    last_arrival: None,
+                    seq: 0,
+                })
+            }
+            Err(err) => {
+                fail_boot(&session, err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        control: InternalCaptureControl,
+    ) -> Result<(), Self::Error> {
+        if STOP.load(Ordering::SeqCst) {
+            control.stop();
+            return Ok(());
+        }
+        let now = Instant::now();
+        let capture_ms = self
+            .last_arrival
+            .map(|previous| elapsed_ms(previous.elapsed()))
+            .unwrap_or_else(|| elapsed_ms(self.started.elapsed()));
+        self.last_arrival = Some(now);
+        let converted = match self.gpu.convert(frame) {
+            Ok(converted) => converted,
+            Err(err) => {
+                *self.session.fatal.lock().expect("fatal") = Some(err.clone());
+                STOP.store(true, Ordering::SeqCst);
+                control.stop();
+                return Err(err);
+            }
+        };
+        self.seq += 1;
+        *self.session.latest.lock().expect("latest") = Some(Published {
+            seq: self.seq,
+            slot: converted.slot,
+            width: converted.width,
+            height: converted.height,
+            capture_ms,
+            convert_ms: converted.convert_ms,
+            color_limited: converted.color_limited,
+        });
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Self::Error> {
+        STOP.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
+    let gpu = wait_gpu(&session)?;
+    let mut encoder: Option<Encoder> = None;
+    let mut logged_color = false;
+    let mut next_tick = Instant::now();
+    let mut recording_started: Option<Instant> = None;
+    let mut handled = 0u64;
+    let mut last_seq = 0u64;
+    let mut frame_index = 0u64;
+    let mut watch: Option<Watch> = None;
+    let mut pending: Option<Pending> = None;
+    let duration = Duration::from_secs(config.seconds);
+    let wait_started = Instant::now();
+
+    loop {
+        if STOP.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(err) = session.fatal.lock().expect("fatal").clone() {
+            return Err(err);
+        }
+        if let Some(start) = recording_started {
+            if start.elapsed() >= duration {
+                break;
+            }
+        } else if wait_started.elapsed() > FIRST_FRAME_WAIT {
+            return Err("a captura não entregou um quadro".into());
+        }
+        sleep_until(next_tick);
+        next_tick += FRAME_PERIOD;
+        if next_tick < Instant::now() {
+            next_tick = Instant::now();
+        }
+
+        let published = session
+            .latest
+            .lock()
+            .expect("latest")
+            .as_ref()
+            .map(|item| Published {
+                seq: item.seq,
+                slot: item.slot,
+                width: item.width,
+                height: item.height,
+                capture_ms: item.capture_ms,
+                convert_ms: item.convert_ms,
+                color_limited: item.color_limited,
+            });
+        let Some(published) = published else {
+            continue;
+        };
+
+        if encoder.is_none() {
+            let opened = Encoder::open(
+                &gpu,
+                published.width,
+                published.height,
+                schedule::BITRATE_HIGH,
+                config.vbv_ms,
+                OUTPUT,
+            )?;
+            let vbv = vbv_bits(schedule::BITRATE_HIGH, config.vbv_ms)?;
+            eprintln!(
+                "[encode-poc] encoder={} contexto=0x{:x} tamanho={}x{} vbv_ms={} vbv_bits={} bitrate={}Mbps",
+                opened.name(),
+                opened.context_ptr(),
+                published.width,
+                published.height,
+                config.vbv_ms,
+                vbv,
+                mbps_i(schedule::BITRATE_HIGH),
+            );
+            eprintln!(
+                "[encode-poc] vui color_primaries=bt709 color_trc=bt709 colorspace=bt709 color_range=limitada"
+            );
+            encoder = Some(opened);
+            recording_started = Some(Instant::now());
+        }
+        let encoder = encoder.as_mut().expect("o encoder acabou de abrir");
+        if (published.width, published.height) != encoder.size() {
+            return Err(format!(
+                "o tamanho da captura mudou de {:?} para {}x{}",
+                encoder.size(),
+                published.width,
+                published.height
+            ));
+        }
+        if !logged_color {
+            logged_color = true;
+            let faixa = if published.color_limited {
+                "limitada BT.709"
+            } else {
+                "sem ID3D11VideoContext1"
+            };
+            eprintln!("[encode-poc] video processor faixa={faixa}");
+        }
+
+        let elapsed = recording_started
+            .expect("a gravação começou com o encoder")
+            .elapsed();
+        let mut action = FrameAction::None;
+        let mut bitrate_action = false;
+        if let Some((step, kind)) = next_boundary(elapsed, duration, handled) {
+            handled = step;
+            if let Some(open) = watch.take() {
+                print_watch(open);
+            }
+            match kind {
+                BoundaryKind::Bitrate { from_bps, to_bps } => {
+                    bitrate_action = true;
+                    action = FrameAction::Bitrate {
+                        bps: to_bps,
+                        vbv_ms: config.vbv_ms,
+                    };
+                    watch = Some(Watch {
+                        target: to_bps,
+                        reconfigure: false,
+                        started: Instant::now(),
+                        bytes: 0,
+                    });
+                    pending = Some(Pending::Bitrate {
+                        from_bps,
+                        to_bps,
+                        reconfigure: false,
+                    });
+                }
+                BoundaryKind::Keyframe => {
+                    action = FrameAction::Keyframe;
+                    pending = Some(Pending::Keyframe);
+                }
+            }
+        }
+
+        let encoded = match encoder.encode(&gpu, published.slot, action) {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                if let Some(probe) = pending.take() {
+                    print_probe(probe, false, encoder.context_ptr(), config.vbv_ms, false);
+                }
+                if let Some(open) = watch.take() {
+                    print_watch(open);
+                }
+                return Err(err);
+            }
+        };
+        if let Some(open) = watch.as_mut() {
+            open.bytes += encoded.bytes;
+            if bitrate_action {
+                open.reconfigure = encoded.reconfigure_ok;
+            }
+        }
+        if bitrate_action {
+            if let Some(Pending::Bitrate { reconfigure, .. }) = pending.as_mut() {
+                *reconfigure = encoded.reconfigure_ok;
+            }
+        }
+        if encoded.had_packet {
+            if let Some(probe) = pending.take() {
+                print_probe(
+                    probe,
+                    encoded.key,
+                    encoder.context_ptr(),
+                    config.vbv_ms,
+                    true,
+                );
+            }
+        }
+        let fresh = published.seq != last_seq;
+        last_seq = published.seq;
+        frame_index += 1;
+        let (capture_ms, convert_ms) = if fresh {
+            (published.capture_ms, published.convert_ms)
+        } else {
+            (0.0, 0.0)
+        };
+        eprintln!(
+            "[encode-poc] quadro={frame_index} {} captura_ms={capture_ms:.2} conversao_ms={convert_ms:.2} encode_ms={:.2} bytes={} key={}",
+            if fresh { "novo" } else { "repetido" },
+            encoded.encode_ms,
+            encoded.bytes,
+            sim(encoded.key),
+        );
+        if let Some(open) = watch.as_ref() {
+            if open.started.elapsed().as_secs_f64() >= MEASURE_SECS {
+                print_watch(watch.take().expect("a janela acabou de ser lida"));
+            }
+        }
+    }
+
+    if let Some(encoder) = encoder.as_mut() {
+        let flushed = encoder.flush()?;
+        if let Some(open) = watch.as_mut() {
+            open.bytes += flushed.bytes;
+        }
+        if let Some(probe) = pending.take() {
+            print_probe(
+                probe,
+                flushed.key,
+                encoder.context_ptr(),
+                config.vbv_ms,
+                flushed.had_packet,
+            );
+        }
+    }
+    if let Some(open) = watch.take() {
+        print_watch(open);
+    }
+    eprintln!("[encode-poc] arquivo {OUTPUT}");
+    Ok(())
+}
+
+fn print_probe(probe: Pending, key: bool, context: usize, vbv_ms: u64, had_packet: bool) {
+    match probe {
+        Pending::Bitrate {
+            from_bps,
+            to_bps,
+            reconfigure,
+        } => {
+            let vbv = vbv_bits(to_bps, vbv_ms).unwrap_or(0);
+            let packet = if had_packet { "" } else { " packet=ausente" };
+            eprintln!(
+                "[encode-poc] troca {}->{} Mbps vbv_ms={vbv_ms} vbv_bits={vbv} reconfigure={} idr_espontaneo={} contexto=0x{context:x}{packet}",
+                mbps_i(from_bps),
+                mbps_i(to_bps),
+                sim(reconfigure),
+                sim(key && had_packet),
+            );
+        }
+        Pending::Keyframe => {
+            let packet = if had_packet { "" } else { " packet=ausente" };
+            eprintln!(
+                "[encode-poc] pedido=keyframe keyframe={} contexto=0x{context:x}{packet}",
+                sim(key && had_packet),
+            );
+        }
+    }
+}
+
+fn print_watch(watch: Watch) {
+    let secs = watch.started.elapsed().as_secs_f64().max(0.001);
+    let measured = (watch.bytes as f64) * 8.0 / secs;
+    let enough = secs >= MEASURE_SECS - 0.25;
+    let worked = watch.reconfigure && enough && bitrate_close_enough(measured, watch.target);
+    eprintln!(
+        "[encode-poc] troca resultado alvo={}Mbps medido={}Mbps janela={secs:.2}s troca={}",
+        mbps_i(watch.target),
+        mbps(measured),
+        if worked { "funcionou" } else { "falhou" },
+    );
+}
+
+fn wait_gpu(session: &Session) -> Result<Arc<Gpu>, String> {
+    let mut boot = session.boot.lock().expect("boot");
+    let deadline = Instant::now() + FIRST_FRAME_WAIT;
+    loop {
+        match &*boot {
+            Boot::Ready(gpu) => return Ok(Arc::clone(gpu)),
+            Boot::Failed(err) => return Err(err.clone()),
+            Boot::Pending => {
+                let now = Instant::now();
+                if now >= deadline || STOP.load(Ordering::SeqCst) {
+                    return Err("a captura não criou o device".into());
+                }
+                let (guard, _) = session
+                    .boot_cv
+                    .wait_timeout(boot, deadline.saturating_duration_since(now))
+                    .expect("boot");
+                boot = guard;
+            }
+        }
+    }
+}
+
+fn fail_boot(session: &Session, err: String) {
+    *session.boot.lock().expect("boot") = Boot::Failed(err);
+    session.boot_cv.notify_all();
+}
+
+fn sleep_until(deadline: Instant) {
+    while Instant::now() < deadline {
+        if STOP.load(Ordering::SeqCst) {
+            return;
+        }
+        let slice = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(50));
+        if slice.is_zero() {
+            return;
+        }
+        thread::sleep(slice);
+    }
+}
+
+fn elapsed_ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+fn mbps(bps: f64) -> String {
+    format!("{:.1}", bps / 1_000_000.0)
+}
+
+fn mbps_i(bps: i64) -> String {
+    mbps(bps as f64)
+}
+
+fn sim(value: bool) -> &'static str {
+    if value {
+        "sim"
+    } else {
+        "não"
+    }
+}
+
+unsafe extern "system" fn ctrl_handler(_ctrl: u32) -> windows::core::BOOL {
+    STOP.store(true, Ordering::SeqCst);
+    true.into()
+}

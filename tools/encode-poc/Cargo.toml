@@ -1,0 +1,21 @@
+[package]
+name = "encode-poc"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Prova de conceito: captura WGC, NV12 na GPU e H.264 por hardware via FFmpeg LGPL"
+
+[dependencies]
+ffmpeg-next = "=9.1.0"
+parking_lot = "0.12.5"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Console",
+] }
+windows-capture = "2.0"

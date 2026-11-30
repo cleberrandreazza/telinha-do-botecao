@@ -13,6 +13,10 @@ Thumbs.db
 src-tauri/target
 src-tauri/gen
 
+# Prova de conceito de encode (binário local e o .h264 gerado)
+tools/encode-poc/target
+saida.h264
+
 # Artefatos das ferramentas do workspace (skills instaladas) — não são do projeto
 .agents/
 skills-lock.json
