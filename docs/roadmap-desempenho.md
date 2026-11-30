@@ -255,7 +255,7 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 - Notas da rodada: o "sem nada" do dia teve só 56 s e 1% low de 73,9 (inválido; usada a referência anterior); a etapa completa rodou com `--vbv-ms 1000`.
 - Achado sobre o app: `frame.buffer()` do `windows-capture` **cria uma textura staging nova a cada quadro aceito** (ver fase 1b).
 
-**Próxima rodada** (limite 120, 120 s cada, monitor como a Telinha): sem nada ×2; `--etapa captura` ×2; `--etapa captura --sem-gpu-extra`; `--etapa captura --captura-igual-ao-app`. Opcional, sem prioridade: as mesmas com `--janela "Delta Force"` (capturar a janela pode custar menos que o monitor; é o antigo cenário E).
+**Próxima rodada:** no **Superposition** 1080p Medium, modo Game, câmera parada no mesmo ponto, limite de 120 pelo painel da NVIDIA (cena repetível; no Delta Force o mapa muda entre partidas). O Delta Force fica para a validação da fase 3.2. Captura pelo CapFrameX ou pelo PresentMon na linha de comando (o CapFrameX às vezes não salva). 120 s cada, monitor primário: sem nada ×2; `--etapa captura` ×2; `--etapa captura --sem-gpu-extra`; `--etapa captura --captura-igual-ao-app`. Opcional, sem prioridade: as mesmas com `--janela "Delta Force"` (capturar a janela pode custar menos que o monitor; é o antigo cenário E).
 
 ### Próxima medição
 
