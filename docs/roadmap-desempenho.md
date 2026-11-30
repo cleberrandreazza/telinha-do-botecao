@@ -269,6 +269,7 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 - **O upload cresce ~6 Mbps por espectador:** é o limite que a fase 3b (relays) e o simulcast resolvem.
 - Chrome (`64001f`) e iPhone (`640c1f`) receberam o mesmo fluxo; derrubar o iPhone não travou os outros.
 - **Problema achado: queda de FPS para quem assiste.** 17, 23 e 30 trocas de bitrate por execução (~150 s), cada uma com IDR forçado pelo FFmpeg; o iPhone decodificou 31 keyframes, o buffer do player subiu para 85–92 ms (era ~31), o Chrome teve 17–19 congelamentos. Causa: o alvo segue a menor estimativa entre os espectadores, que oscila e alterna de dono. Correções: política de bitrate mais calma (EMA, subida lenta, queda só sustentada) e, de vez, **trocar o bitrate sem IDR**.
+- **Confirmação (mesmo dia):** com `--bitrate-fixo 4` e 3 espectadores, o iPhone decodificou **1 keyframe**, 0 congelamento, 0 quadro perdido, 30 FPS; a imagem perdeu nitidez. Com a política calma (EMA, subida a cada 10 s até 85% do mínimo), ainda houve 13 trocas em ~150 s (~5/min), várias **sem mudança real** (4,0→4,0, 6,7→6,7) e todas com IDR; quem assiste sentiu queda de FPS e a subida lenta deixou a imagem fraca no começo. Conclusão: nenhuma política resolve enquanto cada troca custar um IDR.
 
 ### 30/11 · fase 3.2 contra a Telinha, Superposition 1080p, limite 120, espectador iPhone (Safari/WebKit) no Wi-Fi, 120 s
 
