@@ -8,10 +8,18 @@
 //! O timestamp de captura (o `qpc_position` do WASAPI, pelo cpal) serve a outra coisa:
 //! o `wallclock` que o str0m usa nos Sender Reports. O `ClockFit` ajusta uma reta
 //! "índice da amostra -> QPC" sobre uma janela de 30 s de blocos. A reta suaviza o
-//! jitter e carrega a deriva da placa (dezenas de ppm); ela chega ao navegador pelos
-//! Sender Reports, e o navegador corrige a sincronia. As amostras ficam como estão.
+//! jitter e carrega a deriva da placa (dezenas de ppm, limitada a ±100); ela chega ao
+//! navegador pelos Sender Reports, e o navegador corrige a sincronia. As amostras ficam
+//! como estão.
 //!
-//! Silêncio só entra em lacuna real: mais de 40 ms sem nenhum bloco. A lacuna fecha
+//! Um bloco a mais de 15 ms da reta abre um trecho novo na janela. Se os seguintes
+//! concordam com ele, é um salto do timestamp (`salto_ms`): o trecho novo tem o seu
+//! deslocamento e a inclinação continua a mesma. Se voltam à reta antiga, era um pico
+//! isolado, e o trecho é desfeito. Sem isso, a regressão lia o degrau como deriva e
+//! saturava.
+//!
+//! Silêncio só entra em lacuna real: o bloco seguinte mais de 40 ms atrasado em relação
+//! a quando era esperado (a chegada do anterior mais a duração dele). A lacuna fecha
 //! quando o próximo bloco chega, e o timestamp dele, comparado com a reta de antes da
 //! lacuna, diz o que foi:
 //!
@@ -31,13 +39,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::clock::{qpc_now_100ns, span_to_frames, ticks_at, MediaClock, AUDIO_RATE};
+use crate::clock::{frames_to_span, qpc_now_100ns, span_to_frames, ticks_at, MediaClock, AUDIO_RATE};
 use crate::loopback::{self, LoopbackStream, PcmChunk, PCM_QUEUE};
 use crate::opus::{OpusEncoder, CHANNELS, FRAME_SAMPLES};
 
 /// 20 ms em unidades de 100 ns.
 pub const FRAME_100NS: i64 = 200_000;
-/// Sem nenhum bloco por mais que isto, a lacuna abre e entra silêncio (40 ms).
+/// Bloco seguinte atrasado mais que isto em relação ao esperado: a lacuna abre e entra
+/// silêncio (40 ms).
 pub const GAP_100NS: i64 = 400_000;
 /// Depois de uma lacuna, o QPC do bloco que passa disto da reta é um buraco na fonte
 /// (20 ms); abaixo, os dados só atrasaram.
@@ -51,8 +60,12 @@ pub const MAX_SILENCE_BURST: u64 = 50;
 const FIT_WINDOW_SAMPLES: u64 = AUDIO_RATE * 30;
 /// A inclinação só é estimada com pelo menos 4 s de janela. Antes disso vale a última (1,0).
 const FIT_MIN_SPAN_100NS: f64 = 40_000_000.0;
-/// Deriva de relógio de placa é de dezenas de ppm; 500 ppm é folga larga.
-const FIT_MAX_SLOPE_ERROR: f64 = 500e-6;
+/// Deriva de relógio de placa é de dezenas de ppm; 100 ppm é folga.
+const FIT_MAX_SLOPE_ERROR: f64 = 100e-6;
+/// Bloco a mais que isto da reta (15 ms) fica fora do ajuste: é pico ou começo de salto.
+pub const STEP_100NS: i64 = 150_000;
+/// Blocos seguintes que confirmam um salto e refinam o tamanho dele (~100 ms).
+const STEP_CONFIRM_POINTS: usize = 5;
 /// 100 ns por amostra a 48 kHz.
 const UNITS_PER_SAMPLE: f64 = 10_000_000.0 / AUDIO_RATE as f64;
 const FRAME_VALUES: usize = FRAME_SAMPLES * CHANNELS;
@@ -71,8 +84,15 @@ pub struct AudioCounters {
     /// Silêncio inserido porque havia áudio e os dados atrasaram.
     pub gap: AtomicU64,
     pub resyncs: AtomicU64,
+    /// Saltos do timestamp absorvidos como deslocamento único.
+    pub steps: AtomicU64,
+    /// Blocos isolados a mais de 15 ms da reta, deixados fora do ajuste.
+    pub spikes: AtomicU64,
     /// Deriva estimada da placa de som contra o QPC, em ppm (positivo: a placa é lenta).
     pub drift_ppm: AtomicI64,
+    /// Menor e maior bloco que o loopback entregou, em amostras (0: nenhum ainda).
+    pub block_min: AtomicU64,
+    pub block_max: AtomicU64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -81,20 +101,66 @@ pub struct TimelineStats {
     pub no_source: u64,
     pub gap: u64,
     pub resyncs: u64,
+    pub steps: u64,
+    pub spikes: u64,
+    pub block_min: u64,
+    pub block_max: u64,
+}
+
+/// O que a linha do tempo tem para o log além dos contadores.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TimelineEvent {
+    /// Salto confirmado do timestamp, em 100 ns, e a deriva estimada naquele momento.
+    Step { offset_100ns: i64, drift_ppm: f64 },
+    /// Lacuna com os dados atrasados: quanto o bloco chegou depois do esperado, o silêncio
+    /// que entrou e o tamanho do bloco que a fechou.
+    Gap { late_100ns: i64, silence: u64, block_frames: u64 },
+}
+
+/// O que um ponto novo fez com a reta.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FitEvent {
+    /// O ponto saiu da reta e abriu um trecho novo, à espera de confirmação.
+    StepStarted,
+    /// Os pontos seguintes confirmaram o salto; o tamanho dele, em 100 ns.
+    StepConfirmed(i64),
+    /// Os pontos seguintes voltaram à reta antiga: o trecho novo foi desfeito.
+    Spike,
+}
+
+/// Salto ainda sem confirmação: os últimos `points` pontos da janela são o trecho novo.
+#[derive(Debug, Clone, Copy)]
+struct StepCandidate {
+    start_index: u64,
+    points: usize,
+}
+
+/// Médias de um trecho entre saltos, a partir de `x0` e `y0`.
+#[derive(Debug, Clone, Copy)]
+struct Segment {
+    id: u32,
+    mean_dx: f64,
+    mean_dy: f64,
 }
 
 /// Reta "índice da amostra de saída -> QPC (100 ns)", ajustada por mínimos quadrados sobre
-/// uma janela de blocos. Os índices e o QPC são medidos a partir do primeiro ponto da
-/// janela, para a conta em `f64` não perder precisão com horas de QPC.
+/// uma janela de blocos. A janela é dividida em trechos pelos saltos do timestamp: a
+/// inclinação é uma só, estimada dentro de cada trecho, e cada trecho tem o seu
+/// deslocamento. Assim um salto mal medido nos primeiros pontos não vira inclinação, e o
+/// tamanho dele se refina com todos os pontos que vêm depois. Os índices e o QPC são
+/// medidos a partir do primeiro ponto da janela, para a conta em `f64` não perder precisão
+/// com horas de QPC.
 #[derive(Debug, Clone)]
 pub struct ClockFit {
-    points: VecDeque<(u64, i64)>,
+    /// Índice, QPC e trecho de cada bloco. Os trechos são contíguos e crescentes.
+    points: VecDeque<(u64, i64, u32)>,
     /// QPC avançado por unidade de tempo de amostra; 1,0 é a placa igual ao QPC.
     slope: f64,
     x0: u64,
     y0: i64,
-    mean_dx: f64,
-    mean_dy: f64,
+    segments: Vec<Segment>,
+    segment: u32,
+    candidate: Option<StepCandidate>,
 }
 
 impl ClockFit {
@@ -104,8 +170,9 @@ impl ClockFit {
             slope: 1.0,
             x0: 0,
             y0: 0,
-            mean_dx: 0.0,
-            mean_dy: 0.0,
+            segments: Vec::new(),
+            segment: 0,
+            candidate: None,
         }
     }
 
@@ -117,17 +184,73 @@ impl ClockFit {
     /// dela, não de uma lacuna.
     pub fn clear(&mut self) {
         self.points.clear();
+        self.segments.clear();
+        self.candidate = None;
     }
 
     /// Recomeça a janela neste ponto (depois de uma lacuna ou de um salto de relógio).
     pub fn rebase(&mut self, index: u64, qpc_100ns: i64) {
-        self.points.clear();
+        self.clear();
         self.add(index, qpc_100ns);
     }
 
+    /// Ponto novo com rejeição: a mais de `STEP_100NS` da reta, abre um trecho novo (ou
+    /// desfaz o que estava aberto) em vez de entrar no trecho atual.
+    pub fn observe(&mut self, index: u64, qpc_100ns: i64) -> Option<FitEvent> {
+        if self.points.is_empty() {
+            self.add(index, qpc_100ns);
+            return None;
+        }
+        let residual = qpc_100ns - self.predict(index);
+        let Some(mut candidate) = self.candidate.take() else {
+            if residual.abs() <= STEP_100NS {
+                self.add(index, qpc_100ns);
+                return None;
+            }
+            self.start_step(index, qpc_100ns);
+            return Some(FitEvent::StepStarted);
+        };
+        let previous = self.segment.wrapping_sub(1);
+        // Distância ao trecho de antes do salto.
+        let before = self
+            .predict_in(previous, index)
+            .map_or(i64::MAX, |predicted| qpc_100ns - predicted);
+        if residual.abs() <= STEP_100NS && residual.abs() <= before.abs() {
+            self.add(index, qpc_100ns);
+            candidate.points += 1;
+            if candidate.points > STEP_CONFIRM_POINTS {
+                let start = candidate.start_index;
+                let offset = self.predict(start) - self.predict_in(previous, start).unwrap_or(self.predict(start));
+                return Some(FitEvent::StepConfirmed(offset));
+            }
+            self.candidate = Some(candidate);
+            return None;
+        }
+        while self.points.len() > 1 && self.points.back().is_some_and(|point| point.2 == self.segment) {
+            self.points.pop_back();
+        }
+        self.segment = previous;
+        self.refit();
+        if before.abs() <= STEP_100NS {
+            self.add(index, qpc_100ns);
+        } else {
+            self.start_step(index, qpc_100ns);
+        }
+        Some(FitEvent::Spike)
+    }
+
+    fn start_step(&mut self, index: u64, qpc_100ns: i64) {
+        self.segment = self.segment.wrapping_add(1);
+        self.add(index, qpc_100ns);
+        self.candidate = Some(StepCandidate {
+            start_index: index,
+            points: 1,
+        });
+    }
+
     pub fn add(&mut self, index: u64, qpc_100ns: i64) {
-        self.points.push_back((index, qpc_100ns));
-        while let Some(&(first, _)) = self.points.front() {
+        self.points.push_back((index, qpc_100ns, self.segment));
+        while let Some(&(first, _, _)) = self.points.front() {
             if index.saturating_sub(first) > FIT_WINDOW_SAMPLES {
                 self.points.pop_front();
             } else {
@@ -138,42 +261,68 @@ impl ClockFit {
     }
 
     fn refit(&mut self) {
-        let Some(&(x0, y0)) = self.points.front() else {
+        self.segments.clear();
+        let Some(&(x0, y0, _)) = self.points.front() else {
             return;
         };
-        let last = self.points.back().map_or(x0, |point| point.0);
-        let count = self.points.len() as f64;
-        let (mut sum_x, mut sum_y) = (0.0, 0.0);
-        for &(x, y) in &self.points {
-            sum_x += x.saturating_sub(x0) as f64;
-            sum_y += (y - y0) as f64;
+        // Somas por trecho: id, soma dx, soma dy, pontos, primeiro e último índice.
+        let mut sums: Vec<(u32, f64, f64, usize, u64, u64)> = Vec::new();
+        for &(x, y, id) in &self.points {
+            let dx = x.saturating_sub(x0) as f64;
+            let dy = (y - y0) as f64;
+            match sums.last_mut() {
+                Some(sum) if sum.0 == id => {
+                    sum.1 += dx;
+                    sum.2 += dy;
+                    sum.3 += 1;
+                    sum.5 = x;
+                }
+                _ => sums.push((id, dx, dy, 1, x, x)),
+            }
         }
-        let mean_dx = sum_x / count;
-        let mean_dy = sum_y / count;
+        self.segments.extend(sums.iter().map(|&(id, sum_x, sum_y, count, _, _)| Segment {
+            id,
+            mean_dx: sum_x / count as f64,
+            mean_dy: sum_y / count as f64,
+        }));
         let (mut sxx, mut sxy) = (0.0, 0.0);
-        for &(x, y) in &self.points {
-            let dx = (x.saturating_sub(x0) as f64 - mean_dx) * UNITS_PER_SAMPLE;
-            let dy = (y - y0) as f64 - mean_dy;
+        let mut k = 0;
+        for &(x, y, id) in &self.points {
+            if self.segments[k].id != id {
+                k += 1;
+            }
+            let segment = self.segments[k];
+            let dx = (x.saturating_sub(x0) as f64 - segment.mean_dx) * UNITS_PER_SAMPLE;
+            let dy = (y - y0) as f64 - segment.mean_dy;
             sxx += dx * dx;
             sxy += dx * dy;
         }
-        let span = last.saturating_sub(x0) as f64 * UNITS_PER_SAMPLE;
-        if span >= FIT_MIN_SPAN_100NS && sxx > 0.0 {
+        let longest = sums
+            .iter()
+            .map(|&(_, _, _, _, first, last)| last.saturating_sub(first))
+            .max()
+            .unwrap_or(0) as f64
+            * UNITS_PER_SAMPLE;
+        if longest >= FIT_MIN_SPAN_100NS && sxx > 0.0 {
             self.slope = (sxy / sxx).clamp(1.0 - FIT_MAX_SLOPE_ERROR, 1.0 + FIT_MAX_SLOPE_ERROR);
         }
         self.x0 = x0;
         self.y0 = y0;
-        self.mean_dx = mean_dx;
-        self.mean_dy = mean_dy;
     }
 
-    /// QPC estimado da amostra de saída `index`. Com a janela vazia devolve zero.
+    fn predict_in(&self, id: u32, index: u64) -> Option<i64> {
+        let segment = self.segments.iter().rev().find(|segment| segment.id == id)?;
+        let dx = index as f64 - (self.x0 as f64 + segment.mean_dx);
+        Some((self.y0 as f64 + segment.mean_dy + dx * UNITS_PER_SAMPLE * self.slope).round() as i64)
+    }
+
+    /// QPC estimado da amostra de saída `index`, pelo trecho atual. Com a janela vazia
+    /// devolve zero.
     pub fn predict(&self, index: u64) -> i64 {
-        if self.points.is_empty() {
-            return 0;
-        }
-        let dx = index as f64 - (self.x0 as f64 + self.mean_dx);
-        (self.y0 as f64 + self.mean_dy + dx * UNITS_PER_SAMPLE * self.slope).round() as i64
+        self.segments
+            .last()
+            .and_then(|segment| self.predict_in(segment.id, index))
+            .unwrap_or(0)
     }
 
     /// Deriva da placa contra o QPC, em ppm. Positivo: a placa corre mais devagar que o QPC.
@@ -205,6 +354,8 @@ struct Spell {
     /// Amostras de silêncio já emitidas nesta lacuna.
     silence: u64,
     frames: u64,
+    /// QPC em que o bloco que não veio era esperado.
+    due_100ns: i64,
 }
 
 pub struct AudioTimeline {
@@ -217,8 +368,8 @@ pub struct AudioTimeline {
     /// Primeira vez que o relógio passou por aqui sem nenhum bloco, para iniciar a linha do
     /// tempo no silêncio quando o loopback nunca entrega.
     armed_at: Option<i64>,
-    /// QPC de quando o último bloco foi processado.
-    last_data_100ns: i64,
+    /// QPC em que o próximo bloco é esperado: a chegada do último mais a duração dele.
+    due_100ns: i64,
     spell: Option<Spell>,
     next_ticks: Option<u64>,
     last_capture: Option<i64>,
@@ -227,6 +378,11 @@ pub struct AudioTimeline {
     pending_no_source: u64,
     gap: u64,
     resyncs: u64,
+    steps: u64,
+    spikes: u64,
+    block_min: Option<u64>,
+    block_max: u64,
+    events: Vec<TimelineEvent>,
 }
 
 impl AudioTimeline {
@@ -238,7 +394,7 @@ impl AudioTimeline {
             fit: ClockFit::new(),
             started: false,
             armed_at: None,
-            last_data_100ns: 0,
+            due_100ns: 0,
             spell: None,
             next_ticks: None,
             last_capture: None,
@@ -247,6 +403,11 @@ impl AudioTimeline {
             pending_no_source: 0,
             gap: 0,
             resyncs: 0,
+            steps: 0,
+            spikes: 0,
+            block_min: None,
+            block_max: 0,
+            events: Vec::new(),
         }
     }
 
@@ -256,7 +417,16 @@ impl AudioTimeline {
             no_source: self.settled_no_source + self.pending_no_source,
             gap: self.gap,
             resyncs: self.resyncs,
+            steps: self.steps,
+            spikes: self.spikes,
+            block_min: self.block_min.unwrap_or(0),
+            block_max: self.block_max,
         }
+    }
+
+    /// Eventos desde a última chamada, para o log.
+    pub fn take_events(&mut self) -> Vec<TimelineEvent> {
+        std::mem::take(&mut self.events)
     }
 
     pub fn drift_ppm(&self) -> f64 {
@@ -292,11 +462,14 @@ impl AudioTimeline {
             return;
         }
         let samples = &samples[..frames_in * CHANNELS];
+        let block = frames_in as u64;
+        self.block_min = Some(self.block_min.map_or(block, |min| min.min(block)));
+        self.block_max = self.block_max.max(block);
         if !self.started {
             self.started = true;
             self.fit.rebase(self.emitted + self.fifo_frames(), capture_100ns);
         } else if let Some(spell) = self.spell.take() {
-            self.close_spell(spell, capture_100ns);
+            self.close_spell(spell, capture_100ns, now_100ns, block);
             self.fit.rebase(self.emitted + self.fifo_frames(), capture_100ns);
             self.last_capture = None;
         } else {
@@ -308,16 +481,32 @@ impl AudioTimeline {
                 self.fit.rebase(index, capture_100ns);
                 self.last_capture = None;
             } else {
-                self.fit.add(index, capture_100ns);
+                match self.fit.observe(index, capture_100ns) {
+                    None => {}
+                    Some(FitEvent::StepConfirmed(offset_100ns)) => {
+                        self.steps += 1;
+                        self.events.push(TimelineEvent::Step {
+                            offset_100ns,
+                            drift_ppm: self.fit.drift_ppm(),
+                        });
+                    }
+                    Some(event) => {
+                        if event == FitEvent::Spike {
+                            self.spikes += 1;
+                        }
+                        // O wallclock acompanha o deslocamento, inclusive para trás.
+                        self.last_capture = None;
+                    }
+                }
             }
         }
         self.fifo.extend(samples);
-        self.last_data_100ns = now_100ns;
+        self.due_100ns = now_100ns + frames_to_span(block);
         self.drain(out);
     }
 
     /// Fecha a lacuna com o QPC do primeiro bloco depois dela.
-    fn close_spell(&mut self, spell: Spell, capture_100ns: i64) {
+    fn close_spell(&mut self, spell: Spell, capture_100ns: i64, now_100ns: i64, block: u64) {
         // O QPC que o bloco teria se nada tivesse faltado, pela reta de antes da lacuna.
         let continuity = self.fit.predict(spell.start_index);
         let delta = capture_100ns - continuity;
@@ -329,11 +518,16 @@ impl AudioTimeline {
             self.settled_no_source += spell.silence + top_up;
         } else {
             self.gap += spell.silence;
+            self.events.push(TimelineEvent::Gap {
+                late_100ns: now_100ns - spell.due_100ns,
+                silence: spell.silence,
+                block_frames: block,
+            });
         }
     }
 
-    /// Chamado com o QPC de agora, várias vezes por quadro. Sem bloco há mais de 40 ms,
-    /// completa com silêncio, um quadro a cada 20 ms de espera.
+    /// Chamado com o QPC de agora, várias vezes por quadro. Com o bloco seguinte mais de
+    /// 40 ms atrasado, completa com silêncio, um quadro a cada 20 ms de atraso.
     pub fn tick(&mut self, now_100ns: i64, out: &mut Vec<TimedFrame>) {
         if !self.started {
             let armed = *self.armed_at.get_or_insert(now_100ns);
@@ -343,17 +537,18 @@ impl AudioTimeline {
             // Nenhum bloco desde a conexão: a linha do tempo começa no silêncio.
             self.started = true;
             self.fit.rebase(0, armed);
-            self.last_data_100ns = armed;
+            self.due_100ns = armed;
         }
-        let waited = now_100ns - self.last_data_100ns;
-        if waited < GAP_100NS {
+        let late = now_100ns - self.due_100ns;
+        if late < GAP_100NS {
             return;
         }
-        let due = ((waited - GAP_100NS) / FRAME_100NS) as u64 + 1;
+        let due = ((late - GAP_100NS) / FRAME_100NS) as u64 + 1;
         let mut spell = self.spell.unwrap_or(Spell {
             start_index: self.emitted + self.fifo_frames(),
             silence: 0,
             frames: 0,
+            due_100ns: self.due_100ns,
         });
         let mut todo = due.saturating_sub(spell.frames);
         while todo > 0 {
@@ -519,6 +714,19 @@ fn run(
             timeline.push(chunk.capture_100ns, &chunk.samples, now, &mut frames);
         }
         timeline.tick(now, &mut frames);
+        for event in timeline.take_events() {
+            match event {
+                TimelineEvent::Step { offset_100ns, drift_ppm } => eprintln!(
+                    "[encode-poc] audio salto_ms={:+.1} deriva_ppm={drift_ppm:.0}",
+                    offset_100ns as f64 / 10_000.0
+                ),
+                TimelineEvent::Gap { late_100ns, silence, block_frames } => eprintln!(
+                    "[encode-poc] audio lacuna atraso_bloco_ms={:.1} silencio_ms={:.1} bloco_amostras={block_frames}",
+                    late_100ns as f64 / 10_000.0,
+                    silence as f64 * 1000.0 / AUDIO_RATE as f64
+                ),
+            }
+        }
 
         for frame in frames.drain(..) {
             match encoder.encode(&frame.samples) {
@@ -545,6 +753,10 @@ fn run(
         counters.silence_no_source.store(stats.no_source, Ordering::Relaxed);
         counters.gap.store(stats.gap, Ordering::Relaxed);
         counters.resyncs.store(stats.resyncs, Ordering::Relaxed);
+        counters.steps.store(stats.steps, Ordering::Relaxed);
+        counters.spikes.store(stats.spikes, Ordering::Relaxed);
+        counters.block_min.store(stats.block_min, Ordering::Relaxed);
+        counters.block_max.store(stats.block_max, Ordering::Relaxed);
         counters.drift_ppm.store(timeline.drift_ppm().round() as i64, Ordering::Relaxed);
     }
 }
@@ -966,9 +1178,168 @@ mod tests {
             // Relógio 2% mais rápido: absurdo para uma placa; a inclinação fica no teto.
             fit.add(index, T0 + (index as f64 * UNITS_PER_SAMPLE * 1.02) as i64);
         }
-        assert!((fit.drift_ppm() - 500.0).abs() < 1e-6, "{}", fit.drift_ppm());
+        assert!((fit.drift_ppm() - 100.0).abs() < 1e-6, "{}", fit.drift_ppm());
         let kept = fit.drift_ppm();
         fit.rebase(1_000_000, T0 + 5 * SEC);
         assert_eq!(fit.drift_ppm(), kept);
+    }
+
+    /// Placa a 20 ppm, ±`jitter` no timestamp e um salto de +40 ms no timestamp a cada
+    /// 30 s, com a entrega dos blocos contínua (o que o log real mostrou: o atraso pula e
+    /// não há lacuna). A verdade é a linha com os saltos.
+    fn stepped_stream(seconds: i64, jitter_100ns: i64) -> (Vec<Chunk>, impl Fn(u64) -> i64) {
+        let period = 30 * AUDIO_RATE;
+        let smooth = |sample: u64| -> i64 { T0 + (sample as f64 * UNITS_PER_SAMPLE * (1.0 + 20e-6)) as i64 };
+        let true_qpc = move |sample: u64| -> i64 { smooth(sample) + (sample / period) as i64 * 40 * MS };
+        let mut rng = Lcg(11);
+        let total = (seconds * AUDIO_RATE as i64) as u64;
+        let mut chunks = Vec::new();
+        let mut first = 0u64;
+        while first + FRAME_SAMPLES as u64 <= total {
+            chunks.push(Chunk {
+                ts: true_qpc(first) + rng.within(jitter_100ns),
+                now: smooth(first + FRAME_SAMPLES as u64) + (rng.unit() * 3.0 * MS as f64) as i64,
+                samples: ramp(first, FRAME_SAMPLES),
+            });
+            first += FRAME_SAMPLES as u64;
+        }
+        (chunks, true_qpc)
+    }
+
+    /// Roda o fluxo com saltos e confere o que vale com qualquer jitter: 5 saltos de
+    /// 40 ms, nenhuma lacuna, pico nem resync, amostras intactas e RTP contínuo, e todo
+    /// quadro depois de 5 s, inclusive o do salto, a menos de 5 ms do timestamp real.
+    /// Devolve a menor e a maior deriva estimada com a janela já cheia (a partir de 30 s).
+    fn run_stepped(jitter_100ns: i64) -> (f64, f64) {
+        let (chunks, true_qpc) = stepped_stream(180, jitter_100ns);
+        let mut line = AudioTimeline::new(ORIGIN);
+        let mut frames = Vec::new();
+        let (mut drift_min, mut drift_max) = (f64::MAX, f64::MIN);
+        let mut steps = Vec::new();
+        for (j, chunk) in chunks.iter().enumerate() {
+            line.push(chunk.ts, &chunk.samples, chunk.now, &mut frames);
+            line.tick(chunk.now, &mut frames);
+            for event in line.take_events() {
+                if let TimelineEvent::Step { offset_100ns, .. } = event {
+                    steps.push(offset_100ns);
+                }
+            }
+            if j * FRAME_SAMPLES >= 30 * AUDIO_RATE as usize {
+                drift_min = drift_min.min(line.drift_ppm());
+                drift_max = drift_max.max(line.drift_ppm());
+            }
+        }
+
+        let stats = line.stats();
+        assert_eq!((stats.no_source, stats.gap, stats.resyncs, stats.spikes), (0, 0, 0, 0), "{stats:?}");
+        assert_eq!(stats.steps, 5, "{stats:?}");
+        for offset in &steps {
+            assert!((offset - 40 * MS).abs() < 2 * MS, "salto de {} ms", *offset as f64 / MS as f64);
+        }
+
+        assert_eq!(frames.len(), chunks.len());
+        assert_continuous_rtp(&frames);
+        let expected: Vec<f32> = chunks.iter().flat_map(|chunk| chunk.samples.iter().copied()).collect();
+        assert_eq!(concat(&frames), expected);
+
+        let mut worst = 0;
+        for (k, frame) in frames.iter().enumerate().skip(250) {
+            let error = (frame.capture_100ns - true_qpc((k * FRAME_SAMPLES) as u64)).abs();
+            worst = worst.max(error);
+        }
+        assert!(worst < 5 * MS, "pior erro do wallclock: {} ms", worst as f64 / MS as f64);
+        (drift_min, drift_max)
+    }
+
+    #[test]
+    fn jumps_of_40ms_every_30s_are_offsets_not_drift() {
+        let (drift_min, drift_max) = run_stepped(MS);
+        assert!(
+            drift_min >= 10.0 && drift_max <= 30.0,
+            "deriva estimada entre {drift_min:.1} e {drift_max:.1} ppm"
+        );
+    }
+
+    #[test]
+    fn jumps_with_3ms_of_jitter_keep_the_wallclock_within_5ms() {
+        // Com ±3 ms a deriva estimada numa janela de 30 s varia mais que ±10 ppm (o ruído
+        // da regressão), mas não satura nem segue os saltos.
+        let (drift_min, drift_max) = run_stepped(3 * MS);
+        assert!(drift_min > -20.0 && drift_max < 60.0, "{drift_min:.1} a {drift_max:.1} ppm");
+    }
+
+    #[test]
+    fn a_single_block_off_by_40ms_is_a_spike_and_moves_nothing() {
+        let (mut chunks, true_qpc) = device_stream(40, FRAME_SAMPLES, 20.0, 0);
+        chunks[1000].ts += 40 * MS;
+        let mut line = AudioTimeline::new(ORIGIN);
+        let end = chunks.last().unwrap().now + 30 * MS;
+        let frames = drive(&mut line, &chunks, chunks[0].now, end);
+
+        let stats = line.stats();
+        assert_eq!((stats.steps, stats.spikes, stats.resyncs, stats.gap), (0, 1, 0, 0), "{stats:?}");
+        assert!((15.0..25.0).contains(&line.drift_ppm()), "{} ppm", line.drift_ppm());
+        // Só o quadro do pico sai deslocado; o seguinte já volta à reta.
+        for (k, frame) in frames.iter().enumerate().skip(250) {
+            if k == 1000 {
+                continue;
+            }
+            let error = (frame.capture_100ns - true_qpc((k * FRAME_SAMPLES) as u64)).abs();
+            assert!(error < MS, "quadro {k}: erro de {} ms", error as f64 / MS as f64);
+        }
+    }
+
+    #[test]
+    fn a_block_35ms_later_than_expected_is_not_a_gap() {
+        // O bloco 10 chega 35 ms depois da hora esperada (55 ms depois do anterior). Pela
+        // regra antiga (40 ms desde a chegada do anterior) isso virava lacuna.
+        let mut chunks = Vec::new();
+        for j in 0..40i64 {
+            let ts = T0 + j * FRAME_100NS;
+            let late = if j == 10 { 35 * MS } else { 0 };
+            chunks.push(Chunk {
+                ts,
+                now: ts + FRAME_100NS + late,
+                samples: ramp(j as u64 * FRAME_SAMPLES as u64, FRAME_SAMPLES),
+            });
+        }
+        let mut line = AudioTimeline::new(ORIGIN);
+        let frames = drive(&mut line, &chunks, chunks[0].now, chunks[39].now + 30 * MS);
+        let stats = line.stats();
+        assert_eq!((stats.no_source, stats.gap, stats.resyncs), (0, 0, 0), "{stats:?}");
+        assert_eq!(frames.len(), 40);
+        assert!(line.take_events().is_empty());
+    }
+
+    #[test]
+    fn a_real_gap_is_logged_with_the_lateness_the_silence_and_the_block_size() {
+        // Blocos de 1200 amostras (25 ms), e o 20º chega 100 ms atrasado com o timestamp
+        // contínuo: lacuna, com parte do quadro parcial completada de silêncio.
+        let block = 1200usize;
+        let span = frames_to_span(block as u64);
+        let mut chunks = Vec::new();
+        for j in 0..40i64 {
+            let ts = T0 + j * span;
+            let late = if j == 20 { 100 * MS } else { 0 };
+            chunks.push(Chunk {
+                ts,
+                now: ts + span + late,
+                samples: ramp(j as u64 * block as u64, block),
+            });
+        }
+        let mut line = AudioTimeline::new(ORIGIN);
+        drive(&mut line, &chunks, chunks[0].now, chunks[39].now + 30 * MS);
+        let stats = line.stats();
+        assert_eq!(stats.no_source, 0, "{stats:?}");
+        assert!(stats.gap > 0, "{stats:?}");
+        assert_eq!((stats.block_min, stats.block_max), (block as u64, block as u64));
+        let events = line.take_events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let TimelineEvent::Gap { late_100ns, silence, block_frames } = events[0] else {
+            panic!("{events:?}");
+        };
+        assert!((40 * MS..=100 * MS).contains(&late_100ns), "{late_100ns}");
+        assert_eq!(silence, stats.gap);
+        assert_eq!(block_frames, block as u64);
     }
 }

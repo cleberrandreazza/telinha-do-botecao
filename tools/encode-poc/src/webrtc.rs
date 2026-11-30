@@ -923,6 +923,8 @@ struct Snapshot {
     audio_no_source: u64,
     audio_gap: u64,
     audio_resyncs: u64,
+    audio_steps: u64,
+    audio_spikes: u64,
     audio_packets: u64,
     audio_rtp_bytes: u64,
     audio_writes: u64,
@@ -1439,6 +1441,8 @@ impl RtcLoop {
             audio_no_source: self.audio.counters.silence_no_source.load(Ordering::SeqCst),
             audio_gap: self.audio.counters.gap.load(Ordering::SeqCst),
             audio_resyncs: self.audio.counters.resyncs.load(Ordering::SeqCst),
+            audio_steps: self.audio.counters.steps.load(Ordering::SeqCst),
+            audio_spikes: self.audio.counters.spikes.load(Ordering::SeqCst),
             audio_packets: self.audio_rtc.packets,
             audio_rtp_bytes: self.audio_rtc.rtp_bytes,
             audio_writes: self.audio_rtc.writes,
@@ -1499,13 +1503,15 @@ impl RtcLoop {
                 format!("{:.1}", self.audio_rtc.delay_max_second_us as f64 / 1000.0)
             };
             eprintln!(
-                "[encode-poc] audio seg={second} pacotes={packets} kbps={:.0} quadros_opus={} amostras_descartadas={} silencio_sem_fonte={} lacuna={} resync={} deriva_ppm={} atraso_ms_medio={delay_mean_ms} atraso_ms_max={delay_max_ms}",
+                "[encode-poc] audio seg={second} pacotes={packets} kbps={:.0} quadros_opus={} amostras_descartadas={} silencio_sem_fonte={} lacuna={} resync={} saltos={} picos={} deriva_ppm={} atraso_ms_medio={delay_mean_ms} atraso_ms_max={delay_max_ms}",
                 rtp_bytes as f64 * 8.0 / 1000.0,
                 now.audio_frames - previous.audio_frames,
                 now.audio_dropped - previous.audio_dropped,
                 now.audio_no_source - previous.audio_no_source,
                 now.audio_gap - previous.audio_gap,
                 now.audio_resyncs - previous.audio_resyncs,
+                now.audio_steps - previous.audio_steps,
+                now.audio_spikes - previous.audio_spikes,
                 self.audio.counters.drift_ppm.load(Ordering::Relaxed),
             );
             self.audio_rtc.delay_max_second_us = 0;
@@ -2067,7 +2073,7 @@ fn print_audio_summary(counters: &AudioCounters, rtc: &AudioRtcStats) {
         format!("{:.1}", rtc.delay_sum_us as f64 / rtc.writes as f64 / 1000.0)
     };
     eprintln!(
-        "[encode-poc] resumo audio quadros_opus={} bytes_opus={} pacotes_enviados={} bytes_rtp={} amostras_descartadas={} silencio_sem_fonte={} lacuna={} resync={} deriva_ppm={} atraso_ms_medio={mean_ms} atraso_ms_max={:.1}",
+        "[encode-poc] resumo audio quadros_opus={} bytes_opus={} pacotes_enviados={} bytes_rtp={} amostras_descartadas={} silencio_sem_fonte={} lacuna={} resync={} saltos={} picos={} deriva_ppm={} bloco_amostras={}-{} atraso_ms_medio={mean_ms} atraso_ms_max={:.1}",
         counters.opus_frames.load(Ordering::SeqCst),
         counters.opus_bytes.load(Ordering::SeqCst),
         rtc.packets,
@@ -2076,7 +2082,11 @@ fn print_audio_summary(counters: &AudioCounters, rtc: &AudioRtcStats) {
         counters.silence_no_source.load(Ordering::SeqCst),
         counters.gap.load(Ordering::SeqCst),
         counters.resyncs.load(Ordering::SeqCst),
+        counters.steps.load(Ordering::SeqCst),
+        counters.spikes.load(Ordering::SeqCst),
         counters.drift_ppm.load(Ordering::SeqCst),
+        counters.block_min.load(Ordering::SeqCst),
+        counters.block_max.load(Ordering::SeqCst),
         rtc.delay_max_total_us as f64 / 1000.0,
     );
 }

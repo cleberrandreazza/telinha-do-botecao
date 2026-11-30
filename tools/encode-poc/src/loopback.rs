@@ -41,19 +41,56 @@ pub struct LoopbackStream {
     pub description: String,
 }
 
-/// QPC de captura da primeira amostra do bloco, em 100 ns.
+/// Mais longe que isto do QPC de agora (1 s), o `capture` lido não é o QPC.
+const CAPTURE_SANITY_100NS: i64 = 10_000_000;
+
+/// QPC de captura da primeira amostra do bloco, em 100 ns: o `qpc_position` do
+/// `GetBuffer`, que o cpal entrega em `timestamp().capture`.
 ///
-/// O cpal (WASAPI) entrega `callback` e `capture` na mesma escala (QPC); o `capture` vem do
-/// `qpc_position` do `GetBuffer`. A diferença é a idade do bloco. Somada ao QPC lido aqui,
-/// dá o QPC absoluto sem depender de como o cpal guarda o `StreamInstant`.
+/// O `callback` do cpal não é a hora do callback: é o QPC do `IAudioClock::GetPosition`,
+/// que pode estar atrasado e mudar de patamar. Por isso o `capture` é lido como valor
+/// absoluto. O cpal 0.15 não expõe os campos do `StreamInstant`; o valor sai do `Debug`
+/// dele. Se o formato não for reconhecido ou o valor não for QPC, vale a conta antiga
+/// (QPC de agora menos `callback - capture`), com um aviso no log.
 fn capture_100ns(info: &cpal::InputCallbackInfo) -> i64 {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
     let now = qpc_now_100ns();
     let stamp = info.timestamp();
     let age = stamp
         .callback
         .duration_since(&stamp.capture)
         .map_or(0, |age| (age.as_nanos() / 100) as i64);
-    now - age
+    let relative = now - age;
+    let absolute = parse_stream_instant(&format!("{:?}", stamp.capture))
+        .filter(|capture| (now - capture).abs() < CAPTURE_SANITY_100NS);
+    if !REPORTED.swap(true, Ordering::Relaxed) {
+        match absolute {
+            Some(capture) => eprintln!(
+                "[encode-poc] audio timestamp=qpc_position do GetBuffer; a conta antiga (agora - idade) daria {:+.1} ms",
+                (relative - capture) as f64 / 10_000.0
+            ),
+            None => eprintln!(
+                "[encode-poc] aviso: audio sem o qpc_position absoluto ({:?}); usando agora - (callback - capture)",
+                stamp.capture
+            ),
+        }
+    }
+    absolute.unwrap_or(relative)
+}
+
+/// `StreamInstant { secs: S, nanos: N }` -> 100 ns.
+fn parse_stream_instant(debug: &str) -> Option<i64> {
+    let field = |name: &str| -> Option<i64> {
+        let rest = debug.split(&format!("{name}: ")).nth(1)?;
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '-')).unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    };
+    let secs = field("secs")?;
+    let nanos = field("nanos")?;
+    if !(0..1_000_000_000).contains(&nanos) {
+        return None;
+    }
+    secs.checked_mul(10_000_000)?.checked_add(nanos / 100)
 }
 
 struct Collector {
@@ -362,6 +399,17 @@ mod tests {
         collector.feed(&half, 5_200_000);
         collector.feed(&half, 5_300_000);
         assert_eq!(rx.try_recv().unwrap().capture_100ns, 5_200_000);
+    }
+
+    #[test]
+    fn the_stream_instant_debug_is_read_as_qpc_in_100ns() {
+        assert_eq!(
+            parse_stream_instant("StreamInstant { secs: 123456, nanos: 789012300 }"),
+            Some(1_234_567_890_123)
+        );
+        assert_eq!(parse_stream_instant("StreamInstant { secs: 0, nanos: 99 }"), Some(0));
+        assert_eq!(parse_stream_instant("StreamInstant { secs: 1, nanos: 1000000000 }"), None);
+        assert_eq!(parse_stream_instant("StreamInstant(12.5s)"), None);
     }
 
     #[test]

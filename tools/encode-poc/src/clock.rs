@@ -56,7 +56,6 @@ pub fn span_to_frames(span_100ns: i64) -> u64 {
 }
 
 /// Quanto duram `frames` amostras a 48 kHz, em 100 ns.
-#[cfg(test)]
 pub fn frames_to_span(frames: u64) -> i64 {
     (u128::from(frames) * UNITS_PER_SEC as u128 / u128::from(AUDIO_RATE)) as i64
 }
