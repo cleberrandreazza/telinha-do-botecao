@@ -607,13 +607,16 @@ App de compartilhamento em Rust que já implementa o desenho desta fase (último
 
 ### 3.2 WebRTC nativo e um encode para todos
 
-- [ ] Enviar o fluxo da prova de conceito pelo `str0m` para **um** navegador, codificando **só quadros novos** (quadro repetido não vira encode), com o controle de congestionamento (TWCC/REMB) ajustando o bitrate do encoder.
+- [x] *(30/11, `tools/encode-poc --etapa webrtc`: `str0m` 0.26 com `wincrypto`, H.264 High `64001f` com RTX/NACK/PLI/FIR/transport-cc, 1080p decodificado no Chromium; pacer do `str0m` a 1,1× a estimativa, inclusive para o IDR; histerese assimétrica: queda abaixo de 75% reduz na hora, subida exige mais de 20% e 3 s. Falta medir com perda (celular no Wi-Fi) e o custo no jogo)* Enviar o fluxo da prova de conceito pelo `str0m` para **um** navegador, codificando **só quadros novos** (quadro repetido não vira encode), com o controle de congestionamento (TWCC/REMB) ajustando o bitrate do encoder.
 - [ ] WebRTC no Rust só para quem transmite. O SDP continua no servidor de sinalização atual (o JS só repassa offer e answer). Quem assiste continua num navegador comum.
 - [ ] Um encode para todos: pacotes duplicados para cada espectador. A CPU deixa de crescer com o número de espectadores.
   - Início: bitrate pelo espectador direto mais fraco; os mais fracos vão para o relay.
   - Depois: simulcast em duas camadas (ex.: 1080p e 540p).
 - [ ] Áudio: o loopback já está no Rust (`loopback.rs`). Codificar Opus lá, seguindo `docs/audio.md`.
 - [ ] Plano B: manter o pipeline atual como "captura compatível" para GPU ou driver sem encoder de hardware.
+
+- [ ] **Trocar o bitrate sem IDR.** No FFmpeg 9.1, `reconfig_encoder` (`libavcodec/nvenc.c`) liga `resetEncoder = 1` e `forceIDR = 1` sempre que o bitrate, o maxrate ou o VBV mudam, e nenhuma opção desliga isso; na API do NVENC os dois campos são opcionais. Caminhos: patch pequeno no FFmpeg (build LGPL própria, patch publicado), NVENC direto com os headers `ffnvcodec` (MIT, só NVIDIA), ou Media Foundation com `ICodecAPI`. Decidir depois de medir quantas trocas acontecem numa sessão real.
+- [ ] Nível H.264 no SDP: o navegador oferece `64001f` (nível 3.1) e o encoder escreve nível 4.0 no SPS para 1080p. O Chromium decodifica; conferir Safari e Android antes da troca no app.
 
 ### 3.3 Depois
 
