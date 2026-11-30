@@ -257,6 +257,29 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 
 **Próxima rodada:** no **Superposition** 1080p Medium, modo Game, câmera parada no mesmo ponto, limite de 120 pelo painel da NVIDIA (cena repetível; no Delta Force o mapa muda entre partidas). O Delta Force fica para a validação da fase 3.2. Captura pelo CapFrameX ou pelo PresentMon na linha de comando (o CapFrameX às vezes não salva). 120 s cada, monitor primário: sem nada ×2; `--etapa captura` ×2; `--etapa captura --sem-gpu-extra`; `--etapa captura --captura-igual-ao-app`. Opcional, sem prioridade: as mesmas com `--janela "Delta Force"` (capturar a janela pode custar menos que o monitor; é o antigo cenário E).
 
+### 30/11 · fase 3.2 contra a Telinha, Superposition 1080p, limite 120, espectador iPhone (Safari/WebKit) no Wi-Fi, 120 s
+
+| Cenário | 1% low | p99 | CPU |
+|---|---|---|---|
+| Sem nada | 78,7 | 99,7 | 4,3% |
+| Telinha v0.1.8 (VP9 na CPU, ~8,9 ms por quadro) | 85,8 | 98,2 | **9,8%** |
+| Prova de conceito (NVENC + `str0m`) | 82,0 | 102,5 | **4,5%** |
+
+| Quem assiste | Telinha (VP9) | Prova de conceito (H.264 `640c1f`) |
+|---|---|---|
+| FPS | mediana 29, p5 24 | 30 cravado |
+| Resolução | 1080p em ~91% do tempo, quedas a 360–720p | 1080p o tempo todo |
+| Bitrate | ~7,7 Mbps | ~8 Mbps em cena agitada, 4,8 Mbps de média (VBR) |
+| Atraso no buffer do player | ~47 ms | ~31 ms por quadro |
+| Perda, NACK | 0 | 0 |
+
+- **Quem transmite:** a prova de conceito custa ~0,2 ponto de CPU; a Telinha, ~5,5. O 1% low dos três ficou dentro do ruído.
+- **GPU não comparável nesta rodada:** nos cenários 1 e 2 a placa ficou a ~1430 MHz, no 3 a ~1885 MHz. Próximas rodadas: "preferir desempenho máximo" no painel da NVIDIA para o Superposition.
+- **Impressão a olho (iPhone):** as duas boas; a prova de conceito mais fluida e leve, cores idênticas, sem queda de FPS. Faltou áudio.
+- Prova de conceito: 5 IDRs (1 conexão, 1 PLI ao trancar o celular, 3 trocas de bitrate); estimativa caiu uma vez a 3,1 Mbps e voltou; espera do fence chegou a 78 ms uma vez (a observar).
+- O iPhone oferece só `640c1f` e `42e01f` (o Chrome desktop oferece `64001f`) e também **H.265**.
+- O Superposition estava em "Benchmarking" (cena em movimento) e não no modo Game parado; manter o mesmo modo nas próximas.
+
 ### 30/11 · custo da captura da prova de conceito, Superposition 1080p Medium, limite 120 (NVIDIA), 120 s cada
 
 | Cenário | FPS médio | 1% low | p99 | CPU | GPU (uso, mediana) | GPU por quadro (mediana) | Clock da GPU |
@@ -621,6 +644,7 @@ App de compartilhamento em Rust que já implementa o desenho desta fase (último
 
 ### 3.3 Depois
 
+- [ ] **H.265 (HEVC) por hardware:** o Safari do iPhone já oferece H.265 no WebRTC (teste de 30/11) e o NVENC codifica HEVC. Melhor imagem com o mesmo bitrate para quem assiste em aparelho compatível; negociar por espectador, com H.264 como base.
 - [ ] **AV1 por hardware** onde existir (RTX 40, Radeon RX 7000, GPU integrada do Ryzen 7000, Intel Arc): melhor imagem com o mesmo bitrate. Quem assiste pelo Chrome decodifica AV1; conferir Safari.
 - [ ] **GPU integrada** para o encode (ex.: Radeon do Ryzen 7000 com AV1), deixando a placa dedicada só para o jogo; só no Rust, onde dá para escolher o adaptador. Otimização para quem tem, não o caminho padrão.
 - [ ] ~~**x264**~~ fora com a licença MIT (FFmpeg com x264 é GPL). Só volta se o projeto mudar para GPL; atenção também a patentes de H.264 por software.
