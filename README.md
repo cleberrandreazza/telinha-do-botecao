@@ -180,4 +180,4 @@ Lembre de setar a variável de ambiente `VITE_SIGNAL_HOST` no Vercel apontando p
 
 ## Licença
 
-MIT — use, modifique e distribua como quiser.
+[MIT](LICENSE) — use, modifique e distribua como quiser, mantendo o aviso de copyright e a licença.

@@ -2,6 +2,7 @@
   "name": "telinha-do-botecao",
   "version": "0.1.8",
   "private": true,
+  "license": "MIT",
   "description": "Compartilhador de tela P2P com WebRTC - gratuito e sem travamentos",
   "scripts": {
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:web\"",

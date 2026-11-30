@@ -27,7 +27,7 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-0. **Branch `fix/captura-carga`: concluída e publicada na v0.1.8** (captura, ABR, relatório e interface ociosa; capturar sem espectador caiu de −21% para ~−2% de FPS no jogo). Pendências que seguiram para a `main`: folgar o ritmo com espectadores (26–27 → 30 FPS reais) e os ajustes de "depois do merge" (3 buffers, escala melhor no ultrawide, robô saindo da sala antes de fechar). Próximo: decidir a licença e começar a prova de conceito da fase 3 (ver 3.0 e 3.1).
+0. **Branch `fix/captura-carga`: concluída e publicada na v0.1.8** (captura, ABR, relatório e interface ociosa; capturar sem espectador caiu de −21% para ~−2% de FPS no jogo). Pendências que seguiram para a `main`: folgar o ritmo com espectadores (26–27 → 30 FPS reais) e os ajustes de "depois do merge" (3 buffers, escala melhor no ultrawide, robô saindo da sala antes de fechar). Licença decidida (MIT). Próximo: a prova de conceito da fase 3 (ver 3.1).
 1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
@@ -539,7 +539,7 @@ Por que esta fase: no Delta Force (30/11) o VP9 por software roda na CPU ("Video
 
 ### 3.0 Pré-requisitos (decisões)
 
-- [ ] **Licença do projeto:** criar o `LICENSE` antes de entrar qualquer biblioteca de terceiros. **MIT ou Apache-2.0** com FFmpeg LGPL é o caminho mais simples para um laboratório aberto (não permite x264); **GPL-3.0** permite o x264 e obriga derivados a ficarem abertos.
+- [x] **Licença do projeto: MIT** (`LICENSE` na raiz, 30/11). Consequência: o FFmpeg entra só em versão **LGPL**, carregado como DLL, e o **x264 fica fora** (é GPL). Texto original do item: criar o `LICENSE` antes de entrar qualquer biblioteca de terceiros. **MIT ou Apache-2.0** com FFmpeg LGPL é o caminho mais simples para um laboratório aberto (não permite x264); **GPL-3.0** permite o x264 e obriga derivados a ficarem abertos.
 - [x] **Portátil ou instalador:** instalador liberado se melhorar o projeto. Isso tira o obstáculo das DLLs do FFmpeg.
 - [ ] **Instalador e atualizador:** instalador NSIS pelo Tauri, com as DLLs do FFmpeg; o `src-tauri/src/updater.rs` hoje troca só o `.exe` e precisa baixar e rodar o instalador novo (avaliar o plugin de atualização do Tauri, com verificação de assinatura). Ajustar o `release-desktop.yml` para gerar e publicar o instalador.
 
@@ -566,7 +566,7 @@ Por que esta fase: no Delta Force (30/11) o VP9 por software roda na CPU ("Video
 
 - [ ] **AV1 por hardware** onde existir (RTX 40, Radeon RX 7000, GPU integrada do Ryzen 7000, Intel Arc): melhor imagem com o mesmo bitrate. Quem assiste pelo Chrome decodifica AV1; conferir Safari.
 - [ ] **GPU integrada** para o encode (ex.: Radeon do Ryzen 7000 com AV1), deixando a placa dedicada só para o jogo; só no Rust, onde dá para escolher o adaptador. Otimização para quem tem, não o caminho padrão.
-- [ ] **x264** como opção "qualidade máxima" para quem tem CPU sobrando: **só se o projeto for GPL** (FFmpeg com x264 é GPL) e com atenção a patentes de H.264 por software.
+- [ ] ~~**x264**~~ fora com a licença MIT (FFmpeg com x264 é GPL). Só volta se o projeto mudar para GPL; atenção também a patentes de H.264 por software.
 
 **Critério de saída:**
 
