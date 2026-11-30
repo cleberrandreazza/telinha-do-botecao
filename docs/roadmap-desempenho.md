@@ -257,6 +257,19 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 
 **Próxima rodada:** no **Superposition** 1080p Medium, modo Game, câmera parada no mesmo ponto, limite de 120 pelo painel da NVIDIA (cena repetível; no Delta Force o mapa muda entre partidas). O Delta Force fica para a validação da fase 3.2. Captura pelo CapFrameX ou pelo PresentMon na linha de comando (o CapFrameX às vezes não salva). 120 s cada, monitor primário: sem nada ×2; `--etapa captura` ×2; `--etapa captura --sem-gpu-extra`; `--etapa captura --captura-igual-ao-app`. Opcional, sem prioridade: as mesmas com `--janela "Delta Force"` (capturar a janela pode custar menos que o monitor; é o antigo cenário E).
 
+### 30/11 · prova de conceito com 1, 2 e 3 espectadores (um encode só), Superposition 1080p, limite 120, GPU em "desempenho máximo"
+
+| Fase | 1% low | GPU por quadro | Clock | CPU do `encode-poc` | Upload total |
+|---|---|---|---|---|---|
+| 1 espectador (iPhone) | 85,9 | 5,24 ms | 1890 MHz | ~0,1–0,4% da máquina | ~6 Mbps |
+| 2 (iPhone + Chrome do PC) | 84,7 | 5,52 ms | 1883 MHz | ~0,1–0,4% | ~12,5 Mbps |
+| 3 (iPhone + 2 Chrome do PC) | 89,2 | 5,26 ms | 1886 MHz | ~0,1–0,4% | ~19 Mbps |
+
+- **O custo de quem transmite não cresce com os espectadores** (a promessa da fase 3). A GPU um pouco maior na fase 2 vem do Chrome decodificando no mesmo PC.
+- **O upload cresce ~6 Mbps por espectador:** é o limite que a fase 3b (relays) e o simulcast resolvem.
+- Chrome (`64001f`) e iPhone (`640c1f`) receberam o mesmo fluxo; derrubar o iPhone não travou os outros.
+- **Problema achado: queda de FPS para quem assiste.** 17, 23 e 30 trocas de bitrate por execução (~150 s), cada uma com IDR forçado pelo FFmpeg; o iPhone decodificou 31 keyframes, o buffer do player subiu para 85–92 ms (era ~31), o Chrome teve 17–19 congelamentos. Causa: o alvo segue a menor estimativa entre os espectadores, que oscila e alterna de dono. Correções: política de bitrate mais calma (EMA, subida lenta, queda só sustentada) e, de vez, **trocar o bitrate sem IDR**.
+
 ### 30/11 · fase 3.2 contra a Telinha, Superposition 1080p, limite 120, espectador iPhone (Safari/WebKit) no Wi-Fi, 120 s
 
 | Cenário | 1% low | p99 | CPU |
@@ -666,7 +679,7 @@ Pilha P2P da Holepunch (a mesma do Keet) para achar e conectar computadores sem 
 - [ ] *(30/11, prova de conceito com `--audio sistema`: loopback com `cpal`, libopus do FFmpeg LGPL, 48 kHz estéreo, VBR restrito, sem DTX; iPhone negociou Opus com `stereo=1`. A **192 kbps ficou igual à Telinha** de ouvido (DAC Fosi K7); 128 kbps perceptivelmente pior. Sincronia correta. Primeira versão estalava por recortar amostras quando o timestamp do bloco variava; corrigido tratando o áudio como sequência contínua (0 descarte, 0 lacuna a 192 kbps em 180 s). Estimador de deriva refeito (timestamp pelo `qpc_position` do WASAPI, trechos separados por saltos, teto de ±100 ppm): em 10 min, sincronia correta do início ao fim, deriva real ~16–17 ppm nos trechos estáveis, 0 descarte, 0,07% de amostras escondidas no iPhone. Antes do app: ler o `pu64QPCPosition` direto do `IAudioCaptureClient::GetBuffer` (hoje vem do texto do `Debug` do `cpal`); classificar pausa longa (>1 s) como `silencio_sem_fonte`, não `lacuna`)* Áudio: o loopback já está no Rust (`loopback.rs`). Codificar Opus lá, seguindo `docs/audio.md`. Padrão: **192 kbps**.
 - [ ] Plano B: manter o pipeline atual como "captura compatível" para GPU ou driver sem encoder de hardware.
 
-- [ ] **Trocar o bitrate sem IDR.** No FFmpeg 9.1, `reconfig_encoder` (`libavcodec/nvenc.c`) liga `resetEncoder = 1` e `forceIDR = 1` sempre que o bitrate, o maxrate ou o VBV mudam, e nenhuma opção desliga isso; na API do NVENC os dois campos são opcionais. Caminhos: patch pequeno no FFmpeg (build LGPL própria, patch publicado), NVENC direto com os headers `ffnvcodec` (MIT, só NVIDIA), ou Media Foundation com `ICodecAPI`. Decidir depois de medir quantas trocas acontecem numa sessão real.
+- [ ] **PRIORIDADE antes do app — trocar o bitrate sem IDR.** Com vários espectadores, o IDR forçado a cada troca virou a principal perda de qualidade (teste de 30/11, ~30 IDRs em 150 s). No FFmpeg 9.1, `reconfig_encoder` (`libavcodec/nvenc.c`) liga `resetEncoder = 1` e `forceIDR = 1` sempre que o bitrate, o maxrate ou o VBV mudam, e nenhuma opção desliga isso; na API do NVENC os dois campos são opcionais. Caminhos: patch pequeno no FFmpeg (build LGPL própria, patch publicado), NVENC direto com os headers `ffnvcodec` (MIT, só NVIDIA), ou Media Foundation com `ICodecAPI`. Decidir depois de medir quantas trocas acontecem numa sessão real.
 - [ ] **Navegadores que bloqueiam UDP direto.** No teste de 30/11, o Brave (configuração de WebRTC do PC) não conectou à prova de conceito, que só oferece candidato host UDP; no Chrome anônimo e no celular funciona. Antes de trocar o app, o lado nativo precisa de uma saída para esses espectadores (TURN, ICE por TCP ou o pipeline atual como plano B) e o relatório deve registrar quando o ICE não conecta.
 - [ ] Nível H.264 no SDP: o navegador oferece `64001f` (nível 3.1) e o encoder escreve nível 4.0 no SPS para 1080p. O Chromium decodifica; conferir Safari e Android antes da troca no app.
 
