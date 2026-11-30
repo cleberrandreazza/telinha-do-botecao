@@ -27,7 +27,7 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-0. **Branch `fix/captura-carga`: concluída e publicada na v0.1.8** (captura, ABR, relatório e interface ociosa; capturar sem espectador caiu de −21% para ~−2% de FPS no jogo). Pendências que seguiram para a `main`: folgar o ritmo com espectadores (26–27 → 30 FPS reais) e os ajustes de "depois do merge" (3 buffers, escala melhor no ultrawide, robô saindo da sala antes de fechar). Licença decidida (MIT). Próximo: a prova de conceito da fase 3 (ver 3.1).
+0. **Branch `fix/captura-carga`: concluída e publicada na v0.1.8** (captura, ABR, relatório e interface ociosa; capturar sem espectador caiu de −21% para ~−2% de FPS no jogo). Pendências que seguiram para a `main`: folgar o ritmo com espectadores (26–27 → 30 FPS reais) e os ajustes de "depois do merge" (3 buffers, escala melhor no ultrawide, robô saindo da sala antes de fechar). Licença decidida (MIT). Próximo: a prova de conceito da fase 3 já roda e supera a Telinha no Delta Force (ver Medições, 30/11); falta explicar o custo de GPU da captura e depois ir para a 3.2.
 1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
@@ -230,6 +230,31 @@ Quem assistiu (F): 1080p na maior parte do tempo, 27–29 FPS, 4,2–4,8 Mbps ca
 - **Banda por espectador apertada:** ~8,7–9 Mbps medidos por conexão, ~3,9 Mbps por espectador. Com o movimento rápido do Delta Force, isso não sustenta 1080p: nos trechos agitados o encoder desce para 360–540p.
 - **Orientação para quem transmite:** limitar o FPS do jogo com folga (aqui, 120 manteve a média e entregou ~28 FPS a quem assiste). Usar um limitador só, de preferência o do jogo; para jogar e transmitir, um limite abaixo do que o PC sustenta (ex.: 144–165 nesta máquina) deve deixar folga para os encoders. Nos testes, manter sempre o mesmo limitador e valor.
 - O PC tem duas GPUs (RTX 3070 Ti e a Radeon integrada do Ryzen): ideia para a fase 1a/3, estudar o encode em hardware na integrada para deixar a RTX ao jogo.
+
+### 30/11 · prova de conceito da fase 3 por etapas (`tools/encode-poc`, Delta Force, limite 120)
+
+Programa separado do app: WGC → NV12 na GPU (`ID3D11VideoProcessor`) → NVENC pelo FFmpeg LGPL → arquivo `.h264`. A opção `--etapa` para o programa depois da captura, depois da conversão ou roda tudo.
+
+| Cenário | 1% low | CPU | GPU (uso) | GPU por quadro do jogo |
+|---|---|---|---|---|
+| Sem nada *(rodada anterior, 120 s)* | 85,8 | 10,1% | 40,6% | 3,55 ms |
+| Prova de conceito, só captura | 82,9 | 12,7% | **51,4%** | **4,17 ms** |
+| Prova de conceito, captura e conversão | 81,8 | 13,0% | 53,4% | 4,31 ms |
+| **Prova de conceito completa (NVENC)** | **82,8** | **13,9%** | 56,0% | 4,47 ms |
+| **Telinha v0.1.8, 1 espectador (VP9)** | **78,2** | **18,5%** | 47,3% | 3,90 ms |
+
+FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 FPS ao espectador.
+
+- **A fase 3 está justificada.** Com 1 encode de cada lado, a prova de conceito já supera a Telinha para quem joga: 1% low 82,8 contra 78,2 e CPU 13,9% contra 18,5%. A vantagem cresce com mais espectadores (a Telinha faz um VP9 por espectador; a fase 3, um encode para todos).
+- **O custo de GPU que sobra vem quase todo da captura** (~+10 pontos e ~0,6 ms por quadro do jogo). Conversão: ~+2 pontos. NVENC: ~+2,6 pontos.
+- **Pendência:** a captura da prova de conceito gastou mais GPU (51%) que a Telinha inteira (47%), embora as duas usem o mesmo `Settings` do WGC e o mesmo intervalo de 31 ms. Suspeito principal: **a prova de conceito captura o monitor e o seletor do app abre em janela** (capturar o monitor com jogo em tela cheia pode forçar o Windows a compor a tela inteira). Outros: o `Gpu::new` na captura (`SetMultithreadProtected`, video device, fence) e ruído (uma rodada por cenário).
+- Espera por fence (`ID3D11Fence`): abaixo de 2 ms em ~96% dos quadros, máximo de 7,8 ms, fora da thread de captura.
+- VBR com `maxrate` e `qmin=24` acabou com o enchimento do CBR: quadro repetido caiu de ~25.000 para **~500 bytes**.
+- Mudar o bitrate no meio do fluxo funciona sem recriar o encoder, mas **o NVENC pelo FFmpeg força um IDR a cada mudança** (57–113 KB). Na fase 3.2, mudar o bitrate com histerese e pouca frequência, ou avaliar o Media Foundation/SDK do NVENC.
+- Notas da rodada: o "sem nada" do dia teve só 56 s e 1% low de 73,9 (inválido; usada a referência anterior); a etapa completa rodou com `--vbv-ms 1000`.
+- Achado sobre o app: `frame.buffer()` do `windows-capture` **cria uma textura staging nova a cada quadro aceito** (ver fase 1b).
+
+**Próxima rodada** (limite 120, 120 s cada): sem nada ×2; `--etapa captura` no monitor; `--etapa captura --janela "Delta Force"`; o mesmo com `--sem-gpu-extra`; o mesmo com `--captura-igual-ao-app`. Anotar se a Telinha mediu janela ou tela.
 
 ### Próxima medição
 
@@ -503,6 +528,7 @@ Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chega
 
 - [ ] *(parcial na branch `fix/captura-carga`: espera de 1 quadro, mais novo vence, 2 buffers; falta a confirmação com número de sequência e 3 buffers)* Acabar com o "um quadro em voo com espera": 2 ou 3 buffers em rodízio (`:428`, `:622`), ou mandar a confirmação no `onmessage`, antes do upload para a GPU (`nativeCapture.ts:158`).
 - [ ] Trocar `scale_nearest` (`:722`) por filtro box ou bilinear com tabela de `sx`/`sy` pré-calculada, ou não escalar no Rust e usar `scaleResolutionDownBy` no encoder.
+- [ ] Reaproveitar a textura staging: `frame.buffer()` do `windows-capture` cria uma `CreateTexture2D` a cada quadro aceito (achado da prova de conceito, 30/11). Criar uma staging própria, copiar com `CopyResource` e mapear. Vale enquanto a fase 3 não substituir este caminho.
 - [ ] Reaproveitar o buffer de `read_client` em `src-tauri/src/ws_local.rs` (hoje aloca um `Vec` a cada confirmação).
 
 Vários espectadores:
@@ -553,16 +579,16 @@ App de compartilhamento em Rust que já implementa o desenho desta fase (último
 
 ### 3.1 Prova de conceito (antes de reescrever o app)
 
-- [ ] Programa Rust separado: WGC → textura D3D11 → NV12 na GPU → **FFmpeg LGPL** (`ffmpeg-next`, contexto `AV_HWDEVICE_TYPE_D3D11VA`) com NVENC, AMF ou QuickSync → arquivo `.h264`.
+- [x] *(`tools/encode-poc`, testado com NVENC na RTX 3070 Ti; faltam AMF e QuickSync)* Programa Rust separado: WGC → textura D3D11 → NV12 na GPU → **FFmpeg LGPL** (`ffmpeg-next`, contexto `AV_HWDEVICE_TYPE_D3D11VA`) com NVENC, AMF ou QuickSync → arquivo `.h264`.
 - [ ] Ordem de tentativa no início: NVENC → AMF → QuickSync; sem nenhum, cair para o caminho atual (WebView2 com VP9) como "captura compatível".
 - [ ] Parâmetros de tempo real: sem B-frames; presets do meio (ex.: NVENC p4–p5 com `tune=ull`), não os extremos (`p1`, `ultrafast`), porque com ~4 Mbps por espectador a qualidade aparece; intra-refresh e IDR só sob pedido (espectador novo, PLI), em vez de keyframe periódico.
-- [ ] Verificar: (a) a textura do WGC entra no encoder sem passar pela CPU, nos três fabricantes; (b) dá para **mudar o bitrate no meio do fluxo** sem recriar o encoder (o WebRTC precisa disso continuamente; o suporte varia entre os encoders do FFmpeg); (c) keyframe sob demanda.
-- [ ] Medir no Delta Force com o CapFrameX: sem nada, com a Telinha atual e com a prova de conceito. Meta: custo no jogo perto de zero.
+- [ ] *(NVENC: (a) sim; (b) funciona, mas força IDR a cada mudança; (c) sim. Faltam AMF e QuickSync)* Verificar: (a) a textura do WGC entra no encoder sem passar pela CPU, nos três fabricantes; (b) dá para **mudar o bitrate no meio do fluxo** sem recriar o encoder (o WebRTC precisa disso continuamente; o suporte varia entre os encoders do FFmpeg); (c) keyframe sob demanda.
+- [ ] *(primeira rodada em 30/11, ver Medições: já supera a Telinha; falta explicar o custo de GPU da captura)* Medir no Delta Force com o CapFrameX: sem nada, com a Telinha atual e com a prova de conceito. Meta: custo no jogo perto de zero.
 - [ ] Se o FFmpeg falhar em (a), (b) ou (c) em algum fabricante, testar o **Media Foundation** (já vem no Windows, sem DLL nem licença; aceita textura D3D11 e muda bitrate pelo `ICodecAPI`) como alternativa.
 
 ### 3.2 WebRTC nativo e um encode para todos
 
-- [ ] Enviar o fluxo da prova de conceito pelo `str0m` para **um** navegador, com o controle de congestionamento (TWCC/REMB) ajustando o bitrate do encoder.
+- [ ] Enviar o fluxo da prova de conceito pelo `str0m` para **um** navegador, codificando **só quadros novos** (quadro repetido não vira encode), com o controle de congestionamento (TWCC/REMB) ajustando o bitrate do encoder.
 - [ ] WebRTC no Rust só para quem transmite. O SDP continua no servidor de sinalização atual (o JS só repassa offer e answer). Quem assiste continua num navegador comum.
 - [ ] Um encode para todos: pacotes duplicados para cada espectador. A CPU deixa de crescer com o número de espectadores.
   - Início: bitrate pelo espectador direto mais fraco; os mais fracos vão para o relay.
