@@ -128,6 +128,8 @@ Quem compartilha abre o mesmo painel pelo botão **Diagnóstico** na sala. Sem e
 
 O painel fechado não gera render do React por frame. A amostragem do vídeo segue em contadores; o React só atualiza cerca de uma vez por segundo enquanto o painel está aberto.
 
+No app desktop, a prévia local e as animações da interface (canvas por `requestAnimationFrame` e animações CSS contínuas) pausam quando a janela do Tauri perde o foco ou fica minimizada. As flags do WebView2 mantêm `document.visibilityState` em `visible` com a janela atrás do jogo, então o gatilho é o foco e a minimização da janela, com o `focus` do `window` do DOM como reforço para a pausa não ficar presa. Isso não afeta captura, envio, áudio nem as métricas: o `ConnectionMonitor`, o histórico e o ABR continuam no mesmo ritmo. O que para é só a renderização. O painel de estatísticas e as outras leituras periódicas da tela guardam o valor mais recente e pintam de novo quando o foco volta.
+
 ## Exportação
 
 Quem compartilha baixa um envelope, mesmo sem espectador. Quem assiste baixa o relatório da conexão que está vendo.

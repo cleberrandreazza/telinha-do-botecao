@@ -2,6 +2,8 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { SignalingClient } from './lib/signaling';
 import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
 import { getSignalingUrl, isTauriDesktop } from './lib/utils';
+import { startDesktopVisualPause } from './lib/desktopVisualPause';
+import { useHeldVisualDispatch } from './lib/useHeldVisualUpdate';
 import {
   detectScreenShareSupport,
   readScreenShareEnvironment,
@@ -259,6 +261,17 @@ export default function App() {
    * Vai para o mesmo espaço do aviso de resolução, com tom informativo.
    */
   const [captureNotice, setCaptureNotice] = useState<string | null>(null);
+  const commitMeasuredCapture = useHeldVisualDispatch((next: {
+    resolution: string | null;
+    frameRate: number | null;
+    surface: string | null;
+    notice: string | null;
+  }) => {
+    setMeasuredResolution(next.resolution);
+    setMeasuredFrameRate(next.frameRate);
+    setMeasuredSurface(next.surface);
+    setCaptureNotice(next.notice);
+  });
 
   // ── Chat da sala ──
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -941,24 +954,25 @@ export default function App() {
   // ── Medição da live ──
   // A medição vem da própria captura: o navegador nem sempre expõe a faixa
   // capturada, e nesse caso o valor é null (a UI mostra "n/d").
+  useEffect(() => startDesktopVisualPause(), []);
+
   useEffect(() => {
     if (!isSharing || !localStream) {
-      setMeasuredResolution(null);
-      setMeasuredFrameRate(null);
-      setMeasuredSurface(null);
-      setCaptureNotice(null);
+      commitMeasuredCapture({ resolution: null, frameRate: null, surface: null, notice: null });
       return;
     }
     const read = () => {
-      setMeasuredResolution(readMeasuredResolution(localStream));
-      setMeasuredFrameRate(readMeasuredFrameRate(localStream));
-      setMeasuredSurface(readMeasuredSurface(localStream));
-      setCaptureNotice(readCaptureLimitNotice(localStream, streamResolution));
+      commitMeasuredCapture({
+        resolution: readMeasuredResolution(localStream),
+        frameRate: readMeasuredFrameRate(localStream),
+        surface: readMeasuredSurface(localStream),
+        notice: readCaptureLimitNotice(localStream, streamResolution),
+      });
     };
     read();
     const timer = window.setInterval(read, 1000);
     return () => window.clearInterval(timer);
-  }, [isSharing, localStream, streamResolution]);
+  }, [isSharing, localStream, streamResolution, commitMeasuredCapture]);
 
   /**
    * Troca a resolução durante a live.

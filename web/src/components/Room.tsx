@@ -18,6 +18,7 @@ import BotecaoIcon from './BotecaoIcon';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import { SHARE_SLOTS_FULL_NOTICE, areShareSlotsFull, gridClassForMode, gridFullLabel, limitNoticeForMode, maxStreamsForMode, remoteSlotsForMode } from '../lib/grid';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from '../lib/diagnostics/index';
+import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
 
 interface RoomProps {
   code: string;
@@ -197,19 +198,22 @@ export default function Room({
   const shareSlotsFull = !isSharing && areShareSlotsFull(otherSharers);
   const canShare = isSharing || (screenShare.supported && !shareSlotsFull);
 
+  const commitSenderDiagnostics = useHeldVisualDispatch((next: DiagnosticsSnapshot[]) => {
+    setSenderSnapshots(next);
+    setSenderConnectionId((current) => {
+      if (current && next.some((item) => item.sample.connectionId === current)) return current;
+      return next[0]?.sample.connectionId ?? null;
+    });
+  });
+
   useEffect(() => {
     if (!showSenderStats || !subscribeSenderDiagnostics || !getSenderSnapshots) return;
     const pull = () => {
-      const next = getSenderSnapshots();
-      setSenderSnapshots(next);
-      setSenderConnectionId((current) => {
-        if (current && next.some((item) => item.sample.connectionId === current)) return current;
-        return next[0]?.sample.connectionId ?? null;
-      });
+      commitSenderDiagnostics(getSenderSnapshots());
     };
     pull();
     return subscribeSenderDiagnostics(pull);
-  }, [showSenderStats, subscribeSenderDiagnostics, getSenderSnapshots]);
+  }, [showSenderStats, subscribeSenderDiagnostics, getSenderSnapshots, commitSenderDiagnostics]);
 
   useEffect(() => {
     if (!isSharing) setShowSenderStats(false);

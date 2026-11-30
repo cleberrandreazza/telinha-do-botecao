@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useDesktopVisualPaused } from '../lib/useHeldVisualUpdate';
 
 interface CrtEmptyStateProps {
   onShare: () => void;
@@ -9,9 +10,12 @@ interface CrtEmptyStateProps {
 
 export default function CrtEmptyState({ onShare, shareDisabled = false, shareTitle }: CrtEmptyStateProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const visualPaused = useDesktopVisualPaused();
 
   // ── Green-tinted CRT Static Noise ──
+  // Sem foco ou minimizada, o quadro fica no último desenho. A captura não usa este canvas.
   useEffect(() => {
+    if (visualPaused) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -60,7 +64,7 @@ export default function CrtEmptyState({ onShare, shareDisabled = false, shareTit
     };
     render();
     return () => cancelAnimationFrame(animId);
-  }, []);
+  }, [visualPaused]);
 
   return (
     <div className="w-full h-full rounded-2xl md:rounded-3xl overflow-hidden border border-[#272a37] bg-[#0c0e13] shadow-2xl relative flex flex-col items-center justify-center p-6 select-none z-10">

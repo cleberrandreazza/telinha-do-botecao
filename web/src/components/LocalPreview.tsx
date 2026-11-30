@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { isDesktopVisualPaused } from '../lib/desktopVisualPause';
+import { useDesktopVisualPaused } from '../lib/useHeldVisualUpdate';
 import BotecaoIcon from './BotecaoIcon';
 import StreamControls from './StreamControls';
 
@@ -40,28 +42,31 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
   const videoRef = useRef<HTMLVideoElement>(null);
   const [paused, setPaused] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const visualPaused = useDesktopVisualPaused();
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const holdPausedRef = useRef(holdPaused);
   holdPausedRef.current = holdPaused;
 
-  // Liga a stream local no <video> (sem áudio, para não ecoar a própria voz)
+  // Liga a stream local no <video> (sem áudio, para não ecoar a própria voz).
+  // Pausar o elemento não pausa a track: captura e envio seguem.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !stream) return;
     video.muted = true;
     if (video.srcObject !== stream) video.srcObject = stream;
-    if (pausedRef.current || holdPausedRef.current) video.pause();
+    if (pausedRef.current || holdPausedRef.current || isDesktopVisualPaused()) video.pause();
     else void video.play().catch(() => { /* o play fica para o botão do menu */ });
   }, [stream]);
 
   // O teatro pausa o preview sem apagar a pausa escolhida no menu.
+  // Sem foco ou minimizada, o mesmo pause vale só para este elemento.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (paused || holdPaused) video.pause();
+    if (paused || holdPaused || visualPaused) video.pause();
     else void video.play().catch(() => {});
-  }, [paused, holdPaused, stream]);
+  }, [paused, holdPaused, stream, visualPaused]);
 
   // Configurações abertas: Esc ou clique fora fecham.
   useEffect(() => {
