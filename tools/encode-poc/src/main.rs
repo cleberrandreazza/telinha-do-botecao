@@ -6,6 +6,7 @@ mod clock;
 mod convert;
 mod encode;
 mod encode_mf;
+mod encode_nvenc;
 mod loopback;
 mod opus;
 mod rate;

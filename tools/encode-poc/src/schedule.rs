@@ -185,8 +185,54 @@ pub fn parse_mft_mode(value: &str) -> Result<u32, String> {
 /// Encoder de vídeo da etapa webrtc e do teste de troca.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoEncoderKind {
+    /// Na etapa webrtc: NVENC direto se a captura for NVIDIA e a DLL abrir; senão Media Foundation.
+    Auto,
     Ffmpeg,
     Mf,
+    Nvenc,
+}
+
+impl VideoEncoderKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Mf => "mf",
+            Self::Nvenc => "nvenc",
+        }
+    }
+
+    /// Subida a cada 3 s. O FFmpeg continua a cada 10 s porque cada troca solta um IDR.
+    pub fn short_rise(self) -> bool {
+        matches!(self, Self::Mf | Self::Nvenc)
+    }
+}
+
+pub fn adapter_is_nvidia(adapter: &str) -> bool {
+    adapter.to_ascii_lowercase().contains("nvidia")
+}
+
+/// `--encoder auto`. `dll_error` é `None` quando `nvEncodeAPI64.dll` abriu.
+pub fn choose_auto_encoder(adapter: &str, dll_error: Option<&str>) -> (VideoEncoderKind, String) {
+    if adapter_is_nvidia(adapter) {
+        match dll_error {
+            None => (
+                VideoEncoderKind::Nvenc,
+                format!("adaptador \"{adapter}\" é NVIDIA e nvEncodeAPI64.dll abriu"),
+            ),
+            Some(err) => (
+                VideoEncoderKind::Mf,
+                format!(
+                    "adaptador \"{adapter}\" é NVIDIA, mas nvEncodeAPI64.dll não abriu ({err})"
+                ),
+            ),
+        }
+    } else {
+        (
+            VideoEncoderKind::Mf,
+            format!("adaptador \"{adapter}\" não é NVIDIA"),
+        )
+    }
 }
 
 impl Default for RunConfig {
@@ -202,7 +248,7 @@ impl Default for RunConfig {
             audio: None,
             audio_kbps: DEFAULT_AUDIO_KBPS,
             fixed_bitrate_bps: None,
-            encoder: VideoEncoderKind::Ffmpeg,
+            encoder: VideoEncoderKind::Auto,
             mft_index: None,
             mft_list: false,
             bitrate_switch_test: false,
@@ -302,19 +348,23 @@ where
                 audio_kbps_given = true;
             }
             "--bitrate-fixo" => {
-                config.fixed_bitrate_bps =
-                    Some(crate::rate::parse_fixed_mbps(&next_value(&mut args, "--bitrate-fixo")?)?);
+                config.fixed_bitrate_bps = Some(crate::rate::parse_fixed_mbps(&next_value(
+                    &mut args,
+                    "--bitrate-fixo",
+                )?)?);
                 fixed_given = true;
             }
             "--encoder" => {
                 let value = args
                     .next()
                     .map(|value| value.as_ref().to_string())
-                    .ok_or("--encoder precisa de ffmpeg ou mf")?;
+                    .ok_or("--encoder precisa de auto, ffmpeg, mf ou nvenc")?;
                 config.encoder = match value.as_str() {
+                    "auto" => VideoEncoderKind::Auto,
                     "ffmpeg" => VideoEncoderKind::Ffmpeg,
                     "mf" => VideoEncoderKind::Mf,
-                    _ => return Err("--encoder aceita ffmpeg ou mf".into()),
+                    "nvenc" => VideoEncoderKind::Nvenc,
+                    _ => return Err("--encoder aceita auto, ffmpeg, mf ou nvenc".into()),
                 };
             }
             "--mft-indice" => {
@@ -331,7 +381,8 @@ where
                 mft_mode_given = true;
             }
             "--teste-conteudo" => {
-                config.test_content = TestContent::parse(&next_value(&mut args, "--teste-conteudo")?)?;
+                config.test_content =
+                    TestContent::parse(&next_value(&mut args, "--teste-conteudo")?)?;
                 content_given = true;
             }
             "--etapa" => {
@@ -348,7 +399,7 @@ where
             "--sem-gpu-extra" => no_extra_gpu = true,
             other => {
                 return Err(format!(
-                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc, --porta N, --audio sistema, --audio-kbps N, --bitrate-fixo N, --encoder ffmpeg|mf, --mft-listar, --mft-indice N, --mft-modo N, --teste-troca-bitrate, --teste-conteudo detalhe|facil, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
+                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc, --porta N, --audio sistema, --audio-kbps N, --bitrate-fixo N, --encoder auto|ffmpeg|mf|nvenc, --mft-listar, --mft-indice N, --mft-modo N, --teste-troca-bitrate, --teste-conteudo detalhe|facil, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
                 ));
             }
         }
@@ -375,6 +426,12 @@ where
     {
         return Err("--encoder mf vale na etapa webrtc ou com --teste-troca-bitrate".into());
     }
+    if config.encoder == VideoEncoderKind::Nvenc
+        && config.stage != Stage::WebRtc
+        && !config.bitrate_switch_test
+    {
+        return Err("--encoder nvenc vale na etapa webrtc ou com --teste-troca-bitrate".into());
+    }
     if mft_mode_given && (config.encoder != VideoEncoderKind::Mf || !config.bitrate_switch_test) {
         return Err("--mft-modo só vale com --teste-troca-bitrate --encoder mf".into());
     }
@@ -385,11 +442,19 @@ where
         return Err("--captura-igual-ao-app e --sem-gpu-extra não podem ser usadas juntas".into());
     }
     if like_app || no_extra_gpu {
-        let flag = if like_app { "--captura-igual-ao-app" } else { "--sem-gpu-extra" };
+        let flag = if like_app {
+            "--captura-igual-ao-app"
+        } else {
+            "--sem-gpu-extra"
+        };
         if config.stage != Stage::Capture {
             return Err(format!("{flag} só vale com --etapa captura"));
         }
-        config.capture_mode = if like_app { CaptureMode::LikeApp } else { CaptureMode::NoExtraGpu };
+        config.capture_mode = if like_app {
+            CaptureMode::LikeApp
+        } else {
+            CaptureMode::NoExtraGpu
+        };
     }
     Ok(Cli::Run(config))
 }
@@ -425,7 +490,9 @@ fn parse_audio_kbps(value: String) -> Result<u32, String> {
 
 fn parse_port(value: String) -> Result<u16, String> {
     match value.parse::<u16>() {
-        Ok(0) | Err(_) => Err(format!("--porta precisa de um inteiro de 1 a 65535, recebeu {value}")),
+        Ok(0) | Err(_) => Err(format!(
+            "--porta precisa de um inteiro de 1 a 65535, recebeu {value}"
+        )),
         Ok(port) => Ok(port),
     }
 }
@@ -433,7 +500,7 @@ fn parse_port(value: String) -> Result<u16, String> {
 pub fn help_text() -> &'static str {
     "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo|webrtc]\n\
      \x20          [--porta N] [--audio sistema [--audio-kbps N]] [--bitrate-fixo N]\n\
-     \x20          [--encoder ffmpeg|mf] [--mft-listar] [--mft-indice N] [--mft-modo N]\n\
+     \x20          [--encoder auto|ffmpeg|mf|nvenc] [--mft-listar] [--mft-indice N] [--mft-modo N]\n\
      \x20          [--teste-troca-bitrate] [--teste-conteudo detalhe|facil]\n\
      \x20          [--janela \"trecho\"] [--captura-igual-ao-app | --sem-gpu-extra]\n\
      \n\
@@ -457,10 +524,14 @@ pub fn help_text() -> &'static str {
                     só com --etapa webrtc. Desliga a adaptação e fixa o alvo do encoder em N Mbps\n\
                     (2 a 10). Serve para medir se as trocas de bitrate (e os IDRs do FFmpeg) são a\n\
                     causa da queda de FPS em quem assiste.\n\
-     --encoder ffmpeg|mf\n\
-                    quem comprime o vídeo. O padrão é ffmpeg. mf abre um MFT H.264 de hardware na\n\
-                    GPU da captura. No webrtc, NVIDIA abre em CBR e AMD em PeakConstrainedVBR.\n\
-                    Só na etapa webrtc ou com --teste-troca-bitrate.\n\
+     --encoder auto|ffmpeg|mf|nvenc\n\
+                    quem comprime o vídeo na etapa webrtc. O padrão é auto: NVENC direto se o\n\
+                    adaptador da captura for NVIDIA e a nvEncodeAPI64.dll abrir; Media Foundation\n\
+                    nos outros casos (AMD em PeakConstrainedVBR). ffmpeg só quando pedido. mf abre\n\
+                    um MFT H.264 de hardware na GPU da captura; no webrtc, NVIDIA abre em CBR.\n\
+                    nvenc chama a API do NVENC direto, sem FFmpeg, em VBR com teto. Só NVIDIA.\n\
+                    mf e nvenc só na etapa webrtc ou com --teste-troca-bitrate. Nas outras etapas\n\
+                    o encode continua no FFmpeg.\n\
      --mft-listar   lista os MFTs H.264 de hardware (nome, fabricante, LUID e adaptador) e sai.\n\
      --mft-indice N só com --encoder mf. Força o MFT N da lista, mesmo que a GPU não seja a da\n\
                     captura. No teste de troca o device nasce nessa GPU. No webrtc, um LUID diferente\n\
@@ -470,9 +541,11 @@ pub fn help_text() -> &'static str {
                     6 GlobalLowDelayVBR. Sem a opção, PeakConstrainedVBR com pico de 10 Mbps.\n\
      --teste-troca-bitrate\n\
                     10 s de conteúdo (300 quadros a 30 fps, sem esperar o relógio) alternando 4 e 8\n\
-                    Mbps a cada 2 s, e mais 2 s de imagem parada. Sem captura e sem HTTP. O resumo\n\
-                    traz o efetivo de cada faixa com e sem NAL de enchimento, os IDRs, o quadro\n\
-                    parado, o atraso médio e quantos quadros ficaram dentro do MFT.\n\
+                    Mbps a cada 2 s (segundos 2, 4, 6 e 8) e mais 2 s de imagem parada. O keyframe\n\
+                    sai nos segundos 1, 3, 5, 7 e 9, longe da troca. Sem captura e sem HTTP. O resumo\n\
+                    traz o efetivo de cada faixa com e sem NAL de enchimento, os IDRs, idr_nas_trocas\n\
+                    (meta 0) e idr_nos_pedidos (meta 5), o quadro parado, o atraso médio e quantos\n\
+                    quadros ficaram no encoder.\n\
      --teste-conteudo detalhe|facil\n\
                     só com --teste-troca-bitrate. detalhe (padrão) é listra fina com ruído moderado.\n\
                     facil é um gradiente suave rolando, que precisa de bem menos que 4 Mbps.\n\
@@ -781,9 +854,19 @@ mod tests {
 
     #[test]
     fn like_app_and_no_extra_gpu_exclude_each_other() {
-        let both = ["--etapa", "captura", "--captura-igual-ao-app", "--sem-gpu-extra"];
+        let both = [
+            "--etapa",
+            "captura",
+            "--captura-igual-ao-app",
+            "--sem-gpu-extra",
+        ];
         assert!(run(&both).is_err());
-        let reversed = ["--sem-gpu-extra", "--etapa", "captura", "--captura-igual-ao-app"];
+        let reversed = [
+            "--sem-gpu-extra",
+            "--etapa",
+            "captura",
+            "--captura-igual-ao-app",
+        ];
         assert!(run(&reversed).is_err());
     }
 
@@ -794,15 +877,16 @@ mod tests {
             assert_eq!(config.window.as_deref(), Some("Delta Force"));
         }
         let config = run(&[
-            "--etapa", "captura", "--janela", "jogo", "--captura-igual-ao-app",
+            "--etapa",
+            "captura",
+            "--janela",
+            "jogo",
+            "--captura-igual-ao-app",
         ])
         .unwrap();
         assert_eq!(config.window.as_deref(), Some("jogo"));
         assert_eq!(config.capture_mode, CaptureMode::LikeApp);
-        let config = run(&[
-            "--etapa", "captura", "--janela", "jogo", "--sem-gpu-extra",
-        ])
-        .unwrap();
+        let config = run(&["--etapa", "captura", "--janela", "jogo", "--sem-gpu-extra"]).unwrap();
         assert_eq!(config.capture_mode, CaptureMode::NoExtraGpu);
         assert!(run(&["--janela"]).is_err());
         assert!(run(&["--janela", "  "]).is_err());
@@ -837,11 +921,17 @@ mod tests {
     #[test]
     fn port_must_be_valid_and_only_with_webrtc() {
         for bad in ["0", "65536", "70000", "abc", "-1"] {
-            assert!(run(&["--etapa", "webrtc", "--porta", bad]).is_err(), "{bad}");
+            assert!(
+                run(&["--etapa", "webrtc", "--porta", bad]).is_err(),
+                "{bad}"
+            );
         }
         assert!(run(&["--etapa", "webrtc", "--porta"]).is_err());
         for stage in ["captura", "conversao", "completo"] {
-            assert!(run(&["--etapa", stage, "--porta", "9000"]).is_err(), "{stage}");
+            assert!(
+                run(&["--etapa", stage, "--porta", "9000"]).is_err(),
+                "{stage}"
+            );
         }
         assert!(run(&["--porta", "9000"]).is_err());
     }
@@ -879,11 +969,46 @@ mod tests {
         assert_eq!(config.encoder, VideoEncoderKind::Ffmpeg);
         let config = run(&["--mft-listar"]).unwrap();
         assert!(config.mft_list);
-        let config = run(&["--encoder", "mf", "--mft-indice", "1", "--teste-troca-bitrate"]).unwrap();
+        let config = run(&[
+            "--encoder",
+            "mf",
+            "--mft-indice",
+            "1",
+            "--teste-troca-bitrate",
+        ])
+        .unwrap();
         assert_eq!(config.mft_index, Some(1));
         assert!(run(&["--mft-indice", "0"]).is_err());
         assert!(run(&["--etapa", "completo", "--encoder", "mf"]).is_err());
+        let config = run(&["--etapa", "webrtc", "--encoder", "nvenc"]).unwrap();
+        assert_eq!(config.encoder, VideoEncoderKind::Nvenc);
+        let config = run(&["--teste-troca-bitrate", "--encoder", "nvenc"]).unwrap();
+        assert_eq!(config.encoder, VideoEncoderKind::Nvenc);
+        assert!(run(&["--etapa", "completo", "--encoder", "nvenc"]).is_err());
+        assert!(run(&[
+            "--teste-troca-bitrate",
+            "--encoder",
+            "nvenc",
+            "--mft-modo",
+            "0"
+        ])
+        .is_err());
+        assert!(run(&["--encoder", "nvenc", "--mft-indice", "0"]).is_err());
         assert!(run(&["--encoder", "x"]).is_err());
+        let config = run(&["--etapa", "webrtc"]).unwrap();
+        assert_eq!(config.encoder, VideoEncoderKind::Auto);
+        let config = run(&["--etapa", "webrtc", "--encoder", "auto"]).unwrap();
+        assert_eq!(config.encoder, VideoEncoderKind::Auto);
+        let (kind, reason) = choose_auto_encoder("NVIDIA GeForce RTX 3070 Ti", None);
+        assert_eq!(kind, VideoEncoderKind::Nvenc);
+        assert!(reason.contains("nvEncodeAPI64.dll abriu"), "{reason}");
+        let (kind, reason) = choose_auto_encoder("NVIDIA GeForce RTX 3070 Ti", Some("não achei"));
+        assert_eq!(kind, VideoEncoderKind::Mf);
+        assert!(reason.contains("não abriu"), "{reason}");
+        let (kind, reason) = choose_auto_encoder("AMD Radeon(TM) Graphics", None);
+        assert_eq!(kind, VideoEncoderKind::Mf);
+        assert!(reason.contains("não é NVIDIA"), "{reason}");
+        assert!(!adapter_is_nvidia("AMD Radeon(TM) Graphics"));
         assert!(help_text().contains("--teste-troca-bitrate"));
     }
 
@@ -906,11 +1031,25 @@ mod tests {
         assert_eq!(config.mft_mode, None);
         for bad in ["3", "7", "x"] {
             assert!(
-                run(&["--teste-troca-bitrate", "--encoder", "mf", "--mft-modo", bad]).is_err(),
+                run(&[
+                    "--teste-troca-bitrate",
+                    "--encoder",
+                    "mf",
+                    "--mft-modo",
+                    bad
+                ])
+                .is_err(),
                 "{bad}"
             );
         }
-        assert!(run(&["--teste-troca-bitrate", "--encoder", "ffmpeg", "--mft-modo", "0"]).is_err());
+        assert!(run(&[
+            "--teste-troca-bitrate",
+            "--encoder",
+            "ffmpeg",
+            "--mft-modo",
+            "0"
+        ])
+        .is_err());
         assert!(run(&["--etapa", "webrtc", "--encoder", "mf", "--mft-modo", "0"]).is_err());
         assert!(run(&["--teste-conteudo", "facil"]).is_err());
         assert!(run(&["--teste-troca-bitrate", "--teste-conteudo", "ruido"]).is_err());
@@ -943,7 +1082,10 @@ mod tests {
         assert_eq!(packed.len(), APP_HEADER_LEN + 4 * 4 * 4);
         assert_eq!(&packed[..4], &4u32.to_le_bytes());
         assert_eq!(&packed[APP_HEADER_LEN..APP_HEADER_LEN + 16], &src[..16]);
-        assert_eq!(&packed[APP_HEADER_LEN + 16..APP_HEADER_LEN + 32], &src[20..36]);
+        assert_eq!(
+            &packed[APP_HEADER_LEN + 16..APP_HEADER_LEN + 32],
+            &src[20..36]
+        );
 
         let address = packed.as_ptr();
         let capacity = packed.capacity();
@@ -1088,17 +1230,46 @@ mod tests {
     #[test]
     fn audio_kbps_defaults_to_192_and_needs_audio() {
         assert_eq!(DEFAULT_AUDIO_KBPS, 192);
-        assert_eq!(run(&["--etapa", "webrtc", "--audio", "sistema"]).unwrap().audio_kbps, 192);
-        let config = run(&["--etapa", "webrtc", "--audio", "sistema", "--audio-kbps", "96"]).unwrap();
+        assert_eq!(
+            run(&["--etapa", "webrtc", "--audio", "sistema"])
+                .unwrap()
+                .audio_kbps,
+            192
+        );
+        let config = run(&[
+            "--etapa",
+            "webrtc",
+            "--audio",
+            "sistema",
+            "--audio-kbps",
+            "96",
+        ])
+        .unwrap();
         assert_eq!(config.audio_kbps, 96);
         // Em qualquer ordem.
-        let config = run(&["--audio-kbps", "128", "--etapa", "webrtc", "--audio", "sistema"]).unwrap();
+        let config = run(&[
+            "--audio-kbps",
+            "128",
+            "--etapa",
+            "webrtc",
+            "--audio",
+            "sistema",
+        ])
+        .unwrap();
         assert_eq!(config.audio_kbps, 128);
         // Sem --audio não há áudio para ajustar.
         assert!(run(&["--etapa", "webrtc", "--audio-kbps", "96"]).is_err());
         for bad in ["0", "5", "511", "abc", "-1", "1.5"] {
             assert!(
-                run(&["--etapa", "webrtc", "--audio", "sistema", "--audio-kbps", bad]).is_err(),
+                run(&[
+                    "--etapa",
+                    "webrtc",
+                    "--audio",
+                    "sistema",
+                    "--audio-kbps",
+                    bad
+                ])
+                .is_err(),
                 "{bad}"
             );
         }
@@ -1109,7 +1280,10 @@ mod tests {
     #[test]
     fn audio_needs_the_webrtc_stage() {
         for stage in ["captura", "conversao", "completo"] {
-            assert!(run(&["--etapa", stage, "--audio", "sistema"]).is_err(), "{stage}");
+            assert!(
+                run(&["--etapa", stage, "--audio", "sistema"]).is_err(),
+                "{stage}"
+            );
         }
         assert!(run(&["--audio", "sistema"]).is_err());
         assert!(help_text().contains("--audio sistema"));

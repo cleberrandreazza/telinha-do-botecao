@@ -37,9 +37,10 @@ pub struct EncodedFrame {
     pub data: Vec<u8>,
     /// QP médio do quadro, quando o encoder põe isso no pacote. `None` se não expôs.
     pub qp: Option<i32>,
-    /// Tempo entre o `ProcessInput` e a saída do mesmo quadro. Só o Media Foundation.
+    /// Tempo entre o envio do quadro e a saída. O Media Foundation e o NVENC direto preenchem.
     pub mft_delay_ms: Option<f64>,
-    /// Quadros dentro do MFT ao devolver este. 2 se ele pediu outro antes de sair. Só o MFT.
+    /// Quadros dentro do encoder ao devolver este. 2 se o MFT pediu outro antes de sair.
+    /// O NVENC direto marca 1.
     pub mft_depth: Option<u32>,
 }
 
@@ -789,7 +790,7 @@ pub fn rate_control(name: &str) -> &'static str {
     }
 }
 
-/// O que a etapa webrtc precisa do encoder, seja FFmpeg ou Media Foundation.
+/// O que a etapa webrtc precisa do encoder: FFmpeg, Media Foundation ou NVENC direto.
 pub trait LiveEncode {
     fn encode_frame(
         &mut self,

@@ -24,7 +24,8 @@ pub const AUDIO_OVERHEAD_BPS: i64 = 2_000;
 pub const EMA_TAU: Duration = Duration::from_secs(3);
 /// Intervalo mínimo entre subidas com o FFmpeg, que solta um IDR em cada troca.
 pub const RISE_INTERVAL: Duration = Duration::from_secs(10);
-/// Intervalo mínimo entre subidas com o Media Foundation. A troca não solta IDR.
+/// Intervalo mínimo entre subidas com o Media Foundation e com o NVENC direto.
+/// A troca não solta IDR.
 pub const RISE_INTERVAL_MF: Duration = Duration::from_secs(3);
 /// A subida vai no máximo a esta fração do mínimo suavizado.
 pub const RISE_FRACTION: f64 = 0.85;
@@ -299,8 +300,8 @@ mod tests {
                 smoothed_min_bps: 50 * MBPS,
                 loss_high: false,
                 rtt_high: false,
-            early_rise: false,
-            rise_interval: RISE_INTERVAL,
+                early_rise: false,
+                rise_interval: RISE_INTERVAL,
             }),
             Some(Change::Rise(MAX_BPS))
         );
@@ -313,8 +314,8 @@ mod tests {
                 smoothed_min_bps: 0,
                 loss_high: false,
                 rtt_high: false,
-            early_rise: false,
-            rise_interval: RISE_INTERVAL,
+                early_rise: false,
+                rise_interval: RISE_INTERVAL,
             }),
             Some(Change::Drop(MIN_BPS))
         );
@@ -329,7 +330,10 @@ mod tests {
         assert_eq!(video_estimate(5_000_000, 0), 5_000_000);
         assert_eq!(video_estimate(100_000, reserve), 0);
         assert_eq!(video_estimate(5_000_000, -1), 5_000_000);
-        assert_eq!(clamp_target(video_estimate(START_BPS + reserve, reserve)), START_BPS);
+        assert_eq!(
+            clamp_target(video_estimate(START_BPS + reserve, reserve)),
+            START_BPS
+        );
     }
 
     #[test]
@@ -345,7 +349,7 @@ mod tests {
                 loss_high: false,
                 rtt_high: false,
                 early_rise: false,
-            rise_interval: RISE_INTERVAL,
+                rise_interval: RISE_INTERVAL,
             }),
             None
         );
@@ -374,7 +378,7 @@ mod tests {
                 smoothed_min_bps: 10 * MBPS,
                 raw_min_bps: 10 * MBPS,
                 early_rise: false,
-            rise_interval: RISE_INTERVAL,
+                rise_interval: RISE_INTERVAL,
                 ..base
             }),
             None
