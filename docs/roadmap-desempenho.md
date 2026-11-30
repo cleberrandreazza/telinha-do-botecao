@@ -616,6 +616,7 @@ App de compartilhamento em Rust que já implementa o desenho desta fase (último
 - [ ] Plano B: manter o pipeline atual como "captura compatível" para GPU ou driver sem encoder de hardware.
 
 - [ ] **Trocar o bitrate sem IDR.** No FFmpeg 9.1, `reconfig_encoder` (`libavcodec/nvenc.c`) liga `resetEncoder = 1` e `forceIDR = 1` sempre que o bitrate, o maxrate ou o VBV mudam, e nenhuma opção desliga isso; na API do NVENC os dois campos são opcionais. Caminhos: patch pequeno no FFmpeg (build LGPL própria, patch publicado), NVENC direto com os headers `ffnvcodec` (MIT, só NVIDIA), ou Media Foundation com `ICodecAPI`. Decidir depois de medir quantas trocas acontecem numa sessão real.
+- [ ] **Navegadores que bloqueiam UDP direto.** No teste de 30/11, o Brave (configuração de WebRTC do PC) não conectou à prova de conceito, que só oferece candidato host UDP; no Chrome anônimo e no celular funciona. Antes de trocar o app, o lado nativo precisa de uma saída para esses espectadores (TURN, ICE por TCP ou o pipeline atual como plano B) e o relatório deve registrar quando o ICE não conecta.
 - [ ] Nível H.264 no SDP: o navegador oferece `64001f` (nível 3.1) e o encoder escreve nível 4.0 no SPS para 1080p. O Chromium decodifica; conferir Safari e Android antes da troca no app.
 
 ### 3.3 Depois
