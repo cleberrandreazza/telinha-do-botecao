@@ -80,14 +80,30 @@ function showLink() {
 // `gesture`: chamado direto do clique em "conectar". O play() com som precisa rodar aqui,
 // de forma síncrona, antes de qualquer await. A conexão automática do load não tem gesto e
 // começa muda.
+// ID do espectador desta aba: o POC o usa para trocar a conexão antiga por esta, em vez
+// de ocupar outra vaga. Dura enquanto a aba existir.
+function viewerId() {
+  let id = sessionStorage.getItem('viewerId');
+  if (!id) {
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    sessionStorage.setItem('viewerId', id);
+  }
+  return id;
+}
+
 async function connect(gesture) {
+  // A conexão anterior fecha antes de criar a nova.
+  if (pc) {
+    pc.close();
+    pc = null;
+  }
+  clearInterval(timer);
   if (gesture) {
     soundWanted = true;
     video.srcObject = new MediaStream();
     play(true);
   }
-  if (pc) pc.close();
-  clearInterval(timer);
   previous = null;
   audioPrevious = null;
   remoteTracks = [];
@@ -117,7 +133,7 @@ async function connect(gesture) {
   state.textContent = 'enviando offer | connectionState=' + pc.connectionState + ' iceConnectionState=' + pc.iceConnectionState;
   const response = await fetch('/offer', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/sdp' },
+    headers: { 'Content-Type': 'application/sdp', 'X-Viewer-Id': viewerId() },
     body: pc.localDescription.sdp,
   });
   const text = await response.text();

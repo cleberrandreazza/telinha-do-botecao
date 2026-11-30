@@ -5,10 +5,13 @@ mod audio;
 mod clock;
 mod convert;
 mod encode;
+mod encode_mf;
 mod loopback;
 mod opus;
 mod rate;
 mod schedule;
+mod usage;
+mod viewers;
 mod webrtc;
 
 use std::process::ExitCode;
@@ -22,7 +25,7 @@ use convert::{Converted, Gpu};
 use encode::{Encoder, FrameAction};
 use schedule::{
     bitrate_close_enough, help_text, next_boundary, pack_like_app, parse_cli, vbv_bits,
-    BoundaryKind, BytesStats, CaptureMode, Cli, RunConfig, Stage, MEASURE_SECS,
+    BoundaryKind, BytesStats, CaptureMode, Cli, RunConfig, Stage, VideoEncoderKind, MEASURE_SECS,
     REPEATED_SMALL_BYTES, TARGET_HEIGHT,
 };
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
@@ -154,6 +157,21 @@ fn run() -> Result<(), String> {
         Ok(Cli::Run(config)) => config,
         Err(err) => return Err(err),
     };
+    if config.mft_list {
+        return encode_mf::print_mfts();
+    }
+    if config.bitrate_switch_test {
+        if config.encoder == VideoEncoderKind::Ffmpeg {
+            encode::ensure_lgpl()?;
+        }
+        return encode_mf::run_switch_test(
+            config.encoder,
+            config.mft_index,
+            config.vbv_ms,
+            config.mft_mode,
+            config.test_content,
+        );
+    }
     let target = resolve_target(config.window.as_deref())?;
     let license = encode::ensure_lgpl()?;
     eprintln!("[encode-poc] licenca ffmpeg: {license}");
@@ -692,11 +710,12 @@ fn encode_loop(
             )?;
             let vbv = vbv_bits(schedule::BITRATE_HIGH, config.vbv_ms)?;
             eprintln!(
-                "[encode-poc] encoder={} rc={} maxrate={}Mbps qp_min={} contexto=0x{:x} tamanho={}x{} vbv_ms={} vbv_bits={} bitrate={}Mbps",
+                "[encode-poc] encoder={} rc={} maxrate={}Mbps qp_min={} qp_max={} contexto=0x{:x} tamanho={}x{} vbv_ms={} vbv_bits={} bitrate={}Mbps",
                 opened.name(),
                 encode::rate_control(opened.name()),
                 mbps_i(schedule::BITRATE_HIGH),
                 encode::qp_floor(opened.name()).map_or_else(|| "padrao".to_string(), |qp| qp.to_string()),
+                encode::qp_ceiling(opened.name()).map_or_else(|| "padrao".to_string(), |qp| qp.to_string()),
                 opened.context_ptr(),
                 published.width,
                 published.height,
@@ -967,7 +986,7 @@ fn mbps_i(bps: i64) -> String {
     mbps(bps as f64)
 }
 
-fn sim(value: bool) -> &'static str {
+pub(crate) fn sim(value: bool) -> &'static str {
     if value {
         "sim"
     } else {

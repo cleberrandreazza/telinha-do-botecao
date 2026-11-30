@@ -1,0 +1,728 @@
+//! Regras de vários espectadores com um encode só: o bitrate pelo espectador mais fraco
+//! e a junção dos pedidos de IDR. Sem str0m nem GPU, para os testes.
+
+use std::time::{Duration, Instant};
+
+use crate::rate;
+
+/// Espectadores ao mesmo tempo, contando os que ainda negociam.
+pub const MAX_VIEWERS: usize = 4;
+/// Intervalo mínimo entre IDRs pedidos por PLI ou FIR (o de espectador novo não espera).
+pub const IDR_INTERVAL: Duration = Duration::from_secs(1);
+/// IDR pedido ao encoder que não chegou nesse tempo é pedido de novo.
+pub const IDR_RETRY: Duration = Duration::from_secs(1);
+
+pub type ViewerId = u32;
+
+/// Por que um IDR foi pedido ou saiu. A ordem é a prioridade: quando um IDR atende vários
+/// pedidos, conta pelo primeiro desta lista.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IdrReason {
+    Connection,
+    Pli,
+    Fir,
+    BitrateChange,
+    Spontaneous,
+}
+
+impl IdrReason {
+    pub const ALL: [Self; 5] = [
+        Self::Connection,
+        Self::Pli,
+        Self::Fir,
+        Self::BitrateChange,
+        Self::Spontaneous,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Connection => "conexao",
+            Self::Pli => "pli",
+            Self::Fir => "fir",
+            Self::BitrateChange => "troca_bitrate",
+            Self::Spontaneous => "espontaneo",
+        }
+    }
+}
+
+/// Estimativa de um espectador conectado e a banda que o áudio dele ocupa.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewerEstimate {
+    pub id: ViewerId,
+    /// `None` antes da primeira estimativa do str0m: esse espectador não entra no mínimo.
+    pub estimate_bps: Option<i64>,
+    pub audio_reserve_bps: i64,
+    /// Fração de perda de egresso (0..=1). `None` antes do primeiro `PeerStats`.
+    pub loss: Option<f32>,
+    pub rtt: Option<Duration>,
+}
+
+/// O espectador que limita: o de menor estimativa para o vídeo (estimativa menos o áudio
+/// dele). Empate fica com o de id menor. Devolve o id, a estimativa do vídeo e a bruta.
+pub fn limiting(viewers: &[ViewerEstimate]) -> Option<(ViewerId, i64, i64)> {
+    viewers
+        .iter()
+        .filter_map(|viewer| {
+            let estimate = viewer.estimate_bps?;
+            Some((viewer.id, rate::video_estimate(estimate, viewer.audio_reserve_bps), estimate))
+        })
+        .min_by_key(|&(id, video, _)| (video, id))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateDecision {
+    pub bps: i64,
+    pub reason: &'static str,
+    /// Estimativa bruta (com o áudio) do espectador limitante.
+    pub estimate_bps: i64,
+    pub limiting: ViewerId,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EmaState {
+    value: f64,
+    updated: Instant,
+}
+
+/// O alvo do encoder: mínimo suavizado para subir, mínimo cru / perda / RTT para cair.
+#[derive(Debug, Clone)]
+pub struct RateGovernor {
+    applied_bps: i64,
+    last_change: Instant,
+    limiting: Option<ViewerId>,
+    emas: Vec<(ViewerId, EmaState)>,
+    /// Desde quando o mínimo cru está abaixo de 70% do aplicado.
+    below_since: Option<Instant>,
+    /// Menor RTT visto desde a última troca (ou desde o início).
+    rtt_floor: Option<Duration>,
+    changes: u64,
+    /// Subidas já feitas desde o recomeço da sala. A primeira, nos 20 s iniciais, não espera.
+    rises: u64,
+    /// Início da contagem de trocas por minuto (primeira conexão / recomeço).
+    rate_since: Instant,
+    /// `Some`: adaptação desligada; o alvo fica neste bitrate.
+    fixed: Option<i64>,
+    /// Espera entre subidas. 10 s no FFmpeg, 3 s no Media Foundation.
+    rise_interval: Duration,
+}
+
+impl RateGovernor {
+    pub fn new(now: Instant, fixed: Option<i64>) -> Self {
+        let applied = fixed.unwrap_or(rate::START_BPS);
+        Self {
+            applied_bps: applied,
+            last_change: now,
+            limiting: None,
+            emas: Vec::new(),
+            below_since: None,
+            rtt_floor: None,
+            changes: 0,
+            rises: 0,
+            rate_since: now,
+            fixed,
+            rise_interval: rate::RISE_INTERVAL,
+        }
+    }
+
+    pub fn set_rise_interval(&mut self, rise_interval: Duration) {
+        self.rise_interval = rise_interval;
+    }
+
+    pub fn applied_bps(&self) -> i64 {
+        self.applied_bps
+    }
+
+    /// Espectador que deu o limite na última avaliação com estimativa.
+    pub fn limiting(&self) -> Option<ViewerId> {
+        self.limiting
+    }
+
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Trocas por minuto desde `rate_since`.
+    pub fn changes_per_minute(&self, now: Instant) -> f64 {
+        let mins = now.saturating_duration_since(self.rate_since).as_secs_f64() / 60.0;
+        if mins <= 0.0 {
+            0.0
+        } else {
+            self.changes as f64 / mins
+        }
+    }
+
+    /// Primeiro espectador depois de a sala ficar vazia: volta ao bitrate inicial (ou ao
+    /// fixo) e a política conta daqui. Devolve o bitrate antigo, se mudou.
+    pub fn restart(&mut self, now: Instant) -> Option<i64> {
+        let previous = self.applied_bps;
+        let next = self.fixed.unwrap_or(rate::START_BPS);
+        self.applied_bps = next;
+        self.last_change = now;
+        self.limiting = None;
+        self.emas.clear();
+        self.below_since = None;
+        self.rtt_floor = None;
+        self.changes = 0;
+        self.rises = 0;
+        self.rate_since = now;
+        (previous != next).then_some(previous)
+    }
+
+    pub fn update(&mut self, viewers: &[ViewerEstimate], now: Instant) -> Option<RateDecision> {
+        if self.fixed.is_some() {
+            self.limiting = limiting(viewers).map(|(id, _, _)| id);
+            return None;
+        }
+        let mut raw_min: Option<(ViewerId, i64, i64)> = None;
+        let mut smoothed_min: Option<(ViewerId, i64, i64)> = None;
+        let mut loss_high = false;
+        let mut rtt_high = false;
+        let mut alive = Vec::with_capacity(viewers.len());
+
+        for viewer in viewers {
+            let Some(estimate) = viewer.estimate_bps else {
+                continue;
+            };
+            alive.push(viewer.id);
+            let raw_video = rate::video_estimate(estimate, viewer.audio_reserve_bps);
+            let sample = raw_video as f64;
+            let ema = match self.emas.iter().find(|(id, _)| *id == viewer.id).map(|(_, e)| *e) {
+                Some(previous) => {
+                    let dt = now.saturating_duration_since(previous.updated);
+                    EmaState {
+                        value: rate::ema_step(Some(previous.value), sample, dt),
+                        updated: now,
+                    }
+                }
+                None => EmaState {
+                    value: rate::ema_step(None, sample, Duration::ZERO),
+                    updated: now,
+                },
+            };
+            if let Some(entry) = self.emas.iter_mut().find(|(id, _)| *id == viewer.id) {
+                entry.1 = ema;
+            } else {
+                self.emas.push((viewer.id, ema));
+            }
+            let smoothed = ema.value.round() as i64;
+            let raw_entry = (viewer.id, raw_video, estimate);
+            let smooth_entry = (viewer.id, smoothed, estimate);
+            raw_min = Some(match raw_min {
+                Some(current) if (current.1, current.0) <= (raw_entry.1, raw_entry.0) => current,
+                _ => raw_entry,
+            });
+            smoothed_min = Some(match smoothed_min {
+                Some(current) if (current.1, current.0) <= (smooth_entry.1, smooth_entry.0) => {
+                    current
+                }
+                _ => smooth_entry,
+            });
+            if viewer.loss.is_some_and(|loss| loss > rate::LOSS_LIMIT) {
+                loss_high = true;
+            }
+            if let Some(rtt) = viewer.rtt {
+                self.rtt_floor = Some(match self.rtt_floor {
+                    Some(floor) => floor.min(rtt),
+                    None => rtt,
+                });
+                if self
+                    .rtt_floor
+                    .is_some_and(|floor| rtt > floor.saturating_add(rate::RTT_RISE))
+                {
+                    rtt_high = true;
+                }
+            }
+        }
+        self.emas.retain(|(id, _)| alive.contains(id));
+
+        let Some((raw_id, raw_video, raw_estimate)) = raw_min else {
+            self.limiting = None;
+            self.below_since = None;
+            return None;
+        };
+        let (smooth_id, smooth_video, smooth_estimate) =
+            smoothed_min.expect("tem cru, tem suavizado");
+        // O limitante do log é o do mínimo suavizado (quem puxa a subida); na queda o
+        // alvo segue o mínimo cru.
+        self.limiting = Some(smooth_id);
+        if rate::raw_below_drop(raw_video, self.applied_bps) {
+            self.below_since.get_or_insert(now);
+        } else {
+            self.below_since = None;
+        }
+        let below_for = self
+            .below_since
+            .map(|since| now.saturating_duration_since(since));
+        let change = rate::decide(rate::Decision {
+            applied_bps: self.applied_bps,
+            since_change: now.saturating_duration_since(self.last_change),
+            below_for,
+            raw_min_bps: raw_video,
+            smoothed_min_bps: smooth_video,
+            loss_high,
+            rtt_high,
+            early_rise: self.rises == 0
+                && now.saturating_duration_since(self.rate_since) < rate::WARMUP,
+            rise_interval: self.rise_interval,
+        })?;
+        self.applied_bps = change.bps();
+        self.last_change = now;
+        self.below_since = None;
+        self.rtt_floor = None;
+        self.changes += 1;
+        if matches!(change, rate::Change::Rise(_)) {
+            self.rises += 1;
+        }
+        let (limit_id, estimate) = if matches!(change, rate::Change::Rise(_)) {
+            (smooth_id, smooth_estimate)
+        } else {
+            (raw_id, raw_estimate)
+        };
+        self.limiting = Some(limit_id);
+        Some(RateDecision {
+            bps: change.bps(),
+            reason: change.name(),
+            estimate_bps: estimate,
+            limiting: limit_id,
+        })
+    }
+}
+
+/// O que um keyframe atendeu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyframeServed {
+    /// O pedido mais forte entre os atendidos; `None` se ninguém pediu.
+    pub reason: Option<IdrReason>,
+    /// Cada espectador atendido, uma vez, com o pedido mais forte dele.
+    pub viewers: Vec<(ViewerId, IdrReason)>,
+}
+
+/// Junta os pedidos de IDR de todos os espectadores num encode só. No máximo um IDR por
+/// `IDR_INTERVAL`; o primeiro de um espectador novo sai na hora. Qualquer keyframe que
+/// passa (inclusive o que o NVENC solta numa troca de bitrate) atende o que estava aberto.
+#[derive(Debug, Default)]
+pub struct IdrGate {
+    last_key: Option<Instant>,
+    /// Pedidos ainda não repassados ao encoder.
+    pending: Vec<(ViewerId, IdrReason)>,
+    /// Pedidos repassados, à espera do keyframe.
+    in_flight: Vec<(ViewerId, IdrReason)>,
+    sent_at: Option<Instant>,
+    /// Espectadores conectados que ainda não receberam o primeiro keyframe.
+    fresh: Vec<ViewerId>,
+    /// Pedidos recebidos (antes da junção).
+    pub requests: u64,
+}
+
+impl IdrGate {
+    pub fn request(&mut self, viewer: ViewerId, reason: IdrReason) {
+        self.requests += 1;
+        if reason == IdrReason::Connection && !self.fresh.contains(&viewer) {
+            self.fresh.push(viewer);
+        }
+        if !self.pending.contains(&(viewer, reason)) {
+            self.pending.push((viewer, reason));
+        }
+    }
+
+    /// Motivo do IDR a pedir ao encoder agora, se for a hora.
+    pub fn poll(&mut self, now: Instant) -> Option<IdrReason> {
+        if self.pending.is_empty() && self.in_flight.is_empty() {
+            return None;
+        }
+        if self
+            .sent_at
+            .is_some_and(|sent| now.saturating_duration_since(sent) < IDR_RETRY)
+        {
+            return None;
+        }
+        let new_viewer = self
+            .pending
+            .iter()
+            .chain(&self.in_flight)
+            .any(|(viewer, reason)| *reason == IdrReason::Connection && self.fresh.contains(viewer));
+        let interval_ok = self
+            .last_key
+            .is_none_or(|last| now.saturating_duration_since(last) >= IDR_INTERVAL);
+        if !new_viewer && !interval_ok {
+            return None;
+        }
+        self.in_flight.append(&mut self.pending);
+        self.sent_at = Some(now);
+        self.in_flight.iter().map(|(_, reason)| *reason).min()
+    }
+
+    /// Um keyframe passou para os espectadores: atende tudo o que estava aberto.
+    pub fn on_keyframe(&mut self, now: Instant) -> KeyframeServed {
+        self.last_key = Some(now);
+        self.sent_at = None;
+        self.fresh.clear();
+        let mut all = std::mem::take(&mut self.in_flight);
+        all.append(&mut self.pending);
+        all.sort();
+        let mut viewers: Vec<(ViewerId, IdrReason)> = Vec::new();
+        for (viewer, reason) in all {
+            match viewers.iter_mut().find(|(id, _)| *id == viewer) {
+                Some(entry) => entry.1 = entry.1.min(reason),
+                None => viewers.push((viewer, reason)),
+            }
+        }
+        KeyframeServed {
+            reason: viewers.iter().map(|(_, reason)| *reason).min(),
+            viewers,
+        }
+    }
+
+    /// O espectador saiu: os pedidos dele deixam de contar.
+    pub fn remove(&mut self, viewer: ViewerId) {
+        self.pending.retain(|(id, _)| *id != viewer);
+        self.in_flight.retain(|(id, _)| *id != viewer);
+        self.fresh.retain(|id| *id != viewer);
+        if self.in_flight.is_empty() {
+            self.sent_at = None;
+        }
+    }
+
+    /// Sala vazia: nada pendente, e o próximo espectador pede o seu IDR sem esperar.
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.in_flight.clear();
+        self.fresh.clear();
+        self.sent_at = None;
+    }
+}
+
+/// Por que o keyframe saiu, para a contagem: o pedido mais forte que ele atendeu; sem
+/// pedido, a troca de bitrate (o NVENC solta IDR sozinho) ou espontâneo.
+pub fn keyframe_reason(served: Option<IdrReason>, bitrate_changed: bool) -> IdrReason {
+    match served {
+        Some(reason) => reason,
+        None if bitrate_changed => IdrReason::BitrateChange,
+        None => IdrReason::Spontaneous,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MBPS: i64 = 1_000_000;
+
+    fn viewer(id: ViewerId, estimate_bps: Option<i64>, audio_reserve_bps: i64) -> ViewerEstimate {
+        ViewerEstimate {
+            id,
+            estimate_bps,
+            audio_reserve_bps,
+            loss: None,
+            rtt: None,
+        }
+    }
+
+    fn at(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn the_limit_is_the_smallest_video_estimate_and_ignores_viewers_without_one() {
+        let reserve = rate::audio_reserve(192_000);
+        let viewers = [
+            viewer(1, Some(9 * MBPS), 0),
+            viewer(2, Some(6 * MBPS), reserve),
+            viewer(3, None, 0),
+            viewer(4, Some(7 * MBPS), 0),
+        ];
+        assert_eq!(limiting(&viewers), Some((2, 6 * MBPS - reserve, 6 * MBPS)));
+        // O áudio de cada um conta: 6,2 com 194 kbps de áudio deixa 6,006 para o vídeo,
+        // menos que os 6,05 de quem não tem áudio.
+        let viewers = [viewer(1, Some(6_200_000), reserve), viewer(2, Some(6_050_000), 0)];
+        assert_eq!(limiting(&viewers), Some((1, 6_200_000 - reserve, 6_200_000)));
+        // Empate: o de id menor.
+        let viewers = [viewer(3, Some(5 * MBPS), 0), viewer(1, Some(5 * MBPS), 0)];
+        assert_eq!(limiting(&viewers).map(|limit| limit.0), Some(1));
+        assert_eq!(limiting(&[viewer(1, None, 0)]), None);
+        assert_eq!(limiting(&[]), None);
+    }
+
+    #[test]
+    fn the_weakest_viewer_drives_the_encoder_with_the_new_policy() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        // Dois a 9 Mbps: a primeira subida da sala sai na hora, a 85%.
+        let strong = [viewer(1, Some(9 * MBPS), 0), viewer(2, Some(9 * MBPS), 0)];
+        let rise = governor.update(&strong, at(start, 100)).expect("subida");
+        assert_eq!(
+            (rise.bps, rise.reason, rise.limiting),
+            (rate::rise_target(9 * MBPS), "subida", 1)
+        );
+        // A segunda, ainda nos 20 s, espera 10 s.
+        assert_eq!(governor.update(&strong, at(start, 9_000)), None);
+
+        // O 2 cai para 5 Mbps (abaixo de 70% de 7,65): queda depois de 2 s.
+        let weak = [viewer(1, Some(9 * MBPS), 0), viewer(2, Some(5 * MBPS), 0)];
+        assert_eq!(governor.update(&weak, at(start, 11_000)), None);
+        assert_eq!(governor.update(&weak, at(start, 11_900)), None);
+        let drop = governor.update(&weak, at(start, 13_000)).expect("queda");
+        assert_eq!(drop.reason, "queda");
+        assert_eq!(drop.limiting, 2);
+        assert!(drop.bps <= 5 * MBPS, "{}", drop.bps);
+
+        // 5,5 Mbps no 2: acima de 70% do aplicado, nada muda.
+        let close = [viewer(1, Some(9 * MBPS), 0), viewer(2, Some(5_500_000), 0)];
+        assert_eq!(governor.update(&close, at(start, 20_000)), None);
+    }
+
+    #[test]
+    fn when_the_limiting_viewer_leaves_the_next_weakest_takes_over() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        let three = [
+            viewer(1, Some(8 * MBPS), 0),
+            viewer(2, Some(2_500_000), 0),
+            viewer(3, Some(6 * MBPS), 0),
+        ];
+        assert_eq!(governor.update(&three, at(start, 1_000)), None);
+        assert_eq!(governor.update(&three, at(start, 2_500)), None);
+        let drop = governor.update(&three, at(start, 3_000)).expect("queda pelo 2");
+        assert_eq!((drop.bps, drop.limiting), (2_500_000, 2));
+        // O 2 sai. A sala ainda não subiu, então a primeira subida sai na hora, a 85% de 6.
+        let without_two = [viewer(1, Some(8 * MBPS), 0), viewer(3, Some(6 * MBPS), 0)];
+        let rise = governor
+            .update(&without_two, at(start, 4_000))
+            .expect("primeira subida");
+        assert_eq!((rise.bps, rise.limiting), (rate::rise_target(6 * MBPS), 3));
+        assert_eq!(governor.limiting(), Some(3));
+        // A segunda subida espera 10 s, e 85% de 6 já é o que está aplicado.
+        assert_eq!(governor.update(&without_two, at(start, 14_000)), None);
+        assert_eq!(governor.update(&[viewer(1, None, 0)], at(start, 30_000)), None);
+        assert_eq!(governor.limiting(), None);
+    }
+
+    #[test]
+    fn the_first_viewer_after_an_empty_room_starts_again_at_4mbps() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        governor.update(&[viewer(1, Some(9 * MBPS), 0)], at(start, 100));
+        assert_eq!(governor.applied_bps(), rate::rise_target(9 * MBPS));
+        assert!(governor.restart(at(start, 1_000)).is_some());
+        assert_eq!(governor.applied_bps(), rate::START_BPS);
+        assert_eq!(governor.restart(at(start, 1_100)), None);
+        // Sala nova: a primeira subida sai na hora de novo.
+        let again = governor
+            .update(&[viewer(2, Some(9 * MBPS), 0)], at(start, 1_200))
+            .expect("subida da sala nova");
+        assert_eq!(again.bps, rate::rise_target(9 * MBPS));
+        assert_eq!(
+            governor.update(&[viewer(2, Some(9 * MBPS), 0)], at(start, 5_000)),
+            None
+        );
+    }
+
+    #[test]
+    fn oscillating_estimates_change_at_most_once_every_ten_seconds() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        let mut changes = 0u64;
+        let mut last_change_at = start;
+        // Três espectadores em torno de 5 Mbps ±30%, a cada 200 ms, por 60 s.
+        for step in 0..300 {
+            let now = at(start, step * 200);
+            let phase = (step % 10) as f64 / 10.0;
+            let wave = |offset: f64| {
+                let t = (phase + offset) * std::f64::consts::TAU;
+                (5.0 * MBPS as f64) * (1.0 + 0.30 * t.sin())
+            };
+            let viewers = [
+                viewer(1, Some(wave(0.0).round() as i64), 0),
+                viewer(2, Some(wave(0.33).round() as i64), 0),
+                viewer(3, Some(wave(0.66).round() as i64), 0),
+            ];
+            if let Some(decision) = governor.update(&viewers, now) {
+                changes += 1;
+                assert!(
+                    now.saturating_duration_since(last_change_at) >= rate::RISE_INTERVAL
+                        || decision.reason != "subida",
+                    "duas subidas em menos de 10 s em {now:?}",
+                );
+                if decision.reason == "subida" {
+                    last_change_at = now;
+                }
+            }
+        }
+        // No máximo uma troca a cada 10 s: 60 s → ≤ 6. A oscilação não deve disparar queda.
+        assert!(changes <= 6, "trocas={changes}");
+        assert_eq!(governor.changes(), changes);
+    }
+
+    #[test]
+    fn a_real_fifty_percent_drop_reduces_within_two_seconds() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        let steady = [
+            viewer(1, Some(8 * MBPS), 0),
+            viewer(2, Some(8 * MBPS), 0),
+            viewer(3, Some(8 * MBPS), 0),
+        ];
+        // Sobe na hora (sala nova) e estabiliza em 85% de 8 Mbps.
+        governor.update(&steady, start);
+        let applied = governor.applied_bps();
+        assert_eq!(applied, rate::rise_target(8 * MBPS));
+        let low = applied / 2;
+        let dropped = [
+            viewer(1, Some(low), 0),
+            viewer(2, Some(low), 0),
+            viewer(3, Some(low), 0),
+        ];
+        assert_eq!(governor.update(&dropped, at(start, 500)), None);
+        assert_eq!(governor.update(&dropped, at(start, 1_500)), None);
+        let drop = governor
+            .update(&dropped, at(start, 2_500))
+            .expect("queda em até 2 s");
+        assert_eq!(drop.reason, "queda");
+        assert_eq!(drop.bps, rate::clamp_target(low));
+        assert!(at(start, 2_500).saturating_duration_since(at(start, 500)) <= Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_step_under_fifteen_percent_does_not_reconfigure() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        // 4,5 Mbps: 85% fica abaixo de 15% de diferença contra os 4 iniciais.
+        assert_eq!(
+            governor.update(&[viewer(1, Some(4_500_000), 0)], at(start, 100)),
+            None
+        );
+        assert_eq!(governor.applied_bps(), rate::START_BPS);
+        let rise = governor
+            .update(&[viewer(1, Some(10 * MBPS), 0)], at(start, 30_000))
+            .expect("subida depois do aquecimento, acima de 15%");
+        assert_eq!(rise.reason, "subida");
+        assert!(rise.bps - rate::START_BPS > rate::START_BPS * 15 / 100);
+    }
+
+    #[test]
+    fn mf_rises_every_three_seconds_and_keeps_the_fifteen_percent_floor() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        governor.set_rise_interval(rate::RISE_INTERVAL_MF);
+        let first = governor
+            .update(&[viewer(1, Some(8 * MBPS), 0)], at(start, 100))
+            .expect("primeira subida na hora");
+        assert_eq!(first.bps, rate::rise_target(8 * MBPS));
+        // 12 Mbps passa de 15%. Antes de 3 s, não.
+        assert_eq!(governor.update(&[viewer(1, Some(12 * MBPS), 0)], at(start, 2_900)), None);
+        let second = governor
+            .update(&[viewer(1, Some(12 * MBPS), 0)], at(start, 3_100))
+            .expect("segunda subida aos 3 s");
+        assert_eq!(second.reason, "subida");
+        assert!(second.bps > first.bps);
+        // A EMA anda, mas o passo fica abaixo de 15%.
+        assert_eq!(governor.update(&[viewer(1, Some(12 * MBPS), 0)], at(start, 7_000)), None);
+    }
+
+    #[test]
+    fn a_fixed_bitrate_never_adapts() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, Some(6 * MBPS));
+        assert_eq!(governor.applied_bps(), 6 * MBPS);
+        let viewers = [viewer(1, Some(2 * MBPS), 0), viewer(2, Some(9 * MBPS), 0)];
+        assert_eq!(governor.update(&viewers, at(start, 2_000)), None);
+        assert_eq!(governor.update(&viewers, at(start, 20_000)), None);
+        assert_eq!(governor.applied_bps(), 6 * MBPS);
+        assert_eq!(governor.restart(at(start, 21_000)), None);
+        assert_eq!(governor.applied_bps(), 6 * MBPS);
+    }
+
+    #[test]
+    fn three_plis_in_the_same_second_become_one_idr() {
+        let start = Instant::now();
+        let mut gate = IdrGate::default();
+        gate.request(1, IdrReason::Connection);
+        assert_eq!(gate.poll(start), Some(IdrReason::Connection));
+        gate.on_keyframe(at(start, 30));
+
+        gate.request(1, IdrReason::Pli);
+        gate.request(2, IdrReason::Pli);
+        gate.request(1, IdrReason::Pli);
+        gate.request(3, IdrReason::Fir);
+        // Menos de 1 s desde o último keyframe: espera.
+        assert_eq!(gate.poll(at(start, 200)), None);
+        assert_eq!(gate.poll(at(start, 1_000)), None);
+        assert_eq!(gate.poll(at(start, 1_030)), Some(IdrReason::Pli));
+        // Já pedido: não pede de novo enquanto o keyframe não vem.
+        assert_eq!(gate.poll(at(start, 1_040)), None);
+        let served = gate.on_keyframe(at(start, 1_060));
+        assert_eq!(served.reason, Some(IdrReason::Pli));
+        assert_eq!(served.viewers, vec![(1, IdrReason::Pli), (2, IdrReason::Pli), (3, IdrReason::Fir)]);
+        assert_eq!(gate.requests, 5);
+        assert_eq!(gate.poll(at(start, 5_000)), None);
+    }
+
+    #[test]
+    fn a_new_viewer_gets_its_first_idr_right_away() {
+        let start = Instant::now();
+        let mut gate = IdrGate::default();
+        gate.request(1, IdrReason::Connection);
+        assert!(gate.poll(start).is_some());
+        gate.on_keyframe(at(start, 20));
+        // 100 ms depois, o 2 conecta: não espera o segundo.
+        gate.request(2, IdrReason::Connection);
+        gate.request(1, IdrReason::Pli);
+        assert_eq!(gate.poll(at(start, 120)), Some(IdrReason::Connection));
+        let served = gate.on_keyframe(at(start, 150));
+        assert_eq!(served.viewers, vec![(1, IdrReason::Pli), (2, IdrReason::Connection)]);
+        assert_eq!(served.reason, Some(IdrReason::Connection));
+        // Um PLI do 2 logo depois já entra na regra de 1 s.
+        gate.request(2, IdrReason::Pli);
+        assert_eq!(gate.poll(at(start, 300)), None);
+        assert_eq!(gate.poll(at(start, 1_150)), Some(IdrReason::Pli));
+    }
+
+    #[test]
+    fn a_keyframe_from_a_bitrate_change_serves_the_pending_requests() {
+        let start = Instant::now();
+        let mut gate = IdrGate::default();
+        gate.request(1, IdrReason::Connection);
+        gate.poll(start);
+        gate.on_keyframe(at(start, 10));
+        gate.request(2, IdrReason::Pli);
+        assert_eq!(gate.poll(at(start, 400)), None);
+        // O NVENC soltou IDR na troca de bitrate: o PLI pendente está atendido.
+        let served = gate.on_keyframe(at(start, 500));
+        assert_eq!(served.viewers, vec![(2, IdrReason::Pli)]);
+        assert_eq!(keyframe_reason(served.reason, true), IdrReason::Pli);
+        assert_eq!(gate.poll(at(start, 2_000)), None);
+        // Sem pedido aberto, o keyframe conta pela troca de bitrate ou como espontâneo.
+        let served = gate.on_keyframe(at(start, 3_000));
+        assert_eq!(served, KeyframeServed { reason: None, viewers: vec![] });
+        assert_eq!(keyframe_reason(served.reason, true), IdrReason::BitrateChange);
+        assert_eq!(keyframe_reason(None, false), IdrReason::Spontaneous);
+    }
+
+    #[test]
+    fn a_lost_request_is_retried_and_a_viewer_that_leaves_takes_its_requests() {
+        let start = Instant::now();
+        let mut gate = IdrGate::default();
+        gate.request(1, IdrReason::Connection);
+        assert!(gate.poll(start).is_some());
+        // O keyframe não veio: depois de 1 s o pedido é refeito, junto com o PLI do 2.
+        gate.request(2, IdrReason::Pli);
+        assert_eq!(gate.poll(at(start, 500)), None);
+        assert_eq!(gate.poll(at(start, 1_000)), Some(IdrReason::Connection));
+        assert_eq!(gate.poll(at(start, 1_500)), None);
+        assert_eq!(gate.poll(at(start, 2_000)), Some(IdrReason::Connection));
+        // O 2 sai antes do keyframe; o 1 também: nada fica pendente.
+        gate.remove(2);
+        gate.remove(1);
+        assert_eq!(gate.poll(at(start, 5_000)), None);
+        let served = gate.on_keyframe(at(start, 5_100));
+        assert!(served.viewers.is_empty());
+        gate.request(3, IdrReason::Connection);
+        assert_eq!(gate.poll(at(start, 5_200)), Some(IdrReason::Connection));
+        gate.clear();
+        assert_eq!(gate.poll(at(start, 9_000)), None);
+    }
+}

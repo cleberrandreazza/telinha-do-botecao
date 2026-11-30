@@ -35,6 +35,17 @@ pub struct EncodedFrame {
     pub had_packet: bool,
     /// Annex B dos pacotes deste quadro. Só com `Output::Memory`; vazio com arquivo.
     pub data: Vec<u8>,
+    /// QP médio do quadro, quando o encoder põe isso no pacote. `None` se não expôs.
+    pub qp: Option<i32>,
+    /// Tempo entre o `ProcessInput` e a saída do mesmo quadro. Só o Media Foundation.
+    pub mft_delay_ms: Option<f64>,
+    /// Quadros dentro do MFT ao devolver este. 2 se ele pediu outro antes de sair. Só o MFT.
+    pub mft_depth: Option<u32>,
+}
+
+enum Input<'a> {
+    Slot(usize),
+    Texture(&'a ID3D11Texture2D),
 }
 
 pub enum FrameAction {
@@ -53,36 +64,24 @@ pub enum FrameAction {
     },
 }
 
-/// Perfil H.264 pedido ao encoder. Constrained High continua em High: o fluxo
-/// já sai sem B-frames e os `constraint_set` são marcados no SPS depois.
+/// Perfil H.264 pedido ao encoder. Só High: Constrained High continua em High, porque o
+/// fluxo já sai sem B-frames e os `constraint_set` são marcados no SPS depois. Um fluxo
+/// só serve a quem negociou 64001f e a quem negociou 640c1f.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum H264EncodeProfile {
     High,
-    Baseline,
 }
 
 impl H264EncodeProfile {
-    /// `42e01f` abre Baseline. High e Constrained High abrem High.
-    /// Zero (ainda sem negociação) também fica em High.
-    pub fn for_negotiated(profile_level_id: u32) -> Self {
-        if profile_level_id == 0x42e01f {
-            Self::Baseline
-        } else {
-            Self::High
-        }
-    }
-
     pub fn nvenc_name(self) -> &'static str {
         match self {
             Self::High => "high",
-            Self::Baseline => "baseline",
         }
     }
 
     fn av_profile(self) -> i32 {
         match self {
             Self::High => ffi::AV_PROFILE_H264_HIGH,
-            Self::Baseline => ffi::AV_PROFILE_H264_BASELINE,
         }
     }
 }
@@ -272,6 +271,26 @@ impl Encoder {
         slot: usize,
         action: FrameAction,
     ) -> Result<EncodedFrame, String> {
+        self.encode_source(gpu, Input::Slot(slot), action)
+    }
+
+    /// Codifica uma textura NV12 já pronta, sem slot de captura. O teste de troca de
+    /// bitrate usa isto.
+    pub fn encode_texture(
+        &mut self,
+        gpu: &Gpu,
+        texture: &ID3D11Texture2D,
+        action: FrameAction,
+    ) -> Result<EncodedFrame, String> {
+        self.encode_source(gpu, Input::Texture(texture), action)
+    }
+
+    fn encode_source(
+        &mut self,
+        gpu: &Gpu,
+        input: Input<'_>,
+        action: FrameAction,
+    ) -> Result<EncodedFrame, String> {
         let started = Instant::now();
         let ask_key = matches!(
             action,
@@ -299,7 +318,10 @@ impl Encoder {
         }
         {
             let (texture, subresource) = texture_of(frame.0)?;
-            gpu.copy_slot(slot, &texture, subresource)?;
+            match input {
+                Input::Slot(slot) => gpu.copy_slot(slot, &texture, subresource)?,
+                Input::Texture(source) => gpu.copy_texture(source, &texture, subresource)?,
+            }
         }
         let mapped = if self.qsv_frames.is_null() {
             None
@@ -312,6 +334,7 @@ impl Encoder {
         let mut bytes = 0u64;
         let mut key = false;
         let mut had_packet = false;
+        let mut qp = None;
         send_and_receive(
             self.ctx,
             send_ptr,
@@ -320,6 +343,7 @@ impl Encoder {
             &mut bytes,
             &mut key,
             &mut had_packet,
+            &mut qp,
         )?;
         self.pts += 1;
         drop(mapped);
@@ -331,6 +355,9 @@ impl Encoder {
             reconfigure_ok: !check_rate || !RECONFIG_FAILED.load(Ordering::SeqCst),
             had_packet,
             data: self.sink.take(),
+            qp,
+            mft_delay_ms: None,
+            mft_depth: None,
         })
     }
 
@@ -339,6 +366,7 @@ impl Encoder {
         let mut bytes = 0u64;
         let mut key = false;
         let mut had_packet = false;
+        let mut qp = None;
         send_and_receive(
             self.ctx,
             ptr::null_mut(),
@@ -347,6 +375,7 @@ impl Encoder {
             &mut bytes,
             &mut key,
             &mut had_packet,
+            &mut qp,
         )?;
         self.sink
             .flush()
@@ -358,6 +387,9 @@ impl Encoder {
             reconfigure_ok: true,
             had_packet,
             data: self.sink.take(),
+            qp,
+            mft_delay_ms: None,
+            mft_depth: None,
         })
     }
 
@@ -676,9 +708,6 @@ fn open_context(
         (*ctx).sample_aspect_ratio = ffi::AVRational { num: 1, den: 1 };
         (*ctx).gop_size = GOP;
         (*ctx).max_b_frames = 0;
-        if let Some(floor) = qp_floor(name) {
-            (*ctx).qmin = floor;
-        }
         (*ctx).profile = profile.av_profile();
         (*ctx).color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
         (*ctx).color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
@@ -699,6 +728,21 @@ fn open_context(
             free_context(ctx);
             return Err(format!("avcodec_open2: {}", ff_err(err)));
         }
+        if name == "h264_nvenc" {
+            eprintln!(
+                "[encode-poc] nvenc preset=p4 tune=ull rc={} qmin={} qmax={} maxrate={} bufsize={} delay=0 b_ref_mode=disabled forced-idr=1 profile={}",
+                rate_control(name),
+                (*ctx).qmin,
+                (*ctx).qmax,
+                (*ctx).rc_max_rate,
+                (*ctx).rc_buffer_size,
+                profile.nvenc_name(),
+            );
+            eprintln!(
+                "[encode-poc] nvenc qmax={} para o QP poder subir. O qmax padrão do AVCodecContext é 31, e o set_vbr do FFmpeg 9.1 liga enableMaxQP quando qmin e qmax são os dois >= 0. Com o teto em 31, cena difícil ignora o bitrate e 4 e 8 Mbps saem do mesmo tamanho.",
+                (*ctx).qmax
+            );
+        }
         Ok(ctx)
     }
 }
@@ -714,14 +758,24 @@ fn apply_rate(ctx: *mut ffi::AVCodecContext, bitrate: i64, vbv_ms: u64) -> Resul
     Ok(())
 }
 
-/// Piso de QP do NVENC. Só o VBR não basta. Medido com a tela parada, o CBR enchia
-/// cada quadro repetido com 25 000 bytes (6 Mbps / 30 / 8), e o VBR sem piso baixava
-/// o QP até refinar a imagem parada: cerca de 6 700 bytes por quadro. Com o piso
-/// abaixo o quadro repetido fica perto de 140 bytes. Em movimento o QP fica bem acima do piso,
-/// então ele não limita a qualidade. Só vale para o NVENC; AMF e QSV não foram medidos.
+/// Piso de QP do NVENC, opção do encoder (`qmin`), não o campo do `AVCodecContext`.
+/// Medido com a tela parada: sem piso o VBR baixava o QP e o quadro repetido ia a cerca
+/// de 6 700 bytes; com 24 fica perto de 140. O teto é 51 (`qmax`). O padrão do
+/// `AVCodecContext` é 31, e o `set_vbr` do FFmpeg 9.1 liga `enableMaxQP` nos dois
+/// quando ambos são >= 0. Teto 31 impede o QP de subir, e o bitrate pedido se perde
+/// numa cena difícil.
 pub fn qp_floor(name: &str) -> Option<i32> {
-    (name == "h264_nvenc").then_some(24)
+    (name == "h264_nvenc").then_some(NVENC_QMIN)
 }
+
+/// Teto de QP do NVENC. 51 é o máximo do H.264, para o controle de taxa alcançar o
+/// bitrate mesmo quando a cena não comprime.
+pub fn qp_ceiling(name: &str) -> Option<i32> {
+    (name == "h264_nvenc").then_some(NVENC_QMAX)
+}
+
+const NVENC_QMIN: i32 = 24;
+const NVENC_QMAX: i32 = 51;
 
 /// Modo de controle de taxa de cada encoder. VBR com `rc_max_rate` igual ao alvo
 /// (ver `apply_rate`): o teto é o mesmo do CBR, mas tela parada não gera dados de
@@ -730,8 +784,48 @@ pub fn qp_floor(name: &str) -> Option<i32> {
 pub fn rate_control(name: &str) -> &'static str {
     match name {
         "h264_nvenc" => "vbr",
-        "h264_amf" => "vbr_peak",
+        "h264_amf" | "mf" => "vbr_peak",
         _ => "padrao",
+    }
+}
+
+/// O que a etapa webrtc precisa do encoder, seja FFmpeg ou Media Foundation.
+pub trait LiveEncode {
+    fn encode_frame(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+        action: FrameAction,
+    ) -> Result<EncodedFrame, String>;
+    fn encoder_name(&self) -> &str;
+    fn frame_size(&self) -> (u32, u32);
+    fn profile_name(&self) -> &'static str;
+    /// Modo de taxa na linha de abertura do webrtc.
+    fn rate_label(&self) -> &'static str {
+        rate_control(self.encoder_name())
+    }
+}
+
+impl LiveEncode for Encoder {
+    fn encode_frame(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+        action: FrameAction,
+    ) -> Result<EncodedFrame, String> {
+        self.encode(gpu, slot, action)
+    }
+
+    fn encoder_name(&self) -> &str {
+        self.name()
+    }
+
+    fn frame_size(&self) -> (u32, u32) {
+        self.size()
+    }
+
+    fn profile_name(&self) -> &'static str {
+        self.profile().nvenc_name()
     }
 }
 
@@ -746,6 +840,8 @@ fn encoder_options(
             ("preset", "p4"),
             ("tune", "ull"),
             ("rc", rate_control(name)),
+            ("qmin", "24"),
+            ("qmax", "51"),
             ("forced-idr", "1"),
             ("profile", nvenc_profile),
         ],
@@ -855,6 +951,7 @@ fn send_and_receive(
     bytes: &mut u64,
     key: &mut bool,
     had_packet: &mut bool,
+    qp: &mut Option<i32>,
 ) -> Result<(), String> {
     unsafe {
         loop {
@@ -863,7 +960,7 @@ fn send_and_receive(
                 break;
             }
             if is_again(err) {
-                let drained = receive_packets(ctx, sink, wrote_header, bytes, key, had_packet)?;
+                let drained = receive_packets(ctx, sink, wrote_header, bytes, key, had_packet, qp)?;
                 if drained == 0 {
                     return Err("o encoder não aceitou o quadro nem devolveu pacote".into());
                 }
@@ -871,7 +968,7 @@ fn send_and_receive(
             }
             return Err(format!("avcodec_send_frame: {}", ff_err(err)));
         }
-        receive_packets(ctx, sink, wrote_header, bytes, key, had_packet)?;
+        receive_packets(ctx, sink, wrote_header, bytes, key, had_packet, qp)?;
     }
     Ok(())
 }
@@ -883,6 +980,7 @@ unsafe fn receive_packets(
     bytes: &mut u64,
     key: &mut bool,
     had_packet: &mut bool,
+    qp: &mut Option<i32>,
 ) -> Result<u32, String> {
     let mut packet = unsafe { ffi::av_packet_alloc() };
     if packet.is_null() {
@@ -914,6 +1012,9 @@ unsafe fn receive_packets(
             if flags & ffi::AV_PKT_FLAG_KEY as i32 != 0 {
                 *key = true;
             }
+            if let Some(frame_qp) = packet_qp(packet) {
+                *qp = Some(frame_qp);
+            }
             *had_packet = true;
             count += 1;
         }
@@ -921,6 +1022,26 @@ unsafe fn receive_packets(
     };
     free_packet(packet);
     result
+}
+
+/// O NVENC grava `(frameAvgQP - 1) * FF_QP2LAMBDA` no side data de qualidade.
+fn packet_qp(packet: *const ffi::AVPacket) -> Option<i32> {
+    unsafe {
+        let mut size = 0usize;
+        let data = ffi::av_packet_get_side_data(
+            packet,
+            ffi::AVPacketSideDataType::AV_PKT_DATA_QUALITY_STATS,
+            &mut size,
+        );
+        if data.is_null() || size < 4 {
+            return None;
+        }
+        let quality = i32::from_le_bytes([*data, *data.add(1), *data.add(2), *data.add(3)]);
+        if ffi::FF_QP2LAMBDA == 0 {
+            return None;
+        }
+        Some(quality / ffi::FF_QP2LAMBDA + 1)
+    }
 }
 
 fn free_context(ctx: *mut ffi::AVCodecContext) {

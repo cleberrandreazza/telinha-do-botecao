@@ -1,8 +1,12 @@
-//! Etapa `webrtc`: o H.264 do encoder vai pelo str0m para um navegador.
+//! Etapa `webrtc`: o H.264 do encoder vai pelo str0m para até 4 navegadores.
 //!
 //! Além da captura, três frentes: esta thread (encode por quadro novo), a thread do
 //! str0m (UDP, eventos, estimativa de banda) e as threads de HTTP (página e
-//! offer/answer). Um navegador por vez: uma offer nova substitui o espectador atual.
+//! offer/answer). Um encode de vídeo e um de áudio para todos: cada espectador tem o seu
+//! `Rtc` (ICE, DTLS, SRTP e sequência RTP próprios), e o mesmo quadro H.264 e o mesmo
+//! pacote Opus vão para cada um. Uma offer nova acrescenta um espectador; quem sai não
+//! mexe nos outros. O bitrate segue o espectador mais fraco e os pedidos de IDR são
+//! juntados (`viewers.rs`).
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -27,9 +31,11 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 use crate::audio::{self, AudioCounters, AudioUnit};
 use crate::clock::{self, MediaClock};
 use crate::convert::Gpu;
-use crate::encode::{self, Encoder, FrameAction};
+use crate::encode::{self, FrameAction, LiveEncode};
 use crate::rate;
-use crate::schedule::{AudioSource, RunConfig};
+use crate::schedule::{AudioSource, RunConfig, VideoEncoderKind};
+use crate::usage::CpuMeter;
+use crate::viewers::{self, IdrGate, IdrReason, RateGovernor, ViewerEstimate, ViewerId, MAX_VIEWERS};
 use crate::{latest, mbps, mbps_i, print_wait_summary, Session, FIRST_FRAME_WAIT, STOP};
 
 const PAGE: &str = include_str!("webrtc.html");
@@ -39,13 +45,11 @@ const OPUS_PT: u8 = 111;
 /// Teto médio de recepção anunciado no `fmtp` do Opus (docs/audio.md). É preferência, não
 /// garantia de bitrate: o bitrate real do POC é o do encoder (192 kbps por padrão, `--audio-kbps`).
 const OPUS_MAX_AVERAGE_BITRATE: u32 = 192_000;
-/// H.264 nível 3.1 com packetization-mode=1, na ordem em que escolhemos.
-/// High, Constrained High (WebKit) e Constrained Baseline (WebKit).
-const H264_PROFILES: [(u8, u8, u32); 3] = [
-    (114, 115, 0x64001f),
-    (116, 117, 0x640c1f),
-    (118, 119, 0x42e01f),
-];
+/// H.264 nível 3.1 com packetization-mode=1, na ordem em que escolhemos: High e
+/// Constrained High (WebKit). O fluxo é um só, Constrained High, que também é High
+/// válido; cada espectador recebe com o pt e o `profile-level-id` que negociou.
+/// Constrained Baseline (42e01f) exigiria outro encode e é recusado.
+const H264_PROFILES: [(u8, u8, u32); 2] = [(114, 115, 0x64001f), (116, 117, 0x640c1f)];
 /// Pacotes guardados para reenvio por NACK: uns 2 s a 10 Mbps.
 const SEND_BUFFER_VIDEO: usize = 2000;
 /// Teto da espera no socket, para atender também os quadros codificados e as offers.
@@ -54,6 +58,8 @@ const SOCKET_WAIT_MIN: Duration = Duration::from_millis(1);
 /// Sem quadro novo nesse tempo, o IDR pedido sai recodificando o último quadro.
 const STATIC_KEYFRAME_WAIT: Duration = Duration::from_millis(50);
 const OFFER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Espectador aceito que não conecta nesse tempo sai e libera a vaga.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_MAX_BYTES: usize = 256 * 1024;
 /// Quantos números de sequência pedidos por NACK ficam lembrados.
@@ -65,8 +71,8 @@ const STR0M_PACING_FACTOR: f64 = 1.1;
 pub enum Wake {
     /// A captura publicou um quadro.
     Frame,
-    Connected,
-    Disconnected,
+    /// Espectadores conectados agora. Zero para o encode.
+    Viewers(usize),
     Keyframe(IdrReason),
     Bitrate(RateRequest),
 }
@@ -75,56 +81,8 @@ pub struct RateRequest {
     pub bps: i64,
     pub reason: &'static str,
     pub estimate_bps: Option<i64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IdrReason {
-    Connection,
-    Pli,
-    Fir,
-    BitrateChange,
-    Spontaneous,
-}
-
-impl IdrReason {
-    const ALL: [Self; 5] = [
-        Self::Connection,
-        Self::Pli,
-        Self::Fir,
-        Self::BitrateChange,
-        Self::Spontaneous,
-    ];
-
-    fn index(self) -> usize {
-        self as usize
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Connection => "conexao",
-            Self::Pli => "pli",
-            Self::Fir => "fir",
-            Self::BitrateChange => "troca_bitrate",
-            Self::Spontaneous => "espontaneo",
-        }
-    }
-}
-
-/// Por que saiu um IDR. O pedido explícito vence; depois, a troca de bitrate, que no
-/// `h264_nvenc` do FFmpeg força IDR sozinha.
-pub fn classify_idr(
-    key: bool,
-    requested: Option<IdrReason>,
-    bitrate_changed: bool,
-) -> Option<IdrReason> {
-    if !key {
-        return None;
-    }
-    Some(match requested {
-        Some(reason) => reason,
-        None if bitrate_changed => IdrReason::BitrateChange,
-        None => IdrReason::Spontaneous,
-    })
+    /// Espectador de menor estimativa, que deu o limite.
+    pub limiting: Option<ViewerId>,
 }
 
 /// Converte o instante da captura (100 ns do QPC) no relógio RTP de 90 kHz, contando
@@ -582,6 +540,19 @@ fn video_mline_name(accepted: Option<bool>) -> &'static str {
     }
 }
 
+/// Por que a offer foi recusada, para a página. Quem oferece H.264 só em Baseline
+/// (profile_idc 66) precisaria de outro encode.
+fn refusal_reason(codecs: &[OfferedVideoCodec]) -> String {
+    let baseline = choose_offered_h264(codecs).is_none() && codecs.iter().any(|codec| {
+        codec.name.eq_ignore_ascii_case("h264")
+            && codec.profile_level_id.is_some_and(|id| id >> 16 == 0x42)
+    });
+    if baseline {
+        return "este navegador só aceita H.264 Baseline (42e01f). A transmissão sai em Constrained High (640c1f/64001f), um encode só para todos".to_string();
+    }
+    incompatible_reason(codecs)
+}
+
 fn incompatible_reason(codecs: &[OfferedVideoCodec]) -> String {
     let offered = if codecs.is_empty() {
         "nenhum codec de vídeo".to_string()
@@ -593,11 +564,11 @@ fn incompatible_reason(codecs: &[OfferedVideoCodec]) -> String {
             .join(", ")
     };
     format!(
-        "nenhum perfil H.264 compatível na offer ({offered}). Aceitos, com packetization-mode=1: 64001f (High), 640c1f (Constrained High), 42e01f (Constrained Baseline)"
+        "nenhum perfil H.264 compatível na offer ({offered}). Aceitos, com packetization-mode=1: 64001f (High), 640c1f (Constrained High)"
     )
 }
 
-/// Perfil que escolheríamos na offer, na ordem High, Constrained High, Constrained Baseline.
+/// Perfil que escolheríamos na offer, na ordem High, Constrained High.
 /// Só entra quem anuncia o `profile-level-id` exato e `packetization-mode=1`.
 pub fn choose_offered_h264(codecs: &[OfferedVideoCodec]) -> Option<u32> {
     H264_PROFILES.into_iter().find_map(|(_, _, id)| {
@@ -714,6 +685,15 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub body: Vec<u8>,
+    /// Cabeçalho `X-Viewer-Id`: identifica o espectador (a aba) entre offers.
+    pub viewer_id: Option<String>,
+}
+
+/// ID do espectador: até 64 caracteres entre letras, números, `-` e `_`.
+pub fn valid_viewer_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// `Ok(None)`: a requisição ainda não chegou inteira.
@@ -732,8 +712,16 @@ pub fn parse_request(data: &[u8]) -> Result<Option<Request>, String> {
     let target = first.next().ok_or("requisição sem caminho")?;
     let path = target.split('?').next().unwrap_or(target).to_string();
     let mut length = 0usize;
+    let mut viewer_id = None;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("x-viewer-id") {
+                let value = value.trim();
+                if !valid_viewer_id(value) {
+                    return Err("X-Viewer-Id inválido".into());
+                }
+                viewer_id = Some(value.to_string());
+            }
             if name.trim().eq_ignore_ascii_case("content-length") {
                 length = value
                     .trim()
@@ -753,11 +741,14 @@ pub fn parse_request(data: &[u8]) -> Result<Option<Request>, String> {
         method,
         path,
         body: data[body_start..body_start + length].to_vec(),
+        viewer_id,
     }))
 }
 
 struct OfferRequest {
     sdp: String,
+    /// Mesmo ID, mesmo espectador: a offer nova substitui a conexão antiga.
+    viewer_id: Option<String>,
     reply: Sender<Result<String, String>>,
 }
 
@@ -798,9 +789,10 @@ fn serve_http(mut stream: TcpStream, offers: Sender<OfferRequest>) {
             respond(&mut stream, 200, "text/html; charset=utf-8", PAGE.as_bytes());
         }
         ("POST", "/offer") => {
+            let viewer_id = request.viewer_id;
             let result = String::from_utf8(request.body)
                 .map_err(|_| "a offer não é UTF-8".to_string())
-                .and_then(|sdp| ask_answer(&offers, sdp));
+                .and_then(|sdp| ask_answer(&offers, sdp, viewer_id));
             match result {
                 Ok(answer) => respond(&mut stream, 200, "application/sdp", answer.as_bytes()),
                 Err(err) => respond(&mut stream, 500, "text/plain; charset=utf-8", err.as_bytes()),
@@ -811,10 +803,14 @@ fn serve_http(mut stream: TcpStream, offers: Sender<OfferRequest>) {
     }
 }
 
-fn ask_answer(offers: &Sender<OfferRequest>, sdp: String) -> Result<String, String> {
+fn ask_answer(
+    offers: &Sender<OfferRequest>,
+    sdp: String,
+    viewer_id: Option<String>,
+) -> Result<String, String> {
     let (reply, answer) = mpsc::channel();
     offers
-        .send(OfferRequest { sdp, reply })
+        .send(OfferRequest { sdp, viewer_id, reply })
         .map_err(|_| "a thread do str0m já terminou".to_string())?;
     answer
         .recv_timeout(OFFER_TIMEOUT)
@@ -852,34 +848,112 @@ fn lan_ip() -> Option<IpAddr> {
 struct Counters {
     frames: AtomicU64,
     bytes: AtomicU64,
-    idr: [AtomicU64; 5],
     static_reencodes: AtomicU64,
     target_bps: AtomicI64,
     bitrate_changes: AtomicU64,
     bitrate_drops: AtomicU64,
-    /// `profile-level-id` aceito pelo str0m; 0 enquanto não houver.
-    negotiated_plid: AtomicU64,
+    /// Bytes de NAL tipo 12 tirados antes do envio.
+    filler_removed: AtomicU64,
 }
 
+/// Um quadro H.264 codificado, o mesmo para todos os espectadores.
 struct Unit {
     data: Vec<u8>,
     rtp_ticks: u64,
     wallclock: Instant,
+    /// IDR. O espectador novo só começa a receber vídeo num destes.
+    key: bool,
+    /// Saiu numa troca de bitrate (o NVENC solta IDR sozinho nela).
+    bitrate_changed: bool,
 }
 
-struct Peer {
+/// Contadores de um espectador. Os de NACK e RTX ficam no `NackTracker` dele.
+#[derive(Default, Clone, Copy)]
+struct ViewerStats {
+    /// Bytes RTP que o str0m enviou a ele (vídeo, RTX e áudio, com cabeçalho).
+    sent_bytes: u64,
+    audio_packets: u64,
+    audio_bytes: u64,
+    pli: u64,
+    fir: u64,
+    nacks: u64,
+    requested: u64,
+    retransmitted: u64,
+    padding: u64,
+    idr_requests: u64,
+    /// Keyframes que atenderam um pedido dele.
+    idr_served: u64,
+}
+
+/// Estatística por segundo de um valor que pode faltar (estimativa, perda).
+#[derive(Default, Clone, Copy)]
+struct Track {
+    min: Option<f64>,
+    max: Option<f64>,
+    sum: f64,
+    count: u64,
+}
+
+impl Track {
+    fn add(&mut self, value: f64) {
+        self.min = Some(self.min.map_or(value, |min| min.min(value)));
+        self.max = Some(self.max.map_or(value, |max| max.max(value)));
+        self.sum += value;
+        self.count += 1;
+    }
+
+    fn mean(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.sum / self.count as f64)
+    }
+}
+
+/// Um navegador assistindo: o seu `Rtc` (ICE, DTLS, SRTP e sequência RTP próprios) e os
+/// números dele.
+struct Viewer {
+    id: ViewerId,
+    /// ID que a página mandou em `X-Viewer-Id`.
+    key: Option<String>,
     rtc: Rtc,
-    socket: UdpSocket,
-    local: SocketAddr,
     mid: Option<Mid>,
     pt: Option<Pt>,
     rtx_pt: Option<Pt>,
+    /// `profile-level-id` que ele negociou (64001f ou 640c1f). Os bytes são os mesmos.
+    plid: u32,
     /// `a=mid` e payload type do Opus. `None` sem `--audio` ou sem Opus na offer.
     audio_mid: Option<Mid>,
     audio_pt: Option<Pt>,
+    created_at: Instant,
     connected_at: Option<Instant>,
-    gone: bool,
-    buf: Vec<u8>,
+    /// Conectado e ainda sem keyframe: o vídeo espera o próximo IDR.
+    awaiting_key: bool,
+    /// Motivo da saída, quando ele deve ser fechado.
+    gone: Option<String>,
+    timeout: Instant,
+    estimate_bps: Option<i64>,
+    loss: Option<f32>,
+    rtt: Option<Duration>,
+    nack: NackTracker,
+    stats: ViewerStats,
+    /// Contadores na linha anterior do log.
+    logged: ViewerStats,
+    estimates: Track,
+    losses: Track,
+}
+
+impl Viewer {
+    fn name(&self) -> String {
+        format!("v{}", self.id)
+    }
+
+    fn counters(&self) -> ViewerStats {
+        ViewerStats {
+            nacks: self.nack.nacks,
+            requested: self.nack.requested,
+            retransmitted: self.nack.retransmitted,
+            padding: self.nack.padding,
+            ..self.stats
+        }
+    }
 }
 
 /// Ligação do áudio com a thread do str0m. Sem `--audio`, `enabled` é falso e nada mais
@@ -894,8 +968,8 @@ struct AudioLink {
     active: Arc<AtomicBool>,
 }
 
-/// O que só a thread do str0m enxerga do áudio: pacotes que o str0m de fato enviou e o
-/// atraso entre a captura e o `write`.
+/// O que só a thread do str0m enxerga do áudio: pacotes que o str0m de fato enviou (soma
+/// dos espectadores) e o atraso entre a captura e o `write`, uma vez por pacote Opus.
 #[derive(Default, Clone, Copy)]
 struct AudioRtcStats {
     packets: u64,
@@ -909,15 +983,12 @@ struct AudioRtcStats {
 
 #[derive(Default, Clone, Copy)]
 struct Snapshot {
+    /// Bytes RTP de todos os espectadores (vídeo, RTX, padding e áudio).
+    sent_bytes: u64,
     frames: u64,
     bytes: u64,
     idr: [u64; 5],
-    pli: u64,
-    fir: u64,
-    nacks: u64,
-    requested: u64,
-    retransmitted: u64,
-    padding: u64,
+    idr_requests: u64,
     audio_frames: u64,
     audio_dropped: u64,
     audio_no_source: u64,
@@ -929,23 +1000,38 @@ struct Snapshot {
     audio_rtp_bytes: u64,
     audio_writes: u64,
     audio_delay_sum_us: u64,
+    filler_removed: u64,
+}
+
+/// Um espectador que saiu, para o resumo.
+struct ViewerSummary {
+    id: ViewerId,
+    plid: u32,
+    audio: bool,
+    connected: Duration,
+    stats: ViewerStats,
+    estimates: Track,
+    losses: Track,
+    why: String,
 }
 
 #[derive(Default)]
 struct RtcSummary {
+    /// Espectadores que chegaram a conectar.
     viewers: u64,
-    connected: Duration,
-    pli: u64,
-    fir: u64,
-    nacks: u64,
-    requested: u64,
-    retransmitted: u64,
-    padding: u64,
-    estimate_min: Option<i64>,
-    estimate_max: Option<i64>,
-    estimate_sum: f64,
-    estimate_count: u64,
+    max_simultaneous: usize,
+    /// Tempo com pelo menos um espectador conectado.
+    watched: Duration,
+    idr: [u64; 5],
+    idr_requests: u64,
     audio: AudioRtcStats,
+    closed: Vec<ViewerSummary>,
+    /// Bytes RTP enviados a todos os espectadores.
+    sent_bytes: u64,
+    /// CPU do processo desde a primeira conexão: % de um núcleo, % da máquina, núcleos.
+    cpu: Option<(f64, f64, usize)>,
+    /// Trocas de bitrate da adaptação (sem contar o recomeço da sala vazia).
+    rate_changes: u64,
 }
 
 struct RtcLoop {
@@ -954,55 +1040,115 @@ struct RtcLoop {
     audio: AudioLink,
     audio_rtc: AudioRtcStats,
     crypto: Arc<CryptoProvider>,
-    nack: NackTracker,
-    pli: u64,
-    fir: u64,
-    estimate_bps: Option<i64>,
-    /// `profile-level-id` escolhido nesta offer. Só vai para `counters` se a answer aceitar o vídeo.
-    pending_plid: u32,
-    applied_bps: i64,
-    last_change: Instant,
+    /// Um socket UDP para todos: cada datagrama vai para o `Rtc` que o aceita.
+    socket: UdpSocket,
+    local: SocketAddr,
+    buf: Vec<u8>,
+    next_id: ViewerId,
+    connected: usize,
+    governor: RateGovernor,
+    gate: IdrGate,
+    idr: [u64; 5],
+    watched_since: Option<Instant>,
+    /// Soma de `RtpTx` de todos os espectadores, inclusive dos que já saíram.
+    sent_total: u64,
+    /// Começa na primeira conexão.
+    cpu: Option<CpuMeter>,
     summary: RtcSummary,
 }
 
 impl RtcLoop {
-    fn accept(&mut self, sdp: &str, host: IpAddr, now: Instant) -> Result<(Peer, String, u32), String> {
+    fn new(
+        wake: Sender<Wake>,
+        counters: Arc<Counters>,
+        audio: AudioLink,
+        socket: UdpSocket,
+        fixed_bitrate_bps: Option<i64>,
+        rise_interval: Duration,
+    ) -> Result<Self, String> {
+        let local = socket
+            .local_addr()
+            .map_err(|err| format!("endereço do UDP: {err}"))?;
+        Ok(Self {
+            wake,
+            counters,
+            audio,
+            audio_rtc: AudioRtcStats::default(),
+            crypto: Arc::new(str0m::crypto::from_feature_flags()),
+            socket,
+            local,
+            buf: vec![0; 2000],
+            next_id: 0,
+            connected: 0,
+            governor: {
+                let mut governor = RateGovernor::new(Instant::now(), fixed_bitrate_bps);
+                governor.set_rise_interval(rise_interval);
+                governor
+            },
+            gate: IdrGate::default(),
+            idr: [0; 5],
+            watched_since: None,
+            sent_total: 0,
+            cpu: None,
+            summary: RtcSummary::default(),
+        })
+    }
+
+    /// Monta o `Rtc` de um espectador novo para a offer. `room` é quantos já estão na
+    /// sala, contando os que ainda negociam.
+    fn accept(
+        &mut self,
+        sdp: &str,
+        key: Option<&str>,
+        now: Instant,
+        room: usize,
+    ) -> Result<(Viewer, String), String> {
+        if room >= MAX_VIEWERS {
+            return Err(format!(
+                "sala cheia: {MAX_VIEWERS} espectadores já estão assistindo (o máximo desta etapa)"
+            ));
+        }
+        let id = self.next_id + 1;
         let offered = offered_video_codecs(sdp);
         if offered.is_empty() {
-            eprintln!("[encode-poc] offer sem codec de vídeo");
+            eprintln!("[encode-poc] v{id} offer sem codec de vídeo");
         }
         for codec in &offered {
-            eprintln!("[encode-poc] offer video {codec}");
+            eprintln!("[encode-poc] v{id} offer video {codec}");
         }
-        if let Some(id) = choose_offered_h264(&offered) {
+        if let Some(plid) = choose_offered_h264(&offered) {
             eprintln!(
-                "[encode-poc] offer, na ordem de preferência, aponta {id:06x} ({})",
-                h264_profile_name(id)
+                "[encode-poc] v{id} offer, na ordem de preferência, aponta {plid:06x} ({})",
+                h264_profile_name(plid)
             );
         }
         let offered_audio = offered_audio_codecs(sdp);
         for codec in &offered_audio {
-            eprintln!("[encode-poc] offer audio {codec}");
+            eprintln!("[encode-poc] v{id} offer audio {codec}");
         }
         if self.audio.enabled && !offered_audio.iter().any(OfferedAudioCodec::is_opus_stereo_48k) {
             eprintln!(
-                "[encode-poc] aviso: --audio sistema, mas a offer não traz opus/48000/2; segue só com vídeo"
+                "[encode-poc] aviso: --audio sistema, mas a offer de v{id} não traz opus/48000/2; ele segue só com vídeo"
             );
         }
         let offer =
             SdpOffer::from_sdp_string(sdp).map_err(|err| format!("offer inválida: {err}"))?;
-        let socket = UdpSocket::bind(SocketAddr::new(host, 0))
-            .map_err(|err| format!("UDP em {host}: {err}"))?;
-        let local = socket
-            .local_addr()
-            .map_err(|err| format!("endereço do UDP: {err}"))?;
         let reserve = self.audio_reserve_configured();
+        // O primeiro espectador começa no bitrate inicial. Quem entra com outros
+        // assistindo começa no bitrate em uso: se a rede dele não aguenta, a estimativa
+        // cai e o alvo desce pela regra de queda.
+        let start_bps = if self.connected == 0 {
+            rate::START_BPS
+        } else {
+            self.governor.applied_bps()
+        };
         let mut config = RtcConfig::new()
             .set_crypto_provider(Arc::clone(&self.crypto))
             .clear_codecs()
-            .enable_bwe(Some(Bitrate::bps((rate::START_BPS + reserve) as u64)))
+            .enable_bwe(Some(Bitrate::bps((start_bps + reserve) as u64)))
             .set_bwe_smoothing(false)
             .set_send_buffer_video(SEND_BUFFER_VIDEO)
+            .set_stats_interval(Some(Duration::from_secs(1)))
             .enable_raw_packets(true);
         // Opus 48 kHz estéreo (docs/audio.md). O `enable_opus` do str0m fixaria só
         // `minptime=10;useinbandfec=1`. Sem `--audio`, nenhum codec de áudio entra e a
@@ -1028,228 +1174,200 @@ impl RtcLoop {
             );
         }
         let rtc = config.build(now);
-        let mut peer = Peer {
+        let mut viewer = Viewer {
+            id,
+            key: key.map(str::to_string),
             rtc,
-            socket,
-            local,
             mid: None,
             pt: None,
             rtx_pt: None,
+            plid: 0,
             audio_mid: None,
             audio_pt: None,
+            created_at: now,
             connected_at: None,
-            gone: false,
-            buf: vec![0; 2000],
+            awaiting_key: true,
+            gone: None,
+            timeout: now,
+            estimate_bps: None,
+            loss: None,
+            rtt: None,
+            nack: NackTracker::default(),
+            stats: ViewerStats::default(),
+            logged: ViewerStats::default(),
+            estimates: Track::default(),
+            losses: Track::default(),
         };
-        let candidate =
-            Candidate::host(local, "udp").map_err(|err| format!("candidato {local}: {err}"))?;
-        peer.rtc.add_local_candidate(candidate);
-        self.pending_plid = 0;
-        self.drain(&mut peer, now)?;
-        let answer = peer
+        let candidate = Candidate::host(self.local, "udp")
+            .map_err(|err| format!("candidato {}: {err}", self.local))?;
+        viewer.rtc.add_local_candidate(candidate);
+        self.drain(&mut viewer, now)?;
+        let answer = viewer
             .rtc
             .sdp_api()
             .accept_offer(offer)
             .map_err(|err| format!("accept_offer: {err}"))?;
-        self.drain(&mut peer, now)?;
-        peer.rtc.bwe().set_bitrate(
+        self.drain(&mut viewer, now)?;
+        viewer.rtc.bwe().set_bitrate(
             Bitrate::ZERO,
             Bitrate::bps((rate::MAX_BPS + reserve) as u64),
         );
-        self.drain(&mut peer, now)?;
+        viewer.timeout = self.drain(&mut viewer, now)?;
         // O str0m só emite `MediaAdded` depois do handshake DTLS (`ready_for_srtp`).
         // O perfil negociado já está nos payloads da m-line, então lê direto daqui.
         if let Some(mid) = offered_video_mid(sdp) {
-            peer.mid = Some(Mid::from(mid.as_str()));
-            self.negotiated(&mut peer);
+            viewer.mid = Some(Mid::from(mid.as_str()));
+            negotiated(&mut viewer);
         }
         if self.audio.enabled {
             if let Some(mid) = offered_audio_mid(sdp) {
-                peer.audio_mid = Some(Mid::from(mid.as_str()));
-                self.negotiated_audio(&mut peer);
+                viewer.audio_mid = Some(Mid::from(mid.as_str()));
+                negotiated_audio(&mut viewer);
             }
         }
         let mut answer = answer.to_sdp_string();
-        if peer.audio_pt.is_some() {
+        if viewer.audio_pt.is_some() {
             answer = opus_answer_fmtp(&answer);
         }
         let mline = video_mline_accepted(&answer);
-        eprintln!(
-            "[encode-poc] answer video m-line={}",
-            video_mline_name(mline)
-        );
+        eprintln!("[encode-poc] v{id} answer video m-line={}", video_mline_name(mline));
         if self.audio.enabled || !offered_audio.is_empty() {
             let accepted = audio_mline_accepted(&answer);
-            eprintln!(
-                "[encode-poc] answer audio m-line={}",
-                video_mline_name(accepted)
-            );
-            if let Some(pt) = peer.audio_pt {
+            eprintln!("[encode-poc] v{id} answer audio m-line={}", video_mline_name(accepted));
+            if let Some(pt) = viewer.audio_pt {
                 eprintln!(
-                    "[encode-poc] audio negociado mid={} pt={} opus/48000/2 fmtp={}",
-                    peer.audio_mid.map_or_else(|| "-".to_string(), |mid| mid.to_string()),
+                    "[encode-poc] v{id} audio negociado mid={} pt={} opus/48000/2 fmtp={}",
+                    viewer.audio_mid.map_or_else(|| "-".to_string(), |mid| mid.to_string()),
                     *pt,
                     audio_fmtp(&answer, *pt).as_deref().unwrap_or("-"),
                 );
             }
         }
-        if peer.pt.is_none() || mline != Some(true) {
-            let reason = incompatible_reason(&offered);
-            eprintln!("[encode-poc] {reason}");
+        if viewer.pt.is_none() || mline != Some(true) {
+            let reason = refusal_reason(&offered);
+            eprintln!("[encode-poc] v{id} {reason}");
             return Err(reason);
         }
-        Ok((peer, answer, self.pending_plid))
+        self.next_id = id;
+        Ok((viewer, answer))
     }
 
     /// Esvazia o `poll_output` até o próximo `Timeout`, como o str0m exige depois de
     /// cada entrada ou mudança.
-    fn drain(&mut self, peer: &mut Peer, now: Instant) -> Result<Instant, String> {
+    fn drain(&mut self, viewer: &mut Viewer, now: Instant) -> Result<Instant, String> {
         loop {
-            match peer
+            match viewer
                 .rtc
                 .poll_output()
                 .map_err(|err| format!("str0m: {err}"))?
             {
                 Output::Timeout(at) => return Ok(at),
                 Output::Transmit(transmit) => {
-                    let _ = peer.socket.send_to(&transmit.contents, transmit.destination);
+                    let _ = self.socket.send_to(&transmit.contents, transmit.destination);
                 }
-                Output::Event(event) => self.on_event(peer, event, now),
+                Output::Event(event) => self.on_event(viewer, event, now),
             }
         }
     }
 
-    fn on_event(&mut self, peer: &mut Peer, event: Event, now: Instant) {
+    fn on_event(&mut self, viewer: &mut Viewer, event: Event, now: Instant) {
         match event {
             Event::MediaAdded(added) if added.kind == MediaKind::Video => {
                 // Já negociado em `accept`; o evento só chega depois do DTLS.
-                if peer.pt.is_none() {
-                    peer.mid = Some(added.mid);
-                    self.negotiated(peer);
+                if viewer.pt.is_none() {
+                    viewer.mid = Some(added.mid);
+                    negotiated(viewer);
                 }
             }
             Event::MediaAdded(added) if added.kind == MediaKind::Audio => {
-                if self.audio.enabled && peer.audio_pt.is_none() {
-                    peer.audio_mid = Some(added.mid);
-                    self.negotiated_audio(peer);
+                if self.audio.enabled && viewer.audio_pt.is_none() {
+                    viewer.audio_mid = Some(added.mid);
+                    negotiated_audio(viewer);
                 }
             }
             Event::Connected => {
-                peer.connected_at = Some(now);
-                if peer.audio_pt.is_some() {
-                    self.audio.active.store(true, Ordering::SeqCst);
-                }
+                viewer.connected_at = Some(now);
+                viewer.awaiting_key = true;
                 self.summary.viewers += 1;
-                self.applied_bps = rate::START_BPS;
-                self.last_change = now;
-                self.estimate_bps = None;
+                self.connected += 1;
+                self.summary.max_simultaneous = self.summary.max_simultaneous.max(self.connected);
+                // A thread de encode sabe primeiro que há espectador, depois o bitrate e o IDR.
+                let _ = self.wake.send(Wake::Viewers(self.connected));
+                if self.connected == 1 {
+                    self.watched_since = Some(now);
+                    if self.cpu.is_none() {
+                        self.cpu = CpuMeter::start(now);
+                    }
+                    if self.governor.restart(now).is_some() {
+                        let _ = self.wake.send(Wake::Bitrate(RateRequest {
+                            bps: self.governor.applied_bps(),
+                            reason: "conexao",
+                            estimate_bps: None,
+                            limiting: None,
+                        }));
+                    }
+                }
+                self.gate.request(viewer.id, IdrReason::Connection);
+                viewer.stats.idr_requests += 1;
                 eprintln!(
-                    "[encode-poc] espectador conectado candidato={} bitrate={}Mbps",
-                    peer.local,
-                    mbps_i(rate::START_BPS)
+                    "[encode-poc] espectador {} conectado perfil={:06x} audio={} espectadores={} alvo={}Mbps",
+                    viewer.name(),
+                    viewer.plid,
+                    crate::sim(viewer.audio_pt.is_some()),
+                    self.connected,
+                    mbps_i(self.governor.applied_bps())
                 );
-                let _ = self.wake.send(Wake::Connected);
             }
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed => {
-                peer.gone = true;
+                viewer.gone.get_or_insert_with(|| "desconectou".to_string());
             }
             Event::KeyframeRequest(request) => {
                 let reason = match request.kind {
                     KeyframeRequestKind::Pli => {
-                        self.pli += 1;
+                        viewer.stats.pli += 1;
                         IdrReason::Pli
                     }
                     KeyframeRequestKind::Fir => {
-                        self.fir += 1;
+                        viewer.stats.fir += 1;
                         IdrReason::Fir
                     }
                 };
-                let _ = self.wake.send(Wake::Keyframe(reason));
+                if viewer.connected_at.is_some() {
+                    viewer.stats.idr_requests += 1;
+                    self.gate.request(viewer.id, reason);
+                }
             }
             Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
-                self.estimate_bps = Some(estimate.as_u64() as i64);
-                self.govern(peer, now);
+                viewer.estimate_bps = Some(estimate.as_u64() as i64);
+            }
+            Event::PeerStats(stats) => {
+                viewer.loss = stats.egress_loss_fraction;
+                viewer.rtt = stats.rtt;
             }
             Event::RawPacket(raw) => match *raw {
                 RawPacket::RtcpRx(Rtcp::Nack(nack)) => {
-                    self.nack
+                    viewer
+                        .nack
                         .on_nack(nack.reports.iter().flat_map(|e| nack_seqs(e.pid, e.blp)));
                 }
-                RawPacket::RtpTx(header, packet)
-                    if peer.audio_pt.is_some() && Some(header.payload_type) == peer.audio_pt =>
-                {
-                    self.audio_rtc.packets += 1;
-                    self.audio_rtc.rtp_bytes += packet.len() as u64;
-                }
-                RawPacket::RtpTx(header, packet) if Some(header.payload_type) == peer.rtx_pt => {
-                    if let Some(original) = rtx_original_seq(&packet, header.header_len) {
-                        self.nack.on_rtx(original);
+                RawPacket::RtpTx(header, packet) => {
+                    let bytes = packet.len() as u64;
+                    viewer.stats.sent_bytes += bytes;
+                    self.sent_total += bytes;
+                    if viewer.audio_pt.is_some() && Some(header.payload_type) == viewer.audio_pt {
+                        viewer.stats.audio_packets += 1;
+                        viewer.stats.audio_bytes += bytes;
+                        self.audio_rtc.packets += 1;
+                        self.audio_rtc.rtp_bytes += bytes;
+                    } else if Some(header.payload_type) == viewer.rtx_pt {
+                        if let Some(original) = rtx_original_seq(&packet, header.header_len) {
+                            viewer.nack.on_rtx(original);
+                        }
                     }
                 }
                 _ => {}
             },
             _ => {}
-        }
-    }
-
-    fn negotiated(&mut self, peer: &mut Peer) {
-        let Some(mid) = peer.mid else {
-            return;
-        };
-        let Some(writer) = peer.rtc.writer(mid) else {
-            eprintln!("[encode-poc] mid {mid} sem writer: a mídia não é de envio");
-            return;
-        };
-        let available: Vec<_> = writer.payload_params().copied().collect();
-        let Some(params) = H264_PROFILES.iter().find_map(|(_, _, profile_level_id)| {
-            available.iter().find(|params| {
-                params.spec().codec == Codec::H264
-                    && params.spec().format.profile_level_id == Some(*profile_level_id)
-            })
-        }) else {
-            self.pending_plid = 0;
-            let listed: Vec<String> = available
-                .iter()
-                .map(|params| {
-                    format!(
-                        "pt={} {:?} profile-level-id={}",
-                        *params.pt(),
-                        params.spec().codec,
-                        params
-                            .spec()
-                            .format
-                            .profile_level_id
-                            .map_or_else(|| "-".to_string(), |id| format!("{id:06x}"))
-                    )
-                })
-                .collect();
-            eprintln!(
-                "[encode-poc] str0m não deixou nenhum H.264 aceito para mid={mid}: [{}]",
-                listed.join(", ")
-            );
-            return;
-        };
-        peer.pt = Some(params.pt());
-        peer.rtx_pt = params.resend();
-        let plid = params.spec().format.profile_level_id.unwrap_or(0);
-        self.pending_plid = plid;
-        eprintln!(
-            "[encode-poc] perfil escolhido {plid:06x} ({})",
-            h264_profile_name(plid)
-        );
-        eprintln!(
-            "[encode-poc] negociado mid={mid} pt={} profile-level-id={plid:06x} (perfil 0x{:02x} nivel {}) rtx_pt={} nack={} pli={} fir={} transport-cc={} pacer=leaky_bucket fator={STR0M_PACING_FACTOR}",
-            *params.pt(),
-            (plid >> 16) & 0xff,
-            level_name((plid & 0xff) as u8),
-            params.resend().map_or_else(|| "nenhum".to_string(), |pt| (*pt).to_string()),
-            crate::sim(params.fb_nack()),
-            crate::sim(params.fb_pli()),
-            crate::sim(params.fb_fir()),
-            crate::sim(params.fb_transport_cc()),
-        );
-        if params.resend().is_none() || !params.fb_nack() {
-            eprintln!("[encode-poc] aviso: sem RTX ou sem NACK, perda de pacote vira PLI e IDR");
         }
     }
 
@@ -1264,178 +1382,245 @@ impl RtcLoop {
         }
     }
 
-    /// Reserva em vigor: só enquanto o áudio realmente está negociado neste peer.
-    fn audio_reserve(&self, peer: &Peer) -> i64 {
-        if peer.audio_pt.is_some() {
+    /// Reserva em vigor: só enquanto o áudio realmente está negociado com o espectador.
+    fn audio_reserve(&self, viewer: &Viewer) -> i64 {
+        if viewer.audio_pt.is_some() {
             self.audio.reserve_bps
         } else {
             0
         }
     }
 
-    /// Procura o Opus entre os payloads aceitos pelo str0m na m-line de áudio.
-    fn negotiated_audio(&mut self, peer: &mut Peer) {
-        let Some(mid) = peer.audio_mid else {
+    /// O alvo do encoder pela política de vários espectadores (EMA, subida lenta, queda
+    /// por razão/perda/RTT). Com `--bitrate-fixo`, não troca.
+    fn govern(&mut self, viewers: &[Viewer], now: Instant) {
+        let estimates: Vec<ViewerEstimate> = viewers
+            .iter()
+            .filter(|viewer| viewer.connected_at.is_some() && viewer.gone.is_none())
+            .map(|viewer| ViewerEstimate {
+                id: viewer.id,
+                estimate_bps: viewer.estimate_bps,
+                audio_reserve_bps: self.audio_reserve(viewer),
+                loss: viewer.loss,
+                rtt: viewer.rtt,
+            })
+            .collect();
+        let Some(decision) = self.governor.update(&estimates, now) else {
             return;
         };
-        let Some(writer) = peer.rtc.writer(mid) else {
-            eprintln!("[encode-poc] mid {mid} (áudio) sem writer: a mídia não é de envio");
-            return;
-        };
-        let opus = writer
-            .payload_params()
-            .find(|params| params.spec().codec == Codec::Opus)
-            .map(|params| params.pt());
-        match opus {
-            Some(pt) => peer.audio_pt = Some(pt),
-            None => eprintln!(
-                "[encode-poc] aviso: o str0m não aceitou Opus em mid={mid}; segue só com vídeo"
-            ),
-        }
-    }
-
-    /// Escreve um quadro Opus de 20 ms. O `wallclock` é o instante da captura (mesma
-    /// origem do vídeo), por isso o Sender Report do áudio e o do vídeo se alinham.
-    fn write_audio(&mut self, peer: &mut Peer, unit: AudioUnit, now: Instant) -> Result<(), String> {
-        if peer.connected_at.is_none() {
-            return Ok(());
-        }
-        let (Some(mid), Some(pt)) = (peer.audio_mid, peer.audio_pt) else {
-            return Ok(());
-        };
-        let Some(writer) = peer.rtc.writer(mid) else {
-            return Ok(());
-        };
-        let delay_us = now.saturating_duration_since(unit.wallclock).as_micros() as u64;
-        writer
-            .write(
-                pt,
-                unit.wallclock,
-                MediaTime::new(unit.rtp_ticks, Frequency::FORTY_EIGHT_KHZ),
-                unit.data,
-            )
-            .map_err(|err| format!("writer.write (áudio): {err}"))?;
-        let stats = &mut self.audio_rtc;
-        stats.writes += 1;
-        stats.delay_sum_us += delay_us;
-        stats.delay_max_second_us = stats.delay_max_second_us.max(delay_us);
-        stats.delay_max_total_us = stats.delay_max_total_us.max(delay_us);
-        self.drain(peer, now)?;
-        Ok(())
-    }
-
-    /// Aplica a histerese de `rate::decide` à estimativa mais recente.
-    fn govern(&mut self, peer: &Peer, now: Instant) {
-        if peer.connected_at.is_none() {
-            return;
-        }
-        let Some(estimate) = self.estimate_bps else {
-            return;
-        };
-        let video_estimate = rate::video_estimate(estimate, self.audio_reserve(peer));
-        let Some(change) = rate::decide(self.applied_bps, video_estimate, now - self.last_change) else {
-            return;
-        };
-        self.applied_bps = change.bps();
-        self.last_change = now;
         let _ = self.wake.send(Wake::Bitrate(RateRequest {
-            bps: change.bps(),
-            reason: change.name(),
-            estimate_bps: Some(estimate),
+            bps: decision.bps,
+            reason: decision.reason,
+            estimate_bps: Some(decision.estimate_bps),
+            limiting: Some(decision.limiting),
         }));
     }
 
-    fn write(&mut self, peer: &mut Peer, unit: Unit, now: Instant) -> Result<(), String> {
-        if peer.connected_at.is_none() {
-            return Ok(());
+    /// Pede ao encoder o IDR que a junção liberar.
+    fn request_keyframe(&mut self, now: Instant) {
+        if self.connected == 0 {
+            return;
         }
-        let (Some(mid), Some(pt)) = (peer.mid, peer.pt) else {
-            return Ok(());
-        };
-        let Some(writer) = peer.rtc.writer(mid) else {
-            return Ok(());
-        };
-        writer
-            .write(
+        if let Some(reason) = self.gate.poll(now) {
+            let _ = self.wake.send(Wake::Keyframe(reason));
+        }
+    }
+
+    /// O mesmo quadro H.264 para todos os conectados. Quem ainda não recebeu keyframe
+    /// espera o próximo IDR. O erro de um espectador fecha só ele.
+    fn write(&mut self, viewers: &mut [Viewer], unit: Unit, now: Instant) {
+        if unit.key {
+            let served = self.gate.on_keyframe(now);
+            let reason = viewers::keyframe_reason(served.reason, unit.bitrate_changed);
+            self.idr[reason.index()] += 1;
+            for (id, _) in served.viewers {
+                if let Some(viewer) = viewers.iter_mut().find(|viewer| viewer.id == id) {
+                    viewer.stats.idr_served += 1;
+                }
+            }
+        }
+        for viewer in viewers.iter_mut() {
+            if viewer.connected_at.is_none() || viewer.gone.is_some() {
+                continue;
+            }
+            if viewer.awaiting_key {
+                if !unit.key {
+                    continue;
+                }
+                viewer.awaiting_key = false;
+            }
+            let (Some(mid), Some(pt)) = (viewer.mid, viewer.pt) else {
+                continue;
+            };
+            let Some(writer) = viewer.rtc.writer(mid) else {
+                continue;
+            };
+            let written = writer.write(
                 pt,
                 unit.wallclock,
                 MediaTime::new(unit.rtp_ticks, Frequency::NINETY_KHZ),
-                unit.data,
-            )
-            .map_err(|err| format!("writer.write: {err}"))?;
-        self.drain(peer, now)?;
-        Ok(())
+                unit.data.clone(),
+            );
+            if let Err(err) = written {
+                viewer.gone = Some(format!("erro_writer: {err}"));
+                continue;
+            }
+            match self.drain(viewer, now) {
+                Ok(at) => viewer.timeout = at,
+                Err(err) => viewer.gone = Some(err),
+            }
+        }
     }
 
-    /// Espera no socket até o próximo timeout do str0m (no máximo 2 ms) e entrega o que
-    /// chegar. Devolve o novo timeout.
-    fn step(&mut self, peer: &mut Peer, timeout: Instant) -> Result<Instant, String> {
-        let now = Instant::now();
-        if now >= timeout {
-            peer.rtc
-                .handle_input(Input::Timeout(now))
-                .map_err(|err| format!("str0m timeout: {err}"))?;
-            return self.drain(peer, now);
+    /// O mesmo pacote Opus de 20 ms para todos os conectados com áudio. O `wallclock` é o
+    /// instante da captura (mesma origem do vídeo), por isso o Sender Report do áudio e o
+    /// do vídeo se alinham.
+    fn write_audio(&mut self, viewers: &mut [Viewer], unit: AudioUnit, now: Instant) {
+        let mut written_once = false;
+        for viewer in viewers.iter_mut() {
+            if viewer.connected_at.is_none() || viewer.gone.is_some() {
+                continue;
+            }
+            let (Some(mid), Some(pt)) = (viewer.audio_mid, viewer.audio_pt) else {
+                continue;
+            };
+            let Some(writer) = viewer.rtc.writer(mid) else {
+                continue;
+            };
+            let written = writer.write(
+                pt,
+                unit.wallclock,
+                MediaTime::new(unit.rtp_ticks, Frequency::FORTY_EIGHT_KHZ),
+                unit.data.clone(),
+            );
+            if let Err(err) = written {
+                viewer.gone = Some(format!("erro_writer_audio: {err}"));
+                continue;
+            }
+            written_once = true;
+            match self.drain(viewer, now) {
+                Ok(at) => viewer.timeout = at,
+                Err(err) => viewer.gone = Some(err),
+            }
         }
-        let wait = (timeout - now).clamp(SOCKET_WAIT_MIN, SOCKET_WAIT_MAX);
-        let _ = peer.socket.set_read_timeout(Some(wait));
-        match peer.socket.recv_from(&mut peer.buf) {
+        if written_once {
+            let delay_us = now.saturating_duration_since(unit.wallclock).as_micros() as u64;
+            let stats = &mut self.audio_rtc;
+            stats.writes += 1;
+            stats.delay_sum_us += delay_us;
+            stats.delay_max_second_us = stats.delay_max_second_us.max(delay_us);
+            stats.delay_max_total_us = stats.delay_max_total_us.max(delay_us);
+        }
+    }
+
+    /// Atende os timeouts vencidos, espera no socket até o próximo (no máximo 2 ms) e
+    /// entrega o datagrama ao espectador que o aceita.
+    fn step(&mut self, viewers: &mut [Viewer]) {
+        let now = Instant::now();
+        for viewer in viewers.iter_mut() {
+            if viewer.gone.is_some() || viewer.timeout > now {
+                continue;
+            }
+            if let Err(err) = viewer.rtc.handle_input(Input::Timeout(now)) {
+                viewer.gone = Some(format!("str0m timeout: {err}"));
+                continue;
+            }
+            match self.drain(viewer, now) {
+                Ok(at) => viewer.timeout = at,
+                Err(err) => viewer.gone = Some(err),
+            }
+        }
+        let next = viewers
+            .iter()
+            .filter(|viewer| viewer.gone.is_none())
+            .map(|viewer| viewer.timeout)
+            .min()
+            .unwrap_or(now + SOCKET_WAIT_MAX);
+        let wait = next
+            .saturating_duration_since(Instant::now())
+            .clamp(SOCKET_WAIT_MIN, SOCKET_WAIT_MAX);
+        let _ = self.socket.set_read_timeout(Some(wait));
+        let mut buf = std::mem::take(&mut self.buf);
+        match self.socket.recv_from(&mut buf) {
             Ok((n, source)) => {
                 let now = Instant::now();
-                let contents = peer.buf[..n]
-                    .try_into()
-                    .map_err(|err| format!("datagrama: {err:?}"))?;
-                peer.rtc
-                    .handle_input(Input::Receive(
+                if let Ok(contents) = buf[..n].try_into() {
+                    let input = Input::Receive(
                         now,
                         Receive {
                             proto: Protocol::Udp,
                             source,
-                            destination: peer.local,
+                            destination: self.local,
                             contents,
                         },
-                    ))
-                    .map_err(|err| format!("str0m receive: {err}"))?;
-                self.drain(peer, now)
+                    );
+                    if let Some(viewer) = viewers
+                        .iter_mut()
+                        .find(|viewer| viewer.gone.is_none() && viewer.rtc.accepts(&input))
+                    {
+                        match viewer.rtc.handle_input(input) {
+                            Ok(()) => match self.drain(viewer, now) {
+                                Ok(at) => viewer.timeout = at,
+                                Err(err) => viewer.gone = Some(err),
+                            },
+                            Err(err) => viewer.gone = Some(format!("str0m receive: {err}")),
+                        }
+                    }
+                }
             }
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                Ok(timeout)
-            }
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             // O Windows devolve ConnectionReset quando um ICMP de porta fechada volta.
-            Err(err) if err.kind() == ErrorKind::ConnectionReset => Ok(timeout),
-            Err(err) => Err(format!("UDP: {err}")),
+            Err(err) if err.kind() == ErrorKind::ConnectionReset => {}
+            Err(err) => eprintln!("[encode-poc] UDP: {err}"),
         }
+        self.buf = buf;
     }
 
-    fn close(&mut self, mut peer: Peer, now: Instant, why: &str) {
-        let connected = peer
+    /// Fecha um espectador. Os outros não mudam: só a contagem, o áudio e a junção de
+    /// IDRs deixam de contar com ele.
+    fn close(&mut self, mut viewer: Viewer, now: Instant, why: &str) {
+        let connected = viewer
             .connected_at
             .map(|at| now.saturating_duration_since(at))
             .unwrap_or_default();
-        self.summary.connected += connected;
-        if peer.connected_at.is_some() {
-            let _ = self.wake.send(Wake::Disconnected);
+        self.gate.remove(viewer.id);
+        if viewer.connected_at.is_some() {
+            self.connected -= 1;
+            let _ = self.wake.send(Wake::Viewers(self.connected));
+            if self.connected == 0 {
+                if let Some(since) = self.watched_since.take() {
+                    self.summary.watched += now.saturating_duration_since(since);
+                }
+                self.gate.clear();
+            }
         }
-        self.audio.active.store(false, Ordering::SeqCst);
-        peer.rtc.disconnect();
+        viewer.rtc.disconnect();
         eprintln!(
-            "[encode-poc] espectador saiu motivo={why} conectado_s={:.1}",
-            connected.as_secs_f64()
+            "[encode-poc] espectador {} saiu motivo={why} conectado_s={:.1} espectadores={}",
+            viewer.name(),
+            connected.as_secs_f64(),
+            self.connected
         );
+        self.summary.closed.push(ViewerSummary {
+            id: viewer.id,
+            plid: viewer.plid,
+            audio: viewer.audio_pt.is_some(),
+            connected,
+            stats: viewer.counters(),
+            estimates: viewer.estimates,
+            losses: viewer.losses,
+            why: why.to_string(),
+        });
     }
 
     fn snapshot(&self) -> Snapshot {
         let counters = &self.counters;
         Snapshot {
+            sent_bytes: self.sent_total,
             frames: counters.frames.load(Ordering::SeqCst),
             bytes: counters.bytes.load(Ordering::SeqCst),
-            idr: std::array::from_fn(|i| counters.idr[i].load(Ordering::SeqCst)),
-            pli: self.pli,
-            fir: self.fir,
-            nacks: self.nack.nacks,
-            requested: self.nack.requested,
-            retransmitted: self.nack.retransmitted,
-            padding: self.nack.padding,
+            idr: self.idr,
+            idr_requests: self.gate.requests,
             audio_frames: self.audio.counters.opus_frames.load(Ordering::SeqCst),
             audio_dropped: self.audio.counters.queue_dropped.load(Ordering::SeqCst),
             audio_no_source: self.audio.counters.silence_no_source.load(Ordering::SeqCst),
@@ -1447,18 +1632,13 @@ impl RtcLoop {
             audio_rtp_bytes: self.audio_rtc.rtp_bytes,
             audio_writes: self.audio_rtc.writes,
             audio_delay_sum_us: self.audio_rtc.delay_sum_us,
+            filler_removed: counters.filler_removed.load(Ordering::SeqCst),
         }
     }
 
-    fn log_second(&mut self, second: u64, connected: bool, previous: &Snapshot) -> Snapshot {
+    /// Uma linha geral, uma por espectador e, com `--audio`, a do áudio.
+    fn log_second(&mut self, second: u64, viewers: &mut [Viewer], previous: &Snapshot) -> Snapshot {
         let now = self.snapshot();
-        if let Some(estimate) = self.estimate_bps.filter(|_| connected) {
-            let summary = &mut self.summary;
-            summary.estimate_min = Some(summary.estimate_min.map_or(estimate, |m| m.min(estimate)));
-            summary.estimate_max = Some(summary.estimate_max.map_or(estimate, |m| m.max(estimate)));
-            summary.estimate_sum += estimate as f64;
-            summary.estimate_count += 1;
-        }
         let idr: Vec<u64> = (0..5).map(|i| now.idr[i] - previous.idr[i]).collect();
         let idr_total: u64 = idr.iter().sum();
         let motivos: Vec<String> = IdrReason::ALL
@@ -1467,22 +1647,68 @@ impl RtcLoop {
             .map(|reason| format!("{}:{}", reason.name(), idr[reason.index()]))
             .collect();
         let bytes = now.bytes - previous.bytes;
+        let upload = mbps((now.sent_bytes - previous.sent_bytes) as f64 * 8.0);
+        let cpu = self
+            .cpu
+            .as_mut()
+            .and_then(|meter| meter.lap(Instant::now()))
+            .map_or_else(
+                || "cpu_nucleo=- cpu_maquina=-".to_string(),
+                |(core, machine)| format!("cpu_nucleo={core:.1}% cpu_maquina={machine:.1}%"),
+            );
+        let trocas_por_min = self.governor.changes_per_minute(Instant::now());
         eprintln!(
-            "[encode-poc] webrtc seg={second} espectador={} quadros={} bytes={bytes} codificado={}Mbps alvo={}Mbps estimativa={} idr={idr_total} idr_motivos={} pli={} fir={} nack={} nack_pedidos={} retransmitidos={} padding_rtx={}",
-            crate::sim(connected),
+            "[encode-poc] webrtc seg={second} espectadores={} quadros={} bytes={bytes} codificado={}Mbps upload={upload}Mbps {cpu} alvo={}Mbps limitante={} trocas_por_min={trocas_por_min:.2} idr={idr_total} idr_motivos={} idr_pedidos={} filler_removido_bytes={}",
+            self.connected,
             now.frames - previous.frames,
             mbps(bytes as f64 * 8.0),
             mbps_i(self.counters.target_bps.load(Ordering::SeqCst)),
-            self.estimate_bps
-                .map_or_else(|| "-".to_string(), |bps| format!("{}Mbps", mbps_i(bps))),
+            self.governor
+                .limiting()
+                .filter(|_| self.connected > 0)
+                .map_or_else(|| "-".to_string(), |id| format!("v{id}")),
             if motivos.is_empty() { "-".to_string() } else { motivos.join(",") },
-            now.pli - previous.pli,
-            now.fir - previous.fir,
-            now.nacks - previous.nacks,
-            now.requested - previous.requested,
-            now.retransmitted - previous.retransmitted,
-            now.padding - previous.padding,
+            now.idr_requests - previous.idr_requests,
+            now.filler_removed - previous.filler_removed,
         );
+        for viewer in viewers.iter_mut() {
+            let current = viewer.counters();
+            let before = viewer.logged;
+            let connected = viewer.connected_at.is_some();
+            if connected {
+                if let Some(estimate) = viewer.estimate_bps {
+                    viewer.estimates.add(estimate as f64);
+                }
+                if let Some(loss) = viewer.loss {
+                    viewer.losses.add(f64::from(loss));
+                }
+            }
+            eprintln!(
+                "[encode-poc] webrtc seg={second} espectador={} estado={} perfil={:06x} estimativa={} enviado={}Mbps nack={} nack_pedidos={} retransmitidos={} padding_rtx={} pli={} fir={} perda={} rtt={} idr_pedidos={} idr_atendidos={}",
+                viewer.name(),
+                if connected { "conectado" } else { "negociando" },
+                viewer.plid,
+                viewer
+                    .estimate_bps
+                    .map_or_else(|| "-".to_string(), |bps| format!("{}Mbps", mbps_i(bps))),
+                mbps((current.sent_bytes - before.sent_bytes) as f64 * 8.0),
+                current.nacks - before.nacks,
+                current.requested - before.requested,
+                current.retransmitted - before.retransmitted,
+                current.padding - before.padding,
+                current.pli - before.pli,
+                current.fir - before.fir,
+                viewer
+                    .loss
+                    .map_or_else(|| "-".to_string(), |loss| format!("{:.1}%", loss * 100.0)),
+                viewer
+                    .rtt
+                    .map_or_else(|| "-".to_string(), |rtt| format!("{:.0}ms", rtt.as_secs_f64() * 1000.0)),
+                current.idr_requests - before.idr_requests,
+                current.idr_served - before.idr_served,
+            );
+            viewer.logged = current;
+        }
         if self.audio.enabled {
             let packets = now.audio_packets - previous.audio_packets;
             let rtp_bytes = now.audio_rtp_bytes - previous.audio_rtp_bytes;
@@ -1520,15 +1746,132 @@ impl RtcLoop {
     }
 
     fn finish(mut self) -> RtcSummary {
+        if let Some(since) = self.watched_since.take() {
+            self.summary.watched += Instant::now().saturating_duration_since(since);
+        }
         self.summary.audio = self.audio_rtc;
-        self.summary.pli = self.pli;
-        self.summary.fir = self.fir;
-        self.summary.nacks = self.nack.nacks;
-        self.summary.requested = self.nack.requested;
-        self.summary.retransmitted = self.nack.retransmitted;
-        self.summary.padding = self.nack.padding;
+        self.summary.idr = self.idr;
+        self.summary.idr_requests = self.gate.requests;
+        self.summary.sent_bytes = self.sent_total;
+        self.summary.cpu = self.cpu.and_then(|meter| meter.total(Instant::now()));
+        self.summary.rate_changes = self.governor.changes();
         self.summary
     }
+}
+
+fn negotiated(viewer: &mut Viewer) {
+    let Some(mid) = viewer.mid else {
+        return;
+    };
+    let name = viewer.name();
+    let Some(writer) = viewer.rtc.writer(mid) else {
+        eprintln!("[encode-poc] {name} mid {mid} sem writer: a mídia não é de envio");
+        return;
+    };
+    let available: Vec<_> = writer.payload_params().copied().collect();
+    let Some(params) = H264_PROFILES.iter().find_map(|(_, _, profile_level_id)| {
+        available.iter().find(|params| {
+            params.spec().codec == Codec::H264
+                && params.spec().format.profile_level_id == Some(*profile_level_id)
+        })
+    }) else {
+        let listed: Vec<String> = available
+            .iter()
+            .map(|params| {
+                format!(
+                    "pt={} {:?} profile-level-id={}",
+                    *params.pt(),
+                    params.spec().codec,
+                    params
+                        .spec()
+                        .format
+                        .profile_level_id
+                        .map_or_else(|| "-".to_string(), |id| format!("{id:06x}"))
+                )
+            })
+            .collect();
+        eprintln!(
+            "[encode-poc] {name} str0m não deixou nenhum H.264 aceito para mid={mid}: [{}]",
+            listed.join(", ")
+        );
+        return;
+    };
+    viewer.pt = Some(params.pt());
+    viewer.rtx_pt = params.resend();
+    let plid = params.spec().format.profile_level_id.unwrap_or(0);
+    viewer.plid = plid;
+    eprintln!(
+        "[encode-poc] {name} negociado mid={mid} pt={} profile-level-id={plid:06x} ({}) rtx_pt={} nack={} pli={} fir={} transport-cc={} pacer=leaky_bucket fator={STR0M_PACING_FACTOR}",
+        *params.pt(),
+        h264_profile_name(plid),
+        params.resend().map_or_else(|| "nenhum".to_string(), |pt| (*pt).to_string()),
+        crate::sim(params.fb_nack()),
+        crate::sim(params.fb_pli()),
+        crate::sim(params.fb_fir()),
+        crate::sim(params.fb_transport_cc()),
+    );
+    if params.resend().is_none() || !params.fb_nack() {
+        eprintln!("[encode-poc] aviso: {name} sem RTX ou sem NACK, perda de pacote vira PLI e IDR");
+    }
+}
+
+/// Procura o Opus entre os payloads aceitos pelo str0m na m-line de áudio.
+fn negotiated_audio(viewer: &mut Viewer) {
+    let Some(mid) = viewer.audio_mid else {
+        return;
+    };
+    let name = viewer.name();
+    let Some(writer) = viewer.rtc.writer(mid) else {
+        eprintln!("[encode-poc] {name} mid {mid} (áudio) sem writer: a mídia não é de envio");
+        return;
+    };
+    let opus = writer
+        .payload_params()
+        .find(|params| params.spec().codec == Codec::Opus)
+        .map(|params| params.pt());
+    match opus {
+        Some(pt) => viewer.audio_pt = Some(pt),
+        None => eprintln!(
+            "[encode-poc] aviso: o str0m não aceitou Opus de {name} em mid={mid}; segue só com vídeo"
+        ),
+    }
+}
+
+/// Aceita uma offer. Com `key` igual ao de um espectador que já está na sala, a offer
+/// substitui a conexão dele (não ocupa outra vaga); a antiga só sai depois de a nova ser
+/// aceita, para uma offer recusada não derrubar quem já assiste.
+fn admit(
+    state: &mut RtcLoop,
+    viewers: &mut Vec<Viewer>,
+    sdp: &str,
+    key: Option<&str>,
+    now: Instant,
+) -> Result<String, String> {
+    let old = key.and_then(|key| {
+        viewers
+            .iter()
+            .position(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(key))
+    });
+    let room = viewers.len() - usize::from(old.is_some());
+    let (viewer, answer) = state.accept(sdp, key, now, room)?;
+    eprintln!(
+        "[encode-poc] offer aceita espectador={} id={} candidato={} na_sala={}",
+        viewer.name(),
+        key.unwrap_or("-"),
+        state.local,
+        room + 1
+    );
+    if let Some(index) = old {
+        let replaced = viewers.remove(index);
+        eprintln!(
+            "[encode-poc] espectador {} substituído por {} (mesmo id)",
+            replaced.name(),
+            viewer.name()
+        );
+        state.close(replaced, now, "substituido");
+    }
+    viewers.push(viewer);
+    Ok(answer)
 }
 
 fn rtc_loop(
@@ -1536,11 +1879,9 @@ fn rtc_loop(
     offers: Receiver<OfferRequest>,
     units: Receiver<Unit>,
     audio_units: Option<Receiver<AudioUnit>>,
-    host: IpAddr,
     done: Arc<AtomicBool>,
 ) -> RtcSummary {
-    let mut peer: Option<Peer> = None;
-    let mut timeout = Instant::now();
+    let mut viewers: Vec<Viewer> = Vec::new();
     let mut next_log = Instant::now() + Duration::from_secs(1);
     let mut second = 0u64;
     let mut previous = state.snapshot();
@@ -1550,18 +1891,8 @@ fn rtc_loop(
         let now = Instant::now();
         while let Ok(request) = offers.try_recv() {
             save_offer_next_to_exe(&request.sdp);
-            match state.accept(&request.sdp, host, now) {
-                Ok((accepted, answer, plid)) => {
-                    if let Some(old) = peer.take() {
-                        state.close(old, now, "substituido");
-                    }
-                    state
-                        .counters
-                        .negotiated_plid
-                        .store(u64::from(plid), Ordering::SeqCst);
-                    eprintln!("[encode-poc] offer aceita candidato={}", accepted.local);
-                    timeout = now;
-                    peer = Some(accepted);
+            match admit(&mut state, &mut viewers, &request.sdp, request.viewer_id.as_deref(), now) {
+                Ok(answer) => {
                     let _ = request.reply.send(Ok(answer));
                 }
                 Err(err) => {
@@ -1571,68 +1902,70 @@ fn rtc_loop(
             }
         }
 
-        let mut failure = None;
-        if let Some(current) = peer.as_mut() {
-            while let Ok(unit) = units.try_recv() {
-                if let Err(err) = state.write(current, unit, Instant::now()) {
-                    failure = Some(err);
-                    break;
-                }
-            }
-            // O áudio vai antes do passo do socket e depois do vídeo; é leve (50 pacotes
-            // por segundo) e não passa por pacer.
-            if let (None, Some(audio_rx)) = (&failure, audio_units.as_ref()) {
-                while let Ok(unit) = audio_rx.try_recv() {
-                    if let Err(err) = state.write_audio(current, unit, Instant::now()) {
-                        failure = Some(err);
-                        break;
-                    }
-                }
-            }
-            if failure.is_none() {
-                match state.step(current, timeout) {
-                    Ok(next) => timeout = next,
-                    Err(err) => failure = Some(err),
-                }
-            }
-        } else {
+        if viewers.is_empty() {
             while units.try_recv().is_ok() {}
             if let Some(audio_rx) = audio_units.as_ref() {
                 while audio_rx.try_recv().is_ok() {}
             }
             thread::sleep(SOCKET_WAIT_MAX);
-        }
-        if let Some(err) = failure {
-            eprintln!("[encode-poc] str0m: {err}");
-            if let Some(current) = peer.as_mut() {
-                current.gone = true;
+        } else {
+            while let Ok(unit) = units.try_recv() {
+                state.write(&mut viewers, unit, Instant::now());
             }
-        }
-        if peer.as_ref().is_some_and(|current| current.gone || !current.rtc.is_alive()) {
-            if let Some(old) = peer.take() {
-                state.close(old, Instant::now(), "desconectou");
+            // O áudio vai antes do passo do socket e depois do vídeo; é leve (50 pacotes
+            // por segundo por espectador) e não passa por pacer.
+            if let Some(audio_rx) = audio_units.as_ref() {
+                while let Ok(unit) = audio_rx.try_recv() {
+                    state.write_audio(&mut viewers, unit, Instant::now());
+                }
             }
+            state.step(&mut viewers);
         }
 
         let now = Instant::now();
+        for viewer in viewers.iter_mut() {
+            if viewer.connected_at.is_none()
+                && viewer.gone.is_none()
+                && now.saturating_duration_since(viewer.created_at) >= CONNECT_TIMEOUT
+            {
+                viewer.gone = Some("sem_conexao".to_string());
+            }
+        }
+        let mut index = 0;
+        while index < viewers.len() {
+            let viewer = &viewers[index];
+            if viewer.gone.is_some() || !viewer.rtc.is_alive() {
+                let viewer = viewers.remove(index);
+                let why = viewer.gone.clone().unwrap_or_else(|| "desconectou".to_string());
+                state.close(viewer, now, &why);
+            } else {
+                index += 1;
+            }
+        }
+        state.audio.active.store(
+            viewers
+                .iter()
+                .any(|viewer| viewer.connected_at.is_some() && viewer.audio_pt.is_some()),
+            Ordering::SeqCst,
+        );
+        state.govern(&viewers, now);
+        state.request_keyframe(now);
+
         if now >= next_log {
             next_log += Duration::from_secs(1);
             if next_log < now {
                 next_log = now + Duration::from_secs(1);
             }
             second += 1;
-            let connected = peer.as_ref().is_some_and(|current| current.connected_at.is_some());
-            if let Some(current) = peer.as_ref() {
-                state.govern(current, now);
-            }
-            viewer_seen |= connected;
+            viewer_seen |= state.connected > 0;
             if viewer_seen {
-                previous = state.log_second(second, connected, &previous);
+                previous = state.log_second(second, &mut viewers, &previous);
             }
         }
     }
-    if let Some(old) = peer.take() {
-        state.close(old, Instant::now(), "fim");
+    let now = Instant::now();
+    for viewer in viewers.drain(..) {
+        state.close(viewer, now, "fim");
     }
     state.finish()
 }
@@ -1677,6 +2010,8 @@ pub fn run(
 
     let lan = lan_ip();
     let host = lan.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let socket =
+        UdpSocket::bind(SocketAddr::new(host, 0)).map_err(|err| format!("UDP em {host}: {err}"))?;
     let (offer_tx, offer_rx) = mpsc::channel();
     start_http(
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), config.port),
@@ -1689,35 +2024,42 @@ pub fn run(
             Err(err) => eprintln!("[encode-poc] sem HTTP na rede local: {err}"),
         }
     }
-    eprintln!(
-        "[encode-poc] candidato UDP em {host}; um navegador por vez; bitrate {}-{} Mbps, início {} Mbps",
-        mbps_i(rate::MIN_BPS),
-        mbps_i(rate::MAX_BPS),
-        mbps_i(rate::START_BPS)
-    );
 
     let counters = Arc::new(Counters::default());
-    counters.target_bps.store(rate::START_BPS, Ordering::SeqCst);
+    let start_bps = config.fixed_bitrate_bps.unwrap_or(rate::START_BPS);
+    counters.target_bps.store(start_bps, Ordering::SeqCst);
     let (unit_tx, unit_rx) = mpsc::channel();
     let done = Arc::new(AtomicBool::new(false));
-    let state = RtcLoop {
-        wake: wake_tx,
-        counters: Arc::clone(&counters),
-        audio: audio_link,
-        audio_rtc: AudioRtcStats::default(),
-        crypto: Arc::new(str0m::crypto::from_feature_flags()),
-        nack: NackTracker::default(),
-        pli: 0,
-        fir: 0,
-        estimate_bps: None,
-        pending_plid: 0,
-        applied_bps: rate::START_BPS,
-        last_change: Instant::now(),
-        summary: RtcSummary::default(),
+    let rise_interval = if config.encoder == VideoEncoderKind::Mf {
+        rate::RISE_INTERVAL_MF
+    } else {
+        rate::RISE_INTERVAL
     };
+    let state = RtcLoop::new(
+        wake_tx,
+        Arc::clone(&counters),
+        audio_link,
+        socket,
+        config.fixed_bitrate_bps,
+        rise_interval,
+    )?;
+    match config.fixed_bitrate_bps {
+        Some(fixed) => eprintln!(
+            "[encode-poc] candidato UDP em {}; até {MAX_VIEWERS} espectadores com um encode de vídeo e um de áudio; bitrate fixo {} Mbps (adaptação desligada)",
+            state.local,
+            mbps_i(fixed)
+        ),
+        None => eprintln!(
+            "[encode-poc] candidato UDP em {}; até {MAX_VIEWERS} espectadores com um encode de vídeo e um de áudio; bitrate {}-{} Mbps, início {} Mbps, subida a cada {} s",
+            state.local,
+            mbps_i(rate::MIN_BPS),
+            mbps_i(rate::MAX_BPS),
+            mbps_i(rate::START_BPS),
+            rise_interval.as_secs()
+        ),
+    }
     let rtc_done = Arc::clone(&done);
-    let rtc_thread =
-        thread::spawn(move || rtc_loop(state, offer_rx, unit_rx, audio_rx, host, rtc_done));
+    let rtc_thread = thread::spawn(move || rtc_loop(state, offer_rx, unit_rx, audio_rx, rtc_done));
 
     let result = encode_frames(
         session,
@@ -1749,7 +2091,10 @@ pub fn run(
 }
 
 /// Codifica cada quadro novo da captura enquanto houver espectador. Sem quadro novo,
-/// não há encode; o IDR pedido com a tela parada recodifica o último quadro.
+/// não há encode; o IDR pedido com a tela parada recodifica o último quadro. Um encode só
+/// para todos os espectadores: o fluxo sai sempre em Constrained High (High sem B-frames,
+/// com `constraint_set4/5` no SPS), que serve a quem negociou 64001f e a quem negociou
+/// 640c1f.
 fn encode_frames(
     session: &Session,
     gpu: &Gpu,
@@ -1761,7 +2106,7 @@ fn encode_frames(
 ) -> Result<(), String> {
     let wait_started = Instant::now();
     let duration = Duration::from_secs(config.seconds);
-    let mut encoder: Option<Encoder> = None;
+    let mut encoder: Option<Box<dyn LiveEncode>> = None;
     // Com áudio, o RTP do vídeo conta da mesma origem do áudio; sem áudio, do primeiro quadro.
     let mut clock = match media {
         Some(media) => RtpClock::from_origin(media.origin_100ns()),
@@ -1772,7 +2117,8 @@ fn encode_frames(
     let mut pending_key: Option<IdrReason> = None;
     let mut key_since: Option<Instant> = None;
     let mut pending_rate: Option<RateRequest> = None;
-    let mut applied = rate::START_BPS;
+    let start_bps = config.fixed_bitrate_bps.unwrap_or(rate::START_BPS);
+    let mut applied = start_bps;
     let mut last_seq = 0u64;
     let mut log_sps = false;
 
@@ -1801,23 +2147,17 @@ fn encode_frames(
         for item in wakes {
             match item {
                 Wake::Frame => {}
-                Wake::Connected => {
-                    viewer = true;
-                    first_viewer.get_or_insert_with(Instant::now);
-                    pending_key = Some(IdrReason::Connection);
-                    key_since = None;
-                    pending_rate = (applied != rate::START_BPS).then_some(RateRequest {
-                        bps: rate::START_BPS,
-                        reason: "conexao",
-                        estimate_bps: None,
-                    });
-                    log_sps = true;
-                }
-                Wake::Disconnected => {
-                    viewer = false;
-                    pending_key = None;
-                    key_since = None;
-                    pending_rate = None;
+                Wake::Viewers(count) => {
+                    if count > 0 && !viewer {
+                        first_viewer.get_or_insert_with(Instant::now);
+                        log_sps = true;
+                    }
+                    viewer = count > 0;
+                    if !viewer {
+                        pending_key = None;
+                        key_since = None;
+                        pending_rate = None;
+                    }
                 }
                 Wake::Keyframe(reason) => {
                     if viewer {
@@ -1838,45 +2178,50 @@ fn encode_frames(
             }
             continue;
         };
-        let plid = counters.negotiated_plid.load(Ordering::SeqCst) as u32;
-        let wanted = encode::H264EncodeProfile::for_negotiated(plid);
-        let reopen = encoder
-            .as_ref()
-            .is_some_and(|current| plid != 0 && current.profile() != wanted);
-        if encoder.is_none() || reopen {
-            if reopen {
-                eprintln!(
-                    "[encode-poc] reabrindo encoder profile={} (profile-level-id={plid:06x})",
-                    wanted.nvenc_name()
-                );
-                drop(encoder.take());
-            }
-            let opened = Encoder::open(
-                gpu,
-                published.width,
-                published.height,
-                rate::START_BPS,
-                config.vbv_ms,
-                encode::Output::Memory,
-                wanted,
-            )?;
+        if encoder.is_none() {
+            let opened: Box<dyn LiveEncode> = match config.encoder {
+                VideoEncoderKind::Ffmpeg => Box::new(encode::Encoder::open(
+                    gpu,
+                    published.width,
+                    published.height,
+                    start_bps,
+                    config.vbv_ms,
+                    encode::Output::Memory,
+                    encode::H264EncodeProfile::High,
+                )?),
+                VideoEncoderKind::Mf => Box::new(crate::encode_mf::MfEncoder::open(
+                    gpu.device(),
+                    published.width,
+                    published.height,
+                    start_bps,
+                    config.mft_index,
+                    None,
+                    true,
+                )?),
+            };
             eprintln!(
-                "[encode-poc] encoder={} profile={} rc={} bitrate={}Mbps vbv_ms={} tamanho={}x{} gop=infinito keyframe=sob_demanda",
-                opened.name(),
-                opened.profile().nvenc_name(),
-                encode::rate_control(opened.name()),
-                mbps_i(rate::START_BPS),
+                "[encode-poc] encoder={} profile={} rc={} bitrate={}Mbps vbv_ms={} tamanho={}x{} gop=infinito keyframe=sob_demanda subida_s={}{}",
+                opened.encoder_name(),
+                opened.profile_name(),
+                opened.rate_label(),
+                mbps_i(start_bps),
                 config.vbv_ms,
                 published.width,
                 published.height,
+                if config.encoder == VideoEncoderKind::Mf { 3 } else { 10 },
+                if config.fixed_bitrate_bps.is_some() {
+                    " adaptacao=nao"
+                } else {
+                    ""
+                },
             );
             encoder = Some(opened);
         }
         let encoder = encoder.as_mut().expect("o encoder acabou de abrir");
-        if (published.width, published.height) != encoder.size() {
+        if (published.width, published.height) != encoder.frame_size() {
             return Err(format!(
                 "o tamanho da captura mudou de {:?} para {}x{}",
-                encoder.size(),
+                encoder.frame_size(),
                 published.width,
                 published.height
             ));
@@ -1928,19 +2273,18 @@ fn encode_frames(
             None => arrived,
         };
         let rtp_ticks = clock.ticks(capture_100ns);
-        let mut encoded = encoder.encode(gpu, published.slot, action)?;
+        let mut encoded = encoder.encode_frame(gpu, published.slot, action)?;
         last_seq = published.seq;
-        if plid == 0x640c1f {
-            let log_constraints = encoded.key && log_sps;
-            log_sps_constraints(encoder.name(), &mut encoded.data, log_constraints);
-        }
+        let log_constraints = encoded.key && log_sps;
+        log_sps_constraints(encoder.encoder_name(), &mut encoded.data, log_constraints);
 
         if let Some(request) = &rate_request {
             eprintln!(
-                "[encode-poc] bitrate {}->{} Mbps motivo={} estimativa={} reconfigure={} idr={}",
+                "[encode-poc] bitrate {}->{} Mbps motivo={} limitante={} estimativa={} reconfigure={} idr={}",
                 mbps_i(applied),
                 mbps_i(request.bps),
                 request.reason,
+                request.limiting.map_or_else(|| "-".to_string(), |id| format!("v{id}")),
                 request
                     .estimate_bps
                     .map_or_else(|| "-".to_string(), |bps| format!("{}Mbps", mbps_i(bps))),
@@ -1950,12 +2294,9 @@ fn encode_frames(
             applied = request.bps;
             counters.target_bps.store(applied, Ordering::SeqCst);
             counters.bitrate_changes.fetch_add(1, Ordering::SeqCst);
-            if request.reason == "queda" {
+            if matches!(request.reason, "queda" | "perda" | "rtt") {
                 counters.bitrate_drops.fetch_add(1, Ordering::SeqCst);
             }
-        }
-        if let Some(reason) = classify_idr(encoded.key, requested, rate_request.is_some()) {
-            counters.idr[reason.index()].fetch_add(1, Ordering::SeqCst);
         }
         if let Some(reason) = requested.filter(|_| !encoded.key) {
             eprintln!("[encode-poc] aviso: pedido de IDR ({}) saiu sem IDR", reason.name());
@@ -1967,51 +2308,123 @@ fn encode_frames(
         counters.bytes.fetch_add(encoded.bytes, Ordering::SeqCst);
         if encoded.key && log_sps {
             log_sps = false;
-            log_profile(counters, &encoded.data);
+            log_profile(&encoded.data);
         }
-        if !encoded.data.is_empty() {
+        let (data, removed) = strip_filler_nals(&encoded.data);
+        if removed > 0 {
+            counters.filler_removed.fetch_add(removed, Ordering::SeqCst);
+        }
+        if !data.is_empty() {
             let _ = units.send(Unit {
-                data: encoded.data,
+                data,
                 rtp_ticks,
                 wallclock,
+                key: encoded.key,
+                bitrate_changed: rate_request.is_some(),
             });
         }
     }
     Ok(())
 }
 
+/// Marca Constrained High no Annex B de qualquer encoder, se o byte de constraint estiver
+/// livre. O iPhone (640c1f) recebe o mesmo fluxo com FFmpeg e com Media Foundation.
 fn log_sps_constraints(encoder_name: &str, annexb: &mut [u8], log: bool) {
-    if encoder_name != "h264_nvenc" {
-        if log {
-            eprintln!(
-                "[encode-poc] constraint_set do Constrained High não marcados: encoder={encoder_name}"
-            );
-        }
-        return;
-    }
     match mark_constrained_high_sps(annexb) {
         Some(true) if log => {
-            eprintln!("[encode-poc] SPS: constraint_set4 e constraint_set5 marcados (0x0c)")
+            eprintln!("[encode-poc] SPS: constraint_set4 e constraint_set5 marcados (0x0c) encoder={encoder_name}")
         }
         Some(false) if log => eprintln!("[encode-poc] SPS já anunciava Constrained High"),
         None if log && sps_profile_level(annexb).is_some() => {
-            eprintln!("[encode-poc] NVENC não permitiu marcar constraint_set no SPS")
+            eprintln!("[encode-poc] SPS sem marca Constrained High: encoder={encoder_name} (byte de constraint ocupado ou perfil diferente de High)")
         }
         _ => {}
     }
 }
 
-fn log_profile(counters: &Counters, annexb: &[u8]) {
-    let plid = counters.negotiated_plid.load(Ordering::SeqCst) as u32;
-    let negotiated = if plid == 0 {
-        "nenhum".to_string()
-    } else {
-        format!(
-            "{plid:06x} (perfil 0x{:02x} nivel {})",
-            (plid >> 16) & 0xff,
-            level_name((plid & 0xff) as u8)
-        )
-    };
+/// Tira os NAL tipo 12 (filler) do Annex B. O par é o fluxo que sobra e os bytes
+/// removidos, start code incluído. Sem start code, o buffer volta inteiro.
+pub fn strip_filler_nals(data: &[u8]) -> (Vec<u8>, u64) {
+    let nals = annexb_nals(data);
+    if nals.is_empty() {
+        return (data.to_vec(), 0);
+    }
+    let mut kept = Vec::with_capacity(data.len());
+    let mut removed = 0u64;
+    let prefix = nals[0].start;
+    if prefix > 0 {
+        kept.extend_from_slice(&data[..prefix]);
+    }
+    for nal in nals {
+        let kind = data.get(nal.header).map(|byte| byte & 0x1f);
+        if kind == Some(12) {
+            removed += (nal.end - nal.start) as u64;
+        } else {
+            kept.extend_from_slice(&data[nal.start..nal.end]);
+        }
+    }
+    (kept, removed)
+}
+
+/// Bytes de NAL tipo 12, com o start code.
+pub fn filler_nal_bytes(data: &[u8]) -> u64 {
+    strip_filler_nals(data).1
+}
+
+struct AnnexNal {
+    start: usize,
+    header: usize,
+    end: usize,
+}
+
+fn annexb_nals(data: &[u8]) -> Vec<AnnexNal> {
+    let mut marks = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        let start_len = if i + 4 <= data.len() && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1
+        {
+            4
+        } else if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            3
+        } else {
+            i += 1;
+            continue;
+        };
+        marks.push((i, i + start_len));
+        i += start_len;
+    }
+    marks
+        .iter()
+        .enumerate()
+        .map(|(index, &(start, header))| AnnexNal {
+            start,
+            header,
+            end: marks.get(index + 1).map(|item| item.0).unwrap_or(data.len()),
+        })
+        .collect()
+}
+
+/// O Annex B tem um NAL IDR (tipo 5).
+pub fn annexb_has_idr(data: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 4 < data.len() {
+        let start = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            3
+        } else if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1 {
+            4
+        } else {
+            i += 1;
+            continue;
+        };
+        if data.get(i + start).is_some_and(|nal| nal & 0x1f == 5) {
+            return true;
+        }
+        i += start;
+    }
+    false
+}
+
+fn log_profile(annexb: &[u8]) {
     let sps = sps_profile_level(annexb).map_or_else(
         || "sem SPS no IDR".to_string(),
         |(profile, constraint, level)| {
@@ -2021,49 +2434,83 @@ fn log_profile(counters: &Counters, annexb: &[u8]) {
             )
         },
     );
-    eprintln!("[encode-poc] conexao profile-level-id={negotiated} sps {sps}");
+    eprintln!("[encode-poc] primeiro IDR da sala: sps {sps}");
 }
 
 fn print_summary(counters: &Counters, summary: &RtcSummary) {
     let bytes = counters.bytes.load(Ordering::SeqCst);
-    let connected = summary.connected.as_secs_f64();
-    let average = if connected > 0.0 {
-        format!("{}Mbps", mbps(bytes as f64 * 8.0 / connected))
+    let watched = summary.watched.as_secs_f64();
+    let average = if watched > 0.0 {
+        format!("{}Mbps", mbps(bytes as f64 * 8.0 / watched))
     } else {
         "-".to_string()
     };
     let idr: Vec<String> = IdrReason::ALL
         .iter()
-        .map(|reason| {
-            format!(
-                "idr_{}={}",
-                reason.name(),
-                counters.idr[reason.index()].load(Ordering::SeqCst)
-            )
-        })
+        .map(|reason| format!("idr_{}={}", reason.name(), summary.idr[reason.index()]))
         .collect();
-    let idr_total: u64 = counters.idr.iter().map(|n| n.load(Ordering::SeqCst)).sum();
-    let estimate = |value: Option<i64>| value.map_or_else(|| "-".to_string(), |bps| format!("{}Mbps", mbps_i(bps)));
-    let estimate_average = (summary.estimate_count > 0)
-        .then(|| (summary.estimate_sum / summary.estimate_count as f64) as i64);
+    let idr_total: u64 = summary.idr.iter().sum();
+    let upload = if watched > 0.0 {
+        format!("{}Mbps", mbps(summary.sent_bytes as f64 * 8.0 / watched))
+    } else {
+        "-".to_string()
+    };
+    let cpu = summary.cpu.map_or_else(
+        || "cpu_nucleo=- cpu_maquina=- nucleos=-".to_string(),
+        |(core, machine, cores)| {
+            format!("cpu_nucleo={core:.1}% cpu_maquina={machine:.1}% nucleos={cores}")
+        },
+    );
+    let changes = summary.rate_changes;
+    let trocas_por_min = if watched > 0.0 {
+        changes as f64 / (watched / 60.0)
+    } else {
+        0.0
+    };
     eprintln!(
-        "[encode-poc] resumo webrtc espectadores={} conectado_s={connected:.1} quadros={} bytes={bytes} codificado_medio={average} trocas_bitrate={} quedas={} idr={idr_total} {} reenvio_tela_parada={} pli={} fir={} nack={} nack_pedidos={} retransmitidos={} padding_rtx={} estimativa_min={} estimativa_media={} estimativa_max={}",
+        "[encode-poc] resumo webrtc espectadores={} simultaneos_max={} assistido_s={watched:.1} quadros={} bytes={bytes} codificado_medio={average} upload_bytes={} upload_medio={upload} {cpu} trocas_bitrate={changes} trocas_por_min={trocas_por_min:.2} quedas={} idr={idr_total} {} idr_pedidos={} reenvio_tela_parada={} filler_removido_bytes={}",
         summary.viewers,
+        summary.max_simultaneous,
         counters.frames.load(Ordering::SeqCst),
-        counters.bitrate_changes.load(Ordering::SeqCst),
+        summary.sent_bytes,
         counters.bitrate_drops.load(Ordering::SeqCst),
         idr.join(" "),
+        summary.idr_requests,
         counters.static_reencodes.load(Ordering::SeqCst),
-        summary.pli,
-        summary.fir,
-        summary.nacks,
-        summary.requested,
-        summary.retransmitted,
-        summary.padding,
-        estimate(summary.estimate_min),
-        estimate(estimate_average),
-        estimate(summary.estimate_max),
+        counters.filler_removed.load(Ordering::SeqCst),
     );
+    let mbps_or_dash = |value: Option<f64>| value.map_or_else(|| "-".to_string(), |bps| format!("{}Mbps", mbps_i(bps as i64)));
+    for viewer in &summary.closed {
+        let connected = viewer.connected.as_secs_f64();
+        let sent = if connected > 0.0 {
+            format!("{}Mbps", mbps(viewer.stats.sent_bytes as f64 * 8.0 / connected))
+        } else {
+            "-".to_string()
+        };
+        eprintln!(
+            "[encode-poc] resumo espectador=v{} perfil={:06x} audio={} conectado_s={connected:.1} enviado_bytes={} enviado_medio={sent} estimativa_min={} estimativa_media={} estimativa_max={} nack={} nack_pedidos={} retransmitidos={} padding_rtx={} pli={} fir={} idr_pedidos={} idr_atendidos={} perda_media={} saida={}",
+            viewer.id,
+            viewer.plid,
+            crate::sim(viewer.audio),
+            viewer.stats.sent_bytes,
+            mbps_or_dash(viewer.estimates.min),
+            mbps_or_dash(viewer.estimates.mean()),
+            mbps_or_dash(viewer.estimates.max),
+            viewer.stats.nacks,
+            viewer.stats.requested,
+            viewer.stats.retransmitted,
+            viewer.stats.padding,
+            viewer.stats.pli,
+            viewer.stats.fir,
+            viewer.stats.idr_requests,
+            viewer.stats.idr_served,
+            viewer
+                .losses
+                .mean()
+                .map_or_else(|| "-".to_string(), |loss| format!("{:.1}%", loss * 100.0)),
+            viewer.why,
+        );
+    }
 }
 
 fn print_audio_summary(counters: &AudioCounters, rtc: &AudioRtcStats) {
@@ -2107,6 +2554,31 @@ fn opus_format() -> FormatParams {
 mod tests {
     use super::*;
 
+    #[test]
+    fn annex_b_idr_is_nal_type_five() {
+        let sps = [0u8, 0, 0, 1, 0x67, 0x64, 0x00, 0x1f];
+        assert!(!annexb_has_idr(&sps));
+        let mut with_idr = sps.to_vec();
+        with_idr.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88]);
+        assert!(annexb_has_idr(&with_idr));
+    }
+
+    #[test]
+    fn filler_nals_are_removed_and_the_rest_stays() {
+        let data = [
+            0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x0c, 0xff, 0xff, 0x80, 0, 0, 1, 0x01, 0xab,
+        ];
+        let (kept, removed) = strip_filler_nals(&data);
+        assert_eq!(removed, 8);
+        assert_eq!(kept, vec![0, 0, 0, 1, 0x67, 0x64, 0, 0, 1, 0x01, 0xab]);
+        assert_eq!(filler_nal_bytes(&data), 8);
+        let (same, zero) = strip_filler_nals(&kept);
+        assert_eq!(zero, 0);
+        assert_eq!(same, kept);
+        let plain = [1u8, 2, 3];
+        assert_eq!(strip_filler_nals(&plain), (plain.to_vec(), 0));
+    }
+
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
     fn test_loop() -> RtcLoop {
@@ -2115,25 +2587,25 @@ mod tests {
 
     fn test_loop_audio(audio: bool) -> RtcLoop {
         let (wake, _) = mpsc::channel();
-        RtcLoop {
+        test_loop_with(wake, audio)
+    }
+
+    fn test_loop_with(wake: Sender<Wake>, audio: bool) -> RtcLoop {
+        let socket = UdpSocket::bind(SocketAddr::new(LOOPBACK, 0)).expect("UDP local");
+        let audio = AudioLink {
+            enabled: audio,
+            reserve_bps: rate::audio_reserve(192_000),
+            ..AudioLink::default()
+        };
+        RtcLoop::new(
             wake,
-            counters: Arc::new(Counters::default()),
-            audio: AudioLink {
-                enabled: audio,
-                reserve_bps: rate::audio_reserve(192_000),
-                ..AudioLink::default()
-            },
-            audio_rtc: AudioRtcStats::default(),
-            crypto: Arc::new(str0m::crypto::from_feature_flags()),
-            nack: NackTracker::default(),
-            pli: 0,
-            fir: 0,
-            estimate_bps: None,
-            pending_plid: 0,
-            applied_bps: rate::START_BPS,
-            last_change: Instant::now(),
-            summary: RtcSummary::default(),
-        }
+            Arc::new(Counters::default()),
+            audio,
+            socket,
+            None,
+            rate::RISE_INTERVAL,
+        )
+        .expect("RtcLoop")
     }
 
     /// Offer recvonly de um navegador, com as linhas de vídeo dadas depois do cabeçalho.
@@ -2267,9 +2739,9 @@ a=fmtp:99 apt=98\r\n",
     #[test]
     fn iphone_offer_with_640c1f_and_42e01f_is_accepted() {
         let mut state = test_loop();
-        let result = state.accept(&iphone_offer(), LOOPBACK, Instant::now());
-        let (peer, answer, plid) = result.unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(plid, 0x640c1f, "answer:\n{answer}");
+        let result = state.accept(&iphone_offer(), None, Instant::now(), 0);
+        let (peer, answer) = result.unwrap_or_else(|err| panic!("offer recusada: {err}"));
+        assert_eq!(peer.plid, 0x640c1f, "answer:\n{answer}");
         assert_eq!(peer.pt.map(|pt| *pt), Some(96));
         assert_eq!(video_mline_accepted(&answer), Some(true));
     }
@@ -2277,40 +2749,48 @@ a=fmtp:99 apt=98\r\n",
     #[test]
     fn chrome_offer_with_64001f_picks_high() {
         let mut state = test_loop();
-        let (peer, answer, plid) = state
-            .accept(&chrome_offer(), LOOPBACK, Instant::now())
+        let (peer, answer) = state
+            .accept(&chrome_offer(), None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(plid, 0x64001f, "answer:\n{answer}");
+        assert_eq!(peer.plid, 0x64001f, "answer:\n{answer}");
         assert_eq!(peer.pt.map(|pt| *pt), Some(106));
         assert_eq!(video_mline_accepted(&answer), Some(true));
     }
 
     #[test]
-    fn offer_with_only_42e01f_picks_constrained_baseline() {
+    fn an_offer_with_only_42e01f_is_refused_with_a_message_for_the_page() {
         let mut state = test_loop();
-        let (peer, answer, plid) = state
-            .accept(&baseline_only_offer(), LOOPBACK, Instant::now())
-            .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(plid, 0x42e01f, "answer:\n{answer}");
-        assert_eq!(peer.pt.map(|pt| *pt), Some(98));
-        assert_eq!(encode::H264EncodeProfile::for_negotiated(plid), encode::H264EncodeProfile::Baseline);
+        let err = state
+            .accept(&baseline_only_offer(), None, Instant::now(), 0)
+            .err()
+            .expect("só Baseline precisaria de outro encode");
+        assert!(err.contains("este navegador só aceita H.264 Baseline"), "{err}");
+        // A recusa não gasta um número de espectador.
+        let (peer, _) = state.accept(&iphone_offer(), None, Instant::now(), 0).expect("iPhone aceito");
+        assert_eq!(peer.id, 1);
+    }
+
+    #[test]
+    fn a_fifth_viewer_is_refused_while_four_are_in_the_room() {
+        let mut state = test_loop();
+        let err = state
+            .accept(&iphone_offer(), None, Instant::now(), MAX_VIEWERS)
+            .err()
+            .expect("sala cheia");
+        assert!(err.contains("sala cheia"), "{err}");
+        assert!(state.accept(&iphone_offer(), None, Instant::now(), MAX_VIEWERS - 1).is_ok());
     }
 
     #[test]
     fn negotiation_does_not_wait_for_the_media_added_event() {
         // O str0m só emite `MediaAdded` depois do DTLS; `accept` precisa decidir antes.
         let mut state = test_loop();
-        let (peer, _, plid) = state
-            .accept(&iphone_offer(), LOOPBACK, Instant::now())
+        let (peer, _) = state
+            .accept(&iphone_offer(), None, Instant::now(), 0)
             .expect("iPhone aceito");
         assert_eq!(peer.mid.map(|mid| mid.to_string()), Some("0".to_string()));
         assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(97));
-        assert_eq!(state.pending_plid, plid);
-        assert_eq!(
-            encode::H264EncodeProfile::for_negotiated(plid),
-            encode::H264EncodeProfile::High,
-            "Constrained High abre o NVENC em High"
-        );
+        assert_eq!(peer.plid, 0x640c1f);
     }
 
     #[test]
@@ -2355,10 +2835,10 @@ a=fmtp:99 apt=98\r\n",
         let sdp = fixture_iphone();
         assert!(offered_audio_codecs(&sdp).is_empty());
         let mut state = test_loop();
-        let (peer, answer, plid) = state
-            .accept(&sdp, LOOPBACK, Instant::now())
+        let (peer, answer) = state
+            .accept(&sdp, None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(plid, 0x640c1f, "answer:\n{answer}");
+        assert_eq!(peer.plid, 0x640c1f, "answer:\n{answer}");
         assert_eq!(peer.pt.map(|pt| *pt), Some(96));
         assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(97));
         assert_eq!(video_mline_accepted(&answer), Some(true));
@@ -2370,10 +2850,10 @@ a=fmtp:99 apt=98\r\n",
     fn the_real_iphone_fixture_with_audio_enabled_still_runs_video_only() {
         // `--audio sistema` com uma offer sem áudio: avisa e transmite só vídeo.
         let mut state = test_loop_audio(true);
-        let (peer, answer, plid) = state
-            .accept(&fixture_iphone(), LOOPBACK, Instant::now())
+        let (peer, answer) = state
+            .accept(&fixture_iphone(), None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(plid, 0x640c1f, "answer:\n{answer}");
+        assert_eq!(peer.plid, 0x640c1f, "answer:\n{answer}");
         assert_eq!(video_mline_accepted(&answer), Some(true));
         assert!(peer.audio_pt.is_none() && peer.audio_mid.is_none());
         // O bitrate inicial do vídeo não muda, mas o BWE ganha a reserva.
@@ -2401,12 +2881,12 @@ a=fmtp:99 apt=98\r\n",
     fn h264_and_opus_are_negotiated_together_on_the_real_iphone_offer() {
         let sdp = fixture_iphone_audio();
         let mut state = test_loop_audio(true);
-        let (peer, answer, plid) = state
-            .accept(&sdp, LOOPBACK, Instant::now())
+        let (peer, answer) = state
+            .accept(&sdp, None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
 
         // Vídeo intacto.
-        assert_eq!(plid, 0x640c1f, "answer:\n{answer}");
+        assert_eq!(peer.plid, 0x640c1f, "answer:\n{answer}");
         assert_eq!(peer.pt.map(|pt| *pt), Some(96));
         assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(97));
         assert_eq!(peer.mid.map(|mid| mid.to_string()), Some("0".to_string()));
@@ -2446,8 +2926,8 @@ a=fmtp:99 apt=98\r\n",
             .replace("a=fmtp:63 111/111", "a=fmtp:63 120/120");
         assert!(!sdp.contains("rtpmap:111"), "o pt 111 devia ter sumido");
         let mut state = test_loop_audio(true);
-        let (peer, answer, _) = state
-            .accept(&sdp, LOOPBACK, Instant::now())
+        let (peer, answer) = state
+            .accept(&sdp, None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
         assert_eq!(peer.audio_pt.map(|pt| *pt), Some(120), "answer:\n{answer}");
         assert!(audio_fmtp(&answer, 120).is_some(), "answer:\n{answer}");
@@ -2457,10 +2937,10 @@ a=fmtp:99 apt=98\r\n",
     fn audio_in_the_offer_is_refused_when_audio_is_off() {
         let sdp = fixture_iphone_audio();
         let mut state = test_loop();
-        let (peer, answer, plid) = state
-            .accept(&sdp, LOOPBACK, Instant::now())
+        let (peer, answer) = state
+            .accept(&sdp, None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(plid, 0x640c1f);
+        assert_eq!(peer.plid, 0x640c1f);
         assert_eq!(video_mline_accepted(&answer), Some(true));
         assert_ne!(audio_mline_accepted(&answer), Some(true), "answer:\n{answer}");
         assert!(peer.audio_pt.is_none() && peer.audio_mid.is_none());
@@ -2572,7 +3052,7 @@ a=rtpmap:108 VP9/90000\r\n",
         );
         let mut state = test_loop();
         let err = state
-            .accept(&sdp, LOOPBACK, Instant::now())
+            .accept(&sdp, None, Instant::now(), 0)
             .err()
             .expect("sem H.264 não pode ser aceita");
         assert!(err.contains("nenhum perfil H.264 compatível"), "{err}");
@@ -2610,8 +3090,70 @@ a=rtpmap:108 VP9/90000\r\n",
                 method: "POST".into(),
                 path: "/offer".into(),
                 body: b"v=0\r\n".to_vec(),
+                viewer_id: None,
             }))
         );
+    }
+
+    #[test]
+    fn the_viewer_id_header_is_read_and_validated() {
+        let ok = parse_request(b"POST /offer HTTP/1.1\r\nx-viewer-id: ab-12_Z\r\nContent-Length: 0\r\n\r\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok.viewer_id.as_deref(), Some("ab-12_Z"));
+        for bad in ["", "a b", "a/b", &"x".repeat(65)] {
+            let request = format!("POST /offer HTTP/1.1\r\nX-Viewer-Id: {bad}\r\n\r\n");
+            assert!(parse_request(request.as_bytes()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_offer_with_the_same_id_replaces_the_old_connection() {
+        let mut state = test_loop();
+        let mut viewers = Vec::new();
+        let now = Instant::now();
+        admit(&mut state, &mut viewers, &iphone_offer(), Some("aba-1"), now).expect("primeira");
+        admit(&mut state, &mut viewers, &chrome_offer(), Some("aba-2"), now).expect("outra aba");
+        assert_eq!(viewers.len(), 2);
+        let first = viewers[0].id;
+        // Mesmo id: continua com 2 na sala, o v1 sai e o novo entra.
+        admit(&mut state, &mut viewers, &iphone_offer(), Some("aba-1"), now).expect("reconexão");
+        assert_eq!(viewers.len(), 2);
+        assert!(viewers.iter().all(|viewer| viewer.id != first));
+        assert_eq!(viewers.iter().filter(|v| v.key.as_deref() == Some("aba-1")).count(), 1);
+        assert_eq!(viewers[0].key.as_deref(), Some("aba-2"), "a outra aba não mexeu");
+        let closed = &state.summary.closed;
+        assert_eq!((closed.len(), closed[0].id, closed[0].why.as_str()), (1, first, "substituido"));
+    }
+
+    #[test]
+    fn a_replacement_works_with_a_full_room_and_a_new_id_does_not() {
+        let mut state = test_loop();
+        let mut viewers = Vec::new();
+        let now = Instant::now();
+        for n in 0..MAX_VIEWERS {
+            admit(&mut state, &mut viewers, &iphone_offer(), Some(&format!("aba-{n}")), now).expect("entra");
+        }
+        let err = admit(&mut state, &mut viewers, &iphone_offer(), Some("nova"), now).unwrap_err();
+        assert!(err.contains("sala cheia"), "{err}");
+        assert_eq!(viewers.len(), MAX_VIEWERS);
+        admit(&mut state, &mut viewers, &iphone_offer(), Some("aba-2"), now).expect("substitui");
+        assert_eq!(viewers.len(), MAX_VIEWERS);
+        // Sem id, cada offer é um espectador novo.
+        assert!(admit(&mut state, &mut viewers, &iphone_offer(), None, now).is_err());
+    }
+
+    #[test]
+    fn a_refused_replacement_keeps_the_old_connection() {
+        let mut state = test_loop();
+        let mut viewers = Vec::new();
+        let now = Instant::now();
+        admit(&mut state, &mut viewers, &iphone_offer(), Some("aba-1"), now).expect("entra");
+        let kept = viewers[0].id;
+        let err = admit(&mut state, &mut viewers, &baseline_only_offer(), Some("aba-1"), now).unwrap_err();
+        assert!(err.contains("Baseline"), "{err}");
+        assert_eq!((viewers.len(), viewers[0].id), (1, kept));
+        assert!(state.summary.closed.is_empty());
     }
 
     #[test]
@@ -2623,18 +3165,6 @@ a=rtpmap:108 VP9/90000\r\n",
         let huge = format!("POST /offer HTTP/1.1\r\nContent-Length: {}\r\n\r\n", HTTP_MAX_BYTES + 1);
         assert!(parse_request(huge.as_bytes()).is_err());
         assert!(parse_request(&vec![b'a'; HTTP_MAX_BYTES + 1]).is_err());
-    }
-
-    #[test]
-    fn idr_reason_prefers_the_request_then_the_bitrate_change() {
-        assert_eq!(classify_idr(false, Some(IdrReason::Pli), true), None);
-        assert_eq!(classify_idr(true, Some(IdrReason::Fir), true), Some(IdrReason::Fir));
-        assert_eq!(classify_idr(true, None, true), Some(IdrReason::BitrateChange));
-        assert_eq!(classify_idr(true, None, false), Some(IdrReason::Spontaneous));
-        assert_eq!(
-            classify_idr(true, Some(IdrReason::Connection), false),
-            Some(IdrReason::Connection)
-        );
     }
 
     #[test]
@@ -2726,7 +3256,9 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             profile_level_id: Some(0x42e01f),
             packetization_mode: Some(1),
         }];
-        assert_eq!(choose_offered_h264(&baseline_only), Some(0x42e01f));
+        assert_eq!(choose_offered_h264(&baseline_only), None);
+        assert!(refusal_reason(&baseline_only).contains("este navegador só aceita H.264 Baseline"));
+        assert!(!refusal_reason(&codecs).contains("Baseline"), "a offer também traz 640c1f");
         let mode_zero = [OfferedVideoCodec {
             pt: 96,
             name: "H264".into(),
@@ -2767,5 +3299,182 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         let packet = [0x80, 0x73, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x02, 0xff];
         assert_eq!(rtx_original_seq(&packet, 12), Some(0x0102));
         assert_eq!(rtx_original_seq(&packet[..13], 12), None);
+    }
+
+    /// Navegador de mentira: um `Rtc` do str0m que só aceita um perfil H.264, no seu
+    /// próprio socket UDP local.
+    struct Browser {
+        rtc: Rtc,
+        socket: UdpSocket,
+        local: SocketAddr,
+        timeout: Instant,
+        connected: bool,
+        /// (pt, quadro) de cada `MediaData` de vídeo recebido.
+        frames: Vec<(u8, Vec<u8>)>,
+    }
+
+    impl Browser {
+        /// Monta o navegador e a offer recvonly dele.
+        fn offer(pt: u8, plid: u32) -> (Self, String, str0m::change::SdpPendingOffer) {
+            let socket = UdpSocket::bind(SocketAddr::new(LOOPBACK, 0)).expect("UDP do navegador");
+            socket
+                .set_read_timeout(Some(Duration::from_millis(1)))
+                .expect("timeout do UDP");
+            let local = socket.local_addr().expect("endereço do navegador");
+            let mut config = RtcConfig::new().clear_codecs();
+            config.codec_config().add_h264(pt.into(), Some((pt + 1).into()), true, plid);
+            let mut rtc = config.build(Instant::now());
+            rtc.add_local_candidate(Candidate::host(local, "udp").expect("candidato"));
+            let mut api = rtc.sdp_api();
+            api.add_media(MediaKind::Video, str0m::media::Direction::RecvOnly, None, None, None);
+            let (offer, pending) = api.apply().expect("offer");
+            let browser = Self {
+                rtc,
+                socket,
+                local,
+                timeout: Instant::now(),
+                connected: false,
+                frames: Vec::new(),
+            };
+            (browser, offer.to_sdp_string(), pending)
+        }
+
+        fn answer(&mut self, pending: str0m::change::SdpPendingOffer, answer: &str) {
+            let answer = str0m::change::SdpAnswer::from_sdp_string(answer).expect("answer");
+            self.rtc.sdp_api().accept_answer(pending, answer).expect("accept_answer");
+        }
+
+        fn pump(&mut self) {
+            loop {
+                match self.rtc.poll_output().expect("poll_output do navegador") {
+                    Output::Timeout(at) => {
+                        self.timeout = at;
+                        break;
+                    }
+                    Output::Transmit(transmit) => {
+                        let _ = self.socket.send_to(&transmit.contents, transmit.destination);
+                    }
+                    Output::Event(Event::Connected) => self.connected = true,
+                    Output::Event(Event::MediaData(data)) => {
+                        self.frames.push((*data.pt, data.data.to_vec()));
+                    }
+                    Output::Event(_) => {}
+                }
+            }
+            let mut buf = vec![0; 2000];
+            if let Ok((n, source)) = self.socket.recv_from(&mut buf) {
+                let now = Instant::now();
+                if let Ok(contents) = buf[..n].try_into() {
+                    let input = Input::Receive(
+                        now,
+                        Receive {
+                            proto: Protocol::Udp,
+                            source,
+                            destination: self.local,
+                            contents,
+                        },
+                    );
+                    self.rtc.handle_input(input).expect("receive do navegador");
+                }
+            }
+            let now = Instant::now();
+            if self.timeout <= now {
+                self.rtc.handle_input(Input::Timeout(now)).expect("timeout do navegador");
+            }
+        }
+    }
+
+    /// Roda a sala e os navegadores até `done` ou 10 s.
+    fn pump_until(
+        state: &mut RtcLoop,
+        viewers: &mut [Viewer],
+        browsers: &mut [&mut Browser],
+        done: impl Fn(&[&mut Browser]) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(browsers) {
+            assert!(Instant::now() < deadline, "tempo esgotado na sala de teste");
+            for browser in browsers.iter_mut() {
+                browser.pump();
+            }
+            state.step(viewers);
+        }
+    }
+
+    /// IDR de mentira em Annex B: SPS Constrained High 3.1, PPS e uma fatia IDR.
+    fn fake_key_unit(rtp_ticks: u64) -> Unit {
+        let mut data = vec![0, 0, 0, 1, 0x67, 0x64, 0x0c, 0x1f, 0xac, 0xd9, 0x40];
+        data.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0]);
+        data.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84]);
+        data.extend((0..3000u32).map(|i| (i % 251) as u8 | 1));
+        Unit {
+            data,
+            rtp_ticks,
+            wallclock: Instant::now(),
+            key: true,
+            bitrate_changed: false,
+        }
+    }
+
+    /// Um fluxo Constrained High para quem negociou 64001f (como o Chrome) e para quem
+    /// negociou 640c1f (como o iPhone), na ordem dada. Os bytes são os mesmos; cada um
+    /// recebe no pt que negociou. Depois o primeiro sai e o segundo continua recebendo.
+    fn two_profiles_share_one_stream(first: (u8, u32), second: (u8, u32)) {
+        let (wake, wakes) = mpsc::channel();
+        let mut state = test_loop_with(wake, false);
+        let mut viewers = Vec::new();
+        let mut browsers = Vec::new();
+        for (pt, plid) in [first, second] {
+            let (mut browser, offer, pending) = Browser::offer(pt, plid);
+            let (viewer, answer) = state
+                .accept(&offer, None, Instant::now(), viewers.len())
+                .unwrap_or_else(|err| panic!("{plid:06x} recusado: {err}"));
+            assert_eq!(viewer.plid, plid, "answer:\n{answer}");
+            assert_eq!(viewer.pt.map(|pt| *pt), Some(pt), "cada um no pt que negociou");
+            browser.answer(pending, &answer);
+            viewers.push(viewer);
+            browsers.push(browser);
+        }
+        let [a, b] = &mut browsers[..] else { unreachable!() };
+        pump_until(&mut state, &mut viewers, &mut [&mut *a, &mut *b], |b| b.iter().all(|b| b.connected));
+        assert!(viewers.iter().all(|viewer| viewer.connected_at.is_some()));
+        assert_eq!(state.connected, 2);
+
+        let unit = fake_key_unit(90_000);
+        let sent = unit.data.clone();
+        state.write(&mut viewers, unit, Instant::now());
+        pump_until(&mut state, &mut viewers, &mut [&mut *a, &mut *b], |b| b.iter().all(|b| !b.frames.is_empty()));
+        assert_eq!(a.frames[0], (first.0, sent.clone()));
+        assert_eq!(b.frames[0], (second.0, sent.clone()));
+        assert_eq!(state.idr[IdrReason::Connection.index()], 1, "um IDR para os dois");
+        assert!(viewers.iter().all(|viewer| viewer.stats.idr_served == 1));
+
+        let gone = viewers.remove(0);
+        state.close(gone, Instant::now(), "teste");
+        assert_eq!(state.connected, 1);
+        let unit = fake_key_unit(93_000);
+        state.write(&mut viewers, unit, Instant::now());
+        pump_until(&mut state, &mut viewers, &mut [&mut *a, &mut *b], |b| b[1].frames.len() >= 2);
+        assert_eq!(b.frames[1], (second.0, sent));
+        assert_eq!(a.frames.len(), 1, "quem saiu não recebe mais");
+
+        let counts: Vec<usize> = wakes
+            .try_iter()
+            .filter_map(|wake| match wake {
+                Wake::Viewers(count) => Some(count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, vec![1, 2, 1]);
+    }
+
+    #[test]
+    fn chrome_then_iphone_receive_the_same_stream() {
+        two_profiles_share_one_stream((106, 0x64001f), (96, 0x640c1f));
+    }
+
+    #[test]
+    fn iphone_then_chrome_receive_the_same_stream() {
+        two_profiles_share_one_stream((96, 0x640c1f), (106, 0x64001f));
     }
 }

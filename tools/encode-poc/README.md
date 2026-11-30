@@ -69,33 +69,50 @@ O resumo das etapas `captura` e `conversao` traz `resumo wgc quadros_chegaram=N 
    cargo run --release --manifest-path tools/encode-poc/Cargo.toml -- --etapa webrtc --porta 8080
    ```
 
-3. O log mostra dois endereços: `http://127.0.0.1:8080/` para a mesma máquina e `http://<IP da rede>:8080/` para outra máquina da rede. Abra um deles no Chrome ou no Edge. A página conecta sozinha; o botão `conectar` refaz a conexão.
+3. O log mostra dois endereços: `http://127.0.0.1:8080/` para a mesma máquina e `http://<IP da rede>:8080/` para outra máquina da rede. Abra um deles no Chrome, no Edge ou no Safari do iPhone, em até 4 navegadores ao mesmo tempo. A página conecta sozinha; o botão `conectar` refaz a conexão daquela página: ela fecha o `RTCPeerConnection` anterior e manda a offer com o mesmo ID de espectador, que o POC usa para trocar a conexão antiga por essa, sem ocupar outra vaga (ver "Vários espectadores").
 4. Na primeira vez, o Firewall do Windows pede permissão para o `encode-poc.exe`. Libere em rede privada. Sem isso, só a mesma máquina conecta.
 5. Ctrl+C encerra e imprime o resumo. Com `--segundos N`, para sozinho N segundos depois da primeira conexão. Sem a opção, roda até o Ctrl+C.
 
-`--porta` (padrão 8080) só vale com `--etapa webrtc`. `--janela` e `--vbv-ms` também valem aqui. `--audio sistema` liga o áudio (ver "Áudio do sistema").
+`--porta` (padrão 8080) só vale com `--etapa webrtc`. `--janela` e `--vbv-ms` também valem aqui. `--audio sistema` liga o áudio (ver "Áudio do sistema"). `--bitrate-fixo N` (2–10 Mbps) desliga a adaptação do alvo (ver "Bitrate").
 
 Limites desta prova de conceito:
 
-- Um navegador por vez. Uma conexão nova derruba a anterior.
-- Firefox fica de fora: ele oferece só H.264 Constrained Baseline, e o encoder sai em High.
+- Até 4 espectadores, contando os que ainda negociam. O quinto recebe na página `sala cheia`. Quem é aceito e não conecta em 15 s sai e libera a vaga.
+- Firefox fica de fora: ele oferece só H.264 Constrained Baseline (42e01f), que exigiria um segundo encode. A página mostra `este navegador só aceita H.264 Baseline`.
 - O candidato ICE é o IP da rede local, porque o Firefox recusa 127.0.0.1. Sem rede, cai para 127.0.0.1. Não há STUN nem TURN, então só funciona na rede local.
 
 ### Como o quadro sai
 
 - Só quadro novo. A thread de encode acorda quando o WGC publica um quadro. Com a tela parada, não há encode nem pacote de mídia (só o padding do str0m).
 - O timestamp RTP é o `SystemRelativeTime` do quadro no WGC, convertido para 90 kHz a partir do primeiro quadro, e nunca anda para trás.
-- IDR só sob demanda, na conexão e em cada PLI ou FIR. O GOP é infinito. Se a tela está parada quando o IDR é pedido, depois de 50 ms o último quadro é recodificado como IDR (`reenvio_tela_parada` no resumo).
-- O encoder abre a 4 Mbps no primeiro quadro e volta a 4 Mbps em cada conexão.
+- IDR só sob demanda, na conexão de cada espectador e em cada PLI ou FIR, juntados como em "Vários espectadores". O GOP é infinito. Se a tela está parada quando o IDR é pedido, depois de 50 ms o último quadro é recodificado como IDR (`reenvio_tela_parada` no resumo).
+- O encoder abre a 4 Mbps no primeiro quadro e volta a 4 Mbps quando o primeiro espectador entra numa sala vazia.
+
+### Vários espectadores
+
+Um encode de vídeo e um de áudio para todos. Cada espectador tem o seu `Rtc` do str0m, com ICE, DTLS, SRTP e sequência RTP próprios, e todos dividem um socket UDP (o str0m separa os datagramas por `accepts`). O mesmo quadro H.264 e o mesmo pacote Opus são escritos em cada um. Uma offer nova acrescenta um espectador; quem sai (fim do ICE, erro, `sem_conexao`) é fechado sozinho, e os outros só veem a contagem mudar. Quem entra recebe vídeo a partir do próximo IDR.
+
+- **ID do espectador.** A página gera um ID aleatório (12 bytes em hexadecimal), guarda no `sessionStorage` (vale por aba e sobrevive ao recarregar) e o manda em `X-Viewer-Id` no `POST /offer` (até 64 caracteres entre letras, números, `-` e `_`; outro valor dá 400). Uma offer com o ID de quem já está na sala substitui a conexão dele, mesmo com a sala cheia. A antiga só sai depois de a nova ser aceita (uma offer recusada não derruba ninguém) e fecha com `saida=substituido`. Offer sem ID sempre entra como espectador novo.
+- **Perfil.** O fluxo sai sempre em Constrained High: High sem B-frames, com `constraint_set4/5` marcados no SPS (0x0c) sobre o Annex B, depois de qualquer encoder (FFmpeg ou Media Foundation). A marca só entra se o byte de constraint estiver livre (0x00 vira 0x0c). Isso é High válido, então os mesmos bytes servem a quem negociou 64001f (Chrome, Edge) e a quem negociou 640c1f (iPhone), cada um no pt e no `profile-level-id` da sua answer. Só quem oferece apenas 42e01f é recusado. Se o byte já estiver ocupado, ou o perfil não for High, o log avisa e o byte fica como o encoder escreveu.
+- **Bitrate.** Cada estimativa (menos o áudio daquele espectador) passa por uma EMA de ~3 s; o mínimo suavizado guia a subida, o mínimo cru / perda / RTT guia a queda (ver "Bitrate"). Empate fica com o espectador de número menor; quem ainda não tem estimativa não entra na conta. Quem entra com a sala ocupada começa o BWE no bitrate em uso (o primeiro de uma sala vazia, em 4 Mbps). `--bitrate-fixo N` desliga a adaptação. Cada troca loga `limitante=vN`.
+- **IDR.** Espectador novo, PLI e FIR pedem IDR para todos. Os pedidos são juntados: no máximo 1 IDR por segundo, exceto o primeiro de cada espectador novo, que sai na hora. Qualquer keyframe que passa, inclusive o da troca de bitrate, atende todos os pedidos abertos. Pedido que não virou IDR em 1 s é repetido. O IDR conta uma vez pelo pedido mais forte que atendeu (`conexao`, `pli`, `fir`, `troca_bitrate`, `espontaneo`), e cada espectador conta os pedidos que fez (`idr_pedidos`) e os IDRs que o atenderam (`idr_atendidos`).
+
+O que isso ainda não mediu: CPU e upload de quem transmite com 2 a 4 espectadores, e a qualidade de quem assiste quando um espectador fraco puxa o alvo de todos para baixo. Com a política antiga (histerese 75%/1 s e 20%/3 s), 1–3 espectadores geravam dezenas de trocas em ~150 s e o player sentia queda de FPS; o custo no PC quase não mudava. A política abaixo e o `--bitrate-fixo` existem para isolar essa causa. Ainda falta medir de novo com 1–3 espectadores reais.
 
 ### Bitrate
 
-A estimativa de banda do str0m (TWCC) fica ligada, sem suavização, pedindo até 10 Mbps. `rate::decide` limita o alvo a 2–10 Mbps e aplica uma histerese assimétrica:
+A estimativa de banda do str0m (TWCC) fica ligada em cada espectador, pedindo até 10 Mbps. Sem suavização no str0m: ele só emite estimativa quando ela muda mais de 5% ou a cada 3 s. O POC suaviza cada uma (EMA com τ ≈ 3 s) antes de tirar o mínimo. O alvo fica entre 2 e 10 Mbps:
 
-- Queda forte: alvo abaixo de 75% do bitrate aplicado reduz na hora, no máximo uma vez por segundo (`motivo=queda`).
-- O resto (subida ou queda menor): precisa de mais de 20% de diferença e de 3 s desde a última troca (`motivo=histerese`).
+- **Piso de 15%.** Uma troca menor que 15% do bitrate em uso não reconfigura o encoder. Vale para os dois encoders. Era isso que fazia o log mostrar 6,7→6,7 e mesmo assim forçar um IDR no FFmpeg.
+- **Primeira subida.** Nos primeiros 20 s de uma sala (sala vazia ou primeiro espectador), a primeira subida vai na hora até 85% do mínimo suavizado, sem esperar o intervalo. A segunda espera o intervalo. Uma queda não gasta essa primeira subida.
+- **Subida** (`motivo=subida`): no máximo a cada 10 s com o FFmpeg, e a cada 3 s com `--encoder mf`, sempre até 85% do mínimo suavizado. O intervalo menor no Media Foundation é porque a troca, no NVIDIA H.264 Encoder MFT e no AMD, foi medida sem IDR (`idr_total=1` no `--teste-troca-bitrate`). O FFmpeg continua soltando um IDR por troca.
+- **Queda por razão** (`motivo=queda`): o mínimo cru abaixo de 70% do bitrate em uso por 2 s seguidos.
+- **Queda por perda** (`motivo=perda`): algum espectador com perda de egresso acima de 2%.
+- **Queda por RTT** (`motivo=rtt`): algum espectador com RTT 50 ms acima do menor RTT visto desde a última troca.
 
-A decisão roda a cada estimativa nova e a cada segundo, porque sem suavização o str0m só emite estimativa quando ela muda mais de 5% ou a cada 3 s. Cada troca imprime `bitrate a->b Mbps motivo=… estimativa=… reconfigure=… idr=…`.
+`--bitrate-fixo N` (2–10 Mbps, só com `--etapa webrtc`) abre o encoder nesse alvo e não adapta. Serve para confirmar se as trocas (e os IDRs do FFmpeg) são a causa da queda de FPS em quem assiste.
+
+A decisão roda a cada volta da thread do str0m. Cada troca imprime `bitrate a->b Mbps motivo=… limitante=vN estimativa=… reconfigure=… idr=…`. O log por segundo e o resumo trazem `trocas_por_min`.
 
 ### Por que cada troca de bitrate gera IDR (FFmpeg 9.1, `libavcodec/nvenc.c`)
 
@@ -103,34 +120,58 @@ A decisão roda a cada estimativa nova e a cada segundo, porque sem suavização
 
 No `nvEncodeAPI.h`, os dois campos são independentes e opcionais: a API do NVENC permite trocar o bitrate com `resetEncoder = 0` e `forceIDR = 0`, sem IDR. O IDR é escolha do FFmpeg, não exigência do driver. Isso não foi medido aqui.
 
-Com o FFmpeg como está, não dá para trocar sem IDR. Caminhos para avaliar:
+Com o FFmpeg como está, não dá para trocar sem IDR. Três caminhos, para comparar:
 
-- Um patch de duas linhas no `nvenc.c` com uma AVOption. Exige manter uma build LGPL própria do FFmpeg.
-- Chamar o NVENC direto, com os headers do `ffnvcodec` (MIT) e `nvEncReconfigureEncoder` sem reset.
-- Media Foundation com `ICodecAPI` (`CODECAPI_AVEncCommonMeanBitRate`), que troca o bitrate em tempo real nos MFTs de hardware.
+| Caminho | Esforço | Licença | AMD / Intel | `encode.rs` |
+| --- | --- | --- | --- | --- |
+| NVENC direto pelos headers `ffnvcodec` (MIT), com `nvEncReconfigureEncoder` e `resetEncoder=0` / `forceIDR=0` | Alto: sessão NVENC própria, filas, superfície CUDA/D3D11, bitrate e VBV na mão | MIT nos headers; o driver NVIDIA continua proprietário | Só NVIDIA. AMF e Quick Sync ficam no FFmpeg (ou pedem outro caminho) | Quase reescrever o ramo NVENC; AMF/QSV podem ficar como estão |
+| Patch no `nvenc.c` do FFmpeg com uma AVOption que zera `resetEncoder` / `forceIDR` | Baixo no código (poucas linhas); médio na operação (manter build LGPL própria e distribuí-la) | LGPL do FFmpeg, como hoje | Só afeta o NVENC. AMF/QSV no mesmo FFmpeg, sem o patch | Quase nada: continua `avcodec_send_frame` / `AVCodecContext` |
+| Media Foundation (`ICodecAPI`, `CODECAPI_AVEncCommonMeanBitRate` e `CODECAPI_AVEncCommonMaxBitRate`) | Prova de conceito em `src/encode_mf.rs`, ligada com `--encoder mf`. No teste de troca o AMD seguiu 4 e 8 Mbps com um IDR no total. No NVIDIA o pico ficou preso nos 4 Mbps da abertura e as faixas de 8 saíram por volta de 4 Mbps; a abertura agora pede o pico em 10 Mbps. FPS e CPU com ela ainda não foram medidos | API do Windows; codecs do fabricante | Sim, nos MFTs de hardware. O padrão é o MFT do fabricante no adaptador da captura (aqui, o NVIDIA). O DX12 foi descartado. `--mft-indice N` ainda força um da lista | O webrtc troca só quem abre o encoder. Keyframe sob demanda e troca de bitrate usam o mesmo caminho. O áudio e a sinalização ficam |
 
 Mexer no `NvencContext` privado pelo `priv_data` foi descartado: depende do layout interno de cada versão.
 
-É por isso que a histerese é assimétrica. Subir custa um IDR, então só sobe com folga e devagar. Cair tarde custa perda de pacote, então cai na hora.
+É por isso que a subida com o FFmpeg continua a cada 10 s. Cada subida ainda custa um IDR enquanto o encode passar pelo FFmpeg. Com `--encoder mf` a subida é a cada 3 s: no teste de troca, o NVIDIA H.264 Encoder MFT e o AMD mudaram 4→8 Mbps com `idr_total=1` depois que o GOP foi configurado no tipo de saída. O Microsoft AVC DX12 recusou a troca e não é escolhido por padrão.
+
+`--encoder ffmpeg|mf` escolhe quem comprime o vídeo (padrão `ffmpeg`). `--mft-listar` lista os MFTs H.264 de hardware e sai. Sem `--mft-indice`, o webrtc e o teste de troca abrem o MFT do fabricante no adaptador da captura (o NVIDIA, nesta máquina). O Microsoft AVC DX12 aparece na lista, mas não é escolhido: recusou a troca de bitrate. `--mft-indice N` força um da lista; no webrtc o LUID tem de ser o da captura, porque a textura NV12 está nessa GPU. `--teste-troca-bitrate` codifica 10 s (300 quadros a 30 fps, sem esperar o relógio) alternando 4 e 8 Mbps a cada 2 s, e depois 2 s da mesma imagem parada, sem captura e sem HTTP. `--teste-conteudo detalhe` (padrão) é listra fina com ruído; `facil` é um gradiente suave rolando, que precisa de bem menos que 4 Mbps. O resumo traz, por faixa, o efetivo antes e depois de tirar o NAL tipo 12, os IDRs, o tamanho do quadro parado, `atraso_medio_ms` e `quadros_dentro_max`. A meta do atraso é um quadro, abaixo de 10 ms. O teste precisa de placa; o `cargo test` não o executa.
+
+O modo de taxa do MFT é pedido antes do `SetOutputType`. Na etapa webrtc, o NVIDIA abre em CBR: na matriz de modos só o CBR aplicou a troca no meio do fluxo (5,35/8,43/3,99/8,04/3,92, sem IDR, sem filler, quadro parado de cerca de 46 bytes). Os VBR ficaram presos no bitrate inicial. O AMD abre em PeakConstrainedVBR, que acompanhou 4 e 8 Mbps no teste anterior. O log mostra `rc escolhido` e `motivo`. Outro fabricante, sem medida, fica no PeakConstrainedVBR. `--mft-modo N` (só no teste de troca) ainda força 0 CBR, 1 PeakConstrainedVBR, 2 UnconstrainedVBR, 4 LowDelayVBR, 5 GlobalVBR ou 6 GlobalLowDelayVBR; sem essa opção o teste continua pedindo PeakConstrainedVBR com pico de 10 Mbps. Cada troca imprime `modo_lido`, `media_lida` e `pico_lido`. O webrtc tira os NAL de enchimento (tipo 12) antes do envio e o log traz `filler_removido_bytes`. `CODECAPI_AVLowLatencyMode` vai antes do tipo; a linha `mft aplicado` diz se a baixa latência pegou.
+
+### Trabalho futuro: encode na GPU integrada
+
+Adiado. O NVIDIA MFT passou a trocar o bitrate sem IDR, então tirar o encode da RTX deixou de ser necessário para o teste. A ideia, se voltar, é levar o quadro até a Radeon (`--encoder mf` no MFT AMD) e deixar a RTX para o jogo. Três caminhos, do que o código de hoje permite:
+
+- **(a) Capturar já na Radeon. É o caminho de longo prazo.** O Windows Graphics Capture aceita o device da sessão e, em notebook híbrido, copia da GPU da tela para esse device. O `windows-capture` 2.0.1 não deixa escolher o adaptador: `create_d3d_device()` chama `D3D11CreateDevice` sem adaptador (`D3D_DRIVER_TYPE_HARDWARE`) e `GraphicsCaptureApiHandler::start` usa só essa função. `Settings` não tem device nem adaptador. Para usar (a) o device teria de nascer na Radeon (`D3D_DRIVER_TYPE_UNKNOWN` com o `IDXGIAdapter1`) e chegar ao `Direct3D11CaptureFramePool`. A cópia entre GPUs ficaria com o Windows.
+- **(b) Capturar na RTX e copiar o NV12 pela CPU.** Staging na RTX, `Map`, `UpdateSubresource` numa textura do device da Radeon, com o tempo por quadro no log. Não mexe no `windows-capture`. 1280×720 NV12 são cerca de 1,4 MB por quadro. É o caminho mais curto com o crate como está, e foi deixado de lado junto com o resto.
+- **(c) Recurso compartilhado entre adaptadores.** Handle NT do D3D11 (`D3D11_RESOURCE_MISC_SHARED_NTHANDLE`) só abre em outro device do mesmo adaptador. Entre RTX e Radeon não vale. O D3D12 tem heap cross-adapter, mas a captura e o MFT são D3D11: seria um device a mais e ainda uma cópia.
+
+Nada disso está implementado.
 
 ### Pacer, NACK e RTX
 
 - Pacer. Com a estimativa de banda ligada, o str0m 0.26 usa o `LeakyBucketPacer` (`session.rs`) a estimativa × 1,1 (`PACING_FACTOR` em `pacer/control.rs`). Todo RTP passa por ele: mídia (inclusive o IDR), reenvios por NACK e padding. Pela conta, um IDR de 150 KB a 4,4 Mbps leva cerca de 270 ms para sair inteiro, e isso aparece como atraso no quadro do IDR, não como rajada. Para IDRs menores, teste `--vbv-ms` entre 200 e 500. O log de negociação mostra `pacer=leaky_bucket fator=1.1`.
-- NACK e RTX. O POC registra só o H.264 High 3.1 (`profile-level-id=64001f`, `packetization-mode=1`) com RTX, e o str0m liga `nack`, `pli`, `fir` e `transport-cc` nele. A linha `negociado … rtx_pt=… nack=sim` confirma o que o navegador aceitou. O str0m guarda 2 000 pacotes para reenvio, cerca de 2 s a 10 Mbps.
+- NACK e RTX. O POC registra só H.264 3.1 em High (`64001f`) e Constrained High (`640c1f`), com `packetization-mode=1` e RTX, e o str0m liga `nack`, `pli`, `fir` e `transport-cc` nele. A linha `negociado … rtx_pt=… nack=sim` confirma o que o navegador aceitou. O str0m guarda 2 000 pacotes para reenvio, cerca de 2 s a 10 Mbps.
 - Contagem. O str0m usa o PT de RTX também para o padding da sondagem de banda e não expõe o contador de reenvios. O POC lê os pacotes crus (`enable_raw_packets`): cada NACK recebido marca as sequências pedidas, e um RTX enviado cuja sequência original estava pedida conta como `retransmitidos`. O resto conta como `padding_rtx`.
 
 ### O que o log e a página mostram
 
-Na conexão:
+Na negociação de cada espectador (`vN`) e na conexão:
 
 ```text
-[encode-poc] negociado mid=0 pt=119 profile-level-id=64001f (perfil 0x64 nivel 3.1) rtx_pt=120 nack=sim pli=sim fir=sim transport-cc=sim pacer=leaky_bucket fator=1.1
-[encode-poc] conexao profile-level-id=64001f (perfil 0x64 nivel 3.1) sps profile_idc=100 constraint=0x00 level_idc=40 (nivel 4.0)
+[encode-poc] v1 negociado mid=0 pt=106 profile-level-id=64001f (perfil 0x64 nivel 3.1) rtx_pt=107 nack=sim pli=sim fir=sim transport-cc=sim pacer=leaky_bucket fator=1.1
+[encode-poc] espectador v1 conectado perfil=64001f audio=não espectadores=1 alvo=4Mbps
+[encode-poc] primeiro IDR da sala: sps ...
 ```
 
-A segunda linha compara o negociado com o SPS do primeiro IDR. O NVENC escolhe o nível pelo tamanho e pela taxa (4.0 em 1080p), acima do 3.1 da offer. No teste, o Chrome decodificou assim mesmo.
+A última linha mostra o SPS do primeiro IDR depois de a sala ficar ocupada, com o `constraint` marcado. O NVENC escolhe o nível pelo tamanho e pela taxa (4.0 em 1080p), acima do 3.1 da offer. No teste, o Chrome decodificou assim mesmo.
 
-A cada segundo, desde a primeira conexão: `quadros`, `bytes`, `codificado` (saída do encoder, sem RTP), `alvo`, `estimativa`, `idr` e `idr_motivos` (`conexao`, `pli`, `fir`, `troca_bitrate`, `espontaneo`), `pli`, `fir`, `nack` (pacotes de NACK), `nack_pedidos` (sequências pedidas), `retransmitidos` e `padding_rtx`. No fim, `resumo webrtc` soma tudo: tempo conectado, média codificada, trocas e quedas, IDR por motivo e estimativa mínima, média e máxima.
+A cada segundo, desde a primeira conexão, uma linha geral e uma por espectador:
+
+- `webrtc seg=` geral: `espectadores`, `quadros`, `bytes`, `codificado` (saída do encoder, sem RTP), `alvo`, `limitante` (o espectador do mínimo suavizado), `trocas_por_min`, `idr`, `idr_motivos` e `idr_pedidos` (pedidos de todos, antes da junção).
+- `webrtc seg= espectador=vN`: `estado`, `perfil`, `estimativa`, `enviado` (RTP de vídeo, RTX e áudio que o str0m mandou a ele), `nack` (pacotes de NACK), `nack_pedidos` (sequências pedidas), `retransmitidos`, `padding_rtx`, `pli`, `fir`, `perda` e `rtt` (do RTCP do navegador, pelo `PeerStats` do str0m), `idr_pedidos` e `idr_atendidos`.
+
+- CPU e upload na linha geral: `upload` é a soma do RTP de todos os espectadores (vídeo, RTX, padding e áudio, com cabeçalho), inclusive de quem saiu naquele segundo. `cpu_nucleo` e `cpu_maquina` vêm do `GetProcessTimes` (kernel + usuário) do próprio processo: 100% de `cpu_nucleo` é um núcleo cheio e pode passar disso; `cpu_maquina` é o mesmo dividido pelos núcleos lógicos. A medida cobre o processo inteiro (captura, conversão, encode, str0m e áudio), não a GPU, e começa na primeira conexão.
+
+No fim, `resumo webrtc` traz o total (espectadores, `simultaneos_max`, `assistido_s` com alguém conectado, média codificada, `upload_bytes` e `upload_medio` sobre o tempo assistido, `cpu_nucleo`, `cpu_maquina` e `nucleos` desde a primeira conexão, `trocas_bitrate`, `trocas_por_min`, quedas, IDR por motivo, `idr_pedidos`), e uma linha `resumo espectador=vN` para cada um: perfil, áudio, tempo conectado, bytes e média enviados, estimativa mínima, média e máxima, NACK, PLI, FIR, IDRs pedidos e atendidos, perda média e o motivo da saída.
 
 A página mostra, do `getStats` do `inbound-rtp`: fps, resolução, Mbps recebidos, `framesDecoded`, `framesDropped`, `packetsLost`, `jitterBufferDelay` médio por quadro, `freezeCount`, `pliCount`, `firCount`, `nackCount`, `keyFramesDecoded`, decoder, codec e fmtp. Com a tela parada, o `freezeCount` sobe: como só sai quadro novo, o Chrome vê intervalos longos entre quadros e conta como congelamento.
 
@@ -164,7 +205,7 @@ O `GetData` antigo comparava o resultado com `DXGI_ERROR_WAS_STILL_DRAWING`, mas
 
 ## Sem enchimento
 
-O CBR do NVENC fechava o bitrate com dados de enchimento: com a tela parada, cada quadro repetido saía com 25 000 bytes (6 Mbps ÷ 30 ÷ 8). Agora o NVENC usa `rc=vbr` com `maxrate` igual ao alvo (o AMF usa `vbr_peak`) e piso de QP 24 (`qp_min=24` na abertura). O QSV não foi trocado: o FFmpeg escolhe o modo pelo `bit_rate` e pelo `rc_max_rate`.
+O CBR do NVENC fechava o bitrate com dados de enchimento: com a tela parada, cada quadro repetido saía com 25 000 bytes (6 Mbps ÷ 30 ÷ 8). Agora o NVENC usa `rc=vbr` com `maxrate` igual ao alvo (o AMF usa `vbr_peak`), piso de QP 24 e teto 51 (opções `qmin`/`qmax` do encoder). O teto padrão do `AVCodecContext` é 31; o `set_vbr` do FFmpeg 9.1 liga `enableMaxQP` quando piso e teto estão os dois definidos, e com 31 o QP não sobe o bastante numa cena difícil. O QSV não foi trocado: o FFmpeg escolhe o modo pelo `bit_rate` e pelo `rc_max_rate`.
 
 O piso é necessário. Só com VBR, o NVENC baixava o QP e passava a refinar a imagem parada: cerca de 6 700 bytes por quadro repetido. Com o piso, ficam perto de 140 bytes.
 
@@ -209,4 +250,4 @@ cargo build --release --manifest-path tools/encode-poc/Cargo.toml
 cargo test --manifest-path tools/encode-poc/Cargo.toml
 ```
 
-O agendamento, a caixa 16:9, o VBV, a recusa do texto GPL, a histerese do bitrate, o relógio RTP, a linha do tempo contínua do áudio (jitter de ±5 ms e deriva de 50 ppm sem corte nem silêncio, pausa de 2 s, saltos de +40 ms a cada 30 s com deriva de 20 ppm, pico isolado, bloco atrasado 35 ms sem lacuna), a negociação de H.264 e Opus sobre a offer real do iPhone, o parser HTTP, a leitura do SPS e a contagem de NACK e RTX rodam sem placa. A gravação em si precisa de monitor e de NVENC, AMF ou Quick Sync. Sem os três, o processo termina com o erro de cada um e não grava.
+O agendamento, a caixa 16:9, o VBV, a recusa do texto GPL, a política de bitrate (EMA, subida a cada 10 s, queda em 2 s, oscilação ±30% com no máximo uma troca por 10 s, `--bitrate-fixo`), o relógio RTP, a linha do tempo contínua do áudio (jitter de ±5 ms e deriva de 50 ppm sem corte nem silêncio, pausa de 2 s, saltos de +40 ms a cada 30 s com deriva de 20 ppm, pico isolado, bloco atrasado 35 ms sem lacuna), a negociação de H.264 e Opus sobre a offer real do iPhone, os vários espectadores (o alvo pela menor estimativa, a junção de IDRs, a sala cheia, a recusa de quem só aceita Baseline, e dois navegadores str0m na mesma máquina, um com 64001f e outro com 640c1f, nas duas ordens, recebendo os mesmos bytes até um deles sair), o parser HTTP, a leitura do SPS e a contagem de NACK e RTX rodam sem placa. A gravação em si precisa de monitor e de NVENC, AMF ou Quick Sync. Sem os três, o processo termina com o erro de cada um e não grava.

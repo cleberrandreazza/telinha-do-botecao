@@ -124,6 +124,69 @@ pub struct RunConfig {
     pub audio: Option<AudioSource>,
     /// Bitrate do Opus em kbps (`--audio-kbps`). Só vale com `--audio`.
     pub audio_kbps: u32,
+    /// `--bitrate-fixo N`: desliga a adaptação e fixa o alvo do encoder (Mbps → bps).
+    /// Só vale com `--etapa webrtc`.
+    pub fixed_bitrate_bps: Option<i64>,
+    /// Quem comprime o vídeo. O áudio e a sinalização não mudam.
+    pub encoder: VideoEncoderKind,
+    /// `--mft-indice`. `None` escolhe o MFT da GPU que captura.
+    pub mft_index: Option<usize>,
+    /// `--mft-listar`: lista os MFTs H.264 de hardware e sai.
+    pub mft_list: bool,
+    /// `--teste-troca-bitrate`: 10 s alternando 4 e 8 Mbps, mais 2 s parados, sem captura.
+    pub bitrate_switch_test: bool,
+    /// `--mft-modo`. `None` mantém PeakConstrainedVBR com pico em 10 Mbps.
+    /// Só no teste de troca, com `--encoder mf`.
+    pub mft_mode: Option<u32>,
+    /// `--teste-conteudo`. O padrão é o detalhe fino.
+    pub test_content: TestContent,
+}
+
+/// Conteúdo sintético do `--teste-troca-bitrate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestContent {
+    /// Listras finas e ruído moderado.
+    Detalhe,
+    /// Gradiente suave rolando. Precisa de bem menos que 4 Mbps.
+    Facil,
+}
+
+impl TestContent {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Detalhe => "detalhe",
+            Self::Facil => "facil",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "detalhe" => Ok(Self::Detalhe),
+            "facil" => Ok(Self::Facil),
+            _ => Err("--teste-conteudo aceita detalhe ou facil".into()),
+        }
+    }
+}
+
+/// Modos de `CODECAPI_AVEncCommonRateControlMode` que o teste de troca aceita.
+pub fn parse_mft_mode(value: &str) -> Result<u32, String> {
+    let mode: u32 = value
+        .parse()
+        .map_err(|_| format!("--mft-modo precisa de um inteiro, recebeu {value}"))?;
+    match mode {
+        0 | 1 | 2 | 4 | 5 | 6 => Ok(mode),
+        _ => Err(
+            "--mft-modo aceita 0 (CBR), 1 (PeakConstrainedVBR), 2 (UnconstrainedVBR), 4 (LowDelayVBR), 5 (GlobalVBR) ou 6 (GlobalLowDelayVBR)"
+                .into(),
+        ),
+    }
+}
+
+/// Encoder de vídeo da etapa webrtc e do teste de troca.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoEncoderKind {
+    Ffmpeg,
+    Mf,
 }
 
 impl Default for RunConfig {
@@ -138,6 +201,13 @@ impl Default for RunConfig {
             port: DEFAULT_PORT,
             audio: None,
             audio_kbps: DEFAULT_AUDIO_KBPS,
+            fixed_bitrate_bps: None,
+            encoder: VideoEncoderKind::Ffmpeg,
+            mft_index: None,
+            mft_list: false,
+            bitrate_switch_test: false,
+            mft_mode: None,
+            test_content: TestContent::Detalhe,
         }
     }
 }
@@ -205,6 +275,9 @@ where
     let mut no_extra_gpu = false;
     let mut port_given = false;
     let mut audio_kbps_given = false;
+    let mut fixed_given = false;
+    let mut mft_mode_given = false;
+    let mut content_given = false;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_ref() {
@@ -228,6 +301,39 @@ where
                 config.audio_kbps = parse_audio_kbps(next_value(&mut args, "--audio-kbps")?)?;
                 audio_kbps_given = true;
             }
+            "--bitrate-fixo" => {
+                config.fixed_bitrate_bps =
+                    Some(crate::rate::parse_fixed_mbps(&next_value(&mut args, "--bitrate-fixo")?)?);
+                fixed_given = true;
+            }
+            "--encoder" => {
+                let value = args
+                    .next()
+                    .map(|value| value.as_ref().to_string())
+                    .ok_or("--encoder precisa de ffmpeg ou mf")?;
+                config.encoder = match value.as_str() {
+                    "ffmpeg" => VideoEncoderKind::Ffmpeg,
+                    "mf" => VideoEncoderKind::Mf,
+                    _ => return Err("--encoder aceita ffmpeg ou mf".into()),
+                };
+            }
+            "--mft-indice" => {
+                config.mft_index = Some(
+                    next_value(&mut args, "--mft-indice")?
+                        .parse()
+                        .map_err(|_| "--mft-indice precisa de um inteiro")?,
+                );
+            }
+            "--mft-listar" => config.mft_list = true,
+            "--teste-troca-bitrate" => config.bitrate_switch_test = true,
+            "--mft-modo" => {
+                config.mft_mode = Some(parse_mft_mode(&next_value(&mut args, "--mft-modo")?)?);
+                mft_mode_given = true;
+            }
+            "--teste-conteudo" => {
+                config.test_content = TestContent::parse(&next_value(&mut args, "--teste-conteudo")?)?;
+                content_given = true;
+            }
             "--etapa" => {
                 config.stage = Stage::parse(&next_value(&mut args, "--etapa")?)?;
             }
@@ -242,7 +348,7 @@ where
             "--sem-gpu-extra" => no_extra_gpu = true,
             other => {
                 return Err(format!(
-                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc, --porta N, --audio sistema, --audio-kbps N, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
+                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc, --porta N, --audio sistema, --audio-kbps N, --bitrate-fixo N, --encoder ffmpeg|mf, --mft-listar, --mft-indice N, --mft-modo N, --teste-troca-bitrate, --teste-conteudo detalhe|facil, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
                 ));
             }
         }
@@ -255,6 +361,25 @@ where
     }
     if audio_kbps_given && config.audio.is_none() {
         return Err("--audio-kbps só vale com --audio sistema".into());
+    }
+    if fixed_given && config.stage != Stage::WebRtc {
+        return Err("--bitrate-fixo só vale com --etapa webrtc".into());
+    }
+    if config.mft_index.is_some() && config.encoder != VideoEncoderKind::Mf && !config.mft_list {
+        return Err("--mft-indice só vale com --encoder mf".into());
+    }
+    if config.encoder == VideoEncoderKind::Mf
+        && config.stage != Stage::WebRtc
+        && !config.bitrate_switch_test
+        && !config.mft_list
+    {
+        return Err("--encoder mf vale na etapa webrtc ou com --teste-troca-bitrate".into());
+    }
+    if mft_mode_given && (config.encoder != VideoEncoderKind::Mf || !config.bitrate_switch_test) {
+        return Err("--mft-modo só vale com --teste-troca-bitrate --encoder mf".into());
+    }
+    if content_given && !config.bitrate_switch_test {
+        return Err("--teste-conteudo só vale com --teste-troca-bitrate".into());
     }
     if like_app && no_extra_gpu {
         return Err("--captura-igual-ao-app e --sem-gpu-extra não podem ser usadas juntas".into());
@@ -307,8 +432,10 @@ fn parse_port(value: String) -> Result<u16, String> {
 
 pub fn help_text() -> &'static str {
     "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo|webrtc]\n\
-     \x20          [--porta N] [--audio sistema [--audio-kbps N]] [--janela \"trecho\"]\n\
-     \x20          [--captura-igual-ao-app | --sem-gpu-extra]\n\
+     \x20          [--porta N] [--audio sistema [--audio-kbps N]] [--bitrate-fixo N]\n\
+     \x20          [--encoder ffmpeg|mf] [--mft-listar] [--mft-indice N] [--mft-modo N]\n\
+     \x20          [--teste-troca-bitrate] [--teste-conteudo detalhe|facil]\n\
+     \x20          [--janela \"trecho\"] [--captura-igual-ao-app | --sem-gpu-extra]\n\
      \n\
      Grava saida.h264 a partir do monitor primário (ou da janela de --janela).\n\
      --segundos N   duração a partir do primeiro quadro (padrão 30). O ciclo de fronteiras se repete.\n\
@@ -326,6 +453,29 @@ pub fn help_text() -> &'static str {
      --audio-kbps N\n\
                     só com --audio. Bitrate do Opus em kbps (6 a 510, padrão 192), para testes A/B.\n\
                     O vídeo desconta esse valor mais uma folga de 2 kbps da estimativa de banda.\n\
+     --bitrate-fixo N\n\
+                    só com --etapa webrtc. Desliga a adaptação e fixa o alvo do encoder em N Mbps\n\
+                    (2 a 10). Serve para medir se as trocas de bitrate (e os IDRs do FFmpeg) são a\n\
+                    causa da queda de FPS em quem assiste.\n\
+     --encoder ffmpeg|mf\n\
+                    quem comprime o vídeo. O padrão é ffmpeg. mf abre um MFT H.264 de hardware na\n\
+                    GPU da captura. No webrtc, NVIDIA abre em CBR e AMD em PeakConstrainedVBR.\n\
+                    Só na etapa webrtc ou com --teste-troca-bitrate.\n\
+     --mft-listar   lista os MFTs H.264 de hardware (nome, fabricante, LUID e adaptador) e sai.\n\
+     --mft-indice N só com --encoder mf. Força o MFT N da lista, mesmo que a GPU não seja a da\n\
+                    captura. No teste de troca o device nasce nessa GPU. No webrtc, um LUID diferente\n\
+                    do da captura é erro: a textura NV12 está na GPU que captura.\n\
+     --mft-modo N   só com --teste-troca-bitrate --encoder mf. Modo de taxa do MFT:\n\
+                    0 CBR, 1 PeakConstrainedVBR, 2 UnconstrainedVBR, 4 LowDelayVBR, 5 GlobalVBR,\n\
+                    6 GlobalLowDelayVBR. Sem a opção, PeakConstrainedVBR com pico de 10 Mbps.\n\
+     --teste-troca-bitrate\n\
+                    10 s de conteúdo (300 quadros a 30 fps, sem esperar o relógio) alternando 4 e 8\n\
+                    Mbps a cada 2 s, e mais 2 s de imagem parada. Sem captura e sem HTTP. O resumo\n\
+                    traz o efetivo de cada faixa com e sem NAL de enchimento, os IDRs, o quadro\n\
+                    parado, o atraso médio e quantos quadros ficaram dentro do MFT.\n\
+     --teste-conteudo detalhe|facil\n\
+                    só com --teste-troca-bitrate. detalhe (padrão) é listra fina com ruído moderado.\n\
+                    facil é um gradiente suave rolando, que precisa de bem menos que 4 Mbps.\n\
      --janela T     captura a janela visível cujo título contém T (sem diferenciar maiúsculas),\n\
                     em vez do monitor primário. Vale para todas as etapas. Sem achar, lista as\n\
                     janelas visíveis e sai com erro.\n\
@@ -703,6 +853,69 @@ mod tests {
         assert_eq!(config.vbv_ms, 300);
         assert!(run(&["--etapa", "webrtc", "--captura-igual-ao-app"]).is_err());
         assert!(run(&["--etapa", "webrtc", "--sem-gpu-extra"]).is_err());
+    }
+
+    #[test]
+    fn fixed_bitrate_only_with_webrtc_and_stays_in_range() {
+        let config = run(&["--etapa", "webrtc", "--bitrate-fixo", "6"]).unwrap();
+        assert_eq!(config.fixed_bitrate_bps, Some(6_000_000));
+        assert!(run(&["--etapa", "completo", "--bitrate-fixo", "6"]).is_err());
+        assert!(run(&["--bitrate-fixo", "6"]).is_err());
+        for bad in ["1", "11", "0", "x"] {
+            assert!(
+                run(&["--etapa", "webrtc", "--bitrate-fixo", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(help_text().contains("--bitrate-fixo"));
+    }
+
+    #[test]
+    fn encoder_flags_stay_with_webrtc_or_the_switch_test() {
+        let config = run(&["--etapa", "webrtc", "--encoder", "mf"]).unwrap();
+        assert_eq!(config.encoder, VideoEncoderKind::Mf);
+        let config = run(&["--teste-troca-bitrate", "--encoder", "ffmpeg"]).unwrap();
+        assert!(config.bitrate_switch_test);
+        assert_eq!(config.encoder, VideoEncoderKind::Ffmpeg);
+        let config = run(&["--mft-listar"]).unwrap();
+        assert!(config.mft_list);
+        let config = run(&["--encoder", "mf", "--mft-indice", "1", "--teste-troca-bitrate"]).unwrap();
+        assert_eq!(config.mft_index, Some(1));
+        assert!(run(&["--mft-indice", "0"]).is_err());
+        assert!(run(&["--etapa", "completo", "--encoder", "mf"]).is_err());
+        assert!(run(&["--encoder", "x"]).is_err());
+        assert!(help_text().contains("--teste-troca-bitrate"));
+    }
+
+    #[test]
+    fn the_switch_test_reads_mft_mode_and_content() {
+        let config = run(&[
+            "--teste-troca-bitrate",
+            "--encoder",
+            "mf",
+            "--mft-modo",
+            "0",
+            "--teste-conteudo",
+            "facil",
+        ])
+        .unwrap();
+        assert_eq!(config.mft_mode, Some(0));
+        assert_eq!(config.test_content, TestContent::Facil);
+        let config = run(&["--teste-troca-bitrate", "--teste-conteudo", "detalhe"]).unwrap();
+        assert_eq!(config.test_content, TestContent::Detalhe);
+        assert_eq!(config.mft_mode, None);
+        for bad in ["3", "7", "x"] {
+            assert!(
+                run(&["--teste-troca-bitrate", "--encoder", "mf", "--mft-modo", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(run(&["--teste-troca-bitrate", "--encoder", "ffmpeg", "--mft-modo", "0"]).is_err());
+        assert!(run(&["--etapa", "webrtc", "--encoder", "mf", "--mft-modo", "0"]).is_err());
+        assert!(run(&["--teste-conteudo", "facil"]).is_err());
+        assert!(run(&["--teste-troca-bitrate", "--teste-conteudo", "ruido"]).is_err());
+        assert!(help_text().contains("--mft-modo"));
+        assert!(help_text().contains("--teste-conteudo"));
     }
 
     #[test]

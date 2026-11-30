@@ -373,6 +373,43 @@ impl Gpu {
         Ok(())
     }
 
+    /// Copia uma textura NV12 qualquer para o destino. O teste de bitrate usa isto no
+    /// lugar do slot da captura.
+    pub fn copy_texture(
+        &self,
+        source: &ID3D11Texture2D,
+        destination: &ID3D11Texture2D,
+        subresource: u32,
+    ) -> Result<(), String> {
+        let _gpu = GpuLock::new(&self.lock);
+        unsafe {
+            self.context
+                .CopySubresourceRegion(destination, subresource, 0, 0, 0, source, 0, None);
+        }
+        Ok(())
+    }
+
+    /// Escreve NV12 (Y e depois UV) numa textura `DEFAULT`. `pitch` é o passo do plano Y.
+    pub fn upload_nv12(
+        &self,
+        texture: &ID3D11Texture2D,
+        data: &[u8],
+        pitch: u32,
+    ) -> Result<(), String> {
+        let _gpu = GpuLock::new(&self.lock);
+        unsafe {
+            self.context.UpdateSubresource(
+                texture,
+                0,
+                None,
+                data.as_ptr() as *const _,
+                pitch,
+                0,
+            );
+        }
+        Ok(())
+    }
+
     fn converter_for<'state>(
         &self,
         state: &'state mut Option<Converter>,
