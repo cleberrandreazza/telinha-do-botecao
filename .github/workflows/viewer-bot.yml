@@ -33,7 +33,10 @@ jobs:
   assistir:
     name: Assistir e exportar
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ fromJSON(inputs.minutos) + 20 }}
+    # O validador do Actions rejeita operadores em timeout-minutes.
+    # 80 cobre o máximo: 60 minutos de sessão mais 20 de instalação e exportação.
+    # O script encerra no valor de minutos; este número só limita um job travado.
+    timeout-minutes: 80
     steps:
       - name: Checkout
         uses: actions/checkout@v4
