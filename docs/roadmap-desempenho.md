@@ -53,7 +53,7 @@ Com os números da T3 e da fase 2:
 
 ### Sprint 4 em diante: arquitetura (meses)
 
-10. **Fase 3**: captura e encode em hardware e WebRTC no Rust.
+10. **Fase 3**: decidir a licença; prova de conceito (WGC → GPU → FFmpeg LGPL com NVENC/AMF/QuickSync); depois WebRTC no Rust com um encode para todos, instalador e atualizador novos.
 11. **Fase 3b**: relay de verdade, o coração da missão.
 12. **Fase T4**: regressão automática no GitHub Actions e host-robô, assim que houver algo grande a proteger (idealmente junto da fase 3).
 13. **Fase 4**: 60 FPS, só com 30 FPS sólido.
@@ -529,26 +529,50 @@ Hoje o diagnóstico só enxerga o WebRTC. O trecho do Rust até o canvas é invi
 ## Fase 3: um único encode em hardware no Rust (4 a 8 semanas)
 
 ```
-WGC (textura D3D11) → conversão de cor/escala na GPU (VideoProcessor) → NV12
-→ encoder H.264 de hardware (Media Foundation: NVENC/AMF/QSV)
+WGC (textura D3D11) → conversão de cor/escala na GPU (ID3D11VideoProcessor) → NV12
+→ encoder de hardware pelo FFmpeg LGPL (NVENC / AMF / QuickSync; AV1 onde existir)
 → WebRTC nativo no Rust (str0m ou webrtc-rs)
 → o mesmo fluxo RTP para N espectadores
 ```
 
-- [ ] Captura e encode sem passar pela CPU: a textura do WGC vai direto para o encoder, sem `Map` e sem `Vec` de 8 MB.
+Por que esta fase: no Delta Force (30/11) o VP9 por software roda na CPU ("Video Encode" em 0%), derruba o 1% low de quem transmite, e cada espectador ganha um encode próprio com só ~3,9 Mbps. Um encode em hardware, repartido entre todos, resolve os dois lados.
+
+### 3.0 Pré-requisitos (decisões)
+
+- [ ] **Licença do projeto:** criar o `LICENSE` antes de entrar qualquer biblioteca de terceiros. **MIT ou Apache-2.0** com FFmpeg LGPL é o caminho mais simples para um laboratório aberto (não permite x264); **GPL-3.0** permite o x264 e obriga derivados a ficarem abertos.
+- [x] **Portátil ou instalador:** instalador liberado se melhorar o projeto. Isso tira o obstáculo das DLLs do FFmpeg.
+- [ ] **Instalador e atualizador:** instalador NSIS pelo Tauri, com as DLLs do FFmpeg; o `src-tauri/src/updater.rs` hoje troca só o `.exe` e precisa baixar e rodar o instalador novo (avaliar o plugin de atualização do Tauri, com verificação de assinatura). Ajustar o `release-desktop.yml` para gerar e publicar o instalador.
+
+### 3.1 Prova de conceito (antes de reescrever o app)
+
+- [ ] Programa Rust separado: WGC → textura D3D11 → NV12 na GPU → **FFmpeg LGPL** (`ffmpeg-next`, contexto `AV_HWDEVICE_TYPE_D3D11VA`) com NVENC, AMF ou QuickSync → arquivo `.h264`.
+- [ ] Ordem de tentativa no início: NVENC → AMF → QuickSync; sem nenhum, cair para o caminho atual (WebView2 com VP9) como "captura compatível".
+- [ ] Parâmetros de tempo real: sem B-frames; presets do meio (ex.: NVENC p4–p5 com `tune=ull`), não os extremos (`p1`, `ultrafast`), porque com ~4 Mbps por espectador a qualidade aparece; intra-refresh e IDR só sob pedido (espectador novo, PLI), em vez de keyframe periódico.
+- [ ] Verificar: (a) a textura do WGC entra no encoder sem passar pela CPU, nos três fabricantes; (b) dá para **mudar o bitrate no meio do fluxo** sem recriar o encoder (o WebRTC precisa disso continuamente; o suporte varia entre os encoders do FFmpeg); (c) keyframe sob demanda.
+- [ ] Medir no Delta Force com o CapFrameX: sem nada, com a Telinha atual e com a prova de conceito. Meta: custo no jogo perto de zero.
+- [ ] Se o FFmpeg falhar em (a), (b) ou (c) em algum fabricante, testar o **Media Foundation** (já vem no Windows, sem DLL nem licença; aceita textura D3D11 e muda bitrate pelo `ICodecAPI`) como alternativa.
+
+### 3.2 WebRTC nativo e um encode para todos
+
+- [ ] Enviar o fluxo da prova de conceito pelo `str0m` para **um** navegador, com o controle de congestionamento (TWCC/REMB) ajustando o bitrate do encoder.
 - [ ] WebRTC no Rust só para quem transmite. O SDP continua no servidor de sinalização atual (o JS só repassa offer e answer). Quem assiste continua num navegador comum.
 - [ ] Um encode para todos: pacotes duplicados para cada espectador. A CPU deixa de crescer com o número de espectadores.
   - Início: bitrate pelo espectador direto mais fraco; os mais fracos vão para o relay.
   - Depois: simulcast em duas camadas (ex.: 1080p e 540p).
-- [ ] Controle de taxa no Rust com REMB/TWCC. Intra-refresh no lugar de keyframe completo.
 - [ ] Áudio: o loopback já está no Rust (`loopback.rs`). Codificar Opus lá, seguindo `docs/audio.md`.
 - [ ] Plano B: manter o pipeline atual como "captura compatível" para GPU ou driver sem encoder de hardware.
+
+### 3.3 Depois
+
+- [ ] **AV1 por hardware** onde existir (RTX 40, Radeon RX 7000, GPU integrada do Ryzen 7000, Intel Arc): melhor imagem com o mesmo bitrate. Quem assiste pelo Chrome decodifica AV1; conferir Safari.
+- [ ] **GPU integrada** para o encode (ex.: Radeon do Ryzen 7000 com AV1), deixando a placa dedicada só para o jogo; só no Rust, onde dá para escolher o adaptador. Otimização para quem tem, não o caminho padrão.
+- [ ] **x264** como opção "qualidade máxima" para quem tem CPU sobrando: **só se o projeto for GPL** (FFmpeg com x264 é GPL) e com atenção a patentes de H.264 por software.
 
 **Critério de saída:**
 
 - CPU de quem transmite abaixo de 10% a 1080p30, com 1 ou com 4 espectadores.
-- O FPS do jogo cai menos de 5% com a live ligada.
-- Qualidade percebida igual ou melhor que a da fase 1, com o mesmo bitrate.
+- O FPS do jogo cai menos de 5% com a live ligada (Delta Force e Superposition, sem limite e com limite de 120).
+- Qualidade para quem assiste igual ou melhor que a de hoje com o mesmo bitrate (resolução, QP; VMAF na bancada T3).
 
 ## Fase 3b: relay de verdade (3 a 6 semanas, junto ou depois da fase 3)
 
