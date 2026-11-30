@@ -27,7 +27,7 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-0. **Branch `fix/captura-carga`** (1–2 dias): correções de captura, ABR e relatório feitas e medidas (ver "Status" e "Medições"). Antes do merge: folgar o ritmo com espectadores (26–27 → 30 FPS) e confirmar o `cargo check`. A interface ociosa já foi corrigida (o app aberto sem transmitir não custa mais FPS). Em seguida, a próxima medição (cenários B, E e F em "Medições"); o teste de isolamento mostrou que a captura da Telinha custa o mesmo que a do OBS.
+0. **Branch `fix/captura-carga`** (1–2 dias): correções de captura, ABR, relatório e interface ociosa feitas e medidas (ver "Status" e "Medições"). Capturar sem espectador caiu de −21% para ~−2% de FPS no jogo; com o jogo limitado a 60 FPS, 2 espectadores não custam nada mensurável. Ordem agora: (1) medir o Delta Force com a branch; (2) folgar o ritmo (26–27 → 30 FPS), `cargo check`, merge na `main` e release desktop quando pedida; (3) fase 1a (H.264 em hardware) para o custo que sobra, o encode na CPU.
 1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
@@ -179,17 +179,39 @@ Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (
 - **A2, depois da correção da interface ociosa:** app aberto sem transmitir com **187,1 / 149,5**, igual à referência (186,8 / 147,7). Os ~6% do app parado sumiram. GPU dos processos do WebView2 sem foco: 21,9% → 0,3%.
 - Lacunas: o CapFrameX da pasta `b` é cópia exata do da pasta `a`; as duas capturas de `c` divergem (155 e 165) e uma delas pode ser o B ou uma repetição. Confirmar.
 
+### 30/11 · terceira rodada, depois da correção da interface ociosa (Superposition 1080p Medium)
+
+**B: transmitindo, 0 espectadores, minimizado, com áudio**
+
+| | FPS médio | 1% low | vs. referência |
+|---|---|---|---|
+| Referência, sem o app | 186,8 | 147,7 | — |
+| Antes da correção (app capturando, 0 espectadores) | 148,3 | 105,7 | −21% / −30% |
+| **B, depois da correção** | **183,3** | **137,8** | **−2% / −7%** |
+
+**F: FPS do jogo limitado, 2 espectadores (robôs no GitHub Actions)**
+
+| Limite | Cenário | FPS médio | 1% low | GPU | CPU |
+|---|---|---|---|---|---|
+| 120 | sem o app (2 rodadas) | 117,7 / 117,8 | 100,2 / 99,5 | 66% | 4,5% |
+| 120 | 2 espectadores (2 rodadas) | 117,7 / 118,3 | 81,6 / 91,9 | 73–75% | 12–14% |
+| 60 | sem o app (2 rodadas) | 59,1 / 59,5 | 49,1 / 49,6 | 61% | 3,5% |
+| 60 | 2 espectadores (2 rodadas) | 59,3 / 59,7 | 49,5 / 49,2 | 67–73% | 10–12% |
+
+Quem assistiu (F): 1080p na maior parte do tempo, 27–29 FPS, 4,2–4,8 Mbps cada, perda 0, 0–3 congelamentos curtos (até 0,65 s somados).
+
+- **A maior parte dos −21% de "só capturar" era a interface do app** (prévia local na taxa do monitor e animações atrás do jogo), não a captura do Windows: depois da correção, capturar com 0 espectadores custa ~2% na média. O OBS também perdia ~21% por desenhar a prévia dele.
+- **Com o jogo limitado a 60 FPS, a live com 2 espectadores não tem custo mensurável.** A 120 FPS a média se mantém, mas o 1% low cai 8–18%: a GPU ainda tem folga (~75%) e a CPU sobe de 4,5% para 12–14%, o custo dos dois encoders VP9 por software.
+- **O custo que sobra é o encode na CPU.** Em jogo que usa muita CPU (Delta Force) deve pesar mais. É o argumento para a fase 1a (H.264 em hardware).
+- **Orientação para quem transmite, já válida:** limitar o FPS do jogo (60 a 120) deixa a live praticamente sem custo nesta máquina.
+- Ruído: o 0,1% low fica em ~16–34 em quase todas as rodadas, inclusive sem o app (transições de cena do Superposition); não usar para comparar.
+- Faltou o cenário E (captura da janela do jogo); perdeu prioridade.
+
 ### Próxima medição
 
-| # | Cenário | Por quê |
-|---|---|---|
-| B | Transmitindo, 0 espectadores, minimizado, **com** áudio | Separar janela de áudio |
-| E | Jogo em janela sem borda, Telinha capturando **a janela do jogo** | Captura de janela pode custar menos que a de tela inteira |
-| F | 2 espectadores com o jogo limitado a 120 e a 60 FPS, sem e com o app | Cenário real de quem joga e transmite; com folga na GPU a disputa tende a sumir |
-
-- O **F** decide o próximo grande passo: se o custo cair muito com o FPS limitado, orientar o usuário ("limite o FPS do jogo") resolve boa parte enquanto a fase 3 não chega.
-- Junto: gráfico "Video Encode" da GPU no Gerenciador de Tarefas durante uma live com espectador.
-- Depois: Delta Force sem o app e com 2 espectadores, em tela cheia e em janela sem borda.
+1. **Delta Force com a branch corrigida:** sem o app e com 2 espectadores, sem limite de FPS e com limite de 60 ou 120. Durante a live, olhar o gráfico "Video Encode" da GPU no Gerenciador de Tarefas. Mede o custo dos encoders num jogo que usa muita CPU.
+2. Depois do merge e da fase 1a, repetir o F a 120 FPS e o Delta Force para medir o ganho do H.264 em hardware.
+3. Sem prioridade: cenário E (Telinha capturando a janela do jogo em janela sem borda).
 
 ## Web e desktop: tratamentos diferentes
 
