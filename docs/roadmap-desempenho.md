@@ -207,10 +207,34 @@ Quem assistiu (F): 1080p na maior parte do tempo, 27–29 FPS, 4,2–4,8 Mbps ca
 - Ruído: o 0,1% low fica em ~16–34 em quase todas as rodadas, inclusive sem o app (transições de cena do Superposition); não usar para comparar.
 - Faltou o cenário E (captura da janela do jogo); perdeu prioridade.
 
+### 30/11 · Delta Force com a branch corrigida (tela cheia 1920×1080, preset Custom, V-sync desligado, 2 espectadores robôs)
+
+| Cenário | FPS médio | 1% low | CPU | GPU |
+|---|---|---|---|---|
+| "Sem limite" (220 pelo painel da NVIDIA), sem o app | 224,1 / 224,6 | 185,1 / 210,7 | 15–16% | 72–73% |
+| "Sem limite", 2 espectadores | 217,8 / 214,3 | **123,1 / 130,2** | **26%** | 84–93% |
+| Limite 120, sem o app | 119,0 / 119,0 | 88,8 / 88,3 | 10% | 40–41% |
+| Limite 120, 2 espectadores | 118,9 / 118,9 | **79,5 / 78,2** | **19–20%** | 46–47% |
+
+| Quem assistiu | Limite 120 | "Sem limite" |
+|---|---|---|
+| Quadros reais enviados (host) | ~27–28/s | **~21–22/s** |
+| Bitrate por espectador | ~3,85 Mbps | ~3,8–3,9 Mbps |
+| FPS mediano | 27–28 | 21–22 |
+| Resolução (p5 → mediana) | 360–540p → 1080p | 360–540p → 1080p |
+| Congelamentos | 1–3, até 0,8 s | 1–2, até 0,55 s |
+
+- **"Video Encode" da GPU em 0% durante a live** (Gerenciador de Tarefas): o VP9 codifica na CPU. O encoder de hardware não é usado.
+- **No Delta Force o custo da live é CPU, não GPU.** Com limite de 120 a média fica intacta, o 1% low cai ~11% e a CPU quase dobra (10% → ~19,5%), com a GPU em ~46%. Os dois encoders VP9 levam ~10,5 ms por quadro cada.
+- **Sem limite, os dois lados perdem:** o 1% low cai ~35% (~198 → ~127), a CPU vai a 26%, e a captura entrega só ~21–22 quadros reais por segundo, então quem assiste recebe ~21 FPS em vez de ~28.
+- **Banda por espectador apertada:** ~8,7–9 Mbps medidos por conexão, ~3,9 Mbps por espectador. Com o movimento rápido do Delta Force, isso não sustenta 1080p: nos trechos agitados o encoder desce para 360–540p.
+- **Orientação para quem transmite:** limitar o FPS do jogo com folga (aqui, 120 manteve a média e entregou ~28 FPS a quem assiste). Usar um limitador só, de preferência o do jogo; para jogar e transmitir, um limite abaixo do que o PC sustenta (ex.: 144–165 nesta máquina) deve deixar folga para os encoders. Nos testes, manter sempre o mesmo limitador e valor.
+- O PC tem duas GPUs (RTX 3070 Ti e a Radeon integrada do Ryzen): ideia para a fase 1a/3, estudar o encode em hardware na integrada para deixar a RTX ao jogo.
+
 ### Próxima medição
 
-1. **Delta Force com a branch corrigida:** sem o app e com 2 espectadores, sem limite de FPS e com limite de 60 ou 120. Durante a live, olhar o gráfico "Video Encode" da GPU no Gerenciador de Tarefas. Mede o custo dos encoders num jogo que usa muita CPU.
-2. Depois do merge e da fase 1a, repetir o F a 120 FPS e o Delta Force para medir o ganho do H.264 em hardware.
+1. Depois da fase 1a, repetir o Delta Force (limite 120 e sem limite, 2 espectadores) e o F a 120 FPS no Superposition, medindo **os dois lados**: 1% low e CPU de quem transmite; resolução, bitrate e QP de quem assiste.
+2. Opcional: Delta Force com limite de 144 ou 165, para achar o ponto em que a live deixa de custar.
 3. Sem prioridade: cenário E (Telinha capturando a janela do jogo em janela sem borda).
 
 ## Web e desktop: tratamentos diferentes
@@ -468,6 +492,8 @@ Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chega
 ## Fase 1: ganhos rápidos a 30 FPS, sem mudar a arquitetura (sprint 3, 1 a 2 semanas)
 
 **1a. Encoder** (primeiro, alto impacto e pouco código):
+
+> Condição medida no Delta Force (30/11): o VP9 roda na CPU ("Video Encode" em 0%), e é ele que derruba o 1% low de quem transmite. Mas cada espectador já recebe só ~3,9 Mbps, e com o **mesmo bitrate** o H.264 do NVENC costuma ter imagem pior que o VP9 por software. A 1a só vale se for **medida dos dois lados**: 1% low e CPU de quem transmite, e resolução, bitrate e QP de quem assiste. O que resolve os dois lados de uma vez é um encode só para todos (fase 3).
 
 - [ ] Preferir **H.264** no desktop (`screenShare.ts:159`, `orderVideoCodecs`). Conferir no painel se `encoderImplementation` é de hardware (MediaFoundation) e não `libvpx`.
 - [ ] `degradationPreference = 'maintain-resolution'` no desktop a 30 FPS (`webrtc.ts:57`): em 30 FPS a prioridade é nitidez.
