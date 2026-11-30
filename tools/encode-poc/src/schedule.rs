@@ -51,11 +51,36 @@ impl Stage {
     }
 }
 
+/// Como a etapa `captura` consome cada quadro do WGC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureMode {
+    /// Padrão: cria o `Gpu` e solta o quadro sem tocar nele.
+    Plain,
+    /// `--sem-gpu-extra`: não cria o `Gpu` e solta o quadro na hora, sem cópia.
+    NoExtraGpu,
+    /// `--captura-igual-ao-app`: o caminho do `capture.rs`. Sem `Gpu`, descarte por
+    /// ritmo, `frame.buffer()` (staging, `CopyResource`, `Map`) e cópia para um buffer só.
+    LikeApp,
+}
+
+impl CaptureMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "padrao",
+            Self::NoExtraGpu => "sem-gpu-extra",
+            Self::LikeApp => "igual-ao-app",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunConfig {
     pub seconds: u64,
     pub vbv_ms: u64,
     pub stage: Stage,
+    pub capture_mode: CaptureMode,
+    /// Trecho do título da janela a capturar. `None` captura o monitor primário.
+    pub window: Option<String>,
 }
 
 impl Default for RunConfig {
@@ -64,6 +89,8 @@ impl Default for RunConfig {
             seconds: 30,
             vbv_ms: 1000,
             stage: Stage::Full,
+            capture_mode: CaptureMode::Plain,
+            window: None,
         }
     }
 }
@@ -107,7 +134,7 @@ fn mean(sum: u64, count: u64) -> Option<f64> {
     (count > 0).then(|| sum as f64 / count as f64)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cli {
     Help,
     Run(RunConfig),
@@ -127,6 +154,8 @@ where
     S: AsRef<str>,
 {
     let mut config = RunConfig::default();
+    let mut like_app = false;
+    let mut no_extra_gpu = false;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_ref() {
@@ -141,12 +170,31 @@ where
             "--etapa" => {
                 config.stage = Stage::parse(&next_value(&mut args, "--etapa")?)?;
             }
+            "--janela" => {
+                let title = next_value(&mut args, "--janela")?;
+                if title.trim().is_empty() {
+                    return Err("--janela precisa de um trecho de título não vazio".into());
+                }
+                config.window = Some(title);
+            }
+            "--captura-igual-ao-app" => like_app = true,
+            "--sem-gpu-extra" => no_extra_gpu = true,
             other => {
                 return Err(format!(
-                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N e --etapa captura|conversao|completo."
+                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
                 ));
             }
         }
+    }
+    if like_app && no_extra_gpu {
+        return Err("--captura-igual-ao-app e --sem-gpu-extra não podem ser usadas juntas".into());
+    }
+    if like_app || no_extra_gpu {
+        let flag = if like_app { "--captura-igual-ao-app" } else { "--sem-gpu-extra" };
+        if config.stage != Stage::Capture {
+            return Err(format!("{flag} só vale com --etapa captura"));
+        }
+        config.capture_mode = if like_app { CaptureMode::LikeApp } else { CaptureMode::NoExtraGpu };
     }
     Ok(Cli::Run(config))
 }
@@ -173,12 +221,23 @@ fn parse_positive(value: String, flag: &str) -> Result<u64, String> {
 
 pub fn help_text() -> &'static str {
     "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo]\n\
+     \x20          [--janela \"trecho\"] [--captura-igual-ao-app | --sem-gpu-extra]\n\
      \n\
-     Grava saida.h264 a partir do monitor primário.\n\
+     Grava saida.h264 a partir do monitor primário (ou da janela de --janela).\n\
      --segundos N   duração a partir do primeiro quadro (padrão 30). O ciclo de fronteiras se repete.\n\
      --vbv-ms N      buffer VBV em milissegundos (padrão 1000).\n\
      --etapa E      captura: só recebe os quadros do WGC. conversao: converte para NV12 e descarta.\n\
-                    completo: converte, codifica e grava (padrão). Só o completo grava arquivo.\n"
+                    completo: converte, codifica e grava (padrão). Só o completo grava arquivo.\n\
+     --janela T     captura a janela visível cujo título contém T (sem diferenciar maiúsculas),\n\
+                    em vez do monitor primário. Vale para todas as etapas. Sem achar, lista as\n\
+                    janelas visíveis e sai com erro.\n\
+     --captura-igual-ao-app\n\
+                    só com --etapa captura. Replica o consumo de quadro do capture.rs: sem Gpu,\n\
+                    descarte por ritmo (31,333 ms), frame.buffer() (textura staging nova,\n\
+                    CopyResource e Map) e cópia a 1080p para um buffer único reaproveitado.\n\
+     --sem-gpu-extra\n\
+                    só com --etapa captura. Não cria o Gpu e solta o quadro na hora, sem cópia.\n\
+                    Não combina com --captura-igual-ao-app.\n"
 }
 
 /// Bits do VBV. O `AVCodecContext.rc_buffer_size` do FFmpeg é em bits.
@@ -277,6 +336,74 @@ pub fn even_dim(value: u32) -> u32 {
     value - (value % 2)
 }
 
+/// Cabeçalho do pacote do app: largura, altura e sequência, cada um `u32`.
+const APP_HEADER_LEN: usize = 12;
+
+/// Mesma cópia de `pack_live_frame` do `capture.rs`: cabeçalho de 12 bytes, depois o BGRA8
+/// sem folga, na caixa 16:9 de `target_height`. `dest` é reaproveitado entre os quadros.
+pub fn pack_like_app(
+    src: &[u8],
+    src_width: u32,
+    src_height: u32,
+    row_pitch: u32,
+    target_height: u32,
+    dest: &mut Vec<u8>,
+) -> Result<(u32, u32), String> {
+    if src_width < 2 || src_height < 2 {
+        return Err("quadro pequeno demais".into());
+    }
+    let pitch = row_pitch as usize;
+    let tight = src_width as usize * 4;
+    if pitch < tight {
+        return Err("passo de linha inválido".into());
+    }
+    let need = (src_height as usize - 1)
+        .checked_mul(pitch)
+        .and_then(|offset| offset.checked_add(tight))
+        .ok_or("quadro grande demais")?;
+    if src.len() < need {
+        return Err("buffer de vídeo curto".into());
+    }
+    let (dst_w, dst_h) = output_size(src_width, src_height, target_height);
+    let pixels = (dst_w as usize)
+        .checked_mul(dst_h as usize)
+        .and_then(|count| count.checked_mul(4))
+        .ok_or("quadro grande demais")?;
+    dest.clear();
+    dest.reserve(APP_HEADER_LEN + pixels);
+    dest.extend_from_slice(&dst_w.to_le_bytes());
+    dest.extend_from_slice(&dst_h.to_le_bytes());
+    dest.extend_from_slice(&0u32.to_le_bytes());
+    let src_w = even_dim(src_width);
+    let src_h = even_dim(src_height);
+    if dst_w == src_w && dst_h == src_h {
+        let row_bytes = src_w as usize * 4;
+        if pitch == row_bytes {
+            dest.extend_from_slice(&src[..row_bytes * src_h as usize]);
+        } else {
+            for y in 0..src_h as usize {
+                let start = y * pitch;
+                dest.extend_from_slice(&src[start..start + row_bytes]);
+            }
+        }
+    } else {
+        let start = dest.len();
+        dest.resize(start + pixels, 0);
+        let out = &mut dest[start..];
+        for y in 0..dst_h {
+            let sy = (u64::from(y) * u64::from(src_h) / u64::from(dst_h)) as usize;
+            let src_row = &src[sy * pitch..];
+            let dst_row = &mut out[(y as usize) * (dst_w as usize) * 4..];
+            for x in 0..dst_w {
+                let sx = (u64::from(x) * u64::from(src_w) / u64::from(dst_w)) as usize;
+                dst_row[(x as usize) * 4..(x as usize) * 4 + 4]
+                    .copy_from_slice(&src_row[sx * 4..sx * 4 + 4]);
+            }
+        }
+    }
+    Ok((dst_w, dst_h))
+}
+
 pub fn extradata_to_annexb(data: &[u8]) -> Vec<u8> {
     if data.is_empty() || starts_with_start_code(data) {
         return data.to_vec();
@@ -373,6 +500,103 @@ mod tests {
         }
         assert!(parse_cli(["--etapa", "encode"]).is_err());
         assert!(parse_cli(["--etapa"]).is_err());
+    }
+
+    fn run(args: &[&str]) -> Result<RunConfig, String> {
+        match parse_cli(args.iter().copied())? {
+            Cli::Run(config) => Ok(config),
+            Cli::Help => Err("ajuda".into()),
+        }
+    }
+
+    #[test]
+    fn capture_flags_default_to_plain_and_the_monitor() {
+        let config = run(&["--etapa", "captura"]).unwrap();
+        assert_eq!(config.capture_mode, CaptureMode::Plain);
+        assert_eq!(config.window, None);
+        assert_eq!(run(&[]).unwrap().capture_mode, CaptureMode::Plain);
+    }
+
+    #[test]
+    fn like_app_and_no_extra_gpu_need_the_capture_stage() {
+        let config = run(&["--etapa", "captura", "--captura-igual-ao-app"]).unwrap();
+        assert_eq!(config.capture_mode, CaptureMode::LikeApp);
+        let config = run(&["--sem-gpu-extra", "--etapa", "captura"]).unwrap();
+        assert_eq!(config.capture_mode, CaptureMode::NoExtraGpu);
+        for stage in ["conversao", "completo"] {
+            assert!(run(&["--etapa", stage, "--captura-igual-ao-app"]).is_err());
+            assert!(run(&["--etapa", stage, "--sem-gpu-extra"]).is_err());
+        }
+        assert!(run(&["--captura-igual-ao-app"]).is_err());
+        assert!(run(&["--sem-gpu-extra"]).is_err());
+    }
+
+    #[test]
+    fn like_app_and_no_extra_gpu_exclude_each_other() {
+        let both = ["--etapa", "captura", "--captura-igual-ao-app", "--sem-gpu-extra"];
+        assert!(run(&both).is_err());
+        let reversed = ["--sem-gpu-extra", "--etapa", "captura", "--captura-igual-ao-app"];
+        assert!(run(&reversed).is_err());
+    }
+
+    #[test]
+    fn window_works_in_every_stage_and_with_the_capture_flags() {
+        for stage in ["captura", "conversao", "completo"] {
+            let config = run(&["--etapa", stage, "--janela", "Delta Force"]).unwrap();
+            assert_eq!(config.window.as_deref(), Some("Delta Force"));
+        }
+        let config = run(&[
+            "--etapa", "captura", "--janela", "jogo", "--captura-igual-ao-app",
+        ])
+        .unwrap();
+        assert_eq!(config.window.as_deref(), Some("jogo"));
+        assert_eq!(config.capture_mode, CaptureMode::LikeApp);
+        let config = run(&[
+            "--etapa", "captura", "--janela", "jogo", "--sem-gpu-extra",
+        ])
+        .unwrap();
+        assert_eq!(config.capture_mode, CaptureMode::NoExtraGpu);
+        assert!(run(&["--janela"]).is_err());
+        assert!(run(&["--janela", "  "]).is_err());
+    }
+
+    #[test]
+    fn help_mentions_the_new_flags() {
+        let help = help_text();
+        for flag in ["--janela", "--captura-igual-ao-app", "--sem-gpu-extra"] {
+            assert!(help.contains(flag), "{flag}");
+        }
+    }
+
+    #[test]
+    fn pack_like_app_reuses_one_buffer_and_matches_the_app_layout() {
+        // 4x4 nativo com folga de linha: 16 bytes úteis, passo 20.
+        let mut src = vec![0xEEu8; 20 * 4];
+        for y in 0..4usize {
+            for x in 0..16usize {
+                src[y * 20 + x] = (y * 16 + x) as u8;
+            }
+        }
+        let mut packed = Vec::new();
+        let size = pack_like_app(&src, 4, 4, 20, 0, &mut packed).unwrap();
+        assert_eq!(size, (4, 4));
+        assert_eq!(packed.len(), APP_HEADER_LEN + 4 * 4 * 4);
+        assert_eq!(&packed[..4], &4u32.to_le_bytes());
+        assert_eq!(&packed[APP_HEADER_LEN..APP_HEADER_LEN + 16], &src[..16]);
+        assert_eq!(&packed[APP_HEADER_LEN + 16..APP_HEADER_LEN + 32], &src[20..36]);
+
+        let address = packed.as_ptr();
+        let capacity = packed.capacity();
+        pack_like_app(&src, 4, 4, 20, 0, &mut packed).unwrap();
+        assert_eq!(packed.as_ptr(), address);
+        assert_eq!(packed.capacity(), capacity);
+
+        // Reduz 2560x1080 para a caixa 1920x810, como o app.
+        let wide = vec![7u8; 2560 * 1080 * 4];
+        let size = pack_like_app(&wide, 2560, 1080, 2560 * 4, 1080, &mut packed).unwrap();
+        assert_eq!(size, (1920, 810));
+        assert_eq!(packed.len(), APP_HEADER_LEN + 1920 * 810 * 4);
+        assert!(pack_like_app(&src[..10], 4, 4, 20, 0, &mut packed).is_err());
     }
 
     #[test]

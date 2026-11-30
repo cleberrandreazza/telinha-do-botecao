@@ -5,7 +5,7 @@ mod encode;
 mod schedule;
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use convert::{Converted, Gpu};
 use encode::{Encoder, FrameAction};
 use schedule::{
-    bitrate_close_enough, help_text, next_boundary, parse_cli, vbv_bits, BoundaryKind, BytesStats,
-    Cli, RunConfig, Stage, MEASURE_SECS, REPEATED_SMALL_BYTES,
+    bitrate_close_enough, help_text, next_boundary, pack_like_app, parse_cli, vbv_bits,
+    BoundaryKind, BytesStats, CaptureMode, Cli, RunConfig, Stage, MEASURE_SECS,
+    REPEATED_SMALL_BYTES, TARGET_HEIGHT,
 };
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
@@ -23,8 +24,9 @@ use windows_capture::graphics_capture_api::InternalCaptureControl;
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+    GraphicsCaptureItemType, MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
 };
+use windows_capture::window::Window;
 
 const OUTPUT: &str = "saida.h264";
 const FRAME_PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 30);
@@ -33,8 +35,35 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(15);
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// O que o WGC captura: o monitor primário ou uma janela achada pelo título.
+#[derive(Clone)]
+enum Target {
+    Monitor(Monitor),
+    Window(Window, String),
+}
+
+impl Target {
+    fn describe(&self) -> String {
+        match self {
+            Self::Monitor(_) => "alvo=monitor primario".to_string(),
+            Self::Window(_, title) => format!("alvo=janela titulo=\"{title}\""),
+        }
+    }
+}
+
+/// Quadros que o caminho `--captura-igual-ao-app` descartou por ritmo e quantos copiou.
+#[derive(Default)]
+struct AppPathCounters {
+    paced_out: AtomicU64,
+    copied: AtomicU64,
+}
+
 struct Session {
     stage: Stage,
+    capture_mode: CaptureMode,
+    app_counters: AppPathCounters,
+    /// Todo quadro que o WGC entregou ao callback, inclusive os descartados por ritmo.
+    wgc_arrived: AtomicU64,
     boot: Mutex<Boot>,
     boot_cv: Condvar,
     latest: Mutex<Option<Published>>,
@@ -43,7 +72,8 @@ struct Session {
 
 enum Boot {
     Pending,
-    Ready(Arc<Gpu>),
+    /// `None` quando a etapa `captura` roda sem `Gpu` (`--sem-gpu-extra`, `--captura-igual-ao-app`).
+    Ready(Option<Arc<Gpu>>),
     Failed(String),
 }
 
@@ -65,10 +95,14 @@ struct Flags {
 
 struct CaptureApp {
     session: Arc<Session>,
-    gpu: Arc<Gpu>,
+    gpu: Option<Arc<Gpu>>,
     started: Instant,
     last_arrival: Option<Instant>,
     seq: u64,
+    /// Só em `--captura-igual-ao-app`: instante do último quadro aceito.
+    last_sent: Option<Instant>,
+    /// Um buffer só, reaproveitado a cada quadro (o `FramePool` do app).
+    packed: Vec<u8>,
 }
 
 struct Watch {
@@ -106,10 +140,11 @@ fn run() -> Result<(), String> {
         Ok(Cli::Run(config)) => config,
         Err(err) => return Err(err),
     };
+    let target = resolve_target(config.window.as_deref())?;
     let license = encode::ensure_lgpl()?;
     eprintln!("[encode-poc] licenca ffmpeg: {license}");
     eprintln!(
-        "[encode-poc] etapa={} segundos={} vbv_ms={} saida={}",
+        "[encode-poc] etapa={} segundos={} vbv_ms={} saida={} {} captura_modo={}",
         config.stage.name(),
         config.seconds,
         config.vbv_ms,
@@ -117,8 +152,24 @@ fn run() -> Result<(), String> {
             OUTPUT
         } else {
             "nenhuma"
-        }
+        },
+        target.describe(),
+        config.capture_mode.name(),
     );
+    eprintln!(
+        "[encode-poc] wgc cursor=com borda=sem janelas_secundarias=padrao regioes_alteradas=padrao cor=Bgra8 pool=1 intervalo={}us device=hardware+BGRA_SUPPORT",
+        CAPTURE_INTERVAL.as_micros()
+    );
+    match config.capture_mode {
+        CaptureMode::Plain => {}
+        CaptureMode::NoExtraGpu => eprintln!(
+            "[encode-poc] captura sem Gpu::new: o quadro é solto na hora, sem cópia"
+        ),
+        CaptureMode::LikeApp => eprintln!(
+            "[encode-poc] captura igual ao app: sem Gpu::new, descarte por ritmo de {}us, frame.buffer() por quadro aceito e cópia a {TARGET_HEIGHT}p para um buffer único",
+            CAPTURE_INTERVAL.as_micros()
+        ),
+    }
     unsafe {
         if SetConsoleCtrlHandler(Some(ctrl_handler), true).is_err() {
             eprintln!("[encode-poc] não instalei o handler de Ctrl+C; feche a janela para parar");
@@ -127,6 +178,9 @@ fn run() -> Result<(), String> {
 
     let session = Arc::new(Session {
         stage: config.stage,
+        capture_mode: config.capture_mode,
+        app_counters: AppPathCounters::default(),
+        wgc_arrived: AtomicU64::new(0),
         boot: Mutex::new(Boot::Pending),
         boot_cv: Condvar::new(),
         latest: Mutex::new(None),
@@ -135,7 +189,7 @@ fn run() -> Result<(), String> {
     let encode_session = Arc::clone(&session);
     let encode_thread = thread::spawn(move || encode_loop(encode_session, config));
 
-    let capture = match start_capture(Arc::clone(&session)) {
+    let capture = match start_capture(Arc::clone(&session), target) {
         Ok(control) => control,
         Err(err) => {
             fail_boot(&session, err.clone());
@@ -155,30 +209,87 @@ fn run() -> Result<(), String> {
     encoded
 }
 
+/// Monitor primário, ou a primeira janela visível cujo título contém `fragment`
+/// (sem diferenciar maiúsculas). Sem achar, lista as janelas visíveis e devolve erro.
+fn resolve_target(fragment: Option<&str>) -> Result<Target, String> {
+    let Some(fragment) = fragment else {
+        let monitor = Monitor::primary().map_err(|err| format!("monitor primário: {err}"))?;
+        return Ok(Target::Monitor(monitor));
+    };
+    let needle = fragment.trim().to_lowercase();
+    let windows = Window::enumerate().map_err(|err| format!("listar janelas: {err}"))?;
+    let mut titled: Vec<(Window, String)> = windows
+        .into_iter()
+        .filter_map(|window| {
+            let title = window.title().ok()?;
+            (!title.trim().is_empty()).then_some((window, title))
+        })
+        .collect();
+    let matches: Vec<usize> = titled
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, title))| title.to_lowercase().contains(&needle))
+        .map(|(index, _)| index)
+        .collect();
+    let Some(&first) = matches.first() else {
+        let mut message = format!("nenhuma janela visível tem \"{fragment}\" no título. Janelas visíveis:");
+        for (_, title) in &titled {
+            message.push_str(&format!("\n  - {title}"));
+        }
+        return Err(message);
+    };
+    if matches.len() > 1 {
+        eprintln!(
+            "[encode-poc] {} janelas contêm \"{fragment}\"; usando a primeira da lista",
+            matches.len()
+        );
+    }
+    let (window, title) = titled.swap_remove(first);
+    Ok(Target::Window(window, title))
+}
+
 fn start_capture(
     session: Arc<Session>,
+    target: Target,
 ) -> Result<windows_capture::capture::CaptureControl<CaptureApp, String>, String> {
+    match target {
+        Target::Monitor(monitor) => start_item(monitor, session),
+        Target::Window(window, _) => start_item(window, session),
+    }
+}
+
+fn start_item<T>(
+    item: T,
+    session: Arc<Session>,
+) -> Result<windows_capture::capture::CaptureControl<CaptureApp, String>, String>
+where
+    T: Copy + TryInto<GraphicsCaptureItemType> + Send + 'static,
+{
     let flags = Flags { session };
     match start_with(
+        item,
         flags.clone_session(),
         MinimumUpdateIntervalSettings::Custom(CAPTURE_INTERVAL),
     ) {
         Ok(control) => Ok(control),
         Err(err) if interval_refused(&err) => {
             eprintln!("[encode-poc] o Windows recusou o intervalo mínimo ({err}); a captura segue no ritmo do sistema");
-            start_with(flags, MinimumUpdateIntervalSettings::Default)
+            start_with(item, flags, MinimumUpdateIntervalSettings::Default)
         }
         Err(err) => Err(err),
     }
 }
 
-fn start_with(
+fn start_with<T>(
+    item: T,
     flags: Flags,
     interval: MinimumUpdateIntervalSettings,
-) -> Result<windows_capture::capture::CaptureControl<CaptureApp, String>, String> {
-    let monitor = Monitor::primary().map_err(|err| format!("monitor primário: {err}"))?;
+) -> Result<windows_capture::capture::CaptureControl<CaptureApp, String>, String>
+where
+    T: TryInto<GraphicsCaptureItemType> + Send + 'static,
+{
     let settings = Settings::new(
-        monitor,
+        item,
         CursorCaptureSettings::WithCursor,
         DrawBorderSettings::WithoutBorder,
         SecondaryWindowSettings::Default,
@@ -208,27 +319,33 @@ impl GraphicsCaptureApiHandler for CaptureApp {
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
         let session = ctx.flags.session;
-        match Gpu::new(&ctx.device, &ctx.device_context) {
-            Ok(gpu) => {
-                let gpu = Arc::new(gpu);
-                {
-                    let mut boot = session.boot.lock().expect("boot");
-                    *boot = Boot::Ready(Arc::clone(&gpu));
+        let uses_gpu = session.stage != Stage::Capture || session.capture_mode == CaptureMode::Plain;
+        let gpu = if uses_gpu {
+            match Gpu::new(&ctx.device, &ctx.device_context) {
+                Ok(gpu) => Some(Arc::new(gpu)),
+                Err(err) => {
+                    fail_boot(&session, err.clone());
+                    return Err(err);
                 }
-                session.boot_cv.notify_all();
-                Ok(Self {
-                    session,
-                    gpu,
-                    started: Instant::now(),
-                    last_arrival: None,
-                    seq: 0,
-                })
             }
-            Err(err) => {
-                fail_boot(&session, err.clone());
-                Err(err)
-            }
+        } else {
+            // O device fica como o windows-capture o criou: sem multithread, sem video device, sem fence.
+            None
+        };
+        {
+            let mut boot = session.boot.lock().expect("boot");
+            *boot = Boot::Ready(gpu.clone());
         }
+        session.boot_cv.notify_all();
+        Ok(Self {
+            session,
+            gpu,
+            started: Instant::now(),
+            last_arrival: None,
+            seq: 0,
+            last_sent: None,
+            packed: Vec::new(),
+        })
     }
 
     fn on_frame_arrived(
@@ -240,14 +357,34 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             control.stop();
             return Ok(());
         }
+        self.session.wgc_arrived.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
+        let like_app = self.session.capture_mode == CaptureMode::LikeApp;
+        if like_app {
+            // Como `LiveVideo::too_early`: cedo demais volta na hora, sem tocar na textura.
+            if let Some(last) = self.last_sent {
+                if now.saturating_duration_since(last) < CAPTURE_INTERVAL {
+                    self.session
+                        .app_counters
+                        .paced_out
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
+                }
+            }
+        }
         let capture_ms = self
             .last_arrival
             .map(|previous| elapsed_ms(previous.elapsed()))
             .unwrap_or_else(|| elapsed_ms(self.started.elapsed()));
         self.last_arrival = Some(now);
-        let converted = if self.session.stage == Stage::Capture {
-            // Só recebe o quadro: nada de GPU, e a textura volta ao pool ao sair daqui.
+        let converted = if like_app {
+            let result = self.copy_like_app(frame);
+            if result.is_ok() {
+                self.last_sent = Some(now);
+            }
+            result
+        } else if self.session.stage == Stage::Capture {
+            // Só recebe o quadro: nada de cópia, e a textura volta ao pool ao sair daqui.
             Ok(Converted {
                 slot: 0,
                 width: frame.width(),
@@ -257,7 +394,10 @@ impl GraphicsCaptureApiHandler for CaptureApp {
                 color_limited: false,
             })
         } else {
-            self.gpu.convert(frame)
+            match &self.gpu {
+                Some(gpu) => gpu.convert(frame),
+                None => Err("a etapa pede o Gpu, que não foi criado".to_string()),
+            }
         };
         let converted = match converted {
             Ok(converted) => converted,
@@ -288,17 +428,57 @@ impl GraphicsCaptureApiHandler for CaptureApp {
     }
 }
 
+impl CaptureApp {
+    /// O que `LiveVideo::on_frame_arrived` faz com um quadro aceito: `frame.buffer()`
+    /// (textura staging nova, `CopyResource`, `Map`), confere o BGRA8, copia para o
+    /// buffer único na caixa 16:9 e solta o mapeamento ao sair. O resultado é descartado.
+    fn copy_like_app(&mut self, frame: &mut Frame) -> Result<Converted, String> {
+        let started = Instant::now();
+        let mut buffer = frame
+            .buffer()
+            .map_err(|err| format!("frame.buffer(): {err}"))?;
+        if buffer.color_format() != ColorFormat::Bgra8 {
+            return Err("o formato de cor da captura não é BGRA8".into());
+        }
+        let src_width = buffer.width();
+        let src_height = buffer.height();
+        let row_pitch = buffer.row_pitch();
+        let (width, height) = pack_like_app(
+            buffer.as_raw_buffer(),
+            src_width,
+            src_height,
+            row_pitch,
+            TARGET_HEIGHT,
+            &mut self.packed,
+        )?;
+        drop(buffer);
+        self.session
+            .app_counters
+            .copied
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(Converted {
+            slot: 0,
+            width,
+            height,
+            convert_ms: elapsed_ms(started.elapsed()),
+            wait_ms: 0.0,
+            color_limited: false,
+        })
+    }
+}
+
 fn latest(session: &Session) -> Option<Published> {
     session.latest.lock().expect("latest").clone()
 }
 
 /// Etapas `captura` e `conversao`: o mesmo relógio de 30 quadros por segundo e o
 /// mesmo log do modo completo, sem encoder e sem arquivo.
-fn observe_loop(session: &Session, gpu: &Gpu, config: RunConfig) -> Result<(), String> {
+fn observe_loop(session: &Session, gpu: Option<&Gpu>, config: RunConfig) -> Result<(), String> {
     let duration = Duration::from_secs(config.seconds);
     let wait_started = Instant::now();
     let mut next_tick = Instant::now();
     let mut recording_started: Option<Instant> = None;
+    let mut wgc_at_start = 0u64;
     let mut last_seq = 0u64;
     let mut seen = 0u64;
     let mut sampled = 0u64;
@@ -330,12 +510,16 @@ fn observe_loop(session: &Session, gpu: &Gpu, config: RunConfig) -> Result<(), S
         };
         if recording_started.is_none() {
             recording_started = Some(Instant::now());
+            wgc_at_start = session.wgc_arrived.load(Ordering::Relaxed);
             eprintln!(
                 "[encode-poc] captura={}x{} etapa={} espera={}",
                 published.width,
                 published.height,
                 config.stage.name(),
-                if convert { gpu.wait_mode() } else { "nenhuma" },
+                match gpu {
+                    Some(gpu) if convert => gpu.wait_mode(),
+                    _ => "nenhuma",
+                },
             );
         }
         arrived = published.seq;
@@ -365,6 +549,18 @@ fn observe_loop(session: &Session, gpu: &Gpu, config: RunConfig) -> Result<(), S
         );
     }
 
+    // Quadros que o WGC entregou desde o primeiro quadro medido, divididos pelo tempo decorrido.
+    if let Some(start) = recording_started {
+        let secs = start.elapsed().as_secs_f64().max(0.001);
+        let delivered = session
+            .wgc_arrived
+            .load(Ordering::Relaxed)
+            .saturating_sub(wgc_at_start);
+        eprintln!(
+            "[encode-poc] resumo wgc quadros_chegaram={delivered} janela={secs:.2}s wgc_fps={:.2}",
+            delivered as f64 / secs
+        );
+    }
     let sampled = sampled.max(1) as f64;
     eprintln!(
         "[encode-poc] resumo etapa={} quadros_capturados={arrived} captura_ms_medio={:.2}{}",
@@ -380,8 +576,15 @@ fn observe_loop(session: &Session, gpu: &Gpu, config: RunConfig) -> Result<(), S
             String::new()
         }
     );
-    if convert {
+    if let (true, Some(gpu)) = (convert, gpu) {
         print_wait_summary(gpu);
+    }
+    if config.capture_mode == CaptureMode::LikeApp {
+        eprintln!(
+            "[encode-poc] resumo captura-igual-ao-app descartados_por_ritmo={} copiados_com_buffer={}",
+            session.app_counters.paced_out.load(Ordering::Relaxed),
+            session.app_counters.copied.load(Ordering::Relaxed),
+        );
     }
     Ok(())
 }
@@ -397,8 +600,9 @@ fn print_wait_summary(gpu: &Gpu) {
 fn encode_loop(session: Arc<Session>, config: RunConfig) -> Result<(), String> {
     let gpu = wait_gpu(&session)?;
     if config.stage != Stage::Full {
-        return observe_loop(&session, &gpu, config);
+        return observe_loop(&session, gpu.as_deref(), config);
     }
+    let gpu = gpu.ok_or_else(|| "o encode precisa do Gpu, que não foi criado".to_string())?;
     let mut stats = BytesStats::default();
     let mut encoder: Option<Encoder> = None;
     let mut logged_color = false;
@@ -668,12 +872,12 @@ fn print_watch(watch: Watch) {
     );
 }
 
-fn wait_gpu(session: &Session) -> Result<Arc<Gpu>, String> {
+fn wait_gpu(session: &Session) -> Result<Option<Arc<Gpu>>, String> {
     let mut boot = session.boot.lock().expect("boot");
     let deadline = Instant::now() + FIRST_FRAME_WAIT;
     loop {
         match &*boot {
-            Boot::Ready(gpu) => return Ok(Arc::clone(gpu)),
+            Boot::Ready(gpu) => return Ok(gpu.clone()),
             Boot::Failed(err) => return Err(err.clone()),
             Boot::Pending => {
                 let now = Instant::now();

@@ -37,6 +37,27 @@ Cada quadro imprime `captura_ms` (intervalo desde o quadro anterior do WGC), `co
 
 Rode as três com o mesmo `--segundos` e compare o uso da GPU e o tempo de GPU por quadro do jogo no CapFrameX. A diferença entre `captura` e `conversao` é o custo do blit; entre `conversao` e `completo`, o do encode. Ao fim, `resumo etapa=…` traz o total de quadros capturados e as médias de `captura_ms`, `conversao_ms` e `espera_ms` (só dos quadros novos).
 
+## Comparar a captura com a do app
+
+O `Settings` do WGC já é o do `capture.rs`: cursor ligado, sem borda, janelas secundárias e regiões alteradas no padrão do Windows, `Bgra8`, intervalo mínimo de 31 333 µs, pool de 1 quadro e o device que o `windows-capture` cria (hardware, só `BGRA_SUPPORT`). O que muda entre o POC e o app é o que cada um faz com o quadro. Três opções isolam isso:
+
+- `--sem-gpu-extra` (só `--etapa captura`): não cria o `Gpu` (sem `SetMultithreadProtected`, `ID3D11VideoDevice` nem fence) e solta o quadro na hora, sem cópia.
+- `--captura-igual-ao-app` (só `--etapa captura`): replica o consumo de quadro do `capture.rs`. Sem `Gpu`. Quadro que chega antes de 31 333 µs do último aceito volta sem tocar na textura. Os aceitos passam por `frame.buffer()` (textura staging nova, `CopyResource` e `Map`), conferência de `Bgra8` e cópia a 1080p na caixa 16:9 para **um único buffer reaproveitado**, e o mapeamento é solto ao sair. O resultado é descartado. Não há WebSocket, página nem encode do WebView2.
+
+- `--janela "trecho"` (opcional, todas as etapas): captura a janela visível cujo título contém o trecho (sem diferenciar maiúsculas), em vez do monitor primário. Se não achar, lista as janelas visíveis e sai com erro. Com mais de uma, usa a primeira da lista e avisa. A linha de início diz `alvo=monitor primario` ou `alvo=janela titulo="…"`. Para comparar com a Telinha capturando o monitor, não precisa dela.
+
+As duas primeiras não podem ser usadas juntas, e as duas falham com `conversao` ou `completo`. Para separar o custo de cada parte, rode com o mesmo `--segundos`:
+
+```text
+... -- --segundos 150 --etapa captura
+... -- --segundos 150 --etapa captura --sem-gpu-extra
+... -- --segundos 150 --etapa captura --captura-igual-ao-app
+```
+
+A diferença entre a primeira e a segunda é o custo do `Gpu::new`; entre a segunda e a terceira, o da cópia.
+
+O resumo das etapas `captura` e `conversao` traz `resumo wgc quadros_chegaram=N janela=…s wgc_fps=X`: todos os quadros que o WGC entregou ao callback desde o primeiro quadro medido, divididos pelo tempo decorrido, inclusive os descartados por ritmo. `quadros_capturados` do resumo seguinte conta só os publicados, então em `--captura-igual-ao-app` é menor que `quadros_chegaram`. Esse modo ainda imprime `resumo captura-igual-ao-app descartados_por_ritmo=… copiados_com_buffer=…`.
+
 ## Espera pela GPU
 
 O WGC só pode ter a textura devolvida depois que a GPU terminou de lê-la. A espera não consulta mais um `ID3D11Query` em laço com a trava do contexto presa:
