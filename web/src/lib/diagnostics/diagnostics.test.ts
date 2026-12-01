@@ -3,7 +3,7 @@ import { deepEqual, equal, ok } from 'node:assert/strict';
 import { AdaptiveBitrateController, evaluateAbr, initialAbrState, outboundFpsForAbr, senderMinBitrate } from './abr.ts';
 import { classifyDiagnosis, diagnosisSummary } from './classify.ts';
 import { detectEvents } from './events.ts';
-import { CLOSED_SENDER_LIMIT, DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, parseBrowser, retainClosedSender, sanitize, statsExportFilename, type ClosedSenderConnection } from './export.ts';
+import { CLOSED_SENDER_LIMIT, DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, nativeStreamRows, parseBrowser, retainClosedSender, sanitize, statsExportFilename, type ClosedSenderConnection, type NativeStreamReport } from './export.ts';
 import { formatMeasuredFps, pipelineFps } from './format.ts';
 import { selectNetwork } from './ice.ts';
 import { avgMsPerFrame, bitrateFromBytes, diffCounter, lossPercent, perSecond, rmsFromEnergy } from './math.ts';
@@ -1116,6 +1116,49 @@ test('carga: origem parada sem limite de banda segura o teto', () => {
   const stalledBand = replay(0, 'bandwidth');
   deepEqual(stalledBand.cuts, [5_600_000, 3_920_000, 2_744_000, 2_000_000]);
   equal(stalledBand.ceiling, 2_000_000);
+});
+
+test('o relatório nativo vazio não completa fila nem bitrate com outro campo', () => {
+  const report: NativeStreamReport = {
+    readAtMs: 1_000,
+    encoder: 'nvenc',
+    targetBps: 4_000_000,
+    encodedBps: null,
+    encodedFps: null,
+    idr: { conexao: 1, pli: 0, fir: 0, trocaBitrate: 0, espontaneo: 0, fila: 0 },
+    viewers: [{ viewer: 1, queueMs: null, rttMs: null, loss: 0, ice: null }],
+    audio: null,
+  };
+  const rows = nativeStreamRows(report);
+  equal(rows.find((row) => row.label === 'Bitrate codificado')?.value, 'n/d');
+  equal(rows.find((row) => row.label === 'FPS codificado')?.value, 'n/d');
+  equal(rows.find((row) => row.label === 'Espectador 1')?.value.includes('fila n/d'), true);
+  equal(rows.find((row) => row.label === 'Áudio')?.value, 'n/d');
+  equal(rows.find((row) => row.label === 'srflx')?.value, 'n/d');
+  const exposed = {
+    ...report,
+    srflx: '189.68.204.83:53300',
+    srflxError: 'mapeou 189.68.204.83:53300',
+    turnError: 'relay 189.68.204.83:9',
+  } as unknown as NativeStreamReport;
+  const exposedRows = nativeStreamRows(exposed);
+  equal(exposedRows.find((row) => row.label === 'srflx')?.value, 'disponível');
+  ok(!exposedRows.some((row) => row.value.includes('189.68.204.83')));
+  const dumpedNative = JSON.stringify(sanitize(exposed));
+  ok(!dumpedNative.includes('189.68.204.83'));
+  ok(!dumpedNative.includes('53300'));
+  const envelope = buildHostEnvelope({
+    sessionId: 'sess',
+    connections: [],
+    platform: 'desktop',
+    appVersion: '0.1.8',
+    nativePipeline: null,
+    nativePipelineDelta: null,
+    nativeStream: report,
+  });
+  equal(envelope.nativeStream?.encodedBps, null);
+  equal(envelope.connections.length, 0);
+  equal(envelope.nativePipeline, null);
 });
 
 test('o app sugere telinha-stats com horário seguro para o nome do arquivo', () => {

@@ -2,7 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 import DiscordAdminNotice from './DiscordAdminNotice';
 import { getInitials } from '../lib/profile';
 import { migrateAudioMode, type AudioMode } from '../lib/diagnostics/audio';
+import { nativeStreamEnabled, nativeStreamToStore } from '../lib/nativeStreamSetting';
 import { resolveEventSounds, setSoundsEnabled } from '../lib/sounds';
+import { isTauriDesktop } from '../lib/utils';
 const STORAGE_KEY = 'botecao-settings';
 
 export interface BotecaoSettings {
@@ -15,6 +17,8 @@ export interface BotecaoSettings {
   eventSounds: boolean;
   /** Não publica código nem botão de entrada no Discord. */
   hideDiscordActivity: boolean;
+  /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
+  nativeStream: boolean;
 }
 
 const DEFAULT_SETTINGS: BotecaoSettings = {
@@ -25,6 +29,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   audioMode: 'source',
   eventSounds: true,
   hideDiscordActivity: false,
+  nativeStream: false,
 };
 
 const AUDIO_MODES: { key: AudioMode; label: string; desc: string }[] = [
@@ -37,33 +42,53 @@ export function loadSettings(): BotecaoSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as { audioMode?: unknown; shareAudio?: unknown; eventSounds?: unknown; hideDiscordActivity?: unknown };
+      const parsed = JSON.parse(raw) as { audioMode?: unknown; shareAudio?: unknown; eventSounds?: unknown; hideDiscordActivity?: unknown; nativeStream?: unknown };
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
         audioMode: migrateAudioMode(parsed),
         eventSounds: resolveEventSounds(parsed.eventSounds),
         hideDiscordActivity: parsed.hideDiscordActivity === true,
+        nativeStream: nativeStreamEnabled(parsed.nativeStream, isTauriDesktop()),
       };
     }
   } catch { /* ignore */ }
   return { ...DEFAULT_SETTINGS };
 }
 
+function storedNativeStreamFlag(): unknown {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return false;
+    return (JSON.parse(raw) as { nativeStream?: unknown }).nativeStream;
+  } catch {
+    return false;
+  }
+}
+
 function saveSettings(settings: BotecaoSettings) {
   const audioMode = migrateAudioMode(settings);
   const eventSounds = resolveEventSounds(settings.eventSounds);
+  const nativeStream = nativeStreamToStore(settings.nativeStream, storedNativeStreamFlag(), isTauriDesktop());
   localStorage.setItem(STORAGE_KEY, JSON.stringify({
     ...settings,
     audioMode,
     shareAudio: audioMode !== 'off',
     eventSounds,
+    nativeStream,
   }));
 }
 
 /** Grava na hora o interruptor do Discord, sem esperar o Salvar do modal. */
 export function setHideDiscordActivity(hidden: boolean): void {
   const next = { ...loadSettings(), hideDiscordActivity: hidden };
+  saveSettings(next);
+}
+
+/** Grava na hora o interruptor da transmissão nativa. No site não faz nada. */
+export function setNativeStream(enabled: boolean): void {
+  if (!isTauriDesktop()) return;
+  const next = { ...loadSettings(), nativeStream: enabled };
   saveSettings(next);
 }
 
@@ -216,6 +241,31 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
               </div>
             </div>
           </div>
+
+          {isTauriDesktop() && (
+            <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+              <div className="flex flex-col gap-0.5 pr-3">
+                <span className="font-body-md text-body-md text-on-surface font-medium leading-none">Transmissão nativa (beta)</span>
+                <span className="text-[11px] pt-0.5 text-on-surface-variant">Ligada, o seletor transmite pela captura deste app. Desligada, continua o modo atual.</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.nativeStream}
+                aria-label="Transmissão nativa (beta)"
+                onClick={() => update('nativeStream', !settings.nativeStream)}
+                className={`shrink-0 w-11 h-6 rounded-full transition-colors relative cursor-pointer ${
+                  settings.nativeStream ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 w-5 h-5 rounded-full transition-all ${
+                    settings.nativeStream ? 'left-[22px] bg-on-primary' : 'left-0.5 bg-outline'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
 
           {/* Resolution */}
           <div className="flex flex-col gap-2">

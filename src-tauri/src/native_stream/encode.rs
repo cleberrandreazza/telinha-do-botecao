@@ -1,0 +1,69 @@
+//! Tipos que o NVENC direto e o Media Foundation compartilham.
+//! O encoder do FFmpeg não entra no app.
+
+use super::convert::Gpu;
+
+pub struct EncodedFrame {
+    pub bytes: u64,
+    pub key: bool,
+    pub encode_ms: f64,
+    pub reconfigure_ok: bool,
+    pub had_packet: bool,
+    /// Annex B dos pacotes deste quadro.
+    pub data: Vec<u8>,
+    /// QP médio do quadro, quando o encoder põe isso no pacote.
+    pub qp: Option<i32>,
+    /// Tempo entre o envio do quadro e a saída.
+    pub mft_delay_ms: Option<f64>,
+    /// Quadros dentro do encoder ao devolver este.
+    pub mft_depth: Option<u32>,
+}
+
+pub enum FrameAction {
+    None,
+    /// Escreve o bitrate no encoder já aberto. Não marca o quadro como I.
+    Bitrate { bps: i64, vbv_ms: u64 },
+    /// Pede um quadro I. Não altera o bitrate.
+    Keyframe,
+    /// Escreve o bitrate e pede um quadro I no mesmo quadro.
+    BitrateKeyframe { bps: i64, vbv_ms: u64 },
+}
+
+/// Perfil H.264 pedido ao encoder. O fluxo sai em High sem B-frames, e os
+/// `constraint_set` de Constrained High são marcados no SPS depois.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum H264EncodeProfile {
+    High,
+}
+
+impl H264EncodeProfile {
+    pub fn nvenc_name(self) -> &'static str {
+        match self {
+            Self::High => "high",
+        }
+    }
+}
+
+pub fn rate_control(name: &str) -> &'static str {
+    match name {
+        "nvenc" => "vbr",
+        "mf" => "vbr_peak",
+        _ => "padrao",
+    }
+}
+
+/// O que a sala precisa do encoder: Media Foundation ou NVENC direto.
+pub trait LiveEncode {
+    fn encode_frame(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+        action: FrameAction,
+    ) -> Result<EncodedFrame, String>;
+    fn encoder_name(&self) -> &str;
+    fn frame_size(&self) -> (u32, u32);
+    fn profile_name(&self) -> &'static str;
+    fn rate_label(&self) -> &'static str {
+        rate_control(self.encoder_name())
+    }
+}

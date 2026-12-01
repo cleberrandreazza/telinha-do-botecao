@@ -29,6 +29,8 @@ interface StreamerBarProps {
   qualityLimited?: boolean;
   /** App desktop: a troca abre o seletor de janela, sem os alvos do navegador. */
   desktop?: boolean;
+  /** Transmissão nativa: 30 FPS fica selecionado e 60 FPS não pode ser escolhido. */
+  nativeLock?: boolean;
 }
 
 /**
@@ -54,6 +56,7 @@ export default function StreamerBar({
   informative = false,
   qualityLimited = false,
   desktop = false,
+  nativeLock = false,
 }: StreamerBarProps) {
   const activeSource = measuredSurface ?? null;
   const knownSource = sourceLabel(activeSource);
@@ -160,22 +163,29 @@ export default function StreamerBar({
           </div>
           <div className={`grid gap-2.5 ${desktop ? 'grid-cols-2' : 'grid-cols-3'}`}>
             {(desktop
-              ? [{ value: 30 as StreamFrameRate, label: '30 FPS', desc: 'Padrão' }, { value: 60 as StreamFrameRate, label: '60 FPS', desc: 'Fluido' }]
+              ? [
+                { value: 30 as StreamFrameRate, label: '30 FPS', desc: nativeLock ? 'Pelo app' : 'Padrão', disabled: false },
+                { value: 60 as StreamFrameRate, label: '60 FPS', desc: 'Fluido', disabled: nativeLock },
+              ]
               : FRAMERATES.map((item) => ({
                 value: item.value as StreamFrameRate,
                 label: item.label,
                 desc: item.value === 5 ? 'Só apresentação' : item.desc,
+                disabled: false,
               }))
             ).map((item) => {
               const active = item.value === frameRate;
+              const locked = item.disabled;
               return (
                 <button
                   key={item.value}
                   type="button"
-                  onClick={() => onSelectFrameRate(item.value)}
-                  disabled={busy}
+                  onClick={() => { if (!locked) onSelectFrameRate(item.value); }}
+                  disabled={busy || locked}
                   aria-label={`Taxa de quadros ${item.label}`}
-                  title={busy ? 'Aplicando a nova taxa de quadros…' : `${item.label} — ${item.desc}`}
+                  title={locked
+                    ? '60 FPS ainda não está disponível na transmissão nativa.'
+                    : busy ? 'Aplicando a nova taxa de quadros…' : `${item.label} — ${item.desc}`}
                   className={`flex flex-col items-center justify-center py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
                     active
                       ? 'bg-primary/10 border-2 border-primary shadow-sm'

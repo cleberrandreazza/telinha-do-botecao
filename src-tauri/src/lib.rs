@@ -1,5 +1,7 @@
 mod ai_router;
 mod capture;
+#[allow(dead_code)]
+mod native_stream;
 mod deep_link;
 mod discord_rpc;
 mod external_url;
@@ -31,6 +33,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             updater::check_for_update,
             updater::install_portable_update,
+            native_stream::host::start_native_transmission,
+            native_stream::host::stop_native_transmission,
+            native_stream::host::push_native_signal,
+            native_stream::host::native_stream_stats,
             capture::list_capture_sources,
             capture::start_native_capture,
             capture::stop_native_capture,

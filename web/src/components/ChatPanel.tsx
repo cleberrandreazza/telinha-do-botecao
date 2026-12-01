@@ -78,6 +78,9 @@ interface ChatPanelProps {
   /** Oculta código e botão no Rich Presence. */
   hideDiscordActivity?: boolean;
   onHideDiscordActivity?: (hidden: boolean) => void;
+  /** Transmissão nativa (beta). Só o app desktop passa o callback. */
+  nativeStream?: boolean;
+  onNativeStream?: (enabled: boolean) => void;
   /** Discord elevado: oferece reiniciar o app pelo UAC. */
   discordAdminRestart?: boolean;
 }
@@ -113,6 +116,8 @@ export default function ChatPanel({
   onDismissDesktopHint,
   hideDiscordActivity = false,
   onHideDiscordActivity,
+  nativeStream = false,
+  onNativeStream,
   discordAdminRestart = false,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
@@ -257,6 +262,27 @@ export default function ChatPanel({
       {discordAdminRestart && (
         <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
           <DiscordAdminNotice />
+        </div>
+      )}
+      {onNativeStream && (
+        <div className="flex items-center justify-between gap-3 px-3.5 py-2 border-b border-[#1f222e] shrink-0">
+          <span className="text-[11px] leading-snug text-on-surface-variant" title="Ligada, o seletor transmite pela captura deste app. Desligada, continua o modo atual.">Transmissão nativa (beta)</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={nativeStream}
+            aria-label="Transmissão nativa (beta)"
+            onClick={() => onNativeStream(!nativeStream)}
+            className={`shrink-0 w-9 h-5 rounded-full transition-colors relative cursor-pointer ${
+              nativeStream ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 w-4 h-4 rounded-full transition-all ${
+                nativeStream ? 'left-[18px] bg-on-primary' : 'left-0.5 bg-outline'
+              }`}
+            />
+          </button>
         </div>
       )}
       {onHideDiscordActivity && (

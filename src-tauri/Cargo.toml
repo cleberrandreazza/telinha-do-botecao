@@ -32,16 +32,38 @@ base64 = "0.22"
 cpal = "0.15"
 sysinfo = "0.33"
 rfd = "0.15"
-windows-core = "0.61.2"
-windows = { version = "0.61.3", features = [
+parking_lot = "0.12.5"
+# Opus em Rust puro (BSD). O app não carrega as DLLs do FFmpeg.
+opus-pure = "0.2.6"
+hmac = "0.12"
+sha1 = "0.10"
+md-5 = "0.10"
+str0m = { version = "0.26.0", default-features = false, features = ["wincrypto"] }
+tungstenite = { version = "0.26", default-features = false, features = ["handshake", "native-tls"] }
+# 0.62, a mesma do windows-capture 2.0. A 0.61 do app não compartilha textura D3D11 com ele.
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media",
     "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
-    "Win32_System_IO",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_System_Performance",
     "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_System_Variant",

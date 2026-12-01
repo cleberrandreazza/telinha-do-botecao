@@ -107,8 +107,23 @@ export function retainClosedSender(
 
 const BANNED_KEY = /^(ip|address|ipaddress|relatedaddress|candidate|url|username|credential|password|token|authorization|cookie|cpf|nickname|sdp|peerid)$/i;
 const KEEP_IP_LOOKING = /^(version|useragent|name|reason|message|value|codec|protocol|route|selection|state|category|severity|label|id)$/i;
+const SKIP_REDACT = /^(version|useragent)$/i;
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const IPV6 = /^[0-9a-f:]+$/i;
+const EMBEDDED_IP = /(?:(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?|\[[0-9a-f:]+\](?::\d{1,5})?)/gi;
+
+/** Tira endereços de um texto que pode aparecer na tela ou no JSON. */
+export function redactAddresses(text: string): string {
+  return text
+    .replace(EMBEDDED_IP, (match, offset: number, source: string) => {
+      const before = offset > 0 ? source[offset - 1] : '';
+      const after = source[offset + match.length] ?? '';
+      if (/\d/.test(before) || /[\d.]/.test(after)) return match;
+      return '';
+    })
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
 
 export function parseBrowser(userAgent: string): BrowserInfo {
   const edge = userAgent.match(/Edg\/([\d.]+)/);
@@ -158,10 +173,110 @@ export interface HostDiagnosticsEnvelope {
    * [] quando nenhuma fechou. No máximo CLOSED_SENDER_LIMIT, da mais antiga à mais nova.
    */
   closedConnections: ClosedSenderConnection[];
+  /**
+   * Relatório do encode nativo. null no navegador, no caminho antigo e antes da primeira leitura.
+   * Não preenche connections nem nativePipeline.
+   */
+  nativeStream: NativeStreamReport | null;
+}
+
+export interface NativeStreamReport {
+  readAtMs: number | null;
+  encoder: string | null;
+  targetBps: number | null;
+  encodedBps: number | null;
+  encodedFps: number | null;
+  idr: {
+    conexao: number;
+    pli: number;
+    fir: number;
+    trocaBitrate: number;
+    espontaneo: number;
+    fila: number;
+  };
+  viewers: {
+    viewer: number;
+    queueMs: number | null;
+    rttMs: number | null;
+    loss: number | null;
+    ice: {
+      localCandidateType: string;
+      remoteCandidateType: string;
+      protocol: string;
+      localRelayed?: boolean | null;
+      remoteRelayed?: boolean | null;
+      route?: string | null;
+    } | null;
+  }[];
+  audio: {
+    opusFrames: number;
+    opusBytes: number;
+    packets: number;
+    rtpBytes: number;
+    droppedSamples: number;
+    silenceNoSource: number;
+    gap: number;
+    delayMs: number | null;
+  } | null;
+  /** `true` quando o STUN descobriu o caminho. O endereço não entra no relatório. */
+  srflx?: boolean | null;
+  srflxError?: string | null;
+  turnConfigured?: boolean | null;
+  turnActive?: boolean | null;
+  turnStatus?: string | null;
+  turnError?: string | null;
+}
+
+export function nativeStreamRows(report: NativeStreamReport | null): { label: string; value: string }[] {
+  if (!report) return [];
+  const bits = (bps: number | null) => (bps == null ? 'n/d' : `${(bps / 1_000_000).toFixed(2)} Mbps`);
+  const rows = [
+    { label: 'Encoder', value: report.encoder ?? 'n/d' },
+    { label: 'Bitrate alvo', value: bits(report.targetBps) },
+    { label: 'Bitrate codificado', value: bits(report.encodedBps) },
+    { label: 'FPS codificado', value: report.encodedFps == null ? 'n/d' : report.encodedFps.toFixed(1) },
+    {
+      label: 'IDR',
+      value: `conexão ${report.idr.conexao}, pli ${report.idr.pli}, fir ${report.idr.fir}, troca ${report.idr.trocaBitrate}, espontâneo ${report.idr.espontaneo}, fila ${report.idr.fila}`,
+    },
+  ];
+  for (const viewer of report.viewers) {
+    const ice = viewer.ice
+      ? `${viewer.ice.route ?? viewer.ice.localCandidateType}/${viewer.ice.remoteCandidateType} ${viewer.ice.protocol}`
+      : 'n/d';
+    rows.push({
+      label: `Espectador ${viewer.viewer}`,
+      value: `fila ${viewer.queueMs == null ? 'n/d' : `${viewer.queueMs} ms`}, RTT ${viewer.rttMs == null ? 'n/d' : `${Math.round(viewer.rttMs)} ms`}, perda ${viewer.loss == null ? 'n/d' : `${(viewer.loss * 100).toFixed(1)}%`}, ICE ${ice}`,
+    });
+  }
+  rows.push({
+    label: 'TURN',
+    value: report.turnStatus == null
+      ? 'n/d'
+      : redactAddresses(`${report.turnStatus}${report.turnConfigured ? ' configurado' : ''}${report.turnActive ? ' ativo' : ''}`),
+  });
+  rows.push({
+    label: 'srflx',
+    value: srflxStatus(report.srflx, report.srflxError),
+  });
+  rows.push({
+    label: 'Áudio',
+    value: report.audio
+      ? `${report.audio.packets} pacotes, atraso ${report.audio.delayMs == null ? 'n/d' : `${report.audio.delayMs.toFixed(1)} ms`}`
+      : 'n/d',
+  });
+  return rows;
 }
 
 export function sanitize<T>(value: T): T {
   return sanitizeValue(value) as T;
+}
+
+function srflxStatus(value: unknown, error: unknown): string {
+  if (value === true || (typeof value === 'string' && value.length > 0)) return 'disponível';
+  const detail = typeof error === 'string' ? redactAddresses(error) : '';
+  if (value === false) return detail || 'ausente';
+  return detail || 'n/d';
 }
 
 function sanitizeValue(value: unknown): unknown {
@@ -170,7 +285,16 @@ function sanitizeValue(value: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
       if (BANNED_KEY.test(key)) continue;
-      if (typeof inner === 'string' && !KEEP_IP_LOOKING.test(key) && (IPV4.test(inner) || (inner.includes(':') && IPV6.test(inner) && inner.length > 2))) {
+      if (typeof inner === 'string') {
+        const shown = SKIP_REDACT.test(key) ? inner : redactAddresses(inner);
+        if (!shown) continue;
+        const unbracketed = shown.startsWith('[') && shown.endsWith(']') ? shown.slice(1, -1) : shown;
+        const host = unbracketed.replace(/:\d{1,5}$/, '');
+        const looksLikeAddress = IPV4.test(shown)
+          || IPV4.test(host)
+          || (host.includes(':') && IPV6.test(host) && host.length > 2);
+        if (!KEEP_IP_LOOKING.test(key) && looksLikeAddress) continue;
+        out[key] = shown;
         continue;
       }
       out[key] = sanitizeValue(inner);
@@ -258,6 +382,7 @@ export function buildHostEnvelope(input: {
   appVersion?: string | null;
   nativePipeline?: NativePipelineStats | null;
   nativePipelineDelta?: NativePipelineDelta[] | null;
+  nativeStream?: NativeStreamReport | null;
 }): HostDiagnosticsEnvelope {
   const envelope: HostDiagnosticsEnvelope = {
     schemaVersion: DIAGNOSTICS_SCHEMA_VERSION,
@@ -269,6 +394,7 @@ export function buildHostEnvelope(input: {
     nativePipelineDelta: input.nativePipelineDelta === undefined ? readNativePipelineDelta() : input.nativePipelineDelta,
     connections: input.connections,
     closedConnections: input.closedConnections ?? [],
+    nativeStream: input.nativeStream ?? null,
   };
   return sanitize(envelope);
 }

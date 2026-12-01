@@ -1,5 +1,6 @@
 import { useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { getRelayTopology, subscribeRelayTopology } from '../lib/relayStatus';
+import { nativeStreamRows, type NativeStreamReport } from '../lib/diagnostics/export';
 import {
   diagnosisSummary,
   effectiveResolution,
@@ -36,6 +37,12 @@ interface StatsPanelProps {
   selectedConnectionId?: string | null;
   onSelectConnection?: (connectionId: string) => void;
   emptyHint?: string;
+  /** Caminho da captura no desktop: nativo ou o pipeline atual. */
+  captureLabel?: string | null;
+  /** Motivo técnico, só no diagnóstico. Não substitui métrica ausente. */
+  captureReason?: string | null;
+  /** Relatório do encode nativo. null antes da primeira leitura. */
+  nativeStream?: NativeStreamReport | null;
 }
 
 export default function StatsPanel({
@@ -50,6 +57,9 @@ export default function StatsPanel({
   selectedConnectionId,
   onSelectConnection,
   emptyHint,
+  captureLabel = null,
+  captureReason = null,
+  nativeStream = null,
 }: StatsPanelProps) {
   const [view, setView] = useState<'summary' | 'technical'>('summary');
   const panelRef = useRef<HTMLDivElement>(null);
@@ -150,6 +160,20 @@ export default function StatsPanel({
           ))}
         </select>
       )}
+
+      {captureLabel && (
+        <div className="flex flex-col gap-0.5">
+          <span className="font-semibold text-on-surface">{captureLabel}</span>
+          {captureReason && <span className="text-white/55 leading-snug">{captureReason}</span>}
+        </div>
+      )}
+
+      {nativeStreamRows(nativeStream).map((row) => (
+        <div key={row.label} className="flex flex-col gap-0.5">
+          <span className="text-white/45">{row.label}</span>
+          <span className="text-on-surface leading-snug">{row.value}</span>
+        </div>
+      ))}
 
       <div className="flex flex-col gap-0.5">
         <span className={`font-semibold ${stateClass(diagnosis?.state ?? 'INDETERMINADO')}`}>{summary}</span>

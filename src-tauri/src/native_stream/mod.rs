@@ -1,0 +1,32 @@
+//! Transmissão nativa, item 1 do plano de entrega (fase 3.4).
+//!
+//! Captura WGC, conversão NV12, NVENC direto ou Media Foundation, vários
+//! espectadores no str0m, política de bitrate, proteção de fila, áudio Opus
+//! e a sinalização da sala. O seletor do app, com a opção beta ligada, chama
+//! `host`. Sem FFmpeg e sem a página HTTP de teste.
+
+#![allow(dead_code)]
+
+mod audio;
+mod clock;
+mod convert;
+mod encode;
+mod encode_mf;
+mod encode_nvenc;
+pub(crate) mod host;
+mod loopback;
+mod opus;
+mod rate;
+mod schedule;
+mod session;
+mod signal;
+mod stats;
+mod stun;
+mod turn;
+mod usage;
+mod viewers;
+mod webrtc;
+
+pub(crate) use session::{
+    latest, mbps, mbps_i, print_wait_summary, sim, Session, FIRST_FRAME_WAIT, STOP,
+};
