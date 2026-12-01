@@ -7,6 +7,10 @@
 <style>
   body { margin: 0; background: #111; color: #ddd; font: 13px/1.4 ui-monospace, Consolas, monospace; }
   video { display: block; width: 100%; max-height: 80vh; background: #000; }
+  #decode { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 0; padding: 12px 16px; background: #2a2416; color: #ffe0a3; font-size: 22px; font-weight: 700; }
+  #decode b { font-size: 28px; }
+  #decode.ok { background: #14301c; color: #b6f5c8; }
+  #decode.stale { background: #5a1a1a; color: #ffd2d2; }
   #reason { margin: 0; padding: 12px 16px; background: #3a1d1d; color: #ffd2d2; white-space: pre-wrap; }
   #reason[hidden] { display: none; }
   #bar { display: flex; gap: 12px; align-items: center; padding: 8px 12px; }
@@ -17,6 +21,7 @@
 </head>
 <body>
 <video id="video" muted autoplay playsinline></video>
+<p id="decode"><span>framesDecoded <b>—</b></span><span>último quadro há <b>—</b> ms</span></p>
 <p id="reason" hidden></p>
 <div id="bar"><span id="state">parado</span><button id="sound" hidden>Ativar áudio</button><button id="connect">conectar</button></div>
 <div id="stats"></div>
@@ -24,12 +29,15 @@
 const video = document.getElementById('video');
 const state = document.getElementById('state');
 const reason = document.getElementById('reason');
+const decodeBox = document.getElementById('decode');
 const statsBox = document.getElementById('stats');
 const soundButton = document.getElementById('sound');
 let pc = null;
 let timer = null;
 let previous = null;
 let audioPrevious = null;
+let decodedCount = null;
+let decodedAt = 0;
 let failure = '';
 // Tracks remotas da conexão atual. O <video> recebe um MediaStream novo a cada track, com
 // todas juntas: o Chromium não toca uma track adicionada a uma stream que já está em srcObject.
@@ -106,6 +114,9 @@ async function connect(gesture) {
   }
   previous = null;
   audioPrevious = null;
+  decodedCount = null;
+  decodedAt = 0;
+  paintDecode();
   remoteTracks = [];
   playResult = 'pendente';
   failure = '';
@@ -141,6 +152,39 @@ async function connect(gesture) {
   await pc.setRemoteDescription({ type: 'answer', sdp: text });
   showLink();
   timer = setInterval(showStats, 1000);
+}
+
+function paintDecode() {
+  if (decodedCount === null) {
+    decodeBox.className = '';
+    decodeBox.innerHTML = '<span>framesDecoded <b>—</b></span><span>último quadro há <b>—</b> ms</span>';
+    return;
+  }
+  const age = decodedAt ? Math.round(performance.now() - decodedAt) : null;
+  decodeBox.className = age !== null && age > 500 ? 'stale' : 'ok';
+  const shown = age === null ? '—' : age;
+  decodeBox.innerHTML = `<span>framesDecoded <b>${decodedCount}</b></span><span>último quadro há <b>${shown}</b> ms</span>`;
+}
+
+async function pollDecode() {
+  if (!pc) {
+    paintDecode();
+    return;
+  }
+  const report = await pc.getStats();
+  let inbound = null;
+  report.forEach((item) => {
+    if (item.type === 'inbound-rtp' && item.kind === 'video') inbound = item;
+  });
+  if (!inbound || typeof inbound.framesDecoded !== 'number') {
+    paintDecode();
+    return;
+  }
+  if (decodedCount === null || inbound.framesDecoded !== decodedCount) {
+    decodedCount = inbound.framesDecoded;
+    decodedAt = performance.now();
+  }
+  paintDecode();
 }
 
 function row(name, value) {
@@ -263,6 +307,8 @@ function fail(error) {
 // O clique chama connect(true) de forma síncrona: o play() com som tem que ficar dentro do gesto.
 document.getElementById('connect').onclick = () => { connect(true).catch(fail); };
 connect(false).catch(fail);
+setInterval(() => { pollDecode().catch(() => {}); }, 250);
+setInterval(paintDecode, 200);
 </script>
 </body>
 </html>

@@ -109,6 +109,8 @@ A estimativa de banda do str0m (TWCC) fica ligada em cada espectador, pedindo at
 - **Queda por razão** (`motivo=queda`): o mínimo cru abaixo de 70% do bitrate em uso por 2 s seguidos.
 - **Queda por perda** (`motivo=perda`): algum espectador com perda de egresso acima de 2%.
 - **Queda por RTT** (`motivo=rtt`): algum espectador com RTT 50 ms acima do menor RTT visto desde a última troca.
+- **Teto pelo que sai** (`motivo=envio`): o alvo não passa de 90% da menor taxa que realmente saiu pelo socket nos últimos 2 s, mas só enquanto aquele espectador está com fila (o encoder entregou mais bytes do que saíram). Sem fila, a taxa enviada é a do próprio alvo e não serve de teto — senão cada corte puxaria o seguinte. O teto continua valendo por 2 s depois que a fila esvazia, para a subida não desfazer o corte na hora.
+- **Fila acima de 300 ms** (`motivo=fila`): na hora, o alvo vai para esse teto, o vídeo que esse espectador ainda não enviou é descartado e um IDR é pedido só para ele. Os outros não perdem a fila. O str0m 0.26 não esvazia a fila de envio em público; o descarte troca o SSRC dele (o mid fica) e o IDR reabre a imagem.
 
 `--bitrate-fixo N` (2–10 Mbps, só com `--etapa webrtc`) abre o encoder nesse alvo e não adapta. Serve para confirmar se as trocas (e os IDRs do FFmpeg) são a causa da queda de FPS em quem assiste.
 
@@ -170,8 +172,8 @@ A última linha mostra o SPS do primeiro IDR depois de a sala ficar ocupada, com
 
 A cada segundo, desde a primeira conexão, uma linha geral e uma por espectador:
 
-- `webrtc seg=` geral: `espectadores`, `quadros`, `bytes`, `codificado` (saída do encoder, sem RTP), `alvo`, `limitante` (o espectador do mínimo suavizado), `trocas_por_min`, `idr`, `idr_motivos` e `idr_pedidos` (pedidos de todos, antes da junção).
-- `webrtc seg= espectador=vN`: `estado`, `perfil`, `estimativa`, `enviado` (RTP de vídeo, RTX e áudio que o str0m mandou a ele), `nack` (pacotes de NACK), `nack_pedidos` (sequências pedidas), `retransmitidos`, `padding_rtx`, `pli`, `fir`, `perda` e `rtt` (do RTCP do navegador, pelo `PeerStats` do str0m), `idr_pedidos` e `idr_atendidos`.
+- `webrtc seg=` geral: `espectadores`, `quadros`, `bytes`, `codificado` (saída do encoder, sem RTP), `alvo`, `limitante` (o espectador do mínimo suavizado), `trocas_por_min`, `idr`, `idr_motivos`, `idr_pedidos` (pedidos de todos, antes da junção) e `acordou` (vezes que o laço de envio acordou naquele segundo).
+- `webrtc seg= espectador=vN`: `estado`, `perfil`, `estimativa`, `enviado` (RTP de vídeo, RTX e áudio que o str0m mandou a ele), `entregue` (bytes de mídia aceitos pelo `write`, sem RTP), `socket` (bytes que saíram no `send_to`), `fila_ms` (a diferença acumulada ÷ a taxa que saiu naquele segundo; cabeçalho e padding deixam o socket maior que o entregue quando a fila está vazia, e aí a conta fica em zero), `acordou`, `pacotes`, `por_despertar` (pacotes desse espectador ÷ despertares do laço), `nack` (pacotes de NACK), `nack_pedidos` (sequências pedidas), `retransmitidos`, `padding_rtx`, `pli`, `fir`, `perda` e `rtt` (do RTCP do navegador, pelo `PeerStats` do str0m), `idr_pedidos` e `idr_atendidos`.
 
 - CPU e upload na linha geral: `upload` é a soma do RTP de todos os espectadores (vídeo, RTX, padding e áudio, com cabeçalho), inclusive de quem saiu naquele segundo. `cpu_nucleo` e `cpu_maquina` vêm do `GetProcessTimes` (kernel + usuário) do próprio processo: 100% de `cpu_nucleo` é um núcleo cheio e pode passar disso; `cpu_maquina` é o mesmo dividido pelos núcleos lógicos. A medida cobre o processo inteiro (captura, conversão, encode, str0m e áudio), não a GPU, e começa na primeira conexão.
 

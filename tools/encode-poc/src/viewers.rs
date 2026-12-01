@@ -9,6 +9,9 @@ use crate::rate;
 pub const MAX_VIEWERS: usize = 4;
 /// Intervalo mínimo entre IDRs pedidos por PLI ou FIR (o de espectador novo não espera).
 pub const IDR_INTERVAL: Duration = Duration::from_secs(1);
+/// Quem entra numa sala ocupada fica fora do mínimo e da largada por este tempo,
+/// salvo perda acima de 2%. A fila conta desde o início.
+pub const JOIN_GRACE: Duration = Duration::from_secs(3);
 /// IDR pedido ao encoder que não chegou nesse tempo é pedido de novo.
 pub const IDR_RETRY: Duration = Duration::from_secs(1);
 
@@ -23,15 +26,19 @@ pub enum IdrReason {
     Fir,
     BitrateChange,
     Spontaneous,
+    /// A fila de envio desse espectador passou de 300 ms.
+    Fila,
 }
 
 impl IdrReason {
-    pub const ALL: [Self; 5] = [
+    pub const COUNT: usize = 6;
+    pub const ALL: [Self; Self::COUNT] = [
         Self::Connection,
         Self::Pli,
         Self::Fir,
         Self::BitrateChange,
         Self::Spontaneous,
+        Self::Fila,
     ];
 
     pub fn index(self) -> usize {
@@ -45,6 +52,7 @@ impl IdrReason {
             Self::Fir => "fir",
             Self::BitrateChange => "troca_bitrate",
             Self::Spontaneous => "espontaneo",
+            Self::Fila => "fila",
         }
     }
 }
@@ -59,6 +67,22 @@ pub struct ViewerEstimate {
     /// Fração de perda de egresso (0..=1). `None` antes do primeiro `PeerStats`.
     pub loss: Option<f32>,
     pub rtt: Option<Duration>,
+    /// Bytes que saíram pelo socket nos últimos 2 s. `None` com janela curta demais.
+    pub sent_bps: Option<i64>,
+    /// Bytes entregues ao str0m na mesma janela.
+    pub written_bps: Option<i64>,
+    /// Fila estimada: (entregue − socket) ÷ taxa enviada.
+    pub queue_ms: Option<u64>,
+    /// Entra no mínimo, na perda, no RTT e na largada. A fila vale mesmo com `false`.
+    pub in_policy: bool,
+}
+
+/// Quem entrou com a sala ocupada fica fora do mínimo e da largada nos primeiros 3 s.
+/// Perda acima de 2% antecipa a entrada. Quem abriu a sala (`late_join` falso) entra já.
+pub fn in_rate_policy(late_join: bool, connected_for: Duration, loss: Option<f32>) -> bool {
+    !late_join
+        || connected_for >= JOIN_GRACE
+        || loss.is_some_and(|loss| loss > rate::LOSS_LIMIT)
 }
 
 /// O espectador que limita: o de menor estimativa para o vídeo (estimativa menos o áudio
@@ -108,6 +132,12 @@ pub struct RateGovernor {
     fixed: Option<i64>,
     /// Espera entre subidas. 10 s no FFmpeg, 3 s no Media Foundation.
     rise_interval: Duration,
+    /// 90% da menor taxa enviada enquanto algum espectador esteve com fila.
+    send_ceiling: Option<i64>,
+    /// O teto continua valendo até aqui, mesmo depois que a fila esvazia.
+    ceiling_until: Option<Instant>,
+    /// Espectador cuja taxa enviada gerou o teto, e essa taxa.
+    ceiling_pipe: Option<(ViewerId, i64)>,
 }
 
 impl RateGovernor {
@@ -125,6 +155,9 @@ impl RateGovernor {
             rate_since: now,
             fixed,
             rise_interval: rate::RISE_INTERVAL,
+            send_ceiling: None,
+            ceiling_until: None,
+            ceiling_pipe: None,
         }
     }
 
@@ -169,14 +202,153 @@ impl RateGovernor {
         self.changes = 0;
         self.rises = 0;
         self.rate_since = now;
+        self.send_ceiling = None;
+        self.ceiling_until = None;
+        self.ceiling_pipe = None;
         (previous != next).then_some(previous)
+    }
+
+    /// Espectador novo, com a sala já ocupada: o alvo passa a ser o menor entre o
+    /// atual e a taxa que o laço já envia. A subida seguinte espera o intervalo.
+    pub fn join_sending(
+        &mut self,
+        send_bps: i64,
+        now: Instant,
+        limiting: ViewerId,
+    ) -> Option<RateDecision> {
+        if self.fixed.is_some() || send_bps <= 0 {
+            return None;
+        }
+        let next = self.applied_bps.min(rate::clamp_target(send_bps));
+        if next >= self.applied_bps {
+            return None;
+        }
+        self.applied_bps = next;
+        self.last_change = now;
+        self.below_since = None;
+        self.rtt_floor = None;
+        self.changes += 1;
+        self.limiting = Some(limiting);
+        Some(RateDecision {
+            bps: next,
+            reason: "largada",
+            estimate_bps: send_bps,
+            limiting,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn pin_applied(&mut self, bps: i64) {
+        self.applied_bps = bps;
+    }
+
+    /// Fila de um espectador: o alvo desce já para 90% do que está saindo, e o teto
+    /// segura a subida por 2 s. Com `--bitrate-fixo` não muda o alvo.
+    pub fn engage_ceiling(
+        &mut self,
+        ceiling: i64,
+        now: Instant,
+        limiting: ViewerId,
+        sent_bps: i64,
+        reason: &'static str,
+    ) -> Option<RateDecision> {
+        if self.fixed.is_some() {
+            return None;
+        }
+        self.send_ceiling = Some(ceiling);
+        self.ceiling_until = Some(now + rate::SEND_WINDOW);
+        self.ceiling_pipe = Some((limiting, sent_bps));
+        if self.applied_bps <= ceiling {
+            return None;
+        }
+        self.applied_bps = ceiling;
+        self.last_change = now;
+        self.below_since = None;
+        self.rtt_floor = None;
+        self.changes += 1;
+        self.limiting = Some(limiting);
+        Some(RateDecision {
+            bps: ceiling,
+            reason,
+            estimate_bps: sent_bps,
+            limiting,
+        })
+    }
+
+    fn refresh_send_ceiling(&mut self, viewers: &[ViewerEstimate], now: Instant) {
+        let mut slowest: Option<(ViewerId, i64)> = None;
+        for viewer in viewers {
+            let (Some(queue_ms), Some(sent), Some(written)) =
+                (viewer.queue_ms, viewer.sent_bps, viewer.written_bps)
+            else {
+                continue;
+            };
+            if queue_ms <= rate::QUEUE_CAP_MS || !rate::producing_faster(written, sent) {
+                continue;
+            }
+            slowest = Some(match slowest {
+                Some((id, best)) if (best, id) <= (sent, viewer.id) => (id, best),
+                _ => (viewer.id, sent),
+            });
+        }
+        if let Some((id, sent)) = slowest {
+            self.send_ceiling = Some(rate::send_ceiling(sent));
+            self.ceiling_until = Some(now + rate::SEND_WINDOW);
+            self.ceiling_pipe = Some((id, sent));
+        }
+    }
+
+    fn active_ceiling(&self, now: Instant) -> Option<i64> {
+        self.ceiling_until
+            .is_some_and(|until| now < until)
+            .then_some(self.send_ceiling)
+            .flatten()
+    }
+
+    /// Aplica `bps` se for menor que o teto da taxa enviada. `None` quando nada muda.
+    fn finish(
+        &mut self,
+        bps: i64,
+        reason: &'static str,
+        estimate_bps: i64,
+        limiting: ViewerId,
+        now: Instant,
+    ) -> Option<RateDecision> {
+        let ceiling = self.active_ceiling(now);
+        let (bps, reason, estimate_bps, limiting) = match ceiling {
+            Some(ceiling) if bps > ceiling => {
+                let (id, sent) = self.ceiling_pipe.unwrap_or((limiting, estimate_bps));
+                (ceiling, "envio", sent, id)
+            }
+            _ => (bps, reason, estimate_bps, limiting),
+        };
+        if bps == self.applied_bps {
+            return None;
+        }
+        self.applied_bps = bps;
+        self.last_change = now;
+        self.below_since = None;
+        self.rtt_floor = None;
+        self.changes += 1;
+        if reason == "subida" {
+            self.rises += 1;
+        }
+        self.limiting = Some(limiting);
+        Some(RateDecision {
+            bps,
+            reason,
+            estimate_bps,
+            limiting,
+        })
     }
 
     pub fn update(&mut self, viewers: &[ViewerEstimate], now: Instant) -> Option<RateDecision> {
         if self.fixed.is_some() {
-            self.limiting = limiting(viewers).map(|(id, _, _)| id);
+            self.limiting = limiting_in_policy(viewers);
             return None;
         }
+        // A fila de quem ainda não entrou na política também segura o alvo.
+        self.refresh_send_ceiling(viewers, now);
         let mut raw_min: Option<(ViewerId, i64, i64)> = None;
         let mut smoothed_min: Option<(ViewerId, i64, i64)> = None;
         let mut loss_high = false;
@@ -184,6 +356,9 @@ impl RateGovernor {
         let mut alive = Vec::with_capacity(viewers.len());
 
         for viewer in viewers {
+            if !viewer.in_policy {
+                continue;
+            }
             let Some(estimate) = viewer.estimate_bps else {
                 continue;
             };
@@ -240,9 +415,11 @@ impl RateGovernor {
         self.emas.retain(|(id, _)| alive.contains(id));
 
         let Some((raw_id, raw_video, raw_estimate)) = raw_min else {
-            self.limiting = None;
+            self.limiting = self.ceiling_pipe.map(|(id, _)| id);
             self.below_since = None;
-            return None;
+            let applied = self.applied_bps;
+            let (id, sent) = self.ceiling_pipe.unwrap_or((0, applied));
+            return self.finish(applied, "envio", sent, id, now);
         };
         let (smooth_id, smooth_video, smooth_estimate) =
             smoothed_min.expect("tem cru, tem suavizado");
@@ -268,28 +445,40 @@ impl RateGovernor {
             early_rise: self.rises == 0
                 && now.saturating_duration_since(self.rate_since) < rate::WARMUP,
             rise_interval: self.rise_interval,
-        })?;
-        self.applied_bps = change.bps();
-        self.last_change = now;
-        self.below_since = None;
-        self.rtt_floor = None;
-        self.changes += 1;
-        if matches!(change, rate::Change::Rise(_)) {
-            self.rises += 1;
-        }
-        let (limit_id, estimate) = if matches!(change, rate::Change::Rise(_)) {
-            (smooth_id, smooth_estimate)
+        });
+        let change = if matches!(change, Some(rate::Change::Rise(_)))
+            && viewers.iter().any(|viewer| {
+                viewer
+                    .queue_ms
+                    .is_some_and(|ms| ms > rate::QUEUE_RISE_BLOCK_MS)
+            })
+        {
+            None
         } else {
-            (raw_id, raw_estimate)
+            change
         };
-        self.limiting = Some(limit_id);
-        Some(RateDecision {
-            bps: change.bps(),
-            reason: change.name(),
-            estimate_bps: estimate,
-            limiting: limit_id,
-        })
+        let (bps, reason, estimate, limit_id) = match change {
+            Some(change) => {
+                let (limit_id, estimate) = if matches!(change, rate::Change::Rise(_)) {
+                    (smooth_id, smooth_estimate)
+                } else {
+                    (raw_id, raw_estimate)
+                };
+                (change.bps(), change.name(), estimate, limit_id)
+            }
+            None => (self.applied_bps, "envio", raw_estimate, raw_id),
+        };
+        self.finish(bps, reason, estimate, limit_id, now)
     }
+}
+
+fn limiting_in_policy(viewers: &[ViewerEstimate]) -> Option<ViewerId> {
+    let policy: Vec<ViewerEstimate> = viewers
+        .iter()
+        .copied()
+        .filter(|viewer| viewer.in_policy)
+        .collect();
+    limiting(&policy).map(|(id, _, _)| id)
 }
 
 /// O que um keyframe atendeu.
@@ -329,14 +518,26 @@ impl IdrGate {
         }
     }
 
+    /// Pedido que não espera o intervalo de 1 s. A fila descartou o IDR que já estava
+    /// na fila de envio, então o próximo tem de sair agora.
+    pub fn request_immediate(&mut self, viewer: ViewerId, reason: IdrReason) {
+        self.sent_at = None;
+        self.request(viewer, reason);
+    }
+
     /// Motivo do IDR a pedir ao encoder agora, se for a hora.
     pub fn poll(&mut self, now: Instant) -> Option<IdrReason> {
         if self.pending.is_empty() && self.in_flight.is_empty() {
             return None;
         }
-        if self
-            .sent_at
-            .is_some_and(|sent| now.saturating_duration_since(sent) < IDR_RETRY)
+        let fila = self
+            .pending
+            .iter()
+            .any(|(_, reason)| *reason == IdrReason::Fila);
+        if !fila
+            && self
+                .sent_at
+                .is_some_and(|sent| now.saturating_duration_since(sent) < IDR_RETRY)
         {
             return None;
         }
@@ -348,7 +549,7 @@ impl IdrGate {
         let interval_ok = self
             .last_key
             .is_none_or(|last| now.saturating_duration_since(last) >= IDR_INTERVAL);
-        if !new_viewer && !interval_ok {
+        if !fila && !new_viewer && !interval_ok {
             return None;
         }
         self.in_flight.append(&mut self.pending);
@@ -419,6 +620,10 @@ mod tests {
             audio_reserve_bps,
             loss: None,
             rtt: None,
+            sent_bps: None,
+            written_bps: None,
+            queue_ms: None,
+            in_policy: true,
         }
     }
 
@@ -724,5 +929,145 @@ mod tests {
         assert_eq!(gate.poll(at(start, 5_200)), Some(IdrReason::Connection));
         gate.clear();
         assert_eq!(gate.poll(at(start, 9_000)), None);
+    }
+
+    #[test]
+    fn a_stuck_queue_asks_for_an_idr_without_waiting() {
+        let start = Instant::now();
+        let mut gate = IdrGate::default();
+        gate.request(1, IdrReason::Connection);
+        assert!(gate.poll(start).is_some());
+        gate.on_keyframe(at(start, 20));
+        gate.request_immediate(2, IdrReason::Fila);
+        assert_eq!(gate.poll(at(start, 40)), Some(IdrReason::Fila));
+    }
+
+    #[test]
+    fn a_growing_queue_caps_the_target_at_ninety_percent_of_what_left() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        governor.pin_applied(9_500_000);
+        let mut slow = viewer(1, Some(11_500_000), 0);
+        slow.sent_bps = Some(7_500_000);
+        slow.written_bps = Some(9_500_000);
+        slow.queue_ms = Some(80);
+        let fast = viewer(2, Some(11_500_000), 0);
+        let capped = governor
+            .update(&[slow, fast], at(start, 100))
+            .expect("teto");
+        assert_eq!(capped.reason, "envio");
+        assert_eq!(capped.bps, rate::send_ceiling(7_500_000));
+        assert_eq!(capped.limiting, 1);
+        // A fila esvaziou, mas o teto segura a subida que a estimativa pediria.
+        let mut caught_up = viewer(1, Some(11_500_000), 0);
+        caught_up.sent_bps = Some(6_750_000);
+        caught_up.written_bps = Some(6_700_000);
+        caught_up.queue_ms = Some(0);
+        assert_eq!(
+            governor.update(&[caught_up, fast], at(start, 200)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_queue_above_100ms_blocks_the_rise_but_not_the_drop() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        let mut hot = viewer(1, Some(10 * MBPS), 0);
+        hot.queue_ms = Some(101);
+        assert_eq!(governor.update(&[hot], at(start, 100)), None);
+        assert_eq!(governor.applied_bps(), rate::START_BPS);
+        hot.queue_ms = Some(100);
+        let rise = governor
+            .update(&[hot], at(start, 200))
+            .expect("100 ms ainda deixa subir");
+        assert_eq!(rise.reason, "subida");
+
+        let mut governor = RateGovernor::new(start, None);
+        governor.pin_applied(8 * MBPS);
+        let mut slow = viewer(1, Some(2 * MBPS), 0);
+        slow.queue_ms = Some(250);
+        assert_eq!(governor.update(&[slow], at(start, 100)), None);
+        let drop = governor
+            .update(&[slow], at(start, 2_200))
+            .expect("fila alta não segura a queda");
+        assert_eq!(drop.reason, "queda");
+        assert_eq!(drop.bps, 2 * MBPS);
+    }
+
+    #[test]
+    fn a_new_viewer_starts_at_the_lower_of_target_and_send_rate() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        governor
+            .update(&[viewer(1, Some(10 * MBPS), 0)], at(start, 50))
+            .expect("primeira subida");
+        governor.pin_applied(10 * MBPS);
+        let join = governor
+            .join_sending(6_500_000, at(start, 100), 1)
+            .expect("largada");
+        assert_eq!((join.bps, join.reason, join.limiting), (6_500_000, "largada", 1));
+        assert_eq!(
+            governor.update(
+                &[viewer(1, Some(12 * MBPS), 0), viewer(2, Some(12 * MBPS), 0)],
+                at(start, 200),
+            ),
+            None,
+            "a subida seguinte espera o intervalo"
+        );
+        assert_eq!(governor.applied_bps(), 6_500_000);
+
+        assert!(governor.join_sending(9_000_000, at(start, 300), 2).is_none());
+        assert_eq!(governor.applied_bps(), 6_500_000);
+
+        let mut fixed = RateGovernor::new(start, Some(6 * MBPS));
+        assert!(fixed.join_sending(3 * MBPS, start, 1).is_none());
+        assert_eq!(fixed.applied_bps(), 6 * MBPS);
+    }
+
+    #[test]
+    fn a_late_join_stays_out_of_the_minimum_for_three_seconds_unless_loss_is_high() {
+        assert!(!in_rate_policy(true, Duration::from_millis(2_999), None));
+        assert!(!in_rate_policy(true, Duration::from_millis(2_999), Some(0.02)));
+        assert!(in_rate_policy(true, Duration::from_millis(2_999), Some(0.021)));
+        assert!(in_rate_policy(true, JOIN_GRACE, None));
+        assert!(in_rate_policy(false, Duration::ZERO, None));
+
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        let settled = viewer(1, Some(9 * MBPS), 0);
+        let mut fresh = viewer(2, Some(500_000), 0);
+        fresh.in_policy = false;
+        let rise = governor
+            .update(&[settled, fresh], at(start, 100))
+            .expect("o mínimo é quem já está na sala");
+        assert_eq!((rise.limiting, rise.bps), (1, rate::rise_target(9 * MBPS)));
+
+        fresh.in_policy = true;
+        assert_eq!(governor.update(&[settled, fresh], at(start, 200)), None);
+        let drop = governor
+            .update(&[settled, fresh], at(start, 2_300))
+            .expect("depois dos 3 s a estimativa baixa entra no mínimo");
+        assert_eq!(drop.reason, "queda");
+        assert_eq!(drop.limiting, 2);
+        assert_eq!(drop.bps, rate::MIN_BPS);
+    }
+
+    #[test]
+    fn a_late_join_queue_blocks_the_rise_before_they_enter_the_minimum() {
+        let start = Instant::now();
+        let mut governor = RateGovernor::new(start, None);
+        let settled = viewer(1, Some(9 * MBPS), 0);
+        let mut fresh = viewer(2, Some(9 * MBPS), 0);
+        fresh.in_policy = false;
+        fresh.queue_ms = Some(150);
+        assert_eq!(governor.update(&[settled, fresh], at(start, 100)), None);
+        assert_eq!(governor.applied_bps(), rate::START_BPS);
+        fresh.queue_ms = Some(0);
+        let rise = governor
+            .update(&[settled, fresh], at(start, 200))
+            .expect("sem fila, a subida segue quem já está na política");
+        assert_eq!(rise.limiting, 1);
+        assert_eq!(rise.reason, "subida");
     }
 }

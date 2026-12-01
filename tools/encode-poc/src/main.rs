@@ -11,6 +11,8 @@ mod loopback;
 mod opus;
 mod rate;
 mod schedule;
+mod signal;
+mod stun;
 mod usage;
 mod viewers;
 mod webrtc;
@@ -184,6 +186,7 @@ fn run() -> Result<(), String> {
         match config.stage {
             Stage::Full => OUTPUT,
             Stage::WebRtc => "navegador",
+            Stage::Sala => "sala",
             Stage::Capture | Stage::Convert => "nenhuma",
         },
         target.describe(),
@@ -209,7 +212,7 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let wake = (config.stage == Stage::WebRtc).then(mpsc::channel::<webrtc::Wake>);
+    let wake = config.stage.media().then(mpsc::channel::<webrtc::Wake>);
     let session = Arc::new(Session {
         stage: config.stage,
         capture_mode: config.capture_mode,
@@ -418,7 +421,7 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             .timestamp()
             .map(|span| span.Duration)
             .unwrap_or_else(|_| clock::qpc_now_100ns());
-        if self.seq == 0 && self.session.stage == Stage::WebRtc {
+        if self.seq == 0 && self.session.stage.media() {
             clock::report_scale("video", capture_100ns);
         }
         let converted = if like_app {
@@ -652,7 +655,7 @@ fn encode_loop(
     wake: Option<(mpsc::Sender<webrtc::Wake>, mpsc::Receiver<webrtc::Wake>)>,
 ) -> Result<(), String> {
     let gpu = wait_gpu(&session)?;
-    if config.stage == Stage::WebRtc {
+    if config.stage.media() {
         let gpu = gpu.ok_or_else(|| "o encode precisa do Gpu, que não foi criado".to_string())?;
         let (sender, receiver) =
             wake.ok_or_else(|| "a etapa webrtc precisa do canal de quadros".to_string())?;

@@ -41,6 +41,16 @@ pub const RTT_RISE: Duration = Duration::from_millis(50);
 pub const MIN_CHANGE_RATIO: f64 = 0.15;
 /// Nos primeiros 20 s de uma sala, a primeira subida não espera o intervalo.
 pub const WARMUP: Duration = Duration::from_secs(20);
+/// O alvo não passa desta fração da menor taxa que realmente saiu pelo socket.
+pub const SEND_CAP_FRACTION: f64 = 0.90;
+/// Janela da taxa enviada e o tempo que o teto continua valendo depois que a fila esvazia.
+pub const SEND_WINDOW: Duration = Duration::from_secs(2);
+/// Fila a partir da qual a taxa enviada limita o alvo.
+pub const QUEUE_CAP_MS: u64 = 50;
+/// Fila a partir da qual nenhuma subida sai. Qualquer espectador acima disto segura o alvo.
+pub const QUEUE_RISE_BLOCK_MS: u64 = 100;
+/// Fila a partir da qual o vídeo daquele espectador é descartado e o próximo IDR é pedido.
+pub const QUEUE_HARD_MS: u64 = 300;
 
 /// Banda que o áudio tira da estimativa do str0m, que mede a conexão toda: o bitrate do
 /// Opus mais a folga dos cabeçalhos. O vídeo recebe o resto.
@@ -81,6 +91,36 @@ impl Change {
 /// A estimativa presa entre 2 e 10 Mbps.
 pub fn clamp_target(estimate_bps: i64) -> i64 {
     estimate_bps.clamp(MIN_BPS, MAX_BPS)
+}
+
+/// 90% da taxa que saiu pelo socket, presa em 2–10 Mbps.
+pub fn send_ceiling(sent_bps: i64) -> i64 {
+    if sent_bps <= 0 {
+        return MIN_BPS;
+    }
+    let ceiling = ((sent_bps as f64) * SEND_CAP_FRACTION).round() as i64;
+    clamp_target(ceiling)
+}
+
+/// O encoder está entregando mais bytes do que saem pelo socket.
+///
+/// O socket leva cabeçalho RTP/SRTP (e padding) em cima do payload. Quando o laço
+/// acompanha, `sent` fica acima de `written`. `written > sent` é fila de verdade.
+pub fn producing_faster(written_bps: i64, sent_bps: i64) -> bool {
+    sent_bps > 0 && written_bps > sent_bps
+}
+
+/// Atraso da fila: bytes ainda não enviados ÷ taxa que está saindo, em ms.
+pub fn queue_delay_ms(backlog_bytes: u64, sent_bps: i64) -> Option<u64> {
+    if sent_bps <= 0 {
+        return None;
+    }
+    Some((backlog_bytes as u128 * 8 * 1000 / sent_bps as u128) as u64)
+}
+
+/// Fila crescendo além de 300 ms: o espectador está acumulando vídeo, não só um quadro grande.
+pub fn queue_is_stuck(queue_ms: u64, written_bps: i64, sent_bps: i64) -> bool {
+    queue_ms > QUEUE_HARD_MS && producing_faster(written_bps, sent_bps)
 }
 
 /// Um passo da EMA com constante de tempo `EMA_TAU`. O primeiro valor é a própria amostra.
@@ -419,6 +459,18 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn send_ceiling_is_ninety_percent_and_a_stuck_queue_needs_a_real_deficit() {
+        assert_eq!(send_ceiling(7_500_000), 6_750_000);
+        assert_eq!(send_ceiling(12 * MBPS), MAX_BPS);
+        assert_eq!(send_ceiling(1_000_000), MIN_BPS);
+        assert_eq!(queue_delay_ms(168_750, 7_500_000), Some(180));
+        assert!(queue_is_stuck(301, 9_500_000, 7_500_000));
+        assert!(!queue_is_stuck(301, 7_000_000, 7_500_000));
+        assert!(!queue_is_stuck(200, 9_500_000, 7_500_000));
+        assert!(!producing_faster(12 * MBPS, 13 * MBPS));
     }
 
     #[test]

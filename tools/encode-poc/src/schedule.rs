@@ -30,6 +30,8 @@ pub enum Stage {
     Full,
     /// Captura, converte e codifica só quadro novo; envia pelo str0m a um navegador.
     WebRtc,
+    /// Igual à etapa webrtc, numa sala real da Telinha. O espectador é o site.
+    Sala,
 }
 
 impl Stage {
@@ -39,8 +41,9 @@ impl Stage {
             "conversao" => Ok(Self::Convert),
             "completo" => Ok(Self::Full),
             "webrtc" => Ok(Self::WebRtc),
+            "sala" => Ok(Self::Sala),
             other => Err(format!(
-                "--etapa aceita captura, conversao, completo ou webrtc, recebeu {other}"
+                "--etapa aceita captura, conversao, completo, webrtc ou sala, recebeu {other}"
             )),
         }
     }
@@ -51,12 +54,21 @@ impl Stage {
             Self::Convert => "conversao",
             Self::Full => "completo",
             Self::WebRtc => "webrtc",
+            Self::Sala => "sala",
         }
+    }
+
+    /// Encode ao vivo pelo str0m: a página local ou a sala da Telinha.
+    pub fn media(self) -> bool {
+        matches!(self, Self::WebRtc | Self::Sala)
     }
 }
 
 /// Porta HTTP padrão da etapa `webrtc`.
 pub const DEFAULT_PORT: u16 = 8080;
+
+/// Sinalização da etapa `sala`: o mesmo Render que a Vercel usa.
+pub const DEFAULT_SIGNAL: &str = "wss://telinha-do-botecao.onrender.com";
 
 /// Bitrate padrão do Opus em kbps: o teto da Telinha (`maxaveragebitrate=192000`).
 pub const DEFAULT_AUDIO_KBPS: u32 = 192;
@@ -125,8 +137,10 @@ pub struct RunConfig {
     /// Bitrate do Opus em kbps (`--audio-kbps`). Só vale com `--audio`.
     pub audio_kbps: u32,
     /// `--bitrate-fixo N`: desliga a adaptação e fixa o alvo do encoder (Mbps → bps).
-    /// Só vale com `--etapa webrtc`.
+    /// Só vale com `--etapa webrtc` ou `--etapa sala`.
     pub fixed_bitrate_bps: Option<i64>,
+    /// `--sinal` da etapa `sala`. O padrão é o Render da produção.
+    pub signal: String,
     /// Quem comprime o vídeo. O áudio e a sinalização não mudam.
     pub encoder: VideoEncoderKind,
     /// `--mft-indice`. `None` escolhe o MFT da GPU que captura.
@@ -254,6 +268,7 @@ impl Default for RunConfig {
             bitrate_switch_test: false,
             mft_mode: None,
             test_content: TestContent::Detalhe,
+            signal: DEFAULT_SIGNAL.to_string(),
         }
     }
 }
@@ -324,6 +339,7 @@ where
     let mut fixed_given = false;
     let mut mft_mode_given = false;
     let mut content_given = false;
+    let mut signal_given = false;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_ref() {
@@ -388,6 +404,10 @@ where
             "--etapa" => {
                 config.stage = Stage::parse(&next_value(&mut args, "--etapa")?)?;
             }
+            "--sinal" => {
+                config.signal = next_value(&mut args, "--sinal")?;
+                signal_given = true;
+            }
             "--janela" => {
                 let title = next_value(&mut args, "--janela")?;
                 if title.trim().is_empty() {
@@ -399,7 +419,7 @@ where
             "--sem-gpu-extra" => no_extra_gpu = true,
             other => {
                 return Err(format!(
-                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc, --porta N, --audio sistema, --audio-kbps N, --bitrate-fixo N, --encoder auto|ffmpeg|mf|nvenc, --mft-listar, --mft-indice N, --mft-modo N, --teste-troca-bitrate, --teste-conteudo detalhe|facil, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
+                    "argumento desconhecido: {other}. Use --segundos N, --vbv-ms N, --etapa captura|conversao|completo|webrtc|sala, --porta N, --sinal URL, --audio sistema, --audio-kbps N, --bitrate-fixo N, --encoder auto|ffmpeg|mf|nvenc, --mft-listar, --mft-indice N, --mft-modo N, --teste-troca-bitrate, --teste-conteudo detalhe|facil, --janela \"trecho\", --captura-igual-ao-app e --sem-gpu-extra."
                 ));
             }
         }
@@ -407,30 +427,36 @@ where
     if port_given && config.stage != Stage::WebRtc {
         return Err("--porta só vale com --etapa webrtc".into());
     }
-    if config.audio.is_some() && config.stage != Stage::WebRtc {
-        return Err("--audio só vale com --etapa webrtc".into());
+    if signal_given && config.stage != Stage::Sala {
+        return Err("--sinal só vale com --etapa sala".into());
+    }
+    if config.stage == Stage::Sala {
+        crate::signal::validate_signal_url(&config.signal)?;
+    }
+    if config.audio.is_some() && !config.stage.media() {
+        return Err("--audio só vale com --etapa webrtc ou sala".into());
     }
     if audio_kbps_given && config.audio.is_none() {
         return Err("--audio-kbps só vale com --audio sistema".into());
     }
-    if fixed_given && config.stage != Stage::WebRtc {
-        return Err("--bitrate-fixo só vale com --etapa webrtc".into());
+    if fixed_given && !config.stage.media() {
+        return Err("--bitrate-fixo só vale com --etapa webrtc ou sala".into());
     }
     if config.mft_index.is_some() && config.encoder != VideoEncoderKind::Mf && !config.mft_list {
         return Err("--mft-indice só vale com --encoder mf".into());
     }
     if config.encoder == VideoEncoderKind::Mf
-        && config.stage != Stage::WebRtc
+        && !config.stage.media()
         && !config.bitrate_switch_test
         && !config.mft_list
     {
-        return Err("--encoder mf vale na etapa webrtc ou com --teste-troca-bitrate".into());
+        return Err("--encoder mf vale na etapa webrtc, na etapa sala ou com --teste-troca-bitrate".into());
     }
     if config.encoder == VideoEncoderKind::Nvenc
-        && config.stage != Stage::WebRtc
+        && !config.stage.media()
         && !config.bitrate_switch_test
     {
-        return Err("--encoder nvenc vale na etapa webrtc ou com --teste-troca-bitrate".into());
+        return Err("--encoder nvenc vale na etapa webrtc, na etapa sala ou com --teste-troca-bitrate".into());
     }
     if mft_mode_given && (config.encoder != VideoEncoderKind::Mf || !config.bitrate_switch_test) {
         return Err("--mft-modo só vale com --teste-troca-bitrate --encoder mf".into());
@@ -498,39 +524,42 @@ fn parse_port(value: String) -> Result<u16, String> {
 }
 
 pub fn help_text() -> &'static str {
-    "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo|webrtc]\n\
-     \x20          [--porta N] [--audio sistema [--audio-kbps N]] [--bitrate-fixo N]\n\
+    "encode-poc [--segundos N] [--vbv-ms N] [--etapa captura|conversao|completo|webrtc|sala]\n\
+     \x20          [--porta N] [--sinal URL] [--audio sistema [--audio-kbps N]] [--bitrate-fixo N]\n\
      \x20          [--encoder auto|ffmpeg|mf|nvenc] [--mft-listar] [--mft-indice N] [--mft-modo N]\n\
      \x20          [--teste-troca-bitrate] [--teste-conteudo detalhe|facil]\n\
      \x20          [--janela \"trecho\"] [--captura-igual-ao-app | --sem-gpu-extra]\n\
      \n\
      Grava saida.h264 a partir do monitor primário (ou da janela de --janela).\n\
      --segundos N   duração a partir do primeiro quadro (padrão 30). O ciclo de fronteiras se repete.\n\
-                    Na etapa webrtc, conta a partir do primeiro espectador; sem ele, roda até o Ctrl+C.\n\
+                    Nas etapas webrtc e sala, conta a partir do primeiro espectador; sem ele, roda até o Ctrl+C.\n\
      --vbv-ms N      buffer VBV em milissegundos (padrão 1000).\n\
      --etapa E      captura: só recebe os quadros do WGC. conversao: converte para NV12 e descarta.\n\
                     completo: converte, codifica e grava (padrão). Só o completo grava arquivo.\n\
                     webrtc: codifica só quadro novo e envia pelo str0m para um navegador.\n\
+                    sala: o mesmo envio, numa sala real da Telinha. O espectador é o site.\n\
      --porta N      só com --etapa webrtc. Porta HTTP da página, em 127.0.0.1 e no IP da rede\n\
                     local (padrão 8080).\n\
+     --sinal URL    só com --etapa sala. WebSocket de sinalização (padrão\n\
+                    wss://telinha-do-botecao.onrender.com). Imprime o link do site.\n\
      --audio sistema\n\
-                    só com --etapa webrtc. Envia o áudio do dispositivo de saída padrão do Windows\n\
+                    só com --etapa webrtc ou sala. Envia o áudio do dispositivo de saída padrão do Windows\n\
                     (loopback, f32 48 kHz estéreo) como Opus (192 kbps por padrão). Sem a opção,\n\
                     só vídeo.\n\
      --audio-kbps N\n\
                     só com --audio. Bitrate do Opus em kbps (6 a 510, padrão 192), para testes A/B.\n\
                     O vídeo desconta esse valor mais uma folga de 2 kbps da estimativa de banda.\n\
      --bitrate-fixo N\n\
-                    só com --etapa webrtc. Desliga a adaptação e fixa o alvo do encoder em N Mbps\n\
+                    só com --etapa webrtc ou sala. Desliga a adaptação e fixa o alvo do encoder em N Mbps\n\
                     (2 a 10). Serve para medir se as trocas de bitrate (e os IDRs do FFmpeg) são a\n\
                     causa da queda de FPS em quem assiste.\n\
      --encoder auto|ffmpeg|mf|nvenc\n\
-                    quem comprime o vídeo na etapa webrtc. O padrão é auto: NVENC direto se o\n\
+                    quem comprime o vídeo nas etapas webrtc e sala. O padrão é auto: NVENC direto se o\n\
                     adaptador da captura for NVIDIA e a nvEncodeAPI64.dll abrir; Media Foundation\n\
                     nos outros casos (AMD em PeakConstrainedVBR). ffmpeg só quando pedido. mf abre\n\
                     um MFT H.264 de hardware na GPU da captura; no webrtc, NVIDIA abre em CBR.\n\
                     nvenc chama a API do NVENC direto, sem FFmpeg, em VBR com teto. Só NVIDIA.\n\
-                    mf e nvenc só na etapa webrtc ou com --teste-troca-bitrate. Nas outras etapas\n\
+                    mf e nvenc só nas etapas webrtc e sala, ou com --teste-troca-bitrate. Nas outras etapas\n\
                     o encode continua no FFmpeg.\n\
      --mft-listar   lista os MFTs H.264 de hardware (nome, fabricante, LUID e adaptador) e sai.\n\
      --mft-indice N só com --encoder mf. Força o MFT N da lista, mesmo que a GPU não seja a da\n\
@@ -1287,5 +1316,36 @@ mod tests {
         }
         assert!(run(&["--audio", "sistema"]).is_err());
         assert!(help_text().contains("--audio sistema"));
+    }
+
+    #[test]
+    fn sala_uses_the_render_socket_and_keeps_the_webrtc_encoder_flags() {
+        let config = run(&["--etapa", "sala"]).unwrap();
+        assert_eq!(config.stage, Stage::Sala);
+        assert_eq!(config.stage.name(), "sala");
+        assert!(config.stage.media());
+        assert_eq!(config.signal, DEFAULT_SIGNAL);
+        let config = run(&[
+            "--etapa",
+            "sala",
+            "--sinal",
+            "ws://127.0.0.1:4000",
+            "--audio",
+            "sistema",
+            "--encoder",
+            "nvenc",
+            "--bitrate-fixo",
+            "4",
+        ])
+        .unwrap();
+        assert_eq!(config.signal, "ws://127.0.0.1:4000");
+        assert_eq!(config.encoder, VideoEncoderKind::Nvenc);
+        assert_eq!(config.fixed_bitrate_bps, Some(4_000_000));
+        assert!(config.audio.is_some());
+        assert!(run(&["--etapa", "sala", "--porta", "9000"]).is_err());
+        assert!(run(&["--etapa", "webrtc", "--sinal", "wss://exemplo"]).is_err());
+        assert!(run(&["--etapa", "sala", "--sinal", "https://exemplo"]).is_err());
+        assert!(help_text().contains("--sinal"));
+        assert!(help_text().contains("sala"));
     }
 }
