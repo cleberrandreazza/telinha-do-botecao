@@ -720,6 +720,20 @@ Pilha P2P da Holepunch (a mesma do Keet) para achar e conectar computadores sem 
   **Conclusão:** o **Media Foundation** troca o bitrate sem keyframe na NVIDIA e na AMD, já vem no Windows e dispensa as DLLs do FFmpeg (e o instalador por causa delas). Passa a ser o encoder preferido da fase 3; o FFmpeg fica como alternativa. Falta conferir no NVIDIA MFT o modo de controle de taxa, a baixa latência e o tamanho do quadro repetido, e testar Intel (QuickSync MFT). O encode na GPU integrada AMD vira otimização opcional, não requisito. Para quando for feito: (a) capturar com o WGC num device criado na GPU integrada (o Windows copia entre as GPUs, como em notebook híbrido; exige fork do `windows-capture` ou WGC direto pela crate `windows`, porque o `create_d3d_device()` do crate não deixa escolher o adaptador) é o melhor a longo prazo; (b) cópia do NV12 pela CPU (~3,1 MB por quadro em 1080p, ~93 MB/s a 30 FPS) só se compensar na medição; (c) recurso compartilhado entre adaptadores não serve entre fabricantes diferentes em D3D11.
 - [ ] Nível H.264 no SDP: o navegador oferece `64001f` (nível 3.1) e o encoder escreve nível 4.0 no SPS para 1080p. O Chromium decodifica; conferir Safari e Android antes da troca no app.
 
+### 3.4 Plano de entrega: transmissão nativa como beta no app (a partir de 01/12)
+
+A prova de conceito (`tools/encode-poc`) provou todos os objetivos da fase 3 (ver Medições, 30/11 e 01/12). Entrega no app desktop em etapas, uma por vez no Cursor, sem quebrar o pipeline atual nem a web:
+
+1. [ ] **Mover o código** da prova de conceito para `src-tauri` como módulo `native_stream` (captura, conversão, encoders, `str0m`, áudio, sinalização da sala), compilado mas desligado.
+2. [ ] **Opção "Transmissão nativa (beta)"** nas configurações, desligada por padrão, só no desktop (`isTauriDesktop()`); a web não muda.
+3. [ ] **Seletor de tela e janela** com a captura nativa e áudio por janela (o `loopback.rs` já faz o loopback por processo).
+4. [ ] **Encoder escolhido sozinho, sem opção para o usuário:** NVENC direto se a GPU da captura for NVIDIA e a `nvEncodeAPI64.dll` abrir; Media Foundation (MFT de hardware do mesmo adaptador) para AMD e Intel; se nada servir, **volta sozinho para o pipeline atual** (WebView2/VP9) e avisa no diagnóstico. O usuário só vê "transmissão nativa ativa" ou "modo compatível".
+5. [ ] **Taxa de quadros travada em 30 FPS** na transmissão nativa (a opção de 60 FPS fica desabilitada até a fase 4).
+6. [ ] **Mensagens da sala:** chat (necessário) e `peer-telemetry`; `relay-plan`, canal `telinha-relay` e `relay-fanout` ficam para a fase 3b (o host nativo recusa ser relay e não é colocado atrás de um).
+7. [ ] **Relatório `telinha-stats` do lado Rust** com os mesmos campos do relatório atual (encoder, bitrate, fila, IDR por motivo, par ICE, áudio), seguindo `docs/diagnostics.md`.
+8. [ ] **Pendências da prova de conceito:** ler o `pu64QPCPosition` direto do WASAPI (hoje vem do `Debug` do `cpal`); pausa longa como `silencio_sem_fonte`; regra de largada ignorando o recém-chegado por ~3 s; saída por TURN para quem bloqueia UDP (Brave, redes corporativas); tirar o FFmpeg do caminho padrão.
+9. [ ] **Release beta** e teste com pessoas de fora da rede antes de virar padrão.
+
 ### 3.3 Depois
 
 - [ ] **H.265 (HEVC) por hardware:** o Safari do iPhone já oferece H.265 no WebRTC (teste de 30/11) e o NVENC codifica HEVC. Melhor imagem com o mesmo bitrate para quem assiste em aparelho compatível; negociar por espectador, com H.264 como base.
@@ -755,6 +769,17 @@ Em qualquer caminho:
 **Critério de saída:** com 6 espectadores desktop, o host envia no máximo 2 fluxos, quem está atrás do relay vê imagem sem conexão direta com o host, e o atraso extra por salto fica abaixo de ~100 ms.
 
 ## Fase 4: liberar 60 FPS (2 a 3 semanas, depois da fase 3)
+
+**Objetivo (decidido em 01/12):** 60 FPS **automático**, sem o usuário precisar escolher. A transmissão começa em 30 e sobe sozinha até o teto de 60 quando todos os sinais permitem, descendo na hora quando algum piora. Com a transmissão nativa, os sinais passam a vir do Rust:
+
+- **Quem transmite:** atraso do encoder, fila de envio, quadros que o WGC entrega e o custo na GPU (tempo de GPU por quadro do processo, contadores "GPU Engine" do Windows). Se subir o FPS pesar no jogo, não sobe.
+- **Rede:** a menor estimativa entre os espectadores precisa caber o bitrate de 60 FPS com a mesma qualidade (~1,3–1,5× o de 30), com perda e RTT estáveis.
+- **Quem assiste:** FPS decodificado e quadros descartados vindos do relatório do espectador; um celular fraco não pode receber 60 se não decodifica.
+- **Degraus com histerese:** 30 → 40 → 48 → 60, alguns segundos estáveis em cada um antes de subir; queda imediata para o degrau anterior; espera crescente antes de tentar de novo. O `MinimumUpdateInterval` do WGC e o FPS do NVENC/MFT mudam ao vivo, sem reabrir nada.
+- **Mais tarde:** com simulcast (fase 5), cada espectador recebe o FPS que aguenta; e um modo por tipo de conteúdo (jogo rápido prefere FPS, conteúdo parado prefere resolução).
+
+O controlador abaixo, pensado para o pipeline WebView2, vale como ponto de partida:
+
 
 - [ ] FPS ajustável em tempo real no Rust (atômico no lugar do `frame_budget` fixo do `boot_capture`).
 - [ ] Bitrate por resolução e FPS (ex.: 1080p60 com 12 a 14 Mbps).
