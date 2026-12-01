@@ -268,6 +268,13 @@ FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 F
 - **Para quem assiste (iPhone):** imagem e áudio bons, mas **queda de FPS e atraso que cresce com o tempo**.
 - **Causa provável no log:** o alvo subiu para 9,5 Mbps (estimativas de ~11,5 por espectador, perda 0, RTT 0–2 ms), mas o enviado por espectador ficou parado em ~7,5 Mbps e o upload total em ~23 Mbps. O encoder produz mais do que o laço de envio consegue mandar; a fila cresce e o atraso aumenta sem parar. A CPU do processo está baixa (~8% de um núcleo), então o gargalo parece ser o ritmo do laço do `str0m` (despertar com granularidade grossa no Windows, um laço para todos os espectadores), não falta de CPU. Correções: medir a fila do pacer, laço de envio preciso (ou um por espectador), e nunca deixar o alvo passar do que realmente sai.
 
+### 01/12 · NVENC direto com laço de envio preciso e proteção contra fila (Delta Force, limite 120)
+
+- **Atraso resolvido:** com `timeBeginPeriod(1)` e o laço acordando no menor timeout do `str0m`, o envio acompanha o encoder: 10–12 Mbps por espectador com `fila_ms=0` (antes travava em ~7,5 e a fila crescia sem parar).
+- **Rodada com Chrome + iPhone (120 s):** 1% low 80,3, alvo estável em 10 Mbps, nenhuma fila; a aba do Chrome decodificando (4067 quadros, "último quadro há 0 ms", buffer 11 ms).
+- Rodada "só iPhone" inválida: houve reconexões e interação com o PC durante a captura (1% low 19,6). Repetir sem tocar no PC.
+- A regra de largada derruba o alvo de todos para ~2 Mbps por alguns segundos quando alguém entra (a estimativa inicial do novo espectador é baixa). Ajustar: ignorar o recém-chegado por ~3 s, como já previsto, em vez de baixar a sala inteira.
+
 ### 30/11 · prova de conceito com 1, 2 e 3 espectadores (um encode só), Superposition 1080p, limite 120, GPU em "desempenho máximo"
 
 | Fase | 1% low | GPU por quadro | Clock | CPU do `encode-poc` | Upload total |
