@@ -27,7 +27,7 @@ As fases mantêm os nomes; as seções abaixo seguem esta ordem.
 
 ### Sprint 1: esta semana (estancar o que piora a live)
 
-0. **Branch `fix/captura-carga`: concluída e publicada na v0.1.8** (captura, ABR, relatório e interface ociosa; capturar sem espectador caiu de −21% para ~−2% de FPS no jogo). Pendências que seguiram para a `main`: folgar o ritmo com espectadores (26–27 → 30 FPS reais) e os ajustes de "depois do merge" (3 buffers, escala melhor no ultrawide, robô saindo da sala antes de fechar). Licença decidida (MIT). Próximo: a prova de conceito da fase 3 (ver 3.1).
+0. **Branch `fix/captura-carga`: concluída e publicada na v0.1.8** (captura, ABR, relatório e interface ociosa; capturar sem espectador caiu de −21% para ~−2% de FPS no jogo). Pendências que seguiram para a `main`: folgar o ritmo com espectadores (26–27 → 30 FPS reais) e os ajustes de "depois do merge" (3 buffers, escala melhor no ultrawide, robô saindo da sala antes de fechar). Licença decidida (MIT). Próximo: a prova de conceito da fase 3 já roda e supera a Telinha no Delta Force (ver Medições, 30/11); o custo de GPU da captura foi explicado (é do WGC, igual ao do app). Próximo: 3.2.
 1. **Fase 0** (1–2 dias): travar 30 FPS e 1080p no desktop e **gravar a linha de base antes de mudar qualquer outra coisa**. Sem isso, nada depois é comparável. Se o merge da `fix/captura-carga` vier antes, gravar a linha de base com e sem ela.
 2. **Fase 0c + T1** (2–3 dias): ABR preso no piso e oscilação de resolução. É a maior perda de qualidade nos dados reais, vale para web e app, e o teste de reprodução (T1) prova a correção com os relatórios de 29/11.
 3. **Fase 0b** (1 dia): desligar o relay. Hoje ele só soma upload, keyframes e atraso no host, e a promessa do README não se sustenta.
@@ -230,6 +230,107 @@ Quem assistiu (F): 1080p na maior parte do tempo, 27–29 FPS, 4,2–4,8 Mbps ca
 - **Banda por espectador apertada:** ~8,7–9 Mbps medidos por conexão, ~3,9 Mbps por espectador. Com o movimento rápido do Delta Force, isso não sustenta 1080p: nos trechos agitados o encoder desce para 360–540p.
 - **Orientação para quem transmite:** limitar o FPS do jogo com folga (aqui, 120 manteve a média e entregou ~28 FPS a quem assiste). Usar um limitador só, de preferência o do jogo; para jogar e transmitir, um limite abaixo do que o PC sustenta (ex.: 144–165 nesta máquina) deve deixar folga para os encoders. Nos testes, manter sempre o mesmo limitador e valor.
 - O PC tem duas GPUs (RTX 3070 Ti e a Radeon integrada do Ryzen): ideia para a fase 1a/3, estudar o encode em hardware na integrada para deixar a RTX ao jogo.
+
+### 30/11 · prova de conceito da fase 3 por etapas (`tools/encode-poc`, Delta Force, limite 120)
+
+Programa separado do app: WGC → NV12 na GPU (`ID3D11VideoProcessor`) → NVENC pelo FFmpeg LGPL → arquivo `.h264`. A opção `--etapa` para o programa depois da captura, depois da conversão ou roda tudo.
+
+| Cenário | 1% low | CPU | GPU (uso) | GPU por quadro do jogo |
+|---|---|---|---|---|
+| Sem nada *(rodada anterior, 120 s)* | 85,8 | 10,1% | 40,6% | 3,55 ms |
+| Prova de conceito, só captura | 82,9 | 12,7% | **51,4%** | **4,17 ms** |
+| Prova de conceito, captura e conversão | 81,8 | 13,0% | 53,4% | 4,31 ms |
+| **Prova de conceito completa (NVENC)** | **82,8** | **13,9%** | 56,0% | 4,47 ms |
+| **Telinha v0.1.8, 1 espectador (VP9)** | **78,2** | **18,5%** | 47,3% | 3,90 ms |
+
+FPS médio em 118,6–118,8 em todos. A Telinha entregou 6,46 Mbps, 1080p e 28 FPS ao espectador.
+
+- **A fase 3 está justificada.** Com 1 encode de cada lado, a prova de conceito já supera a Telinha para quem joga: 1% low 82,8 contra 78,2 e CPU 13,9% contra 18,5%. A vantagem cresce com mais espectadores (a Telinha faz um VP9 por espectador; a fase 3, um encode para todos).
+- **O custo de GPU que sobra vem quase todo da captura** (~+10 pontos e ~0,6 ms por quadro do jogo). Conversão: ~+2 pontos. NVENC: ~+2,6 pontos.
+- **Pendência:** a captura da prova de conceito gastou mais GPU (51%) que a Telinha inteira (47%), embora as duas usem o mesmo `Settings` do WGC e o mesmo intervalo de 31 ms. As duas capturaram o **monitor** (a Telinha foi transmitida escolhendo "tela" no seletor), então o alvo não explica a diferença. Suspeitos: o `Gpu::new` na captura da prova de conceito (`SetMultithreadProtected(true)`, video device, fence), que o app não faz, e ruído (uma rodada por cenário). Conferir também se as duas receberam ~30 quadros/s do WGC.
+- Espera por fence (`ID3D11Fence`): abaixo de 2 ms em ~96% dos quadros, máximo de 7,8 ms, fora da thread de captura.
+- VBR com `maxrate` e `qmin=24` acabou com o enchimento do CBR: quadro repetido caiu de ~25.000 para **~500 bytes**.
+- Mudar o bitrate no meio do fluxo funciona sem recriar o encoder, mas **o NVENC pelo FFmpeg força um IDR a cada mudança** (57–113 KB). Na fase 3.2, mudar o bitrate com histerese e pouca frequência, ou avaliar o Media Foundation/SDK do NVENC.
+- Montagem: 3 monitores; Delta Force no primário (240 Hz), que é o que a prova de conceito captura; terminal e CapFrameX nos outros dois (60 Hz). Manter igual em todas as rodadas, inclusive no "sem nada".
+- Notas da rodada: o "sem nada" do dia teve só 56 s e 1% low de 73,9 (inválido; usada a referência anterior); a etapa completa rodou com `--vbv-ms 1000`.
+- Achado sobre o app: `frame.buffer()` do `windows-capture` **cria uma textura staging nova a cada quadro aceito** (ver fase 1b).
+
+**Próxima rodada:** no **Superposition** 1080p Medium, modo Game, câmera parada no mesmo ponto, limite de 120 pelo painel da NVIDIA (cena repetível; no Delta Force o mapa muda entre partidas). O Delta Force fica para a validação da fase 3.2. Captura pelo CapFrameX ou pelo PresentMon na linha de comando (o CapFrameX às vezes não salva). 120 s cada, monitor primário: sem nada ×2; `--etapa captura` ×2; `--etapa captura --sem-gpu-extra`; `--etapa captura --captura-igual-ao-app`. Opcional, sem prioridade: as mesmas com `--janela "Delta Force"` (capturar a janela pode custar menos que o monitor; é o antigo cenário E).
+
+### 30/11 · NVENC direto com 3 espectadores (Superposition e Delta Force, limite 120, GPU em desempenho máximo)
+
+| Jogo | 1% low | GPU por quadro | CPU (máquina) | Upload total | Enviado por espectador |
+|---|---|---|---|---|---|
+| Superposition | 82,2 | 5,26 ms | 6,6% | até ~20 Mbps | ~6–7 Mbps |
+| **Delta Force** | **86,7** | 3,06 ms | 8,0% | **~23 Mbps, travado** | **~7,5 Mbps, travado** |
+
+- **Para quem joga:** no Delta Force, 1% low de 86,7 com 3 espectadores (sem o app, na rodada de 29/11: 88,8; Telinha com 2 espectadores: 78–79,5). Custo da live perto de zero.
+- **Para quem assiste (iPhone):** imagem e áudio bons, mas **queda de FPS e atraso que cresce com o tempo**.
+- **Causa provável no log:** o alvo subiu para 9,5 Mbps (estimativas de ~11,5 por espectador, perda 0, RTT 0–2 ms), mas o enviado por espectador ficou parado em ~7,5 Mbps e o upload total em ~23 Mbps. O encoder produz mais do que o laço de envio consegue mandar; a fila cresce e o atraso aumenta sem parar. A CPU do processo está baixa (~8% de um núcleo), então o gargalo parece ser o ritmo do laço do `str0m` (despertar com granularidade grossa no Windows, um laço para todos os espectadores), não falta de CPU. Correções: medir a fila do pacer, laço de envio preciso (ou um por espectador), e nunca deixar o alvo passar do que realmente sai.
+
+### 01/12 · NVENC direto com laço de envio preciso e proteção contra fila (Delta Force, limite 120)
+
+- **Atraso resolvido:** com `timeBeginPeriod(1)` e o laço acordando no menor timeout do `str0m`, o envio acompanha o encoder: 10–12 Mbps por espectador com `fila_ms=0` (antes travava em ~7,5 e a fila crescia sem parar).
+- **Rodada com Chrome + iPhone (120 s):** 1% low 80,3, alvo estável em 10 Mbps, nenhuma fila; a aba do Chrome decodificando (4067 quadros, "último quadro há 0 ms", buffer 11 ms).
+- **Só o iPhone, sem tocar no PC (5 min de transmissão, duas capturas de 120 s):** 1% low **89,2** e 79,4 (média ~84; sem o app, em 29/11: 88,8 e 88,3), média 119,2–119,3, GPU 3,06–3,07 ms por quadro, CPU do processo ~4,7% de um núcleo; alvo de 10 Mbps estável do início ao fim, 7,0 Mbps de média codificada. **Custo para quem joga dentro do ruído das medições.**
+- **Prova de conceito local concluída:** captura e encode na GPU (NVENC direto), um encode para vários espectadores, troca de bitrate sem IDR, keyframe sob demanda, áudio Opus sincronizado, envio sem fila. Próximo: funcionar pela internet com o servidor de sinalização atual e o espectador web de hoje.
+- **01/12 · pela internet:** com `--etapa sala` (o programa em Rust entra numa sala real da Telinha pelo servidor do Render, com candidato `srflx` por STUN), o **iPhone no 4G conectou pelo link normal da Telinha**, sem mudança em `web/` nem `server/`. Medido (150 s, relatório do próprio site no iPhone): **conexão direta, sem TURN** (`srflx`↔`srflx`, UDP, RTT ~51 ms); H.264 1080p em 100% do tempo; bitrate mediano 4,7 Mbps (p10 3,3; alvo 9,9, o VBR gasta menos quando a cena deixa); FPS mediano 28 (p5 25); 0 pacote perdido, 0 congelamento, 1 keyframe em 150 s, 2 NACK; buffer do player ~70 ms; áudio "recebido e reproduzindo". No PC: CPU do processo 5,4% de um núcleo, 2 trocas de bitrate sem IDR. O site atual (sem nenhuma mudança) mostrou a imagem e gerou o relatório normalmente; ficaram sem resposta `peer-telemetry`, `relay-plan`, canal `telinha-relay`, chat e `relay-fanout`.
+- A regra de largada derruba o alvo de todos para ~2 Mbps por alguns segundos quando alguém entra (a estimativa inicial do novo espectador é baixa). Ajustar: ignorar o recém-chegado por ~3 s, como já previsto, em vez de baixar a sala inteira.
+
+### 30/11 · prova de conceito com 1, 2 e 3 espectadores (um encode só), Superposition 1080p, limite 120, GPU em "desempenho máximo"
+
+| Fase | 1% low | GPU por quadro | Clock | CPU do `encode-poc` | Upload total |
+|---|---|---|---|---|---|
+| 1 espectador (iPhone) | 85,9 | 5,24 ms | 1890 MHz | ~0,1–0,4% da máquina | ~6 Mbps |
+| 2 (iPhone + Chrome do PC) | 84,7 | 5,52 ms | 1883 MHz | ~0,1–0,4% | ~12,5 Mbps |
+| 3 (iPhone + 2 Chrome do PC) | 89,2 | 5,26 ms | 1886 MHz | ~0,1–0,4% | ~19 Mbps |
+
+- **O custo de quem transmite não cresce com os espectadores** (a promessa da fase 3). A GPU um pouco maior na fase 2 vem do Chrome decodificando no mesmo PC.
+- **O upload cresce ~6 Mbps por espectador:** é o limite que a fase 3b (relays) e o simulcast resolvem.
+- Chrome (`64001f`) e iPhone (`640c1f`) receberam o mesmo fluxo; derrubar o iPhone não travou os outros.
+- **Problema achado: queda de FPS para quem assiste.** 17, 23 e 30 trocas de bitrate por execução (~150 s), cada uma com IDR forçado pelo FFmpeg; o iPhone decodificou 31 keyframes, o buffer do player subiu para 85–92 ms (era ~31), o Chrome teve 17–19 congelamentos. Causa: o alvo segue a menor estimativa entre os espectadores, que oscila e alterna de dono. Correções: política de bitrate mais calma (EMA, subida lenta, queda só sustentada) e, de vez, **trocar o bitrate sem IDR**.
+- **Confirmação (mesmo dia):** com `--bitrate-fixo 4` e 3 espectadores, o iPhone decodificou **1 keyframe**, 0 congelamento, 0 quadro perdido, 30 FPS; a imagem perdeu nitidez. Com a política calma (EMA, subida a cada 10 s até 85% do mínimo), ainda houve 13 trocas em ~150 s (~5/min), várias **sem mudança real** (4,0→4,0, 6,7→6,7) e todas com IDR; quem assiste sentiu queda de FPS e a subida lenta deixou a imagem fraca no começo. Conclusão: nenhuma política resolve enquanto cada troca custar um IDR.
+
+### 30/11 · fase 3.2 contra a Telinha, Superposition 1080p, limite 120, espectador iPhone (Safari/WebKit) no Wi-Fi, 120 s
+
+| Cenário | 1% low | p99 | CPU |
+|---|---|---|---|
+| Sem nada | 78,7 | 99,7 | 4,3% |
+| Telinha v0.1.8 (VP9 na CPU, ~8,9 ms por quadro) | 85,8 | 98,2 | **9,8%** |
+| Prova de conceito (NVENC + `str0m`) | 82,0 | 102,5 | **4,5%** |
+
+| Quem assiste | Telinha (VP9) | Prova de conceito (H.264 `640c1f`) |
+|---|---|---|
+| FPS | mediana 29, p5 24 | 30 cravado |
+| Resolução | 1080p em ~91% do tempo, quedas a 360–720p | 1080p o tempo todo |
+| Bitrate | ~7,7 Mbps | ~8 Mbps em cena agitada, 4,8 Mbps de média (VBR) |
+| Atraso no buffer do player | ~47 ms | ~31 ms por quadro |
+| Perda, NACK | 0 | 0 |
+
+- **Quem transmite:** a prova de conceito custa ~0,2 ponto de CPU; a Telinha, ~5,5. O 1% low dos três ficou dentro do ruído.
+- **GPU não comparável nesta rodada:** nos cenários 1 e 2 a placa ficou a ~1430 MHz, no 3 a ~1885 MHz. Próximas rodadas: "preferir desempenho máximo" no painel da NVIDIA para o Superposition.
+- **Impressão a olho (iPhone):** as duas boas; a prova de conceito mais fluida e leve, cores idênticas, sem queda de FPS. Faltou áudio.
+- Prova de conceito: 5 IDRs (1 conexão, 1 PLI ao trancar o celular, 3 trocas de bitrate); estimativa caiu uma vez a 3,1 Mbps e voltou; espera do fence chegou a 78 ms uma vez (a observar).
+- O iPhone oferece só `640c1f` e `42e01f` (o Chrome desktop oferece `64001f`) e também **H.265**.
+- O Superposition estava em "Benchmarking" (cena em movimento) e não no modo Game parado; manter o mesmo modo nas próximas.
+
+### 30/11 · custo da captura da prova de conceito, Superposition 1080p Medium, limite 120 (NVIDIA), 120 s cada
+
+| Cenário | FPS médio | 1% low | p99 | CPU | GPU (uso, mediana) | GPU por quadro (mediana) | Clock da GPU |
+|---|---|---|---|---|---|---|---|
+| Sem nada 1 | 119,8 | 83,8 | 102,1 | 4,4% | 67% | 5,31 ms | 1887 MHz |
+| Sem nada 2 *(inválido: clock caiu)* | 119,9 | 86,6 | 102,3 | 4,1% | 75% | 6,32 ms | **1430 MHz (mín. 1110)** |
+| Só captura 1 | 119,6 | 74,3 *(1 travada de 168 ms)* | 102,3 | 5,9% | 73% | 5,49 ms | 1887 MHz |
+| Só captura 2 | 119,9 | 85,2 | 101,7 | 5,9% | 74% | 5,52 ms | 1886 MHz |
+| Captura sem `Gpu::new` (`--sem-gpu-extra`) | 116,7 | 29,7 *(travadas de até 635 ms; clock a 330 MHz num instante)* | 99,4 | 5,9% | 74% | 5,53 ms | 1865 MHz |
+| Captura igual ao app (`--captura-igual-ao-app`) | 119,8 | 81,7 | 101,7 | 6,3% | 75% | 5,52 ms | 1882 MHz |
+
+WGC entregou 28,1–29,5 quadros/s nos quatro cenários com captura.
+
+- **As três variantes da captura custam o mesmo:** ~+0,2 ms de GPU por quadro do jogo (+4%), ~+7 pontos de uso da GPU e ~+1,5 ponto de CPU. Nem o `Gpu::new` (`SetMultithreadProtected`, video device, fence) nem a cópia para a CPU fazem diferença mensurável. O custo é do próprio WGC.
+- **Os 51% contra 47% do Delta Force foram ruído** de uma rodada única. A fase 3 pode usar o device da captura para a conversão e o encode, como a prova de conceito já faz.
+- O 1% low e o p99 ficam dentro do ruído entre as rodadas. Travadas isoladas (168 ms, 635 ms) aparecem em cenários diferentes e não se repetem; a de `--sem-gpu-extra` veio com queda de clock, não da captura.
+- **Lição de método:** o "uso da GPU" em % depende do clock. Se a GPU baixar o clock (sem nada 2), o uso sobe sem haver mais trabalho. Comparar pelo tempo de GPU por quadro (`GpuActive`) e conferir o clock antes de aceitar uma rodada.
 
 ### Próxima medição
 
@@ -503,6 +604,7 @@ Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chega
 
 - [ ] *(parcial na branch `fix/captura-carga`: espera de 1 quadro, mais novo vence, 2 buffers; falta a confirmação com número de sequência e 3 buffers)* Acabar com o "um quadro em voo com espera": 2 ou 3 buffers em rodízio (`:428`, `:622`), ou mandar a confirmação no `onmessage`, antes do upload para a GPU (`nativeCapture.ts:158`).
 - [ ] Trocar `scale_nearest` (`:722`) por filtro box ou bilinear com tabela de `sx`/`sy` pré-calculada, ou não escalar no Rust e usar `scaleResolutionDownBy` no encoder.
+- [ ] Reaproveitar a textura staging: `frame.buffer()` do `windows-capture` cria uma `CreateTexture2D` a cada quadro aceito (achado da prova de conceito, 30/11). Criar uma staging própria, copiar com `CopyResource` e mapear. Vale enquanto a fase 3 não substituir este caminho.
 - [ ] Reaproveitar o buffer de `read_client` em `src-tauri/src/ws_local.rs` (hoje aloca um `Vec` a cada confirmação).
 
 Vários espectadores:
@@ -537,6 +639,42 @@ WGC (textura D3D11) → conversão de cor/escala na GPU (ID3D11VideoProcessor) �
 
 Por que esta fase: no Delta Force (30/11) o VP9 por software roda na CPU ("Video Encode" em 0%), derruba o 1% low de quem transmite, e cada espectador ganha um encode próprio com só ~3,9 Mbps. Um encode em hardware, repartido entre todos, resolve os dois lados.
 
+### Referência: Mira Screenshare (`github.com/mira-screen-share/sharer`)
+
+App de compartilhamento em Rust que já implementa o desenho desta fase (último commit em novembro de 2024): WGC → shaders HLSL convertem BGRA→NV12 na GPU → NV12 para a CPU → FFmpeg (`ac-ffmpeg`; x264, NVENC ou VP9 via `config.toml`) → `webrtc-rs` → espectador em navegador comum.
+
+- **Aprender:** uma trilha de vídeo (`TrackLocalStaticSample`) compartilhada por todas as conexões, ou seja, um encode para todos (`src/output/webrtc_output.rs`); keyframe ao conectar e em PLI/FIR (`src/output/webrtc_peer.rs`); conversão NV12 por shader (`src/capture/yuv_convert/`), alternativa ao `ID3D11VideoProcessor`; encoder configurável por arquivo.
+- **Fazer melhor:** o Mira não adapta o bitrate (o REMB só vai para o log), não é zero-copy (NV12, e no modelo do NVENC até BGRA, passa pela CPU), usa x264 `ultrafast` baseline como padrão e não tem simulcast nem relay.
+- **Licença:** o Mira é **GPL-3.0** (o `Cargo.toml` e o `LICENSE.txt`; o selo MIT do README está errado). Com a Telinha em MIT, **não copiar código do Mira**: usar como referência de desenho e reescrever. As bibliotecas que ele usa (`webrtc-rs`, `windows`, `windows-capture`) e as nossas (`str0m`, `ffmpeg-next`) têm licença permissiva e podem ser usadas livremente. Copiar código do Mira só se o projeto mudar para GPL-3.0 (o que também liberaria o x264).
+
+### Referência: Pears / Holepunch (`docs.pears.com`, `github.com/holepunchto`)
+
+Pilha P2P da Holepunch (a mesma do Keet) para achar e conectar computadores sem servidor central. Lida em 30/11 pelos README no GitHub (o site `docs.pears.com` não abriu neste ambiente).
+
+| Peça | O que faz | Licença |
+|---|---|---|
+| **HyperDHT** | DHT para achar um computador pela chave pública ou por um tópico; faz *holepunching* UDP ("roda servidor em computador de casa") e cifra a conexão com Noise | MIT |
+| **Hyperswarm** | Camada acima da HyperDHT: entrar num tópico (ex.: o código da sala) e receber conexões com os outros que entraram | MIT |
+| **blind-relay** | Um computador da rede repassa o fluxo entre dois outros que não conseguiram se conectar direto, "parecido com o TURN" | Apache-2.0 |
+| **@hyperswarm/dht-relay** | Leva a DHT a quem não tem UDP (ex.: navegador) por um fluxo como WebSocket; **experimental, "não usar em produção"** | ISC |
+| **Bare / Pear** | Runtime JavaScript para desktop e celular e plataforma para distribuir apps P2P | Apache-2.0 |
+
+- **Licenças compatíveis com o MIT** do projeto.
+- **Bootstrap:** os nós iniciais padrão são servidos pela Holepunch "em nome do bem comum". Dá para rodar uma DHT isolada com nós próprios (`DHT.bootstrapper`), e qualquer app desktop pode ser um nó.
+
+**Onde pode servir aqui:**
+
+- **Sinalização e descoberta entre apps desktop** (infraestrutura provisória): o código da sala vira um tópico do Hyperswarm, e os apps se acham e trocam offer/answer e candidatos do `str0m` pelo canal cifrado, sem o servidor do Render. É exatamente "sinalização P2P" do item de infraestrutura.
+- **Atravessar NAT entre desktops** (fases 3b e 5): o *holepunching* da HyperDHT e o `blind-relay` (um participante repassando para outro) são a ideia de "relays desktop da própria sala no lugar do TURN", já implementada e testada.
+
+**Limites (por que não substitui o WebRTC):**
+
+- **Só JavaScript** (Node ou Bare). O app é Rust com WebView: entraria como processo auxiliar (sidecar) ou exigiria reescrever as partes usadas em Rust. Nenhuma implementação Rust é citada nos README.
+- **Navegador não fala UDP:** quem assiste pela web continua só por WebRTC. O `dht-relay` para navegador é experimental.
+- **Feito para fluxo de dados confiável** (streams UDX, replicação do Hypercore), não para mídia em tempo real: sem RTP, sem descarte de quadro atrasado, sem controle de banda para vídeo. O vídeo e o áudio continuam no WebRTC (`str0m`); a Pears entraria só para **achar e conectar** os participantes.
+
+**Próximo passo, se for adiante:** uma prova de conceito pequena, separada do app, com dois PCs em redes diferentes (ex.: celular roteando 4G) entrando no mesmo tópico e trocando offer/answer do `str0m` pela HyperDHT. Medir a taxa de sucesso do *holepunching* e do `blind-relay` contra o STUN/TURN de hoje.
+
 ### 3.0 Pré-requisitos (decisões)
 
 - [x] **Licença do projeto: MIT** (`LICENSE` na raiz, 30/11). Consequência: o FFmpeg entra só em versão **LGPL**, carregado como DLL, e o **x264 fica fora** (é GPL). Texto original do item: criar o `LICENSE` antes de entrar qualquer biblioteca de terceiros. **MIT ou Apache-2.0** com FFmpeg LGPL é o caminho mais simples para um laboratório aberto (não permite x264); **GPL-3.0** permite o x264 e obriga derivados a ficarem abertos.
@@ -545,25 +683,60 @@ Por que esta fase: no Delta Force (30/11) o VP9 por software roda na CPU ("Video
 
 ### 3.1 Prova de conceito (antes de reescrever o app)
 
-- [ ] Programa Rust separado: WGC → textura D3D11 → NV12 na GPU → **FFmpeg LGPL** (`ffmpeg-next`, contexto `AV_HWDEVICE_TYPE_D3D11VA`) com NVENC, AMF ou QuickSync → arquivo `.h264`.
+- [x] *(`tools/encode-poc`, testado com NVENC na RTX 3070 Ti; faltam AMF e QuickSync)* Programa Rust separado: WGC → textura D3D11 → NV12 na GPU → **FFmpeg LGPL** (`ffmpeg-next`, contexto `AV_HWDEVICE_TYPE_D3D11VA`) com NVENC, AMF ou QuickSync → arquivo `.h264`.
 - [ ] Ordem de tentativa no início: NVENC → AMF → QuickSync; sem nenhum, cair para o caminho atual (WebView2 com VP9) como "captura compatível".
 - [ ] Parâmetros de tempo real: sem B-frames; presets do meio (ex.: NVENC p4–p5 com `tune=ull`), não os extremos (`p1`, `ultrafast`), porque com ~4 Mbps por espectador a qualidade aparece; intra-refresh e IDR só sob pedido (espectador novo, PLI), em vez de keyframe periódico.
-- [ ] Verificar: (a) a textura do WGC entra no encoder sem passar pela CPU, nos três fabricantes; (b) dá para **mudar o bitrate no meio do fluxo** sem recriar o encoder (o WebRTC precisa disso continuamente; o suporte varia entre os encoders do FFmpeg); (c) keyframe sob demanda.
-- [ ] Medir no Delta Force com o CapFrameX: sem nada, com a Telinha atual e com a prova de conceito. Meta: custo no jogo perto de zero.
+- [ ] *(NVENC: (a) sim; (b) funciona, mas força IDR a cada mudança; (c) sim. Faltam AMF e QuickSync)* Verificar: (a) a textura do WGC entra no encoder sem passar pela CPU, nos três fabricantes; (b) dá para **mudar o bitrate no meio do fluxo** sem recriar o encoder (o WebRTC precisa disso continuamente; o suporte varia entre os encoders do FFmpeg); (c) keyframe sob demanda.
+- [x] *(30/11, ver Medições: no Delta Force já supera a Telinha; no Superposition a captura custa ~0,2 ms de GPU por quadro, igual em todas as variantes)* Medir no Delta Force com o CapFrameX: sem nada, com a Telinha atual e com a prova de conceito. Meta: custo no jogo perto de zero.
 - [ ] Se o FFmpeg falhar em (a), (b) ou (c) em algum fabricante, testar o **Media Foundation** (já vem no Windows, sem DLL nem licença; aceita textura D3D11 e muda bitrate pelo `ICodecAPI`) como alternativa.
 
 ### 3.2 WebRTC nativo e um encode para todos
 
-- [ ] Enviar o fluxo da prova de conceito pelo `str0m` para **um** navegador, com o controle de congestionamento (TWCC/REMB) ajustando o bitrate do encoder.
+- [x] *(30/11, `tools/encode-poc --etapa webrtc`: `str0m` 0.26 com `wincrypto`, H.264 High `64001f` com RTX/NACK/PLI/FIR/transport-cc, 1080p decodificado no Chromium; pacer do `str0m` a 1,1× a estimativa, inclusive para o IDR; histerese assimétrica: queda abaixo de 75% reduz na hora, subida exige mais de 20% e 3 s. Falta medir com perda (celular no Wi-Fi) e o custo no jogo)* Enviar o fluxo da prova de conceito pelo `str0m` para **um** navegador, codificando **só quadros novos** (quadro repetido não vira encode), com o controle de congestionamento (TWCC/REMB) ajustando o bitrate do encoder.
 - [ ] WebRTC no Rust só para quem transmite. O SDP continua no servidor de sinalização atual (o JS só repassa offer e answer). Quem assiste continua num navegador comum.
 - [ ] Um encode para todos: pacotes duplicados para cada espectador. A CPU deixa de crescer com o número de espectadores.
   - Início: bitrate pelo espectador direto mais fraco; os mais fracos vão para o relay.
   - Depois: simulcast em duas camadas (ex.: 1080p e 540p).
-- [ ] Áudio: o loopback já está no Rust (`loopback.rs`). Codificar Opus lá, seguindo `docs/audio.md`.
+- [ ] *(30/11, prova de conceito com `--audio sistema`: loopback com `cpal`, libopus do FFmpeg LGPL, 48 kHz estéreo, VBR restrito, sem DTX; iPhone negociou Opus com `stereo=1`. A **192 kbps ficou igual à Telinha** de ouvido (DAC Fosi K7); 128 kbps perceptivelmente pior. Sincronia correta. Primeira versão estalava por recortar amostras quando o timestamp do bloco variava; corrigido tratando o áudio como sequência contínua (0 descarte, 0 lacuna a 192 kbps em 180 s). Estimador de deriva refeito (timestamp pelo `qpc_position` do WASAPI, trechos separados por saltos, teto de ±100 ppm): em 10 min, sincronia correta do início ao fim, deriva real ~16–17 ppm nos trechos estáveis, 0 descarte, 0,07% de amostras escondidas no iPhone. Antes do app: ler o `pu64QPCPosition` direto do `IAudioCaptureClient::GetBuffer` (hoje vem do texto do `Debug` do `cpal`); classificar pausa longa (>1 s) como `silencio_sem_fonte`, não `lacuna`)* Áudio: o loopback já está no Rust (`loopback.rs`). Codificar Opus lá, seguindo `docs/audio.md`. Padrão: **192 kbps**.
 - [ ] Plano B: manter o pipeline atual como "captura compatível" para GPU ou driver sem encoder de hardware.
+
+- [ ] **PRIORIDADE antes do app — trocar o bitrate sem IDR.** Com vários espectadores, o IDR forçado a cada troca virou a principal perda de qualidade (teste de 30/11, ~30 IDRs em 150 s). No FFmpeg 9.1, `reconfig_encoder` (`libavcodec/nvenc.c`) liga `resetEncoder = 1` e `forceIDR = 1` sempre que o bitrate, o maxrate ou o VBV mudam, e nenhuma opção desliga isso; na API do NVENC os dois campos são opcionais. Caminhos: patch pequeno no FFmpeg (build LGPL própria, patch publicado), NVENC direto com os headers `ffnvcodec` (MIT, só NVIDIA), ou Media Foundation com `ICodecAPI`. Decidir depois de medir quantas trocas acontecem numa sessão real.
+- [ ] **Navegadores que bloqueiam UDP direto.** No teste de 30/11, o Brave (configuração de WebRTC do PC) não conectou à prova de conceito, que só oferece candidato host UDP; no Chrome anônimo e no celular funciona. Antes de trocar o app, o lado nativo precisa de uma saída para esses espectadores (TURN, ICE por TCP ou o pipeline atual como plano B) e o relatório deve registrar quando o ICE não conecta.
+- [ ] **Teste de troca de bitrate por encoder (30/11, `--teste-troca-bitrate`, 1280×720 com detalhe em movimento, 4↔8 Mbps a cada 2 s):**
+
+  | Encoder | GPU | Bitrate efetivo (4/8/4/8/4) | IDR nas trocas | Observações |
+  |---|---|---|---|---|
+  | FFmpeg `h264_nvenc` | RTX 3070 Ti | 4,5 / 9,5 / 4,5 / 9,6 / 4,5 | **sim, 1 por troca** | o `qmax` padrão 31 fazia cena difícil ignorar o bitrate; corrigido para 51 |
+  | **NVIDIA H.264 Encoder MFT** | RTX 3070 Ti | 5,4 / 8,4 / 4,0 / 8,0 / 3,9 | **não (1 IDR no total)** | GOP configurado pelo tipo de saída; mas aplicou rc=0 (CBR?) e baixa latência desligada: conferir enchimento e atraso |
+  | **AMDh264Encoder MFT** | Radeon integrada | 7,3 / 9,9 / 4,1 / 9,9 / 4,2 | **não (1 IDR no total)** | GOP infinito, baixa latência, High; passa ~20% do alvo na subida |
+  | Microsoft AVC DX12 Encoder | RTX e Radeon | — | — | recusa trocar o bitrate no meio (`SetValue` 0x80070057) e GOP 90: descartado |
+
+  **Modos de controle de taxa no NVIDIA MFT (30/11, 1280×720, 4↔8 Mbps):** só o **CBR (0)** aplica a troca no meio do fluxo (5,35 / 8,43 / 3,99 / 8,04 / 3,92 Mbps, sem IDR). Os cinco modos VBR (1, 2, 4, 5, 6) deram resultados idênticos entre si: leem a média nova e continuam em ~4 Mbps. O CBR desse driver **não enche** quadros: no gradiente fácil saiu 0,05–0,5 Mbps, quadro parado com ~46 bytes, nenhum NAL de filler. Atraso do encoder 1–2 ms, 1 quadro dentro. Padrão: **CBR no NVIDIA MFT**; no AMD MFT o `PeakConstrainedVBR` já funcionou.
+
+  **Keyframe sob demanda no NVIDIA MFT (teste real, 3 espectadores, 30/11):** `CODECAPI_AVEncVideoForceKeyFrame` não é modificável, `MFSampleExtension_VideoEncodePictureType`, GOP ao vivo e drenar o fluxo não geram IDR. Só **recriar o MFT** funciona, com ~38–45 ms de pausa para todos a cada pedido. Com isso, Chrome (entrou primeiro) e iPhone (entrou por último) receberam vídeo, e **no iPhone a imagem ficou boa** (fluida e nítida, com o bitrate chegando a 8 Mbps); os trechos com poucos quadros no log foram o Superposition fechado com o servidor ainda rodando; 9 trocas de bitrate sem nenhum IDR; custo no PC igual (1% low 85,6, GPU 5,28 ms). Para quem só tem NVIDIA, o caminho limpo segue sendo o **NVENC direto** (`NV_ENC_PIC_FLAG_FORCEIDR` por quadro e `nvEncReconfigureEncoder` sem IDR).
+
+  **NVENC direto (30/11, `--encoder nvenc`, API 13.1 pela `nvEncodeAPI64.dll` do driver, sem FFmpeg):** com troca de bitrate e pedido de keyframe desencontrados, **`idr_nas_trocas=0`** e **`idr_nos_pedidos=5`** (IDR no próprio quadro, sempre com SPS/PPS); efetivo 4,9 / 8,9 / 3,2 / 9,0 / 3,1 Mbps (VBR gasta menos que 4 quando o conteúdo deixa); atraso do encoder 1,7 ms, 1 quadro dentro. **É o encoder para NVIDIA:** os dois recursos limpos, sem DLL extra. Media Foundation fica para AMD e Intel; FFmpeg deixa de ser necessário.
+
+  **Conclusão:** o **Media Foundation** troca o bitrate sem keyframe na NVIDIA e na AMD, já vem no Windows e dispensa as DLLs do FFmpeg (e o instalador por causa delas). Passa a ser o encoder preferido da fase 3; o FFmpeg fica como alternativa. Falta conferir no NVIDIA MFT o modo de controle de taxa, a baixa latência e o tamanho do quadro repetido, e testar Intel (QuickSync MFT). O encode na GPU integrada AMD vira otimização opcional, não requisito. Para quando for feito: (a) capturar com o WGC num device criado na GPU integrada (o Windows copia entre as GPUs, como em notebook híbrido; exige fork do `windows-capture` ou WGC direto pela crate `windows`, porque o `create_d3d_device()` do crate não deixa escolher o adaptador) é o melhor a longo prazo; (b) cópia do NV12 pela CPU (~3,1 MB por quadro em 1080p, ~93 MB/s a 30 FPS) só se compensar na medição; (c) recurso compartilhado entre adaptadores não serve entre fabricantes diferentes em D3D11.
+- [ ] Nível H.264 no SDP: o navegador oferece `64001f` (nível 3.1) e o encoder escreve nível 4.0 no SPS para 1080p. O Chromium decodifica; conferir Safari e Android antes da troca no app.
+
+### 3.4 Plano de entrega: transmissão nativa como beta no app (a partir de 01/12)
+
+A prova de conceito (`tools/encode-poc`) provou todos os objetivos da fase 3 (ver Medições, 30/11 e 01/12). Entrega no app desktop em etapas, uma por vez no Cursor, sem quebrar o pipeline atual nem a web:
+
+1. [ ] **Mover o código** da prova de conceito para `src-tauri` como módulo `native_stream` (captura, conversão, encoders, `str0m`, áudio, sinalização da sala), compilado mas desligado.
+2. [ ] **Opção "Transmissão nativa (beta)"** nas configurações, desligada por padrão, só no desktop (`isTauriDesktop()`); a web não muda.
+3. [ ] **Seletor de tela e janela** com a captura nativa e áudio por janela (o `loopback.rs` já faz o loopback por processo).
+4. [ ] **Encoder escolhido sozinho, sem opção para o usuário:** NVENC direto se a GPU da captura for NVIDIA e a `nvEncodeAPI64.dll` abrir; Media Foundation (MFT de hardware do mesmo adaptador) para AMD e Intel; se nada servir, **volta sozinho para o pipeline atual** (WebView2/VP9) e avisa no diagnóstico. O usuário só vê "transmissão nativa ativa" ou "modo compatível".
+5. [ ] **Taxa de quadros travada em 30 FPS** na transmissão nativa (a opção de 60 FPS fica desabilitada até a fase 4).
+6. [ ] **Mensagens da sala:** chat (necessário) e `peer-telemetry`; `relay-plan`, canal `telinha-relay` e `relay-fanout` ficam para a fase 3b (o host nativo recusa ser relay e não é colocado atrás de um).
+7. [ ] **Relatório `telinha-stats` do lado Rust** com os mesmos campos do relatório atual (encoder, bitrate, fila, IDR por motivo, par ICE, áudio), seguindo `docs/diagnostics.md`.
+8. [ ] **Pendências da prova de conceito:** ler o `pu64QPCPosition` direto do WASAPI (hoje vem do `Debug` do `cpal`); pausa longa como `silencio_sem_fonte`; regra de largada ignorando o recém-chegado por ~3 s; saída por TURN para quem bloqueia UDP (Brave, redes corporativas); tirar o FFmpeg do caminho padrão.
+9. [ ] **Release beta** e teste com pessoas de fora da rede antes de virar padrão.
 
 ### 3.3 Depois
 
+- [ ] **H.265 (HEVC) por hardware:** o Safari do iPhone já oferece H.265 no WebRTC (teste de 30/11) e o NVENC codifica HEVC. Melhor imagem com o mesmo bitrate para quem assiste em aparelho compatível; negociar por espectador, com H.264 como base.
 - [ ] **AV1 por hardware** onde existir (RTX 40, Radeon RX 7000, GPU integrada do Ryzen 7000, Intel Arc): melhor imagem com o mesmo bitrate. Quem assiste pelo Chrome decodifica AV1; conferir Safari.
 - [ ] **GPU integrada** para o encode (ex.: Radeon do Ryzen 7000 com AV1), deixando a placa dedicada só para o jogo; só no Rust, onde dá para escolher o adaptador. Otimização para quem tem, não o caminho padrão.
 - [ ] ~~**x264**~~ fora com a licença MIT (FFmpeg com x264 é GPL). Só volta se o projeto mudar para GPL; atenção também a patentes de H.264 por software.
@@ -596,6 +769,17 @@ Em qualquer caminho:
 **Critério de saída:** com 6 espectadores desktop, o host envia no máximo 2 fluxos, quem está atrás do relay vê imagem sem conexão direta com o host, e o atraso extra por salto fica abaixo de ~100 ms.
 
 ## Fase 4: liberar 60 FPS (2 a 3 semanas, depois da fase 3)
+
+**Objetivo (decidido em 01/12):** 60 FPS **automático**, sem o usuário precisar escolher. A transmissão começa em 30 e sobe sozinha até o teto de 60 quando todos os sinais permitem, descendo na hora quando algum piora. Com a transmissão nativa, os sinais passam a vir do Rust:
+
+- **Quem transmite:** atraso do encoder, fila de envio, quadros que o WGC entrega e o custo na GPU (tempo de GPU por quadro do processo, contadores "GPU Engine" do Windows). Se subir o FPS pesar no jogo, não sobe.
+- **Rede:** a menor estimativa entre os espectadores precisa caber o bitrate de 60 FPS com a mesma qualidade (~1,3–1,5× o de 30), com perda e RTT estáveis.
+- **Quem assiste:** FPS decodificado e quadros descartados vindos do relatório do espectador; um celular fraco não pode receber 60 se não decodifica.
+- **Degraus com histerese:** 30 → 40 → 48 → 60, alguns segundos estáveis em cada um antes de subir; queda imediata para o degrau anterior; espera crescente antes de tentar de novo. O `MinimumUpdateInterval` do WGC e o FPS do NVENC/MFT mudam ao vivo, sem reabrir nada.
+- **Mais tarde:** com simulcast (fase 5), cada espectador recebe o FPS que aguenta; e um modo por tipo de conteúdo (jogo rápido prefere FPS, conteúdo parado prefere resolução).
+
+O controlador abaixo, pensado para o pipeline WebView2, vale como ponto de partida:
+
 
 - [ ] FPS ajustável em tempo real no Rust (atômico no lugar do `frame_budget` fixo do `boot_capture`).
 - [ ] Bitrate por resolução e FPS (ex.: 1080p60 com 12 a 14 Mbps).
@@ -632,8 +816,8 @@ Com o relay de verdade funcionando (fase 3b), o objetivo é crescer a árvore P2
 A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`webrtc.ts`, `ICE_SERVERS`) entraram só para dar início ao projeto. Quando o algoritmo estiver maduro, avaliar a substituição:
 
 - [ ] Medir quantas sessões dependem de TURN (candidato `relay` no par ICE escolhido) e a qualidade nesses casos.
-- [ ] Sinalização: alternativas sem custo ou autohospedáveis por quem usa (ex.: o próprio app desktop como ponto de encontro, ou sinalização P2P depois da entrada na sala).
-- [ ] TURN: usar relays desktop da própria sala como ponto de passagem para quem está atrás de NAT restrito, ou permitir configurar um TURN próprio (coturn) sem quebrar o padrão.
+- [ ] Sinalização: alternativas sem custo ou autohospedáveis por quem usa (ex.: o próprio app desktop como ponto de encontro, ou sinalização P2P depois da entrada na sala). Candidato: Hyperswarm/HyperDHT (ver "Referência: Pears / Holepunch" na fase 3), só entre apps desktop; a web continua precisando de um ponto de entrada.
+- [ ] TURN: usar relays desktop da própria sala como ponto de passagem para quem está atrás de NAT restrito, ou permitir configurar um TURN próprio (coturn) sem quebrar o padrão. Referência pronta: `blind-relay` da Holepunch (Apache-2.0).
 - [ ] Manter `VITE_SIGNAL_HOST` e `render.yaml` funcionando durante a transição.
 
 ## Resumo (em ordem de prioridade)
