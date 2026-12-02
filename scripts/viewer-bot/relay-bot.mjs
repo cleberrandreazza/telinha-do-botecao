@@ -350,7 +350,11 @@ async function videoIsLive(page) {
 }
 
 async function hasAiRelayIndicator(page) {
-  const domText = await page.evaluate(() => document.body?.innerText?.includes('Via Nó Relay IA') ?? false);
+  // O selo usa `uppercase`: o innerText devolve "VIA NÓ RELAY IA". textContent não
+  // aplica o text-transform.
+  const domText = await page.evaluate(
+    () => document.body?.textContent?.toLowerCase().includes('via nó relay ia') ?? false,
+  );
   if (domText) return true;
   return page.evaluate(() => {
     try {
