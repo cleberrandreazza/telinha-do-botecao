@@ -16,3 +16,13 @@ src-tauri/gen
 # Artefatos das ferramentas do workspace (skills instaladas) — não são do projeto
 .agents/
 skills-lock.json
+
+# Dumps locais de teste de encode/captura
+*.h264
+*.h265
+*.ivf
+*.y4m
+saida.*
+
+# Artefatos de build do Rust em qualquer subpasta (tools/, src-tauri/, etc.)
+**/target/
