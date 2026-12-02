@@ -5,6 +5,7 @@ import {
   attenuationStrengthToFactor,
   loadVoiceSettings,
   mediaConstraintsForProfile,
+  videoConstraintsForDevice,
   mouseButtonToPttCode,
   type VoiceSettings,
   voicePercentToGain,
@@ -25,13 +26,19 @@ export interface RoomCommsSnapshot {
   localCamStream: MediaStream | null;
   remoteCamStreams: Record<string, MediaStream>;
   remoteCommsState: Record<string, RemoteCommsState>;
-  noAudioDetectedWarning: boolean;
+  peerVoiceVolumes: Record<string, number>;
   attenuationFactor: number;
+}
+
+const DEFAULT_PEER_VOICE_PERCENT = 100;
+
+function clampPeerVoicePercent(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_PEER_VOICE_PERCENT;
+  return Math.min(200, Math.max(0, Math.round(value)));
 }
 
 const VAD_INTERVAL_MS = 48;
 const VAD_SPEAKING_THRESHOLD = 0.018;
-const VAD_NO_AUDIO_THRESHOLD = 0.022;
 
 type PeerRtc = {
   pc: RTCPeerConnection;
@@ -39,7 +46,11 @@ type PeerRtc = {
   videoSender: RTCRtpSender | null;
   remoteAudio: HTMLAudioElement | null;
   remoteAudioGain: GainNode | null;
-  remoteStream: MediaStream | null;
+  remotePlaybackCtx: AudioContext | null;
+  remoteSource: MediaStreamAudioSourceNode | null;
+  /** Referência viva evita mudo em `MediaStreamAudioSourceNode` no Chromium. */
+  remoteSourceStream: MediaStream | null;
+  remoteVideoStream: MediaStream | null;
 };
 
 function isTextInputTarget(target: EventTarget | null): boolean {
@@ -69,7 +80,6 @@ export class RoomCommsManager {
   private speaking = false;
   private pttEnabled = false;
   private pttActive = false;
-  private noAudioDetectedWarning = false;
 
   private rawMicStream: MediaStream | null = null;
   private localCamStream: MediaStream | null = null;
@@ -83,10 +93,10 @@ export class RoomCommsManager {
 
   private readonly remoteCamStreams = new Map<string, MediaStream>();
   private readonly remoteCommsState = new Map<string, RemoteCommsState>();
+  private readonly peerVoiceVolumes = new Map<string, number>();
 
   private vadTimer: ReturnType<typeof setInterval> | null = null;
   private pttReleaseTimer: ReturnType<typeof setTimeout> | null = null;
-  private noAudioTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly listeners = new Set<() => void>();
   private destroyed = false;
@@ -112,6 +122,8 @@ export class RoomCommsManager {
     for (const [id, stream] of this.remoteCamStreams) remoteCam[id] = stream;
     const remoteState: Record<string, RemoteCommsState> = {};
     for (const [id, st] of this.remoteCommsState) remoteState[id] = { ...st };
+    const voiceVolumes: Record<string, number> = {};
+    for (const [id, pct] of this.peerVoiceVolumes) voiceVolumes[id] = pct;
     return {
       micMuted: this.micMuted,
       camOn: this.camOn,
@@ -121,9 +133,18 @@ export class RoomCommsManager {
       localCamStream: this.localCamStream,
       remoteCamStreams: remoteCam,
       remoteCommsState: remoteState,
-      noAudioDetectedWarning: this.noAudioDetectedWarning,
+      peerVoiceVolumes: voiceVolumes,
       attenuationFactor: this.computeAttenuationFactor(),
     };
+  }
+
+  setPeerVoiceVolume(peerId: string, percent: number) {
+    if (!peerId) return;
+    const next = clampPeerVoicePercent(percent);
+    this.peerVoiceVolumes.set(peerId, next);
+    const entry = this.pcs.get(peerId);
+    if (entry) this.applyPeerVoiceGain(peerId, entry);
+    this.emit();
   }
 
   setMyPeerId(id: string) {
@@ -137,23 +158,36 @@ export class RoomCommsManager {
   }
 
   reloadSettings() {
+    const prev = this.settings;
     this.settings = loadVoiceSettings();
     this.pttEnabled = this.settings.pttEnabled;
     this.refreshPttListeners();
+
+    if (
+      prev.inputDeviceId !== this.settings.inputDeviceId
+      || prev.inputProfile !== this.settings.inputProfile
+    ) {
+      if (this.rawMicStream) this.stopMicPipeline();
+    }
+
+    if (!prev.pttEnabled && this.pttEnabled) {
+      this.pttActive = false;
+      this.micMuted = !this.settings.pttKeepMicIconOpen;
+    } else if (this.pttEnabled) {
+      this.pttActive = false;
+    }
+
     this.applyMicGain();
     this.updateMicHighpass();
-    this.syncMicTrackToPeers();
+    void this.applyMicRouting();
+    if (this.pttEnabled) this.publishCommsState();
     this.applyRemoteOutputGains();
     this.emit();
   }
 
   toggleMic() {
-    if (this.pttEnabled) {
-      this.pttEnabled = false;
-      this.settings = { ...this.settings, pttEnabled: false };
-      this.refreshPttListeners();
-    }
     this.micMuted = !this.micMuted;
+    if (this.micMuted) this.pttActive = false;
     void this.applyMicRouting();
     this.publishCommsState();
     this.emit();
@@ -167,17 +201,12 @@ export class RoomCommsManager {
     this.pttEnabled = !this.pttEnabled;
     this.settings = { ...this.settings, pttEnabled: this.pttEnabled };
     if (this.pttEnabled) {
-      this.micMuted = true;
       this.pttActive = false;
+      this.micMuted = !this.settings.pttKeepMicIconOpen;
     }
     this.refreshPttListeners();
     void this.applyMicRouting();
     this.publishCommsState();
-    this.emit();
-  }
-
-  dismissNoAudioWarning() {
-    this.noAudioDetectedWarning = false;
     this.emit();
   }
 
@@ -199,6 +228,7 @@ export class RoomCommsManager {
     this.roomPeerIds.delete(peerId);
     this.remoteCamStreams.delete(peerId);
     this.remoteCommsState.delete(peerId);
+    this.peerVoiceVolumes.delete(peerId);
     this.closePeer(peerId);
     this.emit();
   }
@@ -209,6 +239,15 @@ export class RoomCommsManager {
       camOn: msg.camOn,
       speaking: msg.speaking,
     });
+    if (!msg.camOn) {
+      this.remoteCamStreams.delete(msg.peerId);
+    } else {
+      const entry = this.pcs.get(msg.peerId);
+      const stream = entry?.remoteVideoStream;
+      if (stream) {
+        this.remoteCamStreams.set(msg.peerId, stream);
+      }
+    }
     this.emit();
   }
 
@@ -335,7 +374,10 @@ export class RoomCommsManager {
       videoSender: null,
       remoteAudio: null,
       remoteAudioGain: null,
-      remoteStream: null,
+      remotePlaybackCtx: null,
+      remoteSource: null,
+      remoteSourceStream: null,
+      remoteVideoStream: null,
     };
 
     pc.onicecandidate = (event) => {
@@ -350,13 +392,16 @@ export class RoomCommsManager {
 
     pc.ontrack = (event) => {
       const stream = event.streams[0] ?? new MediaStream([event.track]);
-      entry.remoteStream = stream;
       if (event.track.kind === 'audio') {
         void this.bindRemoteAudio(peerId, entry, stream);
       }
       if (event.track.kind === 'video' && event.track.readyState !== 'ended') {
-        this.remoteCamStreams.set(peerId, stream);
-        this.emit();
+        entry.remoteVideoStream = stream;
+        const camOn = this.remoteCommsState.get(peerId)?.camOn === true;
+        if (camOn || (event.track.readyState === 'live' && camOn)) {
+          this.remoteCamStreams.set(peerId, stream);
+          this.emit();
+        }
       }
       event.track.onended = () => {
         if (event.track.kind === 'video') {
@@ -426,7 +471,11 @@ export class RoomCommsManager {
   }
 
   private micShouldGoOut(): boolean {
-    if (this.pttEnabled) return this.pttActive;
+    if (this.pttEnabled) {
+      return this.settings.pttKeepMicIconOpen
+        ? (!this.micMuted && this.pttActive)
+        : this.pttActive;
+    }
     return !this.micMuted;
   }
 
@@ -522,7 +571,7 @@ export class RoomCommsManager {
     if (next) {
       try {
         this.localCamStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: 640, height: 360, frameRate: 24 },
+          video: videoConstraintsForDevice(this.settings.videoDeviceId),
           audio: false,
         });
       } catch {
@@ -565,15 +614,8 @@ export class RoomCommsManager {
       if (nextSpeaking !== wasSpeaking) {
         this.speaking = nextSpeaking;
         this.publishCommsState();
+        this.emit();
       }
-      const hotMicWhileMuted = rms >= VAD_NO_AUDIO_THRESHOLD
-        && !this.micShouldGoOut()
-        && this.settings.noAudioWarning;
-      if (hotMicWhileMuted) {
-        this.triggerNoAudioWarning();
-      }
-      if (wasSpeaking !== this.speaking) this.emit();
-      else if (hotMicWhileMuted) this.emit();
     }, VAD_INTERVAL_MS);
   }
 
@@ -586,22 +628,32 @@ export class RoomCommsManager {
     }
   }
 
-  private triggerNoAudioWarning() {
-    if (this.noAudioDetectedWarning) return;
-    this.noAudioDetectedWarning = true;
-    this.emit();
-    if (this.noAudioTimer) clearTimeout(this.noAudioTimer);
-    this.noAudioTimer = setTimeout(() => {
-      this.noAudioDetectedWarning = false;
-      this.emit();
-    }, 8000);
-  }
-
   private async bindRemoteAudio(peerId: string, entry: PeerRtc, stream: MediaStream) {
+    entry.remoteAudio?.pause();
+    void entry.remotePlaybackCtx?.close();
+
+    const tracks = stream.getAudioTracks();
+    if (!tracks.length) return;
+
+    const sourceStream = new MediaStream(tracks);
+    entry.remoteSourceStream = sourceStream;
+
+    const ctx = new AudioContext();
+    const source = ctx.createMediaStreamSource(sourceStream);
+    const gain = ctx.createGain();
+    const dest = ctx.createMediaStreamDestination();
+    source.connect(gain);
+    gain.connect(dest);
+
+    entry.remotePlaybackCtx = ctx;
+    entry.remoteSource = source;
+    entry.remoteAudioGain = gain;
+
     const audio = document.createElement('audio');
     audio.autoplay = true;
-    audio.srcObject = stream;
+    audio.srcObject = dest.stream;
     entry.remoteAudio = audio;
+
     const sink = this.settings.outputDeviceId;
     if (sink && sink !== 'default' && 'setSinkId' in audio) {
       try {
@@ -611,19 +663,27 @@ export class RoomCommsManager {
       }
     }
     void audio.play().catch(() => undefined);
-    this.applyRemoteOutputGain(entry);
+    this.applyPeerVoiceGain(peerId, entry);
   }
 
-  private applyRemoteOutputGain(entry: PeerRtc) {
-    const audio = entry.remoteAudio;
-    if (!audio) return;
-    const gain = this.appAudioMuted ? 0 : voicePercentToGain(this.settings.outputVolume);
-    audio.volume = Math.min(1, gain);
-    audio.muted = this.appAudioMuted;
+  private applyPeerVoiceGain(peerId: string, entry: PeerRtc) {
+    const peerPercent = this.peerVoiceVolumes.get(peerId) ?? DEFAULT_PEER_VOICE_PERCENT;
+    const combined = this.appAudioMuted
+      ? 0
+      : voicePercentToGain(this.settings.outputVolume) * voicePercentToGain(peerPercent);
+    if (entry.remoteAudioGain) {
+      entry.remoteAudioGain.gain.value = combined;
+    }
+    if (entry.remoteAudio) {
+      entry.remoteAudio.muted = this.appAudioMuted;
+      entry.remoteAudio.volume = 1;
+    }
   }
 
   private applyRemoteOutputGains() {
-    for (const entry of this.pcs.values()) this.applyRemoteOutputGain(entry);
+    for (const [peerId, entry] of this.pcs) {
+      this.applyPeerVoiceGain(peerId, entry);
+    }
   }
 
   private refreshPttListeners() {
@@ -678,8 +738,13 @@ export class RoomCommsManager {
       this.pttReleaseTimer = null;
     }
     if (this.pttActive) return;
-    this.pttActive = true;
-    this.micMuted = false;
+    if (this.settings.pttKeepMicIconOpen) {
+      if (this.micMuted) return;
+      this.pttActive = true;
+    } else {
+      this.pttActive = true;
+      this.micMuted = false;
+    }
     void this.applyMicRouting();
     this.publishCommsState();
     this.emit();
@@ -691,7 +756,7 @@ export class RoomCommsManager {
     this.pttReleaseTimer = setTimeout(() => {
       this.pttReleaseTimer = null;
       this.pttActive = false;
-      this.micMuted = true;
+      if (!this.settings.pttKeepMicIconOpen) this.micMuted = true;
       void this.applyMicRouting();
       this.publishCommsState();
       this.emit();
@@ -703,6 +768,15 @@ export class RoomCommsManager {
     if (!entry) return;
     entry.remoteAudio?.pause();
     entry.remoteAudio = null;
+    try {
+      entry.remoteSource?.disconnect();
+    } catch { /* noop */ }
+    entry.remoteSource = null;
+    entry.remoteSourceStream = null;
+    entry.remoteAudioGain = null;
+    void entry.remotePlaybackCtx?.close();
+    entry.remotePlaybackCtx = null;
+    entry.remoteVideoStream = null;
     entry.pc.close();
     this.pcs.delete(peerId);
     this.commsIceEarly.delete(peerId);

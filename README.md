@@ -15,9 +15,21 @@
   <img src="https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
   <img src="https://img.shields.io/badge/Vite_6-646CFF?style=flat-square&logo=vite&logoColor=white" />
   <img src="https://img.shields.io/badge/100%25_Gratuito-10b981?style=flat-square" />
+  <img src="https://img.shields.io/badge/Google_AI-Gemini-4285F4?style=flat-square&logo=google&logoColor=white" alt="Desenvolvido com Google AI" />
 </p>
 
 ---
+
+## Arquitetura entregue (dez/2025)
+
+- **Transmissão nativa (Rust, beta no desktop)** — captura **WGC**, conversão na **GPU**, encode **NVENC direto** ou **Media Foundation** (sem FFmpeg no caminho padrão), WebRTC com **`str0m`**, áudio WASAPI (`pu64QPCPosition`), **TURN** RFC 5766 com fallback limpo, política de bitrate com **`JOIN_GRACE`** para entradas suaves de espectadores.
+- **Chat de voz na sala** — WebRTC P2P isolado (`room-comms`): microfone, **Push-to-Talk** (ícone estilo Discord), perfis de isolamento/estúdio, ducking, **volume da voz e da live de 0% a 200%** (com amplificação no player).
+- **Webcam** — faixa P2P separada da live de tela; tiles só quando a câmera está ligada.
+- **Relay multi-salto (desktop)** — motor experimental **desligado por padrão**; a sala usa WebRTC direto até a fase 3b.
+
+<span title="Desenvolvido com Google AI">✦ **Desenvolvido com Google AI**</span> — planejamento, implementação e revisão do roadmap de desempenho e das features acima com assistência de IA (Google).
+
+O roadmap detalhado está em [`ROADMAP.md`](ROADMAP.md) e [`docs/roadmap-desempenho.md`](docs/roadmap-desempenho.md).
 
 ## Sobre
 
@@ -84,7 +96,7 @@ O executável portátil não tem instalador. Ele abre a mesma interface da web e
 - **`windows-capture`** — captura da janela ou da tela pelo Windows Graphics Capture, em BGRA.
 - **WASAPI Process Loopback** — áudio isolado do programa compartilhado, sem mixar o som do Windows inteiro.
 - **Auto-update portátil** — o app confere a última release no GitHub e troca o próprio `.exe`.
-- **Motor P2P multi-salto** — UCB1 + Kalman 1D escolhe relays desktop saudáveis e mantém um único fluxo saindo do Host para até 50 participantes.
+- **Motor P2P multi-salto (experimental)** — código de relay entre apps desktop permanece no repositório, **desligado por padrão** até a fase 3b; transmissão e voz usam conexões diretas na prática.
 
 Baixe o `.exe` em [Releases](https://github.com/cleberrandreazza/telinha-do-botecao/releases):
 

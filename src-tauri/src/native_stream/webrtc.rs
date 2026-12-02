@@ -60,7 +60,7 @@ const SOCKET_WAIT_MAX: Duration = Duration::from_millis(2);
 /// O str0m pede o pacote seguinte 1 µs depois. Abaixo de 1 ms o `recv` do Windows
 /// arredonda para cima e o laço volta a soltar um pacote por milissegundo.
 const DRAIN_SPIN_BELOW: Duration = Duration::from_millis(1);
-const DRAIN_SPIN_LIMIT: u32 = 512;
+const DRAIN_SPIN_LIMIT: u32 = 96;
 /// Datagramas UDP drenados após o primeiro `recv_from` por passo de `step`.
 const UDP_RECV_BURST: usize = 256;
 const RATE_SAMPLE_GAP: Duration = Duration::from_millis(50);

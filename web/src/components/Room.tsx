@@ -108,9 +108,8 @@ interface RoomProps {
   roomComms?: RoomCommsSnapshot;
   onToggleCommsMic?: () => void;
   onToggleCommsCam?: () => void;
-  onToggleCommsPtt?: () => void;
-  onDismissCommsNoAudio?: () => void;
   onCommsAppAudioMuted?: (muted: boolean) => void;
+  onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
 }
 
 export default function Room({
@@ -168,9 +167,8 @@ export default function Room({
   roomComms,
   onToggleCommsMic,
   onToggleCommsCam,
-  onToggleCommsPtt,
-  onDismissCommsNoAudio,
   onCommsAppAudioMuted,
+  onPeerVoiceVolumeChange,
 }: RoomProps) {
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
   const [showSenderStats, setShowSenderStats] = useState(false);
@@ -181,7 +179,7 @@ export default function Room({
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
-  const [chatOpen, setChatOpen] = useState(true);
+  const [chatOpen, setChatOpen] = useState(false);
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
   const [appAudioMuted, setAppAudioMuted] = useState(false);
   const duckingFactor = roomComms?.attenuationFactor ?? 1;
@@ -500,6 +498,8 @@ export default function Room({
             onStopSharing={onStopSharing}
             roomCode={code}
             hideRoomCode={hideRoomCode}
+            peerVoiceVolumes={roomComms?.peerVoiceVolumes}
+            onPeerVoiceVolumeChange={onPeerVoiceVolumeChange}
           />
         </div>
 
@@ -606,22 +606,6 @@ export default function Room({
             )}
           </div>
 
-          {roomComms?.noAudioDetectedWarning && (
-            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-950/90 border border-amber-500/40 shadow-2xl">
-              <span className="material-symbols-outlined text-[16px] text-amber-300 shrink-0">mic_off</span>
-              <span className="text-[12px] text-on-surface leading-snug">
-                O microfone parece captar voz, mas está mutado. Desmutar ou use PTT?
-              </span>
-              <button
-                type="button"
-                onClick={onDismissCommsNoAudio}
-                className="shrink-0 text-[11px] text-amber-200 underline cursor-pointer"
-              >
-                Ok
-              </button>
-            </div>
-          )}
-
           {roomComms && (
             <WebcamStrip
               myPeerId={myPeerId}
@@ -721,7 +705,6 @@ export default function Room({
             onToggleCam={onToggleCommsCam}
             pttEnabled={roomComms?.pttEnabled}
             pttActive={roomComms?.pttActive}
-            onTogglePtt={onToggleCommsPtt}
             showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
             diagnosticsOpen={showSenderStats}
             onToggleDiagnostics={() => setShowSenderStats((open) => !open)}
@@ -742,7 +725,7 @@ export default function Room({
           </button>
         </main>
 
-        <div className="hidden lg:flex h-full min-h-0">
+        <div className="hidden lg:flex h-full min-h-0 shrink-0">
           <ChatPanel
             messages={chatMessages}
             myPeerId={myPeerId}

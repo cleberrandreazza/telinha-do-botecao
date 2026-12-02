@@ -43,6 +43,7 @@ export function publicPeer(peer) {
     micMuted: peer.micMuted !== false,
     camOn: peer.camOn === true,
     speaking: peer.speaking === true,
+    watchingSharerId: peer.watchingSharerId || null,
   };
   const avatarUrl = readAvatarUrl(peer.avatarUrl);
   if (avatarUrl) result.avatarUrl = avatarUrl;
@@ -55,6 +56,7 @@ export function announcedPeer(peer) {
     id: peer.id,
     nickname: peer.nickname,
     isDesktop: peer.isDesktop === true,
+    watchingSharerId: peer.watchingSharerId || null,
   };
   const avatarUrl = readAvatarUrl(peer.avatarUrl);
   if (avatarUrl) result.avatarUrl = avatarUrl;

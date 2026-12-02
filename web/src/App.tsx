@@ -592,6 +592,7 @@ export default function App() {
           micMuted: peer.micMuted !== false,
           camOn: peer.camOn === true,
           speaking: peer.speaking === true,
+          watchingSharerId: peer.watchingSharerId ?? null,
         }));
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || pendingSecretRef.current));
@@ -655,6 +656,7 @@ export default function App() {
           micMuted: msg.peer.micMuted !== false,
           camOn: msg.peer.camOn === true,
           speaking: msg.peer.speaking === true,
+          watchingSharerId: msg.peer.watchingSharerId ?? null,
         };
         peersRef.current = peersRef.current.some((p) => p.id === arrived.id)
           ? peersRef.current.map((p) => (p.id === arrived.id ? { ...p, ...arrived } : p))
@@ -1055,7 +1057,7 @@ export default function App() {
       localCamStream: null,
       remoteCamStreams: {},
       remoteCommsState: {},
-      noAudioDetectedWarning: false,
+      peerVoiceVolumes: {},
       attenuationFactor: 1,
     };
   }, [commsRevision]);
@@ -2376,9 +2378,8 @@ export default function App() {
           roomComms={roomCommsSnapshot}
           onToggleCommsMic={() => { rtcRef.current?.toggleRoomMic(); }}
           onToggleCommsCam={() => { rtcRef.current?.toggleRoomCam(); }}
-          onToggleCommsPtt={() => { rtcRef.current?.toggleRoomPtt(); }}
-          onDismissCommsNoAudio={() => { rtcRef.current?.dismissRoomCommsNoAudioWarning(); }}
           onCommsAppAudioMuted={(muted) => { rtcRef.current?.setRoomCommsAppAudioMuted(muted); }}
+          onPeerVoiceVolumeChange={(peerId, percent) => { rtcRef.current?.setPeerVoiceVolume(peerId, percent); }}
         />
       )}
 

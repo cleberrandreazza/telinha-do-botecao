@@ -8,7 +8,7 @@ export interface PeerInfo {
   /** Foto pública do Discord. Ausente fora da sala do Discord. */
   avatarUrl?: string;
   /** Live que este peer está assistindo (espectador), quando conhecida. */
-  watchingSharerId?: string;
+  watchingSharerId?: string | null;
   micMuted?: boolean;
   camOn?: boolean;
   speaking?: boolean;

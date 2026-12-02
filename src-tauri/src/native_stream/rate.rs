@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// Bitrate da abertura do encoder e de cada espectador novo. Também é a
 /// estimativa inicial do str0m.
-pub const START_BPS: i64 = 6_000_000;
+pub const START_BPS: i64 = 4_500_000;
 pub const MIN_BPS: i64 = 2_000_000;
 pub const MAX_BPS: i64 = 14_000_000;
 
@@ -475,7 +475,8 @@ mod tests {
 
     #[test]
     fn fixed_mbps_stays_inside_the_adaptive_range() {
-        assert_eq!(parse_fixed_mbps("6"), Ok(START_BPS));
+        assert_eq!(parse_fixed_mbps("5"), Ok(5_000_000));
+        assert_eq!(START_BPS, 4_500_000);
         assert_eq!(parse_fixed_mbps("2"), Ok(MIN_BPS));
         assert_eq!(parse_fixed_mbps("14"), Ok(MAX_BPS));
         assert!(parse_fixed_mbps("1").is_err());

@@ -22,7 +22,6 @@ interface RoomMeetDockProps {
   onToggleCam?: () => void;
   pttEnabled?: boolean;
   pttActive?: boolean;
-  onTogglePtt?: () => void;
   showDiagnostics?: boolean;
   diagnosticsOpen?: boolean;
   onToggleDiagnostics?: () => void;
@@ -95,7 +94,6 @@ export default function RoomMeetDock({
   onToggleCam,
   pttEnabled = false,
   pttActive = false,
-  onTogglePtt,
   showDiagnostics = false,
   diagnosticsOpen = false,
   onToggleDiagnostics,
@@ -145,25 +143,24 @@ export default function RoomMeetDock({
         {onToggleMic && (
           <DockButton
             icon={micMuted ? 'mic_off' : 'mic'}
-            label={micMuted ? 'Ativar microfone' : 'Mutar microfone'}
+            label={
+              pttEnabled
+                ? pttActive
+                  ? 'Falando (Push-to-Talk)'
+                  : 'Push-to-Talk ativo (segure o atalho para falar)'
+                : micMuted
+                  ? 'Ativar microfone'
+                  : 'Mutar microfone'
+            }
+            title={
+              pttEnabled
+                ? 'Push-to-Talk ativo (segure o atalho para falar)'
+                : micMuted
+                  ? 'Ativar microfone'
+                  : 'Mutar microfone'
+            }
             onClick={onToggleMic}
-            active={!micMuted}
           />
-        )}
-
-        {onTogglePtt && (
-          <DockButton
-            icon={pttEnabled ? undefined : 'record_voice_over'}
-            label={pttEnabled ? 'Desativar push-to-talk' : 'Ativar push-to-talk'}
-            onClick={onTogglePtt}
-            active={pttEnabled}
-            highlight={pttActive ? 'emerald' : undefined}
-            title={pttEnabled ? (pttActive ? 'Falando (PTT)' : 'PTT ativo') : undefined}
-          >
-            {pttEnabled ? (
-              <span className="text-[10px] font-bold tracking-wide">PTT</span>
-            ) : null}
-          </DockButton>
         )}
 
         {onToggleCam && (

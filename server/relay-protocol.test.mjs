@@ -19,8 +19,14 @@ test('peer antigo continua sem virar relay desktop', () => {
     micMuted: true,
     camOn: false,
     speaking: false,
+    watchingSharerId: null,
   });
-  assert.deepEqual(announcedPeer(peer), { id: 'p1', nickname: 'Ana', isDesktop: false });
+  assert.deepEqual(announcedPeer(peer), {
+    id: 'p1',
+    nickname: 'Ana',
+    isDesktop: false,
+    watchingSharerId: null,
+  });
 });
 
 test('só a foto do CDN do Discord acompanha o peer', () => {

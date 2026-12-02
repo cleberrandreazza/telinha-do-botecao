@@ -233,7 +233,7 @@ export default function ChatPanel({
 
   if (column && collapsed) {
     return (
-      <aside className="shrink-0 w-12 sm:w-14 h-full flex flex-col border-l border-[#272a37] bg-[#111318]/95 backdrop-blur-xl">
+      <aside className="shrink-0 w-12 sm:w-14 h-full flex flex-col items-center border-l border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
         <button
           type="button"
           onClick={() => onCollapsedChange?.(false)}
@@ -337,7 +337,10 @@ export default function ChatPanel({
         {column ? (
           <button
             type="button"
-            onClick={() => onCollapsedChange?.(true)}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onCollapsedChange?.(true);
+            }}
             className="w-8 h-8 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
             title="Recolher chat"
             aria-label="Recolher chat"

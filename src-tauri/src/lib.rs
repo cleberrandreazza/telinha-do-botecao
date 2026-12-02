@@ -73,12 +73,59 @@ pub fn run() {
                 }
                 deep_link::install(app);
             }
+            #[cfg(windows)]
+            configure_webview_permissions(app);
             #[cfg(all(not(debug_assertions), windows))]
             disable_release_webview_menus(app);
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Telinha do Botecao");
+}
+
+/// Microfone e câmera concedidos sem o popup do WebView2 em dev e release.
+#[cfg(windows)]
+fn configure_webview_permissions(app: &tauri::App) {
+    use tauri::Manager;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        ICoreWebView2PermissionRequestedEventArgs2,
+        ICoreWebView2PermissionRequestedEventArgs3,
+    };
+    use webview2_com::PermissionRequestedEventHandler;
+    use windows_core::Interface;
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+
+    let _ = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            args.PermissionKind(&mut kind)?;
+            if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
+            {
+                args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                    let _ = args2.SetHandled(true);
+                }
+                if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                    let _ = args3.SetSavesInProfile(true);
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = core.add_PermissionRequested(&handler, &mut token);
+    });
 }
 
 /// No .exe, o WebView2 não oferece Back/Refresh/Save/Print/Inspect.

@@ -4,6 +4,8 @@ import type { PeerInfo, StreamPreviewSnapshot } from '../lib/types';
 import AvatarFace from './AvatarFace';
 import BotecaoIcon from './BotecaoIcon';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
+import { voicePercentToGain } from '../lib/voiceSettings';
+import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
 
 export interface PeerStreamMeta {
   resolution?: string | null;
@@ -35,6 +37,8 @@ interface RoomParticipantsSidebarProps {
   onStopSharing?: () => void;
   roomCode?: string;
   hideRoomCode?: boolean;
+  peerVoiceVolumes?: Record<string, number>;
+  onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
 }
 
 const HOVER_CLOSE_MS = 150;
@@ -150,6 +154,51 @@ function SidebarHeader({
   );
 }
 
+function PopoverSideArrow() {
+  return (
+    <>
+      <span
+        className="absolute top-1/2 -left-[7px] -translate-y-1/2 block w-0 h-0 border-y-[7px] border-y-transparent border-r-[7px] border-r-[#272a37] pointer-events-none"
+        aria-hidden
+      />
+      <span
+        className="absolute top-1/2 -left-[6px] -translate-y-1/2 block w-0 h-0 border-y-[6px] border-y-transparent border-r-[6px] border-r-[#18191c] pointer-events-none"
+        aria-hidden
+      />
+    </>
+  );
+}
+
+function VoiceVolumeSlider({
+  peerId,
+  value,
+  onChange,
+}: {
+  peerId: string;
+  value: number;
+  onChange?: (peerId: string, percent: number) => void;
+}) {
+  if (!onChange) return null;
+  const gain = voicePercentToGain(value);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex justify-between items-center gap-2">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-outline">Volume da Voz</span>
+        <span className="text-[10px] font-label-mono text-on-surface-variant">{value}%</span>
+      </div>
+      <input
+        type="range"
+        min={0}
+        max={200}
+        value={value}
+        onChange={(e) => onChange(peerId, Number(e.target.value))}
+        className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
+        style={{ background: volumeSliderTrackStyle(gain, 2) }}
+      />
+    </div>
+  );
+}
+
 function SidebarBrandFooter({ compact = false }: { compact?: boolean }) {
   return (
     <div className="mt-auto shrink-0 border-t border-white/5 py-2.5 flex items-center justify-center">
@@ -166,6 +215,8 @@ interface LiveHoverPopoverProps {
   preview: StreamPreviewSnapshot | null;
   onWatch: (peerId: string) => void;
   onStopWatching: (peerId: string) => void;
+  voicePercent: number;
+  onVoiceVolumeChange?: (peerId: string, percent: number) => void;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
 }
@@ -178,6 +229,8 @@ function LiveHoverPopover({
   preview,
   onWatch,
   onStopWatching,
+  voicePercent,
+  onVoiceVolumeChange,
   onPointerEnter,
   onPointerLeave,
 }: LiveHoverPopoverProps) {
@@ -200,14 +253,7 @@ function LiveHoverPopover({
       onMouseLeave={onPointerLeave}
     >
       <div className="relative rounded-xl border border-[#272a37] bg-[#18191c]/98 backdrop-blur-xl shadow-2xl p-3 flex flex-col gap-2.5">
-        <span
-          className="absolute top-1/2 -left-[7px] -translate-y-1/2 block w-0 h-0 border-y-[7px] border-y-transparent border-r-[7px] border-r-[#272a37] pointer-events-none"
-          aria-hidden
-        />
-        <span
-          className="absolute top-1/2 -left-[6px] -translate-y-1/2 block w-0 h-0 border-y-[6px] border-y-transparent border-r-[6px] border-r-[#18191c] pointer-events-none"
-          aria-hidden
-        />
+        <PopoverSideArrow />
 
         <div className="relative w-full">
           <HoverPreviewThumb peer={peer} preview={preview} />
@@ -221,6 +267,11 @@ function LiveHoverPopover({
         </div>
 
         {meta && <p className="text-[11px] font-label-mono text-on-surface-variant">{meta}</p>}
+        <VoiceVolumeSlider
+          peerId={peer.id}
+          value={voicePercent}
+          onChange={onVoiceVolumeChange}
+        />
         {selected ? (
           <button
             type="button"
@@ -238,6 +289,61 @@ function LiveHoverPopover({
             Assistir live
           </button>
         )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+interface VoiceHoverPopoverProps {
+  peer: PeerInfo;
+  anchorRect: DOMRect;
+  voicePercent: number;
+  onVoiceVolumeChange?: (peerId: string, percent: number) => void;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+}
+
+function VoiceHoverPopover({
+  peer,
+  anchorRect,
+  voicePercent,
+  onVoiceVolumeChange,
+  onPointerEnter,
+  onPointerLeave,
+}: VoiceHoverPopoverProps) {
+  const top = anchorRect.top + anchorRect.height / 2;
+  const left = anchorRect.right + POPOVER_GAP;
+  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
+  const safeLeft = Math.min(left, maxLeft);
+
+  return createPortal(
+    <div
+      role="tooltip"
+      className="fixed z-[200]"
+      style={{
+        width: POPOVER_WIDTH,
+        top,
+        left: safeLeft,
+        transform: 'translateY(-50%)',
+      }}
+      onMouseEnter={onPointerEnter}
+      onMouseLeave={onPointerLeave}
+    >
+      <div className="relative rounded-xl border border-[#272a37] bg-[#18191c]/98 backdrop-blur-xl shadow-2xl p-3 flex flex-col gap-2.5">
+        <PopoverSideArrow />
+        <div className="flex items-center gap-3 min-w-0">
+          <AvatarFace
+            nickname={peer.nickname}
+            avatarUrl={peer.avatarUrl}
+            className="w-10 h-10 rounded-full shrink-0"
+            initialsClassName="text-xs font-semibold"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="text-[12px] font-semibold text-on-surface truncate">{peer.nickname}</p>
+          </div>
+        </div>
+        <VoiceVolumeSlider peerId={peer.id} value={voicePercent} onChange={onVoiceVolumeChange} />
       </div>
     </div>,
     document.body,
@@ -364,13 +470,14 @@ export default function RoomParticipantsSidebar({
   watchingPeerIds,
   peerStreamMeta = {},
   streamPreviews = {},
-  resolveHoverStreamPreview,
   onWatch,
   onStopWatching,
   onSwitchCapture,
   onStopSharing,
   roomCode = '',
   hideRoomCode = false,
+  peerVoiceVolumes = {},
+  onPeerVoiceVolumeChange,
 }: RoomParticipantsSidebarProps) {
   const watchingSet = useMemo(() => new Set(watchingPeerIds), [watchingPeerIds]);
   const isWatching = useCallback((peerId: string) => watchingSet.has(peerId), [watchingSet]);
@@ -427,7 +534,6 @@ export default function RoomParticipantsSidebar({
             role="button"
             tabIndex={0}
             onMouseEnter={engageHover}
-            onMouseMove={engageHover}
             onFocus={engageHover}
             onClick={engageHover}
             onKeyDown={(event) => {
@@ -462,6 +568,38 @@ export default function RoomParticipantsSidebar({
                 </span>
               )
             ) : null}
+          </div>
+        </li>
+      );
+    }
+
+    if (!isSelf) {
+      const engageHover = () => openHover(peer.id);
+      return (
+        <li key={peer.id}>
+          <div
+            ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
+            role="button"
+            tabIndex={0}
+            onMouseEnter={engageHover}
+            onFocus={engageHover}
+            onClick={engageHover}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                engageHover();
+              }
+            }}
+            onMouseLeave={scheduleClose}
+            className="w-full flex items-center gap-2.5 py-1.5 px-1 transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/40 rounded-lg"
+          >
+            <PersonAvatar peer={peer} />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-on-surface truncate flex items-center gap-1" title={peer.nickname}>
+                <span className="truncate">{peer.nickname}</span>
+                <CommsIcons peer={peer} />
+              </p>
+            </div>
           </div>
         </li>
       );
@@ -528,14 +666,16 @@ export default function RoomParticipantsSidebar({
 
   useEffect(() => () => clearCloseTimer(), [clearCloseTimer]);
 
-  const hoveredIsSelf = hoverPeerId === myPeerId && selfSharing;
-  const hoveredPeer = hoverPeerId
-    ? participants.find((p) => p.id === hoverPeerId && peerLiveForHover(p))
-    : null;
+  const hoveredPeer = hoverPeerId ? participants.find((p) => p.id === hoverPeerId) : null;
+  const hoveredIsSelf = hoveredPeer?.id === myPeerId && selfSharing;
 
-  const hoverPreview = hoveredPeer
-    ? (resolveHoverStreamPreview?.(hoveredPeer.id) ?? streamPreviews[hoveredPeer.id] ?? null)
-    : null;
+  const hoverPreview = useMemo(() => {
+    if (!hoverPeerId) return null;
+    const snapshot = streamPreviews[hoverPeerId];
+    return snapshot?.dataUrl ? snapshot : null;
+  }, [hoverPeerId, streamPreviews]);
+
+  const voicePercentFor = (peerId: string) => peerVoiceVolumes[peerId] ?? 100;
 
   const hoverPopover =
     hoveredPeer && anchorRect ? (
@@ -550,7 +690,7 @@ export default function RoomParticipantsSidebar({
           onPointerEnter={clearCloseTimer}
           onPointerLeave={scheduleClose}
         />
-      ) : (
+      ) : hoveredPeer.isSharing ? (
         <LiveHoverPopover
           peer={hoveredPeer}
           anchorRect={anchorRect}
@@ -559,10 +699,21 @@ export default function RoomParticipantsSidebar({
           preview={hoverPreview}
           onWatch={onWatch}
           onStopWatching={onStopWatching}
+          voicePercent={voicePercentFor(hoveredPeer.id)}
+          onVoiceVolumeChange={onPeerVoiceVolumeChange}
           onPointerEnter={clearCloseTimer}
           onPointerLeave={scheduleClose}
         />
-      )
+      ) : hoveredPeer.id !== myPeerId ? (
+        <VoiceHoverPopover
+          peer={hoveredPeer}
+          anchorRect={anchorRect}
+          voicePercent={voicePercentFor(hoveredPeer.id)}
+          onVoiceVolumeChange={onPeerVoiceVolumeChange}
+          onPointerEnter={clearCloseTimer}
+          onPointerLeave={scheduleClose}
+        />
+      ) : null
     ) : null;
 
   if (collapsed) {
@@ -598,7 +749,6 @@ export default function RoomParticipantsSidebar({
                     key={peer.id}
                     ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
                     onMouseEnter={engageHover}
-                    onMouseMove={engageHover}
                     onFocus={engageHover}
                     onClick={engageHover}
                     onMouseLeave={scheduleClose}

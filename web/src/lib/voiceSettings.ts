@@ -3,6 +3,7 @@ export type VoiceInputProfile = 'isolation' | 'studio' | 'custom';
 export interface VoiceSettings {
   inputDeviceId: string;
   outputDeviceId: string;
+  videoDeviceId: string;
   inputVolume: number;
   outputVolume: number;
   inputProfile: VoiceInputProfile;
@@ -10,6 +11,8 @@ export interface VoiceSettings {
   customEchoCancellation: boolean;
   customAutoGainControl: boolean;
   pttEnabled: boolean;
+  /** Com PTT: se true, o ícone do mic fica aberto e o atalho só liga a transmissão. */
+  pttKeepMicIconOpen: boolean;
   pttKeybind: string;
   pttReleaseDelayMs: number;
   noAudioWarning: boolean;
@@ -23,6 +26,7 @@ export const VOICE_SETTINGS_KEY = 'botecao-voice-settings';
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   inputDeviceId: 'default',
   outputDeviceId: 'default',
+  videoDeviceId: 'default',
   inputVolume: 100,
   outputVolume: 100,
   inputProfile: 'isolation',
@@ -30,6 +34,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   customEchoCancellation: true,
   customAutoGainControl: true,
   pttEnabled: false,
+  pttKeepMicIconOpen: true,
   pttKeybind: 'KeyV',
   pttReleaseDelayMs: 120,
   noAudioWarning: true,
@@ -58,6 +63,7 @@ export function normalizeVoiceSettings(raw: Partial<VoiceSettings> | null | unde
   return {
     inputDeviceId: typeof source.inputDeviceId === 'string' && source.inputDeviceId ? source.inputDeviceId : 'default',
     outputDeviceId: typeof source.outputDeviceId === 'string' && source.outputDeviceId ? source.outputDeviceId : 'default',
+    videoDeviceId: typeof source.videoDeviceId === 'string' && source.videoDeviceId ? source.videoDeviceId : 'default',
     inputVolume: clampInt(source.inputVolume, 0, 200, DEFAULT_VOICE_SETTINGS.inputVolume),
     outputVolume: clampInt(source.outputVolume, 0, 200, DEFAULT_VOICE_SETTINGS.outputVolume),
     inputProfile: readProfile(source.inputProfile),
@@ -65,6 +71,7 @@ export function normalizeVoiceSettings(raw: Partial<VoiceSettings> | null | unde
     customEchoCancellation: clampBool(source.customEchoCancellation, true),
     customAutoGainControl: clampBool(source.customAutoGainControl, true),
     pttEnabled: clampBool(source.pttEnabled, false),
+    pttKeepMicIconOpen: clampBool(source.pttKeepMicIconOpen, DEFAULT_VOICE_SETTINGS.pttKeepMicIconOpen),
     pttKeybind: typeof source.pttKeybind === 'string' && source.pttKeybind ? source.pttKeybind : DEFAULT_VOICE_SETTINGS.pttKeybind,
     pttReleaseDelayMs: clampInt(source.pttReleaseDelayMs, 0, 1000, DEFAULT_VOICE_SETTINGS.pttReleaseDelayMs),
     noAudioWarning: clampBool(source.noAudioWarning, true),
@@ -124,6 +131,15 @@ export function mouseButtonToPttCode(button: number): string | null {
   if (button === 5) return 'Mouse5';
   if (button >= 1) return `Mouse${button}`;
   return null;
+}
+
+export function videoConstraintsForDevice(deviceId: string): MediaTrackConstraints {
+  return {
+    deviceId: deviceId === 'default' ? undefined : { exact: deviceId },
+    width: { ideal: 640 },
+    height: { ideal: 360 },
+    frameRate: { ideal: 24, max: 24 },
+  };
 }
 
 export function mediaConstraintsForProfile(

@@ -18,6 +18,11 @@ import {
   receiverPathStalled,
 } from '../lib/receiverIceStall';
 import type { PeerInfo } from '../lib/types';
+import {
+  createStreamVolumeGraph,
+  STREAM_VIEWER_GAIN_MAX,
+  type StreamVolumeGraph,
+} from '../lib/streamVolumeGraph';
 import { isTauriDesktop } from '../lib/utils';
 
 interface StreamViewerProps {
@@ -42,6 +47,7 @@ interface StreamViewerProps {
 export default function StreamViewer({
   stream,
   nickname,
+  audienceViewers,
   stagePeerId,
   onClose,
   mouseInactive,
@@ -51,8 +57,14 @@ export default function StreamViewer({
   pushPlayback,
   pushAudioPlayback,
   onExportDiagnostics,
+  forceMuted = false,
+  onToggleTheater,
+  theater,
 }: StreamViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
   const containerRef = useRef<HTMLDivElement>(null);
   const [isPaused, setIsPaused] = useState(false);
   const isPausedRef = useRef(false);
@@ -115,12 +127,24 @@ export default function StreamViewer({
   // ── Attach stream to video ──
   useEffect(() => {
     if (videoRef.current && stream) {
+      volumeGraphRef.current?.destroy();
+      volumeGraphRef.current = createStreamVolumeGraph(stream);
+
       setIsLoading(true);
       setP2pBlocked(false);
       minLoaderDone.current = false;
       streamReady.current = false;
 
       const video = videoRef.current;
+      const level = volumeRef.current;
+      const graph = volumeGraphRef.current;
+      if (graph) {
+        graph.setGain(level);
+        graph.setForceMuted(forceMuted || level === 0);
+        video.muted = true;
+        video.volume = Math.min(1, level);
+        void graph.resume();
+      }
       iceConnectionStateRef.current = null;
 
       const tryFinishLoading = () => {
@@ -176,9 +200,17 @@ export default function StreamViewer({
         if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream)) return;
         bindCanonical();
         const level = volumeRef.current;
-        const wantSound = level > 0;
-        video.volume = wantSound ? level : 0;
-        video.muted = !wantSound;
+        const wantSound = level > 0 && !forceMuted;
+        const graph = volumeGraphRef.current;
+        if (graph) {
+          graph.setGain(level);
+          graph.setForceMuted(!wantSound);
+          video.muted = true;
+          video.volume = Math.min(1, level);
+        } else {
+          video.volume = wantSound ? Math.min(1, level) : 0;
+          video.muted = !wantSound;
+        }
         let audibleError: string | null = null;
         let mutedError: string | null = null;
         const blockedByPolicy = (err: unknown) => err instanceof DOMException && err.name === 'NotAllowedError';
@@ -273,6 +305,8 @@ export default function StreamViewer({
 
       return () => {
         cancelled = true;
+        volumeGraphRef.current?.destroy();
+        volumeGraphRef.current = null;
         video.removeEventListener('playing', onPlaying);
         video.removeEventListener('loadedmetadata', onLoadedMetadata);
         stream.removeEventListener('addtrack', onTrackChange);
@@ -289,7 +323,7 @@ export default function StreamViewer({
         clearInterval(fallbackCheck);
       };
     }
-  }, [stream, clearP2pStallWarning, snapVideoToLiveEdge]);
+  }, [stream, forceMuted, clearP2pStallWarning, snapVideoToLiveEdge]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -386,14 +420,27 @@ export default function StreamViewer({
   const { pan, dragging, onPointerDown, onPointerMove, onPointerUp, onPointerCancel } = useZoomPan(containerRef, zoom);
 
   // Volume 0 silencia. Desmutar fica no gesto (botão ou slider), não neste efeito.
-  const volumeRef = useRef(volume);
-  volumeRef.current = volume;
-  useEffect(() => {
+  const applyStreamVolume = useCallback((gain: number) => {
     const video = videoRef.current;
-    if (!video) return;
-    video.volume = volume;
-    if (volume === 0) video.muted = true;
-  }, [volume]);
+    const graph = volumeGraphRef.current;
+    const silenced = forceMuted || gain === 0;
+    if (graph) {
+      graph.setGain(gain);
+      graph.setForceMuted(silenced);
+      if (video) {
+        video.muted = true;
+        video.volume = Math.min(1, gain);
+      }
+      void graph.resume();
+    } else if (video) {
+      video.volume = Math.min(1, gain);
+      video.muted = silenced;
+    }
+  }, [forceMuted]);
+
+  useEffect(() => {
+    applyStreamVolume(volume);
+  }, [volume, applyStreamVolume]);
 
   const describePlayError = (err: unknown) => {
     if (err instanceof DOMException || err instanceof Error) return `${err.name}: ${err.message}`;
@@ -402,11 +449,11 @@ export default function StreamViewer({
 
   const commitVolume = (value: number) => {
     onVolumeChange(value);
+    applyStreamVolume(value);
+    if (value === 0) return;
     const video = videoRef.current;
     if (!video) return;
-    video.volume = value;
-    video.muted = value === 0;
-    if (value === 0) return;
+    void volumeGraphRef.current?.resume();
     video.play().then(() => {
       setAudioBlocked(false);
       setPlayError(null);
@@ -800,7 +847,9 @@ export default function StreamViewer({
       >
         <StreamControls
           nickname={nickname}
-          muted={volume === 0}
+          audienceViewers={audienceViewers}
+          volumeGainMax={STREAM_VIEWER_GAIN_MAX}
+          muted={volume === 0 || forceMuted}
           volume={volume}
           onVolumeChange={commitVolume}
           onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
@@ -813,6 +862,8 @@ export default function StreamViewer({
           onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
           statsActive={showStats}
           onClose={handleClose}
+          onToggleTheater={onToggleTheater}
+          theater={theater}
         />
       </div>
     </div>

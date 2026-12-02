@@ -304,10 +304,22 @@ function announceArrival(room, peer) {
   return commitNotice(room, peer, 'join');
 }
 
+function clearWatchingSharerForViewers(room, sharerId) {
+  for (const watcher of room.peers.values()) {
+    if (watcher.watchingSharerId !== sharerId) continue;
+    watcher.watchingSharerId = null;
+    broadcast(room, { type: 'peer-updated', peer: publicPeer(watcher) });
+  }
+}
+
 function removeFromRoom(peer) {
   if (!peer.roomCode) return;
   const room = rooms.get(peer.roomCode);
   if (!room) return;
+
+  const stoppedSharerId = peer.isSharing
+    ? peer.id
+    : (peer.encoder && peer.encoderHostId ? peer.encoderHostId : null);
 
   const roomCode = peer.roomCode;
   const key = peer.presenceKey || peer.id;
@@ -320,6 +332,7 @@ function removeFromRoom(peer) {
     if (host?.isSharing) {
       host.isSharing = false;
       broadcast(room, { type: 'sharing-stopped', peerId: host.id });
+      clearWatchingSharerForViewers(room, host.id);
     }
     if (room.peers.size === 0) scheduleRoomCleanup(room);
     return;
@@ -345,6 +358,9 @@ function removeFromRoom(peer) {
   // se quem saiu estava compartilhando, notifica
   if (peer.isSharing) {
     broadcast(room, { type: 'sharing-stopped', peerId: peer.id });
+  }
+  if (stoppedSharerId) {
+    clearWatchingSharerForViewers(room, stoppedSharerId);
   }
   clearStreamPreview(room, peer.id);
   if (peer.encoderHostId) clearStreamPreview(room, peer.encoderHostId);
@@ -419,6 +435,7 @@ wss.on('connection', (ws) => {
     micMuted: true,
     camOn: false,
     speaking: false,
+    watchingSharerId: null,
   };
   peers.set(ws, peer);
   ws.clientType = 'web';
@@ -671,6 +688,7 @@ wss.on('connection', (ws) => {
         }
         const stoppedId = host?.id ?? peer.id;
         clearStreamPreview(room, stoppedId);
+        clearWatchingSharerForViewers(room, stoppedId);
         break;
       }
 
@@ -811,6 +829,8 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const sharer = room.peers.get(msg.sharerId);
         if (!sharer) return;
+        peer.watchingSharerId = sharer.id;
+        broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
         const dest = encoderFor(room.peers, sharer.id) || sharer;
         send(dest.ws, { type: 'stream-requested', from: peer.id, nickname: peer.nickname });
         break;
@@ -822,6 +842,10 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const sharer = room.peers.get(msg.sharerId);
         if (!sharer) return;
+        if (peer.watchingSharerId === sharer.id) {
+          peer.watchingSharerId = null;
+          broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
+        }
         const dest = encoderFor(room.peers, sharer.id) || sharer;
         send(dest.ws, { type: 'stop-watching', from: peer.id });
         break;

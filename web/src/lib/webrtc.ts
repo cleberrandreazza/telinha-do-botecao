@@ -84,6 +84,9 @@ import type { ChatFileAttachmentMeta } from './chatFileProtocol';
 /** Com banda, resolução nativa e 30 FPS ficam. Sem banda, o encoder equilibra os dois. */
 const VIDEO_DEGRADATION_PREFERENCE = 'balanced';
 
+/** Relay multi-salto experimental (fase 3b). Desligado por padrão até medir de novo. */
+const EXPERIMENTAL_RELAY_ENABLED = false;
+
 /** Causa interna do fechamento. `replace` vira `replaced` no pacote. */
 type LinkCloseCause = 'leave' | 'replace' | 'failed';
 
@@ -343,8 +346,8 @@ export class WebRTCManager {
     this.roomComms.setAppAudioMuted(muted);
   }
 
-  dismissRoomCommsNoAudioWarning(): void {
-    this.roomComms.dismissNoAudioWarning();
+  setPeerVoiceVolume(peerId: string, percent: number): void {
+    this.roomComms.setPeerVoiceVolume(peerId, percent);
   }
 
   reloadRoomCommsSettings(): void {
@@ -1003,7 +1006,7 @@ export class WebRTCManager {
         break;
       case 'offer':
         if (msg.purpose === 'relay-fanout') {
-          if (isTauriDesktop()) await this.acceptRelayOffer(msg.from, msg.sdp);
+          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.acceptRelayOffer(msg.from, msg.sdp);
           break;
         }
         if (msg.purpose === 'chat-file') {
@@ -1018,7 +1021,7 @@ export class WebRTCManager {
         break;
       case 'answer':
         if (msg.purpose === 'relay-fanout') {
-          if (isTauriDesktop()) await this.acceptRelayAnswer(msg.from, msg.sdp);
+          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.acceptRelayAnswer(msg.from, msg.sdp);
           break;
         }
         if (msg.purpose === 'chat-file') {
@@ -1042,14 +1045,14 @@ export class WebRTCManager {
           break;
         }
         if (msg.linkRole === 'relay') {
-          if (isTauriDesktop()) await this.addRelayIce(msg.from, msg.candidate);
+          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.addRelayIce(msg.from, msg.candidate);
           break;
         }
         if (this.nativeHost && msg.linkRole !== 'receiver') break;
         await this.handleIceCandidate(msg.from, msg.candidate, msg.linkRole);
         break;
       case 'peer-telemetry':
-        if (!isTauriDesktop()) break;
+        if (!EXPERIMENTAL_RELAY_ENABLED || !isTauriDesktop()) break;
         this.noteDesktopPeer(msg.from, msg.isDesktop);
         this.relayAnnouncements.set(msg.from, {
           uploadKbps: msg.uploadKbps,
@@ -1061,7 +1064,7 @@ export class WebRTCManager {
         });
         break;
       case 'relay-plan':
-        if (!isTauriDesktop() || msg.from === this.myPeerId) break;
+        if (!EXPERIMENTAL_RELAY_ENABLED || !isTauriDesktop() || msg.from === this.myPeerId) break;
         {
           const incoming: RelayPlan = {
             streamId: msg.streamId ?? streamIdFor(msg.from),
@@ -1174,7 +1177,7 @@ export class WebRTCManager {
 
     const ice = await this.readyIceConfig();
     const pc = this.createPeerConnection(viewerId, 'sender', ice);
-    if (isTauriDesktop()) this.openRelayChannel(pc, viewerId);
+    if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) this.openRelayChannel(pc, viewerId);
 
     // Clona a video track para cada PC para que cada encoder opere de forma
     // independente. Sem o clone, Chrome compartilha o encoder interno e quando
@@ -2667,7 +2670,7 @@ export class WebRTCManager {
   }
 
   private startRelayLoop() {
-    if (!isTauriDesktop() || this.relayTimer) return;
+    if (!EXPERIMENTAL_RELAY_ENABLED || !isTauriDesktop() || this.relayTimer) return;
     this.relayTimer = setInterval(() => {
       void this.refreshRelayPlan();
     }, 2000);

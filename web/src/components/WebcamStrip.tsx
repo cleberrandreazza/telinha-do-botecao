@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { RemoteCommsState } from '../lib/roomComms';
 import type { PeerInfo } from '../lib/types';
 
 interface WebcamStripProps {
@@ -6,7 +7,7 @@ interface WebcamStripProps {
   peers: PeerInfo[];
   localCamStream: MediaStream | null;
   remoteCamStreams: Record<string, MediaStream>;
-  remoteCommsState: Record<string, { speaking?: boolean }>;
+  remoteCommsState: Record<string, RemoteCommsState>;
   localSpeaking?: boolean;
 }
 
@@ -22,11 +23,12 @@ export default function WebcamStrip({
 
   const tiles = useMemo(() => {
     const items: { id: string; label: string; stream: MediaStream; mirror: boolean; speaking: boolean }[] = [];
-    if (localCamStream) {
-      const self = peers.find((p) => p.id === myPeerId);
+    const self = peers.find((p) => p.id === myPeerId);
+    const selfCamOn = self?.camOn === true;
+    if (localCamStream && selfCamOn) {
       items.push({
         id: myPeerId,
-        label: self?.nickname ? `${self.nickname} (você)` : 'Você',
+        label: self.nickname ? `${self.nickname} (você)` : 'Você',
         stream: localCamStream,
         mirror: true,
         speaking: localSpeaking,
@@ -34,6 +36,8 @@ export default function WebcamStrip({
     }
     for (const [peerId, stream] of Object.entries(remoteCamStreams)) {
       const peer = peers.find((p) => p.id === peerId);
+      const camOn = remoteCommsState[peerId]?.camOn === true || peer?.camOn === true;
+      if (!camOn) continue;
       items.push({
         id: peerId,
         label: peer?.nickname ?? 'Participante',
@@ -72,7 +76,11 @@ export default function WebcamStrip({
                 playsInline
                 muted
                 ref={(node) => {
-                  if (node && node.srcObject !== tile.stream) node.srcObject = tile.stream;
+                  if (!node) return;
+                  if (node.srcObject !== tile.stream) {
+                    node.srcObject = tile.stream;
+                    void node.play().catch(() => undefined);
+                  }
                 }}
                 className={`w-full h-full object-cover ${tile.mirror ? '-scale-x-100' : ''}`}
               />
