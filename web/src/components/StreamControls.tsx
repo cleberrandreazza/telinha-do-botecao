@@ -291,16 +291,6 @@ export default function StreamControls({
             />
           )}
 
-          {onClose && (
-            <ControlButton
-              icon="close"
-              title="Fechar transmissão"
-              ariaLabel="Fechar transmissão"
-              onClick={onClose}
-              danger
-            />
-          )}
-
           {onToggleFullscreen && (
             <ControlButton
               icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
@@ -308,6 +298,16 @@ export default function StreamControls({
               ariaLabel={fullscreen ? 'Sair da tela cheia' : 'Tela cheia da transmissão'}
               onClick={onToggleFullscreen}
               active={fullscreen}
+            />
+          )}
+
+          {onClose && (
+            <ControlButton
+              icon="close"
+              title="Fechar transmissão"
+              ariaLabel="Fechar transmissão"
+              onClick={onClose}
+              danger
             />
           )}
         </div>
