@@ -90,10 +90,11 @@ pub(crate) fn create_d3d11_for_adapter_or_warp(
         Ok(()) => {}
         Err(err) if is_dxgi_unsupported(&err) => {
             eprintln!(
-                "[encode-poc] D3D11CreateDevice no adaptador retornou DXGI_ERROR_UNSUPPORTED; tentando WARP"
+                "[encode-poc] D3D11CreateDevice no adaptador retornou DXGI_ERROR_UNSUPPORTED; tentando WARP (pAdapter=None)"
             );
             device = None;
             context = None;
+            // WARP exige pAdapter == None (não reutilizar o IDXGIAdapter1).
             unsafe { create_d3d11_driver_type(D3D_DRIVER_TYPE_WARP, flags, &mut device, &mut context) }?;
         }
         Err(err) => return Err(err),

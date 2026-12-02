@@ -730,6 +730,69 @@ pub fn start(clock: MediaClock, units: Sender<AudioUnit>, bitrate_bps: i64) -> R
     start_source(clock, units, bitrate_bps, AudioSource::System)
 }
 
+/// Opus de silêncio contínuo para QA headless (`TELINHA_SYNTHETIC_HOST`).
+pub fn start_synthetic_silence(
+    clock: MediaClock,
+    units: Sender<AudioUnit>,
+    bitrate_bps: i64,
+) -> Result<AudioHandle, String> {
+    let mut encoder = OpusEncoder::open(bitrate_bps)?;
+    let counters = Arc::new(AudioCounters::default());
+    let active = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let silence = vec![0f32; FRAME_SAMPLES * CHANNELS];
+    let description = format!("QA silêncio | {}", OpusEncoder::describe(bitrate_bps));
+    let thread = {
+        let active = Arc::clone(&active);
+        let stop = Arc::clone(&stop);
+        let counters = Arc::clone(&counters);
+        let units = units;
+        thread::Builder::new()
+            .name("encode-poc-audio-synthetic".into())
+            .spawn(move || {
+                let mut rtp_ticks = 0u64;
+                while !stop.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(20));
+                    if !active.load(Ordering::SeqCst) {
+                        rtp_ticks = 0;
+                        continue;
+                    }
+                    let capture_100ns = qpc_now_100ns();
+                    match encoder.encode(&silence) {
+                        Ok(Some(data)) => {
+                            counters.opus_frames.fetch_add(1, Ordering::Relaxed);
+                            counters.opus_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+                            let unit = AudioUnit {
+                                data,
+                                rtp_ticks,
+                                wallclock: clock.instant(capture_100ns),
+                            };
+                            rtp_ticks += FRAME_SAMPLES as u64;
+                            if units.send(unit).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            eprintln!("[encode-poc] áudio sintético parou: {err}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|err| format!("thread de áudio sintético: {err}"))?
+    };
+    Ok(AudioHandle {
+        stop,
+        thread: Some(thread),
+        pump: None,
+        process: None,
+        counters,
+        active,
+        description,
+    })
+}
+
 pub fn start_source(
     clock: MediaClock,
     units: Sender<AudioUnit>,

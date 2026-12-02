@@ -3653,6 +3653,21 @@ fn nickname_or_default(nickname: &str) -> &str {
     if nickname.is_empty() { "Telinha" } else { nickname }
 }
 
+pub fn run_synthetic_host(
+    session: Arc<Session>,
+    config: &RunConfig,
+    wake_tx: Sender<Wake>,
+    wake_rx: Receiver<Wake>,
+) -> Result<(), String> {
+    let result = run_synthetic_session(session, config, wake_tx, wake_rx);
+    if let Err(err) = &result {
+        crate::native_stream::stats::set_pipeline_error(err);
+        crate::native_stream::signal::emit_stream_error(err);
+        report_boot(Err(err.clone()));
+    }
+    result
+}
+
 pub fn run(
     session: Arc<Session>,
     gpu: &Arc<Gpu>,
@@ -3667,6 +3682,212 @@ pub fn run(
         report_boot(Err(err.clone()));
     }
     result
+}
+
+fn run_synthetic_session(
+    session: Arc<Session>,
+    config: &RunConfig,
+    wake_tx: Sender<Wake>,
+    wake_rx: Receiver<Wake>,
+) -> Result<(), String> {
+    eprintln!("[encode-poc] transmissão sintética QA (H.264 embutido, 30 fps)");
+    let media = MediaClock::start();
+    let (audio_tx, audio_rx) = mpsc::channel();
+    let audio_bps = i64::from(config.audio_kbps) * 1000;
+    let audio_reserve_bps = rate::audio_reserve(audio_bps);
+    let audio_handle = match config.audio {
+        Some(_) => {
+            let handle = audio::start_synthetic_silence(media, audio_tx, audio_bps)?;
+            eprintln!(
+                "[encode-poc] audio QA: {}; vídeo desconta {} kbps do alvo",
+                handle.description,
+                audio_reserve_bps / 1000
+            );
+            Some(handle)
+        }
+        None => None,
+    };
+    let audio_link = match &audio_handle {
+        Some(handle) => AudioLink {
+            enabled: true,
+            reserve_bps: audio_reserve_bps,
+            counters: Arc::clone(&handle.counters),
+            active: Arc::clone(&handle.active),
+        },
+        None => AudioLink::default(),
+    };
+    let audio_rx = audio_handle.as_ref().map(|_| audio_rx);
+
+    let socket = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
+        .map_err(|err| format!("UDP: {err}"))?;
+    allow_inbound_udp();
+    let (offer_tx, offer_rx) = mpsc::channel();
+    let (signal_tx, signal_rx) = mpsc::channel();
+    let (trickle_tx, trickle_rx) = mpsc::channel();
+    if config.stage != Stage::Sala {
+        return Err("transmissão sintética só vale na etapa sala".into());
+    }
+    drop(offer_tx);
+    let (srflx, turn, trickle) = {
+        let (srflx, srflx_error) = match crate::native_stream::stun::discover(&socket) {
+            Ok(addr) => {
+                eprintln!("[encode-poc] STUN stun.l.google.com:19302 -> srflx");
+                (Some(addr), None)
+            }
+            Err(err) => {
+                eprintln!("[encode-poc] srflx ausente: {err}");
+                (None, Some(err))
+            }
+        };
+        let turn_endpoint = super::turn::endpoint();
+        let (turn, turn_error) = match super::turn::allocate(&socket) {
+            Ok(allocation) => {
+                eprintln!("[encode-poc] TURN ativo");
+                (Some(allocation), None)
+            }
+            Err(err) => {
+                eprintln!("[encode-poc] turn: unavailable ({err})");
+                (None, Some(err))
+            }
+        };
+        crate::native_stream::stats::set_path(
+            srflx.is_some(),
+            srflx_error,
+            turn_endpoint.configured,
+            turn.is_some(),
+            turn_error,
+        );
+        if config.app_bridge {
+            signal::serve_app(signal_tx, trickle_rx)?;
+        } else if let Some(code) = config.room_code.as_deref() {
+            signal::serve_room(
+                &config.signal,
+                code,
+                nickname_or_default(&config.nickname),
+                config.password.as_deref(),
+                Some(config.client_id.as_str()).filter(|id| !id.is_empty()),
+                signal_tx,
+                trickle_rx,
+            )?;
+        } else {
+            return Err("transmissão sintética precisa da sala".into());
+        }
+        (srflx, turn, Some(trickle_tx))
+    };
+
+    let counters = Arc::new(Counters::default());
+    let start_bps = config.fixed_bitrate_bps.unwrap_or(rate::START_BPS);
+    counters.target_bps.store(start_bps, Ordering::SeqCst);
+    let video_units = Arc::new(VideoUnitQueue::default());
+    let done = Arc::new(AtomicBool::new(false));
+    eprintln!(
+        "[encode-poc] encoder escolhido=synthetic-qa motivo=TELINHA_SYNTHETIC_HOST"
+    );
+    let rise_interval = rate::RISE_INTERVAL_MF;
+    let session_rtc = Arc::clone(&session);
+    let mut state = RtcLoop::new(
+        wake_tx,
+        Arc::clone(&counters),
+        audio_link,
+        socket,
+        srflx,
+        trickle,
+        config.fixed_bitrate_bps,
+        rise_interval,
+        config.fps_mode,
+        session_rtc,
+    )?;
+    session.target_fps.store(30, Ordering::SeqCst);
+    state.turn = turn;
+    eprintln!(
+        "[encode-poc] candidato UDP em {}; vídeo sintético 640x360 @ 30 fps",
+        state.local
+    );
+    let rtc_done = Arc::clone(&done);
+    let units_rx = Arc::clone(&video_units);
+    let rtc_thread =
+        thread::spawn(move || rtc_loop(state, offer_rx, signal_rx, units_rx, audio_rx, rtc_done));
+
+    let result = synthetic_encode_frames(&wake_rx, &video_units, &counters);
+    done.store(true, Ordering::SeqCst);
+    let summary = rtc_thread
+        .join()
+        .map_err(|_| "a thread do str0m parou de forma inesperada".to_string())?;
+    let audio_totals = audio_handle.map(|handle| {
+        let counters = Arc::clone(&handle.counters);
+        handle.finish();
+        counters
+    });
+    print_summary(&counters, &summary);
+    if let Some(totals) = audio_totals {
+        print_audio_summary(&totals, &summary.audio);
+    }
+    result
+}
+
+fn synthetic_encode_frames(
+    wake: &Receiver<Wake>,
+    units: &VideoUnitQueue,
+    counters: &Counters,
+) -> Result<(), String> {
+    const FRAME_TICKS: u64 = 3_000;
+    let access_units = crate::native_stream::synthetic_host::video_access_units();
+    if access_units.is_empty() {
+        return Err("fluxo H.264 sintético vazio".into());
+    }
+    let frame_period = Duration::from_nanos(1_000_000_000 / 30);
+    let mut viewer = false;
+    let mut index = 0usize;
+    let mut rtp_ticks = 0u64;
+    let mut booted = false;
+    let mut next_frame = Instant::now();
+    loop {
+        if STOP.load(Ordering::SeqCst) {
+            break;
+        }
+        let wait = Duration::from_millis(10);
+        match wake.recv_timeout(wait) {
+            Ok(item) => match item {
+                Wake::Viewers(count) => viewer = count > 0,
+                _ => {}
+            },
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        for item in wake.try_iter() {
+            if let Wake::Viewers(count) = item {
+                viewer = count > 0;
+            }
+        }
+        if !viewer {
+            next_frame = Instant::now();
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        if Instant::now() < next_frame {
+            continue;
+        }
+        next_frame += frame_period;
+        let (data, key) = &access_units[index % access_units.len()];
+        index += 1;
+        let unit = Unit {
+            data: data.clone(),
+            rtp_ticks,
+            wallclock: Instant::now(),
+            key: *key,
+            bitrate_changed: false,
+        };
+        rtp_ticks = rtp_ticks.saturating_add(FRAME_TICKS);
+        units.push(unit);
+        counters.frames.fetch_add(1, Ordering::Relaxed);
+        counters.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+        if !booted {
+            booted = true;
+            crate::native_stream::stats::set_encoder("synthetic-qa");
+            report_boot(Ok(()));
+        }
+    }
+    Ok(())
 }
 
 fn run_session(

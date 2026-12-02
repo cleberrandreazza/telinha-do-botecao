@@ -166,12 +166,13 @@ function startSignalingServer() {
   });
 }
 
-function launchDesktop(profile, cdpPort) {
+function launchDesktop(profile, cdpPort, extraEnv = {}) {
   return spawnLogged(exePath, [], {
     env: {
       ...process.env,
       TELINHA_PROFILE: profile,
       TELINHA_CDP_PORT: String(cdpPort),
+      ...extraEnv,
     },
     detached: true,
     stdio: 'ignore',
@@ -449,8 +450,13 @@ async function validateHostSenderArtifact() {
 }
 
 async function launchApps(profiles) {
-  for (const profile of profiles) {
-    launchDesktop(profile.id, profile.cdp);
+  for (let index = 0; index < profiles.length; index += 1) {
+    const profile = profiles[index];
+    const extraEnv =
+      profiles === ISOLATED_PROFILES && index === 0
+        ? { TELINHA_SYNTHETIC_HOST: '1' }
+        : {};
+    launchDesktop(profile.id, profile.cdp, extraEnv);
     await sleep(2000);
   }
 }

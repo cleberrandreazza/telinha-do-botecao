@@ -287,18 +287,48 @@ fn launch(
     let encode_session = Arc::clone(&session);
     let encode_thread = thread::spawn(move || encode_loop(encode_session, config, wake));
 
-    let capture = match start_capture(Arc::clone(&session), target) {
-        Ok(control) => control,
-        Err(err) => {
-            let detail = format!("wgc: {err}");
-            fail_boot(&session, detail.clone());
-            super::stats::set_pipeline_error(&detail);
-            super::signal::emit_stream_error(&detail);
-            STOP.store(true, Ordering::SeqCst);
-            let _ = encode_thread.join();
-            return Err(detail);
+    let synthetic_qa = super::synthetic_host::enabled() && source.is_some();
+    let capture: Option<windows_capture::capture::CaptureControl<CaptureApp, String>> =
+        if synthetic_qa {
+            eprintln!("[encode-poc] QA sintético: sem WGC (TELINHA_SYNTHETIC_HOST=1)");
+            None
+        } else {
+            match start_capture(Arc::clone(&session), target) {
+                Ok(control) => Some(control),
+                Err(err) => {
+                    if super::synthetic_host::enabled()
+                        && super::synthetic_host::recoverable_capture_error(&err)
+                    {
+                        eprintln!("[encode-poc] QA sintético após falha de captura: {err}");
+                        None
+                    } else {
+                        let detail = format!("wgc: {err}");
+                        fail_boot(&session, detail.clone());
+                        super::stats::set_pipeline_error(&detail);
+                        super::signal::emit_stream_error(&detail);
+                        STOP.store(true, Ordering::SeqCst);
+                        let _ = encode_thread.join();
+                        return Err(detail);
+                    }
+                }
+            }
+        };
+
+    if capture.is_none() {
+        if source.is_some() {
+            *ROOM_SESSION.lock().expect("room") = Some(Arc::clone(&session));
         }
-    };
+        let encoded = encode_thread
+            .join()
+            .unwrap_or_else(|_| Err("a thread de encode parou de forma inesperada".into()));
+        if source.is_some() {
+            *ROOM_SESSION.lock().expect("room") = None;
+        }
+        STOP.store(true, Ordering::SeqCst);
+        return encoded;
+    }
+
+    let capture = capture.expect("captura ativa");
 
     if source.is_some() {
         // A tela cheia fecha o item WGC com a janela ainda viva. Esta thread
@@ -952,6 +982,11 @@ fn encode_loop(
     config: RunConfig,
     wake: Option<(mpsc::Sender<super::webrtc::Wake>, mpsc::Receiver<super::webrtc::Wake>)>,
 ) -> Result<(), String> {
+    if super::synthetic_host::enabled() && config.stage.media() {
+        let (sender, receiver) =
+            wake.ok_or_else(|| "a etapa webrtc precisa do canal de quadros".to_string())?;
+        return super::webrtc::run_synthetic_host(session, &config, sender, receiver);
+    }
     let gpu = wait_gpu(&session)?;
     if config.stage.media() {
         let gpu = gpu.ok_or_else(|| "o encode precisa do Gpu, que não foi criado".to_string())?;

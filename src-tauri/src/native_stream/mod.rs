@@ -23,6 +23,7 @@ pub(crate) mod relay_node;
 mod rate;
 mod schedule;
 mod session;
+mod synthetic_host;
 mod signal;
 mod stats;
 mod stun;
