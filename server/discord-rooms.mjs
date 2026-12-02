@@ -74,6 +74,7 @@ export function ensureVoiceRoom(rooms, voiceChannelId, guildId) {
     discordPrivate: false,
     discordRestricted: true,
     discordHoldTimer: null,
+    streamPreviews: new Map(),
   };
   rooms.set(code, room);
   return { room, created: true };
@@ -96,6 +97,7 @@ export function restoreVoiceRoom(rooms, code, voiceChannelId, guildId) {
     discordPrivate: false,
     discordRestricted: true,
     discordHoldTimer: null,
+    streamPreviews: new Map(),
   };
   rooms.set(code, room);
   return room;

@@ -30,6 +30,7 @@ import { setRelayTopology } from './relayStatus';
 import { configureAudioSenderParameters, configureOpusReceiverSdp, configureOpusSenderSdp } from './opus';
 import { assertScreenShareSupported, captureFrameRateConstraints, captureVideoConstraints, contentHintForSurface, orderVideoCodecs } from './screenShare';
 import { asLinkRole, linkKey, oppositeRole, parseLinkKey, type LinkRole } from './links';
+import { startLocalStreamPreview, streamPreviewCaptureNeeded } from './streamPreview';
 import { describeSwitchError, errorNameOf, replaceTrackOnSenders, type DisplaySource, type TrackSenderLike } from './sourceSwitch';
 import { noteNativeViewers, repeatNativeFrame } from './nativePipeline';
 import { nativeHostIsBroadcasting } from './nativeSharePath';
@@ -194,6 +195,10 @@ export class WebRTCManager {
   /** Descarta um ajuste de escala que ainda estava na fila da fonte anterior. */
   private scaleEpoch = 0;
   private stoppingShare = false;
+  private stopPreviewCapture: (() => void) | null = null;
+  private readonly roomPeerIds = new Set<string>();
+  /** Espectadores que já pediram ou têm conexão sender ativa. */
+  private readonly previewWatchingPeers = new Set<string>();
   /** O encode nativo usa o socket desta sala. Answer e ICE dessa live não abrem PeerConnection. */
   private nativeHost = false;
   private currentConfig: StreamConfig = { resolution: '1080', frameRate: 30, audio: true, audioMode: 'source' };
@@ -265,6 +270,10 @@ export class WebRTCManager {
   private rtcIce: RTCConfiguration | null = null;
   private readonly receiverStallTimers = new Map<string, number>();
   private readonly receiverStallAnnounced = new Set<string>();
+  /** Evita `syncViewerPeers` derrubar o receptor no meio de `setRemoteDescription`. */
+  private readonly receiverNegotiating = new Set<string>();
+  private readonly viewerOfferTurn = new Map<string, Promise<void>>();
+  private readonly senderOfferTurn = new Map<string, Promise<void>>();
 
   constructor(
     signal: SignalingClient,
@@ -366,13 +375,39 @@ export class WebRTCManager {
         this.syncNativePace();
       },
     });
+    this.restartPreviewCapture();
     return this.localStream ?? stream;
+  }
+
+  private previewCaptureNeeded(): boolean {
+    return streamPreviewCaptureNeeded(this.myPeerId, this.roomPeerIds, this.previewWatchingPeers);
+  }
+
+  private syncRoomPeers(peerIds: Iterable<string>) {
+    this.roomPeerIds.clear();
+    for (const id of peerIds) {
+      if (id) this.roomPeerIds.add(id);
+    }
+    if (this.myPeerId) this.roomPeerIds.add(this.myPeerId);
+  }
+
+  private restartPreviewCapture() {
+    this.stopPreviewCapture?.();
+    this.stopPreviewCapture = null;
+    if (!this.localStream || this.nativeHost || !this.signal.connected) return;
+    this.stopPreviewCapture = startLocalStreamPreview(
+      (msg) => this.signal.send(msg),
+      this.localStream,
+      () => this.previewCaptureNeeded(),
+    );
   }
 
   stopScreenShare() {
     if (this.stoppingShare) return;
     this.stoppingShare = true;
     try {
+      this.stopPreviewCapture?.();
+      this.stopPreviewCapture = null;
       const pump = this.surfacePump;
       this.surfacePump = null;
       pump?.stop();
@@ -782,12 +817,31 @@ export class WebRTCManager {
     return true;
   }
 
+  /** Propaga foto de perfil e apelido pela sinalização da sala. */
+  updateRoomProfile(patch: { nickname?: string; avatarUrl?: string | null }) {
+    if (!this.signal.connected) return;
+    this.signal.send({ type: 'update-profile', ...patch });
+  }
+
   /**
    * Deixa de receber a live de um peer (usado quando o tile é fechado na
    * grade): fecha só o papel `receiver` e devolve o slot de transmissão.
    */
   stopReceiving(peerId: string) {
     this.closeLink('receiver', peerId);
+  }
+
+  /** Fecha receptores fora da lista explícita de lives assistidas (máx. 2 no palco). */
+  syncViewerPeers(allowedPeerIds: string[]) {
+    const allowed = new Set(allowedPeerIds);
+    for (const key of [...this.connections.keys()]) {
+      const parsed = parseLinkKey(key);
+      if (!parsed || parsed.role !== 'receiver') continue;
+      if (!allowed.has(parsed.peerId)) {
+        if (this.receiverNegotiating.has(parsed.peerId)) continue;
+        this.closeLink('receiver', parsed.peerId);
+      }
+    }
   }
 
   destroy() {
@@ -812,15 +866,20 @@ export class WebRTCManager {
       case 'stream-requested':
         // A offer da live nativa sai do str0m, no peer-joined, na lista da sala e neste pedido.
         if (this.nativeHost) break;
+        this.previewWatchingPeers.add(msg.from);
         this.timeline.viewerRequested();
         await this.createOfferForViewer(msg.from);
         break;
       case 'room-joined':
+        this.syncRoomPeers(msg.peers.map((peer) => peer.id));
         for (const peer of msg.peers) this.noteDesktopPeer(peer.id, peer.isDesktop === true);
+        if (this.localStream && !this.nativeHost) this.restartPreviewCapture();
         break;
       case 'peer-joined':
         this.departedPeers.delete(msg.peer.id);
+        this.roomPeerIds.add(msg.peer.id);
         this.noteDesktopPeer(msg.peer.id, msg.peer.isDesktop === true);
+        if (this.localStream && !this.nativeHost) this.restartPreviewCapture();
         break;
       case 'offer':
         if (msg.purpose === 'relay-fanout') {
@@ -886,6 +945,8 @@ export class WebRTCManager {
       case 'peer-left': {
         const affectsTree = this.peerAffectsTree(msg.peerId);
         this.departedPeers.add(msg.peerId);
+        this.roomPeerIds.delete(msg.peerId);
+        this.previewWatchingPeers.delete(msg.peerId);
         this.forgetDesktopPeer(msg.peerId);
         this.stopRelayPump(msg.peerId);
         // O peer saiu: fecha só a live que eu assistia (papel `receiver`).
@@ -895,6 +956,7 @@ export class WebRTCManager {
         this.closeLink('receiver', msg.peerId);
         this.onStreamEnd(msg.peerId);
         this.replanAfterPeerLeft(msg.peerId, affectsTree);
+        if (this.localStream && !this.nativeHost) this.restartPreviewCapture();
         break;
       }
     }
@@ -911,13 +973,56 @@ export class WebRTCManager {
     return this.rtcIce;
   }
 
+  private async withPeerTurn(
+    turnMap: Map<string, Promise<void>>,
+    peerId: string,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const prior = turnMap.get(peerId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prior.then(() => gate);
+    turnMap.set(peerId, chained);
+    await prior;
+    try {
+      await work();
+    } finally {
+      release();
+      if (turnMap.get(peerId) === chained) turnMap.delete(peerId);
+    }
+  }
+
   private async createOfferForViewer(viewerId: string) {
+    await this.withPeerTurn(this.senderOfferTurn, viewerId, async () => {
+      await this.createOfferForViewerBody(viewerId);
+    });
+  }
+
+  private async createOfferForViewerBody(viewerId: string) {
     if (!this.localStream) return;
+
+    const key = linkKey('sender', viewerId);
+    const existing = this.connections.get(key);
+    if (
+      existing
+      && existing.localDescription?.type === 'offer'
+      && existing.signalingState !== 'closed'
+      && existing.connectionState !== 'closed'
+    ) {
+      this.signal.send({
+        type: 'offer',
+        to: viewerId,
+        sdp: existing.localDescription,
+      });
+      return;
+    }
+
     repeatNativeFrame();
 
     const ice = await this.readyIceConfig();
     const pc = this.createPeerConnection(viewerId, 'sender', ice);
-    const key = linkKey('sender', viewerId);
     if (isTauriDesktop()) this.openRelayChannel(pc, viewerId);
 
     // Clona a video track para cada PC para que cada encoder opere de forma
@@ -1173,8 +1278,15 @@ export class WebRTCManager {
    * VIEWER: recebi offer, criar answer
    */
   private async handleOffer(fromId: string, sdp: RTCSessionDescriptionInit) {
+    await this.withPeerTurn(this.viewerOfferTurn, fromId, async () => {
+      await this.handleOfferBody(fromId, sdp);
+    });
+  }
+
+  private async handleOfferBody(fromId: string, sdp: RTCSessionDescriptionInit) {
     let pc: RTCPeerConnection | null = null;
     let answered = false;
+    this.receiverNegotiating.add(fromId);
     try {
       const key = linkKey('receiver', fromId);
       this.earlyIce.delete(key);
@@ -1219,6 +1331,8 @@ export class WebRTCManager {
       window.dispatchEvent(new CustomEvent('telinha-viewer-error', { detail: message }));
       this.closeLink('receiver', fromId);
       this.onStreamEnd(fromId);
+    } finally {
+      this.receiverNegotiating.delete(fromId);
     }
   }
 
@@ -1624,7 +1738,10 @@ export class WebRTCManager {
   }
 
   /** Um arquivo com as conexões de envio abertas e as que já fecharam. Sem espectador, `connections` fica vazio. */
-  downloadSenderDiagnostics(nativeStream: NativeStreamReport | null = null) {
+  downloadSenderDiagnostics(
+    nativeStream: NativeStreamReport | null = null,
+    nativePipelineError: string | null = null,
+  ) {
     const connections = [];
     for (const monitor of this.monitors.values()) {
       if (monitor.role !== 'sender' || monitor.isStopped) continue;
@@ -1635,6 +1752,7 @@ export class WebRTCManager {
       connections,
       closedConnections: this.closedSenders,
       nativeStream,
+      nativePipelineError,
     });
     triggerJsonDownload(reportFilename('sender', 'sessao'), envelope);
   }
@@ -1712,6 +1830,7 @@ export class WebRTCManager {
     this.signal.send({ type: 'start-sharing' });
     this.timeline.transmissionStarted();
     this.syncNativePace();
+    this.restartPreviewCapture();
     return stream;
   }
 
@@ -2018,7 +2137,10 @@ export class WebRTCManager {
       const countsAsLeave = cause === 'leave' || cause === 'failed';
       if (countsAsLeave) {
         this.timeline.setViewerCount(this.activeViewerCount());
-        if (parsed?.role === 'sender') this.syncNativePace();
+        if (parsed?.role === 'sender') {
+          this.previewWatchingPeers.delete(parsed.peerId);
+          this.syncNativePace();
+        }
       }
       this.timeline.connectionClosed(monitor.connectionId);
       if (countsAsLeave && monitor.role === 'sender') {

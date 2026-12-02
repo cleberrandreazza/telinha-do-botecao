@@ -1462,7 +1462,7 @@ fn nv12_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11
     texture.ok_or_else(|| "CreateTexture2D devolveu vazio".into())
 }
 
-fn create_device(luid: LUID) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
+pub(crate) fn create_device(luid: LUID) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let factory: IDXGIFactory1 =
         unsafe { CreateDXGIFactory1() }.map_err(|err| format!("CreateDXGIFactory1: {err}"))?;
     let mut index = 0u32;
@@ -1572,7 +1572,7 @@ fn resolve_switch_encoder(kind: VideoEncoderKind) -> Result<VideoEncoderKind, St
     Ok(picked)
 }
 
-fn device_luid(device: &ID3D11Device) -> Result<LUID, String> {
+pub(crate) fn device_luid(device: &ID3D11Device) -> Result<LUID, String> {
     let dxgi: IDXGIDevice = device.cast().map_err(|err| format!("IDXGIDevice: {err}"))?;
     let adapter = unsafe { dxgi.GetAdapter() }.map_err(|err| format!("GetAdapter: {err}"))?;
     let adapter: IDXGIAdapter1 = adapter
@@ -1661,12 +1661,19 @@ struct FrameTiming {
     asked_more: bool,
 }
 
-/// MFT do adaptador da captura. O DX12 fica de fora: recusou a troca de bitrate.
+/// MFT do adaptador da captura. O DX12 fica de fora, salvo se não houver outro.
 /// Entre os que sobram, o do fabricante do adaptador ganha.
 fn default_mft_index(rows: &[MftKey], low: u32, high: i32) -> Option<usize> {
     let mut fallback = None;
+    let mut dx12 = None;
     for (index, row) in rows.iter().enumerate() {
-        if row.low != low || row.high != high || is_dx12(&row.name) {
+        if row.low != low || row.high != high {
+            continue;
+        }
+        if is_dx12(&row.name) {
+            if dx12.is_none() {
+                dx12 = Some(index);
+            }
             continue;
         }
         let tokens = vendor_tokens(&row.name, &row.vendor);
@@ -1677,7 +1684,16 @@ fn default_mft_index(rows: &[MftKey], low: u32, high: i32) -> Option<usize> {
             fallback = Some(index);
         }
     }
-    fallback
+    if let Some(index) = fallback {
+        return Some(index);
+    }
+    if let Some(index) = dx12 {
+        eprintln!(
+            "[encode-poc] mft só há encoder DX12 no adaptador; abrindo com aviso de bitrate limitado"
+        );
+        return Some(index);
+    }
+    None
 }
 
 fn is_dx12(name: &str) -> bool {
@@ -1863,7 +1879,7 @@ mod tests {
             "NVIDIA GeForce RTX 3070 Ti",
             1,
         )];
-        assert_eq!(default_mft_index(&only_dx12, 1, 0), None);
+        assert_eq!(default_mft_index(&only_dx12, 1, 0), Some(0));
     }
 
     #[test]

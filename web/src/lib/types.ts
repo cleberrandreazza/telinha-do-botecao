@@ -7,6 +7,8 @@ export interface PeerInfo {
   isDesktop?: boolean;
   /** Foto pública do Discord. Ausente fora da sala do Discord. */
   avatarUrl?: string;
+  /** Live que este peer está assistindo (espectador), quando conhecida. */
+  watchingSharerId?: string;
 }
 
 export interface PeerTelemetryReport {
@@ -70,12 +72,14 @@ export interface ChatMessage {
 // ── Signaling messages (client → server) ───────────────
 export type ClientMessage =
   | { type: 'hello'; clientVersion?: string; isDesktop?: boolean; clientType?: 'desktop' | 'web' }
-  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string }
-  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string }
+  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
+  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
+  | { type: 'update-profile'; nickname?: string; avatarUrl?: string | null }
   | { type: 'leave-room' }
   | { type: 'start-sharing' }
   | { type: 'stop-sharing' }
   | { type: 'request-stream'; sharerId: string }
+  | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
   | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
@@ -91,9 +95,11 @@ export type ServerMessage =
   | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string }
   | { type: 'left-room' }
   | { type: 'peer-joined'; peer: PeerInfo }
+  | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }
   | { type: 'sharing-started'; peerId: string; nickname: string }
   | { type: 'sharing-stopped'; peerId: string }
+  | { type: 'stream-preview'; from: string; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'stream-requested'; from: string; nickname: string }
   | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
   | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
@@ -115,4 +121,12 @@ export interface StreamInfo {
   peerId: string;
   nickname: string;
   stream: MediaStream;
+}
+
+export interface StreamPreviewSnapshot {
+  peerId: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  fps?: number | null;
 }

@@ -17,10 +17,12 @@ import {
   RECEIVER_PATH_STALL_MS,
   receiverPathStalled,
 } from '../lib/receiverIceStall';
+import type { PeerInfo } from '../lib/types';
 
 interface StreamViewerProps {
   stream: MediaStream;
   nickname: string;
+  audienceViewers?: PeerInfo[];
   onClose: () => void;
   mouseInactive: boolean;
   volume: number;
@@ -29,6 +31,10 @@ interface StreamViewerProps {
   pushPlayback?: (sample: PlaybackSample) => boolean;
   pushAudioPlayback?: (report: AudioPlaybackReport) => boolean;
   onExportDiagnostics?: () => void;
+  /** Mudo global da sala (dock). */
+  forceMuted?: boolean;
+  onToggleTheater?: () => void;
+  theater?: boolean;
 }
 
 export default function StreamViewer({
@@ -42,6 +48,10 @@ export default function StreamViewer({
   pushPlayback,
   pushAudioPlayback,
   onExportDiagnostics,
+  forceMuted = false,
+  onToggleTheater,
+  theater = false,
+  audienceViewers,
 }: StreamViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -331,9 +341,15 @@ export default function StreamViewer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    if (forceMuted || volume === 0) {
+      video.muted = true;
+      if (forceMuted) video.volume = volume;
+      else video.volume = volume;
+      return;
+    }
     video.volume = volume;
-    if (volume === 0) video.muted = true;
-  }, [volume]);
+    video.muted = false;
+  }, [volume, forceMuted]);
 
   const describePlayError = (err: unknown) => {
     if (err instanceof DOMException || err instanceof Error) return `${err.name}: ${err.message}`;
@@ -550,7 +566,7 @@ export default function StreamViewer({
       }}
       onDoubleClick={onStageDoubleClick}
       aria-label="Player da live assistida"
-      className={`relative w-full h-full flex items-center justify-center rounded-2xl overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+      className={`relative w-full h-full flex items-center justify-center overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
         crtState === 'turning-on' ? 'crt-turn-on' : ''
       } ${crtState === 'turning-off' ? 'crt-turn-off' : ''}`}
     >
@@ -575,7 +591,7 @@ export default function StreamViewer({
         }}
         className={`${
           zoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
-        } object-contain bg-black rounded-2xl transition-opacity ${
+        } object-contain bg-black transition-opacity ${
           isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
         } ${dragging ? '' : 'transition-transform duration-200 ease-out'}`}
       />
@@ -594,12 +610,10 @@ export default function StreamViewer({
 
       {/* Loading State — CRT TV with loading effect */}
       {isLoading && !p2pBlocked && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black rounded-2xl z-20">
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black z-20">
           {/* CRT scanlines full-screen overlay */}
           <div className="absolute inset-0 crt-scanlines pointer-events-none opacity-20 z-10" />
           {/* Ambient glow */}
-          <div className="absolute w-80 h-80 rounded-full bg-primary/5 blur-3xl pointer-events-none" />
-
           <div className="relative z-20 flex flex-col items-center text-center max-w-md w-full gap-5">
             {/* ── Retro CRT TV ── */}
             <div className="relative flex flex-col items-center select-none">
@@ -687,7 +701,7 @@ export default function StreamViewer({
 
       {/* Analog flash overlay on turn-on */}
       {crtState === 'turning-on' && (
-        <div className="analog-flash-overlay absolute inset-0 pointer-events-none rounded-2xl" />
+        <div className="analog-flash-overlay absolute inset-0 pointer-events-none" />
       )}
 
       {showStats && (
@@ -702,12 +716,6 @@ export default function StreamViewer({
           />
         </div>
       )}
-
-      {/* Streamer name badge (top-left) */}
-      <div className={`absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-surface/80 backdrop-blur-md border border-outline-variant/30 flex items-center gap-2 z-10 transition-opacity duration-300 ${showChrome ? 'opacity-100' : 'opacity-0'}`}>
-        <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-        <span className="text-[12px] font-body text-on-surface font-medium">{nickname}</span>
-      </div>
 
       {audioBlocked && (
         <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1">
@@ -739,7 +747,7 @@ export default function StreamViewer({
       >
         <StreamControls
           nickname={nickname}
-          muted={volume === 0}
+          muted={forceMuted || volume === 0}
           volume={volume}
           onVolumeChange={commitVolume}
           onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
@@ -751,7 +759,12 @@ export default function StreamViewer({
           onToggleFullscreen={toggleFullscreen}
           onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
           statsActive={showStats}
-          onClose={handleClose}
+          onStopWatching={handleClose}
+          showLiveBadge
+          hidePlayback
+          onToggleTheater={onToggleTheater}
+          theater={theater}
+          audienceViewers={audienceViewers}
         />
       </div>
     </div>

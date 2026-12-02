@@ -1,6 +1,7 @@
 import {
   readNativePipeline,
   readNativePipelineDelta,
+  readNativePipelineError,
   type NativePipelineDelta,
   type NativePipelineStats,
 } from '../nativePipeline.ts';
@@ -65,6 +66,8 @@ export interface DiagnosticReport {
   encoder: EncoderProbe | null;
   /** Contadores da captura do app. null no navegador e antes da primeira sessão nativa. */
   nativePipeline: NativePipelineStats | null;
+  /** Falha da transmissão nativa (WGC, GPU, encoder). null se não houve erro registado. */
+  nativePipelineError: string | null;
   resolution: ResolutionFacts;
   ice: {
     route: string;
@@ -161,6 +164,8 @@ export interface HostDiagnosticsEnvelope {
   sessionId: string;
   /** Foto acumulada da captura. null no navegador e antes da sessão nativa. */
   nativePipeline: NativePipelineStats | null;
+  /** Falha da pipeline nativa desta sessão. null se não houve erro. */
+  nativePipelineError: string | null;
   /**
    * Série da sessão, uma leitura do Rust por ponto. Independente das conexões.
    * null fora da captura nativa. [] antes da primeira leitura.
@@ -355,6 +360,7 @@ export function buildReport(input: {
     capture: input.capture ?? null,
     encoder: input.encoder ?? null,
     nativePipeline: readNativePipeline(),
+    nativePipelineError: readNativePipelineError(),
     resolution: resolutionFacts(input.capture ?? null, latest),
     ice: latest ? {
       route: latest.network.route,
@@ -386,6 +392,7 @@ export function buildHostEnvelope(input: {
   platform?: 'desktop' | 'web';
   appVersion?: string | null;
   nativePipeline?: NativePipelineStats | null;
+  nativePipelineError?: string | null;
   nativePipelineDelta?: NativePipelineDelta[] | null;
   nativeStream?: NativeStreamReport | null;
 }): HostDiagnosticsEnvelope {
@@ -396,6 +403,7 @@ export function buildHostEnvelope(input: {
     appVersion: input.appVersion === undefined ? reportAppVersion() : input.appVersion,
     sessionId: input.sessionId,
     nativePipeline: input.nativePipeline === undefined ? readNativePipeline() : input.nativePipeline,
+    nativePipelineError: input.nativePipelineError === undefined ? readNativePipelineError() : input.nativePipelineError,
     nativePipelineDelta: input.nativePipelineDelta === undefined ? readNativePipelineDelta() : input.nativePipelineDelta,
     connections: input.connections,
     closedConnections: input.closedConnections ?? [],

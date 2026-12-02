@@ -11,13 +11,22 @@ import {
   readScreenShareEnvironment,
   captureLimitNotice,
   isScreenShareCancellation,
-  SHARE_CANCEL_NOTICE,
 } from './lib/screenShare';
-import type { AppScreen, ChatMessage, ClientMessage, GridMode, PeerInfo, StreamInfo, ServerMessage } from './lib/types';
-import { discordAvatarSrc, sanitizeChatText, isOwnMessage } from './lib/chat';
+import type {
+  AppScreen,
+  ChatMessage,
+  ClientMessage,
+  GridMode,
+  PeerInfo,
+  StreamInfo,
+  StreamPreviewSnapshot,
+  ServerMessage,
+} from './lib/types';
+import { sanitizeChatText, isOwnMessage } from './lib/chat';
 import { installAudioUnlock, playSound, setSoundsEnabled } from './lib/sounds';
-import { loadSettings, setHideDiscordActivity, setNativeStream } from './components/SettingsModal';
-import { gridModeForSharers, limitNoticeForMode, loadGridMode, remoteSlotsForMode, saveGridMode } from './lib/grid';
+import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
+import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
+import { startLocalStreamPreview } from './lib/streamPreview';
 import {
   loadRoomSession,
   saveRoomSession,
@@ -35,6 +44,7 @@ import Reconnecting from './components/Reconnecting';
 import StreamSettings from './components/StreamSettings';
 import DesktopSourcePicker from './components/DesktopSourcePicker';
 import { openNativeCapture, streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
+import { clearNativePipelineError, noteNativePipelineError, readNativePipelineError } from './lib/nativePipeline';
 import {
   COMPATIBLE_SHARE_LABEL,
   isCompatibleFallback,
@@ -48,7 +58,7 @@ import type { StreamResolution } from './components/ResolutionControl';
 import type { StreamFrameRate } from './components/StreamSettings';
 import { describeSwitchError, type DisplaySource } from './lib/sourceSwitch';
 import type { StreamConfig } from './lib/webrtc';
-import { loadProfile } from './lib/profile';
+import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } from './lib/profile';
 import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
 import { desktopRoomUrl, DISCORD_SESSION_KEY, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
@@ -58,12 +68,11 @@ import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from '.
 import {
   isMockMode,
   isMockSharing,
-  isMockCancelNotice,
   createMockLocalStream,
   generateMockData,
-  generateMockStreamsDelayed,
   generateMockChatMessages,
   simulateMockChatEcho,
+  primeMockBroadcasters,
 } from './lib/mock';
 
 /** Quantidade máxima de mensagens de chat mantidas em memória. */
@@ -237,9 +246,12 @@ export default function App() {
   const [nickname, setNickname] = useState('');
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [streams, setStreams] = useState<StreamInfo[]>([]);
+  const [streamPreviews, setStreamPreviews] = useState<Record<string, StreamPreviewSnapshot>>({});
+  const mockPreviewStopsRef = useRef<Array<() => void>>([]);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [isSharing, setIsSharing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showProfileSettings, setShowProfileSettings] = useState(false);
   const [showDesktopPrompt, setShowDesktopPrompt] = useState(false);
   const [webQualityLimited, setWebQualityLimited] = useState(false);
   const webQualityLimitedRef = useRef(false);
@@ -255,8 +267,6 @@ export default function App() {
    * O `id` muda a cada cancelamento: assim o aviso reaparece e o contador de
    * 6 s recomeça quando a pessoa cancela de novo dentro do prazo.
    */
-  const [shareCancelNotice, setShareCancelNotice] = useState<{ id: number; text: string } | null>(null);
-  const shareCancelIdRef = useRef(0);
 
   // ── Controles do streamer (troca durante a transmissão) ──
   const [streamResolution, setStreamResolution] = useState<StreamResolution>('1080');
@@ -451,18 +461,12 @@ export default function App() {
     applyGridForSharers(peersRef.current, myPeerIdRef.current);
   }, [isSharing, applyGridForSharers]);
 
-  // ── Grade: pedir a live de um peer (até o limite do modo da grade) ──
+  // ── Pedir a live de um peer (sem limite fixo no palco) ──
   const handleRequestStream = useCallback((peerId: string) => {
     if (!peerId || peerId === myPeerIdRef.current) return;
     const requested = requestedSharersRef.current;
     if (streamsRef.current.some((stream) => stream.peerId === peerId)) return;
     if (requested.has(peerId)) return;
-    const limit = remoteSlotsForMode(gridModeRef.current, isSharingRef.current);
-    if (requested.size >= limit) {
-      // Sem slot: o peer continua na sidebar e o aviso explica o motivo.
-      setStreamLimitNotice(limitNoticeForMode(gridModeRef.current));
-      return;
-    }
     // Pedido explícito: o usuário quer assistir de novo.
     unwatchedRef.current.delete(peerId);
     setStreamLimitNotice(null);
@@ -471,7 +475,12 @@ export default function App() {
       // No mock não existe servidor: a live simulada volta direto.
       const mock = mockStreamsRef.current.find(s => s.peerId === peerId);
       if (mock) {
-        setStreams(prev => (prev.some(s => s.peerId === peerId) ? prev : [...prev, mock]));
+        setStreams((prev) => {
+          if (prev.some((s) => s.peerId === peerId)) return prev;
+          const next = [...prev, mock];
+          streamsRef.current = next;
+          return next;
+        });
       }
       return;
     }
@@ -481,37 +490,23 @@ export default function App() {
     requestedAtRef.current.set(peerId, Date.now());
   }, []);
 
-  // O primeiro pedido se perde quando a sala abre antes do WebRTC existir.
-  // Enquanto houver quem transmita e nenhum vídeo, pede de novo.
-  useEffect(() => {
-    if (screen !== 'room') return;
-    const retry = () => {
-      for (const peer of peersRef.current) {
-        if (!peer.isSharing || peer.id === myPeerIdRef.current) continue;
-        if (unwatchedRef.current.has(peer.id)) continue;
-        if (streamsRef.current.some((stream) => stream.peerId === peer.id)) continue;
-        const sentAt = requestedAtRef.current.get(peer.id) ?? 0;
-        // Uma offer nova derruba a anterior. O Brave perde a corrida se isso
-        // acontece a cada segundo e a resposta dele nunca chega.
-        if (Date.now() - sentAt < 15000) continue;
-        requestedSharersRef.current.delete(peer.id);
-        requestedAtRef.current.delete(peer.id);
-        handleRequestStream(peer.id);
-      }
-    };
-    retry();
-    const timer = window.setInterval(retry, 2000);
-    return () => window.clearInterval(timer);
-  }, [screen, peers, handleRequestStream]);
-
   /** "Parar de assistir": para de receber a live e libera o slot da grade. */
   const handleStreamRemoved = useCallback((peerId: string) => {
     requestedSharersRef.current.delete(peerId);
     // O tile some da grade de vez: o App deixa de ter a stream.
     unwatchedRef.current.add(peerId);
-    setStreams(prev => prev.filter(s => s.peerId !== peerId));
+    setStreams((prev) => {
+      const next = prev.filter((s) => s.peerId !== peerId);
+      streamsRef.current = next;
+      return next;
+    });
     rtcRef.current?.stopReceiving(peerId);
     setStreamLimitNotice(null);
+  }, []);
+
+  /** Mantém no WebRTC só os receptores das lives abertas no palco. */
+  const handleSyncWatchList = useCallback((peerIds: string[]) => {
+    rtcRef.current?.syncViewerPeers(peerIds);
   }, []);
 
   // ── Handler de mensagens do servidor ──
@@ -521,7 +516,13 @@ export default function App() {
     }
     switch (msg.type) {
       case 'room-created': {
-        const selfPeer: PeerInfo = { id: msg.peerId, nickname: nickRef.current, isSharing: false, isDesktop: isTauriDesktop() };
+        const selfPeer: PeerInfo = {
+          id: msg.peerId,
+          nickname: nickRef.current,
+          isSharing: false,
+          isDesktop: isTauriDesktop(),
+          avatarUrl: clientAvatarForSignaling(),
+        };
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || msg.hasPassword || pendingSecretRef.current));
         setMyPeerId(msg.peerId);
@@ -545,14 +546,16 @@ export default function App() {
           nickname: joinedNick,
           isSharing: false,
           isDesktop: isTauriDesktop(),
-          avatarUrl: discordAvatarSrc(msg.avatarUrl),
+          avatarUrl: peerAvatarSrc(msg.avatarUrl),
         };
         joinedCodeRef.current = msg.code;
         const peersWithSelf = (msg.peers.some((p: PeerInfo) => p.id === msg.peerId)
           ? msg.peers
           : [...msg.peers, selfJoined]).map((peer) => ({
           ...peer,
-          avatarUrl: discordAvatarSrc(peer.avatarUrl),
+          avatarUrl: peerAvatarSrc(peer.avatarUrl),
+          isSharing: peer.isSharing === true,
+          isDesktop: peer.isDesktop === true,
         }));
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || pendingSecretRef.current));
@@ -584,21 +587,45 @@ export default function App() {
 
         saveRoomSession({ code: msg.code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
 
-        // Solicita streams de quem já está compartilhando (até o limite da grade)
         applyGridForSharers(msg.peers, msg.peerId);
         for (const peer of msg.peers) {
-          // Quem o usuário mandou "parar de assistir" não volta sozinho.
-          if (peer.isSharing && !unwatchedRef.current.has(peer.id)) {
-            handleRequestStream(peer.id);
+          if (peer.isSharing && peer.id !== msg.peerId) {
+            unwatchedRef.current.add(peer.id);
+          }
+        }
+        break;
+      }
+
+      case 'peer-updated': {
+        const next = { ...msg.peer, avatarUrl: peerAvatarSrc(msg.peer.avatarUrl) };
+        peersRef.current = peersRef.current.map((p) => (p.id === next.id ? { ...p, ...next } : p));
+        setPeers((prev) => prev.map((p) => (p.id === next.id ? { ...p, ...next } : p)));
+        if (next.id === myPeerIdRef.current) {
+          const nick = next.nickname?.trim();
+          if (nick) {
+            nickRef.current = nick;
+            setNickname(nick);
           }
         }
         break;
       }
 
       case 'peer-joined': {
-        const arrived = { ...msg.peer, avatarUrl: discordAvatarSrc(msg.peer.avatarUrl) };
-        peersRef.current = [...peersRef.current, arrived];
-        setPeers(prev => [...prev, arrived]);
+        const arrived: PeerInfo = {
+          ...msg.peer,
+          avatarUrl: peerAvatarSrc(msg.peer.avatarUrl),
+          isSharing: msg.peer.isSharing === true,
+          isDesktop: msg.peer.isDesktop === true,
+        };
+        peersRef.current = peersRef.current.some((p) => p.id === arrived.id)
+          ? peersRef.current.map((p) => (p.id === arrived.id ? { ...p, ...arrived } : p))
+          : [...peersRef.current, arrived];
+        setPeers((prev) => {
+          if (prev.some((p) => p.id === arrived.id)) {
+            return prev.map((p) => (p.id === arrived.id ? { ...p, ...arrived } : p));
+          }
+          return [...prev, arrived];
+        });
         playSound('peer-joined');
         break;
       }
@@ -610,6 +637,12 @@ export default function App() {
         setStreams(prev => prev.filter(s => s.peerId !== msg.peerId));
         requestedSharersRef.current.delete(msg.peerId);
         unwatchedRef.current.delete(msg.peerId);
+        setStreamPreviews((prev) => {
+          if (!(msg.peerId in prev)) return prev;
+          const next = { ...prev };
+          delete next[msg.peerId];
+          return next;
+        });
         playSound('peer-left');
         break;
 
@@ -619,10 +652,8 @@ export default function App() {
         setPeers(prev =>
           prev.map(p => p.id === msg.peerId ? { ...p, isSharing: true } : p)
         );
-        // Solicita o stream automaticamente (se houver slot livre na grade e o
-        // usuário não tiver parado de assistir antes).
-        if (!unwatchedRef.current.has(msg.peerId) && msg.peerId !== myPeerIdRef.current) {
-          handleRequestStream(msg.peerId);
+        if (msg.peerId !== myPeerIdRef.current) {
+          unwatchedRef.current.add(msg.peerId);
         }
         playSound('stream-started');
         break;
@@ -636,6 +667,25 @@ export default function App() {
         setStreams(prev => prev.filter(s => s.peerId !== msg.peerId));
         requestedSharersRef.current.delete(msg.peerId);
         unwatchedRef.current.delete(msg.peerId);
+        setStreamPreviews((prev) => {
+          if (!(msg.peerId in prev)) return prev;
+          const next = { ...prev };
+          delete next[msg.peerId];
+          return next;
+        });
+        break;
+
+      case 'stream-preview':
+        setStreamPreviews((prev) => ({
+          ...prev,
+          [msg.from]: {
+            peerId: msg.from,
+            dataUrl: msg.dataUrl,
+            width: msg.width,
+            height: msg.height,
+            fps: msg.fps ?? null,
+          },
+        }));
         break;
 
       case 'left-room':
@@ -664,7 +714,7 @@ export default function App() {
           text: msg.text,
           ts: msg.ts,
           clientId: msg.clientId,
-          avatarUrl: discordAvatarSrc(msg.avatarUrl),
+          avatarUrl: peerAvatarSrc(msg.avatarUrl),
         };
         // O broadcast não devolve `id`: a mensagem otimista é casada por
         // from + ts + text e substituída pelo eco do servidor. O casamento é
@@ -707,7 +757,7 @@ export default function App() {
         // Histórico da sala: substitui a lista (não conta como não lida)
         setChatMessages(msg.messages.slice(-CHAT_HISTORY_MAX).map((message) => ({
           ...message,
-          avatarUrl: discordAvatarSrc(message.avatarUrl),
+          avatarUrl: peerAvatarSrc(message.avatarUrl),
         })));
         break;
       }
@@ -845,7 +895,15 @@ export default function App() {
 
     try {
       const signal = await ensureConnected();
-      signal.send({ type: 'create-room', nickname: nick, password, isDesktop: isTauriDesktop(), clientVersion: __DESKTOP_VERSION__, clientId: myClientIdRef.current || undefined });
+      signal.send({
+        type: 'create-room',
+        nickname: nick,
+        password,
+        isDesktop: isTauriDesktop(),
+        clientVersion: __DESKTOP_VERSION__,
+        clientId: myClientIdRef.current || undefined,
+        ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
+      });
     } catch (err) {
       setError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
       setConnecting(false);
@@ -872,6 +930,7 @@ export default function App() {
         ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
         ...(ticket ? { ticket } : {}),
         ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
+        ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
       });
     } catch (err) {
       setError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
@@ -880,7 +939,6 @@ export default function App() {
   };
 
   const handleOpenSettings = () => {
-    setShareCancelNotice(null);
     if (isTauriDesktop()) {
       setError(null);
       setDesktopPickerMode('start');
@@ -903,6 +961,21 @@ export default function App() {
     }
     setShowSettings(true);
   };
+
+  const handleProfileSettingsSave = useCallback((settings: BotecaoSettings) => {
+    const nick = (settings.displayName || nickname).trim();
+    const avatarUrl =
+      settings.avatarUrl && peerAvatarSrc(settings.avatarUrl) ? settings.avatarUrl : null;
+    saveProfile(nick, avatarUrl);
+    nickRef.current = nick;
+    setNickname(nick);
+    rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
+    const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
+    peersRef.current = peersRef.current.map((p) =>
+      p.id === myPeerIdRef.current ? { ...p, ...patch } : p,
+    );
+    setPeers((prev) => prev.map((p) => (p.id === myPeerIdRef.current ? { ...p, ...patch } : p)));
+  }, [nickname]);
 
   const handleContinueInBrowser = () => {
     browserLimitAcceptedRef.current = true;
@@ -956,7 +1029,6 @@ export default function App() {
         setIsSharing(true);
         setAudioNotice(rtc.getAudioNotice() ?? null);
         // Transmitindo: nenhum aviso de cancelamento na tela.
-        setShareCancelNotice(null);
         // A resolução inicial é a escolhida no StreamSettings.
         setStreamResolution(shareConfig?.resolution ?? '1080');
         streamResolutionRef.current = shareConfig?.resolution ?? '1080';
@@ -978,10 +1050,7 @@ export default function App() {
       if (err?.name === 'ScreenShareUnsupportedError') {
         setError(err.message);
       } else if (isScreenShareCancellation(err)) {
-        // O seletor nativo foi fechado sem escolher nada: nenhum vídeo foi
-        // capturado e nada foi transmitido. O aviso diz isso explicitamente.
-        shareCancelIdRef.current += 1;
-        setShareCancelNotice({ id: shareCancelIdRef.current, text: SHARE_CANCEL_NOTICE });
+        // O seletor nativo foi fechado sem escolher nada: nada a fazer.
       } else {
         setError('Erro ao compartilhar tela: ' + err.message);
       }
@@ -1000,7 +1069,6 @@ export default function App() {
     setLocalStream(null);
     setIsSharing(false);
     setAudioNotice(null);
-    setShareCancelNotice(null);
     // Atualiza o próprio peer na lista
     setPeers(prev => prev.map(p => p.id === myPeerId ? { ...p, isSharing: false } : p));
     if (roomCode) {
@@ -1247,7 +1315,30 @@ export default function App() {
     }
   }, [localStream]);
 
+  const handleSwitchCapture = useCallback(() => {
+    if (streamerBusyRef.current) return;
+    if (isTauriDesktop()) {
+      setDesktopPickerMode('switch');
+      setShowDesktopPicker(true);
+      return;
+    }
+    void handleSwitchSource('browser');
+  }, [handleSwitchSource]);
+
+  const handleNativeSwitch = async (request: NativeShareRequest) => {
+    setShowDesktopPicker(false);
+    try {
+      await invoke('switch_native_capture', {
+        sourceId: request.sourceId,
+        kind: request.kind,
+      });
+    } catch (cause) {
+      setStreamerNotice(shareErrorText(cause));
+    }
+  };
+
   const handleNativeStart = async (request: NativeShareRequest) => {
+    clearNativePipelineError();
     nativeActiveRef.current = true;
     rtcRef.current?.setNativeHost(true);
     rtcRef.current?.stopScreenShare();
@@ -1265,9 +1356,12 @@ export default function App() {
       });
     } catch (cause) {
       const message = shareErrorText(cause);
+      noteNativePipelineError(message);
+      const notice = `Transmissão nativa falhou: ${message.replace(/^modo-compativel:\s*/i, '')}`;
       if (!isCompatibleFallback(message)) {
         nativeActiveRef.current = false;
         rtcRef.current?.setNativeHost(false);
+        setStreamerNotice(notice);
         throw cause;
       }
       nativeActiveRef.current = false;
@@ -1275,6 +1369,7 @@ export default function App() {
       const stream = await openNativeCapture(request);
       setShareNotice(COMPATIBLE_SHARE_LABEL);
       setShareReason(message.replace(/^modo-compativel:\s*/i, ''));
+      setStreamerNotice(`${notice} Modo compatível (VP9) em uso.`);
       setShowDesktopPicker(false);
       void handleStartSharing(streamConfigForShare(request), stream);
       return;
@@ -1294,7 +1389,6 @@ export default function App() {
     setShareReason(null);
     setShowDesktopPicker(false);
     setIsSharing(true);
-    setShareCancelNotice(null);
     setStreamFrameRate(30);
     streamFrameRateRef.current = 30;
     setPeers((prev) => prev.map((peer) => peer.id === myPeerId ? { ...peer, isSharing: true } : peer));
@@ -1462,7 +1556,6 @@ export default function App() {
     setMeasuredSurface(null);
     setCaptureNotice(null);
     setStreamLimitNotice(null);
-    setShareCancelNotice(null);
     setShowDesktopPrompt(false);
     setWebQualityLimited(false);
     webQualityLimitedRef.current = false;
@@ -1510,16 +1603,6 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [streamLimitNotice]);
 
-  // O aviso de cancelamento some sozinho (6 s). Cancelar de novo reinicia o
-  // tempo, porque o `id` do aviso muda a cada cancelamento.
-  useEffect(() => {
-    if (!shareCancelNotice) return;
-    // No preview (?mock&cancel) o aviso fica na tela para revisão visual.
-    if (isMockCancelNotice()) return;
-    const timer = window.setTimeout(() => setShareCancelNotice(null), 6000);
-    return () => window.clearTimeout(timer);
-  }, [shareCancelNotice]);
-
   // Aviso da sala (ex.: sessão restaurada) some sozinho.
   useEffect(() => {
     if (!restoredNotice) return;
@@ -1547,54 +1630,40 @@ export default function App() {
       setPeers(prev => prev.map(p => p.id === mock.myPeerId ? { ...p, isSharing: true } : p));
     }
 
-    // ?mock&cancel — mostra o aviso de cancelamento (o seletor nativo não
-    // existe no mock; a flag existe para o preview visual do aviso).
-    if (isMockCancelNotice()) {
-      shareCancelIdRef.current += 1;
-      setShareCancelNotice({ id: shareCancelIdRef.current, text: SHARE_CANCEL_NOTICE });
-    }
-
-    // Streams arrive after 5 seconds (simulates WebRTC connection)
-    const timer = generateMockStreamsDelayed((readyStreams, peerIds) => {
-      // Todas as lives do mock ficam guardadas: dá para reassistir ("Assistir")
-      // depois de "Parar de assistir".
+    // No mock, as lives aparecem na lista na hora; o vídeo só ao clicar em Assistir live.
+    primeMockBroadcasters((readyStreams, peerIds) => {
       mockStreamsRef.current = readyStreams;
+      for (const stop of mockPreviewStopsRef.current) stop();
+      mockPreviewStopsRef.current = readyStreams.map((info) =>
+        startLocalStreamPreview((clientMsg) => {
+          if (clientMsg.type !== 'stream-preview') return;
+          setStreamPreviews((prev) => ({
+            ...prev,
+            [info.peerId]: {
+              peerId: info.peerId,
+              dataUrl: clientMsg.dataUrl,
+              width: clientMsg.width,
+              height: clientMsg.height,
+              fps: clientMsg.fps ?? null,
+            },
+          }));
+        }, info.stream),
+      );
       if (readyStreams.length > 0) {
         const mode = gridModeForSharers(readyStreams.length + (isSharingRef.current ? 1 : 0));
         gridModeRef.current = mode;
         setGridMode(mode);
       }
-      // A grade do mock respeita o limite do modo: só as lives que cabem são
-      // assistidas — as outras ficam na lista lateral ("fora da grade").
-      const limit = remoteSlotsForMode(gridModeRef.current, isSharingRef.current);
-      const visible = readyStreams.slice(0, limit);
-      requestedSharersRef.current = new Set(visible.map(s => s.peerId));
-      setStreams(visible);
-      // Flip isSharing on peers whose streams just arrived
-      setPeers(prev => prev.map(p => peerIds.includes(p.id) ? { ...p, isSharing: true } : p));
-    }, 5000);
-
-    return () => clearTimeout(timer);
+      for (const peerId of peerIds) {
+        unwatchedRef.current.add(peerId);
+      }
+      setPeers((prev) => prev.map((p) => (peerIds.includes(p.id) ? { ...p, isSharing: true } : p)));
+    });
+    return () => {
+      for (const stop of mockPreviewStopsRef.current) stop();
+      mockPreviewStopsRef.current = [];
+    };
   }, []);
-
-  // ── Mock: trocar o modo da grade reassiste as lives simuladas ──
-  useEffect(() => {
-    if (!isMockMode()) return;
-    const mock = mockStreamsRef.current;
-    if (mock.length === 0) return;
-    const limit = remoteSlotsForMode(gridMode, isSharingRef.current);
-    // Mantém quem já estava sendo assistido e completa com os demais —
-    // sem ressuscitar quem o usuário mandou "parar de assistir".
-    const next = mock.filter(s => requestedSharersRef.current.has(s.peerId)).slice(0, limit);
-    for (const s of mock) {
-      if (next.length >= limit) break;
-      if (next.some(x => x.peerId === s.peerId)) continue;
-      if (unwatchedRef.current.has(s.peerId)) continue;
-      next.push(s);
-    }
-    requestedSharersRef.current = new Set(next.map(s => s.peerId));
-    setStreams(next);
-  }, [gridMode]);
 
   // ── Reconexão automática após o F5 ──
   // A sessão (código + apelido) fica no sessionStorage; ao recarregar a
@@ -1641,7 +1710,16 @@ export default function App() {
       // (o servidor remove e reinsere o mesmo peer).
       if (joinedCodeRef.current !== session.code) {
         joinedCodeRef.current = session.code;
-        signal.send({ type: 'join-room', code: session.code, nickname: session.nickname, isDesktop: isTauriDesktop(), clientVersion: __DESKTOP_VERSION__, ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}), ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}) });
+        signal.send({
+          type: 'join-room',
+          code: session.code,
+          nickname: session.nickname,
+          isDesktop: isTauriDesktop(),
+          clientVersion: __DESKTOP_VERSION__,
+          ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
+          ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
+          ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
+        });
       }
     } catch {
       if (reconnectCancelledRef.current) return;
@@ -1829,6 +1907,12 @@ export default function App() {
           // payload que não é offer nem candidato
         }
       }));
+      stops.push(await listen<string>('native-stream-error', (event) => {
+        const message = typeof event.payload === 'string' ? event.payload.trim() : '';
+        if (!message) return;
+        noteNativePipelineError(message);
+        setStreamerNotice(`Transmissão nativa: ${message.replace(/^modo-compativel:\s*/i, '')}`);
+      }));
       stops.push(await listen('native-share-ended', () => {
         if (!nativeActiveRef.current) return;
         nativeActiveRef.current = false;
@@ -1840,7 +1924,6 @@ export default function App() {
         setLocalStream(null);
         setIsSharing(false);
         setAudioNotice(null);
-        setShareCancelNotice(null);
         setPeers(prev => prev.map(peer => (
           peer.id === myPeerIdRef.current ? { ...peer, isSharing: false } : peer
         )));
@@ -1952,14 +2035,25 @@ export default function App() {
   const exportSenderDiagnostics = useCallback(() => {
     void (async () => {
       let nativeStream: NativeStreamReport | null = null;
+      let nativePipelineError = readNativePipelineError();
       if (isTauriDesktop()) {
         try {
           nativeStream = await invoke<NativeStreamReport | null>('native_stream_stats');
         } catch {
           nativeStream = null;
         }
+        try {
+          const rustError = await invoke<string | null>('native_pipeline_error');
+          if (rustError) {
+            nativePipelineError = nativePipelineError
+              ? `${rustError}; ${nativePipelineError}`
+              : rustError;
+          }
+        } catch {
+          // sem erro persistido no Rust
+        }
       }
-      rtcRef.current?.downloadSenderDiagnostics(nativeStream);
+      rtcRef.current?.downloadSenderDiagnostics(nativeStream, nativePipelineError);
     })();
   }, []);
 
@@ -2028,17 +2122,17 @@ export default function App() {
           streamFrameRate={streamFrameRate}
           measuredFrameRate={measuredFrameRate}
           measuredSurface={measuredSurface}
-          streamerBusy={streamerBusy}
           streamerNotice={streamerNotice ?? captureNotice}
           streamerNoticeInformative={!streamerNotice && Boolean(captureNotice)}
           onSelectResolution={handleSelectResolution}
           onSelectFrameRate={handleSelectFrameRate}
-          onSwitchSource={handleSwitchSource}
+          onSwitchCapture={handleSwitchCapture}
           streamLimitNotice={streamLimitNotice}
-          shareCancelNotice={shareCancelNotice?.text ?? null}
           gridMode={gridMode}
           onRequestStream={handleRequestStream}
           onStreamRemoved={handleStreamRemoved}
+          onSyncWatchList={handleSyncWatchList}
+          streamPreviews={streamPreviews}
           showDesktopCta={!isTauriDesktop()}
           showDesktopStabilityHint={webViewerShouldSuggestDesktop({
             isDesktopApp: isTauriDesktop(),
@@ -2059,6 +2153,7 @@ export default function App() {
             setNativeStream(enabled);
             setNativeStreamOn(enabled);
           }}
+          onOpenProfileSettings={() => setShowProfileSettings(true)}
         />
       )}
 
@@ -2084,16 +2179,27 @@ export default function App() {
           qualityLimited={webQualityLimited}
         />
       )}
+      {showProfileSettings && (
+        <SettingsModal
+          nickname={nickname}
+          onClose={() => setShowProfileSettings(false)}
+          onSave={handleProfileSettingsSave}
+          showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
+          discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
+        />
+      )}
       {showDesktopPicker && (
         <DesktopSourcePicker
           nativeBeta={nativeStream && isTauriDesktop()}
-          onNativeStart={handleNativeStart}
+          onNativeStart={async (request) => {
+            if (desktopPickerMode === 'switch' && nativeActiveRef.current) {
+              await handleNativeSwitch(request);
+              return;
+            }
+            await handleNativeStart(request);
+          }}
           onCancel={() => {
             setShowDesktopPicker(false);
-            if (desktopPickerMode === 'start') {
-              shareCancelIdRef.current += 1;
-              setShareCancelNotice({ id: shareCancelIdRef.current, text: SHARE_CANCEL_NOTICE });
-            }
           }}
           onConfirm={handleDesktopConfirm}
         />

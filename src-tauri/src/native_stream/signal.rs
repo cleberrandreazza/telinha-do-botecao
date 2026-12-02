@@ -22,6 +22,7 @@ use crate::native_stream::STOP;
 pub const SITE_ORIGIN: &str = "https://telinha-do-botecao.vercel.app";
 pub const APP_SIGNAL_EVENT: &str = "native-signal";
 pub const SHARE_ENDED_EVENT: &str = "native-share-ended";
+pub const STREAM_ERROR_EVENT: &str = "native-stream-error";
 
 struct AppBridge {
     generation: u64,
@@ -40,6 +41,13 @@ pub fn emit_share_ended() {
     let app = APP.lock().expect("app").clone();
     if let Some(app) = app {
         let _ = app.emit(SHARE_ENDED_EVENT, true);
+    }
+}
+
+pub fn emit_stream_error(message: &str) {
+    let app = APP.lock().expect("app").clone();
+    if let Some(app) = app {
+        let _ = app.emit(STREAM_ERROR_EVENT, message);
     }
 }
 
@@ -685,6 +693,7 @@ fn run_socket(
 }
 
 fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>) {
+    super::preview::apply_signal_message(text);
     let incoming = parse_incoming(text);
     let offers = offer_peers(&incoming);
     if !offers.is_empty() {
@@ -736,6 +745,9 @@ fn pump_out(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
     from_rtc: &Receiver<FromRtc>,
 ) -> Result<(), ()> {
+    if let Some(text) = super::preview::drain_pending_json() {
+        send_text(socket, text).map_err(|_| ())?;
+    }
     loop {
         match from_rtc.try_recv() {
             Ok(FromRtc::Offer { peer, sdp }) => {

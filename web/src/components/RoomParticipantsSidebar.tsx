@@ -1,0 +1,566 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { PeerInfo, StreamPreviewSnapshot } from '../lib/types';
+import AvatarFace from './AvatarFace';
+import BotecaoIcon from './BotecaoIcon';
+import RoomCodeCopyButton from './RoomCodeCopyButton';
+
+export interface PeerStreamMeta {
+  resolution?: string | null;
+  fps?: number | null;
+}
+
+interface RoomParticipantsSidebarProps {
+  myPeerId: string;
+  peers: PeerInfo[];
+  collapsed: boolean;
+  onCollapsedChange: (collapsed: boolean) => void;
+  watchingPeerIds: string[];
+  peerStreamMeta?: Record<string, PeerStreamMeta>;
+  streamPreviews?: Record<string, StreamPreviewSnapshot>;
+  onWatch: (peerId: string) => void;
+  onStopWatching: (peerId: string) => void;
+  onSwitchCapture?: () => void;
+  onStopSharing?: () => void;
+  roomCode?: string;
+  hideRoomCode?: boolean;
+}
+
+const HOVER_CLOSE_MS = 150;
+const POPOVER_WIDTH = 236;
+const POPOVER_GAP = 8;
+
+function PersonAvatar({
+  peer,
+  showStatusDot = false,
+  selected,
+}: {
+  peer: PeerInfo;
+  showStatusDot?: boolean;
+  selected?: boolean;
+}) {
+  return (
+    <div className="relative shrink-0">
+      <AvatarFace
+        nickname={peer.nickname}
+        avatarUrl={peer.avatarUrl}
+        className={`w-8 h-8 rounded-full ${selected ? 'ring-2 ring-[#10B981]' : ''}`}
+      />
+      {showStatusDot && peer.isSharing && (
+        <span
+          className="absolute -right-px -bottom-px w-2 h-2 rounded-full bg-rose-500 border border-[#111318]"
+          aria-hidden
+        />
+      )}
+    </div>
+  );
+}
+
+function metaLine(meta?: PeerStreamMeta): string | null {
+  const parts: string[] = [];
+  if (meta?.resolution) parts.push(meta.resolution);
+  if (meta?.fps != null && Number.isFinite(meta.fps)) parts.push(`${Math.round(meta.fps)} fps`);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function SidebarHeader({
+  title,
+  onCollapse,
+  collapseGlyph,
+  collapseLabel,
+}: {
+  title: string;
+  onCollapse: () => void;
+  collapseGlyph: string;
+  collapseLabel: string;
+}) {
+  return (
+    <div className="shrink-0 flex items-center justify-between gap-2 py-2.5 border-b border-[#1f222e]">
+      <span className="font-label-mono text-[11px] uppercase tracking-wider text-on-surface-variant font-semibold truncate">
+        {title}
+      </span>
+      <button
+        type="button"
+        onClick={onCollapse}
+        className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
+        aria-label={collapseLabel}
+        title={collapseLabel}
+      >
+        <span className="font-label-mono text-[11px] font-bold">{collapseGlyph}</span>
+      </button>
+    </div>
+  );
+}
+
+function SidebarBrandFooter({ compact = false }: { compact?: boolean }) {
+  return (
+    <div
+      className={`mt-auto shrink-0 border-t border-white/5 py-2.5 flex items-center gap-1.5 ${
+        compact ? 'justify-center' : ''
+      }`}
+    >
+      <BotecaoIcon size={compact ? 16 : 14} />
+      {!compact && (
+        <span className="text-[10px] font-medium text-on-surface-variant/80 truncate">Telinha do Botecão</span>
+      )}
+    </div>
+  );
+}
+
+interface LiveHoverPopoverProps {
+  peer: PeerInfo;
+  anchorRect: DOMRect;
+  selected: boolean;
+  meta: string | null;
+  preview: StreamPreviewSnapshot | null;
+  onWatch: (peerId: string) => void;
+  onStopWatching: (peerId: string) => void;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+}
+
+function LiveHoverPopover({
+  peer,
+  anchorRect,
+  selected,
+  meta,
+  preview,
+  onWatch,
+  onStopWatching,
+  onPointerEnter,
+  onPointerLeave,
+}: LiveHoverPopoverProps) {
+  const top = anchorRect.top + anchorRect.height / 2;
+  const left = anchorRect.right + POPOVER_GAP;
+  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
+  const safeLeft = Math.min(left, maxLeft);
+
+  return createPortal(
+    <div
+      role="tooltip"
+      className="fixed z-[200]"
+      style={{
+        width: POPOVER_WIDTH,
+        top,
+        left: safeLeft,
+        transform: 'translateY(-50%)',
+      }}
+      onMouseEnter={onPointerEnter}
+      onMouseLeave={onPointerLeave}
+    >
+      <div className="relative rounded-xl border border-[#272a37] bg-[#18191c]/98 backdrop-blur-xl shadow-2xl p-3 flex flex-col gap-2.5">
+        <span
+          className="absolute top-1/2 -left-[7px] -translate-y-1/2 block w-0 h-0 border-y-[7px] border-y-transparent border-r-[7px] border-r-[#272a37] pointer-events-none"
+          aria-hidden
+        />
+        <span
+          className="absolute top-1/2 -left-[6px] -translate-y-1/2 block w-0 h-0 border-y-[6px] border-y-transparent border-r-[6px] border-r-[#18191c] pointer-events-none"
+          aria-hidden
+        />
+
+        <div className="relative w-full aspect-video rounded-lg overflow-hidden bg-[#0c0e13]">
+          {preview?.dataUrl ? (
+            <img
+              src={preview.dataUrl}
+              alt=""
+              className="absolute inset-0 h-full w-full object-cover"
+              draggable={false}
+            />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-[#1f2937] to-[#0c0e13]" />
+          )}
+          <div className="absolute inset-0 bg-black/25 pointer-events-none" aria-hidden />
+          <span className="absolute top-1.5 left-1.5 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white">
+            <span className="text-rose-400" aria-hidden>
+              ●
+            </span>
+            AO VIVO
+          </span>
+        </div>
+
+        {meta && <p className="text-[11px] font-label-mono text-on-surface-variant">{meta}</p>}
+        {selected ? (
+          <button
+            type="button"
+            onClick={() => onStopWatching(peer.id)}
+            className="w-full py-2 rounded-lg border border-[#272a37] bg-surface-container-high/50 hover:bg-surface-container-high text-on-surface text-[12px] font-semibold cursor-pointer transition-colors"
+          >
+            Parar de assistir
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onWatch(peer.id)}
+            className="w-full py-2 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-[12px] font-semibold cursor-pointer transition-colors"
+          >
+            Assistir live
+          </button>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+interface SelfLiveHoverPopoverProps {
+  peer: PeerInfo;
+  anchorRect: DOMRect;
+  meta: string | null;
+  preview: StreamPreviewSnapshot | null;
+  onSwitchCapture?: () => void;
+  onStopSharing?: () => void;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+}
+
+function SelfLiveHoverPopover({
+  peer,
+  anchorRect,
+  meta,
+  preview,
+  onSwitchCapture,
+  onStopSharing,
+  onPointerEnter,
+  onPointerLeave,
+}: SelfLiveHoverPopoverProps) {
+  const top = anchorRect.top + anchorRect.height / 2;
+  const left = anchorRect.right + POPOVER_GAP;
+  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
+  const safeLeft = Math.min(left, maxLeft);
+
+  return createPortal(
+    <div
+      role="tooltip"
+      className="fixed z-[200]"
+      style={{
+        width: POPOVER_WIDTH,
+        top,
+        left: safeLeft,
+        transform: 'translateY(-50%)',
+      }}
+      onMouseEnter={onPointerEnter}
+      onMouseLeave={onPointerLeave}
+    >
+      <div className="relative rounded-xl border border-[#272a37] bg-[#18191c]/98 shadow-2xl p-3 flex flex-col gap-2.5">
+        <span
+          className="absolute top-1/2 -left-[7px] -translate-y-1/2 block w-0 h-0 border-y-[7px] border-y-transparent border-r-[7px] border-r-[#272a37] pointer-events-none"
+          aria-hidden
+        />
+        <span
+          className="absolute top-1/2 -left-[6px] -translate-y-1/2 block w-0 h-0 border-y-[6px] border-y-transparent border-r-[6px] border-r-[#18191c] pointer-events-none"
+          aria-hidden
+        />
+
+        <div className="flex items-start gap-2.5">
+          <div className="relative w-[80px] h-[45px] shrink-0 rounded overflow-hidden bg-[#0c0e13]">
+            {preview?.dataUrl ? (
+              <img
+                src={preview.dataUrl}
+                alt=""
+                className="absolute inset-0 h-full w-full object-cover"
+                draggable={false}
+              />
+            ) : (
+              <div className="absolute inset-0 bg-gradient-to-br from-[#1f2937] to-[#0c0e13]" />
+            )}
+            <div className="absolute inset-0 bg-black/20 pointer-events-none" aria-hidden />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-[12px] font-semibold text-on-surface truncate">{peer.nickname}</p>
+            <p className="text-[10px] text-on-surface-variant">Você</p>
+            {meta && <p className="text-[10px] font-label-mono text-on-surface-variant mt-0.5">{meta}</p>}
+          </div>
+        </div>
+
+        {onSwitchCapture && (
+          <button
+            type="button"
+            onClick={onSwitchCapture}
+            className="w-full py-2 rounded-lg border border-[#272a37] bg-surface-container-high/50 hover:bg-surface-container-high text-on-surface text-[12px] font-semibold cursor-pointer transition-colors"
+          >
+            Trocar fonte
+          </button>
+        )}
+        {onStopSharing && (
+          <button
+            type="button"
+            onClick={onStopSharing}
+            className="w-full py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[12px] font-semibold cursor-pointer transition-colors"
+          >
+            Parar transmissão
+          </button>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function registerAnchor(
+  peerId: string,
+  node: HTMLElement | null,
+  map: Map<string, HTMLElement>,
+) {
+  if (node) map.set(peerId, node);
+  else map.delete(peerId);
+}
+
+export default function RoomParticipantsSidebar({
+  myPeerId,
+  peers,
+  collapsed,
+  onCollapsedChange,
+  watchingPeerIds,
+  peerStreamMeta = {},
+  streamPreviews = {},
+  onWatch,
+  onStopWatching,
+  onSwitchCapture,
+  onStopSharing,
+  roomCode = '',
+  hideRoomCode = false,
+}: RoomParticipantsSidebarProps) {
+  const watchingSet = useMemo(() => new Set(watchingPeerIds), [watchingPeerIds]);
+  const isWatching = useCallback((peerId: string) => watchingSet.has(peerId), [watchingSet]);
+  const [hoverPeerId, setHoverPeerId] = useState<string | null>(null);
+  const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
+  const anchorByPeer = useRef<Map<string, HTMLElement>>(new Map());
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const selfPeer = useMemo(() => peers.find((p) => p.id === myPeerId), [peers, myPeerId]);
+  const selfSharing = Boolean(selfPeer?.isSharing);
+  const roomOthers = useMemo(
+    () =>
+      peers
+        .filter((p) => p.id !== myPeerId)
+        .sort((a, b) => a.nickname.localeCompare(b.nickname, 'pt-BR', { sensitivity: 'base' })),
+    [peers, myPeerId],
+  );
+  const participants = useMemo(
+    () => (selfPeer ? [selfPeer, ...roomOthers] : roomOthers),
+    [selfPeer, roomOthers],
+  );
+  const aloneInRoom = peers.length <= 1;
+
+  const participantRow = (peer: PeerInfo) => {
+    const isSelf = peer.id === myPeerId;
+    const isLive = peer.isSharing === true;
+    const selected = !isSelf && isLive && isWatching(peer.id);
+    const liveInteractive = isSelf ? selfSharing : isLive;
+
+    if (liveInteractive) {
+      return (
+        <li key={peer.id}>
+          <div
+            ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
+            onMouseEnter={() => openHover(peer.id)}
+            onMouseLeave={scheduleClose}
+            className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-lg transition-colors cursor-pointer ${
+              selected ? 'bg-[#10B981]/12' : 'hover:bg-surface-container-high/45'
+            }`}
+          >
+            <PersonAvatar peer={peer} showStatusDot={isLive} selected={selected} />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-on-surface truncate">{peer.nickname}</p>
+              {isSelf && <p className="text-[10px] text-on-surface-variant">Você</p>}
+            </div>
+            {isSelf && isLive ? (
+              <span className="shrink-0 bg-rose-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                AO VIVO
+              </span>
+            ) : isLive ? (
+              selected ? (
+                <span className="shrink-0 bg-[#10B981] text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                  Assistindo
+                </span>
+              ) : (
+                <span className="shrink-0 bg-rose-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                  AO VIVO
+                </span>
+              )
+            ) : null}
+          </div>
+        </li>
+      );
+    }
+
+    return (
+      <li
+        key={peer.id}
+        className="flex items-center gap-2 py-1.5 px-2 rounded-lg hover:bg-surface-container-high/40"
+      >
+        <PersonAvatar peer={peer} selected={isSelf} />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-on-surface truncate" title={peer.nickname}>
+            {peer.nickname}
+          </p>
+          {isSelf && <p className="text-[10px] text-on-surface-variant">Você</p>}
+        </div>
+      </li>
+    );
+  };
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimer.current !== null) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  }, []);
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer();
+    closeTimer.current = setTimeout(() => {
+      setHoverPeerId(null);
+      setAnchorRect(null);
+    }, HOVER_CLOSE_MS);
+  }, [clearCloseTimer]);
+
+  const openHover = useCallback(
+    (peerId: string) => {
+      clearCloseTimer();
+      const el = anchorByPeer.current.get(peerId);
+      if (!el) return;
+      setHoverPeerId(peerId);
+      setAnchorRect(el.getBoundingClientRect());
+    },
+    [clearCloseTimer],
+  );
+
+  const updateAnchorRect = useCallback(() => {
+    if (!hoverPeerId) return;
+    const el = anchorByPeer.current.get(hoverPeerId);
+    if (!el) return;
+    setAnchorRect(el.getBoundingClientRect());
+  }, [hoverPeerId]);
+
+  useEffect(() => {
+    if (!hoverPeerId) return;
+    updateAnchorRect();
+    const scrollEl = scrollRef.current;
+    scrollEl?.addEventListener('scroll', updateAnchorRect, { passive: true });
+    window.addEventListener('resize', updateAnchorRect);
+    return () => {
+      scrollEl?.removeEventListener('scroll', updateAnchorRect);
+      window.removeEventListener('resize', updateAnchorRect);
+    };
+  }, [hoverPeerId, collapsed, updateAnchorRect]);
+
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer]);
+
+  const hoveredIsSelf = hoverPeerId === myPeerId && selfSharing;
+  const hoveredPeer = hoverPeerId
+    ? participants.find((p) => {
+        if (p.id !== hoverPeerId) return false;
+        return p.id === myPeerId ? selfSharing : p.isSharing === true;
+      })
+    : null;
+
+  const hoverPopover =
+    hoveredPeer && anchorRect ? (
+      hoveredIsSelf ? (
+        <SelfLiveHoverPopover
+          peer={hoveredPeer}
+          anchorRect={anchorRect}
+          meta={metaLine(peerStreamMeta[hoveredPeer.id])}
+          preview={streamPreviews[hoveredPeer.id] ?? null}
+          onSwitchCapture={onSwitchCapture}
+          onStopSharing={onStopSharing}
+          onPointerEnter={clearCloseTimer}
+          onPointerLeave={scheduleClose}
+        />
+      ) : (
+        <LiveHoverPopover
+          peer={hoveredPeer}
+          anchorRect={anchorRect}
+          selected={isWatching(hoveredPeer.id)}
+          meta={metaLine(peerStreamMeta[hoveredPeer.id])}
+          preview={streamPreviews[hoveredPeer.id] ?? null}
+          onWatch={onWatch}
+          onStopWatching={onStopWatching}
+          onPointerEnter={clearCloseTimer}
+          onPointerLeave={scheduleClose}
+        />
+      )
+    ) : null;
+
+  if (collapsed) {
+    return (
+      <>
+        <aside className="shrink-0 w-16 h-full flex flex-col px-3 border-r border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
+          <button
+            type="button"
+            onClick={() => onCollapsedChange(false)}
+            className="shrink-0 h-9 flex items-center justify-center text-on-surface-variant hover:text-primary border-b border-[#1f222e] cursor-pointer -mx-3 px-3"
+            aria-label="Expandir lista NA SALA"
+            title="Expandir"
+          >
+            <span className="font-label-mono text-[11px] font-bold">&gt;|</span>
+          </button>
+          {!hideRoomCode && roomCode && (
+            <div className="shrink-0 flex justify-center py-2 border-b border-[#1f222e] -mx-3 px-3">
+              <RoomCodeCopyButton roomCode={roomCode} compact />
+            </div>
+          )}
+          <div
+            ref={scrollRef}
+            className="flex-1 min-h-0 overflow-y-auto py-2 flex flex-col items-center gap-1.5"
+          >
+            {participants.map((peer) => {
+              const isSelf = peer.id === myPeerId;
+              const isLive = peer.isSharing === true;
+              const liveInteractive = isSelf ? selfSharing : isLive;
+              const selected = !isSelf && isLive && isWatching(peer.id);
+              if (liveInteractive) {
+                return (
+                  <div
+                    key={peer.id}
+                    ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
+                    onMouseEnter={() => openHover(peer.id)}
+                    onMouseLeave={scheduleClose}
+                    className="rounded-full cursor-pointer"
+                    title={isSelf ? `${peer.nickname} (você)` : peer.nickname}
+                  >
+                    <PersonAvatar peer={peer} showStatusDot={isLive} selected={selected} />
+                  </div>
+                );
+              }
+              return (
+                <div key={peer.id} className="rounded-full" title={peer.nickname} aria-label={peer.nickname}>
+                  <PersonAvatar peer={peer} selected={isSelf} />
+                </div>
+              );
+            })}
+          </div>
+          <SidebarBrandFooter compact />
+        </aside>
+        {hoverPopover}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <aside className="shrink-0 w-60 h-full flex flex-col px-3 border-r border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
+        <SidebarHeader title="NA SALA" collapseLabel="Recolher" onCollapse={() => onCollapsedChange(true)} collapseGlyph="|<" />
+
+        {!hideRoomCode && roomCode && (
+          <div className="shrink-0 py-2 border-b border-[#1f222e]">
+            <RoomCodeCopyButton roomCode={roomCode} />
+          </div>
+        )}
+
+        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-visible py-2 flex flex-col gap-2">
+          {aloneInRoom ? (
+            <p className="py-1.5 px-2 text-[11px] text-outline text-center">Só você na sala</p>
+          ) : (
+            <ul className="flex flex-col space-y-1">{participants.map((peer) => participantRow(peer))}</ul>
+          )}
+        </div>
+
+        <SidebarBrandFooter />
+      </aside>
+      {hoverPopover}
+    </>
+  );
+}

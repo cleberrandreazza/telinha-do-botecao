@@ -28,6 +28,14 @@ test('só a foto do CDN do Discord acompanha o peer', () => {
   assert.equal(publicPeer({ ...peer, avatarUrl: 'https://example.com/a.png' }).avatarUrl, undefined);
 });
 
+test('data URL JPEG ou WebP de avatar passam com tamanho limitado', () => {
+  const data = 'data:image/jpeg;base64,abcd';
+  const peer = { id: 'p1', nickname: 'Ana', isSharing: false, avatarUrl: data };
+  assert.equal(publicPeer(peer).avatarUrl, data);
+  assert.equal(publicPeer({ ...peer, avatarUrl: 'data:image/png;base64,x' }).avatarUrl, undefined);
+  assert.equal(publicPeer({ ...peer, avatarUrl: `data:image/webp;base64,${'a'.repeat(40_000)}` }).avatarUrl, undefined);
+});
+
 test('telemetria resumida aceita o resumo e recusa lixo', () => {
   assert.equal(summarizeTelemetry(null), null);
   assert.equal(summarizeTelemetry({ rttMs: 12 }), null);

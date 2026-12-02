@@ -16,6 +16,7 @@ mod encode_nvenc;
 pub(crate) mod host;
 mod loopback;
 mod opus;
+mod preview;
 mod rate;
 mod schedule;
 mod session;

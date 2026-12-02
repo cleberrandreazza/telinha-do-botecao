@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { ChatMessage, PeerInfo } from '../lib/types';
 import { CHAT_MAX_LENGTH, formatChatTime, isOwnMessage } from '../lib/chat';
-import { getInitials, colorFromString } from '../lib/profile';
+import { colorFromString } from '../lib/profile';
+import AvatarFace from './AvatarFace';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import DiscordAdminNotice from './DiscordAdminNotice';
+import RoomCodeCopyButton from './RoomCodeCopyButton';
 
 /**
  * Intervalo mínimo entre dois envios. O servidor descarta silenciosamente
@@ -19,23 +21,17 @@ function PersonMark({ nickname, avatarUrl, self = false, large = false, initials
   initialsClassName: string;
   initialsStyle?: CSSProperties;
 }) {
-  const [broken, setBroken] = useState(false);
-  const box = large ? 'w-7 h-7 rounded-full text-[11px]' : 'w-5 h-5 rounded-md text-[9px]';
-  if (avatarUrl && !broken) {
-    return (
-      <img
-        src={avatarUrl}
-        alt=""
-        referrerPolicy="no-referrer"
-        onError={() => setBroken(true)}
-        className={`${box} object-cover shrink-0 ${self ? 'ring-1 ring-primary/70' : ''}`}
-      />
-    );
-  }
+  const box = large ? 'w-7 h-7 rounded-full' : 'w-5 h-5 rounded-md';
   return (
-    <div className={`${box} shrink-0 flex items-center justify-center font-semibold ${initialsClassName}`} style={initialsStyle} title={nickname}>
-      {getInitials(nickname)}
-    </div>
+    <span title={nickname}>
+      <AvatarFace
+        nickname={nickname}
+        avatarUrl={avatarUrl}
+        className={`${box} shrink-0 ${self ? 'ring-1 ring-primary/70' : ''}`}
+        initialsClassName={`font-semibold ${initialsClassName}`}
+        initialsStyle={initialsStyle}
+      />
+    </span>
   );
 }
 
@@ -83,6 +79,14 @@ interface ChatPanelProps {
   onNativeStream?: (enabled: boolean) => void;
   /** Discord elevado: oferece reiniciar o app pelo UAC. */
   discordAdminRestart?: boolean;
+  /** Coluna fixa no layout da sala (desktop). */
+  column?: boolean;
+  /** Coluna recolhida (faixa estreita). */
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
+  /** Controles principais ficam no dock inferior. */
+  dockChrome?: boolean;
+  chatUnread?: number;
 }
 
 /** Acima de 80% do limite o contador de caracteres aparece. */
@@ -119,9 +123,13 @@ export default function ChatPanel({
   nativeStream = false,
   onNativeStream,
   discordAdminRestart = false,
+  column = false,
+  collapsed = false,
+  onCollapsedChange,
+  dockChrome = false,
+  chatUnread = 0,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
-  const [copied, setCopied] = useState(false);
   const [cooldown, setCooldown] = useState(false);
   /** true quando a lista já estava colada no fim antes da mensagem nova. */
   const atBottomRef = useRef(true);
@@ -180,7 +188,28 @@ export default function ChatPanel({
     }, SEND_COOLDOWN_MS);
   }, []);
 
-  if (!open) return null;
+  if (!open && !column) return null;
+
+  if (column && collapsed) {
+    return (
+      <aside className="shrink-0 w-12 sm:w-14 h-full flex flex-col border-l border-[#272a37] bg-[#111318]/95 backdrop-blur-xl">
+        <button
+          type="button"
+          onClick={() => onCollapsedChange?.(false)}
+          className="relative mt-3 mx-auto w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:text-primary cursor-pointer"
+          aria-label="Expandir chat"
+          title="Expandir chat"
+        >
+          <span className="material-symbols-outlined text-[20px]">chat</span>
+          {chatUnread > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[9px] font-bold flex items-center justify-center">
+              {chatUnread > 99 ? '99+' : chatUnread}
+            </span>
+          )}
+        </button>
+      </aside>
+    );
+  }
 
   const trimmed = draft.trim();
   const remaining = CHAT_MAX_LENGTH - draft.length;
@@ -194,14 +223,6 @@ export default function ChatPanel({
     startCooldown();
   };
 
-  const handleCopyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(roomCode);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch { /* ignore */ }
-  };
-
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter envia · Shift+Enter quebra linha
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -210,61 +231,47 @@ export default function ChatPanel({
     }
   };
 
+  const asideClass = column
+    ? 'relative shrink-0 w-[300px] sm:w-[320px] h-full border-l border-[#272a37] bg-[#111318]/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden'
+    : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-[320px] lg:shrink-0 lg:my-3 lg:mr-3 bg-[#111318]/95 backdrop-blur-2xl border border-[#272a37] rounded-2xl shadow-2xl flex flex-col min-h-0 overflow-hidden';
+
   return (
-    <aside
-      className="absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-[320px] lg:shrink-0 lg:my-3 lg:mr-3 bg-[#111318]/95 backdrop-blur-2xl border border-[#272a37] rounded-2xl shadow-2xl flex flex-col min-h-0 overflow-hidden"
-    >
+    <aside className={asideClass}>
       {/* ── Topo ── */}
-      <div className="flex items-center justify-between px-3.5 py-3 border-b border-[#1f222e] shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center justify-between px-3.5 py-3 border-b border-[#1f222e] shrink-0 gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <span className="material-symbols-outlined text-[18px] text-primary shrink-0">forum</span>
           <span className="font-label-md text-[11px] uppercase tracking-wider text-on-surface-variant truncate">
             CHAT DA SALA
           </span>
         </div>
-        <button
-          onClick={onClose}
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
-          title="Fechar o chat"
-          aria-label="Fechar o chat"
-        >
-          <span className="material-symbols-outlined text-[18px]">close</span>
-        </button>
-      </div>
-      <div className="flex items-center gap-2 px-3.5 py-2 border-b border-[#1f222e] shrink-0">
-        {!hideRoomCode && (
+        {column ? (
           <button
             type="button"
-            onClick={handleCopyCode}
-            className="flex-1 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface-container/60 hover:bg-surface-container-high/60 border border-outline-variant/20 transition-colors group/code min-w-0"
-            title="Copiar código da sala"
+            onClick={() => onCollapsedChange?.(true)}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
+            title="Recolher chat"
+            aria-label="Recolher chat"
           >
-            <span className="material-symbols-outlined text-[14px] text-outline group-hover/code:text-primary transition-colors shrink-0">
-              {copied ? 'check' : 'content_copy'}
-            </span>
-            <span className="font-body text-[11px] text-on-surface-variant font-semibold tracking-wider truncate">
-              {roomCode}
-            </span>
+            <span className="font-label-mono text-[11px] font-bold">-&gt;|</span>
+          </button>
+        ) : (
+          <button
+            onClick={onClose}
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
+            title="Fechar o chat"
+            aria-label="Fechar o chat"
+          >
+            <span className="material-symbols-outlined text-[18px]">close</span>
           </button>
         )}
-        <button
-          type="button"
-          onClick={onLeaveRoom}
-          className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-container/60 hover:bg-error-container/20 border border-outline-variant/20 hover:border-error/30 text-on-surface-variant hover:text-error transition-all cursor-pointer ${
-            hideRoomCode ? 'flex-1' : 'shrink-0'
-          }`}
-          title="Sair da sala"
-        >
-          <span className="material-symbols-outlined text-[14px]">logout</span>
-          <span className="font-body text-[11px] font-medium">Sair</span>
-        </button>
       </div>
-      {discordAdminRestart && (
+      {!dockChrome && discordAdminRestart && (
         <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
           <DiscordAdminNotice />
         </div>
       )}
-      {onNativeStream && (
+      {!dockChrome && onNativeStream && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2 border-b border-[#1f222e] shrink-0">
           <span className="text-[11px] leading-snug text-on-surface-variant" title="Ligada, o seletor transmite pela captura deste app. Desligada, continua o modo atual.">Transmissão nativa (beta)</span>
           <button
@@ -285,7 +292,7 @@ export default function ChatPanel({
           </button>
         </div>
       )}
-      {onHideDiscordActivity && (
+      {!dockChrome && onHideDiscordActivity && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2 border-b border-[#1f222e] shrink-0">
           <span className="text-[11px] leading-snug text-on-surface-variant">Ocultar atividade no Discord</span>
           <button
@@ -306,18 +313,18 @@ export default function ChatPanel({
           </button>
         </div>
       )}
-      {showDesktopCta && (
+      {!dockChrome && showDesktopCta && (
         <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
           <DesktopDownloadCapsule fullWidth />
         </div>
       )}
-      {showDesktopStabilityHint && (
+      {!dockChrome && showDesktopStabilityHint && (
         <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
           <DesktopViewerHint onDismiss={() => onDismissDesktopHint?.()} />
         </div>
       )}
 
-      {(onStartSharing || onStopSharing) && (
+      {!dockChrome && (onStartSharing || onStopSharing) && (
         <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
           <button
             type="button"
@@ -333,6 +340,12 @@ export default function ChatPanel({
             <span className="material-symbols-outlined text-[19px]">{isSharing ? 'stop_screen_share' : 'screen_share'}</span>
             <span className="font-label-lg text-[13px]">{isSharing ? 'Cancelar transmissão' : 'Compartilhar Tela'}</span>
           </button>
+        </div>
+      )}
+
+      {!column && !hideRoomCode && (
+        <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
+          <RoomCodeCopyButton roomCode={roomCode} />
         </div>
       )}
 
@@ -374,7 +387,7 @@ export default function ChatPanel({
             return (
               <div
                 key={message.id}
-                className={`flex gap-2.5 items-start ${isMine ? 'flex-row-reverse' : ''} ${
+                className={`flex w-full gap-2.5 items-center ${isMine ? 'flex-row-reverse' : ''} ${
                   message.failed ? 'opacity-60' : ''
                 }`}
               >
@@ -389,7 +402,9 @@ export default function ChatPanel({
                     color,
                   }}
                 />
-                <div className="min-w-0 flex-1">
+                <div
+                  className={`min-w-0 ${isMine ? 'max-w-[min(100%,17rem)] sm:max-w-[82%]' : 'flex-1'}`}
+                >
                   <div
                     className={`rounded-xl px-2.5 py-2 border ${
                       isMine

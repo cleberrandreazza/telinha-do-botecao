@@ -3433,6 +3433,8 @@ pub fn run(
 ) -> Result<(), String> {
     let result = run_session(session, gpu, config, wake_tx, wake_rx);
     if let Err(err) = &result {
+        crate::native_stream::stats::set_pipeline_error(err);
+        crate::native_stream::signal::emit_stream_error(err);
         report_boot(Err(err.clone()));
     }
     result
@@ -3675,7 +3677,11 @@ fn open_hardware_encoder(
             }
         }
     }
-    Err(format!("modo-compativel: {}", errors.join("; ")))
+    let detail = errors.join("; ");
+    let message = format!("modo-compativel: {detail}");
+    crate::native_stream::stats::set_pipeline_error(&message);
+    crate::native_stream::signal::emit_stream_error(&message);
+    Err(message)
 }
 
 fn open_one_encoder(
@@ -3820,6 +3826,8 @@ fn encode_frames(
                 Ok(opened) => opened,
                 Err(err) => {
                     if !encoder_ready {
+                        crate::native_stream::stats::set_pipeline_error(&err);
+                        crate::native_stream::signal::emit_stream_error(&err);
                         report_boot(Err(err.clone()));
                         return Err(err);
                     }

@@ -144,6 +144,17 @@ pub struct Converted {
 
 impl Gpu {
     pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Result<Self, String> {
+        let (device, context) = if device.cast::<ID3D11VideoDevice>().is_ok() {
+            (device.clone(), context.clone())
+        } else {
+            let luid = super::encode_mf::device_luid(device)?;
+            let (encode_device, encode_context) = super::encode_mf::create_device(luid)?;
+            eprintln!(
+                "[encode-poc] device da captura sem VIDEO_SUPPORT; conversão e encode no mesmo adaptador com BGRA|VIDEO"
+            );
+            (encode_device, encode_context)
+        };
+
         let multithread: ID3D11Multithread = device
             .cast()
             .map_err(|err| format!("o device da captura não expõe ID3D11Multithread: {err}"))?;
@@ -151,25 +162,25 @@ impl Gpu {
 
         let video_device: ID3D11VideoDevice = device.cast().map_err(|err| {
             format!(
-                "ID3D11VideoDevice indisponível ({err}). O device do windows-capture não pede D3D11_CREATE_DEVICE_VIDEO_SUPPORT."
+                "ID3D11VideoDevice indisponível ({err}). O device do adaptador não suporta D3D11_CREATE_DEVICE_VIDEO_SUPPORT."
             )
         })?;
         let video_context: ID3D11VideoContext = context
             .cast()
             .map_err(|err| format!("ID3D11VideoContext indisponível: {err}"))?;
         let video_context1 = context.cast::<ID3D11VideoContext1>().ok();
-        let done = match create_fence(device, context) {
+        let done = match create_fence(&device, &context) {
             Ok(fence) => DoneSignal::Fence(fence),
             Err(reason) => {
                 eprintln!("[encode-poc] sem ID3D11Fence ({reason}); espera por query DONOTFLUSH");
-                DoneSignal::Query(create_event_query(device)?)
+                DoneSignal::Query(create_event_query(&device)?)
             }
         };
 
         Ok(Self {
             lock: Arc::new(RawMutex::INIT),
-            device: device.clone(),
-            context: context.clone(),
+            device,
+            context,
             video_device,
             video_context,
             video_context1,

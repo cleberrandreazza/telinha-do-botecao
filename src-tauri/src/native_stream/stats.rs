@@ -11,6 +11,7 @@ use crate::native_stream::viewers::IdrReason;
 static LATEST: Mutex<Option<NativeStreamReport>> = Mutex::new(None);
 static ENCODER: Mutex<Option<String>> = Mutex::new(None);
 static PATH: Mutex<PathStatus> = Mutex::new(PathStatus::EMPTY);
+static PIPELINE_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +139,20 @@ pub fn clear() {
     *LATEST.lock().expect("stats") = None;
     *ENCODER.lock().expect("encoder") = None;
     *PATH.lock().expect("path") = PathStatus::EMPTY;
+    *PIPELINE_ERROR.lock().expect("pipeline") = None;
+}
+
+/// Última falha de abertura WGC, GPU ou encoder desta sessão nativa.
+pub fn set_pipeline_error(err: &str) {
+    let trimmed = err.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    *PIPELINE_ERROR.lock().expect("pipeline") = Some(trimmed.to_string());
+}
+
+pub fn pipeline_error() -> Option<String> {
+    PIPELINE_ERROR.lock().expect("pipeline").clone()
 }
 
 pub fn set_path(
@@ -318,6 +333,19 @@ mod tests {
     fn zero_frames_in_a_valid_interval_stays_zero() {
         assert_eq!(per_second(0, Duration::from_millis(1_000)), Some(0.0));
         assert_eq!(bits_per_second(0, Duration::from_millis(1_000)), Some(0));
+    }
+
+    #[test]
+    fn pipeline_error_persists_until_clear() {
+        clear();
+        assert_eq!(pipeline_error(), None);
+        set_pipeline_error("gpu: ID3D11VideoDevice indisponível");
+        assert_eq!(
+            pipeline_error().as_deref(),
+            Some("gpu: ID3D11VideoDevice indisponível")
+        );
+        clear();
+        assert_eq!(pipeline_error(), None);
     }
 
     #[test]

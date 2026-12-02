@@ -9,8 +9,24 @@ export function readIsDesktop(value) {
   return value === true;
 }
 
+const DATA_IMAGE_AVATAR_MAX = 32 * 1024;
+
+function readDataImageAvatar(value) {
+  if (typeof value !== 'string' || value.length > DATA_IMAGE_AVATAR_MAX) return '';
+  if (
+    value.startsWith('data:image/jpeg;base64,')
+    || value.startsWith('data:image/webp;base64,')
+  ) {
+    return value;
+  }
+  return '';
+}
+
 export function readAvatarUrl(value) {
-  if (typeof value !== 'string' || value.length > 200) return '';
+  if (typeof value !== 'string') return '';
+  const dataImage = readDataImageAvatar(value);
+  if (dataImage) return dataImage;
+  if (value.length > 200) return '';
   if (
     value.startsWith('https://cdn.discordapp.com/avatars/')
     || value.startsWith('https://cdn.discordapp.com/embed/avatars/')

@@ -1,12 +1,27 @@
 import type { ChatMessage, PeerInfo, StreamInfo } from './types';
 
-const MOCK_USERS = [
+/** Quem transmite no mock (?mock). */
+const MOCK_BROADCASTERS = [
   { nickname: 'Matheus', color: '#e74c3c' },
-  { nickname: 'Lucas',   color: '#3498db' },
-  { nickname: 'Bia',     color: '#9b59b6' },
-  { nickname: 'Thiago',  color: '#2ecc71' },
-  { nickname: 'Carol',   color: '#f39c12' },
-];
+  { nickname: 'Lucas', color: '#3498db' },
+  { nickname: 'Bia', color: '#9b59b6' },
+] as const;
+
+/** Na sala sem compartilhar; cada um assiste outra live. */
+const MOCK_VIEWERS = [
+  { nickname: 'Thiago', watchingBroadcasterIndex: 0 },
+  { nickname: 'Carol', watchingBroadcasterIndex: 1 },
+  { nickname: 'Rafa', watchingBroadcasterIndex: 2 },
+  { nickname: 'Dina', watchingBroadcasterIndex: 0 },
+] as const;
+
+export function mockBroadcasterId(index: number): string {
+  return `mock-${index}`;
+}
+
+export function mockViewerId(index: number): string {
+  return `mock-v-${index}`;
+}
 
 /** Create a fake MediaStream from a canvas with animated content */
 function createFakeStream(label: string, color: string): MediaStream {
@@ -17,14 +32,12 @@ function createFakeStream(label: string, color: string): MediaStream {
 
   let frame = 0;
   const draw = () => {
-    // Background gradient
     const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
     grad.addColorStop(0, color);
     grad.addColorStop(1, shiftColor(color, 40));
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // Animated circles
     for (let i = 0; i < 5; i++) {
       const x = canvas.width / 2 + Math.cos((frame + i * 72) * 0.02) * 300;
       const y = canvas.height / 2 + Math.sin((frame + i * 50) * 0.015) * 150;
@@ -34,7 +47,6 @@ function createFakeStream(label: string, color: string): MediaStream {
       ctx.fill();
     }
 
-    // Grid lines (fake desktop)
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
     ctx.lineWidth = 1;
     for (let x = 0; x < canvas.width; x += 80) {
@@ -50,7 +62,6 @@ function createFakeStream(label: string, color: string): MediaStream {
       ctx.stroke();
     }
 
-    // Fake window
     const winX = 120;
     const winY = 100;
     const winW = canvas.width - 240;
@@ -60,13 +71,11 @@ function createFakeStream(label: string, color: string): MediaStream {
     ctx.roundRect(winX, winY, winW, winH, 12);
     ctx.fill();
 
-    // Window title bar
     ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
     ctx.beginPath();
     ctx.roundRect(winX, winY, winW, 36, [12, 12, 0, 0]);
     ctx.fill();
 
-    // Window dots
     const dots = ['#ff5f56', '#ffbd2e', '#27c93f'];
     dots.forEach((c, i) => {
       ctx.beginPath();
@@ -75,7 +84,6 @@ function createFakeStream(label: string, color: string): MediaStream {
       ctx.fill();
     });
 
-    // Label text
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
     ctx.font = 'bold 28px system-ui, sans-serif';
     ctx.textAlign = 'center';
@@ -85,7 +93,6 @@ function createFakeStream(label: string, color: string): MediaStream {
     ctx.font = '18px system-ui, sans-serif';
     ctx.fillText(`Mock Stream · 1280×720`, canvas.width / 2, canvas.height / 2 + 30);
 
-    // Animated clock
     const now = new Date();
     ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
     ctx.font = '16px monospace';
@@ -127,19 +134,11 @@ export function isMockSharing(): boolean {
   return params.has('mock') && params.has('share');
 }
 
-/**
- * ?mock&cancel — mostra o aviso de "compartilhamento cancelado".
- *
- * O aviso só aparece quando a pessoa fecha o seletor nativo do navegador, o
- * que o mock não reproduz: esta flag existe para o preview visual do
- * comportamento novo (issue #75).
- */
 export function isMockCancelNotice(): boolean {
   const params = new URLSearchParams(window.location.search);
   return params.has('mock') && params.has('cancel');
 }
 
-/** Stream falsa da sua própria captura (usada no preview de quem transmite). */
 export function createMockLocalStream(): MediaStream {
   return createFakeStream('Você (Dev)', '#0f766e');
 }
@@ -151,66 +150,66 @@ export function generateMockData(): MockData {
 
   const peers: PeerInfo[] = [
     { id: myPeerId, nickname, isSharing: false },
-    ...MOCK_USERS.map((u, i) => ({
-      id: `mock-${i}`,
+    ...MOCK_BROADCASTERS.map((u, i) => ({
+      id: mockBroadcasterId(i),
       nickname: u.nickname,
-      isSharing: false, // Start not sharing — will flip when streams arrive
+      isSharing: false,
+    })),
+    ...MOCK_VIEWERS.map((u, i) => ({
+      id: mockViewerId(i),
+      nickname: u.nickname,
+      isSharing: false,
+      watchingSharerId: mockBroadcasterId(u.watchingBroadcasterIndex),
     })),
   ];
 
-  // Streams start empty — will be filled after delay
   const streams: StreamInfo[] = [];
 
   return { peers, streams, myPeerId, roomCode, nickname };
 }
 
-/** Generate streams with a delay to simulate loading.
- *  Also returns the peerIds so App can flip isSharing on those peers. */export function generateMockStreamsDelayed(
-  onReady: (streams: StreamInfo[], peerIds: string[]) => void,
-  delayMs: number = 5000,
-): ReturnType<typeof setTimeout> {
-  return setTimeout(() => {
-    const peerIds: string[] = [];
-    const streams: StreamInfo[] = MOCK_USERS.map((u, i) => {
-      const peerId = `mock-${i}`;
-      peerIds.push(peerId);
-      return {
-        peerId,
-        stream: createFakeStream(u.nickname, u.color),
-        nickname: u.nickname,
-      };
-    });
-    onReady(streams, peerIds);
-  }, delayMs);
+/** Gera as lives simuladas e marca só os transmissores (sem conectar o player). */
+export function primeMockBroadcasters(
+  onReady: (streams: StreamInfo[], broadcasterPeerIds: string[]) => void,
+): void {
+  const broadcasterPeerIds: string[] = [];
+  const streams: StreamInfo[] = MOCK_BROADCASTERS.map((u, i) => {
+    const peerId = mockBroadcasterId(i);
+    broadcasterPeerIds.push(peerId);
+    return {
+      peerId,
+      stream: createFakeStream(u.nickname, u.color),
+      nickname: u.nickname,
+    };
+  });
+  onReady(streams, broadcasterPeerIds);
 }
 
 /**
  * Mensagens de chat simuladas (4), com `ts` recente e `id` estável.
- * O `from` bate com o `id` dos peers do mock, para o destaque de "minha
- * mensagem" funcionar igual na sala real.
  */
 export function generateMockChatMessages(): ChatMessage[] {
   const now = Date.now();
   return [
     {
       id: 'mock-chat-1',
-      from: 'mock-0',
+      from: mockBroadcasterId(0),
       nickname: 'Matheus',
       text: 'Bora ver o jogo? Já tô abrindo aqui.',
       ts: now - 4 * 60 * 1000,
     },
     {
       id: 'mock-chat-2',
-      from: 'mock-2',
-      nickname: 'Bia',
-      text: 'Espera, deixa eu pegar o controle primeiro.',
+      from: mockViewerId(1),
+      nickname: 'Carol',
+      text: 'Tô no da Lucas, imagem boa.',
       ts: now - 3 * 60 * 1000,
     },
     {
       id: 'mock-chat-3',
-      from: 'mock-1',
-      nickname: 'Lucas',
-      text: 'A imagem tá lisinha aqui, tá dando uns travão.',
+      from: mockViewerId(0),
+      nickname: 'Thiago',
+      text: 'Aqui na do Matheus tá lisinha, na do Bia deu uns travões.',
       ts: now - 95 * 1000,
     },
     {
@@ -223,7 +222,6 @@ export function generateMockChatMessages(): ChatMessage[] {
   ];
 }
 
-/** Formato do eco do servidor: o broadcast não devolve `id`. */
 export interface MockChatEcho {
   type: 'chat-message';
   from: string;
@@ -233,13 +231,6 @@ export interface MockChatEcho {
   clientId?: string;
 }
 
-/**
- * Simula o eco do servidor para uma mensagem enviada no modo mock — sem ele a
- * mensagem otimista ficaria "pendente" para sempre (não existe servidor de
- * sinalização no mock). O atraso padrão de 600 ms reproduz a latência real e
- * respeita o rate limit de 500 ms do servidor.
- * Devolve a função de cancelamento.
- */
 export function simulateMockChatEcho(
   message: { from: string; nickname: string; text: string; clientId?: string },
   onEcho: (echo: MockChatEcho) => void,
@@ -256,4 +247,14 @@ export function simulateMockChatEcho(
     });
   }, delayMs);
   return () => clearTimeout(timer);
+}
+
+/** Generate streams with a delay to simulate loading (legado / testes). */
+export function generateMockStreamsDelayed(
+  onReady: (streams: StreamInfo[], peerIds: string[]) => void,
+  delayMs: number = 5000,
+): ReturnType<typeof setTimeout> {
+  return setTimeout(() => {
+    primeMockBroadcasters(onReady);
+  }, delayMs);
 }

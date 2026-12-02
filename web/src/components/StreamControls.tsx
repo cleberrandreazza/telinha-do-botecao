@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { PeerInfo } from '../lib/types';
 
 /**
  * Barra inferior do player, no arranjo do YouTube.
@@ -49,6 +50,15 @@ interface StreamControlsProps {
   onStopSharing?: () => void;
   /** Fecha o player (só no modo 1 tela). */
   onClose?: () => void;
+  /** Badge ● AO VIVO • apelido, no grupo esquerdo. */
+  showLiveBadge?: boolean;
+  /** Modo teatro: recolhe sidebars da sala. */
+  onToggleTheater?: () => void;
+  theater?: boolean;
+  /** Esconde play/pause (player sob demanda usa só Parar de assistir). */
+  hidePlayback?: boolean;
+  /** Espectadores desta live (contagem + lista no hover). */
+  audienceViewers?: PeerInfo[];
 }
 
 function zoomPercent(value: number): string {
@@ -76,6 +86,11 @@ export default function StreamControls({
   onStopWatching,
   onStopSharing,
   onClose,
+  showLiveBadge = false,
+  onToggleTheater,
+  theater = false,
+  hidePlayback = false,
+  audienceViewers,
 }: StreamControlsProps) {
   const isMuted = muted || volume <= 0;
   const volumeIcon = isMuted ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up';
@@ -93,13 +108,25 @@ export default function StreamControls({
 
       <div className="flex w-full items-center justify-between gap-2 pb-1.5 pl-2 pr-2 pt-1 sm:pl-3 sm:pr-3">
         <div className="flex min-w-0 items-center gap-0.5">
-          <ControlButton
-            icon={paused ? 'play_arrow' : 'pause'}
-            title={paused ? 'Reproduzir' : 'Pausar'}
-            ariaLabel={paused ? `Reproduzir transmissão de ${nickname}` : `Pausar transmissão de ${nickname}`}
-            onClick={onTogglePause}
-            large
-          />
+          {!hidePlayback && (
+            <ControlButton
+              icon={paused ? 'play_arrow' : 'pause'}
+              title={paused ? 'Reproduzir' : 'Pausar'}
+              ariaLabel={paused ? `Reproduzir transmissão de ${nickname}` : `Pausar transmissão de ${nickname}`}
+              onClick={onTogglePause}
+              large
+            />
+          )}
+
+          {onStopWatching && (
+            <ControlButton
+              icon="stop_circle"
+              title="Parar de assistir"
+              ariaLabel={`Parar de assistir a transmissão de ${nickname}`}
+              onClick={onStopWatching}
+              large
+            />
+          )}
 
           {onToggleMute && onVolumeChange && (
             <div className="group/volume flex items-center">
@@ -125,6 +152,20 @@ export default function StreamControls({
                 />
               </div>
             </div>
+          )}
+
+          {showLiveBadge && (
+            <div className="hidden sm:flex items-center gap-1.5 ml-1 px-2 h-8 rounded-lg bg-black/35 border border-white/10 max-w-[11rem]">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-500 motion-safe:animate-pulse shrink-0" aria-hidden />
+              <span className="text-[11px] font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
+              <span className="text-[12px] text-white truncate" title={nickname}>
+                {nickname}
+              </span>
+            </div>
+          )}
+
+          {audienceViewers && audienceViewers.length > 0 && (
+            <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="ml-1 shrink-0" />
           )}
         </div>
 
@@ -182,13 +223,13 @@ export default function StreamControls({
             </div>
           )}
 
-          {onStopWatching && (
+          {onToggleTheater && (
             <ControlButton
-              icon="visibility_off"
-              title="Parar de assistir"
-              ariaLabel={`Parar de assistir a transmissão de ${nickname}`}
-              onClick={onStopWatching}
-              danger
+              icon={theater ? 'view_sidebar' : 'theaters'}
+              title={theater ? 'Sair do modo teatro' : 'Modo teatro'}
+              ariaLabel={theater ? 'Sair do modo teatro' : 'Modo teatro'}
+              onClick={onToggleTheater}
+              active={theater}
             />
           )}
 
@@ -223,6 +264,60 @@ export default function StreamControls({
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+function StreamAudienceStrip({
+  viewers,
+  sharerName,
+  className = '',
+}: {
+  viewers: PeerInfo[];
+  sharerName: string;
+  className?: string;
+}) {
+  const count = viewers.length;
+  const tipId = `audience-tip-${sharerName.replace(/\s/g, '-')}`;
+  return (
+    <div className={`group/audience relative ${className}`}>
+        <button
+          type="button"
+          className="flex h-8 items-center gap-1 rounded-lg border border-white/10 bg-black/35 px-2 text-[11px] font-medium text-white/90 hover:bg-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+          aria-describedby={tipId}
+          aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a live de ${sharerName}`}
+        >
+          <span className="material-symbols-outlined text-[16px] leading-none" aria-hidden>
+            visibility
+          </span>
+          <span className="font-label-mono tabular-nums">{count}</span>
+          <span className="hidden text-white/65 sm:inline">assistindo</span>
+        </button>
+
+        <div
+          id={tipId}
+          role="tooltip"
+          className="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-[min(14rem,72vw)] rounded-xl border border-[#272a37] bg-[#18191c]/98 p-2.5 opacity-0 shadow-2xl backdrop-blur-xl transition-opacity duration-150 group-hover/audience:pointer-events-auto group-hover/audience:opacity-100 group-focus-within/audience:pointer-events-auto group-focus-within/audience:opacity-100"
+        >
+          <span
+            className="pointer-events-none absolute -bottom-[7px] left-4 block h-0 w-0 border-x-[7px] border-x-transparent border-t-[7px] border-t-[#272a37]"
+            aria-hidden
+          />
+          <span
+            className="pointer-events-none absolute -bottom-[6px] left-4 block h-0 w-0 border-x-[6px] border-x-transparent border-t-[6px] border-t-[#18191c]"
+            aria-hidden
+          />
+          <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
+            Assistindo {sharerName}
+          </p>
+          <ul className="max-h-36 overflow-y-auto flex flex-col gap-1">
+            {viewers.map((viewer) => (
+              <li key={viewer.id} className="text-[12px] text-on-surface truncate" title={viewer.nickname}>
+                {viewer.nickname}
+              </li>
+            ))}
+          </ul>
+        </div>
     </div>
   );
 }

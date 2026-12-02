@@ -69,6 +69,7 @@ const EMPTY: NativePipelineStats = {
 };
 
 let current: NativePipelineStats | null = null;
+let pipelineError: string | null = null;
 let repeat: (() => void) | null = null;
 let sessionId: number | null = null;
 let viewers = 0;
@@ -89,6 +90,21 @@ export function repeatHoldMs(viewerCount: number, frameMs: number): number {
 
 export function readNativePipeline(): NativePipelineStats | null {
   return current ? { ...current } : null;
+}
+
+/** Falha da transmissão nativa (WGC, GPU, NVENC ou MFT), inclusive em fallback VP9. */
+export function readNativePipelineError(): string | null {
+  return pipelineError;
+}
+
+export function noteNativePipelineError(error: string): void {
+  const trimmed = error.trim();
+  if (!trimmed) return;
+  pipelineError = trimmed;
+}
+
+export function clearNativePipelineError(): void {
+  pipelineError = null;
 }
 
 /** Série 1 Hz da sessão. null fora de uma captura nativa. [] antes da primeira leitura. */
@@ -126,6 +142,7 @@ export function closeNativePipeline(id: number): void {
   previousRead = null;
   series = [];
   sessionOpen = false;
+  // Mantém `pipelineError` até a próxima sessão, para o relatório de diagnóstico.
 }
 
 /**

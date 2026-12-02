@@ -993,6 +993,7 @@ test('eventos de queda e exportação sem IP', () => {
   equal(envelope.connections.length, 0);
   equal(envelope.closedConnections.length, 0);
   equal(envelope.nativePipeline, null);
+  equal(envelope.nativePipelineError, null);
   equal(envelope.nativePipelineDelta?.[0].perSecond.sent, null);
 });
 
@@ -1159,6 +1160,7 @@ test('o relatório nativo vazio não completa fila nem bitrate com outro campo',
   equal(envelope.nativeStream?.encodedBps, null);
   equal(envelope.connections.length, 0);
   equal(envelope.nativePipeline, null);
+  equal(envelope.nativePipelineError, null);
 });
 
 test('o app sugere telinha-stats com horário seguro para o nome do arquivo', () => {

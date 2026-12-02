@@ -86,6 +86,25 @@ const CHAT_HISTORY_LIMIT = 50;      // mensagens guardadas por sala
 const CHAT_RATE_LIMIT_MS = 500;     // intervalo mínimo entre mensagens do mesmo peer
 const CHAT_CLIENT_ID_MAX_LENGTH = 64; // tamanho máximo do clientId vindo do cliente
 const PRESENCE_NOTICE_GRACE_MS = parseInt(process.env.PRESENCE_NOTICE_GRACE_MS || '0', 10);
+/** JPEG em data URL: evita payloads enormes no WebSocket. */
+const STREAM_PREVIEW_MAX_BYTES = 256 * 1024;
+
+function previewSpeaker(peer, room) {
+  if (peer.encoder && peer.encoderHostId) {
+    const host = room?.peers.get(peer.encoderHostId);
+    if (host) return host.id;
+  }
+  return peer.id;
+}
+
+function clearStreamPreview(room, peerId) {
+  if (!room?.streamPreviews) return;
+  room.streamPreviews.delete(peerId);
+}
+
+function broadcastStreamPreview(room, fromPeerId, payload) {
+  broadcast(room, { type: 'stream-preview', from: fromPeerId, ...payload });
+}
 
 let nextChatId = 1;
 const presence = createPresenceTracker({ graceMs: PRESENCE_NOTICE_GRACE_MS });
@@ -106,7 +125,7 @@ let nextPeerId = 1;
 /**
  * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
- * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null }} Room
+ * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
  */
 
 // ── Helpers ─────────────────────────────────────────────
@@ -269,7 +288,9 @@ function assignIdentity(peer, msg, discordProfile) {
   peer.clientId = readClientId(msg.clientId);
   peer.presenceKey = presenceKey({ clientId: peer.clientId, peerId: peer.id });
   peer.nickname = roomNickname(msg.nickname, discordProfile?.username);
-  peer.avatarUrl = readAvatarUrl(discordProfile?.avatarUrl);
+  const discordAvatar = discordProfile?.avatarUrl ? readAvatarUrl(discordProfile.avatarUrl) : '';
+  const clientAvatar = readAvatarUrl(msg.avatarUrl);
+  peer.avatarUrl = discordAvatar || clientAvatar;
 }
 
 /** Entrada nova vira linha no chat. A saída também, na hora. */
@@ -321,6 +342,8 @@ function removeFromRoom(peer) {
   if (peer.isSharing) {
     broadcast(room, { type: 'sharing-stopped', peerId: peer.id });
   }
+  clearStreamPreview(room, peer.id);
+  if (peer.encoderHostId) clearStreamPreview(room, peer.encoderHostId);
 
   // Sala vazia: fica de pé por ROOM_EMPTY_GRACE_MS para o F5 poder reconectar
   // no mesmo código.
@@ -438,6 +461,7 @@ wss.on('connection', (ws) => {
           discordPrivate: false,
           discordRestricted: false,
           discordHoldTimer: null,
+          streamPreviews: new Map(),
         };
         rooms.set(code, room);
         const arrival = announceArrival(room, peer);
@@ -530,6 +554,22 @@ wss.on('connection', (ws) => {
           messages: room.history.slice(),
         });
 
+        if (room.streamPreviews?.size) {
+          for (const [fromId, preview] of room.streamPreviews) {
+            const sharer = room.peers.get(fromId);
+            if (sharer?.isSharing) {
+              send(ws, {
+                type: 'stream-preview',
+                from: fromId,
+                dataUrl: preview.dataUrl,
+                width: preview.width,
+                height: preview.height,
+                fps: preview.fps,
+              });
+            }
+          }
+        }
+
         // O encode nativo usa o peer do app. Não entra na lista nem no chat.
         if (!peer.encoder) {
           broadcast(room, {
@@ -541,6 +581,25 @@ wss.on('connection', (ws) => {
         } else {
           console.log(`[sala] encode de ${peer.nickname} ligado a ${peer.encoderHostId || 'ninguém'} em ${code}`);
         }
+        break;
+      }
+
+      case 'update-profile': {
+        if (!peer.roomCode) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        if (typeof msg.nickname === 'string') {
+          const nextNick = roomNickname(msg.nickname, null);
+          if (nextNick) peer.nickname = nextNick;
+        }
+        if (msg.avatarUrl === null || msg.avatarUrl === '') {
+          peer.avatarUrl = '';
+        } else if (msg.avatarUrl !== undefined) {
+          const nextAvatar = readAvatarUrl(msg.avatarUrl);
+          if (nextAvatar) peer.avatarUrl = nextAvatar;
+        }
+        broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) }, peer.id);
+        send(ws, { type: 'peer-updated', peer: publicPeer(peer) });
         break;
       }
 
@@ -583,6 +642,30 @@ wss.on('connection', (ws) => {
         } else {
           broadcast(room, { type: 'sharing-stopped', peerId: peer.id }, peer.id);
         }
+        const stoppedId = host?.id ?? peer.id;
+        clearStreamPreview(room, stoppedId);
+        break;
+      }
+
+      case 'stream-preview': {
+        if (!peer.roomCode) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const dataUrl = typeof msg.dataUrl === 'string' ? msg.dataUrl.trim() : '';
+        if (!dataUrl.startsWith('data:image/jpeg;base64,')) return;
+        if (dataUrl.length > STREAM_PREVIEW_MAX_BYTES) return;
+        const width = Number(msg.width);
+        const height = Number(msg.height);
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+        const fps = msg.fps == null ? null : Number(msg.fps);
+        const safeFps = fps != null && Number.isFinite(fps) ? fps : null;
+        const fromId = previewSpeaker(peer, room);
+        const sharer = room.peers.get(fromId);
+        if (!sharer?.isSharing) return;
+        if (!room.streamPreviews) room.streamPreviews = new Map();
+        const payload = { dataUrl, width, height, fps: safeFps };
+        room.streamPreviews.set(fromId, payload);
+        broadcastStreamPreview(room, fromId, payload);
         break;
       }
 

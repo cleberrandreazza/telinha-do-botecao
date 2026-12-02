@@ -4,7 +4,7 @@ import { clampWebPreset } from '../lib/desktopPrompt';
 import { loadSettings, type BotecaoSettings } from './SettingsModal';
 export interface StreamConfig {
   resolution: '2160' | '1080' | '720' | '480';
-  frameRate: 30 | 15 | 5;
+  frameRate: 60 | 30 | 15 | 5;
   audio: boolean;
   audioMode: AudioMode;
 }
@@ -28,6 +28,7 @@ export const RESOLUTIONS = [
 
 /** Taxas de quadros — reusada pela barra do streamer (troca durante a live). */
 export const FRAMERATES = [
+  { value: 60, label: '60 FPS', desc: 'Máximo' },
   { value: 30, label: '30 FPS', desc: 'Fluido' },
   { value: 15, label: '15 FPS', desc: 'Moderado' },
   { value: 5, label: '5 FPS', desc: 'Slides' },
@@ -106,7 +107,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
           <label className="block text-xs font-body font-semibold text-on-surface-variant uppercase tracking-wider mb-2">
             Taxa de quadros
           </label>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
             {FRAMERATES.map((f) => (
               <button
                 key={f.value}

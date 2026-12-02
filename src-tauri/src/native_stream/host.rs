@@ -33,12 +33,17 @@ pub fn start(share: RoomShare) -> Result<(), String> {
     match rx.recv_timeout(BOOT_WAIT) {
         Ok(Ok(())) => Ok(()),
         Ok(Err(err)) => {
+            super::stats::set_pipeline_error(&err);
+            super::signal::emit_stream_error(&err);
             stop();
             Err(err)
         }
         Err(_) => {
+            let err = "A transmissão nativa não entrou na sala a tempo.";
+            super::stats::set_pipeline_error(err);
+            super::signal::emit_stream_error(err);
             stop();
-            Err("A transmissão nativa não entrou na sala a tempo.".into())
+            Err(err.into())
         }
     }
 }
@@ -55,6 +60,11 @@ pub fn stop() {
 #[tauri::command]
 pub fn native_stream_stats() -> Option<super::stats::NativeStreamReport> {
     super::stats::current()
+}
+
+#[tauri::command]
+pub fn native_pipeline_error() -> Option<String> {
+    super::stats::pipeline_error()
 }
 
 #[tauri::command]
@@ -100,4 +110,15 @@ pub async fn stop_native_transmission() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(stop)
         .await
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn switch_native_capture(source_id: String, kind: String) -> Result<(), String> {
+    let source_id = source_id
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "Fonte de captura inválida.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || session::request_source_switch(kind, source_id))
+        .await
+        .map_err(|err| err.to_string())?
 }

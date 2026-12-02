@@ -105,7 +105,7 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
   return (
     <div
       aria-label="Sua transmissão"
-      className={`relative h-full w-full min-h-0 flex flex-col rounded-2xl overflow-hidden bg-black border border-[#272a37] shadow-2xl ${className ?? ''}`}
+      className={`relative h-full w-full min-h-0 flex flex-col overflow-hidden bg-black ${className ?? ''}`}
     >
       <div className="relative flex-1 min-h-0 overflow-hidden bg-black">
         <video

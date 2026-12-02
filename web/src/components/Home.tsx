@@ -50,6 +50,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
   const [joinPassword, setJoinPassword] = useState('');
   const [code, setCode] = useState(initialCode);
   const [fieldError, setFieldError] = useState<FieldError>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (!initialCode) return;
@@ -62,6 +63,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
     const saved = loadProfile();
     if (saved) {
       setNickname(saved.nickname);
+      setAvatarUrl(saved.avatarImage ?? null);
     }
   }, []);
 
@@ -73,7 +75,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
       return;
     }
     setFieldError(null);
-    saveProfile(nickname.trim());
+    saveProfile(nickname.trim(), avatarUrl);
     onCreateRoom(nickname.trim(), createPassword || undefined);
   };
 
@@ -89,7 +91,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
       return;
     }
     setFieldError(null);
-    saveProfile(nickname.trim());
+    saveProfile(nickname.trim(), avatarUrl);
     onJoinRoom(cleanCode(code), nickname.trim(), joinPassword || undefined);
   };
 

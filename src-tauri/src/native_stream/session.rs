@@ -69,7 +69,25 @@ pub(crate) struct Session {
     /// Só na etapa `webrtc`: acorda a thread de encode a cada quadro publicado.
     wake: Option<mpsc::Sender<super::webrtc::Wake>>,
     /// Janela ou monitor da sala. Sem isso, a captura fechada encerra a prova de conceito.
-    source: Option<(String, u32)>,
+    source: Mutex<Option<(String, u32)>>,
+    /// Troca de fonte pedida pelo app sem derrubar encode nem espectadores.
+    pending_source: Mutex<Option<(String, u32)>>,
+}
+
+pub(crate) static ROOM_SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
+
+/// Troca a janela ou tela capturada enquanto a transmissão nativa está ativa.
+pub(crate) fn request_source_switch(kind: String, source_id: u32) -> Result<(), String> {
+    let session = ROOM_SESSION
+        .lock()
+        .expect("room")
+        .clone()
+        .ok_or_else(|| "Nenhuma transmissão nativa ativa.".to_string())?;
+    if !source_still_open(&kind, source_id) {
+        return Err("A fonte escolhida não está mais disponível.".into());
+    }
+    *session.pending_source.lock().expect("pending") = Some((kind, source_id));
+    Ok(())
 }
 
 enum Boot {
@@ -255,7 +273,8 @@ fn launch(
         latest: Mutex::new(None),
         fatal: Mutex::new(None),
         wake: wake.as_ref().map(|(sender, _)| sender.clone()),
-        source: source.clone(),
+        source: Mutex::new(source.clone()),
+        pending_source: Mutex::new(None),
     });
     let encode_session = Arc::clone(&session);
     let encode_thread = thread::spawn(move || encode_loop(encode_session, config, wake));
@@ -263,17 +282,22 @@ fn launch(
     let capture = match start_capture(Arc::clone(&session), target) {
         Ok(control) => control,
         Err(err) => {
-            fail_boot(&session, err.clone());
+            let detail = format!("wgc: {err}");
+            fail_boot(&session, detail.clone());
+            super::stats::set_pipeline_error(&detail);
+            super::signal::emit_stream_error(&detail);
             STOP.store(true, Ordering::SeqCst);
             let _ = encode_thread.join();
-            return Err(err);
+            return Err(detail);
         }
     };
 
     if source.is_some() {
         // A tela cheia fecha o item WGC com a janela ainda viva. Esta thread
         // reabre a mesma fonte; o encode continua no device original.
+        *ROOM_SESSION.lock().expect("room") = Some(Arc::clone(&session));
         supervise(Arc::clone(&session), capture);
+        *ROOM_SESSION.lock().expect("room") = None;
         STOP.store(true, Ordering::SeqCst);
         return encode_thread
             .join()
@@ -296,12 +320,31 @@ fn supervise(
     session: Arc<Session>,
     control: windows_capture::capture::CaptureControl<CaptureApp, String>,
 ) {
-    let Some((kind, source_id)) = session.source.clone() else {
-        let _ = control.stop();
-        return;
-    };
     let mut current = Some(control);
     loop {
+        if let Some((kind, source_id)) = session
+            .pending_source
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.take())
+        {
+            *session.source.lock().expect("source") = Some((kind.clone(), source_id));
+            if let Some(control) = current.take() {
+                if let Err(err) = control.stop() {
+                    eprintln!("[encode-poc] parar a captura (troca): {err}");
+                }
+            }
+            match resolve_source(&kind, source_id)
+                .and_then(|target| start_capture(Arc::clone(&session), target))
+            {
+                Ok(control) => {
+                    eprintln!("[encode-poc] captura trocada");
+                    current = Some(control);
+                }
+                Err(err) => eprintln!("[encode-poc] trocar captura: {err}"),
+            }
+        }
+
         if STOP.load(Ordering::SeqCst) {
             if let Some(control) = current.take() {
                 if let Err(err) = control.stop() {
@@ -310,6 +353,14 @@ fn supervise(
             }
             return;
         }
+
+        let Some((kind, source_id)) = session.source.lock().expect("source").clone() else {
+            if let Some(control) = current.take() {
+                let _ = control.stop();
+            }
+            return;
+        };
+
         let finished = current
             .as_ref()
             .map(|control| control.is_finished())
@@ -537,8 +588,11 @@ impl GraphicsCaptureApiHandler for CaptureApp {
                 let gpu = match Gpu::new(&ctx.device, &ctx.device_context) {
                     Ok(gpu) => Arc::new(gpu),
                     Err(err) => {
-                        fail_boot(&session, err.clone());
-                        return Err(err);
+                        let detail = format!("gpu: {err}");
+                        fail_boot(&session, detail.clone());
+                        super::stats::set_pipeline_error(&detail);
+                        super::signal::emit_stream_error(&detail);
+                        return Err(detail);
                     }
                 };
                 {
@@ -673,7 +727,7 @@ impl GraphicsCaptureApiHandler for CaptureApp {
     fn on_closed(&mut self) -> Result<(), Self::Error> {
         // Na sala, a tela cheia fecha o item com a janela viva. Quem decide
         // reabrir ou encerrar é `supervise`. Sem fonte (CLI), fechar encerra.
-        if self.session.source.is_none() || STOP.load(Ordering::SeqCst) {
+        if self.session.source.lock().expect("source").is_none() || STOP.load(Ordering::SeqCst) {
             STOP.store(true, Ordering::SeqCst);
         }
         Ok(())
@@ -695,6 +749,12 @@ impl CaptureApp {
         let src_width = buffer.width();
         let src_height = buffer.height();
         let row_pitch = buffer.row_pitch();
+        super::preview::note_bgra_frame(
+            buffer.as_raw_buffer(),
+            src_width,
+            src_height,
+            row_pitch as usize,
+        );
         let (width, height) = pack_like_app(
             buffer.as_raw_buffer(),
             src_width,
