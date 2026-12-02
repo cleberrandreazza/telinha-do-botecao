@@ -44,6 +44,20 @@ interface RoomParticipantsSidebarProps {
 const HOVER_CLOSE_MS = 150;
 const POPOVER_WIDTH = 236;
 const POPOVER_GAP = 8;
+const POPOVER_VIEWPORT_EDGE = 8;
+/** Margem extra abaixo da titlebar para o card hover não ser cortado. */
+const POPOVER_MIN_TOP = POPOVER_VIEWPORT_EDGE + 36;
+
+function clampHoverPopoverTop(anchorRect: DOMRect, estimatedHeight: number): number {
+  const centerY = anchorRect.top + anchorRect.height / 2;
+  const half = estimatedHeight / 2;
+  const minCenter = POPOVER_MIN_TOP + half;
+  const maxCenter =
+    typeof window !== 'undefined'
+      ? window.innerHeight - POPOVER_VIEWPORT_EDGE - half
+      : centerY;
+  return Math.min(Math.max(centerY, minCenter), maxCenter);
+}
 
 function HoverPreviewThumb({
   peer,
@@ -234,7 +248,7 @@ function LiveHoverPopover({
   onPointerEnter,
   onPointerLeave,
 }: LiveHoverPopoverProps) {
-  const top = anchorRect.top + anchorRect.height / 2;
+  const top = clampHoverPopoverTop(anchorRect, 300);
   const left = anchorRect.right + POPOVER_GAP;
   const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
   const safeLeft = Math.min(left, maxLeft);
@@ -312,7 +326,7 @@ function VoiceHoverPopover({
   onPointerEnter,
   onPointerLeave,
 }: VoiceHoverPopoverProps) {
-  const top = anchorRect.top + anchorRect.height / 2;
+  const top = clampHoverPopoverTop(anchorRect, 130);
   const left = anchorRect.right + POPOVER_GAP;
   const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
   const safeLeft = Math.min(left, maxLeft);
@@ -371,7 +385,7 @@ function SelfLiveHoverPopover({
   onPointerEnter,
   onPointerLeave,
 }: SelfLiveHoverPopoverProps) {
-  const top = anchorRect.top + anchorRect.height / 2;
+  const top = clampHoverPopoverTop(anchorRect, 340);
   const left = anchorRect.right + POPOVER_GAP;
   const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
   const safeLeft = Math.min(left, maxLeft);
@@ -399,29 +413,12 @@ function SelfLiveHoverPopover({
           aria-hidden
         />
 
-        <div className="flex items-center gap-3 min-w-0">
-          <AvatarFace
-            nickname={peer.nickname}
-            avatarUrl={peer.avatarUrl}
-            className="w-10 h-10 rounded-full shrink-0"
-            initialsClassName="text-xs font-semibold"
-          />
-          <div className="min-w-0 flex-1">
-            <p className="text-[12px] font-semibold text-on-surface truncate">{peer.nickname}</p>
-            {meta && <p className="text-[10px] font-label-mono text-on-surface-variant mt-0.5">{meta}</p>}
-          </div>
-        </div>
+        <p className="text-[12px] font-semibold text-on-surface truncate px-0.5" title={peer.nickname}>
+          {peer.nickname}
+        </p>
+        {meta ? <p className="text-[10px] font-label-mono text-on-surface-variant -mt-1 px-0.5">{meta}</p> : null}
 
-        {preview?.dataUrl ? (
-          <div className="relative w-full aspect-video rounded-lg overflow-hidden bg-[#14191f]">
-            <img
-              src={preview.dataUrl}
-              alt=""
-              className="absolute inset-0 h-full w-full object-cover"
-              draggable={false}
-            />
-          </div>
-        ) : null}
+        <HoverPreviewThumb peer={peer} preview={preview} />
 
         <div className="flex flex-col gap-2">
           {onSwitchCapture && (
@@ -750,7 +747,7 @@ export default function RoomParticipantsSidebar({
                     onClick={engageHover}
                     onMouseLeave={scheduleClose}
                     className="rounded-full cursor-pointer"
-                    aria-label={isSelf ? `${peer.nickname} (você)` : peer.nickname}
+                    aria-label={peer.nickname}
                   >
                     <PersonAvatar peer={peer} showStatusDot={isLive} />
                   </div>

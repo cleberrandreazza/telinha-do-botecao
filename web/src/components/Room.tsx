@@ -781,7 +781,7 @@ export default function Room({
                     localStream,
                     nativeFrame: nativePipFrame,
                     nativeMode: nativePipMode,
-                    streamPreview: streamPreviews[myPeerId] ?? null,
+                    fallbackFrame: streamPreviews[myPeerId] ?? null,
                   }
                 : undefined
             }

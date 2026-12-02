@@ -8,7 +8,7 @@ import AvatarFace from './AvatarFace';
  * Barra inferior do player, no arranjo do YouTube.
  *
  * Esquerda: reproduzir e volume (o slider abre ao lado do alto-falante).
- * Direita: quem assiste, zoom, estatísticas e, por último, tela cheia.
+ * Direita: relay IA (se houver), quem assiste, zoom, estatísticas e, por último, tela cheia.
  * O preview e a grade usam a mesma barra; cada um só liga os botões que tem.
  */
 
@@ -214,22 +214,25 @@ export default function StreamControls({
             </div>
           )}
 
-          {topology.mode === 'ai-relay' && (
-            <div
-              className="hidden md:flex shrink-0 items-center ml-1 px-2 h-7 rounded-md bg-violet-500/15 border border-violet-300/25 whitespace-nowrap"
-              title={topology.text}
-            >
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap shrink-0">
-                Via Nó Relay IA
-              </span>
-            </div>
-          )}
-
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          {audienceViewers && audienceViewers.length > 0 && (
-            <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="mr-1 shrink-0" />
+          {(topology.mode === 'ai-relay' || (audienceViewers && audienceViewers.length > 0)) && (
+            <div className="mr-1 flex items-center gap-2 shrink-0">
+              {topology.mode === 'ai-relay' && (
+                <div
+                  className="hidden md:flex shrink-0 items-center px-2 h-8 rounded-lg border border-violet-300/25 bg-violet-500/15 whitespace-nowrap"
+                  title={topology.text}
+                >
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap">
+                    Via Nó Relay IA
+                  </span>
+                </div>
+              )}
+              {audienceViewers && audienceViewers.length > 0 ? (
+                <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="shrink-0" />
+              ) : null}
+            </div>
           )}
 
           {onZoomChange && (

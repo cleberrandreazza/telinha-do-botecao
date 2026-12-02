@@ -13,8 +13,8 @@ interface BroadcasterSelfPipProps {
   localStream: MediaStream | null;
   nativeFrame: NativePipFrame | null;
   nativeMode: boolean;
-  /** Fallback de `streamPreviews[myPeerId]` quando o evento nativo ainda não chegou. */
-  streamPreview?: StreamPreviewSnapshot | null;
+  /** Fallback de `streamPreviews[myPeerId]` quando o evento `broadcaster-preview` ainda não chegou. */
+  fallbackFrame?: StreamPreviewSnapshot | null;
   /** Dentro da coluna do chat, acima do campo de mensagem. */
   embedded?: boolean;
 }
@@ -26,7 +26,7 @@ export default function BroadcasterSelfPip({
   localStream,
   nativeFrame,
   nativeMode,
-  streamPreview = null,
+  fallbackFrame = null,
   embedded = false,
 }: BroadcasterSelfPipProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -44,9 +44,9 @@ export default function BroadcasterSelfPip({
 
   if (!open) return null;
 
-  const nativeSrc =
-    nativeFrame?.dataUrl
-    ?? (streamPreview?.dataUrl ? streamPreview.dataUrl : null);
+  const nativeFrameUrl = nativeFrame?.dataUrl?.trim() || null;
+  const fallbackUrl = fallbackFrame?.dataUrl?.trim() || null;
+  const nativeSrc = nativeFrameUrl ?? fallbackUrl;
 
   const shellClass = embedded
     ? 'pointer-events-auto w-full rounded-xl border border-[#333842] bg-[#0c0e13]/95 shadow-lg overflow-hidden shrink-0 mb-2'
@@ -65,8 +65,8 @@ export default function BroadcasterSelfPip({
               src={nativeSrc}
               alt="Prévia da captura nativa"
               className="h-full w-full object-contain"
-              width={nativeFrame?.width || streamPreview?.width}
-              height={nativeFrame?.height || streamPreview?.height}
+              width={nativeFrame?.width || fallbackFrame?.width}
+              height={nativeFrame?.height || fallbackFrame?.height}
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center text-[11px] text-zinc-500">

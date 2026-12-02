@@ -99,7 +99,7 @@ interface ChatPanelProps {
     localStream: MediaStream | null;
     nativeFrame: NativePipFrame | null;
     nativeMode: boolean;
-    streamPreview?: StreamPreviewSnapshot | null;
+    fallbackFrame?: StreamPreviewSnapshot | null;
   };
 }
 
@@ -633,7 +633,7 @@ export default function ChatPanel({
             localStream={broadcasterPip.localStream}
             nativeFrame={broadcasterPip.nativeFrame}
             nativeMode={broadcasterPip.nativeMode}
-            streamPreview={broadcasterPip.streamPreview}
+            fallbackFrame={broadcasterPip.fallbackFrame}
           />
         ) : null}
         <div className="relative flex min-w-0">
