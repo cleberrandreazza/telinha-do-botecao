@@ -384,6 +384,22 @@ async function saveScreenshot(page, name) {
   await page.screenshot({ path: join(reportsDir, name), fullPage: true });
 }
 
+async function captureCrashScreenshots(sessions, profiles) {
+  for (const profile of profiles) {
+    const page = sessions[profile.id]?.page;
+    if (!page || page.isClosed()) continue;
+    const png = `${profile.id}.png`;
+    try {
+      await saveScreenshot(page, png);
+      console.log(`[relay-bot] screenshot de falha: ${png}`);
+    } catch (error) {
+      noteFailure(
+        `Screenshot ${png}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+}
+
 function makeSavedStore(ids) {
   const store = {};
   for (const id of ids) {
@@ -456,20 +472,25 @@ async function runIsolated() {
   const p2Page = sessions.p2.page;
   const p3Page = sessions.p3.page;
 
-  await createRoom(hostPage);
-  const roomCode = await readRoomCode(hostPage);
-  console.log('[relay-bot] sala criada');
-  maskRoom(roomCode);
+  try {
+    await createRoom(hostPage);
+    const roomCode = await readRoomCode(hostPage);
+    console.log('[relay-bot] sala criada');
+    maskRoom(roomCode);
 
-  await startNativeShare(hostPage);
+    await startNativeShare(hostPage);
 
-  await joinRoom(p2Page, 'qa-p2', roomCode);
-  await watchActiveLive(p2Page);
-  await waitUntilVideoLive(p2Page, 'p2');
+    await joinRoom(p2Page, 'qa-p2', roomCode);
+    await watchActiveLive(p2Page);
+    await waitUntilVideoLive(p2Page, 'p2');
 
-  await joinRoom(p3Page, 'qa-p3', roomCode);
-  await watchActiveLive(p3Page);
-  await waitUntilVideoLive(p3Page, 'p3');
+    await joinRoom(p3Page, 'qa-p3', roomCode);
+    await watchActiveLive(p3Page);
+    await waitUntilVideoLive(p3Page, 'p3');
+  } catch (error) {
+    await captureCrashScreenshots(sessions, ISOLATED_PROFILES);
+    throw error;
+  }
 
   console.log(`[relay-bot] aguardando ${CONVERGE_MS / 1000}s para a árvore P2P convergir…`);
   await sleep(CONVERGE_MS);
@@ -510,17 +531,22 @@ async function runExternal(roomCode) {
   const p2Page = sessions.p2.page;
   const p3Page = sessions.p3.page;
 
-  await joinRoom(p1Page, 'qa-p1', roomCode);
-  await watchActiveLive(p1Page);
-  await waitUntilVideoLive(p1Page, 'p1');
+  try {
+    await joinRoom(p1Page, 'qa-p1', roomCode);
+    await watchActiveLive(p1Page);
+    await waitUntilVideoLive(p1Page, 'p1');
 
-  await joinRoom(p2Page, 'qa-p2', roomCode);
-  await watchActiveLive(p2Page);
-  await waitUntilVideoLive(p2Page, 'p2');
+    await joinRoom(p2Page, 'qa-p2', roomCode);
+    await watchActiveLive(p2Page);
+    await waitUntilVideoLive(p2Page, 'p2');
 
-  await joinRoom(p3Page, 'qa-p3', roomCode);
-  await watchActiveLive(p3Page);
-  await waitUntilVideoLive(p3Page, 'p3');
+    await joinRoom(p3Page, 'qa-p3', roomCode);
+    await watchActiveLive(p3Page);
+    await waitUntilVideoLive(p3Page, 'p3');
+  } catch (error) {
+    await captureCrashScreenshots(sessions, EXTERNAL_PROFILES);
+    throw error;
+  }
 
   console.log(`[relay-bot] aguardando ${CONVERGE_MS / 1000}s para a árvore P2P convergir…`);
   await sleep(CONVERGE_MS);
@@ -598,6 +624,7 @@ async function main() {
     }
   } catch (error) {
     noteFailure(error instanceof Error ? error.message : String(error));
+    await captureCrashScreenshots(sessions, profiles);
     crashPages = Object.values(sessions).map((s) => s.page).filter(Boolean);
   } finally {
     await shutdown(sessions, closeLoggers, crashPages);

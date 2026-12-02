@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import type { StreamPreviewSnapshot } from '../lib/types';
 
 export interface NativePipFrame {
   dataUrl: string;
@@ -12,15 +13,21 @@ interface BroadcasterSelfPipProps {
   localStream: MediaStream | null;
   nativeFrame: NativePipFrame | null;
   nativeMode: boolean;
+  /** Fallback de `streamPreviews[myPeerId]` quando o evento nativo ainda não chegou. */
+  streamPreview?: StreamPreviewSnapshot | null;
+  /** Dentro da coluna do chat, acima do campo de mensagem. */
+  embedded?: boolean;
 }
 
-/** Prévia flutuante da própria transmissão (não ocupa o palco principal). */
+/** Prévia da própria transmissão (coluna do chat ou flutuante legado). */
 export default function BroadcasterSelfPip({
   open,
   onClose,
   localStream,
   nativeFrame,
   nativeMode,
+  streamPreview = null,
+  embedded = false,
 }: BroadcasterSelfPipProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -37,21 +44,29 @@ export default function BroadcasterSelfPip({
 
   if (!open) return null;
 
+  const nativeSrc =
+    nativeFrame?.dataUrl
+    ?? (streamPreview?.dataUrl ? streamPreview.dataUrl : null);
+
+  const shellClass = embedded
+    ? 'pointer-events-auto w-full rounded-xl border border-[#333842] bg-[#0c0e13]/95 shadow-lg overflow-hidden shrink-0 mb-2'
+    : 'pointer-events-auto fixed bottom-24 right-3 z-[45] w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#333842] bg-[#0c0e13]/95 shadow-2xl backdrop-blur-md overflow-hidden';
+
   return (
     <div
-      className="pointer-events-auto fixed bottom-24 right-3 z-[45] w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#333842] bg-[#0c0e13]/95 shadow-2xl backdrop-blur-md overflow-hidden"
+      className={shellClass}
       role="dialog"
       aria-label="Prévia da minha transmissão"
     >
       <div className="relative aspect-video w-full bg-black">
         {nativeMode ? (
-          nativeFrame?.dataUrl ? (
+          nativeSrc ? (
             <img
-              src={nativeFrame.dataUrl}
+              src={nativeSrc}
               alt="Prévia da captura nativa"
               className="h-full w-full object-contain"
-              width={nativeFrame.width}
-              height={nativeFrame.height}
+              width={nativeFrame?.width || streamPreview?.width}
+              height={nativeFrame?.height || streamPreview?.height}
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center text-[11px] text-zinc-500">

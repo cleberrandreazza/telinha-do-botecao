@@ -10,6 +10,7 @@
 mod audio;
 mod clock;
 mod convert;
+mod d3d11_device;
 mod encode;
 mod encode_mf;
 mod encode_nvenc;

@@ -28,7 +28,7 @@ export default function AvatarFace({
         alt=""
         referrerPolicy="no-referrer"
         onError={() => setBroken(true)}
-        className={`${className} object-cover`}
+        className={`${className} object-cover object-center overflow-hidden`}
         draggable={false}
       />
     );
@@ -36,7 +36,7 @@ export default function AvatarFace({
 
   return (
     <div
-      className={`${className} flex items-center justify-center ${initialsClassName}`}
+      className={`${className} flex items-center justify-center overflow-hidden ${initialsClassName}`}
       style={initialsStyle ?? { backgroundColor: `${color}33`, color }}
     >
       {getInitials(nickname)}

@@ -9,12 +9,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, GUID};
-use windows::Win32::Foundation::{HMODULE, LUID};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
     ID3D11VideoDevice, D3D11_BIND_RENDER_TARGET, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
@@ -1480,25 +1479,11 @@ pub(crate) fn create_device(luid: LUID) -> Result<(ID3D11Device, ID3D11DeviceCon
         }
         index += 1;
     };
-    let mut device = None;
-    let mut context = None;
-    let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT.0 | D3D11_CREATE_DEVICE_VIDEO_SUPPORT.0;
-    unsafe {
-        D3D11CreateDevice(
-            &adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            HMODULE(ptr::null_mut()),
-            windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_FLAG(flags),
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
-    }
-    .map_err(|err| format!("D3D11CreateDevice: {err}"))?;
-    let device = device.ok_or("D3D11CreateDevice sem device")?;
-    let context = context.ok_or("D3D11CreateDevice sem contexto")?;
+    let flags = windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_FLAG(
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT.0 | D3D11_CREATE_DEVICE_VIDEO_SUPPORT.0,
+    );
+    let (device, context) = super::d3d11_device::create_d3d11_for_adapter_or_warp(&adapter, flags)
+        .map_err(|err| format!("D3D11CreateDevice: {err}"))?;
     let name = adapter_name(&adapter)?;
     eprintln!(
         "[encode-poc] d3d11 adaptador=\"{name}\" flags=BGRA_SUPPORT|VIDEO_SUPPORT luid={}",

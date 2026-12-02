@@ -64,16 +64,17 @@ interface ChatMessageBodyProps {
   message: ChatMessage;
   onOpenImage?: (src: string) => void;
   onDownloadFile?: (message: ChatMessage) => void;
+  className?: string;
 }
 
-export default function ChatMessageBody({ message, onOpenImage, onDownloadFile }: ChatMessageBodyProps) {
+export default function ChatMessageBody({ message, onOpenImage, onDownloadFile, className = '' }: ChatMessageBodyProps) {
   const previewUrl = message.text ? firstHttpUrl(message.text) : null;
   const parts = message.text ? splitChatTextParts(message.text) : [];
 
   return (
     <div className="min-w-0">
       {message.text ? (
-        <p className="text-[13px] leading-snug text-on-surface/90 whitespace-pre-wrap break-words">
+        <p className={`text-[13px] leading-snug text-on-surface/90 whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${className}`}>
           {parts.map((part, index) => {
             if (part.kind === 'text') {
               return <span key={`t-${index}`}>{part.value}</span>;

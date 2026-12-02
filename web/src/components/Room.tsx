@@ -22,7 +22,7 @@ import { collectStreamViewers } from '../lib/streamAudience';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import { stageGridClass } from '../lib/stageGrid';
 import StreamPreviewStage from './StreamPreviewStage';
-import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
+import type { NativePipFrame } from './BroadcasterSelfPip';
 import { isTauriDesktop } from '../lib/utils';
 import type { StreamPreviewSnapshot } from '../lib/types';
 import { capturePreviewFrameFromVideo } from '../lib/streamPreview';
@@ -701,16 +701,6 @@ export default function Room({
             </div>
           )}
 
-          {canSelfPip && (
-            <BroadcasterSelfPip
-              open={selfPipOpen}
-              onClose={() => setSelfPipOpen(false)}
-              localStream={localStream}
-              nativeFrame={nativePipFrame}
-              nativeMode={nativePipMode}
-            />
-          )}
-
           <RoomMeetDock
             isSharing={isSharing}
             canShare={canShare}
@@ -773,11 +763,27 @@ export default function Room({
             column
             collapsed={chatRailCollapsed}
             onCollapsedChange={(collapsed) => {
-              setChatCollapsed(collapsed);
-              if (!collapsed) setTheaterMode(false);
+              if (collapsed) {
+                setChatCollapsed(true);
+              } else {
+                setTheaterMode(false);
+                setChatCollapsed(false);
+              }
             }}
             dockChrome
             chatUnread={chatUnread}
+            broadcasterPip={
+              canSelfPip && selfPipOpen
+                ? {
+                    open: true,
+                    onClose: () => setSelfPipOpen(false),
+                    localStream,
+                    nativeFrame: nativePipFrame,
+                    nativeMode: nativePipMode,
+                    streamPreview: streamPreviews[myPeerId] ?? null,
+                  }
+                : undefined
+            }
           />
         </div>
 

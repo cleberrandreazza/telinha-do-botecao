@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { ChatMessage, ChatOutgoing } from '../lib/types';
 import { CHAT_MAX_LENGTH, formatChatTime, isOwnMessage } from '../lib/chat';
-import { compressChatImage } from '../lib/chatImage';
+import { prepareChatImageForChat, readChatGifFile } from '../lib/chatImage';
+import ChatGifPicker from './ChatGifPicker';
+import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
+import type { StreamPreviewSnapshot } from '../lib/types';
 import { CHAT_FILE_MAX_BYTES, generateChatFileId } from '../lib/chatFileProtocol';
 import ChatMessageBody from './ChatMessageBody';
 import { colorFromString } from '../lib/profile';
@@ -89,6 +92,14 @@ interface ChatPanelProps {
   /** Controles principais ficam no dock inferior. */
   dockChrome?: boolean;
   chatUnread?: number;
+  broadcasterPip?: {
+    open: boolean;
+    onClose: () => void;
+    localStream: MediaStream | null;
+    nativeFrame: NativePipFrame | null;
+    nativeMode: boolean;
+    streamPreview?: StreamPreviewSnapshot | null;
+  };
 }
 
 /** Acima de 80% do limite o contador de caracteres aparece. */
@@ -130,6 +141,7 @@ export default function ChatPanel({
   onCollapsedChange,
   dockChrome = false,
   chatUnread = 0,
+  broadcasterPip,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
   const [cooldown, setCooldown] = useState(false);
@@ -137,10 +149,12 @@ export default function ChatPanel({
   const [attachError, setAttachError] = useState<string | null>(null);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const gifInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
   /** true quando a lista já estava colada no fim antes da mensagem nova. */
   const atBottomRef = useRef(true);
   const [showNewMessages, setShowNewMessages] = useState(false);
@@ -165,6 +179,7 @@ export default function ChatPanel({
     if (!open) {
       setDraft('');
       setAttachMenuOpen(false);
+      setGifPickerOpen(false);
     }
   }, [open]);
 
@@ -237,11 +252,11 @@ export default function ChatPanel({
         <button
           type="button"
           onClick={() => onCollapsedChange?.(false)}
-          className="relative mt-3 mx-auto w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:text-primary cursor-pointer"
+          className="relative mt-3 mx-auto w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
           aria-label="Expandir chat"
           title="Expandir chat"
         >
-          <span className="material-symbols-outlined text-[20px]">chat</span>
+          <span className="material-symbols-outlined text-[18px]">dock_to_left</span>
           {chatUnread > 0 && (
             <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[9px] font-bold flex items-center justify-center">
               {chatUnread > 99 ? '99+' : chatUnread}
@@ -268,13 +283,34 @@ export default function ChatPanel({
     setAttachError(null);
     setAttachBusy(true);
     try {
-      const compressed = await compressChatImage(file);
+      const compressed = await prepareChatImageForChat(file);
       const caption = draft.trim();
       onSend({ kind: 'image', text: caption, imageDataUrl: compressed.dataUrl });
       setDraft('');
       startCooldown();
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Não foi possível enviar a imagem';
+      setAttachError(message);
+    } finally {
+      setAttachBusy(false);
+    }
+  }, [draft, onSend, startCooldown]);
+
+  const sendGifFromUrl = useCallback(async (url: string) => {
+    setAttachError(null);
+    setAttachBusy(true);
+    setGifPickerOpen(false);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Não foi possível baixar o GIF');
+      const blob = await res.blob();
+      const compressed = await readChatGifFile(blob);
+      const caption = draft.trim();
+      onSend({ kind: 'image', text: caption, imageDataUrl: compressed.dataUrl });
+      setDraft('');
+      startCooldown();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Não foi possível enviar o GIF';
       setAttachError(message);
     } finally {
       setAttachBusy(false);
@@ -337,15 +373,12 @@ export default function ChatPanel({
         {column ? (
           <button
             type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onCollapsedChange?.(true);
-            }}
+            onClick={() => onCollapsedChange?.(true)}
             className="w-8 h-8 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
             title="Recolher chat"
             aria-label="Recolher chat"
           >
-            <span className="font-label-mono text-[11px] font-bold">-&gt;|</span>
+            <span className="material-symbols-outlined text-[18px]">dock_to_right</span>
           </button>
         ) : (
           <button
@@ -479,23 +512,23 @@ export default function ChatPanel({
             return (
               <div
                 key={message.id}
-                className={`flex w-full gap-2.5 items-start ${isMine ? 'flex-row-reverse' : ''} ${
-                  message.failed ? 'opacity-60' : ''
-                }`}
+                className={`flex w-full gap-2 items-start ${
+                  isMine ? 'justify-end' : 'justify-start'
+                } ${message.failed ? 'opacity-60' : ''}`}
               >
-                <PersonMark
-                  nickname={nickname}
-                  avatarUrl={message.avatarUrl}
-                  large
-                  initialsClassName="font-label-md"
-                  initialsStyle={{
-                    backgroundColor: `${color}33`,
-                    color,
-                  }}
-                />
-                <div
-                  className={`min-w-0 ${isMine ? 'max-w-[min(100%,17rem)] sm:max-w-[82%]' : 'flex-1'}`}
-                >
+                {!isMine ? (
+                  <PersonMark
+                    nickname={nickname}
+                    avatarUrl={message.avatarUrl}
+                    large
+                    initialsClassName="font-label-md"
+                    initialsStyle={{
+                      backgroundColor: `${color}33`,
+                      color,
+                    }}
+                  />
+                ) : null}
+                <div className="min-w-0 max-w-[82%]">
                   <div
                     className={`rounded-xl px-2.5 py-2 border ${
                       isMine
@@ -503,31 +536,50 @@ export default function ChatPanel({
                         : 'bg-surface-container/50 border-[#1f222e]'
                     }`}
                   >
-                    <div className="flex items-center gap-2 mb-0.5">
-                      <span
-                        className={`text-[12px] font-semibold truncate ${
-                          isMine ? 'text-primary' : 'text-on-surface'
-                        }`}
-                      >
-                        {nickname}
-                      </span>
-                      <span className="text-[10px] font-label-mono text-outline shrink-0">
-                        {formatChatTime(message.ts)}
-                      </span>
-                      {message.pending && (
-                        <span
-                          className="material-symbols-outlined text-[12px] text-outline shrink-0"
-                          title="Enviando…"
-                          aria-label="Enviando"
-                        >
-                          schedule
-                        </span>
+                    <div className={`flex items-center gap-2 mb-0.5 ${isMine ? 'justify-end' : ''}`}>
+                      {isMine ? (
+                        <>
+                          {message.pending && (
+                            <span
+                              className="material-symbols-outlined text-[12px] text-outline shrink-0"
+                              title="Enviando…"
+                              aria-label="Enviando"
+                            >
+                              schedule
+                            </span>
+                          )}
+                          <span className="text-[10px] font-label-mono text-outline shrink-0">
+                            {formatChatTime(message.ts)}
+                          </span>
+                          <span className="text-[12px] font-semibold truncate text-primary">
+                            {nickname}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-[12px] font-semibold truncate text-on-surface">
+                            {nickname}
+                          </span>
+                          <span className="text-[10px] font-label-mono text-outline shrink-0">
+                            {formatChatTime(message.ts)}
+                          </span>
+                          {message.pending && (
+                            <span
+                              className="material-symbols-outlined text-[12px] text-outline shrink-0"
+                              title="Enviando…"
+                              aria-label="Enviando"
+                            >
+                              schedule
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
                     <ChatMessageBody
                       message={message}
                       onOpenImage={setLightboxSrc}
                       onDownloadFile={onDownloadFile}
+                      className={isMine ? 'text-left' : ''}
                     />
                   </div>
 
@@ -541,6 +593,19 @@ export default function ChatPanel({
                     </button>
                   )}
                 </div>
+                {isMine ? (
+                  <PersonMark
+                    nickname={nickname}
+                    avatarUrl={message.avatarUrl}
+                    large
+                    self
+                    initialsClassName="font-label-md"
+                    initialsStyle={{
+                      backgroundColor: `${color}33`,
+                      color,
+                    }}
+                  />
+                ) : null}
               </div>
             );
           })
@@ -557,13 +622,35 @@ export default function ChatPanel({
         </button>
       )}
 
-      {/* ── Rodapé: campo + envio ── */}
+      {/* ── Rodapé: prévia + campo + envio ── */}
       <div className="border-t border-[#1f222e] p-3 shrink-0">
+        {broadcasterPip?.open ? (
+          <BroadcasterSelfPip
+            embedded
+            open
+            onClose={broadcasterPip.onClose}
+            localStream={broadcasterPip.localStream}
+            nativeFrame={broadcasterPip.nativeFrame}
+            nativeMode={broadcasterPip.nativeMode}
+            streamPreview={broadcasterPip.streamPreview}
+          />
+        ) : null}
         <div className="relative flex min-w-0">
           <input
             ref={imageInputRef}
             type="file"
             accept="image/*"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void sendCompressedImage(file);
+            }}
+          />
+          <input
+            ref={gifInputRef}
+            type="file"
+            accept="image/gif,.gif"
             className="hidden"
             onChange={(event) => {
               const file = event.target.files?.[0];
@@ -583,6 +670,17 @@ export default function ChatPanel({
           />
           <div className="relative flex flex-1 min-w-0 min-h-[44px] items-center gap-3 px-3.5 py-2.5 rounded-xl border border-[#1f222e] bg-surface-container/70 focus-within:border-primary/50 transition-colors">
             <div ref={attachMenuRef} className="relative flex shrink-0">
+              {gifPickerOpen ? (
+                <ChatGifPicker
+                  busy={attachBusy || cooldown}
+                  onClose={() => setGifPickerOpen(false)}
+                  onPickUrl={(url) => void sendGifFromUrl(url)}
+                  onPickFile={() => {
+                    setGifPickerOpen(false);
+                    gifInputRef.current?.click();
+                  }}
+                />
+              ) : null}
               {attachMenuOpen ? (
                 <div
                   className="absolute left-0 bottom-full mb-2 w-[min(100vw-2rem,15rem)] rounded-2xl border border-[#272a37] bg-[#18191c] shadow-2xl py-2 z-50"
@@ -608,6 +706,19 @@ export default function ChatPanel({
                     disabled={attachBusy || cooldown}
                     onClick={() => {
                       setAttachMenuOpen(false);
+                      setGifPickerOpen(true);
+                    }}
+                    className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left text-[13px] text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[20px] text-on-surface-variant">gif_box</span>
+                    Enviar GIF
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={attachBusy || cooldown}
+                    onClick={() => {
+                      setAttachMenuOpen(false);
                       fileInputRef.current?.click();
                     }}
                     className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left text-[13px] text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
@@ -619,7 +730,10 @@ export default function ChatPanel({
               ) : null}
               <button
                 type="button"
-                onClick={() => setAttachMenuOpen((open) => !open)}
+                onClick={() => {
+                  setGifPickerOpen(false);
+                  setAttachMenuOpen((open) => !open);
+                }}
                 disabled={attachBusy}
                 title="Anexar"
                 aria-label="Anexar"

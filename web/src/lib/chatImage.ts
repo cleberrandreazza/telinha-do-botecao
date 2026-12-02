@@ -6,8 +6,53 @@ export interface CompressedChatImage {
   dataUrl: string;
   width: number;
   height: number;
-  mimeType: 'image/webp' | 'image/jpeg';
+  mimeType: 'image/webp' | 'image/jpeg' | 'image/gif';
   byteLength: number;
+}
+
+const CHAT_GIF_MAX_BYTES = 2 * 1024 * 1024;
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Leitura do arquivo falhou'));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Leitura do arquivo falhou'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function isGifFile(file: File | Blob): boolean {
+  const type = file.type?.toLowerCase() ?? '';
+  if (type === 'image/gif') return true;
+  if (file instanceof File) return file.name.toLowerCase().endsWith('.gif');
+  return false;
+}
+
+/** GIF animado: data URL direta, sem canvas (preserva frames). */
+export async function readChatGifFile(file: File | Blob): Promise<CompressedChatImage> {
+  if (typeof document === 'undefined') {
+    throw new Error('readChatGifFile exige navegador');
+  }
+  const dataUrl = await blobToDataUrl(file);
+  const byteLength = dataUrlByteLength(dataUrl);
+  if (byteLength > CHAT_GIF_MAX_BYTES) {
+    throw new Error('GIF acima de 2 MB para o chat');
+  }
+  return {
+    dataUrl,
+    width: 0,
+    height: 0,
+    mimeType: 'image/gif',
+    byteLength,
+  };
+}
+
+export async function prepareChatImageForChat(file: File | Blob): Promise<CompressedChatImage> {
+  if (isGifFile(file)) return readChatGifFile(file);
+  return compressChatImage(file);
 }
 
 function scaleToFit(width: number, height: number, maxEdge: number) {

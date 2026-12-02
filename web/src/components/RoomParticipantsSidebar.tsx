@@ -137,7 +137,7 @@ function SidebarHeader({
   collapseLabel: string;
 }) {
   return (
-    <div className="shrink-0 flex items-center justify-between gap-2 py-2.5 border-b border-[#1f222e]">
+    <div className="shrink-0 flex items-center justify-between gap-2 pt-3 pb-2.5 border-b border-[#1f222e]">
       <span className="font-label-mono text-[11px] uppercase tracking-wider text-on-surface-variant font-semibold truncate">
         {title}
       </span>
@@ -408,7 +408,6 @@ function SelfLiveHoverPopover({
           />
           <div className="min-w-0 flex-1">
             <p className="text-[12px] font-semibold text-on-surface truncate">{peer.nickname}</p>
-            <p className="text-[10px] text-on-surface-variant">Você</p>
             {meta && <p className="text-[10px] font-label-mono text-on-surface-variant mt-0.5">{meta}</p>}
           </div>
         </div>
@@ -551,7 +550,6 @@ export default function RoomParticipantsSidebar({
                 <span className="truncate">{peer.nickname}</span>
                 <CommsIcons peer={peer} />
               </p>
-              {isSelf && <p className="text-[10px] text-on-surface-variant">Você</p>}
             </div>
             {isSelf && isLive ? (
               <span className="shrink-0 bg-rose-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
@@ -613,7 +611,6 @@ export default function RoomParticipantsSidebar({
             <span className="truncate">{peer.nickname}</span>
             <CommsIcons peer={peer} />
           </p>
-          {isSelf && <p className="text-[10px] text-on-surface-variant">Você</p>}
         </div>
       </li>
     );
@@ -719,7 +716,7 @@ export default function RoomParticipantsSidebar({
   if (collapsed) {
     return (
       <>
-        <aside className="shrink-0 w-16 h-full flex flex-col px-3 border-r border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
+        <aside className="shrink-0 w-16 h-full flex flex-col px-3 pt-3 border-r border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
           <button
             type="button"
             onClick={() => onCollapsedChange(false)}
@@ -775,7 +772,7 @@ export default function RoomParticipantsSidebar({
 
   return (
     <>
-      <aside className="shrink-0 w-60 h-full flex flex-col px-3 border-r border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
+      <aside className="shrink-0 w-60 h-full flex flex-col px-3 pt-3 border-r border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
         <SidebarHeader title="NA SALA" collapseLabel="Recolher" onCollapse={() => onCollapsedChange(true)} collapseGlyph="|<" />
 
         {!hideRoomCode && roomCode && (
@@ -784,7 +781,7 @@ export default function RoomParticipantsSidebar({
           </div>
         )}
 
-        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-visible py-2 flex flex-col gap-2">
+        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-visible pt-1 pb-2 flex flex-col gap-2">
           <ul className="flex flex-col space-y-1">
             {participants.map((peer) => participantRow(peer))}
           </ul>
