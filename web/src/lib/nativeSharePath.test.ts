@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { frameRateForNative, isCompatibleFallback, isNativeHostSignal, nativeHostIsBroadcasting, peerIdsToOffer, shareErrorText } from './nativeSharePath.ts';
 
-test('a transmissão nativa não passa de 30 FPS', () => {
-  assert.equal(frameRateForNative(true, 60), 30);
-  assert.equal(frameRateForNative(true, 30), 30);
+test('fps na transmissão nativa respeita modo fixo ou mostra 60 no automático', () => {
+  assert.equal(frameRateForNative(true, 'auto'), 60);
+  assert.equal(frameRateForNative(true, '30'), 30);
+  assert.equal(frameRateForNative(true, '60'), 60);
   assert.equal(frameRateForNative(false, 60), 60);
 });
 

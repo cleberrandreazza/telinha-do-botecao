@@ -32,6 +32,7 @@ use crate::native_stream::audio::{self, AudioCounters, AudioUnit};
 use crate::native_stream::clock::{self, MediaClock};
 use crate::native_stream::convert::Gpu;
 use crate::native_stream::encode::{FrameAction, LiveEncode};
+use crate::native_stream::fps_controller::{self, FpsController, FpsMetrics, FpsMode};
 use crate::native_stream::rate;
 use crate::native_stream::schedule::{RunConfig, Stage, VideoEncoderKind};
 use crate::native_stream::signal::{self, FromRtc, ToRtc};
@@ -794,6 +795,9 @@ struct Counters {
     bitrate_drops: AtomicU64,
     /// Bytes de NAL tipo 12 tirados antes do envio.
     filler_removed: AtomicU64,
+    /// Soma de microssegundos de encode no último segundo (para o controlador de FPS).
+    encode_us_sum: AtomicU64,
+    encode_frame_samples: AtomicU64,
 }
 
 /// Um quadro H.264 codificado, o mesmo para todos os espectadores.
@@ -1172,6 +1176,8 @@ struct RtcLoop {
     cpu: Option<CpuMeter>,
     summary: RtcSummary,
     pending_udp: VecDeque<PendingDatagram>,
+    fps: FpsController,
+    session: Arc<Session>,
 }
 
 impl RtcLoop {
@@ -1184,6 +1190,8 @@ impl RtcLoop {
         trickle: Option<Sender<FromRtc>>,
         fixed_bitrate_bps: Option<i64>,
         rise_interval: Duration,
+        fps_mode: FpsMode,
+        session: Arc<Session>,
     ) -> Result<Self, String> {
         let bound = socket
             .local_addr()
@@ -1219,6 +1227,8 @@ impl RtcLoop {
             cpu: None,
             summary: RtcSummary::default(),
             pending_udp: VecDeque::new(),
+            fps: FpsController::new(fps_mode),
+            session,
         })
     }
 
@@ -3518,6 +3528,47 @@ fn rtc_loop(
             let dt = stats_now.saturating_duration_since(last_stats);
             last_stats = stats_now;
             state.publish_stats(&viewers, &previous, dt);
+            let snap = state.snapshot();
+            let frame_delta = snap.frames.saturating_sub(previous.frames);
+            let delivered_fps = frame_delta as f64 / dt.as_secs_f64().max(0.001);
+            let samples = state.counters.encode_frame_samples.swap(0, Ordering::SeqCst);
+            let encode_us = state.counters.encode_us_sum.swap(0, Ordering::SeqCst);
+            let avg_encode_ms = if samples > 0 {
+                encode_us as f64 / samples as f64 / 1000.0
+            } else {
+                0.0
+            };
+            let mut max_queue_ms = 0u64;
+            let mut max_loss = 0f32;
+            for viewer in viewers.iter() {
+                if viewer.connected_at.is_none() || viewer.gone.is_some() {
+                    continue;
+                }
+                if let Some(queue_ms) = viewer.queue_ms(now) {
+                    max_queue_ms = max_queue_ms.max(queue_ms);
+                }
+                if let Some(loss) = viewer.loss {
+                    max_loss = max_loss.max(loss);
+                }
+            }
+            let applied_bps = state.counters.target_bps.load(Ordering::SeqCst);
+            if let Some(new_fps) = state.fps.evaluate(
+                now,
+                FpsMetrics {
+                    connected_viewers: state.connected,
+                    delivered_fps,
+                    avg_encode_ms,
+                    max_queue_ms,
+                    max_loss,
+                    applied_bps,
+                },
+            ) {
+                let old = state
+                    .session
+                    .target_fps
+                    .swap(new_fps, Ordering::SeqCst);
+                eprintln!("[encode-poc] fps_auto {old}->{new_fps}");
+            }
             viewer_seen |= state.connected > 0;
             if viewer_seen {
                 previous = state.log_second(second, &mut viewers, &previous);
@@ -3552,7 +3603,7 @@ fn nickname_or_default(nickname: &str) -> &str {
 }
 
 pub fn run(
-    session: &Session,
+    session: Arc<Session>,
     gpu: &Arc<Gpu>,
     config: &RunConfig,
     wake_tx: Sender<Wake>,
@@ -3568,7 +3619,7 @@ pub fn run(
 }
 
 fn run_session(
-    session: &Session,
+    session: Arc<Session>,
     gpu: &Arc<Gpu>,
     config: &RunConfig,
     wake_tx: Sender<Wake>,
@@ -3683,6 +3734,7 @@ fn run_session(
     } else {
         rate::RISE_INTERVAL
     };
+    let session_rtc = Arc::clone(&session);
     let mut state = RtcLoop::new(
         wake_tx,
         Arc::clone(&counters),
@@ -3692,7 +3744,12 @@ fn run_session(
         trickle,
         config.fixed_bitrate_bps,
         rise_interval,
+        config.fps_mode,
+        session_rtc,
     )?;
+    if matches!(config.fps_mode, FpsMode::Fixed60) {
+        session.target_fps.store(fps_controller::FPS_STEPS[3], Ordering::SeqCst);
+    }
     state.turn = turn;
     match config.fixed_bitrate_bps {
         Some(fixed) => eprintln!(
@@ -3715,7 +3772,7 @@ fn run_session(
         thread::spawn(move || rtc_loop(state, offer_rx, signal_rx, units_rx, audio_rx, rtc_done));
 
     let result = encode_frames(
-        session,
+        &session,
         gpu,
         config,
         encoder_kind,
@@ -4032,6 +4089,10 @@ fn encode_frames(
         };
         let rtp_ticks = clock.ticks(capture_100ns);
         let mut encoded = encoder.encode_frame(gpu, published.slot, action)?;
+        counters
+            .encode_us_sum
+            .fetch_add((encoded.encode_ms * 1000.0) as u64, Ordering::Relaxed);
+        counters.encode_frame_samples.fetch_add(1, Ordering::Relaxed);
         last_seq = published.seq;
         let log_constraints = encoded.key && log_sps;
         log_sps_constraints(encoder.encoder_name(), &mut encoded.data, log_constraints);
@@ -4528,6 +4589,8 @@ mod tests {
             None,
             None,
             rate::RISE_INTERVAL,
+            FpsMode::Auto,
+            crate::native_stream::session::test_session_arc(),
         )
         .expect("RtcLoop")
     }
@@ -6190,6 +6253,8 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             None,
             None,
             rate::RISE_INTERVAL,
+            FpsMode::Auto,
+            crate::native_stream::session::test_session_arc(),
         )
         .expect("RtcLoop")
     }

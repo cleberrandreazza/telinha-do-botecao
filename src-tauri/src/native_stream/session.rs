@@ -1,7 +1,7 @@
 //! Captura WGC e o laço que entrega NV12 ao encode da sala.
 //! A gravação em arquivo e os modos de teste ficaram na prova de conceito.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -28,7 +28,8 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 const FRAME_PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 30);
-const CAPTURE_INTERVAL: Duration = Duration::from_micros(31_333);
+/// Intervalo mínimo pedido ao WGC (1 ms): não perde ciclos de v-sync; o teto vem do `budget` quando `target_fps < 60`.
+const WGC_MIN_INTERVAL: Duration = Duration::from_millis(1);
 pub(crate) const FIRST_FRAME_WAIT: Duration = Duration::from_secs(15);
 
 pub(crate) static STOP: AtomicBool = AtomicBool::new(false);
@@ -72,6 +73,8 @@ pub(crate) struct Session {
     source: Mutex<Option<(String, u32)>>,
     /// Troca de fonte pedida pelo app sem derrubar encode nem espectadores.
     pending_source: Mutex<Option<(String, u32)>>,
+    /// Ritmo alvo da captura (WGC); o controlador de FPS atualiza ao vivo.
+    pub(crate) target_fps: Arc<AtomicU32>,
 }
 
 pub(crate) static ROOM_SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
@@ -179,7 +182,7 @@ pub(crate) fn run() -> Result<(), String> {
     );
     eprintln!(
         "[encode-poc] wgc cursor=com borda=sem janelas_secundarias=padrao regioes_alteradas=padrao cor=Bgra8 pool=1 intervalo={}us device=hardware+BGRA_SUPPORT",
-        CAPTURE_INTERVAL.as_micros()
+        WGC_MIN_INTERVAL.as_micros()
     );
     match config.capture_mode {
         CaptureMode::Plain => {}
@@ -187,8 +190,7 @@ pub(crate) fn run() -> Result<(), String> {
             "[encode-poc] captura sem Gpu::new: o quadro é solto na hora, sem cópia"
         ),
         CaptureMode::LikeApp => eprintln!(
-            "[encode-poc] captura igual ao app: sem Gpu::new, descarte por ritmo de {}us, frame.buffer() por quadro aceito e cópia a {TARGET_HEIGHT}p para um buffer único",
-            CAPTURE_INTERVAL.as_micros()
+            "[encode-poc] captura igual ao app: sem Gpu::new, descarte por ritmo dinâmico, frame.buffer() por quadro aceito e cópia a {TARGET_HEIGHT}p para um buffer único",
         ),
     }
     launch(config, target, true, None)
@@ -203,6 +205,8 @@ pub(crate) struct RoomShare {
     pub password: Option<String>,
     pub signal: String,
     pub client_id: String,
+    /// `auto`, `30` ou `60`.
+    pub fps_mode: String,
 }
 
 /// Transmissão da sala que o app já abriu, na janela ou tela escolhida no seletor.
@@ -234,11 +238,13 @@ pub(crate) fn run_in_room(share: RoomShare) -> Result<(), String> {
     } else {
         share.signal
     };
+    config.fps_mode = super::fps_controller::parse_fps_mode(&share.fps_mode);
     eprintln!(
-        "[encode-poc] sala={} {} audio={}",
+        "[encode-poc] sala={} {} audio={} fps_mode={}",
         config.room_code.as_deref().unwrap_or("-"),
         target.describe(),
-        config.audio.map(|audio| audio.name()).unwrap_or("sem")
+        config.audio.map(|audio| audio.name()).unwrap_or("sem"),
+        share.fps_mode,
     );
     launch(
         config,
@@ -263,6 +269,7 @@ fn launch(
     }
 
     let wake = config.stage.media().then(mpsc::channel::<super::webrtc::Wake>);
+    let target_fps = Arc::new(AtomicU32::new(config.fps_mode.initial_fps()));
     let session = Arc::new(Session {
         stage: config.stage,
         capture_mode: config.capture_mode,
@@ -275,6 +282,7 @@ fn launch(
         wake: wake.as_ref().map(|(sender, _)| sender.clone()),
         source: Mutex::new(source.clone()),
         pending_source: Mutex::new(None),
+        target_fps,
     });
     let encode_session = Arc::clone(&session);
     let encode_thread = thread::spawn(move || encode_loop(encode_session, config, wake));
@@ -522,7 +530,7 @@ where
     match start_with(
         item,
         flags.clone_session(),
-        MinimumUpdateIntervalSettings::Custom(CAPTURE_INTERVAL),
+        MinimumUpdateIntervalSettings::Custom(WGC_MIN_INTERVAL),
     ) {
         Ok(control) => Ok(control),
         Err(err) if interval_refused(&err) => {
@@ -639,14 +647,22 @@ impl GraphicsCaptureApiHandler for CaptureApp {
         self.session.wgc_arrived.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
         let like_app = self.session.capture_mode == CaptureMode::LikeApp;
-        if like_app {
-            // Como `LiveVideo::too_early`: cedo demais volta na hora, sem tocar na textura.
+        let pace = like_app || self.session.stage.media();
+        if pace {
+            let fps = self.session.target_fps.load(Ordering::Relaxed).max(1);
+            let budget = if fps >= 60 {
+                Duration::ZERO
+            } else {
+                Duration::from_micros((1_000_000u64 / u64::from(fps)).saturating_sub(5_500))
+            };
             if let Some(last) = self.last_sent {
-                if now.saturating_duration_since(last) < CAPTURE_INTERVAL {
-                    self.session
-                        .app_counters
-                        .paced_out
-                        .fetch_add(1, Ordering::Relaxed);
+                if now.saturating_duration_since(last) < budget {
+                    if like_app {
+                        self.session
+                            .app_counters
+                            .paced_out
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                     return Ok(());
                 }
             }
@@ -725,6 +741,9 @@ impl GraphicsCaptureApiHandler for CaptureApp {
         });
         if let Some(wake) = &self.session.wake {
             let _ = wake.send(super::webrtc::Wake::Frame);
+        }
+        if pace {
+            self.last_sent = Some(now);
         }
         Ok(())
     }
@@ -938,7 +957,7 @@ fn encode_loop(
         let gpu = gpu.ok_or_else(|| "o encode precisa do Gpu, que não foi criado".to_string())?;
         let (sender, receiver) =
             wake.ok_or_else(|| "a etapa webrtc precisa do canal de quadros".to_string())?;
-        return super::webrtc::run(&session, &gpu, &config, sender, receiver);
+        return super::webrtc::run(session, &gpu, &config, sender, receiver);
     }
     if config.stage != Stage::Full {
         return observe_loop(&session, gpu.as_deref(), config);
@@ -1068,6 +1087,24 @@ pub(crate) fn sim(value: bool) -> &'static str {
     } else {
         "não"
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_session_arc() -> Arc<Session> {
+    Arc::new(Session {
+        stage: Stage::Sala,
+        capture_mode: CaptureMode::Plain,
+        app_counters: AppPathCounters::default(),
+        wgc_arrived: AtomicU64::new(0),
+        boot: Mutex::new(Boot::Pending),
+        boot_cv: Condvar::new(),
+        latest: Mutex::new(None),
+        fatal: Mutex::new(None),
+        wake: None,
+        source: Mutex::new(None),
+        pending_source: Mutex::new(None),
+        target_fps: Arc::new(AtomicU32::new(30)),
+    })
 }
 
 unsafe extern "system" fn ctrl_handler(_ctrl: u32) -> windows::core::BOOL {

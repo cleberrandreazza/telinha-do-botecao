@@ -32,11 +32,11 @@ pub enum FrameAction {
 /// `level_idc` 42 (nível 4.2): até 1920×1080 @ 60 fps — exigido pelo OpenH264 do Brave.
 pub const H264_LEVEL_IDC_42: u32 = 42;
 
-/// Taxa nominal do encode ao vivo (NVENC e MF).
-pub const ENCODE_FPS: u32 = 30;
+/// Taxa nominal do encode ao vivo (NVENC e MF); o ritmo real vem do `target_fps` da captura.
+pub const ENCODE_FPS: u32 = 60;
 /// Intervalo de GOP em segundos: keyframe periódico para quem entra tarde ou perde o primeiro IDR.
 pub const H264_GOP_SECONDS: u32 = 2;
-/// Quadros por GOP a 30 fps (2 s).
+/// Quadros por GOP (~2 s no teto de 60 FPS).
 pub const H264_GOP_FRAMES: u32 = ENCODE_FPS * H264_GOP_SECONDS;
 
 /// Largura e altura pares antes do encode (NVENC, MF e 4:2:0).

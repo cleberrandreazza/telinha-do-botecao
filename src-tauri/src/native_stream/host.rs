@@ -81,6 +81,7 @@ pub async fn start_native_transmission(
     signal_url: String,
     password: Option<String>,
     client_id: Option<String>,
+    fps_mode: Option<String>,
 ) -> Result<(), String> {
     let source_id = source_id
         .trim()
@@ -95,6 +96,9 @@ pub async fn start_native_transmission(
         password,
         signal: signal_url,
         client_id: client_id.unwrap_or_default(),
+        fps_mode: fps_mode
+            .filter(|mode| !mode.trim().is_empty())
+            .unwrap_or_else(|| "auto".to_string()),
     };
     super::signal::bind_app(app);
     tauri::async_runtime::spawn_blocking(move || start(share))

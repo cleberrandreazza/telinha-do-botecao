@@ -170,6 +170,8 @@ pub struct RunConfig {
     pub mft_mode: Option<u32>,
     /// `--teste-conteudo`. O padrão é o detalhe fino.
     pub test_content: TestContent,
+    /// Modo de FPS da transmissão nativa (automático ou fixo).
+    pub fps_mode: super::fps_controller::FpsMode,
 }
 
 /// Conteúdo sintético do `--teste-troca-bitrate`.
@@ -290,6 +292,7 @@ impl Default for RunConfig {
             client_id: String::new(),
             password: None,
             app_bridge: false,
+            fps_mode: super::fps_controller::FpsMode::Auto,
         }
     }
 }

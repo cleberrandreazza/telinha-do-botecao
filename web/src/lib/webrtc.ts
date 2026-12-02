@@ -1716,17 +1716,14 @@ export class WebRTCManager {
     };
 
     pc.ontrack = (event) => {
-      if (
-        role === 'receiver'
-        && (event.track.kind === 'video' || event.track.kind === 'audio')
-      ) {
+      if (role === 'receiver' && event.track.kind === 'video') {
         const receiver = event.receiver as RTCRtpReceiver & {
           playoutDelayHint?: number;
           jitterBufferTarget?: number;
         };
         try {
-          if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0.05;
-          if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 50;
+          if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0.06;
+          if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 60;
         } catch {
           // navegador não expõe hint de jitter buffer
         }

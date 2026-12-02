@@ -23,11 +23,15 @@ export interface CaptureSource {
 
 export type CaptureQuality = '720' | '1080' | 'native';
 
+export type NativeFpsMode = 'auto' | '30' | '60';
+
 export interface NativeShareRequest {
   sourceId: string;
   kind: 'window' | 'monitor';
   quality: CaptureQuality;
   fps: 30 | 60;
+  /** Transmissão nativa (beta): automático com histerese, ou travado em 30/60. */
+  fpsMode?: NativeFpsMode;
   captureAudio: boolean;
 }
 

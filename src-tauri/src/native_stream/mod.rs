@@ -13,6 +13,7 @@ mod convert;
 mod encode;
 mod encode_mf;
 mod encode_nvenc;
+mod fps_controller;
 pub(crate) mod host;
 mod loopback;
 mod opus;

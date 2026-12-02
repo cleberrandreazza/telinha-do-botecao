@@ -1310,7 +1310,6 @@ export default function App() {
    */
   const handleSelectFrameRate = useCallback(async (next: StreamFrameRate) => {
     if (streamerBusyRef.current) return;
-    if (nativeStream && next > 30) return;
     if (webQualityLimitedRef.current && next > 30) return;
     if (next === streamFrameRateRef.current) return;
 
@@ -1466,6 +1465,7 @@ export default function App() {
         signalUrl: getSignalingUrl(),
         password: roomSecretRef.current || null,
         clientId: myClientIdRef.current || null,
+        fpsMode: request.fpsMode ?? 'auto',
       });
     } catch (cause) {
       let message = shareErrorText(cause);
@@ -1526,8 +1526,9 @@ export default function App() {
     setShareReason(null);
     setShowDesktopPicker(false);
     setIsSharing(true);
-    setStreamFrameRate(30);
-    streamFrameRateRef.current = 30;
+    const nativeFps: StreamFrameRate = request.fpsMode === '30' ? 30 : 60;
+    streamFrameRateRef.current = nativeFps;
+    setStreamFrameRate(nativeFps);
     setPeers((prev) => prev.map((peer) => peer.id === myPeerId ? { ...peer, isSharing: true } : peer));
     if (roomCode) {
       saveRoomSession({ code: roomCode, nickname: nickRef.current || nickname, wasSharing: true, savedAt: Date.now() });

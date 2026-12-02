@@ -7,7 +7,7 @@ import {
   type CaptureSource,
   type NativeShareRequest,
 } from '../lib/nativeCapture';
-import { frameRateForNative } from '../lib/nativeSharePath';
+import { frameRateForNative, type NativeFpsMode } from '../lib/nativeSharePath';
 import type { StreamConfig } from '../lib/webrtc';
 
 interface DesktopSourcePickerProps {
@@ -33,6 +33,7 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
   const [error, setError] = useState<string | null>(null);
   const [quality, setQuality] = useState<CaptureQuality>('1080');
   const [fps, setFps] = useState<30 | 60>(30);
+  const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
   const [captureAudio, setCaptureAudio] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -64,7 +65,8 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
       sourceId: selected.id,
       kind: selected.kind,
       quality,
-      fps: frameRateForNative(nativeBeta, fps),
+      fps: frameRateForNative(nativeBeta, nativeBeta ? fpsMode : fps),
+      fpsMode: nativeBeta ? fpsMode : undefined,
       captureAudio,
     };
     try {
@@ -180,18 +182,16 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
 
         <div className="flex flex-wrap items-center gap-3 border-t border-white/10 bg-[#0f1419] px-4 py-3">
           {nativeBeta ? (
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-white/45">30 FPS pelo app</span>
-              <button
-                type="button"
-                disabled
-                aria-label="Taxa de quadros 60 FPS"
-                title="60 FPS ainda não está disponível na transmissão nativa."
-                className="cursor-not-allowed rounded-md px-2.5 py-1 text-xs font-medium text-white/35"
-              >
-                60 FPS
-              </button>
-            </div>
+            <Segmented
+              label="FPS"
+              value={fpsMode}
+              options={[
+                { value: 'auto', label: 'Auto (60)' },
+                { value: '30', label: '30' },
+                { value: '60', label: '60' },
+              ]}
+              onChange={setFpsMode}
+            />
           ) : (
             <>
               <Segmented

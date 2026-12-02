@@ -1,6 +1,15 @@
-/** A transmissão nativa fica em 30 até a etapa de 60 FPS. */
-export function frameRateForNative(native: boolean, requested: 30 | 60): 30 | 60 {
-  return native ? 30 : requested;
+export type NativeFpsMode = 'auto' | '30' | '60';
+
+/** Transmissão nativa: automático e 60 exibem 60; travado em 30 fica em 30. Modo compatível usa o FPS pedido. */
+export function frameRateForNative(
+  native: boolean,
+  requested: NativeFpsMode | 30 | 60,
+): 30 | 60 {
+  if (!native) {
+    return requested === 60 || requested === '60' ? 60 : 30;
+  }
+  if (requested === 30 || requested === '30') return 30;
+  return 60;
 }
 
 /** O que a pessoa vê. O nome do encoder fica no diagnóstico, não neste rótulo. */

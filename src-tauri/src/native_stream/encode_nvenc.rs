@@ -598,7 +598,7 @@ impl NvencEncoder {
         self.init.encode_height = self.height;
         self.init.dar_width = self.width;
         self.init.dar_height = self.height;
-        self.init.frame_rate_num = 30;
+        self.init.frame_rate_num = super::encode::ENCODE_FPS;
         self.init.frame_rate_den = 1;
         self.init.enable_encode_async = 0;
         self.init.enable_ptd = 1;

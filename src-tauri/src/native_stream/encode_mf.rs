@@ -987,8 +987,13 @@ fn media_type(
         )
     }
     .map_err(|err| format!("FRAME_SIZE: {err}"))?;
-    unsafe { kind.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(TEST_FPS) << 32) | 1) }
-        .map_err(|err| format!("FRAME_RATE: {err}"))?;
+    unsafe {
+        kind.SetUINT64(
+            &MF_MT_FRAME_RATE,
+            (u64::from(super::encode::ENCODE_FPS) << 32) | 1,
+        )
+    }
+    .map_err(|err| format!("FRAME_RATE: {err}"))?;
     unsafe { kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32) }
         .map_err(|err| format!("INTERLACE: {err}"))?;
     unsafe { kind.SetUINT32(&MF_MT_AVG_BITRATE, bitrate as u32) }

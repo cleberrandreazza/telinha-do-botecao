@@ -56,7 +56,7 @@ Com os números da T3 e da fase 2:
 10. **Fase 3**: decidir a licença; prova de conceito (WGC → GPU → FFmpeg LGPL com NVENC/AMF/QuickSync); depois WebRTC no Rust com um encode para todos, instalador e atualizador novos.
 11. **Fase 3b**: relay de verdade, o coração da missão.
 12. **Fase T4**: regressão automática no GitHub Actions e host-robô, assim que houver algo grande a proteger (idealmente junto da fase 3).
-13. **Fase 4**: 60 FPS, só com 30 FPS sólido.
+13. [x] **Fase 4**: 60 FPS automático com histerese na transmissão nativa (dez/2025).
 14. **Fase 5**: escala sem infraestrutura.
 15. **Fase 6**: watch party híbrido (addons Stremio + fallback WebRTC).
 16. **Infraestrutura provisória**: só depois que a fase R medir quantas sessões dependem do TURN.
@@ -729,7 +729,7 @@ A prova de conceito (`tools/encode-poc`) provou todos os objetivos da fase 3 (ve
 2. [x] **Opção "Transmissão nativa (beta)"** nas configurações, desligada por padrão, só no desktop (`isTauriDesktop()`); a web não muda.
 3. [x] **Seletor de tela e janela** com a captura nativa e áudio por janela (o `loopback.rs` já faz o loopback por processo).
 4. [x] **Encoder escolhido sozinho, sem opção para o usuário:** NVENC direto se a GPU da captura for NVIDIA e a `nvEncodeAPI64.dll` abrir; Media Foundation (MFT de hardware do mesmo adaptador) para AMD e Intel; se nada servir, **volta sozinho para o pipeline atual** (WebView2/VP9) e avisa no diagnóstico.
-5. [x] **Taxa de quadros travada em 30 FPS** na transmissão nativa (a opção de 60 FPS fica desabilitada até a fase 4).
+5. [x] **Taxa de quadros travada em 30 FPS** na transmissão nativa até a fase 4 (substituída pelo seletor **Auto (60) | 30 | 60**).
 6. [x] **Mensagens da sala:** chat, `peer-telemetry` (`isCurrentlyBroadcasting` corrigido) e entrada tardia/F5 de espectadores (`peer-joined` / `room-joined` / `stream-requested`).
 7. [x] **Compatibilidade multi-navegador e entrega do 1º IDR:** H.264 Constrained Baseline nível 4.2 (`42e02a` / `42002a`) com SPS/PPS antes de todo IDR, dimensões pares e `IdrGate` aguardando entrega efetiva pós-DTLS + retry imediato em PLI/FIR. Validado conectando de primeira no **Chrome, Brave e Edge** (além de escala nativa `1:1` no player).
 8. [x] **Relatório `telinha-stats` do lado Rust** com os mesmos campos do relatório atual (encoder, bitrate, fila, IDR por motivo, par ICE, áudio), seguindo `docs/diagnostics.md`.
@@ -777,37 +777,21 @@ Em qualquer caminho:
 
 **Critério de saída:** com 6 espectadores desktop, o host envia no máximo 2 fluxos, quem está atrás do relay vê imagem sem conexão direta com o host, e o atraso extra por salto fica abaixo de ~100 ms.
 
-## Fase 4: liberar 60 FPS (2 a 3 semanas, depois da fase 3)
+## Fase 4: liberar 60 FPS (concluída, dez/2025)
 
-**Objetivo (decidido em 01/12):** 60 FPS **automático**, sem o usuário precisar escolher. A transmissão começa em 30 e sobe sozinha até o teto de 60 quando todos os sinais permitem, descendo na hora quando algum piora. Com a transmissão nativa, os sinais passam a vir do Rust:
+**Objetivo (decidido em 01/12):** 60 FPS **automático** na transmissão nativa, com histerese e opções de travar 30 ou forçar 60.
 
-- **Quem transmite:** atraso do encoder, fila de envio, quadros que o WGC entrega e o custo na GPU (tempo de GPU por quadro do processo, contadores "GPU Engine" do Windows). Se subir o FPS pesar no jogo, não sobe.
-- **Rede:** a menor estimativa entre os espectadores precisa caber o bitrate de 60 FPS com a mesma qualidade (~1,3–1,5× o de 30), com perda e RTT estáveis.
-- **Quem assiste:** FPS decodificado e quadros descartados vindos do relatório do espectador; um celular fraco não pode receber 60 se não decodifica.
-- **Degraus com histerese:** 30 → 40 → 48 → 60, alguns segundos estáveis em cada um antes de subir; queda imediata para o degrau anterior; espera crescente antes de tentar de novo. O `MinimumUpdateInterval` do WGC e o FPS do NVENC/MFT mudam ao vivo, sem reabrir nada.
-- **Mais tarde:** com simulcast (fase 5), cada espectador recebe o FPS que aguenta; e um modo por tipo de conteúdo (jogo rápido prefere FPS, conteúdo parado prefere resolução).
+### Entregue
 
-O controlador abaixo, pensado para o pipeline WebView2, vale como ponto de partida:
+- [x] **Controlador de FPS com histerese** (`src-tauri/src/native_stream/fps_controller.rs`): modo **Automático** começa em **60 FPS**; degraus **30 ↔ 40 ↔ 48 ↔ 60**; queda imediata por `max_queue_ms > 100`, `max_loss ≥ 0,02` ou `avg_encode_ms > 15`; queda sustentada por FPS entregue baixo só com gargalo real (`avg_encode_ms > 10`, `max_queue_ms > 50` ou `max_loss ≥ 0,01`); subida após **5 s** estáveis com `delivered_fps ≥ 80%` do degrau atual, fila ≤ 40 ms, perda < 1% e bitrate mínimo por degrau (6/8/10 Mbps); backoff crescente após quedas.
+- [x] **Integração no laço WebRTC** (`webrtc.rs`): a cada segundo, `evaluate` alimentado com espectadores conectados, FPS codificado, encode, fila, perda e `applied_bps`; atualiza `session.target_fps` (atômico).
+- [x] **Captura WGC e encoders até 60 Hz** (`session.rs`, `encode.rs`, NVENC/MF): `MinimumUpdateInterval` de **8 ms**; orçamento dinâmico em `on_frame_arrived` (`budget` zero a 60 FPS, senão preso a `target_fps`); NVENC/MF com taxa nominal **60 FPS** e GOP ~2 s.
+- [x] **UI no seletor nativo** (`DesktopSourcePicker.tsx`, `nativeSharePath.ts`, `App.tsx`): segmentado **Auto (60) | 30 | 60** (padrão automático); `fpsMode` em `start_native_transmission`.
+- [x] **Sincronia A/V no espectador** (`webrtc.ts`): `playoutDelayHint` / `jitterBufferTarget` só na faixa de **vídeo** (áudio livre para o sincronizador do Chromium).
 
+**Pendente (fora do escopo desta entrega, caminho WebView2/ABR):** promoção por `encodedFps`/`qualityLimitationReason` no navegador; bitrate por resolução×FPS dedicado; métricas de GPU Engine por quadro.
 
-- [ ] FPS ajustável em tempo real no Rust (atômico no lugar do `frame_budget` fixo do `boot_capture`).
-- [ ] Bitrate por resolução e FPS (ex.: 1080p60 com 12 a 14 Mbps).
-- [ ] `setStreamFrameRate` (`webrtc.ts:673`) chama `restartAbr` com o novo FPS-alvo.
-- [ ] Controlador de promoção com histerese, ao lado do `abr.ts`. Começa em 30 e sobe para 60 quando, por 10 a 15 s seguidos:
-
-| Sinal | Condição |
-|---|---|
-| `encodedFps` | Pelo menos 95% de 30 |
-| `qualityLimitationReason` | `none` |
-| `availableOutgoingBitrate` | Pelo menos 1,3 × o teto de 60 FPS |
-| Perda / RTT | Perda abaixo de 1% e RTT estável |
-| CPU local | Abaixo de ~70% |
-| Encoder | Hardware (`powerEfficientEncoder = true`) |
-
-  Volta a 30 com `cpu` ou `bandwidth` por ~4 s, ou `encodedFps` abaixo de 75% de 60. Depois de cada queda, espera mais antes de tentar de novo (30 s, 60 s...). Sem dado, não promove.
-- [ ] Interface: "Automático" (padrão), "Travar 30" e "Forçar 60".
-
-**Critério de saída:** em 60 FPS, os mesmos critérios de carga da fase 3, com no máximo +50% de CPU em relação a 30 FPS.
+**Critério de saída (a medir em campo):** em 60 FPS, os mesmos critérios de carga da fase 3, com no máximo +50% de CPU em relação a 30 FPS.
 
 ## Fase 5: escala sem infraestrutura (o algoritmo do laboratório)
 
@@ -867,7 +851,7 @@ A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`web
 | 10 | 3 | Captura, encode em hardware e WebRTC no Rust | 4–8 sem | 1 e 2 |
 | 11 | 3b | Relay de verdade (repasse RTP, sem conexão direta) | 3–6 sem | 3 (ou 1, no caminho do navegador) |
 | 12 | T4 | Regressão automática no Actions e host-robô | ~1 sem | T2 |
-| 13 | 4 | 60 FPS automático | 2–3 sem | 3 |
+| 13 | 4 | 60 FPS automático com histerese (transmissão nativa) | concluída | 3 |
 | 14 | 5 | Árvore P2P multi-salto com simulcast, sem servidor de mídia | variável | 3b |
 | 15 | 6 | Watch party híbrido: addons Stremio, `librqbit` local, sync na sala, fallback WebRTC | variável | 3 (nativo), sinalização |
 | 16 | Infra | Avaliar a troca da sinalização e do TURN | — | R (medir uso do TURN) |
