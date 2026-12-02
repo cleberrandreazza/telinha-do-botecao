@@ -166,17 +166,44 @@ function startSignalingServer() {
   });
 }
 
+const RUST_PROCESS_LOG = {
+  host: 'rust-host.log',
+  p2: 'rust-p2.log',
+  p3: 'rust-p3.log',
+  p1: 'rust-p1.log',
+};
+
 function launchDesktop(profile, cdpPort, extraEnv = {}) {
-  return spawnLogged(exePath, [], {
-    env: {
-      ...process.env,
-      TELINHA_PROFILE: profile,
-      TELINHA_CDP_PORT: String(cdpPort),
-      ...extraEnv,
-    },
+  const logName = RUST_PROCESS_LOG[profile] ?? `rust-${profile}.log`;
+  const logPath = join(reportsDir, logName);
+  const stream = createWriteStream(logPath, { flags: 'a' });
+  const env = {
+    ...process.env,
+    TELINHA_PROFILE: profile,
+    TELINHA_CDP_PORT: String(cdpPort),
+    ...extraEnv,
+  };
+  const child = spawn(exePath, [], {
+    env,
     detached: true,
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  children.push(child);
+  const writeChunk = (prefix, chunk) => {
+    const text = String(chunk);
+    stream.write(`[${profile}:${prefix}] ${text}`);
+    if (prefix === 'stderr') process.stderr.write(`[exe:${profile}] ${text}`);
+    else process.stdout.write(`[exe:${profile}] ${text}`);
+  };
+  child.stdout?.on('data', (chunk) => writeChunk('stdout', chunk));
+  child.stderr?.on('data', (chunk) => writeChunk('stderr', chunk));
+  child.on('exit', (code, signal) => {
+    stream.end();
+    if (code !== 0 && code !== null) {
+      noteFailure(`${profile}.exe encerrou com código ${code}${signal ? ` (${signal})` : ''}`);
+    }
+  });
+  return child;
 }
 
 function attachPageLogs(page, logPath) {
@@ -272,6 +299,14 @@ async function startNativeShare(page) {
   const monitor = page.locator('button').filter({ has: page.locator('img') }).first();
   await monitor.waitFor({ state: 'visible', timeout: 30_000 });
   await monitor.click();
+  const audioCheckbox = page.getByLabel('Compartilhar áudio');
+  try {
+    if (await audioCheckbox.isVisible({ timeout: 3000 }) && await audioCheckbox.isChecked()) {
+      await audioCheckbox.uncheck();
+    }
+  } catch {
+    // layout alternativo ou VM sem checkbox visível
+  }
   await page.getByRole('button', { name: 'Transmitir agora' }).click();
   const deadline = Date.now() + LIVE_WAIT_MS;
   while (Date.now() < deadline) {
@@ -456,6 +491,9 @@ async function launchApps(profiles) {
       profiles === ISOLATED_PROFILES && index === 0
         ? { TELINHA_SYNTHETIC_HOST: '1' }
         : {};
+    if (extraEnv.TELINHA_SYNTHETIC_HOST === '1') {
+      console.log(`[relay-bot] ${profile.id}: TELINHA_SYNTHETIC_HOST=1 (vídeo H.264 + Opus sintético, sem WGC/WASAPI)`);
+    }
     launchDesktop(profile.id, profile.cdp, extraEnv);
     await sleep(2000);
   }
@@ -616,6 +654,8 @@ async function main() {
   await mkdir(reportsDir, { recursive: true });
   for (const profile of profiles) {
     await writeFile(join(reportsDir, profile.log), '', 'utf8');
+    const rustLog = RUST_PROCESS_LOG[profile.id];
+    if (rustLog) await writeFile(join(reportsDir, rustLog), '', 'utf8');
   }
 
   let sessions = {};

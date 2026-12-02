@@ -15,6 +15,12 @@ static HOST: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 const BOOT_WAIT: Duration = Duration::from_secs(25);
 
+fn synthetic_qa_share(share: RoomShare) -> RoomShare {
+    let mut share = share;
+    share.capture_audio = false;
+    share
+}
+
 pub fn start(share: RoomShare) -> Result<(), String> {
     stop();
     super::preview::reset_audience();
@@ -26,8 +32,9 @@ pub fn start(share: RoomShare) -> Result<(), String> {
     webrtc::arm_boot(tx);
     let synthetic_qa = super::synthetic_host::enabled();
     if synthetic_qa {
-        eprintln!("[encode-poc] host: fonte sintética H.264+Opus (sem WGC/D3D11)");
+        eprintln!("[encode-poc] host: fonte sintética H.264+Opus (sem WGC/D3D11/WASAPI)");
     }
+    let share = if synthetic_qa { synthetic_qa_share(share) } else { share };
     let handle = thread::Builder::new()
         .name("native-stream".into())
         .spawn(move || {
@@ -102,6 +109,13 @@ pub async fn start_native_transmission(
     client_id: Option<String>,
     fps_mode: Option<String>,
 ) -> Result<(), String> {
+    let synthetic_qa = super::synthetic_host::enabled();
+    let capture_audio = if synthetic_qa {
+        eprintln!("[encode-poc] start_native_transmission: TELINHA_SYNTHETIC_HOST=1 — sem captura WGC/WASAPI");
+        false
+    } else {
+        capture_audio
+    };
     let source_id = source_id
         .trim()
         .parse::<u32>()
