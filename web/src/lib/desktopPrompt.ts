@@ -1,6 +1,6 @@
 /** Executável da última release publicada no GitHub. */
 export const DESKTOP_APP_DOWNLOAD_URL =
-  'https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/telinha-do-botecao.exe';
+  'https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha%20do%20Botec%C3%A3o.exe';
 
 export const DESKTOP_APP_BENEFIT =
   'Transmissão nativa 1080p/60fps, áudio isolado por programa e rede P2P inteligente.';

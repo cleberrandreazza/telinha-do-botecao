@@ -60,5 +60,5 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: src-tauri/target/release/telinha-do-botecao.exe
+          files: "src-tauri/target/release/Telinha do Botecão.exe"
           fail_on_unmatched_files: true

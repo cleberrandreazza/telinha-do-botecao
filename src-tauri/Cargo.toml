@@ -1,10 +1,15 @@
 [package]
 name = "telinha-do-botecao"
-version = "0.1.10"
+version = "0.1.11"
 description = "Telinha do Botecao para Windows"
 license = "MIT"
 edition = "2021"
 rust-version = "1.77"
+autobins = false
+
+[[bin]]
+name = "telinha-do-botecao"
+path = "src/main.rs"
 
 [lib]
 name = "telinha_do_botecao_lib"

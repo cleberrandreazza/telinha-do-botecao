@@ -57,6 +57,11 @@ pub fn run() {
             json_export::save_json_file,
         ])
         .setup(|app| {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                let title = format!("Telinha do Botecão v{}", env!("CARGO_PKG_VERSION"));
+                let _ = window.set_title(&title);
+            }
             updater::spawn_startup(app.handle().clone());
             #[cfg(windows)]
             {

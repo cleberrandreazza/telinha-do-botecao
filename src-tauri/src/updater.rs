@@ -67,7 +67,14 @@ fn remote_is_newer(tag_name: &str, local: &str) -> bool {
     remote > local
 }
 
+const PREFERRED_PORTABLE_EXE: &[&str] = &["Telinha do Botecão.exe", "telinha-do-botecao.exe"];
+
 fn pick_portable_exe(assets: &[GithubAsset]) -> Option<&GithubAsset> {
+    for preferred in PREFERRED_PORTABLE_EXE {
+        if let Some(asset) = assets.iter().find(|a| a.name == *preferred) {
+            return Some(asset);
+        }
+    }
     assets.iter().find(|asset| is_portable_exe_name(&asset.name))
 }
 
@@ -314,6 +321,22 @@ mod tests {
         ];
         let picked = pick_portable_exe(&assets).unwrap();
         assert_eq!(picked.name, "telinha-do-botecao.exe");
+    }
+
+    #[test]
+    fn prefere_o_nome_novo_do_exe_na_release() {
+        let assets = vec![
+            GithubAsset {
+                name: "telinha-do-botecao.exe".into(),
+                browser_download_url: "https://github.com/x/y/releases/download/v1/old.exe".into(),
+            },
+            GithubAsset {
+                name: "Telinha do Botecão.exe".into(),
+                browser_download_url: "https://github.com/x/y/releases/download/v1/new.exe".into(),
+            },
+        ];
+        let picked = pick_portable_exe(&assets).unwrap();
+        assert_eq!(picked.name, "Telinha do Botecão.exe");
     }
 
     #[test]

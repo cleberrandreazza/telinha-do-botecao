@@ -88,7 +88,7 @@ O executável portátil não tem instalador. Ele abre a mesma interface da web e
 
 Baixe o `.exe` em [Releases](https://github.com/cleberrandreazza/telinha-do-botecao/releases):
 
-[telinha-do-botecao.exe](https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/telinha-do-botecao.exe)
+[Telinha do Botecão.exe](https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha%20do%20Botec%C3%A3o.exe)
 
 Na primeira abertura, se o Windows alertar, clique em **Mais informações** e depois em **Executar assim mesmo**.
 
