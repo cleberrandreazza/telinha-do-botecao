@@ -78,6 +78,7 @@ import {
 } from './diagnostics/index';
 import type { NativeStreamReport } from './diagnostics/export';
 import { ChatFileBridge } from './chatFileBridge';
+import { RoomCommsManager, type RoomCommsSnapshot } from './roomComms';
 import type { ChatFileAttachmentMeta } from './chatFileProtocol';
 
 /** Com banda, resolução nativa e 30 FPS ficam. Sem banda, o encoder equilibra os dois. */
@@ -281,6 +282,7 @@ export class WebRTCManager {
   private readonly receiverStallAnnounced = new Set<string>();
   private readonly senderOfferTurn = new Map<string, Promise<void>>();
   private readonly chatFileBridge: ChatFileBridge;
+  private readonly roomComms: RoomCommsManager;
 
   constructor(
     signal: SignalingClient,
@@ -293,6 +295,7 @@ export class WebRTCManager {
     this.onStreamEnd = onStreamEnd;
     this.timeline = new SessionTimeline(now);
     this.chatFileBridge = new ChatFileBridge(signal);
+    this.roomComms = new RoomCommsManager(signal);
   }
 
   registerChatFile(fileId: string, file: File) {
@@ -313,6 +316,43 @@ export class WebRTCManager {
 
   setMyPeerId(id: string) {
     this.myPeerId = id;
+    this.roomComms.setMyPeerId(id);
+  }
+
+  subscribeRoomComms(cb: () => void): () => void {
+    return this.roomComms.subscribe(cb);
+  }
+
+  getRoomCommsSnapshot(): RoomCommsSnapshot {
+    return this.roomComms.getSnapshot();
+  }
+
+  toggleRoomMic(): void {
+    this.roomComms.toggleMic();
+  }
+
+  toggleRoomCam(): void {
+    this.roomComms.toggleCam();
+  }
+
+  toggleRoomPtt(): void {
+    this.roomComms.togglePttMode();
+  }
+
+  setRoomCommsAppAudioMuted(muted: boolean): void {
+    this.roomComms.setAppAudioMuted(muted);
+  }
+
+  dismissRoomCommsNoAudioWarning(): void {
+    this.roomComms.dismissNoAudioWarning();
+  }
+
+  reloadRoomCommsSettings(): void {
+    this.roomComms.reloadSettings();
+  }
+
+  syncRoomCommsPeers(remotePeerIds: string[]): void {
+    void this.roomComms.onRoomJoined(remotePeerIds);
   }
 
   setNativeHost(active: boolean) {
@@ -929,6 +969,7 @@ export class WebRTCManager {
     }
     this.diagnosticsListeners.clear();
     this.chatFileBridge.destroy();
+    this.roomComms.destroy();
   }
 
   // ── Handlers de sinalização ──
@@ -942,16 +983,23 @@ export class WebRTCManager {
         this.timeline.viewerRequested();
         await this.createOfferForViewer(msg.from, { forceRenew: true });
         break;
-      case 'room-joined':
+      case 'room-joined': {
         this.syncRoomPeers(msg.peers.map((peer) => peer.id));
         for (const peer of msg.peers) this.noteDesktopPeer(peer.id, peer.isDesktop === true);
+        const remoteIds = msg.peers.map((peer) => peer.id).filter((id) => id && id !== this.myPeerId);
+        void this.roomComms.onRoomJoined(remoteIds);
         if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
+      }
       case 'peer-joined':
         this.departedPeers.delete(msg.peer.id);
         this.roomPeerIds.add(msg.peer.id);
         this.noteDesktopPeer(msg.peer.id, msg.peer.isDesktop === true);
+        this.roomComms.onPeerJoined(msg.peer.id);
         if (this.localStream && !this.nativeHost) this.burstStreamPreview();
+        break;
+      case 'peer-comms-state':
+        this.roomComms.onPeerCommsState(msg);
         break;
       case 'offer':
         if (msg.purpose === 'relay-fanout') {
@@ -960,6 +1008,10 @@ export class WebRTCManager {
         }
         if (msg.purpose === 'chat-file') {
           await this.chatFileBridge.acceptOffer(msg.from, msg.sdp);
+          break;
+        }
+        if (msg.purpose === 'room-comms') {
+          await this.roomComms.acceptOffer(msg.from, msg.sdp);
           break;
         }
         await this.handleOffer(msg.from, msg.sdp);
@@ -973,12 +1025,20 @@ export class WebRTCManager {
           await this.chatFileBridge.acceptAnswer(msg.from, msg.sdp);
           break;
         }
+        if (msg.purpose === 'room-comms') {
+          await this.roomComms.acceptAnswer(msg.from, msg.sdp);
+          break;
+        }
         if (this.nativeHost) break;
         await this.handleAnswer(msg.from, msg.sdp);
         break;
       case 'ice-candidate':
         if (msg.purpose === 'chat-file') {
           await this.chatFileBridge.addIce(msg.from, msg.candidate);
+          break;
+        }
+        if (msg.purpose === 'room-comms') {
+          await this.roomComms.addIce(msg.from, msg.candidate);
           break;
         }
         if (msg.linkRole === 'relay') {
@@ -1040,6 +1100,7 @@ export class WebRTCManager {
         this.closeLink('receiver', msg.peerId);
         this.onStreamEnd(msg.peerId);
         this.chatFileBridge.closePeer(msg.peerId);
+        this.roomComms.onPeerLeft(msg.peerId);
         this.replanAfterPeerLeft(msg.peerId, affectsTree);
         if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;

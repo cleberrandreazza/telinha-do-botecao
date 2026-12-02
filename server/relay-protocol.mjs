@@ -40,6 +40,9 @@ export function publicPeer(peer) {
     nickname: peer.nickname,
     isSharing: !!peer.isSharing,
     isDesktop: peer.isDesktop === true,
+    micMuted: peer.micMuted !== false,
+    camOn: peer.camOn === true,
+    speaking: peer.speaking === true,
   };
   const avatarUrl = readAvatarUrl(peer.avatarUrl);
   if (avatarUrl) result.avatarUrl = avatarUrl;
@@ -114,6 +117,6 @@ export function relayLinkRole(value) {
 }
 
 export function relayPurpose(value) {
-  if (value === 'relay-fanout' || value === 'chat-file') return value;
+  if (value === 'relay-fanout' || value === 'chat-file' || value === 'room-comms') return value;
   return null;
 }

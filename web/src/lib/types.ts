@@ -9,6 +9,9 @@ export interface PeerInfo {
   avatarUrl?: string;
   /** Live que este peer está assistindo (espectador), quando conhecida. */
   watchingSharerId?: string;
+  micMuted?: boolean;
+  camOn?: boolean;
+  speaking?: boolean;
 }
 
 export interface PeerTelemetryReport {
@@ -101,10 +104,11 @@ export type ClientMessage =
   | { type: 'request-stream'; sharerId: string }
   | { type: 'stop-watching'; sharerId: string }
   | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
-  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' }
-  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' }
+  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' }
+  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' }
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
-  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' }
+  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' }
+  | { type: 'comms-state'; micMuted?: boolean; camOn?: boolean; speaking?: boolean }
   | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'heartbeat' }
   | ({ type: 'peer-telemetry' } & PeerTelemetryReport)
@@ -123,10 +127,11 @@ export type ServerMessage =
   | { type: 'stream-preview'; from: string; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'stream-requested'; from: string; nickname: string }
   | { type: 'stop-watching'; from: string }
-  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' }
-  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' }
+  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' }
+  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' }
   /** `linkRole` propagado pelo servidor; ausente significa "sem papel definido". */
-  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' }
+  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' }
+  | { type: 'peer-comms-state'; peerId: string; micMuted: boolean; camOn: boolean; speaking: boolean }
   | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
   | { type: 'chat-history'; messages: ChatMessage[] }

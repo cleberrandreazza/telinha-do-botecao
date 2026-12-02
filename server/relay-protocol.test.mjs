@@ -16,6 +16,9 @@ test('peer antigo continua sem virar relay desktop', () => {
     nickname: 'Ana',
     isSharing: true,
     isDesktop: false,
+    micMuted: true,
+    camOn: false,
+    speaking: false,
   });
   assert.deepEqual(announcedPeer(peer), { id: 'p1', nickname: 'Ana', isDesktop: false });
 });
@@ -87,5 +90,6 @@ test('plano de rota só liga a divisão par/ímpar com dois nós', () => {
   assert.equal(relayLinkRole('relay'), 'relay');
   assert.equal(relayLinkRole('outro'), null);
   assert.equal(relayPurpose('relay-fanout'), 'relay-fanout');
+  assert.equal(relayPurpose('room-comms'), 'room-comms');
   assert.equal(relayPurpose('stream'), null);
 });

@@ -1,7 +1,8 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { SignalingClient } from './lib/signaling';
 import { ensureIceServers } from './lib/icePolicy';
 import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
+import type { RoomCommsSnapshot } from './lib/roomComms';
 import { invoke } from '@tauri-apps/api/core';
 import { getSignalingUrl, isTauriDesktop } from './lib/utils';
 import { startDesktopVisualPause } from './lib/desktopVisualPause';
@@ -271,6 +272,7 @@ export default function App() {
   });
   const [linkedCode, setLinkedCode] = useState<string | null>(null);
   const [myPeerId, setMyPeerId] = useState('');
+  const [commsRevision, setCommsRevision] = useState(0);
   const [nickname, setNickname] = useState('');
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [streams, setStreams] = useState<StreamInfo[]>([]);
@@ -546,6 +548,9 @@ export default function App() {
           isSharing: false,
           isDesktop: isTauriDesktop(),
           avatarUrl: clientAvatarForSignaling(),
+          micMuted: true,
+          camOn: false,
+          speaking: false,
         };
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || msg.hasPassword || pendingSecretRef.current));
@@ -555,6 +560,7 @@ export default function App() {
         setError(null);
         setConnecting(false);
         rtcRef.current?.setMyPeerId(msg.peerId);
+        rtcRef.current?.syncRoomCommsPeers([]);
         saveRoomSession({ code: msg.code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
         break;
       }
@@ -571,6 +577,9 @@ export default function App() {
           isSharing: false,
           isDesktop: isTauriDesktop(),
           avatarUrl: peerAvatarSrc(msg.avatarUrl),
+          micMuted: true,
+          camOn: false,
+          speaking: false,
         };
         joinedCodeRef.current = msg.code;
         const peersWithSelf = (msg.peers.some((p: PeerInfo) => p.id === msg.peerId)
@@ -580,6 +589,9 @@ export default function App() {
           avatarUrl: peerAvatarSrc(peer.avatarUrl),
           isSharing: peer.isSharing === true,
           isDesktop: peer.isDesktop === true,
+          micMuted: peer.micMuted !== false,
+          camOn: peer.camOn === true,
+          speaking: peer.speaking === true,
         }));
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || pendingSecretRef.current));
@@ -640,6 +652,9 @@ export default function App() {
           avatarUrl: peerAvatarSrc(msg.peer.avatarUrl),
           isSharing: msg.peer.isSharing === true,
           isDesktop: msg.peer.isDesktop === true,
+          micMuted: msg.peer.micMuted !== false,
+          camOn: msg.peer.camOn === true,
+          speaking: msg.peer.speaking === true,
         };
         peersRef.current = peersRef.current.some((p) => p.id === arrived.id)
           ? peersRef.current.map((p) => (p.id === arrived.id ? { ...p, ...arrived } : p))
@@ -651,6 +666,22 @@ export default function App() {
           return [...prev, arrived];
         });
         playSound('peer-joined');
+        break;
+      }
+
+      case 'peer-comms-state': {
+        peersRef.current = peersRef.current.map((p) => (p.id === msg.peerId ? {
+          ...p,
+          micMuted: msg.micMuted,
+          camOn: msg.camOn,
+          speaking: msg.speaking,
+        } : p));
+        setPeers((prev) => prev.map((p) => (p.id === msg.peerId ? {
+          ...p,
+          micMuted: msg.micMuted,
+          camOn: msg.camOn,
+          speaking: msg.speaking,
+        } : p)));
         break;
       }
 
@@ -1010,7 +1041,48 @@ export default function App() {
       p.id === myPeerIdRef.current ? { ...p, ...patch } : p,
     );
     setPeers((prev) => prev.map((p) => (p.id === myPeerIdRef.current ? { ...p, ...patch } : p)));
+    rtcRef.current?.reloadRoomCommsSettings();
   }, [nickname]);
+
+  const roomCommsSnapshot = useMemo((): RoomCommsSnapshot => {
+    void commsRevision;
+    return rtcRef.current?.getRoomCommsSnapshot() ?? {
+      micMuted: true,
+      camOn: false,
+      speaking: false,
+      pttEnabled: false,
+      pttActive: false,
+      localCamStream: null,
+      remoteCamStreams: {},
+      remoteCommsState: {},
+      noAudioDetectedWarning: false,
+      attenuationFactor: 1,
+    };
+  }, [commsRevision]);
+
+  useEffect(() => {
+    if (screen !== 'room') return;
+    const rtc = rtcRef.current;
+    if (!rtc) return;
+    return rtc.subscribeRoomComms(() => {
+      setCommsRevision((n) => n + 1);
+      const snap = rtc.getRoomCommsSnapshot();
+      const id = myPeerIdRef.current;
+      if (!id) return;
+      peersRef.current = peersRef.current.map((p) => (p.id === id ? {
+        ...p,
+        micMuted: snap.micMuted,
+        camOn: snap.camOn,
+        speaking: snap.speaking,
+      } : p));
+      setPeers((prev) => prev.map((p) => (p.id === id ? {
+        ...p,
+        micMuted: snap.micMuted,
+        camOn: snap.camOn,
+        speaking: snap.speaking,
+      } : p)));
+    });
+  }, [screen, myPeerId]);
 
   const handleContinueInBrowser = () => {
     browserLimitAcceptedRef.current = true;
@@ -2301,6 +2373,12 @@ export default function App() {
             setNativeStreamOn(enabled);
           }}
           onOpenProfileSettings={() => setShowProfileSettings(true)}
+          roomComms={roomCommsSnapshot}
+          onToggleCommsMic={() => { rtcRef.current?.toggleRoomMic(); }}
+          onToggleCommsCam={() => { rtcRef.current?.toggleRoomCam(); }}
+          onToggleCommsPtt={() => { rtcRef.current?.toggleRoomPtt(); }}
+          onDismissCommsNoAudio={() => { rtcRef.current?.dismissRoomCommsNoAudioWarning(); }}
+          onCommsAppAudioMuted={(muted) => { rtcRef.current?.setRoomCommsAppAudioMuted(muted); }}
         />
       )}
 

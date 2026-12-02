@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import DiscordAdminNotice from './DiscordAdminNotice';
+import VoiceSettingsTab from './VoiceSettingsTab';
+import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
 import { loadProfile, saveProfile } from '../lib/profile';
 import AvatarPicker from './AvatarPicker';
 import { migrateAudioMode, type AudioMode } from '../lib/diagnostics/audio';
@@ -157,6 +159,8 @@ interface SettingsModalProps {
 
 export default function SettingsModal({ nickname, onClose, onSave, showDiscordHide = false, discordAdminRestart = false }: SettingsModalProps) {
   const desktop = isTauriDesktop();
+  const [settingsTab, setSettingsTab] = useState<'general' | 'voice'>('general');
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
   const [settings, setSettings] = useState<BotecaoSettings>(() => {
     const loaded = loadSettings();
     if (!loaded.displayName) loaded.displayName = nickname;
@@ -191,6 +195,7 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
     const normalized = normalizeSettingsForSave({ ...settings, displayName: nick }, desktop);
     saveProfile(nick, normalized.avatarUrl ?? null);
     saveSettings(normalized);
+    saveVoiceSettings(voiceSettings);
     setSoundsEnabled(resolveEventSounds(normalized.eventSounds));
     onSave(normalized);
     onClose();
@@ -210,7 +215,7 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div className="relative w-full max-w-lg max-h-[90vh] rounded-2xl bg-[#18191c] border border-surface-container-highest shadow-2xl flex flex-col overflow-hidden">
-        <div className="shrink-0 flex items-center justify-between p-6 pb-3">
+        <div className="shrink-0 flex items-center justify-between p-6 pb-2">
           <div className="flex items-center gap-2 text-on-surface">
             <span className="material-symbols-outlined text-primary text-[22px]">tune</span>
             <h2 className="font-headline-md text-headline-md font-semibold tracking-tight text-white">Configurações</h2>
@@ -224,7 +229,31 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
           </button>
         </div>
 
+        <div className="shrink-0 flex gap-2 px-6 pb-3">
+          {(['general', 'voice'] as const).map((tab) => {
+            const active = settingsTab === tab;
+            const label = tab === 'general' ? 'Geral & Live' : 'Voz & Áudio';
+            return (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setSettingsTab(tab)}
+                className={`flex-1 py-2 rounded-lg text-sm font-semibold cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-primary/15 text-primary border border-primary/40'
+                    : 'bg-surface-container text-on-surface-variant border border-transparent hover:border-outline-variant/40'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 pt-2 pb-2 scroll-pt-3">
+          {settingsTab === 'voice' ? (
+            <VoiceSettingsTab settings={voiceSettings} onChange={setVoiceSettings} />
+          ) : (
           <div className="flex flex-col gap-4 pr-0.5">
             <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30 text-on-surface-variant">
               <span className="material-symbols-outlined text-[20px] text-primary shrink-0">security</span>
@@ -419,6 +448,7 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
               </p>
             )}
           </div>
+          )}
         </div>
 
         <div className="shrink-0 flex items-center justify-end gap-3 p-6 pt-3 border-t border-outline-variant/30">

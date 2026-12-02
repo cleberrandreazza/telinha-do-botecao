@@ -27,6 +27,8 @@ import type { StreamPreviewSnapshot } from '../lib/types';
 import { capturePreviewFrameFromVideo } from '../lib/streamPreview';
 import { installAudioUnlock } from '../lib/sounds';
 import { placeholderReceiverStreamForMount } from '../lib/receiverStream';
+import type { RoomCommsSnapshot } from '../lib/roomComms';
+import WebcamStrip from './WebcamStrip';
 
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 const STAGE_VIEWPORT = 'absolute inset-x-0 top-0 bottom-20 min-h-0';
@@ -103,6 +105,12 @@ interface RoomProps {
   captureReason?: string | null;
   nativeSharing?: boolean;
   nativeReport?: import('../lib/diagnostics/export').NativeStreamReport | null;
+  roomComms?: RoomCommsSnapshot;
+  onToggleCommsMic?: () => void;
+  onToggleCommsCam?: () => void;
+  onToggleCommsPtt?: () => void;
+  onDismissCommsNoAudio?: () => void;
+  onCommsAppAudioMuted?: (muted: boolean) => void;
 }
 
 export default function Room({
@@ -157,6 +165,12 @@ export default function Room({
   captureReason = null,
   nativeSharing = false,
   nativeReport = null,
+  roomComms,
+  onToggleCommsMic,
+  onToggleCommsCam,
+  onToggleCommsPtt,
+  onDismissCommsNoAudio,
+  onCommsAppAudioMuted,
 }: RoomProps) {
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
   const [showSenderStats, setShowSenderStats] = useState(false);
@@ -170,6 +184,7 @@ export default function Room({
   const [chatOpen, setChatOpen] = useState(true);
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
   const [appAudioMuted, setAppAudioMuted] = useState(false);
+  const duckingFactor = roomComms?.attenuationFactor ?? 1;
   const [watchedPeerIds, setWatchedPeerIds] = useState<string[]>([]);
   const [previewPeerId, setPreviewPeerId] = useState<string | null>(null);
   const initialStagePreviewConsumedRef = useRef(false);
@@ -191,6 +206,10 @@ export default function Room({
   useEffect(() => {
     onChatOpenChange?.(chatOpen);
   }, [chatOpen, onChatOpenChange]);
+
+  useEffect(() => {
+    onCommsAppAudioMuted?.(appAudioMuted);
+  }, [appAudioMuted, onCommsAppAudioMuted]);
 
   useEffect(() => {
     if (!notice) {
@@ -552,7 +571,7 @@ export default function Room({
                         audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)}
                         onClose={() => handleStopWatchingPeer(peerId)}
                         mouseInactive={mouseInactive}
-                        volume={volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN}
+                        volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor}
                         onVolumeChange={(level) => setPeerVolume(peerId, level)}
                         subscribeStats={
                           subscribeStats ? (cb) => subscribeStats(peerId, cb) : undefined
@@ -586,6 +605,33 @@ export default function Room({
               </div>
             )}
           </div>
+
+          {roomComms?.noAudioDetectedWarning && (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-950/90 border border-amber-500/40 shadow-2xl">
+              <span className="material-symbols-outlined text-[16px] text-amber-300 shrink-0">mic_off</span>
+              <span className="text-[12px] text-on-surface leading-snug">
+                O microfone parece captar voz, mas está mutado. Desmutar ou use PTT?
+              </span>
+              <button
+                type="button"
+                onClick={onDismissCommsNoAudio}
+                className="shrink-0 text-[11px] text-amber-200 underline cursor-pointer"
+              >
+                Ok
+              </button>
+            </div>
+          )}
+
+          {roomComms && (
+            <WebcamStrip
+              myPeerId={myPeerId}
+              peers={peers}
+              localCamStream={roomComms.localCamStream}
+              remoteCamStreams={roomComms.remoteCamStreams}
+              remoteCommsState={roomComms.remoteCommsState}
+              localSpeaking={roomComms.speaking}
+            />
+          )}
 
           {noticeVisible && notice && (
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#111318]/95 backdrop-blur-xl border border-primary/30 shadow-2xl">
@@ -669,6 +715,13 @@ export default function Room({
             roomFullscreen={isRoomFullscreen}
             onLeaveRoom={onLeaveRoom}
             onOpenSettings={onOpenProfileSettings}
+            micMuted={roomComms?.micMuted}
+            onToggleMic={onToggleCommsMic}
+            camOn={roomComms?.camOn}
+            onToggleCam={onToggleCommsCam}
+            pttEnabled={roomComms?.pttEnabled}
+            pttActive={roomComms?.pttActive}
+            onTogglePtt={onToggleCommsPtt}
             showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
             diagnosticsOpen={showSenderStats}
             onToggleDiagnostics={() => setShowSenderStats((open) => !open)}

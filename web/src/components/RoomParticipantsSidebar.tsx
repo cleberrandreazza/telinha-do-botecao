@@ -80,12 +80,13 @@ function PersonAvatar({
   peer: PeerInfo;
   showStatusDot?: boolean;
 }) {
+  const speaking = peer.speaking === true;
   return (
     <div className="relative shrink-0">
       <AvatarFace
         nickname={peer.nickname}
         avatarUrl={peer.avatarUrl}
-        className="w-8 h-8 rounded-full"
+        className={`w-8 h-8 rounded-full ${speaking ? 'ring-2 ring-emerald-400' : ''}`}
       />
       {showStatusDot && peer.isSharing && (
         <span
@@ -94,6 +95,22 @@ function PersonAvatar({
         />
       )}
     </div>
+  );
+}
+
+function CommsIcons({ peer }: { peer: PeerInfo }) {
+  const icons: string[] = [];
+  if (peer.micMuted !== false) icons.push('mic_off');
+  if (peer.camOn) icons.push('videocam');
+  if (!icons.length) return null;
+  return (
+    <span className="flex items-center gap-0.5 shrink-0 text-on-surface-variant/80">
+      {icons.map((icon) => (
+        <span key={icon} className="material-symbols-outlined text-[14px]" aria-hidden>
+          {icon}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -424,7 +441,10 @@ export default function RoomParticipantsSidebar({
           >
             <PersonAvatar peer={peer} showStatusDot={isLive} />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-on-surface truncate">{peer.nickname}</p>
+              <p className="text-sm font-medium text-on-surface truncate flex items-center gap-1">
+                <span className="truncate">{peer.nickname}</span>
+                <CommsIcons peer={peer} />
+              </p>
               {isSelf && <p className="text-[10px] text-on-surface-variant">Você</p>}
             </div>
             {isSelf && isLive ? (
@@ -451,8 +471,9 @@ export default function RoomParticipantsSidebar({
       <li key={peer.id} className="flex items-center gap-2.5 py-1.5 px-1">
         <PersonAvatar peer={peer} />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-on-surface truncate" title={peer.nickname}>
-            {peer.nickname}
+          <p className="text-sm font-medium text-on-surface truncate flex items-center gap-1" title={peer.nickname}>
+            <span className="truncate">{peer.nickname}</span>
+            <CommsIcons peer={peer} />
           </p>
           {isSelf && <p className="text-[10px] text-on-surface-variant">Você</p>}
         </div>

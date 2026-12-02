@@ -16,6 +16,13 @@ interface RoomMeetDockProps {
   roomFullscreen: boolean;
   onLeaveRoom: () => void;
   onOpenSettings?: () => void;
+  micMuted?: boolean;
+  onToggleMic?: () => void;
+  camOn?: boolean;
+  onToggleCam?: () => void;
+  pttEnabled?: boolean;
+  pttActive?: boolean;
+  onTogglePtt?: () => void;
   showDiagnostics?: boolean;
   diagnosticsOpen?: boolean;
   onToggleDiagnostics?: () => void;
@@ -82,6 +89,13 @@ export default function RoomMeetDock({
   roomFullscreen,
   onLeaveRoom,
   onOpenSettings,
+  micMuted = true,
+  onToggleMic,
+  camOn = false,
+  onToggleCam,
+  pttEnabled = false,
+  pttActive = false,
+  onTogglePtt,
   showDiagnostics = false,
   diagnosticsOpen = false,
   onToggleDiagnostics,
@@ -126,6 +140,39 @@ export default function RoomMeetDock({
         )}
         {!isSharing && !canShare && shareTitle && (
           <span className="sr-only">{shareTitle}</span>
+        )}
+
+        {onToggleMic && (
+          <DockButton
+            icon={micMuted ? 'mic_off' : 'mic'}
+            label={micMuted ? 'Ativar microfone' : 'Mutar microfone'}
+            onClick={onToggleMic}
+            active={!micMuted}
+          />
+        )}
+
+        {onTogglePtt && (
+          <DockButton
+            icon={pttEnabled ? undefined : 'record_voice_over'}
+            label={pttEnabled ? 'Desativar push-to-talk' : 'Ativar push-to-talk'}
+            onClick={onTogglePtt}
+            active={pttEnabled}
+            highlight={pttActive ? 'emerald' : undefined}
+            title={pttEnabled ? (pttActive ? 'Falando (PTT)' : 'PTT ativo') : undefined}
+          >
+            {pttEnabled ? (
+              <span className="text-[10px] font-bold tracking-wide">PTT</span>
+            ) : null}
+          </DockButton>
+        )}
+
+        {onToggleCam && (
+          <DockButton
+            icon={camOn ? 'videocam' : 'videocam_off'}
+            label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
+            onClick={onToggleCam}
+            active={camOn}
+          />
         )}
 
         <DockButton

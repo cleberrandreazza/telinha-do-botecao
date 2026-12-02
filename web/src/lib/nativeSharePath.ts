@@ -23,8 +23,13 @@ export function isNativeHostSignal(msg: { type: string; purpose?: string; linkRo
     || msg.type === 'peer-joined'
     || msg.type === 'room-joined'
   ) return true;
-  if (msg.type === 'answer') return msg.purpose !== 'relay-fanout';
-  if (msg.type === 'ice-candidate') return msg.linkRole !== 'relay' && msg.linkRole !== 'receiver';
+  if (msg.type === 'answer') {
+    return msg.purpose !== 'relay-fanout' && msg.purpose !== 'chat-file' && msg.purpose !== 'room-comms';
+  }
+  if (msg.type === 'ice-candidate') {
+    return msg.linkRole !== 'relay' && msg.linkRole !== 'receiver'
+      && msg.purpose !== 'chat-file' && msg.purpose !== 'room-comms';
+  }
   return false;
 }
 
