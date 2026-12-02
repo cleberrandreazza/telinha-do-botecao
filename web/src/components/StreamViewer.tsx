@@ -644,6 +644,29 @@ export default function StreamViewer({
 
   const containerStyle: React.CSSProperties = !showChrome || (isFullscreen && mouseInactive && !chromeHeld) ? { cursor: 'none' } : {};
 
+  const controls = (
+    <StreamControls
+      nickname={nickname}
+      audienceViewers={audienceViewers}
+      volumeGainMax={STREAM_VIEWER_GAIN_MAX}
+      muted={volume === 0 || forceMuted}
+      volume={volume}
+      onVolumeChange={commitVolume}
+      onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
+      paused={isPaused}
+      onTogglePause={togglePause}
+      zoom={zoom}
+      onZoomChange={(next) => setZoomIndex(Math.max(0, ZOOM_LEVELS.findIndex((level) => level === next)))}
+      fullscreen={isFullscreen}
+      onToggleFullscreen={toggleFullscreen}
+      onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
+      statsActive={showStats}
+      onClose={handleClose}
+      onToggleTheater={onToggleTheater}
+      theater={theater}
+    />
+  );
+
   return (
     <div
       ref={containerRef}
@@ -657,36 +680,36 @@ export default function StreamViewer({
       }}
       onDoubleClick={onStageDoubleClick}
       aria-label="Player da live assistida"
-      className={`relative w-full h-full flex items-center justify-center rounded-2xl overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+      className={`relative flex flex-col w-full h-full bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
         crtState === 'turning-on' ? 'crt-turn-on' : ''
       } ${crtState === 'turning-off' ? 'crt-turn-off' : ''}`}
     >
-      {/* Video — zoom e arrasto são só transform: o container não muda de tamanho */}
-      <video
-        ref={setVideoElement}
-        data-stage-peer={stagePeerId}
-        autoPlay
-        muted
-        playsInline
-        onPointerDown={onStagePointerDown}
-        onPointerMove={onStagePointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-        onClick={(event) => event.preventDefault()}
-        onPlay={holdPlayback}
-        onPause={holdPlayback}
-        style={{
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-          transformOrigin: 'center center',
-          touchAction: zoom > 1 ? 'none' : undefined,
-          cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
-        }}
-        className={`${
-          zoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
-        } object-contain bg-black rounded-2xl transition-opacity ${
-          isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
-        } ${dragging ? '' : 'transition-transform duration-200 ease-out'}`}
-      />
+      <div className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-black overflow-hidden">
+        <video
+          ref={setVideoElement}
+          data-stage-peer={stagePeerId}
+          autoPlay
+          muted
+          playsInline
+          onPointerDown={onStagePointerDown}
+          onPointerMove={onStagePointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onClick={(event) => event.preventDefault()}
+          onPlay={holdPlayback}
+          onPause={holdPlayback}
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: 'center center',
+            touchAction: zoom > 1 ? 'none' : undefined,
+            cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
+          }}
+          className={`${
+            zoom <= 1 ? 'w-full h-full' : 'w-full h-full'
+          } object-contain bg-black rounded-none transition-opacity ${
+            isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
+          } ${dragging ? '' : 'transition-transform duration-200 ease-out'}`}
+        />
 
       {pictureWarn && (
         <div className="absolute left-3 right-3 top-3 z-30 rounded-xl border border-amber-400/40 bg-black/80 px-3 py-2 text-sm text-amber-100">
@@ -702,7 +725,7 @@ export default function StreamViewer({
 
       {/* Loading State — CRT TV with loading effect */}
       {isLoading && !p2pBlocked && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black rounded-2xl z-20">
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black rounded-none z-20">
           {/* CRT scanlines full-screen overlay */}
           <div className="absolute inset-0 crt-scanlines pointer-events-none opacity-20 z-10" />
           {/* Ambient glow */}
@@ -792,10 +815,8 @@ export default function StreamViewer({
         </div>
       )}
 
-
-      {/* Analog flash overlay on turn-on */}
       {crtState === 'turning-on' && (
-        <div className="analog-flash-overlay absolute inset-0 pointer-events-none rounded-2xl" />
+        <div className="analog-flash-overlay absolute inset-0 pointer-events-none rounded-none" />
       )}
 
       {showStats && (
@@ -811,14 +832,15 @@ export default function StreamViewer({
         </div>
       )}
 
-      {/* Streamer name badge (top-left) */}
-      <div className={`absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-surface/80 backdrop-blur-md border border-outline-variant/30 flex items-center gap-2 z-10 transition-opacity duration-300 ${showChrome ? 'opacity-100' : 'opacity-0'}`}>
+      <div
+        className={`absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-surface/80 backdrop-blur-md border border-outline-variant/30 flex items-center gap-2 z-10 transition-opacity duration-300 ${showChrome ? 'opacity-100' : 'opacity-0'}`}
+      >
         <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
         <span className="text-[12px] font-body text-on-surface font-medium">{nickname}</span>
       </div>
 
       {audioBlocked && (
-        <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1">
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1">
           <button
             type="button"
             onClick={enableAudio}
@@ -833,39 +855,37 @@ export default function StreamViewer({
           )}
         </div>
       )}
-
-      <div
-        onMouseEnter={() => setChromeHeld(true)}
-        onMouseLeave={() => setChromeHeld(false)}
-        onFocus={() => setChromeHeld(true)}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
-        }}
-        className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/80 via-black/40 to-transparent pt-10 transition-opacity duration-300 ${
-          showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
-        }`}
-      >
-        <StreamControls
-          nickname={nickname}
-          audienceViewers={audienceViewers}
-          volumeGainMax={STREAM_VIEWER_GAIN_MAX}
-          muted={volume === 0 || forceMuted}
-          volume={volume}
-          onVolumeChange={commitVolume}
-          onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
-          paused={isPaused}
-          onTogglePause={togglePause}
-          zoom={zoom}
-          onZoomChange={(next) => setZoomIndex(Math.max(0, ZOOM_LEVELS.findIndex((level) => level === next)))}
-          fullscreen={isFullscreen}
-          onToggleFullscreen={toggleFullscreen}
-          onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
-          statsActive={showStats}
-          onClose={handleClose}
-          onToggleTheater={onToggleTheater}
-          theater={theater}
-        />
       </div>
+
+      {!isFullscreen ? (
+        <div
+          onMouseEnter={() => setChromeHeld(true)}
+          onMouseLeave={() => setChromeHeld(false)}
+          onFocus={() => setChromeHeld(true)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
+          }}
+          className={`player-chrome shrink-0 w-full bg-[#0b0d11] border-t border-white/10 z-30 transition-opacity duration-300 ${
+            showChrome ? 'is-open opacity-100' : 'opacity-0'
+          }`}
+        >
+          {controls}
+        </div>
+      ) : (
+        <div
+          onMouseEnter={() => setChromeHeld(true)}
+          onMouseLeave={() => setChromeHeld(false)}
+          onFocus={() => setChromeHeld(true)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
+          }}
+          className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/85 via-black/45 to-transparent pt-8 transition-opacity duration-300 ${
+            showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
+          }`}
+        >
+          {controls}
+        </div>
+      )}
     </div>
   );
 }

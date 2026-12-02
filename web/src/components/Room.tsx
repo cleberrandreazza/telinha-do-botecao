@@ -20,7 +20,6 @@ import RoomParticipantsSidebar, {
 import RoomMeetDock from './RoomMeetDock';
 import { collectStreamViewers } from '../lib/streamAudience';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
-import { stageGridClass } from '../lib/stageGrid';
 import StreamPreviewStage from './StreamPreviewStage';
 import type { NativePipFrame } from './BroadcasterSelfPip';
 import { isTauriDesktop } from '../lib/utils';
@@ -32,17 +31,15 @@ import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
-const STAGE_VIEWPORT = 'absolute inset-x-0 top-0 bottom-20 min-h-0';
+const STAGE_VIEWPORT = 'absolute inset-x-0 top-0 bottom-20 min-h-0 p-0 rounded-none';
 
-function stageSlotShellClass(slotCount: number) {
-  return slotCount <= 1
-    ? 'h-full w-full min-h-0 bg-black'
-    : 'relative min-h-0 min-w-0 h-full overflow-hidden bg-black';
+function stageSlotShellClass() {
+  return 'w-full h-full min-h-0 overflow-hidden bg-black';
 }
 
 function stageSlotsLayoutClass(slotCount: number) {
   if (slotCount <= 1) return 'h-full min-h-0 w-full';
-  return `grid h-full min-h-0 w-full gap-3 ${stageGridClass(slotCount)}`;
+  return 'grid grid-cols-1 md:grid-cols-2 auto-rows-fr gap-[2px] bg-white/10 w-full h-full min-h-0';
 }
 
 interface RoomProps {
@@ -564,7 +561,7 @@ export default function Room({
             </div>
           )}
 
-          <div className="relative flex-1 min-h-0 w-full h-full bg-black">
+          <div className="relative flex-1 min-h-0 w-full h-full bg-black p-0 rounded-none overflow-hidden">
             {showSoloPreview && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
                 <StreamPreviewStage
@@ -583,7 +580,7 @@ export default function Room({
                     getReceiverStream?.(peerId) ?? active?.stream ?? null;
                   const peer = peers.find((p) => p.id === peerId);
                   const displayName = active?.nickname ?? peer?.nickname ?? 'Transmissão';
-                  const slotClass = stageSlotShellClass(stageSlotCount);
+                  const slotClass = stageSlotShellClass();
                   const stageStream = playback ?? placeholderReceiverStreamForMount();
                   return (
                     <div key={peerId} className={slotClass}>
