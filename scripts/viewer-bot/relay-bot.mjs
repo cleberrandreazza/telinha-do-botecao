@@ -317,14 +317,16 @@ async function startNativeShare(page) {
   throw new Error('Host não ficou AO VIVO a tempo.');
 }
 
-async function joinRoom(page, nickname, code) {
-  await fillNickname(page, nickname);
-  await page.getByRole('tab', { name: 'Entrar' }).click();
-  const codeField = page.getByLabel('Código da sala');
-  await codeField.waitFor({ state: 'visible', timeout: 10_000 });
-  const normalized = code.replace(/[-\s]/g, '').toUpperCase();
+async function joinExistingRoom(page, nickname, roomCode) {
+  await dismissStartupModals(page);
+  const nicknameField = page.getByLabel('Seu apelido');
+  await nicknameField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  await nicknameField.fill(nickname);
+  const codeField = page.getByLabel('Código da sala').or(page.getByPlaceholder('ABC-DEF'));
+  await codeField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  const normalized = roomCode.replace(/[-\s]/g, '').toUpperCase();
   await codeField.fill(normalized);
-  await page.getByRole('button', { name: /Entrar na Sala/ }).click();
+  await page.getByRole('button', { name: 'Entrar na Sala' }).click();
   await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
 }
 
@@ -524,11 +526,11 @@ async function runIsolated() {
 
     await startNativeShare(hostPage);
 
-    await joinRoom(p2Page, 'qa-p2', roomCode);
+    await joinExistingRoom(p2Page, 'qa-p2', roomCode);
     await watchActiveLive(p2Page);
     await waitUntilVideoLive(p2Page, 'p2');
 
-    await joinRoom(p3Page, 'qa-p3', roomCode);
+    await joinExistingRoom(p3Page, 'qa-p3', roomCode);
     await watchActiveLive(p3Page);
     await waitUntilVideoLive(p3Page, 'p3');
   } catch (error) {
@@ -576,15 +578,15 @@ async function runExternal(roomCode) {
   const p3Page = sessions.p3.page;
 
   try {
-    await joinRoom(p1Page, 'qa-p1', roomCode);
+    await joinExistingRoom(p1Page, 'qa-p1', roomCode);
     await watchActiveLive(p1Page);
     await waitUntilVideoLive(p1Page, 'p1');
 
-    await joinRoom(p2Page, 'qa-p2', roomCode);
+    await joinExistingRoom(p2Page, 'qa-p2', roomCode);
     await watchActiveLive(p2Page);
     await waitUntilVideoLive(p2Page, 'p2');
 
-    await joinRoom(p3Page, 'qa-p3', roomCode);
+    await joinExistingRoom(p3Page, 'qa-p3', roomCode);
     await watchActiveLive(p3Page);
     await waitUntilVideoLive(p3Page, 'p3');
   } catch (error) {
