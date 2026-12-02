@@ -371,6 +371,7 @@ fn accept_parent(session: &mut RelaySession, peer: &str, sdp: &str) -> Result<()
             obj.insert("from".into(), json!(session.local_peer_id));
         }
     }
+    eprintln!("[native-relay] answer para o pai {peer}");
     emit_signal(answer_msg);
     for line in ice_lines {
         emit_ice_candidate(session, peer, &line, "0", 0, false);
@@ -837,8 +838,11 @@ fn emit_ice_candidate(
 
 fn emit_signal(value: Value) {
     let app = signal::app_handle();
-    if let Some(app) = app {
-        let _ = app.emit(APP_SIGNAL_EVENT, value.to_string());
+    match app {
+        Some(app) => {
+            let _ = app.emit(APP_SIGNAL_EVENT, value.to_string());
+        }
+        None => eprintln!("[native-relay] sem app para emitir sinal; descartado"),
     }
 }
 

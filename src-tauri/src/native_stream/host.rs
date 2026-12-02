@@ -147,11 +147,15 @@ pub fn push_native_signal(message: String) {
 
 #[tauri::command]
 pub fn sync_native_relay_node(
+    app: tauri::AppHandle,
     sharer_id: String,
     parent_id: String,
     child_peer_ids: Vec<String>,
     local_peer_id: Option<String>,
 ) -> Result<(), String> {
+    // O nó relay emite answer/offer/ICE pelo evento `native-signal`. Num app que
+    // nunca transmitiu o handle não existia e tudo isso sumia sem log.
+    super::signal::bind_app(app);
     super::relay_node::sync_relay_node(
         sharer_id,
         parent_id,
