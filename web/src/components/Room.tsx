@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import type { ChatMessage, PeerInfo, StreamInfo } from '../lib/types';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { ChatMessage, ChatOutgoing, PeerInfo, StreamInfo } from '../lib/types';
 import { detectScreenShareSupport, readScreenShareEnvironment } from '../lib/screenShare';
+import { DEFAULT_LIVE_STREAM_GAIN } from '../lib/streamVolumeGraph';
 import StreamViewer from './StreamViewer';
 import StatsPanel from './StatsPanel';
 import ChatPanel from './ChatPanel';
@@ -10,20 +13,28 @@ import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import { SHARE_SLOTS_FULL_NOTICE, areShareSlotsFull } from '../lib/grid';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from '../lib/diagnostics/index';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
-import RoomParticipantsSidebar, { type PeerStreamMeta } from './RoomParticipantsSidebar';
+import RoomParticipantsSidebar, {
+  comparePeersByNameAndId,
+  type PeerStreamMeta,
+} from './RoomParticipantsSidebar';
 import RoomMeetDock from './RoomMeetDock';
 import { collectStreamViewers } from '../lib/streamAudience';
 import { stageGridClass } from '../lib/stageGrid';
 import StreamPreviewStage from './StreamPreviewStage';
+import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
+import { isTauriDesktop } from '../lib/utils';
 import type { StreamPreviewSnapshot } from '../lib/types';
+import { capturePreviewFrameFromVideo } from '../lib/streamPreview';
+import { installAudioUnlock } from '../lib/sounds';
+import { placeholderReceiverStreamForMount } from '../lib/receiverStream';
 
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 const STAGE_VIEWPORT = 'absolute inset-x-0 top-0 bottom-20 min-h-0';
 
 function stageSlotShellClass(slotCount: number) {
   return slotCount <= 1
-    ? 'h-full w-full min-h-0'
-    : 'relative min-h-0 min-w-0 h-full overflow-hidden';
+    ? 'h-full w-full min-h-0 bg-black'
+    : 'relative min-h-0 min-w-0 h-full overflow-hidden bg-black';
 }
 
 function stageSlotsLayoutClass(slotCount: number) {
@@ -38,6 +49,8 @@ interface RoomProps {
   nickname: string;
   peers: PeerInfo[];
   streams: StreamInfo[];
+  getReceiverStream?: (peerId: string) => MediaStream | null;
+  subscribeReceiverStream?: (peerId: string, cb: () => void) => () => void;
   localStream: MediaStream | null;
   isSharing: boolean;
   onStartSharing: () => void;
@@ -53,8 +66,9 @@ interface RoomProps {
   exportSenderDiagnostics?: () => void;
   chatMessages?: ChatMessage[];
   myClientId?: string;
-  onSendChat?: (text: string) => void;
+  onSendChat?: (payload: ChatOutgoing) => void;
   onRetryChat?: (message: ChatMessage) => void;
+  onDownloadChatFile?: (message: ChatMessage) => void;
   chatUnread?: number;
   onChatOpenChange?: (open: boolean) => void;
   notice?: string | null;
@@ -72,7 +86,7 @@ interface RoomProps {
   gridMode?: import('../lib/types').GridMode;
   onRequestStream?: (peerId: string) => void;
   onStreamRemoved?: (peerId: string) => void;
-  onSyncWatchList?: (peerIds: string[]) => void;
+  onReconnectStream?: (peerId: string) => void;
   streamPreviews?: Record<string, StreamPreviewSnapshot>;
   showDesktopCta?: boolean;
   showDesktopStabilityHint?: boolean;
@@ -98,6 +112,8 @@ export default function Room({
   nickname,
   peers,
   streams,
+  getReceiverStream,
+  subscribeReceiverStream,
   localStream,
   isSharing,
   onStartSharing,
@@ -115,6 +131,7 @@ export default function Room({
   myClientId,
   onSendChat,
   onRetryChat,
+  onDownloadChatFile,
   chatUnread = 0,
   onChatOpenChange,
   notice,
@@ -124,7 +141,7 @@ export default function Room({
   streamLimitNotice = null,
   onRequestStream,
   onStreamRemoved,
-  onSyncWatchList,
+  onReconnectStream,
   streamPreviews = {},
   showDesktopCta = false,
   showDesktopStabilityHint = false,
@@ -152,28 +169,24 @@ export default function Room({
   const [theaterMode, setTheaterMode] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
-  const [viewerError, setViewerError] = useState<string | null>(null);
   const [appAudioMuted, setAppAudioMuted] = useState(false);
   const [watchedPeerIds, setWatchedPeerIds] = useState<string[]>([]);
   const [previewPeerId, setPreviewPeerId] = useState<string | null>(null);
   const initialStagePreviewConsumedRef = useRef(false);
   const [peerStreamMeta, setPeerStreamMeta] = useState<Record<string, PeerStreamMeta>>({});
   const [noticeVisible, setNoticeVisible] = useState(false);
+  const [selfPipOpen, setSelfPipOpen] = useState(false);
+  const [nativePipFrame, setNativePipFrame] = useState<NativePipFrame | null>(null);
+  const [receiverStreamEpoch, setReceiverStreamEpoch] = useState<Record<string, number>>({});
+
+  const nativePipMode = nativeSharing && desktopCapture && isTauriDesktop();
+  const canSelfPip = isSharing && (nativePipMode || Boolean(localStream));
 
   const stageRef = useRef<HTMLDivElement>(null);
   const mouseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const sidebarCollapsed = theaterMode || leftCollapsed;
   const chatRailCollapsed = theaterMode || chatCollapsed;
-
-  useEffect(() => {
-    const onError = (event: Event) => {
-      const detail = (event as CustomEvent<string>).detail;
-      if (detail) setViewerError(detail);
-    };
-    window.addEventListener('telinha-viewer-error', onError);
-    return () => window.removeEventListener('telinha-viewer-error', onError);
-  }, []);
 
   useEffect(() => {
     onChatOpenChange?.(chatOpen);
@@ -205,7 +218,7 @@ export default function Room({
     () =>
       peers
         .filter((p) => p.isSharing && p.id !== myPeerId)
-        .sort((a, b) => a.nickname.localeCompare(b.nickname, 'pt-BR', { sensitivity: 'base' }))[0] ?? null,
+        .sort(comparePeersByNameAndId)[0] ?? null,
     [peers, myPeerId],
   );
 
@@ -229,6 +242,18 @@ export default function Room({
     setPreviewPeerId(null);
   }, []);
 
+  const resolveHoverStreamPreview = useCallback(
+    (peerId: string): StreamPreviewSnapshot | null => {
+      const cached = streamPreviews[peerId];
+      if (cached?.dataUrl) return cached;
+      if (!watchedPeerIds.includes(peerId)) return null;
+      const video = document.querySelector<HTMLVideoElement>(`video[data-stage-peer="${peerId}"]`);
+      if (!video) return null;
+      return capturePreviewFrameFromVideo(peerId, video);
+    },
+    [streamPreviews, watchedPeerIds],
+  );
+
   const commitSenderDiagnostics = useHeldVisualDispatch((next: DiagnosticsSnapshot[]) => {
     setSenderSnapshots(next);
     setSenderConnectionId((current) => {
@@ -249,6 +274,32 @@ export default function Room({
   }, [isSharing]);
 
   useEffect(() => {
+    if (isSharing) return;
+    setSelfPipOpen(false);
+    setNativePipFrame(null);
+  }, [isSharing]);
+
+  useEffect(() => {
+    if (!nativePipMode) return;
+    if (!selfPipOpen) {
+      void invoke('set_native_broadcast_preview', { active: false }).catch(() => {});
+      setNativePipFrame(null);
+      return;
+    }
+    void invoke('set_native_broadcast_preview', { active: true }).catch(() => {});
+    let unlisten: (() => void) | undefined;
+    void listen<NativePipFrame>('broadcaster-preview', (event) => {
+      setNativePipFrame(event.payload);
+    }).then((dispose) => {
+      unlisten = dispose;
+    });
+    return () => {
+      unlisten?.();
+      void invoke('set_native_broadcast_preview', { active: false }).catch(() => {});
+    };
+  }, [nativePipMode, selfPipOpen]);
+
+  useEffect(() => {
     setWatchedPeerIds((prev) => {
       const next = prev.filter((id) => {
         if (remoteStreams.some((s) => s.peerId === id)) return true;
@@ -260,8 +311,26 @@ export default function Room({
   }, [remoteStreams, peers]);
 
   useEffect(() => {
-    onSyncWatchList?.(watchedPeerIds);
-  }, [watchedPeerIds, onSyncWatchList]);
+    if (!subscribeReceiverStream) return;
+    const unsubs = watchedPeerIds.map((peerId) =>
+      subscribeReceiverStream(peerId, () => {
+        setReceiverStreamEpoch((prev) => ({ ...prev, [peerId]: (prev[peerId] ?? 0) + 1 }));
+      }),
+    );
+    return () => unsubs.forEach((unsub) => unsub());
+  }, [watchedPeerIds, subscribeReceiverStream]);
+
+  useEffect(() => {
+    setVolumeByPeer((prev) => {
+      let next: Record<string, number> | null = null;
+      for (const peerId of watchedPeerIds) {
+        if (prev[peerId] != null) continue;
+        if (!next) next = { ...prev };
+        next[peerId] = DEFAULT_LIVE_STREAM_GAIN;
+      }
+      return next ?? prev;
+    });
+  }, [watchedPeerIds]);
 
   useEffect(() => {
     if (!subscribeStats) return;
@@ -293,19 +362,14 @@ export default function Room({
       if (!peer?.isSharing) return;
       if (watchedPeerIds.includes(peerId)) return;
 
-      const hadLive = watchedPeerIds.some((id) => remoteStreams.some((s) => s.peerId === id));
+      installAudioUnlock();
       consumeInitialStagePreview();
       const nextWatched = [...watchedPeerIds, peerId];
+      onRequestStream?.(peerId);
       setWatchedPeerIds(nextWatched);
-      onSyncWatchList?.(nextWatched);
-      if (hadLive) {
-        setVolumeByPeer((prev) => ({ ...prev, [peerId]: 0 }));
-      }
-      if (!remoteStreams.some((s) => s.peerId === peerId)) {
-        onRequestStream?.(peerId);
-      }
+      setVolumeByPeer((prev) => ({ ...prev, [peerId]: DEFAULT_LIVE_STREAM_GAIN }));
     },
-    [myPeerId, peers, watchedPeerIds, remoteStreams, onRequestStream, onSyncWatchList, consumeInitialStagePreview],
+    [myPeerId, peers, watchedPeerIds, onRequestStream, consumeInitialStagePreview],
   );
 
   const handleStopWatchingPeer = useCallback(
@@ -313,7 +377,6 @@ export default function Room({
       consumeInitialStagePreview();
       const nextWatched = watchedPeerIds.filter((id) => id !== peerId);
       setWatchedPeerIds(nextWatched);
-      onSyncWatchList?.(nextWatched);
       setVolumeByPeer((prev) => {
         if (!(peerId in prev)) return prev;
         const next = { ...prev };
@@ -322,7 +385,7 @@ export default function Room({
       });
       onStreamRemoved?.(peerId);
     },
-    [onStreamRemoved, onSyncWatchList, watchedPeerIds, consumeInitialStagePreview],
+    [onStreamRemoved, watchedPeerIds, consumeInitialStagePreview],
   );
 
   const showSoloPreview = !isSharing && watchedPeerIds.length === 0 && previewPeerId && someoneLive;
@@ -400,6 +463,8 @@ export default function Room({
         <div className="hidden lg:flex h-full min-h-0">
           <RoomParticipantsSidebar
             myPeerId={myPeerId}
+            myNickname={nickname}
+            myIsSharing={isSharing}
             peers={peers}
             collapsed={sidebarCollapsed}
             onCollapsedChange={(collapsed) => {
@@ -411,6 +476,7 @@ export default function Room({
             onWatch={handleWatch}
             onStopWatching={handleStopWatchingPeer}
             streamPreviews={streamPreviews}
+            resolveHoverStreamPreview={resolveHoverStreamPreview}
             onSwitchCapture={onSwitchCapture}
             onStopSharing={onStopSharing}
             roomCode={code}
@@ -448,7 +514,7 @@ export default function Room({
             </div>
           )}
 
-          <div className="relative flex-1 min-h-0 w-full h-full">
+          <div className="relative flex-1 min-h-0 w-full h-full bg-black">
             {showSoloPreview && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
                 <StreamPreviewStage
@@ -461,30 +527,32 @@ export default function Room({
               <div className={STAGE_VIEWPORT}>
                 <div className={stageSlotsLayoutClass(stageSlotCount)}>
                 {watchedPeerIds.map((peerId) => {
+                  void receiverStreamEpoch[peerId];
                   const active = remoteStreams.find((s) => s.peerId === peerId);
+                  const playback =
+                    getReceiverStream?.(peerId) ?? active?.stream ?? null;
                   const peer = peers.find((p) => p.id === peerId);
                   const displayName = active?.nickname ?? peer?.nickname ?? 'Transmissão';
                   const slotClass = stageSlotShellClass(stageSlotCount);
-                  if (!active) {
-                    return (
-                      <div key={peerId} className={slotClass}>
-                        <div className="absolute inset-0 flex items-center justify-center bg-[#0c0e13]">
+                  const stageStream = playback ?? placeholderReceiverStreamForMount();
+                  return (
+                    <div key={peerId} className={slotClass}>
+                      {!playback && (
+                        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black">
                           <p className="text-sm text-zinc-500">
                             Conectando à live de {displayName}…
                           </p>
                         </div>
-                      </div>
-                    );
-                  }
-                  return (
-                    <div key={peerId} className={slotClass}>
+                      )}
                       <StreamViewer
-                        stream={active.stream}
+                        key={peerId}
+                        stream={stageStream}
+                        stagePeerId={peerId}
                         nickname={displayName}
                         audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)}
                         onClose={() => handleStopWatchingPeer(peerId)}
                         mouseInactive={mouseInactive}
-                        volume={volumeByPeer[peerId] ?? 0}
+                        volume={volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN}
                         onVolumeChange={(level) => setPeerVolume(peerId, level)}
                         subscribeStats={
                           subscribeStats ? (cb) => subscribeStats(peerId, cb) : undefined
@@ -503,6 +571,9 @@ export default function Room({
                         forceMuted={appAudioMuted}
                         onToggleTheater={toggleTheater}
                         theater={theaterMode}
+                        onReconnect={
+                          onReconnectStream ? () => onReconnectStream(peerId) : undefined
+                        }
                       />
                     </div>
                   );
@@ -516,22 +587,6 @@ export default function Room({
             )}
           </div>
 
-          {viewerError && (
-            <p className="absolute bottom-20 left-1/2 -translate-x-1/2 text-[12px] text-amber-200 max-w-md text-center px-3">
-              {viewerError}
-            </p>
-          )}
-
-          {isSharing && (nativeSharing || localStream) && (
-            <button
-              type="button"
-              onClick={() => setShowSenderStats((open) => !open)}
-              className="absolute top-3 left-3 z-30 rounded-xl border border-[#272a37] bg-[#111318]/95 px-3 py-1.5 text-[11px] font-label-mono text-on-surface hover:border-primary/40 hover:text-primary"
-            >
-              Diagnóstico
-            </button>
-          )}
-
           {noticeVisible && notice && (
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#111318]/95 backdrop-blur-xl border border-primary/30 shadow-2xl">
               <span className="material-symbols-outlined text-[16px] text-primary shrink-0">check_circle</span>
@@ -544,7 +599,7 @@ export default function Room({
               className={`absolute left-1/2 -translate-x-1/2 z-30 max-w-[min(92%,40rem)] flex items-start gap-2 px-3.5 py-2.5 rounded-xl backdrop-blur-xl shadow-2xl border ${
                 streamerNoticeInformative
                   ? 'top-3 bg-[#111318]/95 border-outline-variant/50'
-                  : 'top-14 bg-amber-950/90 border-amber-500/40'
+                  : 'top-3 bg-amber-950/90 border-amber-500/40'
               }`}
               role="status"
             >
@@ -585,6 +640,16 @@ export default function Room({
             </div>
           )}
 
+          {canSelfPip && (
+            <BroadcasterSelfPip
+              open={selfPipOpen}
+              onClose={() => setSelfPipOpen(false)}
+              localStream={localStream}
+              nativeFrame={nativePipFrame}
+              nativeMode={nativePipMode}
+            />
+          )}
+
           <RoomMeetDock
             isSharing={isSharing}
             canShare={canShare}
@@ -592,12 +657,21 @@ export default function Room({
             onStartSharing={onStartSharing}
             onStopSharing={onStopSharing}
             onSwitchCapture={onSwitchCapture}
+            selfPipOpen={selfPipOpen}
+            onToggleSelfPip={
+              canSelfPip
+                ? () => setSelfPipOpen((open) => !open)
+                : undefined
+            }
             appAudioMuted={appAudioMuted}
             onToggleAppAudioMute={() => setAppAudioMuted((m) => !m)}
             onToggleRoomFullscreen={toggleRoomFullscreen}
             roomFullscreen={isRoomFullscreen}
             onLeaveRoom={onLeaveRoom}
             onOpenSettings={onOpenProfileSettings}
+            showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
+            diagnosticsOpen={showSenderStats}
+            onToggleDiagnostics={() => setShowSenderStats((open) => !open)}
           />
 
           <button
@@ -621,14 +695,14 @@ export default function Room({
             myPeerId={myPeerId}
             myClientId={myClientId}
             myNickname={nickname}
-            onSend={(text) => onSendChat?.(text)}
+            onSend={(payload) => onSendChat?.(payload)}
+            onDownloadFile={onDownloadChatFile}
             onRetry={onRetryChat}
             open
             onClose={() => setChatCollapsed(true)}
             roomCode={code}
             hideRoomCode={hideRoomCode}
             onLeaveRoom={onLeaveRoom}
-            peers={peers}
             column
             collapsed={chatRailCollapsed}
             onCollapsedChange={(collapsed) => {
@@ -647,14 +721,14 @@ export default function Room({
               myPeerId={myPeerId}
               myClientId={myClientId}
               myNickname={nickname}
-              onSend={(text) => onSendChat?.(text)}
+              onSend={(payload) => onSendChat?.(payload)}
+            onDownloadFile={onDownloadChatFile}
               onRetry={onRetryChat}
               open={chatOpen}
               onClose={() => setChatOpen(false)}
               roomCode={code}
               hideRoomCode={hideRoomCode}
               onLeaveRoom={onLeaveRoom}
-              peers={peers}
               isSharing={isSharing}
               canShare={canShare}
               shareTitle={canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message}

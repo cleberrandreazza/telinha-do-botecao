@@ -1,8 +1,8 @@
-import type { ClientMessage } from './types';
+import type { ClientMessage, StreamPreviewSnapshot } from './types';
 
-export const PREVIEW_WIDTH = 80;
-export const PREVIEW_HEIGHT = 45;
-export const PREVIEW_JPEG_QUALITY = 0.45;
+export const PREVIEW_WIDTH = 320;
+export const PREVIEW_HEIGHT = 180;
+export const PREVIEW_JPEG_QUALITY = 0.62;
 export const PREVIEW_INTERVAL_MS = 30_000;
 export const PREVIEW_INITIAL_DELAY_MS = 1_000;
 
@@ -33,6 +33,27 @@ export function streamPreviewCaptureNeeded(
 function previewFps(stream: MediaStream): number | null {
   const fps = stream.getVideoTracks()[0]?.getSettings().frameRate;
   return typeof fps === 'number' && Number.isFinite(fps) ? Math.round(fps) : null;
+}
+
+/** Um quadro 320×180 do `<video>` do palco (fallback do hover quando não há cache). */
+export function capturePreviewFrameFromVideo(
+  peerId: string,
+  video: HTMLVideoElement,
+): StreamPreviewSnapshot | null {
+  if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = PREVIEW_WIDTH;
+  canvas.height = PREVIEW_HEIGHT;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  try {
+    ctx.drawImage(video, 0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
+    const dataUrl = canvas.toDataURL('image/jpeg', PREVIEW_JPEG_QUALITY);
+    if (dataUrl.length < 32) return null;
+    return { peerId, dataUrl, width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT, fps: null };
+  } catch {
+    return null;
+  }
 }
 
 /** Captura quadros leves em canvas oculto e envia `stream-preview` (sem WebRTC). */

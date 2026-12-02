@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import type { ChatMessage, PeerInfo } from '../lib/types';
+import type { ChatMessage, ChatOutgoing } from '../lib/types';
 import { CHAT_MAX_LENGTH, formatChatTime, isOwnMessage } from '../lib/chat';
+import { compressChatImage } from '../lib/chatImage';
+import { CHAT_FILE_MAX_BYTES, generateChatFileId } from '../lib/chatFileProtocol';
+import ChatMessageBody from './ChatMessageBody';
 import { colorFromString } from '../lib/profile';
 import AvatarFace from './AvatarFace';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
@@ -47,7 +50,8 @@ interface ChatPanelProps {
   myClientId?: string;
   /** Meu apelido — fallback quando a mensagem não tem clientId. */
   myNickname?: string;
-  onSend: (text: string) => void;
+  onSend: (payload: ChatOutgoing) => void;
+  onDownloadFile?: (message: ChatMessage) => void;
   open: boolean;
   onClose: () => void;
   /** Reenvia uma mensagem que ficou sem o eco do servidor. */
@@ -56,8 +60,6 @@ interface ChatPanelProps {
   roomCode: string;
   hideRoomCode?: boolean;
   onLeaveRoom: () => void;
-  /** Participantes, para a contagem acima da caixa de texto. */
-  peers: PeerInfo[];
   /** A pessoa já está transmitindo. */
   isSharing?: boolean;
   /** Dá para começar a transmitir agora. */
@@ -103,13 +105,13 @@ export default function ChatPanel({
   myClientId,
   myNickname,
   onSend,
+  onDownloadFile,
   open,
   onClose,
   onRetry,
   roomCode,
   hideRoomCode = false,
   onLeaveRoom,
-  peers,
   isSharing = false,
   canShare = true,
   shareTitle,
@@ -131,6 +133,14 @@ export default function ChatPanel({
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
   const [cooldown, setCooldown] = useState(false);
+  const [attachBusy, setAttachBusy] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachMenuRef = useRef<HTMLDivElement>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   /** true quando a lista já estava colada no fim antes da mensagem nova. */
   const atBottomRef = useRef(true);
   const [showNewMessages, setShowNewMessages] = useState(false);
@@ -152,8 +162,39 @@ export default function ChatPanel({
 
   // Mensagem pendente é descartada ao fechar o painel
   useEffect(() => {
-    if (!open) setDraft('');
+    if (!open) {
+      setDraft('');
+      setAttachMenuOpen(false);
+    }
   }, [open]);
+
+  useEffect(() => {
+    if (!attachMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!attachMenuRef.current?.contains(event.target as Node)) {
+        setAttachMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [attachMenuOpen]);
+
+  const syncMessageInputHeight = useCallback(() => {
+    const el = messageInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const cap = 128;
+    el.style.height = `${Math.min(el.scrollHeight, cap)}px`;
+  }, []);
+
+  const onDraftChange = useCallback((value: string) => {
+    setDraft(value);
+    requestAnimationFrame(syncMessageInputHeight);
+  }, [syncMessageInputHeight]);
+
+  useEffect(() => {
+    syncMessageInputHeight();
+  }, [draft, syncMessageInputHeight]);
 
   // Limpa o timer do bloqueio de envio ao desmontar
   useEffect(() => {
@@ -216,12 +257,60 @@ export default function ChatPanel({
   const showCounter = draft.length > COUNTER_THRESHOLD;
 
   const submit = () => {
-    if (cooldown) return;
+    if (cooldown || attachBusy) return;
     if (!trimmed) return;
-    onSend(draft);
+    onSend({ kind: 'text', text: draft });
     setDraft('');
     startCooldown();
   };
+
+  const sendCompressedImage = useCallback(async (file: File) => {
+    setAttachError(null);
+    setAttachBusy(true);
+    try {
+      const compressed = await compressChatImage(file);
+      const caption = draft.trim();
+      onSend({ kind: 'image', text: caption, imageDataUrl: compressed.dataUrl });
+      setDraft('');
+      startCooldown();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Não foi possível enviar a imagem';
+      setAttachError(message);
+    } finally {
+      setAttachBusy(false);
+    }
+  }, [draft, onSend, startCooldown]);
+
+  const sendFileAttachment = useCallback((file: File) => {
+    setAttachError(null);
+    if (file.size > CHAT_FILE_MAX_BYTES) {
+      setAttachError('Arquivo acima de 50 MB');
+      return;
+    }
+    const attachment = {
+      fileId: generateChatFileId(),
+      name: file.name || 'arquivo',
+      size: file.size,
+      mimeType: file.type || 'application/octet-stream',
+    };
+    const caption = draft.trim() || file.name;
+    onSend({ kind: 'file', text: caption, attachment, file });
+    setDraft('');
+    startCooldown();
+  }, [draft, onSend, startCooldown]);
+
+  const onPaste = useCallback((event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (!item.type.startsWith('image/')) continue;
+      const file = item.getAsFile();
+      if (!file) continue;
+      event.preventDefault();
+      void sendCompressedImage(file);
+      return;
+    }
+  }, [sendCompressedImage]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter envia · Shift+Enter quebra linha
@@ -387,7 +476,7 @@ export default function ChatPanel({
             return (
               <div
                 key={message.id}
-                className={`flex w-full gap-2.5 items-center ${isMine ? 'flex-row-reverse' : ''} ${
+                className={`flex w-full gap-2.5 items-start ${isMine ? 'flex-row-reverse' : ''} ${
                   message.failed ? 'opacity-60' : ''
                 }`}
               >
@@ -397,8 +486,7 @@ export default function ChatPanel({
                   large
                   initialsClassName="font-label-md"
                   initialsStyle={{
-                    backgroundColor: `${color}22`,
-                    border: `1px solid ${color}55`,
+                    backgroundColor: `${color}33`,
                     color,
                   }}
                 />
@@ -433,9 +521,11 @@ export default function ChatPanel({
                         </span>
                       )}
                     </div>
-                    <p className="text-[13px] leading-snug text-on-surface/90 whitespace-pre-wrap break-words">
-                      {message.text}
-                    </p>
+                    <ChatMessageBody
+                      message={message}
+                      onOpenImage={setLightboxSrc}
+                      onDownloadFile={onDownloadFile}
+                    />
                   </div>
 
                   {/* Mensagem sem eco do servidor: dá para tentar de novo */}
@@ -466,68 +556,106 @@ export default function ChatPanel({
 
       {/* ── Rodapé: campo + envio ── */}
       <div className="border-t border-[#1f222e] p-3 shrink-0">
-        <div className="relative group/online mb-2">
-          <div className="flex items-center gap-1.5 px-0.5 cursor-default">
-            <span className="material-symbols-outlined text-[14px] text-outline">group</span>
-            <span className="text-[11px] font-label-md text-outline font-medium truncate">
-              {peers.length} {peers.length === 1 ? 'pessoa' : 'pessoas'} na sala
-            </span>
-          </div>
-          <div className="absolute left-0 right-0 bottom-full mb-1 bg-[#18191c]/95 backdrop-blur-xl border border-[#272a37] rounded-xl p-2.5 shadow-2xl z-50 opacity-0 invisible group-hover/online:opacity-100 group-hover/online:visible transition-all duration-150">
-            <span className="text-[10px] font-bold text-on-surface-variant tracking-wider uppercase font-label-md px-1 pb-1.5 block">
-              PARTICIPANTES
-            </span>
-            <div className="flex flex-col gap-0.5 max-h-[180px] overflow-y-auto">
-              {peers.map((peer) => {
-                const isSelf = peer.id === myPeerId;
-                return (
-                  <div key={`pop-${peer.id}`} className="flex items-center gap-2 px-1.5 py-1 rounded-lg">
-                    <PersonMark
-                      nickname={peer.nickname}
-                      avatarUrl={peer.avatarUrl}
-                      self={isSelf}
-                      initialsClassName="font-label-md bg-surface-container-high border border-outline-variant/30 text-on-surface"
-                      initialsStyle={isSelf ? { backgroundColor: 'rgba(78, 222, 163, 0.15)', borderColor: 'rgba(78, 222, 163, 0.4)', color: '#4edea3' } : undefined}
-                    />
-                    <span className={`text-[11px] truncate ${isSelf ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
-                      {peer.nickname}
-                    </span>
-                    {isSelf && (
-                      <span className="text-[8px] font-label-mono text-outline bg-surface-container-high px-1 py-0.5 rounded-full">Você</span>
-                    )}
-                    {peer.isSharing && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0 ml-auto" title="Transmitindo" />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-        <div className="relative">
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={handleKeyDown}
-            maxLength={CHAT_MAX_LENGTH}
-            rows={2}
-            placeholder="Manda uma mensagem…"
-            aria-label="Mensagem"
-            className="block w-full resize-none bg-surface-container/70 border border-[#1f222e] rounded-xl px-3 py-2 pr-10 text-[13px] text-on-surface placeholder:text-outline focus:border-primary/50 focus:outline-none transition-colors"
+        <div className="relative flex min-w-0">
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void sendCompressedImage(file);
+            }}
           />
-          <button
-            onClick={submit}
-            disabled={!trimmed || cooldown}
-            title="Enviar"
-            aria-label="Enviar mensagem"
-            className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg flex items-center justify-center bg-primary/15 text-primary border border-primary/30 hover:bg-primary/25 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[16px]">send</span>
-          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) sendFileAttachment(file);
+            }}
+          />
+          <div className="relative flex flex-1 min-w-0 min-h-[44px] items-center gap-3 px-3.5 py-2.5 rounded-xl border border-[#1f222e] bg-surface-container/70 focus-within:border-primary/50 transition-colors">
+            <div ref={attachMenuRef} className="relative flex shrink-0">
+              {attachMenuOpen ? (
+                <div
+                  className="absolute left-0 bottom-full mb-2 w-[min(100vw-2rem,15rem)] rounded-2xl border border-[#272a37] bg-[#18191c] shadow-2xl py-2 z-50"
+                  role="menu"
+                  aria-label="Anexos"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={attachBusy || cooldown}
+                    onClick={() => {
+                      setAttachMenuOpen(false);
+                      imageInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left text-[13px] text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[20px] text-on-surface-variant">image</span>
+                    Enviar foto
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={attachBusy || cooldown}
+                    onClick={() => {
+                      setAttachMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left text-[13px] text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[20px] text-on-surface-variant">upload_file</span>
+                    Enviar arquivo
+                  </button>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setAttachMenuOpen((open) => !open)}
+                disabled={attachBusy}
+                title="Anexar"
+                aria-label="Anexar"
+                aria-expanded={attachMenuOpen}
+                aria-haspopup="menu"
+                className={`w-8 h-8 flex items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-transparent border-0 ${
+                  attachMenuOpen
+                    ? 'text-primary'
+                    : 'text-outline hover:text-on-surface hover:bg-white/[0.05]'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[22px]">add</span>
+              </button>
+            </div>
+            <textarea
+              ref={messageInputRef}
+              value={draft}
+              onChange={(e) => onDraftChange(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onPaste={onPaste}
+              maxLength={CHAT_MAX_LENGTH}
+              rows={1}
+              placeholder="Manda uma mensagem..."
+              aria-label="Mensagem"
+              className="block flex-1 min-w-0 min-h-0 resize-none overflow-y-auto max-h-32 bg-transparent border-0 py-0 leading-6 text-sm text-on-surface placeholder:text-outline focus:outline-none"
+            />
+            <button
+              onClick={submit}
+              disabled={!trimmed || cooldown || attachBusy}
+              title="Enviar"
+              aria-label="Enviar mensagem"
+              className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center bg-transparent text-primary hover:bg-primary/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer border-0"
+            >
+              <span className="material-symbols-outlined text-[18px]">send</span>
+            </button>
+          </div>
         </div>
-        <div className="flex items-center justify-between gap-2 mt-1.5">
-          <span className="text-[10px] text-outline truncate">Enter envia · Shift+Enter quebra linha</span>
-          {showCounter && (
+        {showCounter && (
+          <div className="flex justify-end mt-1.5">
             <span
               className={`text-[10px] font-label-mono shrink-0 ${
                 remaining <= 50 ? 'text-error' : 'text-outline'
@@ -535,9 +663,36 @@ export default function ChatPanel({
             >
               {remaining}
             </span>
-          )}
-        </div>
+          </div>
+        )}
+        {attachError ? (
+          <p className="text-[10px] text-error mt-1">{attachError}</p>
+        ) : null}
       </div>
+
+      {lightboxSrc ? (
+        <div
+          className="absolute inset-0 z-[80] bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setLightboxSrc(null)}
+          role="dialog"
+          aria-label="Visualização da imagem"
+        >
+          <button
+            type="button"
+            className="absolute top-3 right-3 w-9 h-9 rounded-full bg-surface-container-high text-on-surface flex items-center justify-center cursor-pointer"
+            onClick={() => setLightboxSrc(null)}
+            aria-label="Fechar"
+          >
+            <span className="material-symbols-outlined text-[20px]">close</span>
+          </button>
+          <img
+            src={lightboxSrc}
+            alt="Imagem ampliada"
+            className="max-w-full max-h-full object-contain rounded-lg"
+            onClick={(event) => event.stopPropagation()}
+          />
+        </div>
+      ) : null}
     </aside>
   );
 }

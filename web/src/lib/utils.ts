@@ -152,3 +152,10 @@ export function getSignalingUrl(): string {
     signalingUrl: import.meta.env.VITE_SIGNALING_URL,
   });
 }
+
+/** Origin HTTP(S) do servidor de sinalização (prévia de links, OAuth, etc.). */
+export function getSignalingHttpOrigin(): string {
+  const wsUrl = new URL(getSignalingUrl());
+  wsUrl.protocol = wsUrl.protocol === 'wss:' ? 'https:' : 'http:';
+  return wsUrl.origin;
+}

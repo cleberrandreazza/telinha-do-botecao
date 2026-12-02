@@ -1,7 +1,9 @@
-//! Thumbnails JPEG leves (80×45) para `stream-preview` no WebSocket da sala.
+//! Thumbnails JPEG (320×180) para `stream-preview` no WebSocket da sala e evento Tauri.
 
 use std::collections::HashSet;
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -9,8 +11,10 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageBuffer, Rgba, RgbaImage};
 use serde_json::{json, Value};
 
-const PREVIEW_W: u32 = 80;
-const PREVIEW_H: u32 = 45;
+use super::STOP;
+
+const PREVIEW_W: u32 = 320;
+const PREVIEW_H: u32 = 180;
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(30);
 const PREVIEW_INITIAL_DELAY: Duration = Duration::from_secs(1);
 const JPEG_QUALITY: u8 = 45;
@@ -22,37 +26,43 @@ struct PreviewAudience {
 }
 
 impl PreviewAudience {
+    /// Preview na sala independente de espectadores WebRTC (`viewer == false`).
     fn capture_needed(&self) -> bool {
-        if self.my_id.is_empty() {
-            return false;
-        }
-        for peer in &self.room_peers {
-            if peer == &self.my_id {
-                continue;
-            }
-            if !self.watching.contains(peer) {
-                return true;
-            }
-        }
-        false
+        !self.my_id.is_empty()
     }
 }
 
 struct PreviewRuntime {
     last_sent: Option<Instant>,
     pending: Option<String>,
+    /// Último JPEG gerado; reutilizado no burst quando um peer entra no meio do ciclo.
+    last_preview_json: Option<String>,
     audience: PreviewAudience,
     stream_started: Option<Instant>,
     burst_requested: bool,
 }
 
+struct PreviewFrameJob {
+    raw: Vec<u8>,
+    width: u32,
+    height: u32,
+    row_pitch: usize,
+}
+
+struct PreviewWorker {
+    tx: SyncSender<PreviewFrameJob>,
+    _handle: JoinHandle<()>,
+}
+
 static RUNTIME: OnceLock<Mutex<PreviewRuntime>> = OnceLock::new();
+static WORKER: OnceLock<Mutex<Option<PreviewWorker>>> = OnceLock::new();
 
 fn runtime_mut<R>(f: impl FnOnce(&mut PreviewRuntime) -> R) -> R {
     let lock = RUNTIME.get_or_init(|| {
         Mutex::new(PreviewRuntime {
             last_sent: None,
             pending: None,
+            last_preview_json: None,
             audience: PreviewAudience {
                 my_id: String::new(),
                 room_peers: HashSet::new(),
@@ -87,6 +97,70 @@ fn preview_send_allowed(
     false
 }
 
+fn store_preview_body(body: &str, apply_timing: bool) {
+    runtime_mut(|rt| {
+        // Guarda sempre: o burst em peer-joined pode vir antes do room-joined preencher my_id.
+        rt.last_preview_json = Some(body.to_string());
+        if !rt.audience.capture_needed() {
+            return;
+        }
+        if !apply_timing {
+            return;
+        }
+        let now = Instant::now();
+        if !preview_send_allowed(rt.burst_requested, rt.last_sent, rt.stream_started, now) {
+            return;
+        }
+        rt.pending = Some(body.to_string());
+        rt.last_sent = Some(now);
+        rt.burst_requested = false;
+    });
+}
+
+fn build_preview_json(raw: &[u8], width: u32, height: u32, row_pitch: usize) -> Option<String> {
+    let rgba = bgra_to_rgba(raw, width, height, row_pitch)?;
+    let data_url = jpeg_data_url(rgba)?;
+    Some(
+        json!({
+            "type": "stream-preview",
+            "dataUrl": data_url,
+            "width": PREVIEW_W,
+            "height": PREVIEW_H,
+            "fps": Value::Null,
+        })
+        .to_string(),
+    )
+}
+
+fn preview_worker_loop(rx: Receiver<PreviewFrameJob>) {
+    while let Ok(job) = rx.recv() {
+        if STOP.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        let Some(body) = build_preview_json(&job.raw, job.width, job.height, job.row_pitch) else {
+            continue;
+        };
+        store_preview_body(&body, true);
+    }
+}
+
+fn ensure_preview_worker() -> SyncSender<PreviewFrameJob> {
+    let mut slot = WORKER.get_or_init(|| Mutex::new(None)).lock().expect("preview-worker");
+    if let Some(worker) = slot.as_ref() {
+        return worker.tx.clone();
+    }
+    let (tx, rx) = mpsc::sync_channel::<PreviewFrameJob>(1);
+    let handle = thread::Builder::new()
+        .name("native-preview".into())
+        .spawn(move || preview_worker_loop(rx))
+        .expect("native-preview thread");
+    *slot = Some(PreviewWorker {
+        tx: tx.clone(),
+        _handle: handle,
+    });
+    tx
+}
+
 pub fn reset_audience() {
     runtime_mut(|rt| {
         rt.audience = PreviewAudience {
@@ -95,6 +169,7 @@ pub fn reset_audience() {
             watching: HashSet::new(),
         };
         rt.pending = None;
+        rt.last_preview_json = None;
         rt.last_sent = None;
         rt.stream_started = None;
         rt.burst_requested = false;
@@ -136,6 +211,12 @@ pub fn remove_room_peer(peer_id: &str) {
     });
 }
 
+pub fn unmark_peer_watching(peer_id: &str) {
+    runtime_mut(|rt| {
+        rt.audience.watching.remove(peer_id);
+    });
+}
+
 pub fn mark_peer_watching(peer_id: &str) {
     runtime_mut(|rt| {
         rt.audience.watching.insert(peer_id.to_string());
@@ -167,6 +248,7 @@ pub fn apply_signal_message(text: &str) {
                 .unwrap_or_default();
             set_room_peers(my_id, &peers);
             request_preview_burst();
+            flush_burst_from_last_frame();
         }
         "peer-joined" => {
             let Some(peer) = value
@@ -179,13 +261,30 @@ pub fn apply_signal_message(text: &str) {
                 return;
             };
             add_room_peer(peer);
-            request_preview_burst();
+            runtime_mut(|rt| {
+                rt.burst_requested = true;
+                if rt.last_preview_json.is_none() {
+                    rt.last_sent = None;
+                }
+            });
+            flush_burst_from_last_frame();
         }
         "peer-left" => {
             let Some(peer) = value.get("peerId").and_then(Value::as_str) else {
                 return;
             };
             remove_room_peer(peer);
+        }
+        "stop-watching" => {
+            let Some(from) = value
+                .get("from")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                return;
+            };
+            unmark_peer_watching(from);
         }
         "stream-requested" => {
             let Some(from) = value
@@ -242,32 +341,36 @@ fn jpeg_data_url(image: RgbaImage) -> Option<String> {
     Some(format!("data:image/jpeg;base64,{encoded}"))
 }
 
-/// Registra quadro BGRA bruto; envia um preview logo após 1 s, em burst (peer entrou) ou a cada 30 s.
+/// Enfileira o quadro BGRA para JPEG em thread dedicada (não bloqueia encode/WGC).
 pub fn note_bgra_frame(raw: &[u8], width: u32, height: u32, row_pitch: usize) {
+    if !runtime_mut(|rt| rt.audience.capture_needed()) {
+        return;
+    }
+    let job = PreviewFrameJob {
+        raw: raw.to_vec(),
+        width,
+        height,
+        row_pitch,
+    };
+    let tx = ensure_preview_worker();
+    match tx.try_send(job) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => {}
+        Err(TrySendError::Disconnected(_)) => {}
+    }
+}
+
+/// Dispara `stream-preview` com o último quadro capturado quando `peer-joined` pede burst.
+pub fn flush_burst_from_last_frame() {
     runtime_mut(|rt| {
-        if !rt.audience.capture_needed() {
+        if !rt.burst_requested || !rt.audience.capture_needed() {
             return;
         }
-        let now = Instant::now();
-        if !preview_send_allowed(rt.burst_requested, rt.last_sent, rt.stream_started, now) {
-            return;
-        }
-        let Some(rgba) = bgra_to_rgba(raw, width, height, row_pitch) else {
+        let Some(body) = rt.last_preview_json.clone() else {
             return;
         };
-        let Some(data_url) = jpeg_data_url(rgba) else {
-            return;
-        };
-        let body = json!({
-            "type": "stream-preview",
-            "dataUrl": data_url,
-            "width": PREVIEW_W,
-            "height": PREVIEW_H,
-            "fps": Value::Null,
-        })
-        .to_string();
         rt.pending = Some(body);
-        rt.last_sent = Some(now);
+        rt.last_sent = Some(Instant::now());
         rt.burst_requested = false;
     });
 }

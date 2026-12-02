@@ -14,10 +14,11 @@ export function isCompatibleFallback(message: string): boolean {
   return message.toLowerCase().includes(COMPATIBLE_PREFIX);
 }
 
-/** Pedido, entrada, answer e ICE de quem assiste a live nativa. Quem o app assiste, e o relay, ficam no navegador. */
+/** Pedido, entrada/saída, answer e ICE de quem assiste a live nativa. Quem o app assiste, e o relay, ficam no navegador. */
 export function isNativeHostSignal(msg: { type: string; purpose?: string; linkRole?: string }): boolean {
   if (
     msg.type === 'stream-requested'
+    || msg.type === 'stop-watching'
     || msg.type === 'peer-left'
     || msg.type === 'peer-joined'
     || msg.type === 'room-joined'

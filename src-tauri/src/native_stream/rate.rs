@@ -4,7 +4,7 @@
 //! bitrate (`reconfig_encoder` em `libavcodec/nvenc.c`), então a troca é rara de
 //! propósito. Com vários espectadores a estimativa oscila e o limitante alterna: a
 //! política suaviza cada estimativa (EMA de ~3 s), sobe no máximo a cada 10 s
-//! (3 s com o Media Foundation, cuja troca não solta IDR) até 85% do mínimo
+//! (3 s com o Media Foundation, cuja troca não solta IDR) até 90% do mínimo
 //! suavizado, e só cai se o mínimo cru ficar abaixo de 70% por 2 s, ou com perda
 //! > 2%, ou com RTT 50 ms acima do piso desde a última troca.
 
@@ -12,9 +12,9 @@ use std::time::Duration;
 
 /// Bitrate da abertura do encoder e de cada espectador novo. Também é a
 /// estimativa inicial do str0m.
-pub const START_BPS: i64 = 4_000_000;
+pub const START_BPS: i64 = 6_000_000;
 pub const MIN_BPS: i64 = 2_000_000;
-pub const MAX_BPS: i64 = 10_000_000;
+pub const MAX_BPS: i64 = 14_000_000;
 
 /// Folga somada ao bitrate do Opus para os cabeçalhos RTP e SRTP. É uma aproximação, não
 /// uma medida: 50 pacotes por segundo.
@@ -28,7 +28,7 @@ pub const RISE_INTERVAL: Duration = Duration::from_secs(10);
 /// A troca não solta IDR.
 pub const RISE_INTERVAL_MF: Duration = Duration::from_secs(3);
 /// A subida vai no máximo a esta fração do mínimo suavizado.
-pub const RISE_FRACTION: f64 = 0.85;
+pub const RISE_FRACTION: f64 = 0.90;
 /// Queda por razão: mínimo cru abaixo desta fração do bitrate aplicado.
 pub const DROP_RATIO: f64 = 0.70;
 /// Quanto tempo o mínimo cru precisa ficar abaixo de `DROP_RATIO` para cair.
@@ -136,7 +136,7 @@ pub fn ema_step(previous: Option<f64>, sample: f64, dt: Duration) -> f64 {
     alpha * sample + (1.0 - alpha) * previous
 }
 
-/// Alvo de uma subida: 85% do mínimo suavizado, preso em 2–10 Mbps.
+/// Alvo de uma subida: 90% do mínimo suavizado, preso em 2–14 Mbps.
 pub fn rise_target(smoothed_min_bps: i64) -> i64 {
     clamp_target(((smoothed_min_bps as f64) * RISE_FRACTION).round() as i64)
 }
@@ -241,9 +241,9 @@ mod tests {
     }
 
     #[test]
-    fn rise_waits_ten_seconds_and_caps_at_eighty_five_percent() {
+    fn rise_waits_ten_seconds_and_caps_at_ninety_percent() {
         let base = Decision {
-            applied_bps: 4 * MBPS,
+            applied_bps: 6 * MBPS,
             since_change: secs(9.9),
             below_for: None,
             raw_min_bps: 8 * MBPS,
@@ -261,11 +261,11 @@ mod tests {
             }),
             Some(Change::Rise(rise_target(8 * MBPS)))
         );
-        assert_eq!(rise_target(8 * MBPS), 6_800_000);
+        assert_eq!(rise_target(8 * MBPS), 7_200_000);
         // Já no teto da fração: não sobe.
         assert_eq!(
             decide(Decision {
-                applied_bps: 6_800_000,
+                applied_bps: 7_200_000,
                 since_change: secs(60.0),
                 ..base
             }),
@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn estimate_is_clamped_between_two_and_ten() {
+    fn estimate_is_clamped_between_two_and_fourteen() {
         assert_eq!(clamp_target(50 * MBPS), MAX_BPS);
         assert_eq!(clamp_target(500_000), MIN_BPS);
         assert_eq!(
@@ -394,13 +394,13 @@ mod tests {
             None
         );
         assert!(!meaningful_change(4 * MBPS, 4_500_000));
-        assert!(meaningful_change(4 * MBPS, 6_800_000));
+        assert!(meaningful_change(6 * MBPS, 7_200_000));
     }
 
     #[test]
     fn the_first_rise_of_a_room_does_not_wait_ten_seconds() {
         let base = Decision {
-            applied_bps: 4 * MBPS,
+            applied_bps: 6 * MBPS,
             since_change: secs(0.0),
             below_for: None,
             raw_min_bps: 8 * MBPS,
@@ -446,15 +446,15 @@ mod tests {
             }),
             Some(Change::Rise(rise_target(8 * MBPS)))
         );
-        // 85% de 5,176 Mbps fica acima dos 4 em uso e abaixo do piso de 15%.
-        let small = rise_target(5_176_000);
+        // 90% de 5,1 Mbps fica acima dos 4 em uso e abaixo do piso de 15%.
+        let small = rise_target(5_100_000);
         assert!(small > 4 * MBPS);
         assert!(!meaningful_change(4 * MBPS, small));
         assert_eq!(
             decide(Decision {
                 since_change: secs(3.0),
-                raw_min_bps: 5_176_000,
-                smoothed_min_bps: 5_176_000,
+                raw_min_bps: 5_100_000,
+                smoothed_min_bps: 5_100_000,
                 ..base
             }),
             None
@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn send_ceiling_is_ninety_percent_and_a_stuck_queue_needs_a_real_deficit() {
         assert_eq!(send_ceiling(7_500_000), 6_750_000);
-        assert_eq!(send_ceiling(12 * MBPS), MAX_BPS);
+        assert_eq!(send_ceiling(16 * MBPS), MAX_BPS);
         assert_eq!(send_ceiling(1_000_000), MIN_BPS);
         assert_eq!(queue_delay_ms(168_750, 7_500_000), Some(180));
         assert!(queue_is_stuck(301, 9_500_000, 7_500_000));
@@ -475,11 +475,11 @@ mod tests {
 
     #[test]
     fn fixed_mbps_stays_inside_the_adaptive_range() {
-        assert_eq!(parse_fixed_mbps("4"), Ok(4 * MBPS));
+        assert_eq!(parse_fixed_mbps("6"), Ok(START_BPS));
         assert_eq!(parse_fixed_mbps("2"), Ok(MIN_BPS));
-        assert_eq!(parse_fixed_mbps("10"), Ok(MAX_BPS));
+        assert_eq!(parse_fixed_mbps("14"), Ok(MAX_BPS));
         assert!(parse_fixed_mbps("1").is_err());
-        assert!(parse_fixed_mbps("11").is_err());
+        assert!(parse_fixed_mbps("15").is_err());
         assert!(parse_fixed_mbps("x").is_err());
     }
 }

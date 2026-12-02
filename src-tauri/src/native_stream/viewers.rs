@@ -77,6 +77,9 @@ pub struct ViewerEstimate {
     pub in_policy: bool,
 }
 
+/// RTT acima do piso + limite precisa persistir esse tempo antes de derrubar o encoder.
+const RTT_DROP_HOLD: Duration = Duration::from_secs(2);
+
 /// Quem entrou com a sala ocupada fica fora do mínimo e da largada nos primeiros 3 s.
 /// Perda acima de 2% antecipa a entrada. Quem abriu a sala (`late_join` falso) entra já.
 pub fn in_rate_policy(late_join: bool, connected_for: Duration, loss: Option<f32>) -> bool {
@@ -121,6 +124,8 @@ pub struct RateGovernor {
     emas: Vec<(ViewerId, EmaState)>,
     /// Desde quando o mínimo cru está abaixo de 70% do aplicado.
     below_since: Option<Instant>,
+    /// RTT acima do piso + limite; a queda por `"rtt"` só vale após persistir 2 s.
+    rtt_high_since: Option<Instant>,
     /// Menor RTT visto desde a última troca (ou desde o início).
     rtt_floor: Option<Duration>,
     changes: u64,
@@ -149,6 +154,7 @@ impl RateGovernor {
             limiting: None,
             emas: Vec::new(),
             below_since: None,
+            rtt_high_since: None,
             rtt_floor: None,
             changes: 0,
             rises: 0,
@@ -188,6 +194,18 @@ impl RateGovernor {
         }
     }
 
+    /// Espectador saiu: tira o EMA e solta teto/limitante que era só dele.
+    pub fn remove_viewer(&mut self, id: ViewerId) {
+        self.emas.retain(|(viewer_id, _)| *viewer_id != id);
+        if self.ceiling_pipe.is_some_and(|(pipe_id, _)| pipe_id == id) || self.limiting == Some(id) {
+            self.send_ceiling = None;
+            self.ceiling_until = None;
+            self.ceiling_pipe = None;
+            self.limiting = None;
+            self.rtt_high_since = None;
+        }
+    }
+
     /// Primeiro espectador depois de a sala ficar vazia: volta ao bitrate inicial (ou ao
     /// fixo) e a política conta daqui. Devolve o bitrate antigo, se mudou.
     pub fn restart(&mut self, now: Instant) -> Option<i64> {
@@ -198,6 +216,7 @@ impl RateGovernor {
         self.limiting = None;
         self.emas.clear();
         self.below_since = None;
+        self.rtt_high_since = None;
         self.rtt_floor = None;
         self.changes = 0;
         self.rises = 0;
@@ -226,6 +245,7 @@ impl RateGovernor {
         self.applied_bps = next;
         self.last_change = now;
         self.below_since = None;
+        self.rtt_high_since = None;
         self.rtt_floor = None;
         self.changes += 1;
         self.limiting = Some(limiting);
@@ -264,6 +284,7 @@ impl RateGovernor {
         self.applied_bps = ceiling;
         self.last_change = now;
         self.below_since = None;
+        self.rtt_high_since = None;
         self.rtt_floor = None;
         self.changes += 1;
         self.limiting = Some(limiting);
@@ -328,6 +349,7 @@ impl RateGovernor {
         self.applied_bps = bps;
         self.last_change = now;
         self.below_since = None;
+        self.rtt_high_since = None;
         self.rtt_floor = None;
         self.changes += 1;
         if reason == "subida" {
@@ -414,6 +436,15 @@ impl RateGovernor {
         }
         self.emas.retain(|(id, _)| alive.contains(id));
 
+        if rtt_high {
+            self.rtt_high_since.get_or_insert(now);
+        } else {
+            self.rtt_high_since = None;
+        }
+        let rtt_high_sustained = self
+            .rtt_high_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= RTT_DROP_HOLD);
+
         let Some((raw_id, raw_video, raw_estimate)) = raw_min else {
             self.limiting = self.ceiling_pipe.map(|(id, _)| id);
             self.below_since = None;
@@ -441,7 +472,7 @@ impl RateGovernor {
             raw_min_bps: raw_video,
             smoothed_min_bps: smooth_video,
             loss_high,
-            rtt_high,
+            rtt_high: rtt_high_sustained,
             early_rise: self.rises == 0
                 && now.saturating_duration_since(self.rate_since) < rate::WARMUP,
             rise_interval: self.rise_interval,
@@ -749,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_viewer_after_an_empty_room_starts_again_at_4mbps() {
+    fn the_first_viewer_after_an_empty_room_starts_again_at_start_bps() {
         let start = Instant::now();
         let mut governor = RateGovernor::new(start, None);
         governor.update(&[viewer(1, Some(9 * MBPS), 0)], at(start, 100));
@@ -773,14 +804,14 @@ mod tests {
         let start = Instant::now();
         let mut governor = RateGovernor::new(start, None);
         let mut changes = 0u64;
-        let mut last_change_at = start;
+        let mut last_change_at = start - rate::RISE_INTERVAL;
         // Três espectadores em torno de 5 Mbps ±30%, a cada 200 ms, por 60 s.
         for step in 0..300 {
             let now = at(start, step * 200);
             let phase = (step % 10) as f64 / 10.0;
             let wave = |offset: f64| {
                 let t = (phase + offset) * std::f64::consts::TAU;
-                (5.0 * MBPS as f64) * (1.0 + 0.30 * t.sin())
+                (8.0 * MBPS as f64) * (1.0 + 0.30 * t.sin())
             };
             let viewers = [
                 viewer(1, Some(wave(0.0).round() as i64), 0),
@@ -788,15 +819,15 @@ mod tests {
                 viewer(3, Some(wave(0.66).round() as i64), 0),
             ];
             if let Some(decision) = governor.update(&viewers, now) {
-                changes += 1;
-                assert!(
-                    now.saturating_duration_since(last_change_at) >= rate::RISE_INTERVAL
-                        || decision.reason != "subida",
-                    "duas subidas em menos de 10 s em {now:?}",
-                );
                 if decision.reason == "subida" {
-                    last_change_at = now;
+                    assert!(
+                        now.saturating_duration_since(last_change_at) >= rate::RISE_INTERVAL,
+                        "duas subidas em menos de 10 s: {:?}ms desde a anterior",
+                        now.saturating_duration_since(last_change_at).as_millis(),
+                    );
                 }
+                changes += 1;
+                last_change_at = now;
             }
         }
         // No máximo uma troca a cada 10 s: 60 s → ≤ 6. A oscilação não deve disparar queda.

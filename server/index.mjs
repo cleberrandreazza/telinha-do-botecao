@@ -44,6 +44,8 @@ import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { restoreVoiceRoom } from './discord-rooms.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
+import { handleLinkPreviewRequest } from './link-preview.mjs';
+import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
 
 // ── Config ──────────────────────────────────────────────
 const PORT = parseInt(process.env.PORT || '4000', 10);
@@ -88,6 +90,8 @@ const CHAT_CLIENT_ID_MAX_LENGTH = 64; // tamanho máximo do clientId vindo do cl
 const PRESENCE_NOTICE_GRACE_MS = parseInt(process.env.PRESENCE_NOTICE_GRACE_MS || '0', 10);
 /** JPEG em data URL: evita payloads enormes no WebSocket. */
 const STREAM_PREVIEW_MAX_BYTES = 256 * 1024;
+/** Foto do chat (data URL) pode passar de 64 KB — limite separado no WS. */
+const CHAT_WS_MAX_PAYLOAD = 512 * 1024;
 
 function previewSpeaker(peer, room) {
   if (peer.encoder && peer.encoderHostId) {
@@ -360,6 +364,10 @@ const httpServer = createServer(async (req, res) => {
   if (discordOAuth && await discordOAuth.handle(req, res)) return;
   // health check
   const requestPath = (req.url || '').split('?')[0];
+  if (requestPath === '/api/link-preview') {
+    await handleLinkPreviewRequest(req, res);
+    return;
+  }
   if (requestPath === '/stats' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ ...presenceSnapshot(), activeRooms: activeRoomCount() }));
@@ -379,9 +387,8 @@ const httpServer = createServer(async (req, res) => {
 });
 
 // ── WebSocket server ────────────────────────────────────
-// maxPayload: 64 KB — o suficiente para SDP e candidatos de ICE, e o bastante
-// para o servidor não carregar uma mensagem gigante.
-const wss = new WebSocketServer({ server: httpServer, maxPayload: 64 * 1024 });
+// maxPayload: SDP e ICE cabem em poucos KB; o teto maior permite foto do chat.
+const wss = new WebSocketServer({ server: httpServer, maxPayload: CHAT_WS_MAX_PAYLOAD });
 
 wss.on('connection', (ws) => {
   if (peers.size >= MAX_CONNECTIONS) {
@@ -676,7 +683,9 @@ wss.on('connection', (ws) => {
         if (!room) return;
 
         const text = sanitizeChatText(msg.text);
-        if (!text) return;
+        const imageDataUrl = readChatImageDataUrl(msg.imageDataUrl);
+        const attachment = readChatFileAttachment(msg.attachment);
+        if (!text && !imageDataUrl && !attachment) return;
         if (!Array.isArray(room.history)) room.history = [];
 
         const now = Date.now();
@@ -704,6 +713,8 @@ wss.on('connection', (ws) => {
           ts: now,
           clientId: clientId || null,
           ...(peer.avatarUrl ? { avatarUrl: peer.avatarUrl } : {}),
+          ...(imageDataUrl ? { imageDataUrl } : {}),
+          ...(attachment ? { attachment } : {}),
         };
 
         // guarda no histórico da sala (últimas 50)
@@ -721,6 +732,8 @@ wss.on('connection', (ws) => {
         };
         if (entry.clientId) payload.clientId = entry.clientId;
         if (entry.avatarUrl) payload.avatarUrl = entry.avatarUrl;
+        if (entry.imageDataUrl) payload.imageDataUrl = entry.imageDataUrl;
+        if (entry.attachment) payload.attachment = entry.attachment;
         broadcast(room, payload);
         break;
       }
@@ -780,6 +793,17 @@ wss.on('connection', (ws) => {
         if (!sharer) return;
         const dest = encoderFor(room.peers, sharer.id) || sharer;
         send(dest.ws, { type: 'stream-requested', from: peer.id, nickname: peer.nickname });
+        break;
+      }
+
+      case 'stop-watching': {
+        if (!peer.roomCode || !msg.sharerId) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const sharer = room.peers.get(msg.sharerId);
+        if (!sharer) return;
+        const dest = encoderFor(room.peers, sharer.id) || sharer;
+        send(dest.ws, { type: 'stop-watching', from: peer.id });
         break;
       }
 

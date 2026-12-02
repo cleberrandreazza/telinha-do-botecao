@@ -15,6 +15,7 @@ import {
 import type {
   AppScreen,
   ChatMessage,
+  ChatOutgoing,
   ClientMessage,
   GridMode,
   PeerInfo,
@@ -23,6 +24,7 @@ import type {
   ServerMessage,
 } from './lib/types';
 import { sanitizeChatText, isOwnMessage } from './lib/chat';
+import { triggerBlobDownload } from './lib/chatFileProtocol';
 import { installAudioUnlock, playSound, setSoundsEnabled } from './lib/sounds';
 import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
@@ -196,18 +198,44 @@ function appendChat(list: ChatMessage[], entry: ChatMessage): ChatMessage[] {
  * relógio do servidor divergir do nosso, cai para from + text dentro da
  * tolerância (o servidor pode estar em outro fuso/relógio).
  */
+function chatEchoFingerprint(message: Pick<ChatMessage, 'text' | 'imageDataUrl' | 'attachment'>): string {
+  const imageKey = message.imageDataUrl ? `img:${message.imageDataUrl.length}` : '';
+  const fileKey = message.attachment?.fileId ?? '';
+  return `${message.text}::${imageKey}::${fileKey}`;
+}
+
 function findOptimisticIndex(list: ChatMessage[], incoming: ChatMessage): number {
+  const incomingKey = chatEchoFingerprint(incoming);
   const exact = list.findIndex(
-    (m) => m.pending && m.from === incoming.from && m.ts === incoming.ts && m.text === incoming.text
+    (m) => m.pending && m.from === incoming.from && m.ts === incoming.ts && chatEchoFingerprint(m) === incomingKey
   );
   if (exact !== -1) return exact;
   return list.findIndex(
     (m) =>
       m.pending &&
       m.from === incoming.from &&
-      m.text === incoming.text &&
+      chatEchoFingerprint(m) === incomingKey &&
       Math.abs(m.ts - incoming.ts) <= CHAT_ECHO_TOLERANCE_MS
   );
+}
+
+function buildChatSignalPayload(payload: ChatOutgoing, clientId: string): ClientMessage | null {
+  const text = sanitizeChatText(payload.kind === 'text' ? payload.text : payload.text);
+  if (payload.kind === 'text') {
+    if (!text) return null;
+    return { type: 'chat-message', text, clientId };
+  }
+  if (payload.kind === 'image') {
+    if (!payload.imageDataUrl) return null;
+    return { type: 'chat-message', text, imageDataUrl: payload.imageDataUrl, clientId };
+  }
+  if (!text && !payload.attachment) return null;
+  return {
+    type: 'chat-message',
+    text,
+    clientId,
+    attachment: payload.attachment,
+  };
 }
 
 /** Cancela o timer de "sem eco do servidor" de uma mensagem otimista. */
@@ -369,6 +397,7 @@ export default function App() {
   const localChatIdRef = useRef(0);
   /** Timers de "sem eco do servidor" das mensagens otimistas. */
   const chatPendingTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingChatFilesRef = useRef<Map<string, File>>(new Map());
   /** Espelho da lista de chat (para casar o eco do servidor fora do setState). */
   const chatMessagesRef = useRef<ChatMessage[]>([]);
   /** Espelho da resolução atual (para reverter a troca em caso de falha). */
@@ -426,10 +455,8 @@ export default function App() {
     // Encontra o nickname do peer
     const peer = peersRef.current.find(p => p.id === info.peerId);
     info.nickname = peer?.nickname || 'Desconhecido';
-
-    setStreams(prev => {
-      // Remove stream anterior do mesmo peer se existir
-      const filtered = prev.filter(s => s.peerId !== info.peerId);
+    setStreams((prev) => {
+      const filtered = prev.filter((s) => s.peerId !== info.peerId);
       return [...filtered, info];
     });
   }, []);
@@ -461,12 +488,13 @@ export default function App() {
     applyGridForSharers(peersRef.current, myPeerIdRef.current);
   }, [isSharing, applyGridForSharers]);
 
-  // ── Pedir a live de um peer (sem limite fixo no palco) ──
+  const reconnectReceiverStream = useCallback((peerId: string) => {
+    rtcRef.current?.reconnectReceiver(peerId);
+  }, []);
+
   const handleRequestStream = useCallback((peerId: string) => {
     if (!peerId || peerId === myPeerIdRef.current) return;
     const requested = requestedSharersRef.current;
-    if (streamsRef.current.some((stream) => stream.peerId === peerId)) return;
-    if (requested.has(peerId)) return;
     // Pedido explícito: o usuário quer assistir de novo.
     unwatchedRef.current.delete(peerId);
     setStreamLimitNotice(null);
@@ -504,13 +532,9 @@ export default function App() {
     setStreamLimitNotice(null);
   }, []);
 
-  /** Mantém no WebRTC só os receptores das lives abertas no palco. */
-  const handleSyncWatchList = useCallback((peerIds: string[]) => {
-    rtcRef.current?.syncViewerPeers(peerIds);
-  }, []);
-
   // ── Handler de mensagens do servidor ──
   const handleSignalMessage = useCallback((msg: ServerMessage) => {
+    // Host nativo: repassa offer/answer/ICE, peers e pedidos de stream ao Rust (app_bridge).
     if (nativeActiveRef.current && isNativeHostSignal(msg)) {
       void invoke('push_native_signal', { message: JSON.stringify(msg) });
     }
@@ -718,6 +742,8 @@ export default function App() {
           ts: msg.ts,
           clientId: msg.clientId,
           avatarUrl: peerAvatarSrc(msg.avatarUrl),
+          imageDataUrl: msg.imageDataUrl,
+          attachment: msg.attachment,
         };
         // O broadcast não devolve `id`: a mensagem otimista é casada por
         // from + ts + text e substituída pelo eco do servidor. O casamento é
@@ -1397,12 +1423,28 @@ export default function App() {
     }
     nativeActiveRef.current = true;
     signalRef.current?.send({ type: 'start-sharing' });
+    void invoke('push_native_signal', {
+      message: JSON.stringify({
+        type: 'room-joined',
+        code: roomCode,
+        peerId: myPeerIdRef.current,
+        peers: peersRef.current
+          .filter((p) => p.id !== myPeerIdRef.current)
+          .map((p) => ({
+            id: p.id,
+            nickname: p.nickname,
+            isSharing: p.isSharing === true,
+            isDesktop: p.isDesktop === true,
+          })),
+      }),
+    });
     for (const id of peerIdsToOffer(peersRef.current, myPeerIdRef.current)) {
       const peer = peersRef.current.find((item) => item.id === id);
       void invoke('push_native_signal', {
         message: JSON.stringify({
-          type: 'peer-joined',
-          peer: { id, nickname: peer?.nickname ?? '', isDesktop: peer?.isDesktop === true },
+          type: 'stream-requested',
+          from: id,
+          nickname: peer?.nickname ?? '',
         }),
       });
     }
@@ -1479,28 +1521,30 @@ export default function App() {
   }, []);
 
   const handleSendChat = useCallback(
-    (text: string) => {
-      const clean = sanitizeChatText(text);
-      if (!clean) return;
+    (payload: ChatOutgoing) => {
+      const signalPayload = buildChatSignalPayload(payload, myClientIdRef.current);
+      if (!signalPayload) return;
+
+      if (payload.kind === 'file') {
+        pendingChatFilesRef.current.set(payload.attachment.fileId, payload.file);
+        rtcRef.current?.registerChatFile(payload.attachment.fileId, payload.file);
+      }
+
       const entry: ChatMessage = {
         id: `local-${++localChatIdRef.current}`,
         from: myPeerIdRef.current,
         nickname: nickRef.current,
-        text: clean,
+        text: sanitizeChatText(payload.kind === 'text' ? payload.text : payload.text),
         ts: Date.now(),
         clientId: myClientIdRef.current,
         pending: true,
+        ...(payload.kind === 'image' ? { imageDataUrl: payload.imageDataUrl } : {}),
+        ...(payload.kind === 'file' ? { attachment: payload.attachment } : {}),
       };
       setChatMessages((prev) => appendChat(prev, entry));
       if (signalRef.current) {
-        signalRef.current.send({
-          type: 'chat-message',
-          text: clean,
-          clientId: myClientIdRef.current,
-        });
+        signalRef.current.send(signalPayload);
       } else if (isMockMode()) {
-        // No mock não existe servidor: simulamos o eco para a mensagem
-        // otimista ser reconciliada (igual acontece na sala real).
         simulateMockChatEcho(entry, (echo) => handleSignalMessage(echo));
       }
       scheduleChatPending(entry.id);
@@ -1508,30 +1552,81 @@ export default function App() {
     [handleSignalMessage, scheduleChatPending]
   );
 
+  const handleDownloadChatFile = useCallback(
+    async (message: ChatMessage) => {
+      const attachment = message.attachment;
+      if (!attachment) return;
+
+      const me = {
+        clientId: myClientIdRef.current,
+        peerId: myPeerIdRef.current,
+        nickname: nickRef.current,
+      };
+      if (isOwnMessage(message, me)) {
+        const owned = pendingChatFilesRef.current.get(attachment.fileId);
+        if (owned) {
+          triggerBlobDownload(attachment.name, owned);
+        }
+        return;
+      }
+
+      const rtc = rtcRef.current;
+      if (!rtc) return;
+
+      const updateMessage = (patch: Partial<ChatMessage>) => {
+        setChatMessages((prev) => prev.map((item) => (item.id === message.id ? { ...item, ...patch } : item)));
+      };
+
+      updateMessage({ downloadActive: true, downloadProgress: 0, downloadError: undefined });
+      try {
+        const blob = await rtc.downloadChatFile(
+          message.from,
+          attachment,
+          (pct) => updateMessage({ downloadProgress: pct }),
+        );
+        triggerBlobDownload(attachment.name, blob);
+        updateMessage({ downloadActive: false, downloadProgress: 100 });
+      } catch (error) {
+        const err = error instanceof Error ? error.message : 'Falha no download';
+        updateMessage({ downloadActive: false, downloadError: err });
+      }
+    },
+    [],
+  );
+
   /** Reenvia uma mensagem que ficou sem o eco do servidor. */
   const handleRetryChat = useCallback(
     (message: ChatMessage) => {
-      const clean = sanitizeChatText(message.text);
-      if (!clean) return;
+      let payload: ChatOutgoing | null = null;
+      if (message.imageDataUrl) {
+        payload = { kind: 'image', text: message.text, imageDataUrl: message.imageDataUrl };
+      } else if (message.attachment) {
+        const file = pendingChatFilesRef.current.get(message.attachment.fileId);
+        if (file) payload = { kind: 'file', text: message.text, attachment: message.attachment, file };
+      } else {
+        const clean = sanitizeChatText(message.text);
+        if (!clean) return;
+        payload = { kind: 'text', text: clean };
+      }
+      if (!payload) return;
       const entry: ChatMessage = {
         id: `local-${++localChatIdRef.current}`,
         from: myPeerIdRef.current,
         nickname: nickRef.current,
-        text: clean,
+        text: sanitizeChatText(message.text),
         ts: Date.now(),
         clientId: myClientIdRef.current,
         pending: true,
+        ...(message.imageDataUrl ? { imageDataUrl: message.imageDataUrl } : {}),
+        ...(message.attachment ? { attachment: message.attachment } : {}),
       };
       setChatMessages((prev) => {
         const without = prev.filter((m) => m.id !== message.id);
         return appendChat(without, entry);
       });
-      if (signalRef.current) {
-        signalRef.current.send({
-          type: 'chat-message',
-          text: clean,
-          clientId: myClientIdRef.current,
-        });
+      const signalPayload = buildChatSignalPayload(payload, myClientIdRef.current);
+      if (signalRef.current && signalPayload) {
+        signalRef.current.send(signalPayload);
       } else if (isMockMode()) {
         simulateMockChatEcho(entry, (echo) => handleSignalMessage(echo));
       }
@@ -1560,6 +1655,7 @@ export default function App() {
     setError(null);
     setConnecting(false);
     setChatMessages([]);
+    pendingChatFilesRef.current.clear();
     setChatUnread(0);
     setRestoredNotice(null);
     setReconnectState('idle');
@@ -1929,6 +2025,18 @@ export default function App() {
           // payload que não é offer nem candidato
         }
       }));
+      stops.push(await listen<{
+        type?: string;
+        dataUrl?: string;
+        width?: number;
+        height?: number;
+        fps?: number | null;
+      }>('native-stream-preview', (event) => {
+        if (!nativeActiveRef.current || !event.payload) return;
+        const { dataUrl, width, height, fps } = event.payload;
+        if (typeof dataUrl !== 'string' || typeof width !== 'number' || typeof height !== 'number') return;
+        rtcRef.current?.publishNativeStreamPreview(dataUrl, width, height, fps ?? null);
+      }));
       stops.push(await listen<string>('native-stream-error', (event) => {
         const message = typeof event.payload === 'string' ? event.payload.trim() : '';
         if (!message) return;
@@ -2047,6 +2155,11 @@ export default function App() {
     void beginReconnect(session);
   };
 
+  const getReceiverStream = useCallback((peerId: string) => rtcRef.current?.getReceiverStream(peerId) ?? null, []);
+  const subscribeReceiverStream = useCallback(
+    (peerId: string, cb: () => void) => rtcRef.current?.subscribeReceiverStream(peerId, cb) ?? (() => {}),
+    [],
+  );
   const subscribeStats = useCallback((peerId: string, cb: (snapshot: DiagnosticsSnapshot) => void) => {
     return rtcRef.current?.subscribeStats(peerId, cb) ?? (() => {});
   }, []);
@@ -2124,6 +2237,8 @@ export default function App() {
           nickname={nickname}
           peers={peers}
           streams={streams}
+          getReceiverStream={getReceiverStream}
+          subscribeReceiverStream={subscribeReceiverStream}
           localStream={localStream}
           isSharing={isSharing}
           onStartSharing={handleOpenSettings}
@@ -2141,6 +2256,7 @@ export default function App() {
           myClientId={myClientId}
           onSendChat={handleSendChat}
           onRetryChat={handleRetryChat}
+          onDownloadChatFile={handleDownloadChatFile}
           chatUnread={chatUnread}
           onChatOpenChange={handleChatOpenChange}
           notice={shareNotice ?? restoredNotice}
@@ -2162,7 +2278,7 @@ export default function App() {
           gridMode={gridMode}
           onRequestStream={handleRequestStream}
           onStreamRemoved={handleStreamRemoved}
-          onSyncWatchList={handleSyncWatchList}
+          onReconnectStream={reconnectReceiverStream}
           streamPreviews={streamPreviews}
           showDesktopCta={!isTauriDesktop()}
           showDesktopStabilityHint={webViewerShouldSuggestDesktop({

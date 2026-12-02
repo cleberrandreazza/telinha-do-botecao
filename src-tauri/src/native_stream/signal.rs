@@ -23,6 +23,7 @@ pub const SITE_ORIGIN: &str = "https://telinha-do-botecao.vercel.app";
 pub const APP_SIGNAL_EVENT: &str = "native-signal";
 pub const SHARE_ENDED_EVENT: &str = "native-share-ended";
 pub const STREAM_ERROR_EVENT: &str = "native-stream-error";
+pub const STREAM_PREVIEW_EVENT: &str = "native-stream-preview";
 
 struct AppBridge {
     generation: u64,
@@ -48,6 +49,26 @@ pub fn emit_stream_error(message: &str) {
     let app = APP.lock().expect("app").clone();
     if let Some(app) = app {
         let _ = app.emit(STREAM_ERROR_EVENT, message);
+    }
+}
+
+/// O transmissor nativo também mostra hover/preview no próprio app via WebView.
+pub fn emit_stream_preview(json: &str) {
+    let Ok(value) = serde_json::from_str::<Value>(json) else {
+        return;
+    };
+    let app = APP.lock().expect("app").clone();
+    if let Some(app) = app {
+        let _ = app.emit(
+            STREAM_PREVIEW_EVENT,
+            json!({
+                "type": "stream-preview",
+                "dataUrl": value.get("dataUrl").cloned().unwrap_or(Value::Null),
+                "width": value.get("width").cloned().unwrap_or(Value::Null),
+                "height": value.get("height").cloned().unwrap_or(Value::Null),
+                "fps": value.get("fps").cloned().unwrap_or(Value::Null),
+            }),
+        );
     }
 }
 
@@ -168,6 +189,8 @@ pub fn ice_message(peer: &str, mid: &str, candidate: &str) -> String {
 pub enum Incoming {
     RoomCreated { code: String, peer_id: String },
     RoomJoined { code: String, peer_id: String, peers: Vec<String> },
+    /// Entrada na sala: preview imediato, sem offer (o espectador pede com `stream-requested`).
+    PeerJoined { peer: String },
     Watch { peer: String },
     Answer { peer: String, sdp: String },
     Ice { peer: String, candidate: String },
@@ -226,7 +249,7 @@ pub fn parse_incoming(text: &str) -> Incoming {
             }
         }
         "peer-joined" => match joined_peer_id(&value) {
-            Some(peer) => Incoming::Watch {
+            Some(peer) => Incoming::PeerJoined {
                 peer: peer.to_string(),
             },
             None => Incoming::Ignore,
@@ -235,6 +258,15 @@ pub fn parse_incoming(text: &str) -> Incoming {
             let from = value.get("from").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty());
             match from {
                 Some(peer) => Incoming::Watch {
+                    peer: peer.to_string(),
+                },
+                None => Incoming::Ignore,
+            }
+        }
+        "stop-watching" => {
+            let from = value.get("from").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty());
+            match from {
+                Some(peer) => Incoming::Left {
                     peer: peer.to_string(),
                 },
                 None => Incoming::Ignore,
@@ -503,6 +535,7 @@ fn run_app_bridge(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+        pump_app_preview();
         if pump_app(&app, &from_rtc).is_err() {
             break;
         }
@@ -510,6 +543,13 @@ fn run_app_bridge(
     let mut slot = BRIDGE.lock().expect("bridge");
     if slot.as_ref().map(|bridge| bridge.generation) == Some(generation) {
         *slot = None;
+    }
+}
+
+fn pump_app_preview() {
+    super::preview::flush_burst_from_last_frame();
+    while let Some(text) = super::preview::drain_pending_json() {
+        emit_stream_preview(&text);
     }
 }
 
@@ -619,6 +659,7 @@ fn wait_room_event(
                 Incoming::RoomCreated { .. }
                 | Incoming::RoomJoined { .. }
                 | Incoming::Ignore
+                | Incoming::PeerJoined { .. }
                 | Incoming::Watch { .. }
                 | Incoming::Answer { .. }
                 | Incoming::Ice { .. }
@@ -718,7 +759,8 @@ fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>
             note_refused(unanswered, &kind);
             return;
         }
-        Incoming::Watch { .. }
+        Incoming::PeerJoined { .. }
+        | Incoming::Watch { .. }
         | Incoming::Chat { .. }
         | Incoming::ChatHistory { .. }
         | Incoming::Telemetry
@@ -746,6 +788,7 @@ fn pump_out(
     from_rtc: &Receiver<FromRtc>,
 ) -> Result<(), ()> {
     if let Some(text) = super::preview::drain_pending_json() {
+        emit_stream_preview(&text);
         send_text(socket, text).map_err(|_| ())?;
     }
     loop {
@@ -907,6 +950,10 @@ mod tests {
             parse_incoming(r#"{"type":"peer-left","peerId":"p2"}"#),
             Incoming::Left { .. }
         ));
+        match parse_incoming(r#"{"type":"stop-watching","from":"p3"}"#) {
+            Incoming::Left { peer } => assert_eq!(peer, "p3"),
+            other => panic!("stop-watching virou {other:?}"),
+        }
         assert!(matches!(
             parse_incoming(r#"{"type":"relay-plan","from":"p2","primaryRelayId":"p3"}"#),
             Incoming::RelayRefused { .. }
@@ -959,9 +1006,13 @@ mod tests {
     #[test]
     fn a_peer_who_arrives_while_native_capture_is_on_gets_an_offer() {
         match parse_incoming(r#"{"type":"peer-joined","peer":{"id":" p4 ","nickname":"Lia","isDesktop":false}}"#) {
-            Incoming::Watch { peer } => assert_eq!(peer, "p4"),
+            Incoming::PeerJoined { peer } => assert_eq!(peer, "p4"),
             other => panic!("peer-joined virou {other:?}"),
         }
+        assert!(offer_peers(&parse_incoming(
+            r#"{"type":"peer-joined","peer":{"id":"p4","nickname":"Lia","isDesktop":false}}"#
+        ))
+        .is_empty());
         assert!(matches!(
             parse_incoming(r#"{"type":"peer-joined","peer":{"nickname":"sem id"}}"#),
             Incoming::Ignore

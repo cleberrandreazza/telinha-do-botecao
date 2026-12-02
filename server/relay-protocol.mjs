@@ -114,5 +114,6 @@ export function relayLinkRole(value) {
 }
 
 export function relayPurpose(value) {
-  return value === 'relay-fanout' ? value : null;
+  if (value === 'relay-fanout' || value === 'chat-file') return value;
+  return null;
 }

@@ -10,14 +10,25 @@ export interface PeerStreamMeta {
   fps?: number | null;
 }
 
+/** Ordem estável: apelido (pt-BR) e depois id. */
+export function comparePeersByNameAndId(a: PeerInfo, b: PeerInfo): number {
+  const byName = a.nickname.localeCompare(b.nickname, 'pt-BR', { sensitivity: 'base' });
+  if (byName !== 0) return byName;
+  return a.id.localeCompare(b.id);
+}
+
 interface RoomParticipantsSidebarProps {
   myPeerId: string;
+  myNickname: string;
+  myAvatarUrl?: string;
+  myIsSharing?: boolean;
   peers: PeerInfo[];
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
   watchingPeerIds: string[];
   peerStreamMeta?: Record<string, PeerStreamMeta>;
   streamPreviews?: Record<string, StreamPreviewSnapshot>;
+  resolveHoverStreamPreview?: (peerId: string) => StreamPreviewSnapshot | null;
   onWatch: (peerId: string) => void;
   onStopWatching: (peerId: string) => void;
   onSwitchCapture?: () => void;
@@ -265,15 +276,13 @@ function SelfLiveHoverPopover({
           aria-hidden
         />
 
-        <div className="flex items-start gap-2.5">
-          <div className="relative w-[80px] h-[45px] shrink-0">
-            <HoverPreviewThumb
-              peer={peer}
-              preview={preview}
-              className="relative h-full w-full rounded overflow-hidden bg-[#14191f]"
-            />
-            <div className="absolute inset-0 bg-black/20 pointer-events-none rounded" aria-hidden />
-          </div>
+        <div className="flex items-center gap-3 min-w-0">
+          <AvatarFace
+            nickname={peer.nickname}
+            avatarUrl={peer.avatarUrl}
+            className="w-10 h-10 rounded-full shrink-0"
+            initialsClassName="text-xs font-semibold"
+          />
           <div className="min-w-0 flex-1">
             <p className="text-[12px] font-semibold text-on-surface truncate">{peer.nickname}</p>
             <p className="text-[10px] text-on-surface-variant">Você</p>
@@ -281,24 +290,37 @@ function SelfLiveHoverPopover({
           </div>
         </div>
 
-        {onSwitchCapture && (
-          <button
-            type="button"
-            onClick={onSwitchCapture}
-            className="w-full py-2 rounded-lg border border-[#272a37] bg-surface-container-high/50 hover:bg-surface-container-high text-on-surface text-[12px] font-semibold cursor-pointer transition-colors"
-          >
-            Trocar fonte
-          </button>
-        )}
-        {onStopSharing && (
-          <button
-            type="button"
-            onClick={onStopSharing}
-            className="w-full py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[12px] font-semibold cursor-pointer transition-colors"
-          >
-            Parar transmissão
-          </button>
-        )}
+        {preview?.dataUrl ? (
+          <div className="relative w-full aspect-video rounded-lg overflow-hidden bg-[#14191f]">
+            <img
+              src={preview.dataUrl}
+              alt=""
+              className="absolute inset-0 h-full w-full object-cover"
+              draggable={false}
+            />
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-2">
+          {onSwitchCapture && (
+            <button
+              type="button"
+              onClick={onSwitchCapture}
+              className="w-full py-2 rounded-lg border border-[#272a37] bg-surface-container-high/50 hover:bg-surface-container-high text-on-surface text-xs font-semibold cursor-pointer transition-colors"
+            >
+              Trocar fonte
+            </button>
+          )}
+          {onStopSharing && (
+            <button
+              type="button"
+              onClick={onStopSharing}
+              className="w-full py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+            >
+              Parar transmissão
+            </button>
+          )}
+        </div>
       </div>
     </div>,
     document.body,
@@ -316,12 +338,16 @@ function registerAnchor(
 
 export default function RoomParticipantsSidebar({
   myPeerId,
+  myNickname,
+  myAvatarUrl,
+  myIsSharing = false,
   peers,
   collapsed,
   onCollapsedChange,
   watchingPeerIds,
   peerStreamMeta = {},
   streamPreviews = {},
+  resolveHoverStreamPreview,
   onWatch,
   onStopWatching,
   onSwitchCapture,
@@ -337,20 +363,27 @@ export default function RoomParticipantsSidebar({
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const selfPeer = useMemo(() => peers.find((p) => p.id === myPeerId), [peers, myPeerId]);
-  const selfSharing = Boolean(selfPeer?.isSharing);
+  const selfPeer = useMemo(() => {
+    const found = peers.find((p) => p.id === myPeerId);
+    if (found) {
+      return { ...found, isSharing: found.isSharing || myIsSharing };
+    }
+    return {
+      id: myPeerId,
+      nickname: myNickname,
+      isSharing: myIsSharing,
+      avatarUrl: myAvatarUrl,
+    } satisfies PeerInfo;
+  }, [peers, myPeerId, myNickname, myAvatarUrl, myIsSharing]);
+  const selfSharing = Boolean(selfPeer.isSharing);
   const roomOthers = useMemo(
-    () =>
-      peers
-        .filter((p) => p.id !== myPeerId)
-        .sort((a, b) => a.nickname.localeCompare(b.nickname, 'pt-BR', { sensitivity: 'base' })),
+    () => peers.filter((p) => p.id !== myPeerId),
     [peers, myPeerId],
   );
   const participants = useMemo(
-    () => (selfPeer ? [selfPeer, ...roomOthers] : roomOthers),
+    () => [selfPeer, ...roomOthers].sort(comparePeersByNameAndId),
     [selfPeer, roomOthers],
   );
-  const aloneInRoom = peers.length <= 1;
 
   const peerLiveForHover = useCallback(
     (peer: PeerInfo) => {
@@ -365,16 +398,11 @@ export default function RoomParticipantsSidebar({
     const isLive = peer.isSharing === true;
     const watching = !isSelf && isWatching(peer.id);
     const selected = !isSelf && isLive && watching;
-    const hoverActive = hoverPeerId === peer.id;
     const liveInteractive = peerLiveForHover(peer);
 
     if (liveInteractive) {
       const engageHover = () => openHover(peer.id);
-      const rowSurface = hoverActive
-        ? 'bg-surface-container-high/45'
-        : selected
-          ? 'bg-[#10B981]/12'
-          : '';
+      const rowSurface = selected ? 'bg-[#10B981]/10' : '';
       return (
         <li key={peer.id}>
           <div
@@ -392,7 +420,7 @@ export default function RoomParticipantsSidebar({
               }
             }}
             onMouseLeave={scheduleClose}
-            className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-lg transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/40 hover:bg-surface-container-high/45 ${rowSurface}`}
+            className={`w-full flex items-center gap-2.5 py-1.5 px-1 transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/40 rounded-lg ${rowSurface}`}
           >
             <PersonAvatar peer={peer} showStatusDot={isLive} />
             <div className="min-w-0 flex-1">
@@ -420,10 +448,7 @@ export default function RoomParticipantsSidebar({
     }
 
     return (
-      <li
-        key={peer.id}
-        className="flex items-center gap-2 py-1.5 px-2 rounded-lg hover:bg-surface-container-high/40"
-      >
+      <li key={peer.id} className="flex items-center gap-2.5 py-1.5 px-1">
         <PersonAvatar peer={peer} />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-on-surface truncate" title={peer.nickname}>
@@ -487,6 +512,10 @@ export default function RoomParticipantsSidebar({
     ? participants.find((p) => p.id === hoverPeerId && peerLiveForHover(p))
     : null;
 
+  const hoverPreview = hoveredPeer
+    ? (resolveHoverStreamPreview?.(hoveredPeer.id) ?? streamPreviews[hoveredPeer.id] ?? null)
+    : null;
+
   const hoverPopover =
     hoveredPeer && anchorRect ? (
       hoveredIsSelf ? (
@@ -494,7 +523,7 @@ export default function RoomParticipantsSidebar({
           peer={hoveredPeer}
           anchorRect={anchorRect}
           meta={metaLine(peerStreamMeta[hoveredPeer.id])}
-          preview={streamPreviews[hoveredPeer.id] ?? null}
+          preview={hoverPreview}
           onSwitchCapture={onSwitchCapture}
           onStopSharing={onStopSharing}
           onPointerEnter={clearCloseTimer}
@@ -506,7 +535,7 @@ export default function RoomParticipantsSidebar({
           anchorRect={anchorRect}
           selected={isWatching(hoveredPeer.id)}
           meta={metaLine(peerStreamMeta[hoveredPeer.id])}
-          preview={streamPreviews[hoveredPeer.id] ?? null}
+          preview={hoverPreview}
           onWatch={onWatch}
           onStopWatching={onStopWatching}
           onPointerEnter={clearCloseTimer}
@@ -585,11 +614,9 @@ export default function RoomParticipantsSidebar({
         )}
 
         <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-visible py-2 flex flex-col gap-2">
-          {aloneInRoom ? (
-            <p className="py-1.5 px-2 text-[11px] text-outline text-center">Só você na sala</p>
-          ) : (
-            <ul className="flex flex-col space-y-1">{participants.map((peer) => participantRow(peer))}</ul>
-          )}
+          <ul className="flex flex-col space-y-1">
+            {participants.map((peer) => participantRow(peer))}
+          </ul>
         </div>
 
         <SidebarBrandFooter />

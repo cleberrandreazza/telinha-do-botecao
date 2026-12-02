@@ -1,3 +1,17 @@
+export const PLAYBACK_RENDER_FAILURE_MS = 4000;
+export const PLAYBACK_RENDER_FAILURE_MIN_FRAMES = 30;
+
+/** Decoder já recebeu muitos quadros, mas o elemento segue sem metadata de vídeo. */
+export function playbackRenderFailure(
+  readyState: number,
+  framesDecoded: number | null,
+  elapsedMs: number,
+): boolean {
+  return elapsedMs >= PLAYBACK_RENDER_FAILURE_MS
+    && (framesDecoded ?? 0) > PLAYBACK_RENDER_FAILURE_MIN_FRAMES
+    && readyState < 2;
+}
+
 /** Conectado e decodificando, mas o elemento não apresenta quadro. */
 export interface PlaybackProbe {
   connectionState: string | null;

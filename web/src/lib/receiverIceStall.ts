@@ -1,4 +1,4 @@
-const STALL_MS = 8000;
+const STALL_MS = 15000;
 
 export const P2P_ROUTE_BLOCKED_MESSAGE =
   'O navegador bloqueou a rota P2P direta (candidatos locais) ou o TURN não alocou. '
@@ -17,6 +17,7 @@ export function receiverPathStalled(
   if (probe.hasPicture) return false;
   if (probe.elapsedMs < STALL_MS) return false;
   const ice = probe.iceConnectionState;
+  if (ice === 'connected' || ice === 'completed') return false;
   if (probe.trackMuted) return true;
   return ice === 'checking' || ice === 'failed';
 }

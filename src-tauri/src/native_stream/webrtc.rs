@@ -60,7 +60,9 @@ const SOCKET_WAIT_MAX: Duration = Duration::from_millis(2);
 /// O str0m pede o pacote seguinte 1 µs depois. Abaixo de 1 ms o `recv` do Windows
 /// arredonda para cima e o laço volta a soltar um pacote por milissegundo.
 const DRAIN_SPIN_BELOW: Duration = Duration::from_millis(1);
-const DRAIN_SPIN_LIMIT: u32 = 8_192;
+const DRAIN_SPIN_LIMIT: u32 = 512;
+/// Datagramas UDP drenados após o primeiro `recv_from` por passo de `step`.
+const UDP_RECV_BURST: usize = 256;
 const RATE_SAMPLE_GAP: Duration = Duration::from_millis(50);
 const RATE_MIN_SPAN: Duration = Duration::from_millis(200);
 /// Sem quadro novo nesse tempo, o IDR pedido sai recodificando o último quadro.
@@ -1417,9 +1419,9 @@ impl RtcLoop {
         peer: &str,
         now: Instant,
     ) -> Result<(), String> {
-        let old = viewers.iter().position(|viewer| {
-            viewer.gone.is_none() && viewer.key.as_deref() == Some(peer)
-        });
+        let old = viewers
+            .iter()
+            .position(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer));
         let room = viewers.len() - usize::from(old.is_some());
         if room >= MAX_VIEWERS {
             return Err(format!(
@@ -1642,11 +1644,14 @@ impl RtcLoop {
     /// cada entrada ou mudança.
     fn drain(&mut self, viewer: &mut Viewer, now: Instant) -> Result<Instant, String> {
         loop {
-            match viewer
-                .rtc
-                .poll_output()
-                .map_err(|err| format!("str0m: {err}"))?
-            {
+            let output = match viewer.rtc.poll_output() {
+                Ok(output) => output,
+                Err(err) => {
+                    viewer.gone = Some(format!("str0m: {err}"));
+                    return Ok(now + SOCKET_WAIT_MAX);
+                }
+            };
+            match output {
                 Output::Timeout(at) => return Ok(at),
                 Output::Transmit(transmit) => match self.send_transmit(viewer, &transmit, now) {
                     Ok(()) => {}
@@ -1658,7 +1663,10 @@ impl RtcLoop {
                         });
                         return Ok(now);
                     }
-                    Err(TransmitError::Dead) => return Ok(now + SOCKET_WAIT_MAX),
+                    Err(TransmitError::Dead) => {
+                        viewer.gone.get_or_insert_with(|| "udp transmit".into());
+                        return Ok(now + SOCKET_WAIT_MAX);
+                    }
                 },
                 Output::Event(event) => self.on_event(viewer, event, now),
             }
@@ -1888,6 +1896,10 @@ impl RtcLoop {
                 viewer.largada_done = false;
                 continue;
             };
+            let applied = self.governor.applied_bps();
+            if bps * 100 >= applied * 70 {
+                continue;
+            }
             if let Some(next) = self.governor.join_sending(bps, now, limit) {
                 decision = Some(next);
             }
@@ -2062,6 +2074,9 @@ impl RtcLoop {
                 viewer.held_frames = 0;
             }
             if opens {
+                if viewer.awaiting_key {
+                    viewer.forget_backlog(now);
+                }
                 viewer.connect_idr_retry = None;
                 delivered.push(viewer.id);
                 viewer.awaiting_key = false;
@@ -2135,6 +2150,13 @@ impl RtcLoop {
     fn relieve_if_stuck(&mut self, viewer: &mut Viewer, now: Instant) -> bool {
         if viewer.waiting_idr || viewer.gone.is_some() {
             return false;
+        }
+        if viewer.late_join {
+            if let Some(connected_at) = viewer.connected_at {
+                if now.saturating_duration_since(connected_at) < super::viewers::JOIN_GRACE {
+                    return false;
+                }
+            }
         }
         viewer.note(now);
         if !viewer.stuck(now) {
@@ -2405,8 +2427,10 @@ impl RtcLoop {
             .min(SOCKET_WAIT_MAX);
         let _ = self.socket.set_read_timeout(Some(wait));
         let mut buf = std::mem::take(&mut self.buf);
+        let mut received = false;
         match self.socket.recv_from(&mut buf) {
             Ok((n, source)) => {
+                received = true;
                 let now = Instant::now();
                 self.ingest(viewers, now, source, &buf[..n]);
             }
@@ -2414,6 +2438,33 @@ impl RtcLoop {
             // O Windows devolve ConnectionReset quando um ICMP de porta fechada volta.
             Err(err) if err.kind() == ErrorKind::ConnectionReset => {}
             Err(err) => eprintln!("[encode-poc] UDP: {err}"),
+        }
+        if received {
+            let _ = self.socket.set_read_timeout(Some(Duration::ZERO));
+            let mut drained = 0usize;
+            loop {
+                if drained >= UDP_RECV_BURST {
+                    break;
+                }
+                match self.socket.recv_from(&mut buf) {
+                    Ok((n, source)) => {
+                        drained += 1;
+                        let now = Instant::now();
+                        self.ingest(viewers, now, source, &buf[..n]);
+                    }
+                    Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                        break;
+                    }
+                    Err(err) if err.kind() == ErrorKind::ConnectionReset => {
+                        drained += 1;
+                    }
+                    Err(err) => {
+                        eprintln!("[encode-poc] UDP: {err}");
+                        break;
+                    }
+                }
+            }
+            let _ = self.socket.set_read_timeout(Some(wait));
         }
         self.buf = buf;
     }
@@ -2426,6 +2477,7 @@ impl RtcLoop {
             .map(|at| now.saturating_duration_since(at))
             .unwrap_or_default();
         self.gate.remove(viewer.id);
+        self.governor.remove_viewer(viewer.id);
         if viewer.connected_at.is_some() {
             self.connected -= 1;
             let _ = self.wake.send(Wake::Viewers(self.connected));
@@ -3019,13 +3071,16 @@ fn announced_hosts(bound: SocketAddr) -> Vec<SocketAddr> {
     if !bound.ip().is_unspecified() {
         return vec![bound];
     }
-    let ips = prefer_lan(interface_ipv4s());
-    if ips.is_empty() {
-        return vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), bound.port())];
+    let port = bound.port();
+    let localhost = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let mut hosts = vec![localhost];
+    for ip in prefer_lan(interface_ipv4s()) {
+        let addr = SocketAddr::new(IpAddr::V4(ip), port);
+        if addr != localhost {
+            hosts.push(addr);
+        }
     }
-    ips.into_iter()
-        .map(|ip| SocketAddr::new(IpAddr::V4(ip), bound.port()))
-        .collect()
+    hosts
 }
 
 fn interface_ipv4s() -> Vec<Ipv4Addr> {
@@ -3170,6 +3225,95 @@ fn push_remote_ice(viewer: &mut Viewer, line: &str) {
     viewer.rtc.add_remote_candidate(candidate);
 }
 
+fn viewer_index_for_peer(viewers: &[Viewer], peer: &str) -> Option<usize> {
+    viewers
+        .iter()
+        .position(|viewer| viewer.key.as_deref() == Some(peer))
+}
+
+/// Fecha e remove a sessão de um espectador identificado pelo `peer_id` da sala.
+fn remove_viewer_for_peer(
+    state: &mut RtcLoop,
+    viewers: &mut Vec<Viewer>,
+    peer: &str,
+    now: Instant,
+    why: &str,
+    reoffer_attempts: &mut HashMap<String, u32>,
+    reoffers: &mut Vec<PendingReoffer>,
+    may_reoffer: bool,
+) {
+    reoffers.retain(|item| item.peer != peer);
+    reoffer_attempts.remove(peer);
+    let Some(index) = viewer_index_for_peer(viewers, peer) else {
+        return;
+    };
+    let viewer = viewers.remove(index);
+    state.close(viewer, now, why);
+    if !may_reoffer || !recoverable_disconnect(why) {
+        return;
+    }
+    let attempts = reoffer_attempts.get(peer).copied().unwrap_or(0);
+    match next_reoffer(attempts, now) {
+        Some((next, at)) => {
+            reoffer_attempts.insert(peer.to_string(), next);
+            eprintln!(
+                "[encode-poc] reoffer para {peer} tentativa={next} em {}s",
+                at.saturating_duration_since(now).as_secs()
+            );
+            reoffers.push(PendingReoffer {
+                peer: peer.to_string(),
+                attempts: next,
+                at,
+            });
+        }
+        None => eprintln!(
+            "[encode-poc] {peer} ficou sem reconexão depois de {REOFFER_LIMIT} ofertas"
+        ),
+    }
+}
+
+fn purge_failed_viewers(
+    state: &mut RtcLoop,
+    viewers: &mut Vec<Viewer>,
+    now: Instant,
+    reoffer_attempts: &mut HashMap<String, u32>,
+    reoffers: &mut Vec<PendingReoffer>,
+) {
+    while let Some(index) = viewers
+        .iter()
+        .position(|viewer| viewer.gone.is_some() || !viewer.rtc.is_alive())
+    {
+        let viewer = viewers.remove(index);
+        let why = viewer
+            .gone
+            .clone()
+            .unwrap_or_else(|| "desconectou".to_string());
+        let peer = viewer.key.clone();
+        state.close(viewer, now, &why);
+        let Some(peer) = peer.filter(|_| recoverable_disconnect(&why)) else {
+            continue;
+        };
+        let attempts = reoffer_attempts.get(&peer).copied().unwrap_or(0);
+        match next_reoffer(attempts, now) {
+            Some((next, at)) => {
+                reoffer_attempts.insert(peer.clone(), next);
+                eprintln!(
+                    "[encode-poc] reoffer para {peer} tentativa={next} em {}s",
+                    at.saturating_duration_since(now).as_secs()
+                );
+                reoffers.push(PendingReoffer {
+                    peer,
+                    attempts: next,
+                    at,
+                });
+            }
+            None => eprintln!(
+                "[encode-poc] {peer} ficou sem reconexão depois de {REOFFER_LIMIT} ofertas"
+            ),
+        }
+    }
+}
+
 /// Aceita uma offer. Com `key` igual ao de um espectador que já está na sala, a offer
 /// substitui a conexão dele (não ocupa outra vaga); a antiga só sai depois de a nova ser
 /// aceita, para uma offer recusada não derrubar quem já assiste.
@@ -3180,10 +3324,10 @@ fn admit(
     key: Option<&str>,
     now: Instant,
 ) -> Result<String, String> {
-    let old = key.and_then(|key| {
+    let old = key.and_then(|peer| {
         viewers
             .iter()
-            .position(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(key))
+            .position(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer))
     });
     let room = viewers.len() - usize::from(old.is_some());
     let (viewer, answer) = state.accept(sdp, key, now, room)?;
@@ -3254,15 +3398,20 @@ fn rtc_loop(
                     let existing = viewers
                         .iter()
                         .find(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer.as_str()));
+                    let offer_stale = existing.is_some_and(|viewer| {
+                        viewer.pending_offer.is_some()
+                            && now.saturating_duration_since(viewer.created_at) >= OFFER_TIMEOUT
+                    });
                     if let Some(viewer) = existing {
-                        if viewer.pending_offer.is_some() {
+                        if viewer.pending_offer.is_some() && !offer_stale {
                             eprintln!(
                                 "[encode-poc] {peer} espera answer da offer atual; sem reoffer"
                             );
-                        } else {
+                        } else if !viewer.pending_offer.is_some() {
                             eprintln!("[encode-poc] {peer} já tem sessão; a offer atual continua");
                         }
-                    } else {
+                    }
+                    if existing.is_none() || offer_stale {
                         reoffers.retain(|item| item.peer != peer);
                         reoffer_attempts.remove(&peer);
                         if let Err(err) = state.originate(&mut viewers, &peer, now) {
@@ -3279,14 +3428,16 @@ fn rtc_loop(
                     state.add_remote_ice(&mut viewers, &peer, &candidate)
                 }
                 ToRtc::Left { peer } => {
-                    reoffers.retain(|item| item.peer != peer);
-                    reoffer_attempts.remove(&peer);
-                    if let Some(viewer) = viewers
-                        .iter_mut()
-                        .find(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer.as_str()))
-                    {
-                        viewer.gone = Some("saiu".to_string());
-                    }
+                    remove_viewer_for_peer(
+                        &mut state,
+                        &mut viewers,
+                        &peer,
+                        now,
+                        "saiu",
+                        &mut reoffer_attempts,
+                        &mut reoffers,
+                        false,
+                    );
                 }
             }
         }
@@ -3321,37 +3472,13 @@ fn rtc_loop(
                 viewer.gone = Some("sem_conexao".to_string());
             }
         }
-        let mut index = 0;
-        while index < viewers.len() {
-            let viewer = &viewers[index];
-            if viewer.gone.is_some() || !viewer.rtc.is_alive() {
-                let viewer = viewers.remove(index);
-                let why = viewer
-                    .gone
-                    .clone()
-                    .unwrap_or_else(|| "desconectou".to_string());
-                let peer = viewer.key.clone();
-                state.close(viewer, now, &why);
-                if let Some(peer) = peer.filter(|_| recoverable_disconnect(&why)) {
-                    let attempts = reoffer_attempts.get(&peer).copied().unwrap_or(0);
-                    match next_reoffer(attempts, now) {
-                        Some((next, at)) => {
-                            reoffer_attempts.insert(peer.clone(), next);
-                            eprintln!(
-                                "[encode-poc] reoffer para {peer} tentativa={next} em {}s",
-                                at.saturating_duration_since(now).as_secs()
-                            );
-                            reoffers.push(PendingReoffer { peer, attempts: next, at });
-                        }
-                        None => eprintln!(
-                            "[encode-poc] {peer} ficou sem reconexão depois de {REOFFER_LIMIT} ofertas"
-                        ),
-                    }
-                }
-            } else {
-                index += 1;
-            }
-        }
+        purge_failed_viewers(
+            &mut state,
+            &mut viewers,
+            now,
+            &mut reoffer_attempts,
+            &mut reoffers,
+        );
         let due = std::mem::take(&mut reoffers);
         for item in due {
             if item.at > now {

@@ -56,10 +56,11 @@ const FILLER: u32 = 1 << 17;
 const ENABLE_MIN_QP: u32 = 1 << 0;
 const ENABLE_MAX_QP: u32 = 1 << 1;
 const ENABLE_LOOKAHEAD: u32 = 1 << 5;
+const ENABLE_SPATIAL_AQ: u32 = 1 << 8;
 const ZERO_REORDER: u32 = 1 << 9;
 const NEED_MORE_INPUT: i32 = 17;
-const QP_MIN: u32 = 24;
-const QP_MAX: u32 = 51;
+const QP_MIN: u32 = 16;
+const QP_MAX: u32 = 46;
 
 const FN_INITIALIZE: usize = 11;
 const FN_CREATE_BITSTREAM: usize = 14;
@@ -576,7 +577,7 @@ impl NvencEncoder {
         self.config.frame_interval_p = 1;
         self.config.rc.version = struct_version(self.api_version, 1);
         self.config.rc.rate_control_mode = RC_VBR;
-        self.config.rc.flags |= ENABLE_MIN_QP | ENABLE_MAX_QP | ZERO_REORDER;
+        self.config.rc.flags |= ENABLE_MIN_QP | ENABLE_MAX_QP | ENABLE_SPATIAL_AQ | ZERO_REORDER;
         self.config.rc.flags &= !ENABLE_LOOKAHEAD;
         self.config.rc.lookahead_depth = 0;
         self.config.rc.min_qp = qp_all(QP_MIN);

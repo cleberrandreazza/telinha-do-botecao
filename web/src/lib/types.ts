@@ -48,6 +48,13 @@ export interface RoomState {
 export type GridMode = 1 | 2 | 4;
 
 // ── Chat ───────────────────────────────────────────────
+export interface ChatFileAttachment {
+  fileId: string;
+  name: string;
+  size: number;
+  mimeType: string;
+}
+
 export interface ChatMessage {
   id: string;
   from: string;
@@ -67,7 +74,20 @@ export interface ChatMessage {
   pending?: boolean;
   /** O eco do servidor não chegou — a mensagem pode ter sido descartada. */
   failed?: boolean;
+  /** Foto embutida (data URL webp/jpeg). */
+  imageDataUrl?: string;
+  /** Metadados de arquivo — bytes via WebRTC ao baixar. */
+  attachment?: ChatFileAttachment;
+  /** Estado local do download P2P (não vem do servidor). */
+  downloadProgress?: number;
+  downloadActive?: boolean;
+  downloadError?: string;
 }
+
+export type ChatOutgoing =
+  | { kind: 'text'; text: string }
+  | { kind: 'image'; text: string; imageDataUrl: string }
+  | { kind: 'file'; text: string; attachment: ChatFileAttachment; file: File };
 
 // ── Signaling messages (client → server) ───────────────
 export type ClientMessage =
@@ -79,12 +99,13 @@ export type ClientMessage =
   | { type: 'start-sharing' }
   | { type: 'stop-sharing' }
   | { type: 'request-stream'; sharerId: string }
+  | { type: 'stop-watching'; sharerId: string }
   | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
-  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
-  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
+  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' }
+  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' }
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
-  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay' }
-  | { type: 'chat-message'; text: string; clientId?: string }
+  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' }
+  | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'heartbeat' }
   | ({ type: 'peer-telemetry' } & PeerTelemetryReport)
   | ({ type: 'relay-plan' } & RelayPlanReport);
@@ -101,11 +122,12 @@ export type ServerMessage =
   | { type: 'sharing-stopped'; peerId: string }
   | { type: 'stream-preview'; from: string; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'stream-requested'; from: string; nickname: string }
-  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
-  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
+  | { type: 'stop-watching'; from: string }
+  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' }
+  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' }
   /** `linkRole` propagado pelo servidor; ausente significa "sem papel definido". */
-  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay' }
-  | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string }
+  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' }
+  | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
   | { type: 'chat-history'; messages: ChatMessage[] }
   | { type: 'error'; message: string; code?: string }

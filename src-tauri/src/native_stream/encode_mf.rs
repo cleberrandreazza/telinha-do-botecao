@@ -1210,10 +1210,10 @@ fn rate_label_for(mode: Option<u32>) -> &'static str {
     }
 }
 
-/// Piso e teto do VBV alinhados ao bitrate alvo (bits de buffer = alvo × vbv_ms).
+/// VBV: pico no teto adaptativo (`rate::MAX_BPS`), buffer pela média (bits = alvo × vbv_ms).
 fn apply_vbv_limits(codec: &ICodecAPI, bps: i64, vbv_ms: u64) -> Result<(), String> {
-    let peak =
-        u32::try_from(bps).map_err(|_| format!("bitrate {bps} não cabe no pico do MFT"))?;
+    let peak = u32::try_from(crate::native_stream::rate::MAX_BPS)
+        .map_err(|_| "teto de bitrate não cabe no pico do MFT".to_string())?;
     let buffer = u32::try_from(crate::native_stream::schedule::vbv_bits(bps, vbv_ms)?)
         .map_err(|_| "buffer VBV grande demais para o MFT".to_string())?;
     set_u32(codec, &CODECAPI_AVEncCommonMaxBitRate, peak)

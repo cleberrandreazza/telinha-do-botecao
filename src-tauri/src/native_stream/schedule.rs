@@ -1001,7 +1001,7 @@ mod tests {
         assert_eq!(config.fixed_bitrate_bps, Some(6_000_000));
         assert!(run(&["--etapa", "completo", "--bitrate-fixo", "6"]).is_err());
         assert!(run(&["--bitrate-fixo", "6"]).is_err());
-        for bad in ["1", "11", "0", "x"] {
+        for bad in ["1", "15", "0", "x"] {
             assert!(
                 run(&["--etapa", "webrtc", "--bitrate-fixo", bad]).is_err(),
                 "{bad}"

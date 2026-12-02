@@ -1,0 +1,83 @@
+import { useEffect, useRef } from 'react';
+
+export interface NativePipFrame {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+interface BroadcasterSelfPipProps {
+  open: boolean;
+  onClose: () => void;
+  localStream: MediaStream | null;
+  nativeFrame: NativePipFrame | null;
+  nativeMode: boolean;
+}
+
+/** Prévia flutuante da própria transmissão (não ocupa o palco principal). */
+export default function BroadcasterSelfPip({
+  open,
+  onClose,
+  localStream,
+  nativeFrame,
+  nativeMode,
+}: BroadcasterSelfPipProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!open || nativeMode || !video || !localStream) return;
+    video.srcObject = localStream;
+    void video.play().catch(() => {});
+    return () => {
+      video.pause();
+      video.srcObject = null;
+    };
+  }, [open, nativeMode, localStream]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="pointer-events-auto fixed bottom-24 right-3 z-[45] w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#333842] bg-[#0c0e13]/95 shadow-2xl backdrop-blur-md overflow-hidden"
+      role="dialog"
+      aria-label="Prévia da minha transmissão"
+    >
+      <div className="relative aspect-video w-full bg-black">
+        {nativeMode ? (
+          nativeFrame?.dataUrl ? (
+            <img
+              src={nativeFrame.dataUrl}
+              alt="Prévia da captura nativa"
+              className="h-full w-full object-contain"
+              width={nativeFrame.width}
+              height={nativeFrame.height}
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-[11px] text-zinc-500">
+              Aguardando captura…
+            </div>
+          )
+        ) : (
+          <video
+            ref={videoRef}
+            className="h-full w-full object-contain"
+            muted
+            autoPlay
+            playsInline
+          />
+        )}
+        <span className="absolute left-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-400">
+          ● SUA TELA
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          className="absolute right-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-[11px] text-on-surface hover:bg-black/90 cursor-pointer"
+        >
+          Fechar
+        </button>
+      </div>
+    </div>
+  );
+}

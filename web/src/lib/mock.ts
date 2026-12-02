@@ -229,10 +229,12 @@ export interface MockChatEcho {
   text: string;
   ts: number;
   clientId?: string;
+  imageDataUrl?: string;
+  attachment?: ChatMessage['attachment'];
 }
 
 export function simulateMockChatEcho(
-  message: { from: string; nickname: string; text: string; clientId?: string },
+  message: Pick<ChatMessage, 'from' | 'nickname' | 'text' | 'clientId' | 'imageDataUrl' | 'attachment'>,
   onEcho: (echo: MockChatEcho) => void,
   delayMs: number = 600,
 ): () => void {
@@ -244,6 +246,8 @@ export function simulateMockChatEcho(
       text: message.text,
       ts: Date.now(),
       clientId: message.clientId,
+      imageDataUrl: message.imageDataUrl,
+      attachment: message.attachment,
     });
   }, delayMs);
   return () => clearTimeout(timer);

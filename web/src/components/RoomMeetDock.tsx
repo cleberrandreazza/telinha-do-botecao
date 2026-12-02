@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Activity } from 'lucide-react';
 
 interface RoomMeetDockProps {
   isSharing: boolean;
@@ -7,12 +8,17 @@ interface RoomMeetDockProps {
   onStartSharing: () => void;
   onStopSharing: () => void;
   onSwitchCapture?: () => void;
+  selfPipOpen?: boolean;
+  onToggleSelfPip?: () => void;
   appAudioMuted: boolean;
   onToggleAppAudioMute: () => void;
   onToggleRoomFullscreen: () => void;
   roomFullscreen: boolean;
   onLeaveRoom: () => void;
   onOpenSettings?: () => void;
+  showDiagnostics?: boolean;
+  diagnosticsOpen?: boolean;
+  onToggleDiagnostics?: () => void;
 }
 
 function DockButton({
@@ -68,12 +74,17 @@ export default function RoomMeetDock({
   onStartSharing,
   onStopSharing,
   onSwitchCapture,
+  selfPipOpen = false,
+  onToggleSelfPip,
   appAudioMuted,
   onToggleAppAudioMute,
   onToggleRoomFullscreen,
   roomFullscreen,
   onLeaveRoom,
   onOpenSettings,
+  showDiagnostics = false,
+  diagnosticsOpen = false,
+  onToggleDiagnostics,
 }: RoomMeetDockProps) {
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-center px-3">
@@ -86,6 +97,15 @@ export default function RoomMeetDock({
                 label="Trocar janela ou tela"
                 onClick={onSwitchCapture}
                 title="Trocar janela ou tela"
+              />
+            )}
+            {onToggleSelfPip && (
+              <DockButton
+                icon="picture_in_picture_alt"
+                label="Prévia da minha transmissão"
+                onClick={onToggleSelfPip}
+                active={selfPipOpen}
+                title="Prévia da minha transmissão"
               />
             )}
             <DockButton
@@ -121,6 +141,17 @@ export default function RoomMeetDock({
           onClick={onToggleRoomFullscreen}
           active={roomFullscreen}
         />
+
+        {showDiagnostics && onToggleDiagnostics && (
+          <DockButton
+            label="Diagnóstico"
+            title="Diagnóstico"
+            onClick={onToggleDiagnostics}
+            active={diagnosticsOpen}
+          >
+            <Activity className="w-[22px] h-[22px]" strokeWidth={2} aria-hidden />
+          </DockButton>
+        )}
 
         {onOpenSettings && (
           <DockButton icon="settings" label="Configurações" onClick={onOpenSettings} />

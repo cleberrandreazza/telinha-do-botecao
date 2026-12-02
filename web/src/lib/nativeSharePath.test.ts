@@ -20,6 +20,7 @@ test('erro de sala não volta para o modo compatível', () => {
 
 test('a live nativa fica no encode, e o relay no navegador', () => {
   assert.equal(isNativeHostSignal({ type: 'stream-requested' }), true);
+  assert.equal(isNativeHostSignal({ type: 'stop-watching' }), true);
   assert.equal(isNativeHostSignal({ type: 'peer-left' }), true);
   assert.equal(isNativeHostSignal({ type: 'answer' }), true);
   assert.equal(isNativeHostSignal({ type: 'answer', purpose: 'relay-fanout' }), false);

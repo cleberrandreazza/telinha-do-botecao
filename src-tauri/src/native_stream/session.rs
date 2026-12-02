@@ -665,6 +665,11 @@ impl GraphicsCaptureApiHandler for CaptureApp {
         if self.seq == 0 && self.session.stage.media() {
             super::clock::report_scale("video", capture_100ns);
         }
+        // Preview JPEG na sala (sem WebRTC): o caminho WGC→encode não passava por
+        // `copy_like_app`, então o thumbnail nunca saía com 0 espectadores conectados.
+        if !like_app {
+            Self::note_capture_preview_from_frame(frame);
+        }
         let converted = if like_app {
             let result = self.copy_like_app(frame);
             if result.is_ok() {
@@ -738,6 +743,20 @@ impl CaptureApp {
     /// O que `LiveVideo::on_frame_arrived` faz com um quadro aceito: `frame.buffer()`
     /// (textura staging nova, `CopyResource`, `Map`), confere o BGRA8, copia para o
     /// buffer único na caixa 16:9 e solta o mapeamento ao sair. O resultado é descartado.
+    fn note_capture_preview_from_frame(frame: &mut Frame) {
+        let Ok(mut buffer) = frame.buffer() else {
+            return;
+        };
+        if buffer.color_format() != ColorFormat::Bgra8 {
+            return;
+        }
+        let width = buffer.width();
+        let height = buffer.height();
+        let row_pitch = buffer.row_pitch() as usize;
+        let raw = buffer.as_raw_buffer();
+        super::preview::note_bgra_frame(raw, width, height, row_pitch);
+    }
+
     fn copy_like_app(&mut self, frame: &mut Frame) -> Result<Converted, String> {
         let started = Instant::now();
         let mut buffer = frame

@@ -1,6 +1,9 @@
 /** Ganho máximo do slider do player assistido (200%). */
 export const STREAM_VIEWER_GAIN_MAX = 2;
 
+/** Volume ao abrir uma live no palco (50%). */
+export const DEFAULT_LIVE_STREAM_GAIN = 0.5;
+
 export function clampStreamGain(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.min(STREAM_VIEWER_GAIN_MAX, Math.max(0, value));
@@ -64,11 +67,13 @@ export function createStreamVolumeGraph(stream: MediaStream): StreamVolumeGraph 
   compressor.connect(ctx.destination);
 
   let forceMuted = false;
-  let targetGain = 1;
+  let targetGain = DEFAULT_LIVE_STREAM_GAIN;
 
   const apply = () => {
     gainNode.gain.setValueAtTime(forceMuted ? 0 : clampStreamGain(targetGain), ctx.currentTime);
   };
+
+  apply();
 
   return {
     setGain: (gain) => {
