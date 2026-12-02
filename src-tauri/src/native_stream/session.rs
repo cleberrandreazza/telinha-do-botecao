@@ -292,11 +292,9 @@ fn launch_synthetic_only(config: RunConfig, source: (String, u32)) -> Result<(),
         target_fps,
     });
     *ROOM_SESSION.lock().expect("room") = Some(Arc::clone(&session));
-    let encode_session = Arc::clone(&session);
-    let encode_thread = thread::spawn(move || encode_loop(encode_session, config, wake));
-    let encoded = encode_thread
-        .join()
-        .unwrap_or_else(|_| Err("a thread de encode parou de forma inesperada".into()));
+    let (wake_tx, wake_rx) =
+        wake.ok_or_else(|| "a etapa webrtc precisa do canal de quadros".to_string())?;
+    let encoded = super::webrtc::run_synthetic_host(session, &config, wake_tx, wake_rx);
     *ROOM_SESSION.lock().expect("room") = None;
     STOP.store(true, Ordering::SeqCst);
     encoded

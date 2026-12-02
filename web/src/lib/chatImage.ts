@@ -10,7 +10,7 @@ export interface CompressedChatImage {
   byteLength: number;
 }
 
-const CHAT_GIF_MAX_BYTES = 2 * 1024 * 1024;
+const CHAT_GIF_MAX_BYTES = 4 * 1024 * 1024;
 
 async function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -39,7 +39,7 @@ export async function readChatGifFile(file: File | Blob): Promise<CompressedChat
   const dataUrl = await blobToDataUrl(file);
   const byteLength = dataUrlByteLength(dataUrl);
   if (byteLength > CHAT_GIF_MAX_BYTES) {
-    throw new Error('GIF acima de 2 MB para o chat');
+    throw new Error('GIF acima de 4 MB para o chat');
   }
   return {
     dataUrl,

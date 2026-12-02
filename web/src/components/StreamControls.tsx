@@ -8,7 +8,7 @@ import AvatarFace from './AvatarFace';
  * Barra inferior do player, no arranjo do YouTube.
  *
  * Esquerda: reproduzir e volume (o slider abre ao lado do alto-falante).
- * Direita: zoom, estatísticas e, por último, tela cheia.
+ * Direita: quem assiste, zoom, estatísticas e, por último, tela cheia.
  * O preview e a grade usam a mesma barra; cada um só liga os botões que tem.
  */
 
@@ -225,12 +225,13 @@ export default function StreamControls({
             </div>
           )}
 
-          {audienceViewers && audienceViewers.length > 0 && (
-            <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="ml-1 shrink-0" />
-          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {audienceViewers && audienceViewers.length > 0 && (
+            <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="mr-1 shrink-0" />
+          )}
+
           {onZoomChange && (
             <div className="mr-1 flex items-center">
               <ControlButton
@@ -369,7 +370,7 @@ function StreamAudienceStrip({
             aria-hidden
           />
           <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
-            Assistindo {sharerName}
+            Assistindo {count}
           </p>
           <ul className="max-h-36 overflow-y-auto flex flex-col gap-1.5">
             {viewers.map((viewer) => (

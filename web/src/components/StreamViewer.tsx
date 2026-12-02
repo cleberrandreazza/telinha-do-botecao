@@ -680,12 +680,11 @@ export default function StreamViewer({
       }}
       onDoubleClick={onStageDoubleClick}
       aria-label="Player da live assistida"
-      className={`relative flex flex-col w-full h-full bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+      className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
         crtState === 'turning-on' ? 'crt-turn-on' : ''
       } ${crtState === 'turning-off' ? 'crt-turn-off' : ''}`}
     >
-      <div className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-black overflow-hidden">
-        <video
+      <video
           ref={setVideoElement}
           data-stage-peer={stagePeerId}
           autoPlay
@@ -704,9 +703,7 @@ export default function StreamViewer({
             touchAction: zoom > 1 ? 'none' : undefined,
             cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
           }}
-          className={`${
-            zoom <= 1 ? 'w-full h-full' : 'w-full h-full'
-          } object-contain bg-black rounded-none transition-opacity ${
+          className={`w-full h-full object-contain bg-black rounded-none transition-opacity ${
             isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
           } ${dragging ? '' : 'transition-transform duration-200 ease-out'}`}
         />
@@ -855,37 +852,20 @@ export default function StreamViewer({
           )}
         </div>
       )}
-      </div>
 
-      {!isFullscreen ? (
-        <div
-          onMouseEnter={() => setChromeHeld(true)}
-          onMouseLeave={() => setChromeHeld(false)}
-          onFocus={() => setChromeHeld(true)}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
-          }}
-          className={`player-chrome shrink-0 w-full bg-[#0b0d11] border-t border-white/10 z-30 transition-opacity duration-300 ${
-            showChrome ? 'is-open opacity-100' : 'opacity-0'
-          }`}
-        >
-          {controls}
-        </div>
-      ) : (
-        <div
-          onMouseEnter={() => setChromeHeld(true)}
-          onMouseLeave={() => setChromeHeld(false)}
-          onFocus={() => setChromeHeld(true)}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
-          }}
-          className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/85 via-black/45 to-transparent pt-8 transition-opacity duration-300 ${
-            showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
-          }`}
-        >
-          {controls}
-        </div>
-      )}
+      <div
+        onMouseEnter={() => setChromeHeld(true)}
+        onMouseLeave={() => setChromeHeld(false)}
+        onFocus={() => setChromeHeld(true)}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
+        }}
+        className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/70 via-black/25 to-transparent pt-6 transition-opacity duration-300 ${
+          showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
+        {controls}
+      </div>
     </div>
   );
 }

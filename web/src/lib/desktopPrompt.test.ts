@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   DESKTOP_APP_DOWNLOAD_URL,
+  clampBrowserStreamPreset,
   clampWebPreset,
   hasDesktopRelay,
   webShareNeedsDesktopPrompt,
@@ -87,4 +88,11 @@ test('sem relay o preset da Web não passa de 720p e 30 fps', () => {
   assert.deepEqual(clampWebPreset('2160', 30, true), { resolution: '720', frameRate: 30 });
   assert.deepEqual(clampWebPreset('480', 15, true), { resolution: '480', frameRate: 15 });
   assert.deepEqual(clampWebPreset('1080', 60, false), { resolution: '1080', frameRate: 60 });
+});
+
+test('no navegador o preset fica em até 1080p e 30 fps, salvo qualityLimited', () => {
+  assert.deepEqual(clampBrowserStreamPreset('2160', 60, false), { resolution: '1080', frameRate: 30 });
+  assert.deepEqual(clampBrowserStreamPreset('1080', 60, false), { resolution: '1080', frameRate: 30 });
+  assert.deepEqual(clampBrowserStreamPreset('720', 15, false), { resolution: '720', frameRate: 15 });
+  assert.deepEqual(clampBrowserStreamPreset('1080', 60, true), { resolution: '720', frameRate: 30 });
 });

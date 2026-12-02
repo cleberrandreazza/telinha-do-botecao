@@ -42,16 +42,21 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
     return () => window.clearTimeout(timer);
   }, [query, runSearch, searchEnabled]);
 
+  const dismissOrClear = () => {
+    if (query.trim()) setQuery('');
+    else onClose();
+  };
+
   return (
     <div
-      className="absolute left-0 bottom-full mb-2 w-[min(100vw-2rem,18rem)] max-h-[min(70vh,22rem)] rounded-2xl border border-[#272a37] bg-[#18191c] shadow-2xl z-50 flex flex-col overflow-hidden"
+      className="absolute inset-x-0 w-full bottom-full mb-2 rounded-2xl border border-[#272a37] bg-[#18191c] shadow-2xl z-50 flex flex-col overflow-hidden min-w-0"
       role="dialog"
       aria-label="Enviar GIF"
     >
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-[#272a37] shrink-0">
-        <span className="material-symbols-outlined text-[18px] text-on-surface-variant">gif_box</span>
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[#272a37] shrink-0 min-w-0">
+        <span className="material-symbols-outlined text-[18px] text-on-surface-variant shrink-0">gif_box</span>
         <input
-          type="search"
+          type="text"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={searchEnabled ? 'Buscar GIF…' : 'Busca indisponível'}
@@ -60,9 +65,9 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
         />
         <button
           type="button"
-          onClick={onClose}
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-white/5 cursor-pointer"
-          aria-label="Fechar"
+          onClick={dismissOrClear}
+          className="w-7 h-7 shrink-0 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-white/5 cursor-pointer"
+          aria-label={query.trim() ? 'Limpar busca' : 'Fechar'}
         >
           <span className="material-symbols-outlined text-[18px]">close</span>
         </button>
@@ -73,7 +78,7 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
         </p>
       ) : null}
       {error ? <p className="px-3 py-1.5 text-[11px] text-error">{error}</p> : null}
-      <div className="flex-1 min-h-0 overflow-y-auto p-2 grid grid-cols-3 gap-1.5">
+      <div className="grid grid-cols-3 auto-rows-[76px] gap-1.5 max-h-60 overflow-y-auto p-2 min-w-0">
         {loading && hits.length === 0 ? (
           <p className="col-span-3 text-center text-[11px] text-outline py-4">Buscando…</p>
         ) : null}
@@ -87,9 +92,9 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
             disabled={busy}
             title={hit.title}
             onClick={() => onPickUrl(hit.url)}
-            className="aspect-square rounded-lg overflow-hidden border border-transparent hover:border-primary/50 focus:border-primary/60 cursor-pointer disabled:opacity-40 bg-black/40"
+            className="w-full h-full rounded-lg overflow-hidden border border-white/10 hover:border-primary/60 bg-black/40 block cursor-pointer disabled:opacity-40 focus:border-primary/60"
           >
-            <img src={hit.previewUrl} alt="" className="w-full h-full object-cover" loading="lazy" />
+            <img src={hit.previewUrl} alt="" className="w-full h-full object-cover block" loading="lazy" />
           </button>
         ))}
       </div>

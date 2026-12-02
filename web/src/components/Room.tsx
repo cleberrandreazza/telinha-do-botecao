@@ -31,15 +31,19 @@ import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
-const STAGE_VIEWPORT = 'absolute inset-x-0 top-0 bottom-20 min-h-0 p-0 rounded-none';
+const STAGE_VIEWPORT =
+  'absolute inset-x-0 top-0 bottom-20 min-h-0 p-0 rounded-none flex flex-col items-center justify-center';
 
-function stageSlotShellClass() {
-  return 'w-full h-full min-h-0 overflow-hidden bg-black';
+function stageSlotShellClass(slotCount: number) {
+  if (slotCount <= 1) {
+    return 'relative w-full max-h-full aspect-video mx-auto my-auto overflow-hidden bg-black';
+  }
+  return 'relative w-full aspect-video max-h-full overflow-hidden bg-black';
 }
 
 function stageSlotsLayoutClass(slotCount: number) {
-  if (slotCount <= 1) return 'h-full min-h-0 w-full';
-  return 'grid grid-cols-1 md:grid-cols-2 auto-rows-fr gap-[2px] bg-white/10 w-full h-full min-h-0';
+  if (slotCount <= 1) return 'w-full h-full min-h-0 flex items-center justify-center';
+  return 'grid grid-cols-1 md:grid-cols-2 gap-[2px] w-full max-h-full my-auto';
 }
 
 interface RoomProps {
@@ -580,7 +584,7 @@ export default function Room({
                     getReceiverStream?.(peerId) ?? active?.stream ?? null;
                   const peer = peers.find((p) => p.id === peerId);
                   const displayName = active?.nickname ?? peer?.nickname ?? 'Transmissão';
-                  const slotClass = stageSlotShellClass();
+                  const slotClass = stageSlotShellClass(stageSlotCount);
                   const stageStream = playback ?? placeholderReceiverStreamForMount();
                   return (
                     <div key={peerId} className={slotClass}>

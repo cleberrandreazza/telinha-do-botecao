@@ -31,25 +31,41 @@ export async function searchChatGifs(query: string, limit = 12): Promise<ChatGif
       id: string;
       title?: string;
       images?: {
-        downsized_medium?: { url?: string; width?: string; height?: string };
-        fixed_width_small?: { url?: string };
+        downsized?: { url?: string; width?: string; height?: string };
+        fixed_height?: { url?: string; width?: string; height?: string };
+        fixed_width?: { url?: string; width?: string; height?: string };
+        original?: { url?: string; width?: string; height?: string };
+        fixed_width_small?: { url?: string; width?: string; height?: string };
+        downsized_still?: { url?: string };
       };
     }>;
   };
   const items = json.data ?? [];
   return items
     .map((item) => {
-      const main = item.images?.downsized_medium;
-      const preview = item.images?.fixed_width_small;
-      const gifUrl = main?.url;
+      const images = item.images;
+      const gifUrl =
+        images?.fixed_height?.url
+        || images?.downsized?.url
+        || images?.fixed_width?.url
+        || images?.original?.url;
       if (!gifUrl) return null;
+      const meta =
+        images?.fixed_height
+        || images?.downsized
+        || images?.fixed_width
+        || images?.original;
+      const preview =
+        images?.fixed_width_small?.url
+        || images?.downsized_still?.url
+        || gifUrl;
       return {
         id: item.id,
         title: item.title?.trim() || 'GIF',
         url: gifUrl,
-        previewUrl: preview?.url || gifUrl,
-        width: Number(main?.width) || 0,
-        height: Number(main?.height) || 0,
+        previewUrl: preview,
+        width: Number(meta?.width) || 0,
+        height: Number(meta?.height) || 0,
       } satisfies ChatGifHit;
     })
     .filter((item): item is ChatGifHit => item !== null);

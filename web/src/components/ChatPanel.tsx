@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import type { ChatMessage, ChatOutgoing } from '../lib/types';
 import { CHAT_MAX_LENGTH, formatChatTime, isOwnMessage } from '../lib/chat';
 import { prepareChatImageForChat, readChatGifFile } from '../lib/chatImage';
@@ -244,41 +245,6 @@ export default function ChatPanel({
     }, SEND_COOLDOWN_MS);
   }, []);
 
-  if (!open && !column) return null;
-
-  if (column && collapsed) {
-    return (
-      <aside className="shrink-0 w-12 sm:w-14 h-full flex flex-col items-center border-l border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
-        <button
-          type="button"
-          onClick={() => onCollapsedChange?.(false)}
-          className="relative mt-3 mx-auto w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
-          aria-label="Expandir chat"
-          title="Expandir chat"
-        >
-          <span className="material-symbols-outlined text-[18px]">dock_to_left</span>
-          {chatUnread > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[9px] font-bold flex items-center justify-center">
-              {chatUnread > 99 ? '99+' : chatUnread}
-            </span>
-          )}
-        </button>
-      </aside>
-    );
-  }
-
-  const trimmed = draft.trim();
-  const remaining = CHAT_MAX_LENGTH - draft.length;
-  const showCounter = draft.length > COUNTER_THRESHOLD;
-
-  const submit = () => {
-    if (cooldown || attachBusy) return;
-    if (!trimmed) return;
-    onSend({ kind: 'text', text: draft });
-    setDraft('');
-    startCooldown();
-  };
-
   const sendCompressedImage = useCallback(async (file: File) => {
     setAttachError(null);
     setAttachBusy(true);
@@ -347,6 +313,41 @@ export default function ChatPanel({
       return;
     }
   }, [sendCompressedImage]);
+
+  if (!open && !column) return null;
+
+  if (column && collapsed) {
+    return (
+      <aside className="shrink-0 w-12 sm:w-14 h-full flex flex-col items-center border-l border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
+        <button
+          type="button"
+          onClick={() => onCollapsedChange?.(false)}
+          className="relative mt-3 mx-auto w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
+          aria-label="Expandir chat"
+          title="Expandir chat"
+        >
+          <span className="material-symbols-outlined text-[18px]">dock_to_left</span>
+          {chatUnread > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[9px] font-bold flex items-center justify-center">
+              {chatUnread > 99 ? '99+' : chatUnread}
+            </span>
+          )}
+        </button>
+      </aside>
+    );
+  }
+
+  const trimmed = draft.trim();
+  const remaining = CHAT_MAX_LENGTH - draft.length;
+  const showCounter = draft.length > COUNTER_THRESHOLD;
+
+  const submit = () => {
+    if (cooldown || attachBusy) return;
+    if (!trimmed) return;
+    onSend({ kind: 'text', text: draft });
+    setDraft('');
+    startCooldown();
+  };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter envia · Shift+Enter quebra linha
@@ -669,18 +670,18 @@ export default function ChatPanel({
             }}
           />
           <div className="relative flex flex-1 min-w-0 min-h-[44px] items-center gap-3 px-3.5 py-2.5 rounded-xl border border-[#1f222e] bg-surface-container/70 focus-within:border-primary/50 transition-colors">
+            {gifPickerOpen ? (
+              <ChatGifPicker
+                busy={attachBusy || cooldown}
+                onClose={() => setGifPickerOpen(false)}
+                onPickUrl={(url) => void sendGifFromUrl(url)}
+                onPickFile={() => {
+                  setGifPickerOpen(false);
+                  gifInputRef.current?.click();
+                }}
+              />
+            ) : null}
             <div ref={attachMenuRef} className="relative flex shrink-0">
-              {gifPickerOpen ? (
-                <ChatGifPicker
-                  busy={attachBusy || cooldown}
-                  onClose={() => setGifPickerOpen(false)}
-                  onPickUrl={(url) => void sendGifFromUrl(url)}
-                  onPickFile={() => {
-                    setGifPickerOpen(false);
-                    gifInputRef.current?.click();
-                  }}
-                />
-              ) : null}
               {attachMenuOpen ? (
                 <div
                   className="absolute left-0 bottom-full mb-2 w-[min(100vw-2rem,15rem)] rounded-2xl border border-[#272a37] bg-[#18191c] shadow-2xl py-2 z-50"
@@ -787,29 +788,32 @@ export default function ChatPanel({
         ) : null}
       </div>
 
-      {lightboxSrc ? (
-        <div
-          className="absolute inset-0 z-[80] bg-black/85 flex items-center justify-center p-4"
-          onClick={() => setLightboxSrc(null)}
-          role="dialog"
-          aria-label="Visualização da imagem"
-        >
-          <button
-            type="button"
-            className="absolute top-3 right-3 w-9 h-9 rounded-full bg-surface-container-high text-on-surface flex items-center justify-center cursor-pointer"
-            onClick={() => setLightboxSrc(null)}
-            aria-label="Fechar"
-          >
-            <span className="material-symbols-outlined text-[20px]">close</span>
-          </button>
-          <img
-            src={lightboxSrc}
-            alt="Imagem ampliada"
-            className="max-w-full max-h-full object-contain rounded-lg"
-            onClick={(event) => event.stopPropagation()}
-          />
-        </div>
-      ) : null}
+      {lightboxSrc
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+              onClick={() => setLightboxSrc(null)}
+              role="dialog"
+              aria-label="Visualização da imagem"
+            >
+              <button
+                type="button"
+                className="absolute top-3 right-3 w-9 h-9 rounded-full bg-surface-container-high text-on-surface flex items-center justify-center cursor-pointer"
+                onClick={() => setLightboxSrc(null)}
+                aria-label="Fechar"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+              <img
+                src={lightboxSrc}
+                alt="Imagem ampliada"
+                className="max-w-full max-h-full object-contain rounded-lg"
+                onClick={(event) => event.stopPropagation()}
+              />
+            </div>,
+            document.body,
+          )
+        : null}
     </aside>
   );
 }

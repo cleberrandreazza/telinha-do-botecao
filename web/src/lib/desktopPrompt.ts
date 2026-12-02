@@ -19,6 +19,10 @@ export const DESKTOP_FIRST_OPEN_NOTICE =
 export const WEB_LIMITED_MAX_RESOLUTION = '720' as const;
 export const WEB_LIMITED_MAX_FRAME_RATE = 30;
 
+/** Teto do navegador (com relay ou sala pequena): sem 4K nem 60 fps na UI. */
+export const WEB_BROWSER_MAX_RESOLUTION = '1080' as const;
+export const WEB_BROWSER_MAX_FRAME_RATE = 30;
+
 const RESOLUTION_RANK: Record<string, number> = {
   '480': 1,
   '720': 2,
@@ -83,6 +87,23 @@ export function clampWebPreset<R extends string, F extends number>(
     : resolution) as R;
   const nextFrame = (frameRate > WEB_LIMITED_MAX_FRAME_RATE
     ? WEB_LIMITED_MAX_FRAME_RATE
+    : frameRate) as F;
+  return { resolution: nextResolution, frameRate: nextFrame };
+}
+
+/** Preset da Web no modal de transmissão (antes de `isTauriDesktop`). */
+export function clampBrowserStreamPreset<R extends string, F extends number>(
+  resolution: R,
+  frameRate: F,
+  qualityLimited: boolean,
+): { resolution: R; frameRate: F } {
+  if (qualityLimited) return clampWebPreset(resolution, frameRate, true);
+  const rank = RESOLUTION_RANK[resolution] ?? RESOLUTION_RANK[WEB_BROWSER_MAX_RESOLUTION];
+  const nextResolution = (rank > RESOLUTION_RANK[WEB_BROWSER_MAX_RESOLUTION]
+    ? WEB_BROWSER_MAX_RESOLUTION
+    : resolution) as R;
+  const nextFrame = (frameRate > WEB_BROWSER_MAX_FRAME_RATE
+    ? WEB_BROWSER_MAX_FRAME_RATE
     : frameRate) as F;
   return { resolution: nextResolution, frameRate: nextFrame };
 }
