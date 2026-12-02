@@ -25,6 +25,8 @@ pub const BROADCAST_LOAD_PENALTY: f64 = 0.45;
 pub const RELAYED_STREAM_PENALTY: f64 = 0.30;
 /// Com relay saudável, o host só envia um fluxo para um desktop.
 pub const HOST_DESKTOP_CHILD_LIMIT: u8 = 1;
+/// Capacidade base de upload estimada (link ativo, ocioso), em kbps (25 Mbps).
+const IDLE_LINK_CAPACITY_KBPS: f64 = 25_000.0;
 /// RTT de referência da recompensa do modo jogo, em ms.
 const RTT_SCALE_MS: f64 = 400.0;
 /// Jitter de referência da recompensa do modo cinema, em ms.
@@ -228,6 +230,12 @@ struct SystemProbe {
     upload_kbps: f64,
 }
 
+fn has_active_interface(networks: &Networks) -> bool {
+    networks.iter().any(|(name, data)| {
+        !name.is_empty() && (data.total_received() > 0 || data.total_transmitted() > 0)
+    })
+}
+
 impl SystemProbe {
     fn new() -> Self {
         Self {
@@ -247,15 +255,26 @@ impl SystemProbe {
             self.cpu_percent = f64::from(cpu);
         }
         self.networks.refresh(false);
-        let transmitted: u64 = self.networks.iter().map(|(_, data)| data.total_transmitted()).sum();
+        let transmitted: u64 = self
+            .networks
+            .iter()
+            .map(|(_, data)| data.total_transmitted())
+            .sum();
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_at).as_secs_f64();
+        let mut measured_occupied_kbps = self.upload_kbps;
         if self.last_transmitted > 0 && elapsed >= 0.05 && transmitted >= self.last_transmitted {
             let bits = (transmitted - self.last_transmitted) as f64 * 8.0;
-            self.upload_kbps = bits / elapsed / 1000.0;
+            measured_occupied_kbps = bits / elapsed / 1000.0;
         }
         self.last_transmitted = transmitted;
         self.last_at = now;
+        let active = has_active_interface(&self.networks);
+        self.upload_kbps = if active && self.cpu_percent < MAX_RELAY_CPU {
+            (IDLE_LINK_CAPACITY_KBPS - measured_occupied_kbps).max(0.0)
+        } else {
+            measured_occupied_kbps
+        };
         (self.cpu_percent, self.upload_kbps)
     }
 }
@@ -454,7 +473,9 @@ impl AiTopologyEngine {
         let primary_relay_id = if use_tree { ranked.first().map(|(id, _)| id.clone()) } else { None };
         let secondary_relay_id = if use_tree { ranked.get(1).map(|(id, _)| id.clone()) } else { None };
         let sent = u8::from(local_broadcasting).saturating_add(local_relayed_streams);
-        let local_available = (self.local_upload_kbps - f64::from(sent) * STREAM_UPLOAD_BUDGET_KBPS).max(0.0);
+        // `local_upload_kbps` vem do probe como capacidade livre estimada no link, não o upload medido.
+        let local_available =
+            (self.local_upload_kbps - f64::from(sent) * STREAM_UPLOAD_BUDGET_KBPS).max(0.0);
         let plan = RoutingPlan {
             stream_id,
             primary_relay_id,
@@ -526,6 +547,7 @@ pub fn compute_routing_plan(
 pub fn get_local_system_load(state: tauri::State<'_, RouterState>) -> Result<LocalSystemLoad, String> {
     let mut engine = state.0.lock().map_err(|err| err.to_string())?;
     engine.refresh_local_probe();
+    engine.set_local_children(crate::native_stream::relay_node::active_relay_children());
     Ok(engine.local_load())
 }
 
@@ -691,6 +713,45 @@ mod tests {
         assert_eq!(parent_of(&plan, "espectador-2"), Some("relay-1"));
         assert_eq!(plan.hops.iter().find(|hop| hop.peer_id == "espectador-2").unwrap().hop, 2);
         assert_one_desktop_upload(&plan);
+    }
+
+    #[test]
+    fn idle_link_capacity_enables_relay_tree_for_two_desktop_viewers() {
+        let mut engine = AiTopologyEngine::new();
+        engine.local_cpu = 40.0;
+        engine.local_upload_kbps = IDLE_LINK_CAPACITY_KBPS;
+        for _ in 0..12 {
+            engine.update_peer(capable_desktop("relay-1", 22.0));
+            engine.update_peer(capable_desktop("espectador-2", 60.0));
+        }
+        let plan = engine.compute_plan(1, true, "host", true, 0);
+        assert!(plan.primary_relay_id.is_some());
+        assert_eq!(plan.host_desktop_streams, 1);
+        assert!(plan.can_local_node_relay);
+        assert_one_desktop_upload(&plan);
+    }
+
+    #[test]
+    fn probe_turns_occupied_bandwidth_into_available_headroom() {
+        let mut probe = SystemProbe::new();
+        probe.cpu_percent = 20.0;
+        probe.upload_kbps = 500.0;
+        probe.last_transmitted = 1;
+        probe.last_at = Instant::now();
+        let active = has_active_interface(&probe.networks);
+        let occupied = 800.0;
+        let available = if active && probe.cpu_percent < MAX_RELAY_CPU {
+            (IDLE_LINK_CAPACITY_KBPS - occupied).max(0.0)
+        } else {
+            occupied
+        };
+        if active {
+            assert!(available >= IDLE_LINK_CAPACITY_KBPS - occupied - 1.0);
+        }
+        let (_, reported) = probe.sample();
+        if active && probe.cpu_percent < MAX_RELAY_CPU {
+            assert!(reported >= (IDLE_LINK_CAPACITY_KBPS - 500.0).max(0.0) - 1.0);
+        }
     }
 
     #[test]

@@ -57,7 +57,13 @@ pub fn stop() {
     if let Some(handle) = handle {
         let _ = handle.join();
     }
+    super::signal::disarm_host_to_rtc();
     super::stats::clear();
+}
+
+/// Transmissão nativa do host (thread str0m) ainda ativa neste processo.
+pub fn has_active_host() -> bool {
+    HOST.lock().expect("host").is_some() && !STOP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[tauri::command]
@@ -110,6 +116,32 @@ pub async fn start_native_transmission(
 #[tauri::command]
 pub fn push_native_signal(message: String) {
     super::signal::push_app_signal(message);
+}
+
+#[tauri::command]
+pub fn sync_native_relay_node(
+    sharer_id: String,
+    parent_id: String,
+    child_peer_ids: Vec<String>,
+    local_peer_id: Option<String>,
+) -> Result<(), String> {
+    super::relay_node::sync_relay_node(
+        sharer_id,
+        parent_id,
+        child_peer_ids,
+        local_peer_id.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn stop_native_relay_node(sharer_id: String) -> Result<(), String> {
+    super::relay_node::stop_relay_node(sharer_id)
+}
+
+#[tauri::command]
+pub fn push_native_relay_signal(message: String) -> Result<(), String> {
+    super::relay_node::push_signal(message);
+    Ok(())
 }
 
 #[tauri::command]

@@ -18,6 +18,7 @@ pub(crate) mod host;
 mod loopback;
 mod opus;
 mod preview;
+pub(crate) mod relay_node;
 mod rate;
 mod schedule;
 mod session;

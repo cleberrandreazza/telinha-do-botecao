@@ -32,6 +32,15 @@ struct AppBridge {
 
 static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
 static BRIDGE: Mutex<Option<AppBridge>> = Mutex::new(None);
+static HOST_TO_RTC: Mutex<Option<Sender<ToRtc>>> = Mutex::new(None);
+
+pub fn arm_host_to_rtc(tx: &Sender<ToRtc>) {
+    *HOST_TO_RTC.lock().expect("host_rtc") = Some(tx.clone());
+}
+
+pub fn disarm_host_to_rtc() {
+    *HOST_TO_RTC.lock().expect("host_rtc") = None;
+}
 
 pub fn bind_app(app: AppHandle) {
     *APP.lock().expect("app") = Some(app);
@@ -73,10 +82,91 @@ pub fn emit_stream_preview(json: &str) {
 }
 
 pub fn push_app_signal(message: String) {
+    if let Ok(value) = serde_json::from_str::<Value>(&message) {
+        if value.get("purpose").and_then(Value::as_str) == Some("native-relay") {
+            super::relay_node::push_signal(message.clone());
+        }
+        if super::host::has_active_host() {
+            if let Some(to_rtc) = host_rtc_from_relay_app_signal(&value) {
+                if let Some(tx) = HOST_TO_RTC.lock().expect("host_rtc").as_ref() {
+                    let _ = tx.send(to_rtc);
+                }
+            }
+        }
+    }
+    if route_relay_app_signal(&message) {
+        return;
+    }
     let tx = BRIDGE.lock().expect("bridge").as_ref().map(|bridge| bridge.tx.clone());
     if let Some(tx) = tx {
         let _ = tx.send(message);
     }
+}
+
+/// Answer/ICE `native-relay` que o bridge recusa no `dispatch`, mas o str0m do host precisa.
+fn host_rtc_from_relay_app_signal(value: &Value) -> Option<ToRtc> {
+    if value.get("purpose").and_then(Value::as_str) != Some("native-relay") {
+        return None;
+    }
+    let kind = value.get("type").and_then(Value::as_str)?;
+    match kind {
+        "answer" => {
+            let peer = value
+                .get("from")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)?;
+            let sdp = value.get("sdp").and_then(session_sdp)?;
+            Some(ToRtc::Answer { peer, sdp })
+        }
+        "ice-candidate" => {
+            let peer = value
+                .get("from")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)?;
+            let candidate = value.get("candidate").and_then(candidate_line)?;
+            Some(ToRtc::Ice { peer, candidate })
+        }
+        _ => None,
+    }
+}
+
+pub fn app_handle() -> Option<AppHandle> {
+    APP.lock().expect("app").clone()
+}
+
+fn route_relay_app_signal(message: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(message) else {
+        return false;
+    };
+    let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+    if kind == "update-relay-tree" {
+        let allowed = value.get("allowedDirectPeers").and_then(Value::as_array).map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::trim).filter(|id| !id.is_empty()).map(str::to_string))
+                .collect::<Vec<_>>()
+        });
+        if let Some(tx) = BRIDGE.lock().expect("bridge").as_ref().map(|bridge| bridge.tx.clone()) {
+            let routed = serde_json::to_string(&json!({
+                "type": "update-relay-tree",
+                "allowedDirectPeers": allowed
+            }))
+            .unwrap_or_default();
+            let _ = tx.send(routed);
+        }
+        return true;
+    }
+    if kind == "relay-keyframe-request" {
+        if let Some(tx) = BRIDGE.lock().expect("bridge").as_ref().map(|bridge| bridge.tx.clone()) {
+            let _ = tx.send(message.to_string());
+        }
+        return true;
+    }
+    false
 }
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const TELEMETRY_EVERY: Duration = Duration::from_secs(2);
@@ -102,6 +192,12 @@ pub enum ToRtc {
     Answer { peer: String, sdp: String },
     Ice { peer: String, candidate: String },
     Left { peer: String },
+    /// Espectadores que o host pode alimentar diretamente. `None` libera todos.
+    UpdateRelayTree {
+        allowed_direct_peers: Option<Vec<String>>,
+    },
+    /// PLI de um filho do relay pedindo IDR ao host.
+    RelayKeyframeRequest { peer: String },
 }
 
 /// Offer e candidato que a thread do str0m devolve para o WebSocket.
@@ -273,9 +369,12 @@ pub fn parse_incoming(text: &str) -> Incoming {
             }
         }
         "answer" => {
-            if value.get("purpose").and_then(Value::as_str) == Some("relay-fanout") {
+            if matches!(
+                value.get("purpose").and_then(Value::as_str),
+                Some("relay-fanout") | Some("native-relay")
+            ) {
                 return Incoming::RelayRefused {
-                    kind: "answer purpose=relay-fanout".into(),
+                    kind: format!("answer purpose={}", value.get("purpose").and_then(Value::as_str).unwrap_or("?")),
                 };
             }
             let Some(peer) = value.get("from").and_then(Value::as_str) else {
@@ -290,9 +389,12 @@ pub fn parse_incoming(text: &str) -> Incoming {
             }
         }
         "offer" => {
-            if value.get("purpose").and_then(Value::as_str) == Some("relay-fanout") {
+            if matches!(
+                value.get("purpose").and_then(Value::as_str),
+                Some("relay-fanout") | Some("native-relay")
+            ) {
                 Incoming::RelayRefused {
-                    kind: "offer purpose=relay-fanout".into(),
+                    kind: format!("offer purpose={}", value.get("purpose").and_then(Value::as_str).unwrap_or("?")),
                 }
             } else {
                 Incoming::Unanswered {
@@ -394,9 +496,10 @@ pub fn chat_message(text: &str, client_id: Option<&str>) -> Option<String> {
     Some(message.to_string())
 }
 
-/// Anúncio de carga deste host. `isDesktop` fica falso e não há filhos de relay:
-/// os outros clientes não escolhem este peer como relay nem o colocam atrás de um.
+/// Anúncio de carga deste host/transmissor ou relay ativo.
 pub fn telemetry_message(cpu_percent: f64, upload_kbps: f64) -> String {
+    let active_children = super::relay_node::active_relay_children();
+    let active_relayed_streams = super::relay_node::active_relayed_streams();
     json!({
         "type": "peer-telemetry",
         "rttMs": 0,
@@ -404,10 +507,10 @@ pub fn telemetry_message(cpu_percent: f64, upload_kbps: f64) -> String {
         "loss": 0,
         "uploadKbps": upload_kbps,
         "cpuPercent": cpu_percent,
-        "activeChildren": 0,
-        "isDesktop": false,
-        "isCurrentlyBroadcasting": true,
-        "activeRelayedStreams": 0
+        "activeChildren": active_children,
+        "isDesktop": true,
+        "isCurrentlyBroadcasting": active_relayed_streams == 0,
+        "activeRelayedStreams": active_relayed_streams
     })
     .to_string()
 }
@@ -509,6 +612,7 @@ pub fn serve_app(to_rtc: Sender<ToRtc>, from_rtc: Receiver<FromRtc>) -> Result<(
         *slot = Some(AppBridge { generation: next, tx });
         next
     };
+    arm_host_to_rtc(&to_rtc);
     eprintln!("[encode-poc] sinalização pelo socket do app");
     thread::spawn(move || run_app_bridge(app, generation, rx, to_rtc, from_rtc));
     Ok(())
@@ -543,6 +647,7 @@ fn run_app_bridge(
     let mut slot = BRIDGE.lock().expect("bridge");
     if slot.as_ref().map(|bridge| bridge.generation) == Some(generation) {
         *slot = None;
+        disarm_host_to_rtc();
     }
 }
 
@@ -595,6 +700,7 @@ pub fn serve_room(
     for peer in offer_peers(&waiting) {
         let _ = to_rtc.send(ToRtc::Watch { peer });
     }
+    arm_host_to_rtc(&to_rtc);
     arm_timeout(&socket, Some(READ_SLICE));
     thread::spawn(move || run_socket(socket, to_rtc, from_rtc));
     Ok(())
@@ -618,6 +724,7 @@ pub fn serve(
         "[encode-poc] chat e peer-telemetry entram na sala. relay-plan, canal telinha-relay e relay-fanout ficam de fora: o host não é relay nem fica atrás de um."
     );
     send_text(&mut socket, start_sharing_message())?;
+    arm_host_to_rtc(&to_rtc);
     arm_timeout(&socket, Some(READ_SLICE));
     thread::spawn(move || run_socket(socket, to_rtc, from_rtc));
     Ok(())
@@ -735,6 +842,27 @@ fn run_socket(
 
 fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>) {
     super::preview::apply_signal_message(text);
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "update-relay-tree" {
+            let allowed = value.get("allowedDirectPeers").and_then(Value::as_array).map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::trim).filter(|id| !id.is_empty()).map(str::to_string))
+                    .collect::<Vec<_>>()
+            });
+            let _ = to_rtc.send(ToRtc::UpdateRelayTree {
+                allowed_direct_peers: allowed,
+            });
+            return;
+        }
+        if kind == "relay-keyframe-request" {
+            if let Some(peer) = value.get("from").and_then(Value::as_str).map(str::to_string) {
+                let _ = to_rtc.send(ToRtc::RelayKeyframeRequest { peer });
+            }
+            return;
+        }
+    }
     let incoming = parse_incoming(text);
     let offers = offer_peers(&incoming);
     if !offers.is_empty() {
@@ -996,7 +1124,7 @@ mod tests {
         assert_eq!(telemetry["type"], "peer-telemetry");
         assert_eq!(telemetry["activeChildren"], 0);
         assert_eq!(telemetry["activeRelayedStreams"], 0);
-        assert_eq!(telemetry["isDesktop"], false);
+        assert_eq!(telemetry["isDesktop"], true);
         assert_eq!(telemetry["isCurrentlyBroadcasting"], true);
         assert!(telemetry.get("primaryRelayId").is_none());
         assert!(validate_signal_url(DEFAULT_SIGNAL).is_ok());

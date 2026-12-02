@@ -1,5 +1,5 @@
 import { useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { getRelayTopology, subscribeRelayTopology } from '../lib/relayStatus';
+import { useRelayTopology } from '../lib/relayStatus';
 import { nativeStreamRows, type NativeStreamReport } from '../lib/diagnostics/export';
 import {
   diagnosisSummary,
@@ -305,7 +305,12 @@ function Technical({
   const inn = sample?.inbound;
   const net = sample?.network;
   const play = sample?.playback ?? livePlayback;
-  const topology = useSyncExternalStore(subscribeRelayTopology, getRelayTopology, getRelayTopology);
+  const topology = useRelayTopology();
+  const topologyLabel = topology.mode === 'ai-relay' ? 'Via Nó Relay IA' : topology.text;
+  const relayNodeLabel =
+    topology.mode === 'ai-relay'
+      ? topology.relayNodeId ?? 'ativo'
+      : topology.relayNodeId ?? UNAVAILABLE_LABEL;
   return (
     <div className="flex flex-col gap-2">
       <Layer title="Captura / codificação">
@@ -325,8 +330,8 @@ function Technical({
       </Layer>
       <Layer title="Rede / transporte">
         <Row label="Rota" value={net ? routeLabel(net.route) : UNAVAILABLE_LABEL} />
-        <Row label="Topologia" value={topology.text} />
-        <Row label="Nó relay" value={topology.relayNodeId ?? UNAVAILABLE_LABEL} />
+        <Row label="Topologia" value={topologyLabel} />
+        <Row label="Nó relay" value={relayNodeLabel} />
         <Row label="Candidato local" value={net?.localCandidateType ?? UNAVAILABLE_LABEL} />
         <Row label="Candidato remoto" value={net?.remoteCandidateType ?? UNAVAILABLE_LABEL} />
         <Row label="Protocolo" value={net?.protocol ?? UNAVAILABLE_LABEL} />

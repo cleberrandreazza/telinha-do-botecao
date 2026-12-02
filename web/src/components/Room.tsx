@@ -19,6 +19,7 @@ import RoomParticipantsSidebar, {
 } from './RoomParticipantsSidebar';
 import RoomMeetDock from './RoomMeetDock';
 import { collectStreamViewers } from '../lib/streamAudience';
+import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import { stageGridClass } from '../lib/stageGrid';
 import StreamPreviewStage from './StreamPreviewStage';
 import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
@@ -85,6 +86,9 @@ interface RoomProps {
   onSelectFrameRate?: (frameRate: StreamFrameRate) => void;
   onSwitchCapture?: () => void;
   streamLimitNotice?: string | null;
+  webLimitNotice?: { sharerId: string; message: string } | null;
+  webBlockedSharers?: string[];
+  onDismissWebLimitNotice?: () => void;
   gridMode?: import('../lib/types').GridMode;
   onRequestStream?: (peerId: string) => void;
   onStreamRemoved?: (peerId: string) => void;
@@ -146,6 +150,9 @@ export default function Room({
   streamerNoticeInformative = false,
   onSwitchCapture,
   streamLimitNotice = null,
+  webLimitNotice = null,
+  webBlockedSharers = [],
+  onDismissWebLimitNotice,
   onRequestStream,
   onStreamRemoved,
   onReconnectStream,
@@ -316,16 +323,39 @@ export default function Room({
     };
   }, [nativePipMode, selfPipOpen]);
 
+  const blockedSharers = useMemo(() => new Set(webBlockedSharers), [webBlockedSharers]);
+
   useEffect(() => {
     setWatchedPeerIds((prev) => {
       const next = prev.filter((id) => {
+        if (blockedSharers.has(id)) return false;
         if (remoteStreams.some((s) => s.peerId === id)) return true;
         return peers.some((p) => p.id === id && p.isSharing);
       });
       if (next.length === prev.length && next.every((id, index) => id === prev[index])) return prev;
       return next;
     });
-  }, [remoteStreams, peers]);
+  }, [remoteStreams, peers, blockedSharers]);
+
+  useEffect(() => {
+    if (!webLimitNotice?.sharerId) return;
+    setWatchedPeerIds((prev) => prev.filter((id) => id !== webLimitNotice.sharerId));
+    setVolumeByPeer((prev) => {
+      if (!(webLimitNotice.sharerId in prev)) return prev;
+      const next = { ...prev };
+      delete next[webLimitNotice.sharerId];
+      return next;
+    });
+  }, [webLimitNotice]);
+
+  useEffect(() => {
+    if (!webLimitNotice) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onDismissWebLimitNotice?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [webLimitNotice, onDismissWebLimitNotice]);
 
   useEffect(() => {
     if (!subscribeReceiverStream) return;
@@ -378,6 +408,7 @@ export default function Room({
       const peer = peers.find((p) => p.id === peerId);
       if (!peer?.isSharing) return;
       if (watchedPeerIds.includes(peerId)) return;
+      if (blockedSharers.has(peerId)) return;
 
       installAudioUnlock();
       consumeInitialStagePreview();
@@ -386,7 +417,7 @@ export default function Room({
       setWatchedPeerIds(nextWatched);
       setVolumeByPeer((prev) => ({ ...prev, [peerId]: DEFAULT_LIVE_STREAM_GAIN }));
     },
-    [myPeerId, peers, watchedPeerIds, onRequestStream, consumeInitialStagePreview],
+    [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, consumeInitialStagePreview],
   );
 
   const handleStopWatchingPeer = useCallback(
@@ -783,6 +814,50 @@ export default function Room({
           </div>
         )}
       </div>
+
+      {webLimitNotice && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => onDismissWebLimitNotice?.()}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="web-limit-modal-title"
+            className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-violet-400/35 bg-gradient-to-b from-violet-950/95 via-[#111318] to-[#111318] p-6 text-center shadow-2xl shadow-violet-950/50"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-400/30 bg-violet-500/15">
+              <span className="material-symbols-outlined text-[28px] text-violet-300" aria-hidden>
+                devices
+              </span>
+            </div>
+            <div className="flex flex-col gap-2">
+              <h2 id="web-limit-modal-title" className="text-base font-bold text-white">
+                Limite de espectadores no navegador
+              </h2>
+              <p className="text-[13px] leading-relaxed text-violet-100/90">{webLimitNotice.message}</p>
+            </div>
+            <div className="flex w-full flex-col gap-2.5 pt-1 sm:flex-row">
+              <a
+                href={DESKTOP_APP_DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-violet-500 px-4 py-2.5 text-[13px] font-bold text-white shadow-lg shadow-violet-500/25 transition-colors hover:bg-violet-400"
+              >
+                Baixar App Desktop (Windows)
+              </a>
+              <button
+                type="button"
+                onClick={() => onDismissWebLimitNotice?.()}
+                className="cursor-pointer rounded-xl border border-white/15 px-4 py-2.5 text-[13px] font-medium text-white/80 transition-colors hover:bg-white/10"
+              >
+                Entendi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

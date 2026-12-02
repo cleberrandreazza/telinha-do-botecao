@@ -81,6 +81,8 @@ const PEER_TTL = 90_000; // 90s sem heartbeat = desconecta
 // para o MESMO código (e com o histórico do chat intacto).
 // O env existe só para o teste de fumaça encurtar a janela.
 const ROOM_EMPTY_GRACE_MS = parseInt(process.env.ROOM_EMPTY_GRACE_MS || '30000', 10);
+/** Espectadores web por live (desktop segue ilimitado / árvore P2P). */
+const MAX_WEB_VIEWERS_PER_STREAM = parseInt(process.env.MAX_WEB_VIEWERS_PER_STREAM || '2', 10);
 
 // ── Chat ────────────────────────────────────────────────
 const CHAT_MAX_LENGTH = 500;        // caracteres por mensagem
@@ -829,6 +831,23 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const sharer = room.peers.get(msg.sharerId);
         if (!sharer) return;
+        if (!peer.isDesktop && peer.watchingSharerId !== sharer.id) {
+          let webViewers = 0;
+          for (const p of room.peers.values()) {
+            if (p.isDesktop) continue;
+            if (p.watchingSharerId === sharer.id) webViewers += 1;
+          }
+          if (webViewers >= MAX_WEB_VIEWERS_PER_STREAM) {
+            send(ws, {
+              type: 'stream-web-limit',
+              sharerId: sharer.id,
+              limit: MAX_WEB_VIEWERS_PER_STREAM,
+              message:
+                'Limite de espectadores via navegador atingido nesta live para preservar a qualidade. Baixe o App Desktop (Windows) para assistir sem limites via rede P2P!',
+            });
+            return;
+          }
+        }
         peer.watchingSharerId = sharer.id;
         broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
         const dest = encoderFor(room.peers, sharer.id) || sharer;

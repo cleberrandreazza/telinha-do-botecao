@@ -1178,6 +1178,7 @@ struct RtcLoop {
     pending_udp: VecDeque<PendingDatagram>,
     fps: FpsController,
     session: Arc<Session>,
+    allowed_direct: Option<HashSet<String>>,
 }
 
 impl RtcLoop {
@@ -1229,6 +1230,7 @@ impl RtcLoop {
             pending_udp: VecDeque::new(),
             fps: FpsController::new(fps_mode),
             session,
+            allowed_direct: None,
         })
     }
 
@@ -3077,6 +3079,10 @@ fn prefer_lan(ips: impl IntoIterator<Item = Ipv4Addr>) -> Vec<Ipv4Addr> {
     private
 }
 
+pub fn announced_udp_hosts(bound: SocketAddr) -> Vec<SocketAddr> {
+    announced_hosts(bound)
+}
+
 fn announced_hosts(bound: SocketAddr) -> Vec<SocketAddr> {
     if !bound.ip().is_unspecified() {
         return vec![bound];
@@ -3405,6 +3411,14 @@ fn rtc_loop(
         while let Ok(message) = signal.try_recv() {
             match message {
                 ToRtc::Watch { peer } => {
+                    if state
+                        .allowed_direct
+                        .as_ref()
+                        .is_some_and(|allow| !allow.contains(&peer))
+                    {
+                        eprintln!("[encode-poc] {peer} atrás de relay; o host não abre conexão direta");
+                        continue;
+                    }
                     let existing = viewers
                         .iter()
                         .find(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer.as_str()));
@@ -3448,6 +3462,43 @@ fn rtc_loop(
                         &mut reoffers,
                         false,
                     );
+                }
+                ToRtc::UpdateRelayTree {
+                    allowed_direct_peers,
+                } => {
+                    state.allowed_direct = allowed_direct_peers.map(|peers| peers.into_iter().collect());
+                    let allowed = state.allowed_direct.as_ref();
+                    let mut drop: Vec<String> = Vec::new();
+                    for viewer in &viewers {
+                        let Some(peer) = viewer.key.as_deref() else {
+                            continue;
+                        };
+                        if let Some(allow) = allowed {
+                            if !allow.contains(peer) {
+                                drop.push(peer.to_string());
+                            }
+                        }
+                    }
+                    for peer in drop {
+                        remove_viewer_for_peer(
+                            &mut state,
+                            &mut viewers,
+                            &peer,
+                            now,
+                            "relay-tree",
+                            &mut reoffer_attempts,
+                            &mut reoffers,
+                            false,
+                        );
+                    }
+                }
+                ToRtc::RelayKeyframeRequest { peer } => {
+                    if let Some(viewer) = viewers
+                        .iter()
+                        .find(|viewer| viewer.key.as_deref() == Some(peer.as_str()))
+                    {
+                        state.gate.request_immediate(viewer.id, IdrReason::Pli);
+                    }
                 }
             }
         }

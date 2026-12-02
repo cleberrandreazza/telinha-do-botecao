@@ -339,6 +339,9 @@ export default function App() {
   // ── Limite de transmissões simultâneas (vem do modo da grade) ──
   /** Aviso exibido quando o pedido de uma live é barrado pelo limite. */
   const [streamLimitNotice, setStreamLimitNotice] = useState<string | null>(null);
+  const [webLimitNotice, setWebLimitNotice] = useState<{ sharerId: string; message: string } | null>(null);
+  /** Lives bloqueadas pelo teto de espectadores web nesta sessão. */
+  const [webBlockedSharers, setWebBlockedSharers] = useState<string[]>([]);
   /**
    * Modo da grade: 1, 2 ou 4 telas. O modo escolhido na sala define
    * quantas lives são assistidas ao mesmo tempo (e fica salvo no browser).
@@ -410,6 +413,8 @@ export default function App() {
   const streamerBusyRef = useRef(false);
   /** Peers cujas lives estou recebendo agora (ocupa um slot da grade). */
   const requestedSharersRef = useRef<Set<string>>(new Set());
+  /** Espelho dos IDs assistidos neste cliente (usado na audience e no limite web). */
+  const watchedSharerIdsRef = requestedSharersRef;
   const requestedAtRef = useRef<Map<string, number>>(new Map());
   const streamsRef = useRef<StreamInfo[]>([]);
   const reconnectGenRef = useRef(0);
@@ -724,6 +729,7 @@ export default function App() {
         setStreams(prev => prev.filter(s => s.peerId !== msg.peerId));
         requestedSharersRef.current.delete(msg.peerId);
         unwatchedRef.current.delete(msg.peerId);
+        setWebBlockedSharers((prev) => prev.filter((id) => id !== msg.peerId));
         setStreamPreviews((prev) => {
           if (!(msg.peerId in prev)) return prev;
           const next = { ...prev };
@@ -731,6 +737,21 @@ export default function App() {
           return next;
         });
         break;
+
+      case 'stream-web-limit': {
+        setWebBlockedSharers((prev) => (prev.includes(msg.sharerId) ? prev : [...prev, msg.sharerId]));
+        watchedSharerIdsRef.current.delete(msg.sharerId);
+        requestedSharersRef.current.delete(msg.sharerId);
+        unwatchedRef.current.add(msg.sharerId);
+        setStreams((prev) => {
+          const next = prev.filter((s) => s.peerId !== msg.sharerId);
+          streamsRef.current = next;
+          return next;
+        });
+        rtcRef.current?.stopReceiving(msg.sharerId);
+        setWebLimitNotice({ sharerId: msg.sharerId, message: msg.message });
+        break;
+      }
 
       case 'stream-preview': {
         const sharer = peersRef.current.find((p) => p.id === msg.from);
@@ -1748,6 +1769,8 @@ export default function App() {
     setMeasuredSurface(null);
     setCaptureNotice(null);
     setStreamLimitNotice(null);
+    setWebLimitNotice(null);
+    setWebBlockedSharers([]);
     setShowDesktopPrompt(false);
     setWebQualityLimited(false);
     webQualityLimitedRef.current = false;
@@ -2090,12 +2113,34 @@ export default function App() {
         if (event.payload?.code) joinLinkRef.current(event.payload.code, event.payload.ticket, event.payload.discordCode);
       }));
       stops.push(await listen<string | ClientMessage>('native-signal', (event) => {
-        if (!nativeActiveRef.current || event.payload == null) return;
         try {
+          if (event.payload == null) return;
           const message = typeof event.payload === 'string'
-            ? JSON.parse(event.payload) as ClientMessage
-            : event.payload;
-          signalRef.current?.send(message);
+            ? JSON.parse(event.payload) as Record<string, unknown>
+            : (event.payload as Record<string, unknown>);
+          const purpose = message.purpose;
+          if (purpose === 'native-relay') {
+            const to = typeof message.to === 'string' ? message.to : '';
+            if (to !== '__local_self__') {
+              signalRef.current?.send(message as ClientMessage);
+              return;
+            }
+            if (message.type === 'offer') {
+              rtcRef.current?.ingestNativeRelayAppSignal(message);
+              return;
+            }
+            if (message.type === 'ice-candidate') {
+              rtcRef.current?.ingestNativeRelayIceFromRust(message.candidate as RTCIceCandidateInit);
+              return;
+            }
+            return;
+          }
+          if (!nativeActiveRef.current) return;
+          const client = message as ClientMessage;
+          if ('purpose' in client && client.purpose === 'native-relay') {
+            void invoke('push_native_relay_signal', { message: JSON.stringify(client) });
+          }
+          signalRef.current?.send(client);
         } catch {
           // payload que não é offer nem candidato
         }
@@ -2350,6 +2395,9 @@ export default function App() {
           onSelectFrameRate={handleSelectFrameRate}
           onSwitchCapture={handleSwitchCapture}
           streamLimitNotice={streamLimitNotice}
+          webLimitNotice={webLimitNotice}
+          webBlockedSharers={webBlockedSharers}
+          onDismissWebLimitNotice={() => setWebLimitNotice(null)}
           gridMode={gridMode}
           onRequestStream={handleRequestStream}
           onStreamRemoved={handleStreamRemoved}

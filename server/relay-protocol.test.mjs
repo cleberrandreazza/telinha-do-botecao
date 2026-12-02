@@ -91,11 +91,20 @@ test('plano de rota só liga a divisão par/ímpar com dois nós', () => {
     secondaryRelayId: 'p3',
     splitEvenOdd: true,
     canLocalNodeRelay: false,
+    hops: [],
   });
   assert.equal(summarizePlan({ splitEvenOdd: true }).splitEvenOdd, false);
   assert.equal(relayLinkRole('relay'), 'relay');
   assert.equal(relayLinkRole('outro'), null);
   assert.equal(relayPurpose('relay-fanout'), 'relay-fanout');
   assert.equal(relayPurpose('room-comms'), 'room-comms');
+  assert.equal(relayPurpose('native-relay'), 'native-relay');
   assert.equal(relayPurpose('stream'), null);
+  assert.deepEqual(
+    summarizePlan({
+      primaryRelayId: 'p2',
+      hops: [{ peerId: 'p3', parentId: 'p2', hop: 2 }, { hop: 1 }],
+    }).hops,
+    [{ peerId: 'p3', parentId: 'p2', hop: 2 }],
+  );
 });

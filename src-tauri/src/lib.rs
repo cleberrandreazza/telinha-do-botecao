@@ -13,15 +13,23 @@ mod ws_local;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let profile = std::env::var("TELINHA_PROFILE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let profile_for_setup = profile.clone();
+
     let mut builder = tauri::Builder::default();
 
     // Primeiro plugin: um segundo `telinha://` cai nesta janela, sem outra cópia.
     #[cfg(windows)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            deep_link::focus_main(&app);
-            deep_link::accept_args(&app, &argv);
-        }));
+        if profile.is_none() {
+            builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+                deep_link::focus_main(&app);
+                deep_link::accept_args(&app, &argv);
+            }));
+        }
         builder = builder.plugin(tauri_plugin_deep_link::init());
     }
 
@@ -37,6 +45,9 @@ pub fn run() {
             native_stream::host::stop_native_transmission,
             native_stream::host::switch_native_capture,
             native_stream::host::push_native_signal,
+            native_stream::host::sync_native_relay_node,
+            native_stream::host::stop_native_relay_node,
+            native_stream::host::push_native_relay_signal,
             native_stream::host::native_stream_stats,
             native_stream::host::native_pipeline_error,
             capture::list_capture_sources,
@@ -58,11 +69,26 @@ pub fn run() {
             deep_link::take_pending_join,
             json_export::save_json_file,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             use tauri::Manager;
-            if let Some(window) = app.get_webview_window("main") {
-                let title = format!("Telinha do Botecão v{}", env!("CARGO_PKG_VERSION"));
+            #[cfg(windows)]
+            if let Some(ref profile_name) = profile_for_setup {
+                if let Err(err) = recreate_main_for_profile(app, profile_name) {
+                    eprintln!("[telinha] perfil {profile_name}: {err}");
+                }
+            }
+            if let Some(window) = app.webview_windows().values().next() {
+                let title = match &profile_for_setup {
+                    Some(profile_name) => {
+                        format!("Telinha [{profile_name}] v{}", env!("CARGO_PKG_VERSION"))
+                    }
+                    None => format!("Telinha do Botecão v{}", env!("CARGO_PKG_VERSION")),
+                };
                 let _ = window.set_title(&title);
+                #[cfg(windows)]
+                configure_webview_permissions(window);
+                #[cfg(all(not(debug_assertions), windows))]
+                disable_release_webview_menus(window);
             }
             updater::spawn_startup(app.handle().clone());
             #[cfg(windows)]
@@ -73,20 +99,73 @@ pub fn run() {
                 }
                 deep_link::install(app);
             }
-            #[cfg(windows)]
-            configure_webview_permissions(app);
-            #[cfg(all(not(debug_assertions), windows))]
-            disable_release_webview_menus(app);
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Telinha do Botecao");
 }
 
+/// QA local: perfil próprio do WebView2 (`TELINHA_PROFILE`) e sem instância única.
+#[cfg(windows)]
+fn recreate_main_for_profile(app: &tauri::App, profile: &str) -> tauri::Result<()> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    use tauri::Manager;
+
+    let label = format!("main-{profile}");
+    let old_main = app.get_webview_window("main");
+
+    let data_directory = std::env::temp_dir().join(format!("telinha-profile-{profile}"));
+    let url = if tauri::is_dev() {
+        app.config()
+            .build
+            .dev_url
+            .as_ref()
+            .map(|dev| WebviewUrl::External(dev.clone()))
+            .unwrap_or_else(|| WebviewUrl::App("index.html".into()))
+    } else {
+        WebviewUrl::App("index.html".into())
+    };
+    let additional_args = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|win| win.label == "main")
+        .and_then(|win| win.additional_browser_args.as_deref())
+        .unwrap_or(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --autoplay-policy=no-user-gesture-required \
+             --disable-background-timer-throttling \
+             --disable-backgrounding-occluded-windows \
+             --disable-renderer-backgrounding",
+        );
+    let mut browser_args = additional_args.to_string();
+    if let Ok(port) = std::env::var("TELINHA_CDP_PORT") {
+        let port = port.trim();
+        if !port.chars().all(|ch| ch.is_ascii_digit()) || port.is_empty() {
+            eprintln!("[telinha] TELINHA_CDP_PORT inválido: {port}");
+        } else {
+            browser_args = format!("{browser_args} --remote-debugging-port={port}");
+        }
+    }
+    let title = format!("Telinha [{profile}]");
+
+    WebviewWindowBuilder::new(app, &label, url)
+        .title(title)
+        .inner_size(1280.0, 800.0)
+        .data_directory(data_directory)
+        .additional_browser_args(&browser_args)
+        .build()?;
+
+    if let Some(old) = old_main {
+        old.destroy()?;
+    }
+    Ok(())
+}
+
 /// Microfone e câmera concedidos sem o popup do WebView2 em dev e release.
 #[cfg(windows)]
-fn configure_webview_permissions(app: &tauri::App) {
-    use tauri::Manager;
+fn configure_webview_permissions(window: &tauri::WebviewWindow) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
         COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
@@ -95,10 +174,6 @@ fn configure_webview_permissions(app: &tauri::App) {
     };
     use webview2_com::PermissionRequestedEventHandler;
     use windows_core::Interface;
-
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
 
     let _ = window.with_webview(|webview| unsafe {
         let Ok(core) = webview.controller().CoreWebView2() else {
@@ -131,11 +206,7 @@ fn configure_webview_permissions(app: &tauri::App) {
 /// No .exe, o WebView2 não oferece Back/Refresh/Save/Print/Inspect.
 /// O `tauri dev` (`debug_assertions`) continua com DevTools.
 #[cfg(all(not(debug_assertions), windows))]
-fn disable_release_webview_menus(app: &tauri::App) {
-    use tauri::Manager;
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
+fn disable_release_webview_menus(window: &tauri::WebviewWindow) {
     let _ = window.with_webview(|webview| unsafe {
         let Ok(core) = webview.controller().CoreWebView2() else {
             return;

@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { topologyView, type RelayPlan, type TopologyView } from './relayPath.ts';
 
 let current: TopologyView = topologyView(null, false);
@@ -17,4 +18,8 @@ export function setRelayTopology(plan: RelayPlan | null, active: boolean) {
   if (next.mode === current.mode && next.text === current.text && next.relayNodeId === current.relayNodeId) return;
   current = next;
   for (const listener of listeners) listener();
+}
+
+export function useRelayTopology(): TopologyView {
+  return useSyncExternalStore(subscribeRelayTopology, getRelayTopology, getRelayTopology);
 }

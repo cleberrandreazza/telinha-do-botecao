@@ -98,18 +98,32 @@ function peerIdOrNull(value) {
   return id;
 }
 
+function summarizeHop(item) {
+  if (!item || typeof item !== 'object') return null;
+  const peerId = peerIdOrNull(item.peerId);
+  const parentId = peerIdOrNull(item.parentId);
+  const rawHop = finite(item.hop);
+  if (!peerId || !parentId || rawHop === null) return null;
+  const hop = Math.max(1, Math.min(6, Math.floor(rawHop)));
+  return { peerId, parentId, hop };
+}
+
 export function summarizePlan(msg) {
   if (!msg || typeof msg !== 'object') return null;
   const primaryRelayId = peerIdOrNull(msg.primaryRelayId);
   const secondaryRelayId = peerIdOrNull(msg.secondaryRelayId);
   const rawStream = finite(msg.streamId);
   const streamId = rawStream === null ? 0 : Math.max(0, Math.min(0xffffffff, Math.floor(rawStream)));
+  const hops = Array.isArray(msg.hops)
+    ? msg.hops.map(summarizeHop).filter(Boolean)
+    : [];
   return {
     streamId,
     primaryRelayId,
     secondaryRelayId: secondaryRelayId && secondaryRelayId !== primaryRelayId ? secondaryRelayId : null,
     splitEvenOdd: msg.splitEvenOdd === true && !!primaryRelayId && !!secondaryRelayId,
     canLocalNodeRelay: msg.canLocalNodeRelay === true,
+    hops,
   };
 }
 
@@ -119,6 +133,8 @@ export function relayLinkRole(value) {
 }
 
 export function relayPurpose(value) {
-  if (value === 'relay-fanout' || value === 'chat-file' || value === 'room-comms') return value;
+  if (value === 'relay-fanout' || value === 'chat-file' || value === 'room-comms' || value === 'native-relay') {
+    return value;
+  }
   return null;
 }

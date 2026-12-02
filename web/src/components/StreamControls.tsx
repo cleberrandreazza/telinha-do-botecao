@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { PeerInfo } from '../lib/types';
 import { gainToPercent, volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
+import { useRelayTopology } from '../lib/relayStatus';
 import AvatarFace from './AvatarFace';
 
 /**
@@ -97,6 +98,7 @@ export default function StreamControls({
   hidePlayback = false,
   audienceViewers,
 }: StreamControlsProps) {
+  const topology = useRelayTopology();
   const isMuted = muted || volume <= 0;
   const volumeIcon = isMuted
     ? 'volume_off'
@@ -208,6 +210,17 @@ export default function StreamControls({
               <span className="text-[11px] font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
               <span className="text-[12px] text-white truncate" title={nickname}>
                 {nickname}
+              </span>
+            </div>
+          )}
+
+          {topology.mode === 'ai-relay' && (
+            <div
+              className="hidden md:flex items-center ml-1 px-2 h-7 rounded-md bg-violet-500/15 border border-violet-300/25"
+              title={topology.text}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100">
+                Via Nó Relay IA
               </span>
             </div>
           )}
