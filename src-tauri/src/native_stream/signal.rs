@@ -24,6 +24,7 @@ pub const APP_SIGNAL_EVENT: &str = "native-signal";
 pub const SHARE_ENDED_EVENT: &str = "native-share-ended";
 pub const STREAM_ERROR_EVENT: &str = "native-stream-error";
 pub const STREAM_PREVIEW_EVENT: &str = "native-stream-preview";
+pub const STREAM_RUNNING_EVENT: &str = "native-stream-running";
 
 struct AppBridge {
     generation: u64,
@@ -58,6 +59,14 @@ pub fn emit_stream_error(message: &str) {
     let app = APP.lock().expect("app").clone();
     if let Some(app) = app {
         let _ = app.emit(STREAM_ERROR_EVENT, message);
+    }
+}
+
+/// O app marca o host nativo como AO VIVO (`running: true` no payload).
+pub fn emit_stream_running(running: bool) {
+    let app = APP.lock().expect("app").clone();
+    if let Some(app) = app {
+        let _ = app.emit(STREAM_RUNNING_EVENT, json!({ "running": running }));
     }
 }
 

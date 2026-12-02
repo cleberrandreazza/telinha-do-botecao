@@ -3800,7 +3800,7 @@ fn run_synthetic_session(
     session.target_fps.store(30, Ordering::SeqCst);
     state.turn = turn;
     eprintln!(
-        "[encode-poc] candidato UDP em {}; vídeo sintético 640x360 @ 30 fps",
+        "[encode-poc] candidato UDP em {}; vídeo sintético 1280x720 @ 30 fps (SMPTE)",
         state.local
     );
     let rtc_done = Arc::clone(&done);

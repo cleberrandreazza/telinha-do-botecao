@@ -209,9 +209,7 @@ pub(crate) struct RoomShare {
     pub fps_mode: String,
 }
 
-/// Transmissão da sala que o app já abriu, na janela ou tela escolhida no seletor.
-pub(crate) fn run_in_room(share: RoomShare) -> Result<(), String> {
-    let target = resolve_source(&share.kind, share.source_id)?;
+fn room_config_from_share(share: &RoomShare) -> Result<RunConfig, String> {
     let code = share.room_code.trim().to_uppercase();
     if code.is_empty() {
         return Err("A transmissão nativa precisa do código da sala.".into());
@@ -229,16 +227,38 @@ pub(crate) fn run_in_room(share: RoomShare) -> Result<(), String> {
         Some(AudioSource::Monitor)
     };
     config.room_code = Some(code);
-    config.nickname = share.nickname;
-    config.client_id = share.client_id;
+    config.nickname = share.nickname.clone();
+    config.client_id = share.client_id.clone();
     config.app_bridge = true;
-    config.password = share.password.filter(|password| !password.is_empty());
+    config.password = share.password.clone().filter(|password| !password.is_empty());
     config.signal = if share.signal.trim().is_empty() {
         super::schedule::DEFAULT_SIGNAL.to_string()
     } else {
-        share.signal
+        share.signal.clone()
     };
     config.fps_mode = super::fps_controller::parse_fps_mode(&share.fps_mode);
+    Ok(config)
+}
+
+/// QA headless: só `webrtc::run_synthetic_host` (H.264 embutido + Opus), sem WGC.
+pub(crate) fn run_synthetic_in_room(share: RoomShare) -> Result<(), String> {
+    let config = {
+        let mut cfg = room_config_from_share(&share)?;
+        cfg.fps_mode = super::fps_controller::FpsMode::Fixed30;
+        cfg
+    };
+    eprintln!(
+        "[encode-poc] sala sintética QA={} audio={} vídeo=720p30 barras (sem WGC)",
+        config.room_code.as_deref().unwrap_or("-"),
+        config.audio.map(|audio| audio.name()).unwrap_or("sem"),
+    );
+    launch_synthetic_only(config, (share.kind, share.source_id))
+}
+
+/// Transmissão da sala que o app já abriu, na janela ou tela escolhida no seletor.
+pub(crate) fn run_in_room(share: RoomShare) -> Result<(), String> {
+    let target = resolve_source(&share.kind, share.source_id)?;
+    let config = room_config_from_share(&share)?;
     eprintln!(
         "[encode-poc] sala={} {} audio={} fps_mode={}",
         config.room_code.as_deref().unwrap_or("-"),
@@ -252,6 +272,34 @@ pub(crate) fn run_in_room(share: RoomShare) -> Result<(), String> {
         false,
         Some((share.kind.clone(), share.source_id)),
     )
+}
+
+fn launch_synthetic_only(config: RunConfig, source: (String, u32)) -> Result<(), String> {
+    let wake = config.stage.media().then(mpsc::channel::<super::webrtc::Wake>);
+    let target_fps = Arc::new(AtomicU32::new(30));
+    let session = Arc::new(Session {
+        stage: config.stage,
+        capture_mode: config.capture_mode,
+        app_counters: AppPathCounters::default(),
+        wgc_arrived: AtomicU64::new(0),
+        boot: Mutex::new(Boot::Pending),
+        boot_cv: Condvar::new(),
+        latest: Mutex::new(None),
+        fatal: Mutex::new(None),
+        wake: wake.as_ref().map(|(sender, _)| sender.clone()),
+        source: Mutex::new(Some(source.clone())),
+        pending_source: Mutex::new(None),
+        target_fps,
+    });
+    *ROOM_SESSION.lock().expect("room") = Some(Arc::clone(&session));
+    let encode_session = Arc::clone(&session);
+    let encode_thread = thread::spawn(move || encode_loop(encode_session, config, wake));
+    let encoded = encode_thread
+        .join()
+        .unwrap_or_else(|_| Err("a thread de encode parou de forma inesperada".into()));
+    *ROOM_SESSION.lock().expect("room") = None;
+    STOP.store(true, Ordering::SeqCst);
+    encoded
 }
 
 fn launch(
@@ -287,48 +335,26 @@ fn launch(
     let encode_session = Arc::clone(&session);
     let encode_thread = thread::spawn(move || encode_loop(encode_session, config, wake));
 
-    let synthetic_qa = super::synthetic_host::enabled() && source.is_some();
-    let capture: Option<windows_capture::capture::CaptureControl<CaptureApp, String>> =
-        if synthetic_qa {
-            eprintln!("[encode-poc] QA sintético: sem WGC (TELINHA_SYNTHETIC_HOST=1)");
-            None
-        } else {
-            match start_capture(Arc::clone(&session), target) {
-                Ok(control) => Some(control),
-                Err(err) => {
-                    if super::synthetic_host::enabled()
-                        && super::synthetic_host::recoverable_capture_error(&err)
-                    {
-                        eprintln!("[encode-poc] QA sintético após falha de captura: {err}");
-                        None
-                    } else {
-                        let detail = format!("wgc: {err}");
-                        fail_boot(&session, detail.clone());
-                        super::stats::set_pipeline_error(&detail);
-                        super::signal::emit_stream_error(&detail);
-                        STOP.store(true, Ordering::SeqCst);
-                        let _ = encode_thread.join();
-                        return Err(detail);
-                    }
-                }
+    let capture = match start_capture(Arc::clone(&session), target) {
+        Ok(control) => control,
+        Err(err) => {
+            if super::synthetic_host::enabled()
+                && source.is_some()
+                && super::synthetic_host::recoverable_capture_error(&err)
+            {
+                eprintln!(
+                    "[encode-poc] QA sintético após falha de captura: {err}; tente TELINHA_SYNTHETIC_HOST=1 no host"
+                );
             }
-        };
-
-    if capture.is_none() {
-        if source.is_some() {
-            *ROOM_SESSION.lock().expect("room") = Some(Arc::clone(&session));
+            let detail = format!("wgc: {err}");
+            fail_boot(&session, detail.clone());
+            super::stats::set_pipeline_error(&detail);
+            super::signal::emit_stream_error(&detail);
+            STOP.store(true, Ordering::SeqCst);
+            let _ = encode_thread.join();
+            return Err(detail);
         }
-        let encoded = encode_thread
-            .join()
-            .unwrap_or_else(|_| Err("a thread de encode parou de forma inesperada".into()));
-        if source.is_some() {
-            *ROOM_SESSION.lock().expect("room") = None;
-        }
-        STOP.store(true, Ordering::SeqCst);
-        return encoded;
-    }
-
-    let capture = capture.expect("captura ativa");
+    };
 
     if source.is_some() {
         // A tela cheia fecha o item WGC com a janela ainda viva. Esta thread

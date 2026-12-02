@@ -24,17 +24,29 @@ pub fn start(share: RoomShare) -> Result<(), String> {
     STOP.store(false, std::sync::atomic::Ordering::SeqCst);
     let (tx, rx) = mpsc::channel();
     webrtc::arm_boot(tx);
+    let synthetic_qa = super::synthetic_host::enabled();
+    if synthetic_qa {
+        eprintln!("[encode-poc] host: fonte sintética H.264+Opus (sem WGC/D3D11)");
+    }
     let handle = thread::Builder::new()
         .name("native-stream".into())
         .spawn(move || {
-            if let Err(err) = session::run_in_room(share) {
+            let result = if synthetic_qa {
+                session::run_synthetic_in_room(share)
+            } else {
+                session::run_in_room(share)
+            };
+            if let Err(err) = result {
                 eprintln!("[encode-poc] transmissão nativa: {err}");
             }
         })
         .map_err(|err| format!("thread da transmissão nativa: {err}"))?;
     *HOST.lock().expect("host") = Some(handle);
     match rx.recv_timeout(BOOT_WAIT) {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(())) => {
+            super::signal::emit_stream_running(true);
+            Ok(())
+        }
         Ok(Err(err)) => {
             super::stats::set_pipeline_error(&err);
             super::signal::emit_stream_error(&err);
@@ -58,6 +70,7 @@ pub fn stop() {
         let _ = handle.join();
     }
     super::signal::disarm_host_to_rtc();
+    super::signal::emit_stream_running(false);
     super::stats::clear();
 }
 
