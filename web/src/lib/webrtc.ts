@@ -2163,9 +2163,17 @@ export class WebRTCManager {
     if (this.monitors.has(receiverKey) || this.connections.has(receiverKey)) return receiverKey;
     const senderKey = linkKey('sender', peerId);
     if (this.monitors.has(senderKey) || this.connections.has(senderKey)) return senderKey;
-    const relayedKey = this.receiverKeyByStream.get(peerId);
-    if (relayedKey && (this.monitors.has(relayedKey) || this.connections.has(relayedKey))) {
-      return relayedKey;
+    // Atrás de relay a live chega por outro link: o loopback local (sou o nó
+    // relay) ou o link `receiver` do meu pai na árvore daquele sharer.
+    const candidates = [this.receiverKeyByStream.get(peerId)];
+    if (this.nativeRelaySharers.has(peerId)) {
+      candidates.push(linkKey('receiver', NATIVE_RELAY_LOCAL_VIEWER));
+    }
+    const plan = this.planForSharer(peerId);
+    const parentId = plan?.hops?.find((hop) => hop.peerId === this.myPeerId)?.parentId;
+    if (parentId && parentId !== peerId) candidates.push(linkKey('receiver', parentId));
+    for (const key of candidates) {
+      if (key && (this.monitors.has(key) || this.connections.has(key))) return key;
     }
     return null;
   }
