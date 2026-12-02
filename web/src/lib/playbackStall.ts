@@ -24,6 +24,13 @@ export function playbackNotPresented(probe: PlaybackProbe): boolean {
   return (probe.decodedFps ?? 0) > 0;
 }
 
+/** Quadro de verdade no elemento. Conexão e FPS decodificado não bastam. */
+export function playbackPresented(probe: PlaybackProbe): boolean {
+  if (probe.paused) return false;
+  if (probe.readyState < 2 || probe.videoWidth <= 0) return false;
+  return probe.currentTime > probe.previousCurrentTime;
+}
+
 /** Duas tentativas de religar o vídeo; a terceira avisa. */
 export function playbackRepair(attempts: number): 'rebind' | 'warn' {
   return attempts < 2 ? 'rebind' : 'warn';

@@ -37,7 +37,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC}
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 use crate::native_stream::convert::Gpu;
-use crate::native_stream::encode::{EncodedFrame, FrameAction, LiveEncode};
+use crate::native_stream::encode::{encode_even_dims, EncodedFrame, FrameAction, H264_LEVEL_IDC_42, LiveEncode};
 use crate::native_stream::encode_mf::to_annexb;
 use crate::native_stream::schedule::vbv_bits;
 use crate::native_stream::webrtc::annexb_has_idr;
@@ -85,11 +85,11 @@ const P4_PRESET: NvGuid = NvGuid {
     data3: 0x4862,
     data4: [0xb9, 0xd2, 0xcd, 0x6d, 0x73, 0xa0, 0x86, 0x81],
 };
-const HIGH_PROFILE: NvGuid = NvGuid {
-    data1: 0xe7cb_c309,
-    data2: 0x4f7a,
-    data3: 0x4b89,
-    data4: [0xaf, 0x2a, 0xd5, 0x37, 0xc9, 0x2b, 0xe3, 0x10],
+const BASELINE_PROFILE: NvGuid = NvGuid {
+    data1: 0x9901_bb9f,
+    data2: 0x0a89,
+    data3: 0x4863,
+    data4: [0x91, 0x8e, 0x00, 0x52, 0xdd, 0x1e, 0xa2, 0x1e],
 };
 
 const fn struct_version(api: u32, ver: u32) -> u32 {
@@ -440,6 +440,7 @@ impl NvencEncoder {
         bitrate: i64,
         vbv_ms: u64,
     ) -> Result<Self, String> {
+        let (width, height) = encode_even_dims(width, height);
         if width == 0 || height == 0 {
             return Err("nvenc precisa de largura e altura".into());
         }
@@ -567,7 +568,7 @@ impl NvencEncoder {
         // campos que mudam o resultado ficam explícitos, e 0 pede o padrão.
         self.config = zeroed();
         self.config.version = version_high(self.api_version, 9);
-        self.config.profile = HIGH_PROFILE;
+        self.config.profile = BASELINE_PROFILE;
         self.config.frame_field_mode = 1;
         self.config.gop_length = u32::MAX;
         self.config.frame_interval_p = 1;
@@ -581,6 +582,7 @@ impl NvencEncoder {
         self.config.codec.flags |= REPEAT_SPS;
         self.config.codec.flags &= !DISABLE_SPS;
         self.config.codec.flags &= !FILLER;
+        self.config.codec.level = H264_LEVEL_IDC_42;
         self.config.codec.idr_period = u32::MAX;
         self.config.codec.chroma_format_idc = 1;
         self.write_rate(bitrate)?;
@@ -791,7 +793,7 @@ impl LiveEncode for NvencEncoder {
     }
 
     fn profile_name(&self) -> &'static str {
-        "high"
+        "baseline"
     }
 
     fn rate_label(&self) -> &'static str {
@@ -956,10 +958,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            guid_bytes(HIGH_PROFILE),
+            guid_bytes(BASELINE_PROFILE),
             [
-                0x09, 0xc3, 0xcb, 0xe7, 0x7a, 0x4f, 0x89, 0x4b, 0xaf, 0x2a, 0xd5, 0x37, 0xc9, 0x2b,
-                0xe3, 0x10
+                0x9f, 0xbb, 0x01, 0x99, 0x89, 0x0a, 0x63, 0x48, 0x91, 0x8e, 0x00, 0x52, 0xdd, 0x1e,
+                0xa2, 0x1e
             ]
         );
     }

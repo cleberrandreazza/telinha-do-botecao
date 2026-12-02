@@ -14,12 +14,35 @@ export function isCompatibleFallback(message: string): boolean {
   return message.toLowerCase().includes(COMPATIBLE_PREFIX);
 }
 
-/** Pedido, answer e ICE de quem assiste a live nativa. Quem o app assiste, e o relay, ficam no navegador. */
+/** Pedido, entrada, answer e ICE de quem assiste a live nativa. Quem o app assiste, e o relay, ficam no navegador. */
 export function isNativeHostSignal(msg: { type: string; purpose?: string; linkRole?: string }): boolean {
-  if (msg.type === 'stream-requested' || msg.type === 'peer-left') return true;
+  if (
+    msg.type === 'stream-requested'
+    || msg.type === 'peer-left'
+    || msg.type === 'peer-joined'
+    || msg.type === 'room-joined'
+  ) return true;
   if (msg.type === 'answer') return msg.purpose !== 'relay-fanout';
   if (msg.type === 'ice-candidate') return msg.linkRole !== 'relay' && msg.linkRole !== 'receiver';
   return false;
+}
+
+/** A live nativa não tem MediaStream local, e mesmo assim a telemetria precisa dizer que está no ar. */
+export function nativeHostIsBroadcasting(nativeHost: boolean, hasLocalStream: boolean): boolean {
+  return nativeHost || hasLocalStream;
+}
+
+/** Peers da sala que ainda não são este app. Cada um recebe uma offer enquanto a captura nativa está ativa. */
+export function peerIdsToOffer(peers: { id: string }[], selfId: string): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const peer of peers) {
+    const id = peer.id.trim();
+    if (!id || id === selfId || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
 }
 
 export function shareErrorText(cause: unknown): string {

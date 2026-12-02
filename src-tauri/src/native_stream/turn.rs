@@ -5,10 +5,9 @@
 //! continua mandando o datagrama; quando a origem é o endereço alocado, o
 //! pacote sai como Send indication para o servidor.
 //!
-//! `openrelay.metered.ca` responde 192.0.2.1 e não fala STUN. O UDP que ainda
-//! responde é `a.relay.metered.ca`, com a mesma credencial pública do site.
-//! Em dezembro de 2026 esse usuário recebe erro 400: a alocação não sai, e a
-//! transmissão segue com host e srflx. Sem canal e sem TCP.
+//! O relay público openrelayproject em `a.relay.metered.ca` devolve erro 400:
+//! credencial expirada. Sem `TURN_URL`, `TURN_USER` e `TURN_PASSWORD` válidos,
+//! não aloca: a transmissão segue só com host e srflx.
 
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
@@ -47,10 +46,6 @@ const UNAUTHORIZED: u16 = 401;
 const STALE_NONCE: u16 = 438;
 const PERMISSION_SECS: u64 = 240;
 const RETRY: Duration = Duration::from_secs(30);
-const TURN_HOST: &str = "a.relay.metered.ca";
-const TURN_PORT: u16 = 80;
-const TURN_USER: &str = "openrelayproject";
-const TURN_PASSWORD: &str = "openrelayproject";
 const WAIT: Duration = Duration::from_secs(1);
 
 type HmacSha1 = Hmac<Sha1>;
@@ -256,7 +251,7 @@ pub struct TurnEndpoint {
 }
 
 /// `TURN_URL`, `TURN_USER`, `TURN_PASSWORD` e, se houver, `TURN_TRANSPORT`.
-/// Sem as três primeiras, usa o relay público (que hoje recusa a credencial).
+/// Sem as três primeiras, o relay não é tentado.
 pub fn endpoint() -> TurnEndpoint {
     let url = std::env::var("TURN_URL").ok().filter(|value| !value.trim().is_empty());
     let username = std::env::var("TURN_USER").ok().filter(|value| !value.is_empty());
@@ -280,10 +275,10 @@ pub fn endpoint() -> TurnEndpoint {
         }
         _ => TurnEndpoint {
             configured: false,
-            host: TURN_HOST.to_string(),
-            port: TURN_PORT,
-            username: TURN_USER.to_string(),
-            password: TURN_PASSWORD.to_string(),
+            host: String::new(),
+            port: 3478,
+            username: String::new(),
+            password: String::new(),
             transport: "udp".to_string(),
         },
     }
@@ -330,6 +325,9 @@ pub fn parse_turn_url(url: &str) -> ParsedTurnUrl {
 /// segue sem o candidato relay.
 pub fn allocate(socket: &UdpSocket) -> Result<Allocation, String> {
     let endpoint = endpoint();
+    if !endpoint.configured {
+        return Err("turn: não configurado (defina TURN_URL, TURN_USER e TURN_PASSWORD)".into());
+    }
     if endpoint.transport != "udp" {
         return Err(format!(
             "turn: unavailable (transporte {})",
@@ -916,14 +914,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn open_relay_answers_the_allocate() {
+    fn without_env_the_relay_is_not_attempted() {
         let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
-        match allocate(&socket) {
-            Ok(allocation) => assert_ne!(allocation.relayed().port(), 0),
-            // A credencial pública recebe 400. O pedido em si chegou.
-            Err(err) => assert!(err.contains("erro 400") || err.contains("recusou"), "{err}"),
-        }
+        let err = match allocate(&socket) {
+            Ok(_) => panic!("sem env não aloca"),
+            Err(err) => err,
+        };
+        assert!(err.contains("não configurado"), "{err}");
     }
 
     fn message_type(packet: &[u8]) -> u16 {

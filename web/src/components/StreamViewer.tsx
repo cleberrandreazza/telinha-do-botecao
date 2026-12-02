@@ -6,12 +6,17 @@ import { useZoomPan } from '../lib/useZoomPan';
 import {
   PlaybackMonitor,
   resolvePlayback,
-  shouldRebindSrcObject,
   type AudioPlaybackReport,
   type DiagnosticsSnapshot,
   type PlaybackSample,
 } from '../lib/diagnostics/index';
-import { playbackNotPresented, playbackRepair } from '../lib/playbackStall';
+import { playbackNotPresented, playbackPresented, playbackRepair } from '../lib/playbackStall';
+import { assignElementStream, presentUnmutedVideo, receiverHasPicture, shouldWaitForUnmute } from '../lib/receiverStream';
+import {
+  P2P_ROUTE_BLOCKED_MESSAGE,
+  RECEIVER_PATH_STALL_MS,
+  receiverPathStalled,
+} from '../lib/receiverIceStall';
 
 interface StreamViewerProps {
   stream: MediaStream;
@@ -38,7 +43,7 @@ export default function StreamViewer({
   pushAudioPlayback,
   onExportDiagnostics,
 }: StreamViewerProps) {
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [isPaused, setIsPaused] = useState(false);
   const isPausedRef = useRef(false);
@@ -48,21 +53,32 @@ export default function StreamViewer({
   const [crtState, setCrtState] = useState<'turning-on' | 'on' | 'turning-off' | 'off'>('turning-on');
   const [isLoading, setIsLoading] = useState(true);
   const [pictureWarn, setPictureWarn] = useState(false);
+  const [p2pBlocked, setP2pBlocked] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [playError, setPlayError] = useState<string | null>(null);
   const [liveAudio, setLiveAudio] = useState<AudioPlaybackReport | null>(null);
   const [zoomIndex, setZoomIndex] = useState(0);
   const minLoaderDone = useRef(false);
   const streamReady = useRef(false);
+  const iceConnectionStateRef = useRef<string | null>(null);
+
+  const setVideoElement = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    if (!node || !stream) return;
+    node.srcObject = stream;
+    void node.play().catch(() => {});
+  }, [stream]);
 
   // ── Attach stream to video ──
   useEffect(() => {
     if (videoRef.current && stream) {
       setIsLoading(true);
+      setP2pBlocked(false);
       minLoaderDone.current = false;
       streamReady.current = false;
 
       const video = videoRef.current;
+      iceConnectionStateRef.current = null;
 
       const tryFinishLoading = () => {
         if (minLoaderDone.current && streamReady.current) {
@@ -75,31 +91,32 @@ export default function StreamViewer({
         tryFinishLoading();
       };
       const markReady = () => {
-        if (video.videoWidth > 0 || video.readyState >= 2) onPlaying();
+        if (receiverHasPicture({ videoWidth: video.videoWidth, readyState: video.readyState })) onPlaying();
+      };
+      const onLoadedMetadata = () => {
+        onPlaying();
+        markReady();
       };
 
       // Listen BEFORE setting srcObject to catch early events (canvas streams fire instantly)
       video.addEventListener('playing', onPlaying);
+      video.addEventListener('loadedmetadata', onLoadedMetadata);
 
+      const liveVideoTrack = () => stream.getVideoTracks().find((track) => track.readyState === 'live') ?? null;
+      const assigned = { ids: [] as string[] };
       const bindTracks = () => {
-        const current = video.srcObject instanceof MediaStream ? video.srcObject : null;
-        // Safari e o Brave só pintam o MediaStream que veio no ontrack.
-        // Uma cópia deixa o receptor decodificando e o <video> em readyState 0.
-        if (!current || current === stream) {
-          if (current !== stream) video.srcObject = stream;
-          return;
-        }
-        const currentIds = current.getTracks().map((track) => track.id);
-        const nextIds = stream.getTracks().map((track) => track.id);
-        if (shouldRebindSrcObject(currentIds, nextIds)) {
-          video.srcObject = new MediaStream(stream.getTracks());
-        }
+        if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream)) return false;
+        return assignElementStream(video, stream, assigned, (tracks) => new MediaStream(tracks));
+      };
+      const syncAssigned = () => {
+        assigned.ids = stream.getTracks().map((track) => track.id).sort();
       };
       const describePlayError = (err: unknown) => {
         if (err instanceof DOMException || err instanceof Error) return `${err.name}: ${err.message}`;
         return String(err);
       };
       const startPlayback = async () => {
+        if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream)) return;
         bindTracks();
         const level = volumeRef.current;
         const wantSound = level > 0;
@@ -107,15 +124,18 @@ export default function StreamViewer({
         video.muted = !wantSound;
         let audibleError: string | null = null;
         let mutedError: string | null = null;
+        const blockedByPolicy = (err: unknown) => err instanceof DOMException && err.name === 'NotAllowedError';
         try {
           await video.play();
         } catch (err) {
+          if (!blockedByPolicy(err)) return;
           audibleError = describePlayError(err);
           if (wantSound) {
             video.muted = true;
             try {
               await video.play();
             } catch (mutedErr) {
+              if (!blockedByPolicy(mutedErr)) return;
               mutedError = describePlayError(mutedErr);
             }
           }
@@ -133,19 +153,20 @@ export default function StreamViewer({
       };
       let cancelled = false;
       const onTrackChange = () => {
+        for (const track of stream.getVideoTracks()) track.addEventListener('unmute', onUnmute);
         void startPlayback();
       };
       stream.addEventListener('addtrack', onTrackChange);
       stream.addEventListener('removetrack', onTrackChange);
       const onUnmute = () => {
-        // O Chromium e o WebKit ignoram o srcObject se ele foi atribuído
-        // antes da faixa soltar o mute. Reatribuir o mesmo stream liga a imagem.
-        if (video.videoWidth === 0 && video.srcObject === stream) {
-          video.srcObject = null;
-          video.srcObject = stream;
-          void video.play().catch(() => {});
+        if (presentUnmutedVideo(video, stream, (tracks) => new MediaStream(tracks))) {
+          syncAssigned();
+        } else {
+          bindTracks();
         }
+        if (video.paused) void video.play().catch(() => {});
         markReady();
+        onLoadedMetadata();
       };
       for (const track of stream.getVideoTracks()) {
         track.addEventListener('unmute', onUnmute);
@@ -157,13 +178,6 @@ export default function StreamViewer({
       if (typeof video.requestVideoFrameCallback === 'function') {
         video.requestVideoFrameCallback(onFrame);
       }
-      const kickPicture = () => {
-        if (cancelled || video.videoWidth > 0 || video.readyState >= 2) return;
-        video.srcObject = null;
-        video.srcObject = stream;
-        void video.play().catch(() => {});
-      };
-      const kickTimers = [400, 1500].map((ms) => window.setTimeout(kickPicture, ms));
 
       // Minimum loader display time (lets CRT animation play)
       const minTimer = setTimeout(() => {
@@ -171,9 +185,31 @@ export default function StreamViewer({
         tryFinishLoading();
       }, 800);
 
+      const stallStarted = performance.now();
+      const showP2pBlocked = () => {
+        setP2pBlocked(true);
+        setIsLoading(false);
+        setPictureWarn(false);
+      };
+      const onP2pBlocked = () => showP2pBlocked();
+      window.addEventListener('telinha-p2p-blocked', onP2pBlocked);
+      const stallTimer = window.setTimeout(() => {
+        const track = liveVideoTrack();
+        const probe = {
+          trackMuted: track?.muted ?? true,
+          iceConnectionState: iceConnectionStateRef.current,
+          hasPicture: receiverHasPicture({
+            videoWidth: video.videoWidth,
+            readyState: video.readyState,
+          }),
+          elapsedMs: performance.now() - stallStarted,
+        };
+        if (receiverPathStalled(probe)) showP2pBlocked();
+      }, RECEIVER_PATH_STALL_MS);
+
       // Fallback: poll for already-playing state (catches edge cases)
       const fallbackCheck = setInterval(() => {
-        if (!video.paused && (video.readyState >= 2 || video.videoWidth > 0)) {
+        if (!video.paused && receiverHasPicture({ videoWidth: video.videoWidth, readyState: video.readyState })) {
           streamReady.current = true;
           tryFinishLoading();
           clearInterval(fallbackCheck);
@@ -183,13 +219,15 @@ export default function StreamViewer({
       return () => {
         cancelled = true;
         video.removeEventListener('playing', onPlaying);
+        video.removeEventListener('loadedmetadata', onLoadedMetadata);
         stream.removeEventListener('addtrack', onTrackChange);
         stream.removeEventListener('removetrack', onTrackChange);
         for (const track of stream.getVideoTracks()) {
           track.removeEventListener('unmute', onUnmute);
         }
         clearTimeout(minTimer);
-        for (const timer of kickTimers) clearTimeout(timer);
+        window.clearTimeout(stallTimer);
+        window.removeEventListener('telinha-p2p-blocked', onP2pBlocked);
         clearInterval(fallbackCheck);
       };
     }
@@ -205,12 +243,13 @@ export default function StreamViewer({
     let connection: string | null = null;
     const unsubscribe = subscribeStats?.((snapshot) => {
       connection = snapshot.sample.connectionState;
+      iceConnectionStateRef.current = snapshot.sample.iceConnectionState;
       decoded = snapshot.sample.inbound?.decodedFps ?? 0;
       presented = snapshot.sample.playback?.presentedFps ?? null;
     });
     const timer = window.setInterval(() => {
       const current = video.currentTime;
-      const stuck = playbackNotPresented({
+      const probe = {
         connectionState: connection,
         decodedFps: decoded,
         presentedFps: presented,
@@ -220,19 +259,30 @@ export default function StreamViewer({
         videoWidth: video.videoWidth,
         paused: video.paused,
         liveVideo: stream.getVideoTracks().some((track) => track.readyState === 'live'),
-      });
+      };
       previousTime = current;
+      const stuck = playbackNotPresented(probe);
+      if ((decoded ?? 0) > 0) {
+        streamReady.current = true;
+        setIsLoading(false);
+      }
       if (!stuck) {
-        if (video.readyState >= 2 && video.videoWidth > 0) setPictureWarn(false);
+        if (playbackPresented(probe) || receiverHasPicture({
+          videoWidth: video.videoWidth,
+          readyState: video.readyState,
+          framePresented: presented != null && presented > 0,
+        })) {
+          streamReady.current = true;
+          setIsLoading(false);
+          setPictureWarn(false);
+          attempts = 0;
+        }
         return;
       }
       const action = playbackRepair(attempts);
       attempts += 1;
       if (action === 'rebind') {
-        video.srcObject = null;
-        video.srcObject = stream;
-        setIsLoading(false);
-        void video.play().catch(() => {});
+        if (video.readyState > 0 && video.paused) void video.play().catch(() => {});
         return;
       }
       setPictureWarn(true);
@@ -329,6 +379,7 @@ export default function StreamViewer({
       if (!video.paused) video.pause();
       return;
     }
+    if (video.readyState === 0) return;
     if (video.paused) void video.play().catch(() => {});
   };
 
@@ -505,7 +556,7 @@ export default function StreamViewer({
     >
       {/* Video — zoom e arrasto são só transform: o container não muda de tamanho */}
       <video
-        ref={videoRef}
+        ref={setVideoElement}
         autoPlay
         muted
         playsInline
@@ -522,9 +573,11 @@ export default function StreamViewer({
           touchAction: zoom > 1 ? 'none' : undefined,
           cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
         }}
-        className={`w-full h-full object-contain bg-black rounded-2xl transition-opacity ${
-          dragging ? '' : 'transition-transform duration-200 ease-out'
-        }`}
+        className={`${
+          zoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
+        } object-contain bg-black rounded-2xl transition-opacity ${
+          isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
+        } ${dragging ? '' : 'transition-transform duration-200 ease-out'}`}
       />
 
       {pictureWarn && (
@@ -533,8 +586,14 @@ export default function StreamViewer({
         </div>
       )}
 
+      {p2pBlocked && (
+        <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-sm text-amber-100 text-center shadow-2xl">
+          {P2P_ROUTE_BLOCKED_MESSAGE}
+        </div>
+      )}
+
       {/* Loading State — CRT TV with loading effect */}
-      {isLoading && (
+      {isLoading && !p2pBlocked && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-black rounded-2xl z-20">
           {/* CRT scanlines full-screen overlay */}
           <div className="absolute inset-0 crt-scanlines pointer-events-none opacity-20 z-10" />

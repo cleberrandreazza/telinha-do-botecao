@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { playbackNotPresented, playbackRepair } from './playbackStall.ts';
+import { playbackNotPresented, playbackPresented, playbackRepair } from './playbackStall.ts';
 
 const stuck = {
   connectionState: 'connected',
@@ -29,4 +29,20 @@ test('reprodução normal e pausa não disparam o reparo', () => {
   assert.equal(playbackNotPresented({ ...stuck, paused: true }), false);
   assert.equal(playbackNotPresented({ ...stuck, decodedFps: 0 }), false);
   assert.equal(playbackNotPresented({ ...stuck, connectionState: 'disconnected' }), false);
+});
+
+test('o loader só sai quando o elemento apresenta quadro', () => {
+  const base = {
+    connectionState: 'connected' as const,
+    decodedFps: 30,
+    presentedFps: null,
+    currentTime: 1,
+    previousCurrentTime: 1,
+    readyState: 0,
+    videoWidth: 0,
+    paused: false,
+  };
+  assert.equal(playbackPresented(base), false);
+  assert.equal(playbackPresented({ ...base, readyState: 4, videoWidth: 1920 }), false);
+  assert.equal(playbackPresented({ ...base, readyState: 4, videoWidth: 1920, currentTime: 1.2, previousCurrentTime: 1 }), true);
 });

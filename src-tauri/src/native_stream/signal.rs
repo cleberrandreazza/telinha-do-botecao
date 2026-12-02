@@ -159,7 +159,7 @@ pub fn ice_message(peer: &str, mid: &str, candidate: &str) -> String {
 #[derive(Debug)]
 pub enum Incoming {
     RoomCreated { code: String, peer_id: String },
-    RoomJoined { code: String, peer_id: String },
+    RoomJoined { code: String, peer_id: String, peers: Vec<String> },
     Watch { peer: String },
     Answer { peer: String, sdp: String },
     Ice { peer: String, candidate: String },
@@ -214,14 +214,24 @@ pub fn parse_incoming(text: &str) -> Incoming {
             Incoming::RoomJoined {
                 code: code.to_string(),
                 peer_id: peer_id.to_string(),
+                peers: peer_ids(&value),
             }
         }
-        "stream-requested" => match value.get("from").and_then(Value::as_str) {
+        "peer-joined" => match joined_peer_id(&value) {
             Some(peer) => Incoming::Watch {
                 peer: peer.to_string(),
             },
             None => Incoming::Ignore,
         },
+        "stream-requested" => {
+            let from = value.get("from").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty());
+            match from {
+                Some(peer) => Incoming::Watch {
+                    peer: peer.to_string(),
+                },
+                None => Incoming::Ignore,
+            }
+        }
         "answer" => {
             if value.get("purpose").and_then(Value::as_str) == Some("relay-fanout") {
                 return Incoming::RelayRefused {
@@ -280,8 +290,9 @@ pub fn parse_incoming(text: &str) -> Incoming {
                 .unwrap_or("erro sem mensagem")
                 .to_string(),
         },
-        "heartbeat-ack" | "peer-joined" | "room-notice" | "presence-stats" | "sharing-started"
-        | "sharing-stopped" => Incoming::Ignore,
+        "heartbeat-ack" | "room-notice" | "presence-stats" | "sharing-started" | "sharing-stopped" => {
+            Incoming::Ignore
+        }
         "chat-message" => match room_chat(&value) {
             Some(chat) => Incoming::Chat {
                 from: chat.0,
@@ -372,6 +383,46 @@ fn room_chat(value: &Value) -> Option<(String, String, String, u64)> {
         text,
         value.get("ts").and_then(Value::as_u64).unwrap_or(0),
     ))
+}
+
+/// Quem já está na sala, ou quem acabou de entrar, precisa de offer enquanto a captura nativa está no ar.
+fn peer_ids(value: &Value) -> Vec<String> {
+    let Some(items) = value.get("peers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut peers = Vec::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        if peers.iter().any(|peer: &String| peer == id) {
+            continue;
+        }
+        peers.push(id.to_string());
+    }
+    peers
+}
+
+fn joined_peer_id(value: &Value) -> Option<&str> {
+    value
+        .get("peer")
+        .and_then(|peer| peer.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// Peers que devem receber offer. A própria entrada (`peer_id` do room-joined) fica de fora.
+pub(crate) fn offer_peers(message: &Incoming) -> Vec<String> {
+    match message {
+        Incoming::Watch { peer } => vec![peer.clone()],
+        Incoming::RoomJoined { peer_id, peers, .. } => peers
+            .iter()
+            .filter(|peer| peer.as_str() != peer_id.as_str())
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn telemetry_complete(value: &Value) -> bool {
@@ -485,9 +536,17 @@ pub fn serve_room(
     let mut socket = dial(url)?;
     send_text(&mut socket, hello_message())?;
     send_text(&mut socket, join_room_message(code, nickname, password, client_id))?;
-    let (joined, peer_id) = wait_joined(&mut socket, code)?;
+    let (joined, peer_id, already) = wait_joined(&mut socket, code)?;
     eprintln!("[encode-poc] sala {joined} peer={peer_id}");
     send_text(&mut socket, start_sharing_message())?;
+    let waiting = Incoming::RoomJoined {
+        code: joined.clone(),
+        peer_id: peer_id.clone(),
+        peers: already,
+    };
+    for peer in offer_peers(&waiting) {
+        let _ = to_rtc.send(ToRtc::Watch { peer });
+    }
     arm_timeout(&socket, Some(READ_SLICE));
     thread::spawn(move || run_socket(socket, to_rtc, from_rtc));
     Ok(())
@@ -524,28 +583,29 @@ fn dial(url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
 fn wait_joined(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
     expected: &str,
-) -> Result<(String, String), String> {
-    let (code, peer_id) = wait_room_event(socket, true)?;
+) -> Result<(String, String, Vec<String>), String> {
+    let (code, peer_id, peers) = wait_room_event(socket, true)?;
     if !code.eq_ignore_ascii_case(expected) {
         return Err(format!("sinalização entrou em {code}, não em {expected}"));
     }
-    Ok((code, peer_id))
+    Ok((code, peer_id, peers))
 }
 
 fn wait_room(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<(String, String), String> {
-    wait_room_event(socket, false)
+    let (code, peer_id, _) = wait_room_event(socket, false)?;
+    Ok((code, peer_id))
 }
 
 fn wait_room_event(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
     joining: bool,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, Vec<String>), String> {
     let started = Instant::now();
     while started.elapsed() < ROOM_WAIT {
         match socket.read() {
             Ok(Message::Text(text)) => match parse_incoming(text.as_ref()) {
-                Incoming::RoomCreated { code, peer_id } if !joining => return Ok((code, peer_id)),
-                Incoming::RoomJoined { code, peer_id } if joining => return Ok((code, peer_id)),
+                Incoming::RoomCreated { code, peer_id } if !joining => return Ok((code, peer_id, Vec::new())),
+                Incoming::RoomJoined { code, peer_id, peers } if joining => return Ok((code, peer_id, peers)),
                 Incoming::Error { message } => return Err(format!("sinalização: {message}")),
                 Incoming::Unanswered { kind } => note_unanswered(&mut HashSet::new(), &kind),
                 Incoming::RoomCreated { .. }
@@ -625,8 +685,15 @@ fn run_socket(
 }
 
 fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>) {
-    let message = match parse_incoming(text) {
-        Incoming::Watch { peer } => ToRtc::Watch { peer },
+    let incoming = parse_incoming(text);
+    let offers = offer_peers(&incoming);
+    if !offers.is_empty() {
+        for peer in offers {
+            let _ = to_rtc.send(ToRtc::Watch { peer });
+        }
+        return;
+    }
+    let message = match incoming {
         Incoming::Answer { peer, sdp } => ToRtc::Answer { peer, sdp },
         Incoming::Ice { peer, candidate } => ToRtc::Ice { peer, candidate },
         Incoming::Left { peer } => ToRtc::Left { peer },
@@ -642,7 +709,8 @@ fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>
             note_refused(unanswered, &kind);
             return;
         }
-        Incoming::Chat { .. }
+        Incoming::Watch { .. }
+        | Incoming::Chat { .. }
         | Incoming::ChatHistory { .. }
         | Incoming::Telemetry
         | Incoming::RoomCreated { .. }
@@ -778,9 +846,10 @@ mod tests {
             other => panic!("room-created virou {other:?}"),
         }
         match parse_incoming(r#"{"type":"room-joined","code":"AB234C","peerId":"p9"}"#) {
-            Incoming::RoomJoined { code, peer_id } => {
+            Incoming::RoomJoined { code, peer_id, peers } => {
                 assert_eq!(code, "AB234C");
                 assert_eq!(peer_id, "p9");
+                assert!(peers.is_empty());
             }
             other => panic!("room-joined virou {other:?}"),
         }
@@ -873,5 +942,31 @@ mod tests {
         assert!(telemetry.get("primaryRelayId").is_none());
         assert!(validate_signal_url(DEFAULT_SIGNAL).is_ok());
         assert!(validate_signal_url("https://exemplo").is_err());
+    }
+
+    #[test]
+    fn a_peer_who_arrives_while_native_capture_is_on_gets_an_offer() {
+        match parse_incoming(r#"{"type":"peer-joined","peer":{"id":" p4 ","nickname":"Lia","isDesktop":false}}"#) {
+            Incoming::Watch { peer } => assert_eq!(peer, "p4"),
+            other => panic!("peer-joined virou {other:?}"),
+        }
+        assert!(matches!(
+            parse_incoming(r#"{"type":"peer-joined","peer":{"nickname":"sem id"}}"#),
+            Incoming::Ignore
+        ));
+        assert!(matches!(
+            parse_incoming(r#"{"type":"stream-requested","from":"  "}"#),
+            Incoming::Ignore
+        ));
+
+        let joined = parse_incoming(
+            r#"{"type":"room-joined","code":"AB234C","peerId":"host","peers":[{"id":"p2","isSharing":false},{"id":"host"},{"id":" p2 "},{"id":""},{"nickname":"x"},{"id":"p7"}]}"#,
+        );
+        assert_eq!(
+            offer_peers(&joined),
+            vec!["p2".to_string(), "p7".to_string()]
+        );
+        let requested = parse_incoming(r#"{"type":"stream-requested","from":"p8"}"#);
+        assert_eq!(offer_peers(&requested), vec!["p8".to_string()]);
     }
 }

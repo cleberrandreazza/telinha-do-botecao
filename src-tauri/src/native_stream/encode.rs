@@ -29,17 +29,26 @@ pub enum FrameAction {
     BitrateKeyframe { bps: i64, vbv_ms: u64 },
 }
 
-/// Perfil H.264 pedido ao encoder. O fluxo sai em High sem B-frames, e os
-/// `constraint_set` de Constrained High são marcados no SPS depois.
+/// `level_idc` 42 (nível 4.2): até 1920×1080 @ 60 fps — exigido pelo OpenH264 do Brave.
+pub const H264_LEVEL_IDC_42: u32 = 42;
+
+/// Largura e altura pares antes do encode (NVENC, MF e 4:2:0).
+pub fn encode_even_dims(width: u32, height: u32) -> (u32, u32) {
+    use super::schedule::even_dim;
+    (even_dim(width).max(2), even_dim(height).max(2))
+}
+
+/// Perfil H.264 pedido ao encoder. Baseline / Constrained Baseline (sem B-frames)
+/// para decoders como o OpenH264 do Brave (`profile-level-id=42e02a`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum H264EncodeProfile {
-    High,
+    Baseline,
 }
 
 impl H264EncodeProfile {
     pub fn nvenc_name(self) -> &'static str {
         match self {
-            Self::High => "high",
+            Self::Baseline => "baseline",
         }
     }
 }

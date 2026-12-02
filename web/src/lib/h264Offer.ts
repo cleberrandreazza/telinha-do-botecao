@@ -52,6 +52,22 @@ export function offerWithDecodableH264(
   return rewriteVideoPayloads(sdp, drop);
 }
 
+/**
+ * A answer de quem assiste fica recvonly no vídeo sem trocar a direção do
+ * transceiver. Trocar a direção no Chrome substitui a faixa: o decoder segue
+ * e o elemento não pinta.
+ */
+export function videoAnswerRecvonly(sdp: string): string {
+  const newline = sdp.includes('\r\n') ? '\r\n' : '\n';
+  let video = false;
+  const next = sdp.split(/\r?\n/).map((line) => {
+    if (line.startsWith('m=')) video = line.startsWith('m=video');
+    if (video && (line === 'a=sendrecv' || line === 'a=sendonly')) return 'a=recvonly';
+    return line;
+  });
+  return next.join(newline);
+}
+
 function rewriteVideoPayloads(sdp: string, drop: Set<string>): string {
   const newline = sdp.includes('\r\n') ? '\r\n' : '\n';
   const next = sdp.split(/\r?\n/).flatMap((line) => {

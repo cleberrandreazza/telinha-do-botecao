@@ -10,7 +10,8 @@ import {
   type PlaybackSample,
 } from '../lib/diagnostics/index';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
-import { playbackNotPresented, playbackRepair } from '../lib/playbackStall';
+import { playbackNotPresented, playbackPresented, playbackRepair } from '../lib/playbackStall';
+import { assignElementStream, presentUnmutedVideo, receiverHasPicture, shouldWaitForUnmute } from '../lib/receiverStream';
 
 interface StreamTileProps {
   /** Stream de vídeo mostrada neste tile. */
@@ -144,20 +145,44 @@ export default function StreamTile({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (video.srcObject !== stream) video.srcObject = stream;
-    const play = () => playVideo(video);
-    play();
-    video.addEventListener('loadedmetadata', play);
-    const kickPicture = () => {
-      if (video.videoWidth > 0 || video.readyState >= 2) return;
-      video.srcObject = null;
-      video.srcObject = stream;
-      play();
+    const liveVideo = stream.getVideoTracks().find((track) => track.readyState === 'live') ?? null;
+    const assigned = { ids: [] as string[] };
+    const bindTracks = () => {
+      if (shouldWaitForUnmute(liveVideo, video.srcObject === stream)) return false;
+      return assignElementStream(video, stream, assigned, (tracks) => new MediaStream(tracks));
     };
-    const kickTimers = [400, 1500].map((ms) => window.setTimeout(kickPicture, ms));
+    const syncAssigned = () => {
+      assigned.ids = stream.getTracks().map((track) => track.id).sort();
+    };
+    bindTracks();
+    const play = () => playVideo(video);
+    if (!shouldWaitForUnmute(liveVideo, video.srcObject === stream)) play();
+    const onLoadedMetadata = () => play();
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
+    video.addEventListener('playing', onLoadedMetadata);
+    const onTrackChange = () => {
+      if (bindTracks()) play();
+      else play();
+    };
+    const onUnmute = () => {
+      if (presentUnmutedVideo(video, stream, (tracks) => new MediaStream(tracks))) {
+        syncAssigned();
+        play();
+      } else if (bindTracks()) {
+        play();
+      } else if (video.readyState > 0) {
+        play();
+      }
+    };
+    stream.addEventListener('addtrack', onTrackChange);
+    stream.addEventListener('removetrack', onTrackChange);
+    for (const track of stream.getVideoTracks()) track.addEventListener('unmute', onUnmute);
     return () => {
-      video.removeEventListener('loadedmetadata', play);
-      for (const timer of kickTimers) clearTimeout(timer);
+      video.removeEventListener('loadedmetadata', onLoadedMetadata);
+      video.removeEventListener('playing', onLoadedMetadata);
+      stream.removeEventListener('addtrack', onTrackChange);
+      stream.removeEventListener('removetrack', onTrackChange);
+      for (const track of stream.getVideoTracks()) track.removeEventListener('unmute', onUnmute);
     };
   }, [stream]);
 
@@ -176,7 +201,7 @@ export default function StreamTile({
     });
     const timer = window.setInterval(() => {
       const current = video.currentTime;
-      const stuck = playbackNotPresented({
+      const probe = {
         connectionState: connection,
         decodedFps: decoded,
         presentedFps: presented,
@@ -186,18 +211,27 @@ export default function StreamTile({
         videoWidth: video.videoWidth,
         paused: pausedRef.current || video.paused,
         liveVideo: stream.getVideoTracks().some((track) => track.readyState === 'live'),
-      });
+      };
       previousTime = current;
+      const stuck = playbackNotPresented(probe);
+      if ((decoded ?? 0) > 0) {
+        setPictureWarn(false);
+      }
       if (!stuck) {
-        if (video.readyState >= 2 && video.videoWidth > 0) setPictureWarn(false);
+        if (playbackPresented(probe) || receiverHasPicture({
+          videoWidth: video.videoWidth,
+          readyState: video.readyState,
+          framePresented: presented != null && presented > 0,
+        })) {
+          setPictureWarn(false);
+          attempts = 0;
+        }
         return;
       }
       const action = playbackRepair(attempts);
       attempts += 1;
       if (action === 'rebind') {
-        video.srcObject = null;
-        video.srcObject = stream;
-        void video.play().catch(() => {});
+        if (video.readyState > 0 && video.paused && !pausedRef.current) void video.play().catch(() => {});
         return;
       }
       setPictureWarn(true);
@@ -318,7 +352,9 @@ export default function StreamTile({
           if (pausedRef.current) videoRef.current?.pause();
         }}
         onPause={() => {
-          if (!pausedRef.current) void videoRef.current?.play().catch(() => {});
+          const element = videoRef.current;
+          if (!element || element.readyState === 0 || pausedRef.current) return;
+          void element.play().catch(() => {});
         }}
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${currentZoom})`,
@@ -326,7 +362,9 @@ export default function StreamTile({
           touchAction: currentZoom > 1 ? 'none' : undefined,
           cursor: currentZoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
         }}
-        className={`w-full h-full object-contain bg-black ${
+        className={`${
+          currentZoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
+        } object-contain bg-black ${
           dragging ? '' : 'transition-transform duration-200 ease-out'
         }`}
       />

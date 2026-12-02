@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { frameRateForNative, isCompatibleFallback, isNativeHostSignal, shareErrorText } from './nativeSharePath.ts';
+import { frameRateForNative, isCompatibleFallback, isNativeHostSignal, nativeHostIsBroadcasting, peerIdsToOffer, shareErrorText } from './nativeSharePath.ts';
 
 test('a transmissão nativa não passa de 30 FPS', () => {
   assert.equal(frameRateForNative(true, 60), 30);
@@ -28,7 +28,24 @@ test('a live nativa fica no encode, e o relay no navegador', () => {
   assert.equal(isNativeHostSignal({ type: 'ice-candidate', linkRole: 'receiver' }), false);
   assert.equal(isNativeHostSignal({ type: 'ice-candidate', linkRole: 'relay' }), false);
   assert.equal(isNativeHostSignal({ type: 'offer' }), false);
-  assert.equal(isNativeHostSignal({ type: 'peer-joined' }), false);
+  assert.equal(isNativeHostSignal({ type: 'peer-joined' }), true);
+  assert.equal(isNativeHostSignal({ type: 'room-joined' }), true);
+});
+
+test('quem entra depois, e quem já está na sala, recebe offer', () => {
+  assert.deepEqual(peerIdsToOffer([
+    { id: 'host' },
+    { id: 'p2' },
+    { id: ' p2 ' },
+    { id: '' },
+    { id: 'p7' },
+  ], 'host'), ['p2', 'p7']);
+});
+
+test('a telemetria da live nativa continua transmitindo sem MediaStream local', () => {
+  assert.equal(nativeHostIsBroadcasting(true, false), true);
+  assert.equal(nativeHostIsBroadcasting(false, true), true);
+  assert.equal(nativeHostIsBroadcasting(false, false), false);
 });
 
 test('o texto do erro sai da mensagem, não de outro campo', () => {

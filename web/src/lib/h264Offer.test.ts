@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { offerWithDecodableH264 } from './h264Offer.ts';
+import { offerWithDecodableH264, videoAnswerRecvonly } from './h264Offer.ts';
 
 const offer = [
   'v=0',
@@ -35,6 +35,19 @@ test('mantém a offer quando o navegador decodifica os dois', () => {
     { mimeType: 'video/H264', sdpFmtpLine: 'packetization-mode=1;profile-level-id=640c1f' },
   ]);
   assert.equal(sdp, offer);
+});
+
+test('a resposta manda o vídeo como recvonly e não mexe no áudio', () => {
+  const answer = [
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+    'a=sendrecv',
+    'm=video 9 UDP/TLS/RTP/SAVPF 114',
+    'a=sendrecv',
+    '',
+  ].join('\r\n');
+  const sdp = videoAnswerRecvonly(answer);
+  assert.equal(sdp.includes('m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv'), true);
+  assert.equal(sdp.includes('m=video 9 UDP/TLS/RTP/SAVPF 114\r\na=recvonly'), true);
 });
 
 test('não apaga o vídeo se nenhum perfil declarado serve', () => {

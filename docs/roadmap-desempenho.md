@@ -724,15 +724,22 @@ Pilha P2P da Holepunch (a mesma do Keet) para achar e conectar computadores sem 
 
 A prova de conceito (`tools/encode-poc`) provou todos os objetivos da fase 3 (ver Medições, 30/11 e 01/12). Entrega no app desktop em etapas, uma por vez no Cursor, sem quebrar o pipeline atual nem a web:
 
-1. [ ] **Mover o código** da prova de conceito para `src-tauri` como módulo `native_stream` (captura, conversão, encoders, `str0m`, áudio, sinalização da sala), compilado mas desligado.
-2. [ ] **Opção "Transmissão nativa (beta)"** nas configurações, desligada por padrão, só no desktop (`isTauriDesktop()`); a web não muda.
-3. [ ] **Seletor de tela e janela** com a captura nativa e áudio por janela (o `loopback.rs` já faz o loopback por processo).
-4. [ ] **Encoder escolhido sozinho, sem opção para o usuário:** NVENC direto se a GPU da captura for NVIDIA e a `nvEncodeAPI64.dll` abrir; Media Foundation (MFT de hardware do mesmo adaptador) para AMD e Intel; se nada servir, **volta sozinho para o pipeline atual** (WebView2/VP9) e avisa no diagnóstico. O usuário só vê "transmissão nativa ativa" ou "modo compatível".
-5. [ ] **Taxa de quadros travada em 30 FPS** na transmissão nativa (a opção de 60 FPS fica desabilitada até a fase 4).
-6. [ ] **Mensagens da sala:** chat (necessário) e `peer-telemetry`; `relay-plan`, canal `telinha-relay` e `relay-fanout` ficam para a fase 3b (o host nativo recusa ser relay e não é colocado atrás de um).
-7. [ ] **Relatório `telinha-stats` do lado Rust** com os mesmos campos do relatório atual (encoder, bitrate, fila, IDR por motivo, par ICE, áudio), seguindo `docs/diagnostics.md`.
-8. [ ] **Pendências da prova de conceito:** ler o `pu64QPCPosition` direto do WASAPI (hoje vem do `Debug` do `cpal`); pausa longa como `silencio_sem_fonte`; regra de largada ignorando o recém-chegado por ~3 s; saída por TURN para quem bloqueia UDP (Brave, redes corporativas); tirar o FFmpeg do caminho padrão.
-9. [ ] **Release beta** e teste com pessoas de fora da rede antes de virar padrão.
+1. [x] **Mover o código** da prova de conceito para `src-tauri` como módulo `native_stream` (captura, conversão, encoders, `str0m`, áudio, sinalização da sala).
+2. [x] **Opção "Transmissão nativa (beta)"** nas configurações, desligada por padrão, só no desktop (`isTauriDesktop()`); a web não muda.
+3. [x] **Seletor de tela e janela** com a captura nativa e áudio por janela (o `loopback.rs` já faz o loopback por processo).
+4. [x] **Encoder escolhido sozinho, sem opção para o usuário:** NVENC direto se a GPU da captura for NVIDIA e a `nvEncodeAPI64.dll` abrir; Media Foundation (MFT de hardware do mesmo adaptador) para AMD e Intel; se nada servir, **volta sozinho para o pipeline atual** (WebView2/VP9) e avisa no diagnóstico.
+5. [x] **Taxa de quadros travada em 30 FPS** na transmissão nativa (a opção de 60 FPS fica desabilitada até a fase 4).
+6. [x] **Mensagens da sala:** chat, `peer-telemetry` (`isCurrentlyBroadcasting` corrigido) e entrada tardia/F5 de espectadores (`peer-joined` / `room-joined` / `stream-requested`).
+7. [x] **Compatibilidade multi-navegador e entrega do 1º IDR:** H.264 Constrained Baseline nível 4.2 (`42e02a` / `42002a`) com SPS/PPS antes de todo IDR, dimensões pares e `IdrGate` aguardando entrega efetiva pós-DTLS + retry imediato em PLI/FIR. Validado conectando de primeira no **Chrome, Brave e Edge** (além de escala nativa `1:1` no player).
+8. [x] **Relatório `telinha-stats` do lado Rust** com os mesmos campos do relatório atual (encoder, bitrate, fila, IDR por motivo, par ICE, áudio), seguindo `docs/diagnostics.md`.
+9. [ ] **Pendências da prova de conceito antes da tag beta:**
+   - [ ] Ler o `pu64QPCPosition` direto do `IAudioCaptureClient::GetBuffer` no WASAPI (hoje vem do `Debug` do `cpal`);
+   - [ ] Classificar pausa longa (`> 1 s`) como `silencio_sem_fonte`, não `lacuna`;
+   - [ ] Regra de largada ignorando a estimativa baixa do recém-chegado por `~3 s` (para não derrubar o bitrate da sala inteira para ~2 Mbps);
+   - [ ] Saída por **TURN** funcional no `str0m` para redes corporativas/NAT restrito (corrigir erro 400 do TURN no lado nativo);
+   - [ ] Tirar o FFmpeg do caminho padrão (manter apenas NVENC direto + Media Foundation).
+10. [ ] **Release beta** e teste com pessoas de fora da rede antes de virar padrão.
+
 
 ### 3.3 Depois
 

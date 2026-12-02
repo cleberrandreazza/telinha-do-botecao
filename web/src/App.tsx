@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { SignalingClient } from './lib/signaling';
+import { ensureIceServers } from './lib/icePolicy';
 import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
 import { invoke } from '@tauri-apps/api/core';
 import { getSignalingUrl, isTauriDesktop } from './lib/utils';
@@ -39,6 +40,7 @@ import {
   isCompatibleFallback,
   isNativeHostSignal,
   NATIVE_SHARE_LABEL,
+  peerIdsToOffer,
   shareErrorText,
 } from './lib/nativeSharePath';
 import type { NativeStreamReport } from './lib/diagnostics/export';
@@ -775,6 +777,7 @@ export default function App() {
 
       // Setup WebRTC manager
       const rtc = new WebRTCManager(signal, handleNewStream, handleStreamEnd);
+      void ensureIceServers();
       rtc.startListening();
 
       // Listen to signaling messages for room management
@@ -1278,6 +1281,15 @@ export default function App() {
     }
     nativeActiveRef.current = true;
     signalRef.current?.send({ type: 'start-sharing' });
+    for (const id of peerIdsToOffer(peersRef.current, myPeerIdRef.current)) {
+      const peer = peersRef.current.find((item) => item.id === id);
+      void invoke('push_native_signal', {
+        message: JSON.stringify({
+          type: 'peer-joined',
+          peer: { id, nickname: peer?.nickname ?? '', isDesktop: peer?.isDesktop === true },
+        }),
+      });
+    }
     setShareNotice(NATIVE_SHARE_LABEL);
     setShareReason(null);
     setShowDesktopPicker(false);

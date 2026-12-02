@@ -8,7 +8,7 @@
 //! mexe nos outros. O bitrate segue o espectador mais fraco e os pedidos de IDR são
 //! juntados (`viewers.rs`).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
@@ -47,11 +47,12 @@ const OPUS_PT: u8 = 111;
 /// Teto médio de recepção anunciado no `fmtp` do Opus (docs/audio.md). É preferência, não
 /// garantia de bitrate: o bitrate real do POC é o do encoder (192 kbps por padrão, `--audio-kbps`).
 const OPUS_MAX_AVERAGE_BITRATE: u32 = 192_000;
-/// H.264 nível 3.1 com packetization-mode=1, na ordem em que escolhemos: High e
-/// Constrained High (WebKit). O fluxo é um só, Constrained High, que também é High
-/// válido; cada espectador recebe com o pt e o `profile-level-id` que negociou.
-/// Constrained Baseline (42e01f) exigiria outro encode e é recusado.
-const H264_PROFILES: [(u8, u8, u32); 2] = [(114, 115, 0x64001f), (116, 117, 0x640c1f)];
+/// H.264 nível 4.2 com packetization-mode=1: Constrained Baseline e Baseline.
+/// O encode é um só (NVENC Baseline, sem B-frames); cada espectador recebe o pt e o
+/// `profile-level-id` que negociou (42e02a ou 42002a; offers antigas em 3.1 ainda entram).
+const H264_PROFILES: [(u8, u8, u32); 2] = [(118, 119, 0x42e02a), (120, 121, 0x42002a)];
+/// Offers que ainda anunciam nível 3.1 mapeiam para o perfil canônico 4.2.
+const H264_OFFER_PLID_ALIASES: &[(u32, u32)] = &[(0x42e01f, 0x42e02a), (0x42001f, 0x42002a)];
 /// Pacotes guardados para reenvio por NACK: uns 2 s a 10 Mbps.
 const SEND_BUFFER_VIDEO: usize = 2000;
 /// Teto da espera no socket, para atender também os quadros codificados e as offers.
@@ -163,11 +164,19 @@ pub fn level_name(level_idc: u8) -> String {
 
 pub fn h264_profile_name(profile_level_id: u32) -> &'static str {
     match profile_level_id {
+        0x42002a | 0x42001f => "baseline",
+        0x42e02a | 0x42e01f => "constrained baseline",
         0x64001f => "high",
         0x640c1f => "constrained high",
-        0x42e01f => "constrained baseline",
         _ => "desconhecido",
     }
+}
+
+fn offered_h264_plid_matches(profile_level_id: u32, canonical: u32) -> bool {
+    profile_level_id == canonical
+        || H264_OFFER_PLID_ALIASES
+            .iter()
+            .any(|(legacy, mapped)| *mapped == canonical && *legacy == profile_level_id)
 }
 
 /// Codec de vídeo anunciado numa offer. RTX fica de fora: não tem perfil.
@@ -564,17 +573,8 @@ fn video_mline_name(accepted: Option<bool>) -> &'static str {
     }
 }
 
-/// Por que a offer foi recusada, para a página. Quem oferece H.264 só em Baseline
-/// (profile_idc 66) precisaria de outro encode.
+/// Por que a offer foi recusada, para a página.
 fn refusal_reason(codecs: &[OfferedVideoCodec]) -> String {
-    let baseline = choose_offered_h264(codecs).is_none()
-        && codecs.iter().any(|codec| {
-            codec.name.eq_ignore_ascii_case("h264")
-                && codec.profile_level_id.is_some_and(|id| id >> 16 == 0x42)
-        });
-    if baseline {
-        return "este navegador só aceita H.264 Baseline (42e01f). A transmissão sai em Constrained High (640c1f/64001f), um encode só para todos".to_string();
-    }
     incompatible_reason(codecs)
 }
 
@@ -589,11 +589,11 @@ fn incompatible_reason(codecs: &[OfferedVideoCodec]) -> String {
             .join(", ")
     };
     format!(
-        "nenhum perfil H.264 compatível na offer ({offered}). Aceitos, com packetization-mode=1: 64001f (High), 640c1f (Constrained High)"
+        "nenhum perfil H.264 compatível na offer ({offered}). Aceitos, com packetization-mode=1: 42e02a (Constrained Baseline), 42002a (Baseline); offers em 3.1 (42e01f/42001f) também"
     )
 }
 
-/// Perfil que escolheríamos na offer, na ordem High, Constrained High.
+/// Perfil que escolheríamos na offer: Constrained Baseline, depois Baseline.
 /// Só entra quem anuncia o `profile-level-id` exato e `packetization-mode=1`.
 pub fn choose_offered_h264(codecs: &[OfferedVideoCodec]) -> Option<u32> {
     H264_PROFILES.into_iter().find_map(|(_, _, id)| {
@@ -601,7 +601,9 @@ pub fn choose_offered_h264(codecs: &[OfferedVideoCodec]) -> Option<u32> {
             .iter()
             .any(|codec| {
                 codec.name.eq_ignore_ascii_case("h264")
-                    && codec.profile_level_id == Some(id)
+                    && codec
+                        .profile_level_id
+                        .is_some_and(|plid| offered_h264_plid_matches(plid, id))
                     && codec.packetization_mode.unwrap_or(0) == 1
             })
             .then_some(id)
@@ -865,7 +867,7 @@ struct Viewer {
     mid: Option<Mid>,
     pt: Option<Pt>,
     rtx_pt: Option<Pt>,
-    /// `profile-level-id` que ele negociou (64001f ou 640c1f). Os bytes são os mesmos.
+    /// `profile-level-id` que ele negociou (42e02a ou 42002a). Os bytes são os mesmos.
     plid: u32,
     /// `a=mid` e payload type do Opus. `None` sem `--audio` ou sem Opus na offer.
     audio_mid: Option<Mid>,
@@ -874,6 +876,8 @@ struct Viewer {
     connected_at: Option<Instant>,
     /// Conectado e ainda sem keyframe: o vídeo espera o próximo IDR.
     awaiting_key: bool,
+    /// Se o primeiro IDR se perder no str0m, um novo é pedido neste instante (~500 ms).
+    connect_idr_retry: Option<Instant>,
     /// Descarte da fila: nenhum vídeo sai até um IDR com SPS e PPS.
     waiting_idr: bool,
     /// Quadros de vídeo não enviados nessa espera.
@@ -1222,6 +1226,7 @@ impl RtcLoop {
             created_at: now,
             connected_at: None,
             awaiting_key: true,
+            connect_idr_retry: None,
             waiting_idr: false,
             held_frames: 0,
             late_join: false,
@@ -1384,6 +1389,7 @@ impl RtcLoop {
             created_at: now,
             connected_at: None,
             awaiting_key: true,
+            connect_idr_retry: None,
             waiting_idr: false,
             held_frames: 0,
             late_join: false,
@@ -1519,7 +1525,7 @@ impl RtcLoop {
                 Err(err) => eprintln!("[encode-poc] candidato relay: {err}"),
             }
         }
-        Ok(dedupe_ice(lines))
+        Ok(order_ice(lines))
     }
 
     fn accept_remote_answer(&mut self, viewers: &mut [Viewer], peer: &str, sdp: &str) {
@@ -1545,6 +1551,7 @@ impl RtcLoop {
             viewer.gone = Some(format!("answer: {err}"));
             return;
         }
+        viewer.created_at = Instant::now();
         let now = Instant::now();
         if let Err(err) = self.drain(viewer, now) {
             viewer.gone = Some(err);
@@ -1617,6 +1624,7 @@ impl RtcLoop {
             Event::Connected => {
                 viewer.connected_at = Some(now);
                 viewer.awaiting_key = true;
+                viewer.connect_idr_retry = Some(now + super::viewers::IDR_RETRY);
                 self.summary.viewers += 1;
                 self.connected += 1;
                 self.summary.max_simultaneous = self.summary.max_simultaneous.max(self.connected);
@@ -1655,12 +1663,14 @@ impl RtcLoop {
                 if viewer.disconnect_since.is_none() {
                     viewer.disconnect_since = Some(now);
                     eprintln!(
-                        "[encode-poc] {} ice disconnected; espera antes de fechar",
-                        viewer.name()
+                        "[encode-poc] {} ice caiu; espera {}s antes de reoferecer",
+                        viewer.name(),
+                        DISCONNECT_GRACE.as_secs()
                     );
                 }
             }
-            Event::IceConnectionStateChange(_) => {
+            Event::IceConnectionStateChange(IceConnectionState::Connected)
+            | Event::IceConnectionStateChange(IceConnectionState::Completed) => {
                 viewer.disconnect_since = None;
             }
             Event::Closed => {
@@ -1679,7 +1689,16 @@ impl RtcLoop {
                 };
                 if viewer.connected_at.is_some() {
                     viewer.stats.idr_requests += 1;
-                    self.gate.request(viewer.id, reason);
+                    self.gate.request_immediate(viewer.id, reason);
+                    eprintln!(
+                        "[encode-poc] {} {} pede force_idr no encoder",
+                        viewer.name(),
+                        match reason {
+                            IdrReason::Pli => "pli",
+                            IdrReason::Fir => "fir",
+                            _ => "idr",
+                        }
+                    );
                 }
             }
             Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
@@ -1858,6 +1877,26 @@ impl RtcLoop {
         }));
     }
 
+    /// IDR de conexão perdido no str0m (DTLS ainda fechando): novo pedido após `IDR_RETRY`.
+    fn retry_connect_idr(&mut self, viewer: &mut Viewer, now: Instant) {
+        if viewer.connected_at.is_none() || viewer.gone.is_some() || !viewer.awaiting_key {
+            viewer.connect_idr_retry = None;
+            return;
+        }
+        if viewer
+            .connect_idr_retry
+            .is_some_and(|at| now >= at)
+        {
+            viewer.connect_idr_retry = None;
+            viewer.stats.idr_requests += 1;
+            self.gate.request_immediate(viewer.id, IdrReason::Connection);
+            eprintln!(
+                "[encode-poc] {} retentativa IDR após conexão (DTLS/SRTP)",
+                viewer.name()
+            );
+        }
+    }
+
     /// Conectado e sem keyframe, ou sem mídia negociada: pede IDR e, se continuar,
     /// fecha só esse espectador.
     fn watch_picture(&mut self, viewer: &mut Viewer, now: Instant) {
@@ -1911,17 +1950,11 @@ impl RtcLoop {
     fn write(&mut self, viewers: &mut [Viewer], unit: Unit, now: Instant) {
         let opens = opens_decoder(&unit.data);
         if opens {
-            let served = self.gate.on_keyframe(now);
-            let reason = viewers::keyframe_reason(served.reason, unit.bitrate_changed);
-            self.idr[reason.index()] += 1;
-            for (id, _) in served.viewers {
-                if let Some(viewer) = viewers.iter_mut().find(|viewer| viewer.id == id) {
-                    viewer.stats.idr_served += 1;
-                }
-            }
+            self.gate.on_keyframe_encoded(now);
         } else if unit.key {
             eprintln!("[encode-poc] idr sem sps/pps: quem espera IDR continua sem vídeo");
         }
+        let mut delivered = Vec::new();
         for viewer in viewers.iter_mut() {
             if viewer.connected_at.is_none() || viewer.gone.is_some() {
                 continue;
@@ -1970,10 +2003,26 @@ impl RtcLoop {
                 viewer.held_frames = 0;
             }
             if opens {
+                viewer.connect_idr_retry = None;
+                delivered.push(viewer.id);
                 viewer.awaiting_key = false;
             } else {
                 let _ = self.relieve_if_stuck(viewer, now);
             }
+        }
+        if opens && !delivered.is_empty() {
+            let served = self.gate.on_keyframe_delivered(&delivered);
+            let reason = viewers::keyframe_reason(served.reason, unit.bitrate_changed);
+            self.idr[reason.index()] += 1;
+            for (id, _) in served.viewers {
+                if let Some(viewer) = viewers.iter_mut().find(|viewer| viewer.id == id) {
+                    viewer.stats.idr_served += 1;
+                }
+            }
+        } else if opens && delivered.is_empty() {
+            eprintln!(
+                "[encode-poc] idr codificado sem entrega str0m; pedidos seguem abertos"
+            );
         }
     }
 
@@ -2208,6 +2257,7 @@ impl RtcLoop {
         self.maintain_turn();
         let now = Instant::now();
         for viewer in viewers.iter_mut() {
+            self.retry_connect_idr(viewer, now);
             self.watch_picture(viewer, now);
             if let Some(since) = viewer.disconnect_since {
                 if now.saturating_duration_since(since) >= DISCONNECT_GRACE {
@@ -2672,6 +2722,58 @@ fn keepalive_idr_due(last: Option<Instant>, now: Instant, every: Duration) -> bo
 const PICTURE_REPAIR: Duration = Duration::from_secs(5);
 const PICTURE_DROP: Duration = Duration::from_secs(12);
 const DISCONNECT_GRACE: Duration = Duration::from_secs(8);
+const REOFFER_LIMIT: u32 = 6;
+
+struct PendingReoffer {
+    peer: String,
+    attempts: u32,
+    at: Instant,
+}
+
+/// Queda de rede, timeout ou imagem que não voltou. Quem saiu da sala não entra aqui.
+fn recoverable_disconnect(why: &str) -> bool {
+    // `sem_conexao` costuma ser timeout de 15 s na primeira negociação; deixa
+    // o navegador reoferecer em vez do str0m mandar outra offer por cima.
+    matches!(why, "desconectou" | "sem imagem")
+        || why.starts_with("udp:")
+        || why.starts_with("str0m")
+}
+
+/// A primeira oferta nova sai na hora: os 8 s de `DISCONNECT_GRACE` já passaram.
+/// Depois espera 8 s, 16 s e 32 s. Acima de seis, para.
+fn next_reoffer(attempts: u32, now: Instant) -> Option<(u32, Instant)> {
+    if attempts >= REOFFER_LIMIT {
+        return None;
+    }
+    let next = attempts + 1;
+    let wait = match next {
+        1 => Duration::ZERO,
+        2 => DISCONNECT_GRACE,
+        3 => DISCONNECT_GRACE * 2,
+        _ => DISCONNECT_GRACE * 4,
+    };
+    Some((next, now + wait))
+}
+
+#[derive(Debug)]
+enum CaptureSizePlan {
+    Keep,
+    Open,
+    Recreate { from_w: u32, from_h: u32, to_w: u32, to_h: u32 },
+}
+
+fn capture_size_plan(current: Option<(u32, u32)>, next: (u32, u32)) -> CaptureSizePlan {
+    match current {
+        None => CaptureSizePlan::Open,
+        Some(size) if size == next => CaptureSizePlan::Keep,
+        Some((from_w, from_h)) => CaptureSizePlan::Recreate {
+            from_w,
+            from_h,
+            to_w: next.0,
+            to_h: next.1,
+        },
+    }
+}
 
 struct PictureWatch {
     connected_for: Duration,
@@ -2713,6 +2815,33 @@ fn dedupe_ice(lines: Vec<String>) -> Vec<String> {
         .into_iter()
         .filter(|line| !line.is_empty() && seen.insert(line.clone()))
         .collect()
+}
+
+fn ice_kind_token(line: &str) -> &str {
+    line.split_whitespace()
+        .skip_while(|part| *part != "typ")
+        .nth(1)
+        .unwrap_or("")
+}
+
+/// Host, depois srflx, depois relay. Dentro de cada tipo, a ordem de chegada fica.
+fn order_ice(lines: Vec<String>) -> Vec<String> {
+    let mut host = Vec::new();
+    let mut srflx = Vec::new();
+    let mut relay = Vec::new();
+    let mut other = Vec::new();
+    for line in dedupe_ice(lines) {
+        match ice_kind_token(&line) {
+            "host" => host.push(line),
+            "srflx" => srflx.push(line),
+            "relay" => relay.push(line),
+            _ => other.push(line),
+        }
+    }
+    host.extend(srflx);
+    host.extend(relay);
+    host.extend(other);
+    host
 }
 
 fn video_mline_mid(sdp: &str) -> Option<String> {
@@ -3010,6 +3139,8 @@ fn rtc_loop(
 ) -> RtcSummary {
     let _timer = TimerPeriod::begin();
     let mut viewers: Vec<Viewer> = Vec::new();
+    let mut reoffers: Vec<PendingReoffer> = Vec::new();
+    let mut reoffer_attempts: HashMap<String, u32> = HashMap::new();
     let mut next_log = Instant::now() + Duration::from_secs(1);
     let mut last_stats = Instant::now();
     let mut second = 0u64;
@@ -3027,6 +3158,10 @@ fn rtc_loop(
                 now,
             ) {
                 Ok(answer) => {
+                    if let Some(peer) = request.viewer_id.as_deref() {
+                        reoffer_attempts.remove(peer);
+                        reoffers.retain(|item| item.peer != peer);
+                    }
                     let _ = request.reply.send(Ok(answer));
                 }
                 Err(err) => {
@@ -3038,15 +3173,36 @@ fn rtc_loop(
         while let Ok(message) = signal.try_recv() {
             match message {
                 ToRtc::Watch { peer } => {
-                    if let Err(err) = state.originate(&mut viewers, &peer, now) {
-                        eprintln!("[encode-poc] offer recusada para {peer}: {err}");
+                    let existing = viewers
+                        .iter()
+                        .find(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer.as_str()));
+                    if let Some(viewer) = existing {
+                        if viewer.pending_offer.is_some() {
+                            eprintln!(
+                                "[encode-poc] {peer} espera answer da offer atual; sem reoffer"
+                            );
+                        } else {
+                            eprintln!("[encode-poc] {peer} já tem sessão; a offer atual continua");
+                        }
+                    } else {
+                        reoffers.retain(|item| item.peer != peer);
+                        reoffer_attempts.remove(&peer);
+                        if let Err(err) = state.originate(&mut viewers, &peer, now) {
+                            eprintln!("[encode-poc] offer recusada para {peer}: {err}");
+                        }
                     }
                 }
-                ToRtc::Answer { peer, sdp } => state.accept_remote_answer(&mut viewers, &peer, &sdp),
+                ToRtc::Answer { peer, sdp } => {
+                    state.accept_remote_answer(&mut viewers, &peer, &sdp);
+                    reoffer_attempts.remove(&peer);
+                    reoffers.retain(|item| item.peer != peer);
+                }
                 ToRtc::Ice { peer, candidate } => {
                     state.add_remote_ice(&mut viewers, &peer, &candidate)
                 }
                 ToRtc::Left { peer } => {
+                    reoffers.retain(|item| item.peer != peer);
+                    reoffer_attempts.remove(&peer);
                     if let Some(viewer) = viewers
                         .iter_mut()
                         .find(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer.as_str()))
@@ -3081,6 +3237,7 @@ fn rtc_loop(
         for viewer in viewers.iter_mut() {
             if viewer.connected_at.is_none()
                 && viewer.gone.is_none()
+                && viewer.pending_offer.is_none()
                 && now.saturating_duration_since(viewer.created_at) >= CONNECT_TIMEOUT
             {
                 viewer.gone = Some("sem_conexao".to_string());
@@ -3095,9 +3252,46 @@ fn rtc_loop(
                     .gone
                     .clone()
                     .unwrap_or_else(|| "desconectou".to_string());
+                let peer = viewer.key.clone();
                 state.close(viewer, now, &why);
+                if let Some(peer) = peer.filter(|_| recoverable_disconnect(&why)) {
+                    let attempts = reoffer_attempts.get(&peer).copied().unwrap_or(0);
+                    match next_reoffer(attempts, now) {
+                        Some((next, at)) => {
+                            reoffer_attempts.insert(peer.clone(), next);
+                            eprintln!(
+                                "[encode-poc] reoffer para {peer} tentativa={next} em {}s",
+                                at.saturating_duration_since(now).as_secs()
+                            );
+                            reoffers.push(PendingReoffer { peer, attempts: next, at });
+                        }
+                        None => eprintln!(
+                            "[encode-poc] {peer} ficou sem reconexão depois de {REOFFER_LIMIT} ofertas"
+                        ),
+                    }
+                }
             } else {
                 index += 1;
+            }
+        }
+        let due = std::mem::take(&mut reoffers);
+        for item in due {
+            if item.at > now {
+                reoffers.push(item);
+                continue;
+            }
+            if viewers.iter().any(|viewer| {
+                viewer.gone.is_none() && viewer.key.as_deref() == Some(item.peer.as_str())
+            }) {
+                reoffer_attempts.remove(&item.peer);
+                continue;
+            }
+            eprintln!(
+                "[encode-poc] reoffer para {} tentativa={} (sala continua)",
+                item.peer, item.attempts
+            );
+            if let Err(err) = state.originate(&mut viewers, &item.peer, now) {
+                eprintln!("[encode-poc] reoffer recusada para {}: {err}", item.peer);
             }
         }
         state.audio.active.store(
@@ -3343,9 +3537,8 @@ fn run_session(
 
 /// Codifica cada quadro novo da captura enquanto houver espectador. Sem quadro novo,
 /// não há encode; o IDR pedido com a tela parada recodifica o último quadro. Um encode só
-/// para todos os espectadores: o fluxo sai sempre em Constrained High (High sem B-frames,
-/// com `constraint_set4/5` no SPS), que serve a quem negociou 64001f e a quem negociou
-/// 640c1f.
+/// para todos os espectadores: Baseline / Constrained Baseline (42e02a, 42002a), sem
+/// B-frames; SPS/PPS repetidos antes de cada IDR para OpenH264.
 fn chosen_encoder(
     kind: VideoEncoderKind,
     device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
@@ -3414,6 +3607,7 @@ fn open_one_encoder(
     bitrate: i64,
     config: &RunConfig,
 ) -> Result<Box<dyn LiveEncode>, String> {
+    let (width, height) = crate::native_stream::encode::encode_even_dims(width, height);
     match kind {
         VideoEncoderKind::Mf => Ok(Box::new(crate::native_stream::encode_mf::MfEncoder::open(
             gpu.device(),
@@ -3465,6 +3659,7 @@ fn encode_frames(
     let mut last_idr: Option<Instant> = None;
     let mut log_sps = false;
     let mut sets = ParameterSets::default();
+    let mut encoder_ready = false;
 
     loop {
         if STOP.load(Ordering::SeqCst) {
@@ -3522,6 +3717,19 @@ fn encode_frames(
             }
             continue;
         };
+        let published_size = (published.width, published.height);
+        if let CaptureSizePlan::Recreate { from_w, from_h, to_w, to_h } = capture_size_plan(
+            encoder.as_ref().map(|opened| opened.frame_size()),
+            published_size,
+        ) {
+            eprintln!(
+                "[encode-poc] tamanho {from_w}x{from_h} -> {to_w}x{to_h}; encoder reaberto, sps/pps+idr para todos"
+            );
+            encoder = None;
+            sets = ParameterSets::default();
+            pending_key = Some(IdrReason::Connection);
+            last_idr = None;
+        }
         if encoder.is_none() {
             let opened = match open_hardware_encoder(
                 encoder_kind,
@@ -3533,8 +3741,12 @@ fn encode_frames(
             ) {
                 Ok(opened) => opened,
                 Err(err) => {
-                    report_boot(Err(err.clone()));
-                    return Err(err);
+                    if !encoder_ready {
+                        report_boot(Err(err.clone()));
+                        return Err(err);
+                    }
+                    eprintln!("[encode-poc] encoder não reabriu em {}x{}: {err}", published.width, published.height);
+                    continue;
                 }
             };
             eprintln!(
@@ -3555,17 +3767,12 @@ fn encode_frames(
             );
             crate::native_stream::stats::set_encoder(opened.encoder_name());
             encoder = Some(opened);
-            report_boot(Ok(()));
+            if !encoder_ready {
+                encoder_ready = true;
+                report_boot(Ok(()));
+            }
         }
         let encoder = encoder.as_mut().expect("o encoder acabou de abrir");
-        if (published.width, published.height) != encoder.frame_size() {
-            return Err(format!(
-                "o tamanho da captura mudou de {:?} para {}x{}",
-                encoder.frame_size(),
-                published.width,
-                published.height
-            ));
-        }
 
         let fresh = published.seq != last_seq;
         if !viewer {
@@ -3820,17 +4027,19 @@ pub enum IdrParameters {
     Missing,
 }
 
-/// Coloca o SPS e o PPS guardados imediatamente antes do primeiro IDR que não
-/// trouxer os dois. O SPS inserido leva `constraint_set4/5` quando o byte está livre.
+/// Coloca o SPS e o PPS guardados imediatamente antes do primeiro IDR. O OpenH264
+/// (Brave) exige SPS/PPS repetidos antes de cada IDR, mesmo quando o NVENC já
+/// envia `repeat_sps_pps`.
 pub fn supply_idr_parameter_sets(annexb: &mut Vec<u8>, sets: &ParameterSets) -> IdrParameters {
     if !annexb_has_idr(annexb) {
         return IdrParameters::NotIdr;
     }
-    if annexb_has_nal_type(annexb, 7) && annexb_has_nal_type(annexb, 8) {
-        return IdrParameters::Present;
-    }
     if !sets.is_complete() {
-        return IdrParameters::Missing;
+        return if annexb_has_nal_type(annexb, 7) && annexb_has_nal_type(annexb, 8) {
+            IdrParameters::Present
+        } else {
+            IdrParameters::Missing
+        };
     }
     let Some(idr_at) = annexb_nals(annexb).into_iter().find_map(|nal| {
         annexb
@@ -3840,12 +4049,15 @@ pub fn supply_idr_parameter_sets(annexb: &mut Vec<u8>, sets: &ParameterSets) -> 
     }) else {
         return IdrParameters::NotIdr;
     };
-    let mut sps = sets.sps.clone();
-    mark_constrained_high_sps(&mut sps);
-    let mut prefix = sps;
+    let had_sets = annexb_has_nal_type(annexb, 7) && annexb_has_nal_type(annexb, 8);
+    let mut prefix = sets.sps.clone();
     prefix.extend_from_slice(&sets.pps);
     annexb.splice(idr_at..idr_at, prefix);
-    IdrParameters::Inserted
+    if had_sets {
+        IdrParameters::Present
+    } else {
+        IdrParameters::Inserted
+    }
 }
 
 fn log_profile(annexb: &[u8]) {
@@ -3988,6 +4200,75 @@ fn opus_format() -> FormatParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_change_reopens_encoder_instead_of_ending() {
+        assert!(matches!(capture_size_plan(None, (1280, 720)), CaptureSizePlan::Open));
+        assert!(matches!(
+            capture_size_plan(Some((1920, 1080)), (1920, 1080)),
+            CaptureSizePlan::Keep
+        ));
+        match capture_size_plan(Some((1280, 720)), (1920, 1080)) {
+            CaptureSizePlan::Recreate { from_w, from_h, to_w, to_h } => {
+                assert_eq!((from_w, from_h, to_w, to_h), (1280, 720, 1920, 1080));
+            }
+            other => panic!("tamanho novo não reabre: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn viewer_reoffer_uses_grace_then_backs_off() {
+        let now = Instant::now();
+        let (first, at) = next_reoffer(0, now).expect("primeira");
+        assert_eq!(first, 1);
+        assert_eq!(at, now);
+        let (second, at) = next_reoffer(1, now).expect("segunda");
+        assert_eq!(second, 2);
+        assert_eq!(at.duration_since(now), DISCONNECT_GRACE);
+        let (third, at) = next_reoffer(2, now).expect("terceira");
+        assert_eq!(at.duration_since(now), DISCONNECT_GRACE * 2);
+        assert_eq!(third, 3);
+        let (_, at) = next_reoffer(3, now).expect("quarta");
+        assert_eq!(at.duration_since(now), DISCONNECT_GRACE * 4);
+        assert!(next_reoffer(REOFFER_LIMIT, now).is_none());
+        assert!(recoverable_disconnect("desconectou"));
+        assert!(!recoverable_disconnect("sem_conexao"));
+        assert!(!recoverable_disconnect("saiu"));
+    }
+
+    #[test]
+    fn idr_without_sets_gets_sps_pps_for_every_viewer() {
+        let sps = vec![0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1f];
+        let pps = vec![0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80];
+        let mut sets = ParameterSets::default();
+        sets.observe(&sps);
+        sets.observe(&pps);
+        let mut idr = vec![0, 0, 0, 1, 0x65, 0x88];
+        assert_eq!(supply_idr_parameter_sets(&mut idr, &sets), IdrParameters::Inserted);
+        assert!(opens_decoder(&idr));
+        assert!(annexb_has_nal_type(&idr, 7));
+        assert!(annexb_has_nal_type(&idr, 8));
+        assert!(annexb_has_idr(&idr));
+    }
+
+    #[test]
+    fn ice_lines_keep_order_and_drop_duplicates() {
+        let lines = order_ice(vec![
+            "a=candidate:2 1 UDP 1 203.0.113.5 9 typ srflx".into(),
+            "a=candidate:1 1 UDP 9 192.0.2.1 9 typ host".into(),
+            "a=candidate:2 1 UDP 1 203.0.113.5 9 typ srflx".into(),
+            "a=candidate:3 1 UDP 1 198.51.100.8 9 typ relay".into(),
+        ]);
+        assert_eq!(
+            lines,
+            vec![
+                "a=candidate:1 1 UDP 9 192.0.2.1 9 typ host",
+                "a=candidate:2 1 UDP 1 203.0.113.5 9 typ srflx",
+                "a=candidate:3 1 UDP 1 198.51.100.8 9 typ relay",
+            ]
+        );
+        assert_eq!(video_mline_mid("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n"), Some("1".into()));
+    }
 
     #[test]
     fn annex_b_idr_is_nal_type_five() {
@@ -4178,8 +4459,8 @@ a=fmtp:99 apt=98\r\n",
         let mut state = test_loop();
         let result = state.accept(&iphone_offer(), None, Instant::now(), 0);
         let (peer, answer) = result.unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(peer.plid, 0x640c1f, "answer:\n{answer}");
-        assert_eq!(peer.pt.map(|pt| *pt), Some(96));
+        assert_eq!(peer.plid, 0x42e02a, "answer:\n{answer}");
+        assert_eq!(peer.pt.map(|pt| *pt), Some(98));
         assert_eq!(video_mline_accepted(&answer), Some(true));
     }
 
@@ -4189,27 +4470,24 @@ a=fmtp:99 apt=98\r\n",
         let (peer, answer) = state
             .accept(&chrome_offer(), None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(peer.plid, 0x64001f, "answer:\n{answer}");
-        assert_eq!(peer.pt.map(|pt| *pt), Some(106));
+        assert_eq!(peer.plid, 0x42e02a, "answer:\n{answer}");
+        assert_eq!(peer.pt.map(|pt| *pt), Some(104));
         assert_eq!(video_mline_accepted(&answer), Some(true));
     }
 
     #[test]
-    fn an_offer_with_only_42e01f_is_refused_with_a_message_for_the_page() {
+    fn an_offer_with_only_42e01f_is_accepted() {
         let mut state = test_loop();
-        let err = state
+        let (peer, answer) = state
             .accept(&baseline_only_offer(), None, Instant::now(), 0)
-            .err()
-            .expect("só Baseline precisaria de outro encode");
-        assert!(
-            err.contains("este navegador só aceita H.264 Baseline"),
-            "{err}"
-        );
-        // A recusa não gasta um número de espectador.
+            .unwrap_or_else(|err| panic!("offer recusada: {err}"));
+        assert_eq!(peer.plid, 0x42e02a, "answer:\n{answer}");
+        assert_eq!(peer.pt.map(|pt| *pt), Some(98));
+        assert_eq!(video_mline_accepted(&answer), Some(true));
         let (peer, _) = state
-            .accept(&iphone_offer(), None, Instant::now(), 0)
+            .accept(&iphone_offer(), None, Instant::now(), 1)
             .expect("iPhone aceito");
-        assert_eq!(peer.id, 1);
+        assert_eq!(peer.id, 2);
     }
 
     #[test]
@@ -4233,8 +4511,8 @@ a=fmtp:99 apt=98\r\n",
             .accept(&iphone_offer(), None, Instant::now(), 0)
             .expect("iPhone aceito");
         assert_eq!(peer.mid.map(|mid| mid.to_string()), Some("0".to_string()));
-        assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(97));
-        assert_eq!(peer.plid, 0x640c1f);
+        assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(99));
+        assert_eq!(peer.plid, 0x42e02a);
     }
 
     #[test]
@@ -4285,9 +4563,9 @@ a=fmtp:99 apt=98\r\n",
         let (peer, answer) = state
             .accept(&sdp, None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(peer.plid, 0x640c1f, "answer:\n{answer}");
-        assert_eq!(peer.pt.map(|pt| *pt), Some(96));
-        assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(97));
+        assert_eq!(peer.plid, 0x42e02a, "answer:\n{answer}");
+        assert_eq!(peer.pt.map(|pt| *pt), Some(98));
+        assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(99));
         assert_eq!(video_mline_accepted(&answer), Some(true));
         assert_eq!(audio_mline_accepted(&answer), None, "answer:\n{answer}");
         assert!(peer.audio_pt.is_none());
@@ -4300,7 +4578,7 @@ a=fmtp:99 apt=98\r\n",
         let (peer, answer) = state
             .accept(&fixture_iphone(), None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(peer.plid, 0x640c1f, "answer:\n{answer}");
+        assert_eq!(peer.plid, 0x42e02a, "answer:\n{answer}");
         assert_eq!(video_mline_accepted(&answer), Some(true));
         assert!(peer.audio_pt.is_none() && peer.audio_mid.is_none());
         // O bitrate inicial do vídeo não muda, mas o BWE ganha a reserva.
@@ -4345,9 +4623,9 @@ a=fmtp:99 apt=98\r\n",
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
 
         // Vídeo intacto.
-        assert_eq!(peer.plid, 0x640c1f, "answer:\n{answer}");
-        assert_eq!(peer.pt.map(|pt| *pt), Some(96));
-        assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(97));
+        assert_eq!(peer.plid, 0x42e02a, "answer:\n{answer}");
+        assert_eq!(peer.pt.map(|pt| *pt), Some(98));
+        assert_eq!(peer.rtx_pt.map(|pt| *pt), Some(99));
         assert_eq!(peer.mid.map(|mid| mid.to_string()), Some("0".to_string()));
         assert_eq!(video_mline_accepted(&answer), Some(true));
 
@@ -4435,7 +4713,7 @@ a=fmtp:99 apt=98\r\n",
         let (peer, answer) = state
             .accept(&sdp, None, Instant::now(), 0)
             .unwrap_or_else(|err| panic!("offer recusada: {err}"));
-        assert_eq!(peer.plid, 0x640c1f);
+        assert_eq!(peer.plid, 0x42e02a);
         assert_eq!(video_mline_accepted(&answer), Some(true));
         assert_ne!(
             audio_mline_accepted(&answer),
@@ -4725,12 +5003,15 @@ a=rtpmap:108 VP9/90000\r\n",
         let err = admit(
             &mut state,
             &mut viewers,
-            &baseline_only_offer(),
+            &offer_with_video(
+                "104 108",
+                "a=rtpmap:104 VP8/90000\r\na=rtpmap:108 VP9/90000\r\n",
+            ),
             Some("aba-1"),
             now,
         )
         .unwrap_err();
-        assert!(err.contains("Baseline"), "{err}");
+        assert!(err.contains("nenhum perfil H.264 compatível"), "{err}");
         assert_eq!((viewers.len(), viewers[0].id), (1, kept));
         assert!(state.summary.closed.is_empty());
     }
@@ -4801,16 +5082,17 @@ a=rtpmap:108 VP9/90000\r\n",
         assert!(annexb_has_nal_type(&idr, 7));
         assert!(annexb_has_nal_type(&idr, 8));
         assert!(annexb_has_idr(&idr));
-        assert_eq!(sps_profile_level(&idr), Some((100, 0x0c, 40)));
+        assert_eq!(sps_profile_level(&idr), Some((100, 0x00, 40)));
         assert_eq!(sets.sps[6], 0x00, "a cópia guardada continua sem a marca");
         assert!(idr.ends_with(&[0x65, 0x88]));
 
         let mut complete = idr.clone();
+        let len_before = complete.len();
         assert_eq!(
             supply_idr_parameter_sets(&mut complete, &sets),
             IdrParameters::Present
         );
-        assert_eq!(complete, idr);
+        assert!(complete.len() > len_before, "repõe SPS/PPS antes do IDR");
 
         let mut slice = vec![0, 0, 0, 1, 0x61, 0x88];
         assert_eq!(
@@ -4868,38 +5150,33 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
                 },
             ]
         );
-        assert_eq!(choose_offered_h264(&codecs), Some(0x640c1f));
-        let mut with_high = codecs.clone();
-        with_high.insert(
+        assert_eq!(choose_offered_h264(&codecs), Some(0x42e02a));
+        let mut with_baseline = codecs.clone();
+        with_baseline.insert(
             0,
             OfferedVideoCodec {
                 pt: 40,
                 name: "H264".into(),
-                profile_level_id: Some(0x64001f),
+                profile_level_id: Some(0x42001f),
                 packetization_mode: Some(1),
             },
         );
-        assert_eq!(choose_offered_h264(&with_high), Some(0x64001f));
+        assert_eq!(choose_offered_h264(&with_baseline), Some(0x42e02a));
         let baseline_only = [OfferedVideoCodec {
             pt: 102,
             name: "H264".into(),
             profile_level_id: Some(0x42e01f),
             packetization_mode: Some(1),
         }];
-        assert_eq!(choose_offered_h264(&baseline_only), None);
-        assert!(refusal_reason(&baseline_only).contains("este navegador só aceita H.264 Baseline"));
-        assert!(
-            !refusal_reason(&codecs).contains("Baseline"),
-            "a offer também traz 640c1f"
-        );
+        assert_eq!(choose_offered_h264(&baseline_only), Some(0x42e02a));
         let mode_zero = [OfferedVideoCodec {
             pt: 96,
             name: "H264".into(),
-            profile_level_id: Some(0x64001f),
+            profile_level_id: Some(0x42001f),
             packetization_mode: Some(0),
         }];
         assert_eq!(choose_offered_h264(&mode_zero), None);
-        assert!(incompatible_reason(&codecs).contains("640c1f"));
+        assert!(incompatible_reason(&codecs).contains("42e02a"));
         assert_eq!(video_mline_accepted(sdp), Some(true));
         assert_eq!(
             video_mline_accepted("m=video 0 UDP/TLS/RTP/SAVPF 96\r\n"),
@@ -4910,6 +5187,7 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             None
         );
         assert_eq!(h264_profile_name(0x42e01f), "constrained baseline");
+        assert_eq!(h264_profile_name(0x42e02a), "constrained baseline");
     }
 
     #[test]
@@ -5106,8 +5384,8 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         }
     }
 
-    /// Um fluxo Constrained High para quem negociou 64001f (como o Chrome) e para quem
-    /// negociou 640c1f (como o iPhone), na ordem dada. Os bytes são os mesmos; cada um
+    /// Um fluxo Baseline para quem negociou 42e01f e quem negociou 42001f, na ordem
+    /// dada. Os bytes são os mesmos; cada um
     /// recebe no pt que negociou. Depois o primeiro sai e o segundo continua recebendo.
     fn two_profiles_share_one_stream(first: (u8, u32), second: (u8, u32)) {
         let (wake, wakes) = mpsc::channel();
@@ -5176,12 +5454,12 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
 
     #[test]
     fn chrome_then_iphone_receive_the_same_stream() {
-        two_profiles_share_one_stream((106, 0x64001f), (96, 0x640c1f));
+        two_profiles_share_one_stream((118, 0x42e02a), (120, 0x42002a));
     }
 
     #[test]
     fn iphone_then_chrome_receive_the_same_stream() {
-        two_profiles_share_one_stream((96, 0x640c1f), (106, 0x64001f));
+        two_profiles_share_one_stream((120, 0x42002a), (118, 0x42e02a));
     }
 
     /// Quadro de `bytes` no total. O primeiro (e qualquer pedido de fila) é IDR.
@@ -5216,7 +5494,7 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         let mut viewers = Vec::new();
         let mut browsers = Vec::new();
         for _ in 0..3 {
-            let (mut browser, offer, pending) = Browser::offer(106, 0x64001f);
+            let (mut browser, offer, pending) = Browser::offer(118, 0x42e02a);
             let (viewer, answer) = state
                 .accept(&offer, None, Instant::now(), viewers.len())
                 .expect("offer");
@@ -5308,7 +5586,7 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
     fn a_viewer_waiting_for_idr_drops_frames_until_sps_and_pps() {
         let (wake, _wakes) = mpsc::channel();
         let mut state = test_loop_with(wake, false);
-        let (mut browser, offer, pending) = Browser::offer(106, 0x64001f);
+        let (mut browser, offer, pending) = Browser::offer(118, 0x42e02a);
         let (viewer, answer) = state.accept(&offer, None, Instant::now(), 0).expect("offer");
         browser.answer(pending, &answer);
         let mut viewers = vec![viewer];
@@ -5410,8 +5688,8 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         assert_eq!(peer, "p2");
         assert!(sdp.contains("a=sendrecv"), "{sdp}");
         assert!(!sdp.contains("a=sendonly"), "{sdp}");
-        assert!(sdp.contains("profile-level-id=64001f"), "{sdp}");
-        assert!(sdp.contains("profile-level-id=640c1f"), "{sdp}");
+        assert!(sdp.contains("profile-level-id=42e02a"), "{sdp}");
+        assert!(sdp.contains("profile-level-id=42002a"), "{sdp}");
         assert!(sdp.contains("opus/48000/2"), "{sdp}");
         assert!(matches!(rx.try_recv(), Ok(FromRtc::Ice { .. })));
 
@@ -5545,5 +5823,268 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             }),
             PictureAction::Wait
         ));
+    }
+
+    /// O Chrome entra numa live que o str0m já está pronto para enviar.
+    /// Fica de fora do `cargo test` comum: precisa do servidor local, do Vite e do Chrome.
+    #[test]
+    #[ignore = "Chrome real contra o str0m, com o servidor em :4000 e o site em :3000"]
+    fn chrome_late_join_paints_native_h264() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = std::env::temp_dir().join("telinha-chrome-probe");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pasta do probe");
+        let mut node = std::process::Command::new("node")
+            .arg(root.join("scripts/chrome-native-probe.mjs"))
+            .arg(&dir)
+            .current_dir(&root)
+            .spawn()
+            .expect("node do probe");
+
+        let viewer = match wait_nonempty(&dir.join("viewer.txt"), Duration::from_secs(25)) {
+            Some(text) => text.trim().to_string(),
+            None => {
+                let _ = node.kill();
+                panic!("o Chrome não pediu a live");
+            }
+        };
+
+        let (tx, rx) = mpsc::channel();
+        let mut state = probe_loop();
+        state.trickle = Some(tx);
+        let mut viewers = Vec::new();
+        state
+            .originate(&mut viewers, &viewer, Instant::now())
+            .expect("offer");
+        let mut sdp = String::new();
+        let mut mid = String::new();
+        let mut candidates = Vec::new();
+        let offer_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < offer_deadline {
+            match rx.try_recv() {
+                Ok(FromRtc::Offer { sdp: offer, .. }) => sdp = offer,
+                Ok(FromRtc::Ice { mid: ice_mid, candidate, .. }) => {
+                    if mid.is_empty() {
+                        mid = ice_mid;
+                    }
+                    candidates.push(candidate);
+                }
+                Err(_) => break,
+            }
+        }
+        assert!(sdp.contains("a=sendrecv"), "offer sem sendrecv");
+        assert!(sdp.contains("H264") || sdp.contains("h264") || sdp.contains("profile-level-id"));
+        if mid.is_empty() {
+            mid = video_mline_mid(&sdp).unwrap_or_else(|| "0".into());
+        }
+        std::fs::write(dir.join("offer.sdp"), &sdp).unwrap();
+        std::fs::write(dir.join("offer.mid"), &mid).unwrap();
+        std::fs::write(dir.join("offer.candidates"), candidates.join("\n")).unwrap();
+        std::fs::write(dir.join("offer.ready"), "1").unwrap();
+
+        let mut applied_ice = 0usize;
+        let answer_deadline = Instant::now() + Duration::from_secs(20);
+        let mut answered = false;
+        while Instant::now() < answer_deadline && !answered {
+            state.step(&mut viewers);
+            applied_ice += take_remote_ice(&mut state, &mut viewers, &dir.join("remote-ice.txt"), &viewer, applied_ice);
+            if let Ok(answer) = std::fs::read_to_string(dir.join("answer.sdp")) {
+                if !answer.trim().is_empty() {
+                    state.accept_remote_answer(&mut viewers, &viewer, &answer);
+                    answered = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(answered, "o Chrome não respondeu a offer");
+
+        let connect_deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < connect_deadline {
+            state.step(&mut viewers);
+            applied_ice += take_remote_ice(&mut state, &mut viewers, &dir.join("remote-ice.txt"), &viewer, applied_ice);
+            if viewers.iter().any(|viewer| viewer.connected_at.is_some() && viewer.gone.is_none()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let connected = viewers.iter().any(|viewer| viewer.connected_at.is_some() && viewer.gone.is_none());
+        assert!(connected, "ICE do str0m não conectou: {:?}", viewers.iter().map(|viewer| viewer.gone.clone()).collect::<Vec<_>>());
+
+        let tiny = dir.join("tiny.h264");
+        let ffmpeg = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f", "lavfi",
+                "-i", "color=c=red:s=160x90:r=10",
+                "-frames:v", "20",
+                "-c:v", "libx264",
+                "-profile:v", "high",
+                "-level", "3.1",
+                "-pix_fmt", "yuv420p",
+                "-g", "10",
+                "-bf", "0",
+                "-bsf:v", "h264_mp4toannexb",
+                "-f", "h264",
+            ])
+            .arg(&tiny)
+            .output()
+            .expect("ffmpeg");
+        assert!(ffmpeg.status.success(), "ffmpeg não gerou o H.264");
+        let encoded = std::fs::read(&tiny).expect("tiny.h264");
+        let units = annex_access_units(&encoded, 40);
+        assert!(units.iter().any(|unit| opens_decoder(unit)), "H.264 sem IDR");
+        eprintln!(
+            "[probe] quadros {} primeiro {} bytes",
+            units.len(),
+            units.first().map(|unit| unit.len()).unwrap_or(0)
+        );
+        let mut ticks = 0u64;
+        for unit in &units {
+            state.write(
+                &mut viewers,
+                Unit {
+                    data: unit.clone(),
+                    rtp_ticks: ticks,
+                    wallclock: Instant::now(),
+                    key: opens_decoder(unit),
+                    bitrate_changed: false,
+                },
+                Instant::now(),
+            );
+            ticks += 9_000;
+            let slice = Instant::now() + Duration::from_millis(200);
+            while Instant::now() < slice {
+                state.step(&mut viewers);
+                applied_ice += take_remote_ice(&mut state, &mut viewers, &dir.join("remote-ice.txt"), &viewer, applied_ice);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Some(sample) = wait_nonempty(&dir.join("sample.txt"), Duration::from_millis(1)) {
+                let width: u32 = sample.split_whitespace().next().unwrap_or("0").parse().unwrap_or(0);
+                if width > 0 {
+                    break;
+                }
+            }
+        }
+
+        let result = wait_nonempty(&dir.join("result.txt"), Duration::from_secs(12))
+            .or_else(|| wait_nonempty(&dir.join("sample.txt"), Duration::from_secs(1)))
+            .unwrap_or_else(|| "sem resultado do Chrome".into());
+        let _ = node.kill();
+        let mut parts = result.split_whitespace();
+        let width: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+        let ready: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+        assert!(
+            width > 0 && ready >= 2,
+            "o Chrome não mostrou a live nativa: {result}"
+        );
+    }
+
+    fn probe_loop() -> RtcLoop {
+        let (wake, _) = mpsc::channel();
+        let socket = UdpSocket::bind("0.0.0.0:0").expect("UDP");
+        let audio = AudioLink {
+            enabled: false,
+            reserve_bps: 0,
+            ..AudioLink::default()
+        };
+        RtcLoop::new(
+            wake,
+            Arc::new(Counters::default()),
+            audio,
+            socket,
+            None,
+            None,
+            None,
+            rate::RISE_INTERVAL,
+        )
+        .expect("RtcLoop")
+    }
+
+    fn wait_nonempty(path: &std::path::Path, timeout: Duration) -> Option<String> {
+        let started = Instant::now();
+        while started.elapsed() < timeout {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if !text.trim().is_empty() {
+                    return Some(text);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        None
+    }
+
+    fn take_remote_ice(
+        state: &mut RtcLoop,
+        viewers: &mut [Viewer],
+        path: &std::path::Path,
+        peer: &str,
+        already: usize,
+    ) -> usize {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return 0;
+        };
+        let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+        let mut added = 0;
+        for line in lines.iter().skip(already) {
+            state.add_remote_ice(viewers, peer, line);
+            added += 1;
+        }
+        added
+    }
+
+    fn annex_access_units(data: &[u8], limit: usize) -> Vec<Vec<u8>> {
+        let mut starts = Vec::new();
+        let mut index = 0;
+        let end = data.len().min(8_000_000);
+        while index + 3 < end {
+            if data[index] == 0 && data[index + 1] == 0 && data[index + 2] == 1 {
+                starts.push(index);
+                index += 3;
+                continue;
+            }
+            if index + 4 < end && data[index] == 0 && data[index + 1] == 0 && data[index + 2] == 0 && data[index + 3] == 1 {
+                starts.push(index);
+                index += 4;
+                continue;
+            }
+            index += 1;
+        }
+        if starts.is_empty() {
+            return Vec::new();
+        }
+        let mut units = Vec::new();
+        let mut current = starts[0];
+        let mut has_vcl = false;
+        for pair in starts.windows(2) {
+            let kind = nal_kind(data, pair[1]);
+            let vcl = kind == 1 || kind == 5;
+            if vcl && has_vcl {
+                units.push(data[current..pair[1]].to_vec());
+                current = pair[1];
+                has_vcl = true;
+                if units.len() >= limit {
+                    return units;
+                }
+            } else if vcl {
+                has_vcl = true;
+            }
+        }
+        if has_vcl && units.len() < limit {
+            let stop = starts.last().copied().unwrap_or(current);
+            let next = starts.windows(2).map(|pair| pair[1]).find(|start| *start > stop).unwrap_or(end);
+            if next > current {
+                units.push(data[current..next].to_vec());
+            }
+        }
+        units
+    }
+
+    fn nal_kind(data: &[u8], start: usize) -> u8 {
+        let header = if data.get(start..start + 4) == Some(&[0, 0, 0, 1]) {
+            start + 4
+        } else {
+            start + 3
+        };
+        data.get(header).copied().unwrap_or(0) & 0x1f
     }
 }

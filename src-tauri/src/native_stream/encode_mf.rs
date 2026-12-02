@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Media::MediaFoundation::{
     eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncCommonRateControlMode_UnconstrainedVBR,
-    eAVEncH264PictureType_IDR, eAVEncH264VProfile_High, CODECAPI_AVEncCommonMaxBitRate,
+    eAVEncH264PictureType_IDR, eAVEncH264VProfile_Base, CODECAPI_AVEncCommonMaxBitRate,
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncMPVProfile,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
@@ -40,14 +40,15 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
     MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING,
-    MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
+    MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE,
+    MF_TRANSFORM_ASYNC,
     MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_I4, VT_UI4};
 
 use crate::native_stream::convert::Gpu;
-use crate::native_stream::encode::{EncodedFrame, FrameAction, LiveEncode};
+use crate::native_stream::encode::{encode_even_dims, EncodedFrame, FrameAction, H264_LEVEL_IDC_42, LiveEncode};
 use crate::native_stream::schedule::{TestContent, VideoEncoderKind};
 use crate::native_stream::webrtc::{
     annexb_has_idr, annexb_has_nal_type, supply_idr_parameter_sets,
@@ -118,6 +119,7 @@ impl MfEncoder {
         mode: Option<u32>,
         vendor_default: bool,
     ) -> Result<Self, String> {
+        let (width, height) = encode_even_dims(width, height);
         startup()?;
         prepare_mft_device(device)?;
         let capture_luid = device_luid(device)?;
@@ -222,7 +224,7 @@ impl MfEncoder {
         try_set_u32(
             &codec,
             &CODECAPI_AVEncMPVProfile,
-            eAVEncH264VProfile_High.0 as u32,
+            eAVEncH264VProfile_Base.0 as u32,
             "perfil",
         );
         try_set_u32(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0, "bframes");
@@ -985,8 +987,10 @@ fn media_type(
 
 fn output_type(width: u32, height: u32, bitrate: i64) -> Result<IMFMediaType, String> {
     let kind = media_type(MFVideoFormat_H264, width, height, bitrate)?;
-    unsafe { kind.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32) }
+    unsafe { kind.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32) }
         .map_err(|err| format!("MF_MT_MPEG2_PROFILE: {err}"))?;
+    unsafe { kind.SetUINT32(&MF_MT_MPEG2_LEVEL, H264_LEVEL_IDC_42) }
+        .map_err(|err| format!("MF_MT_MPEG2_LEVEL: {err}"))?;
     // 0 pede GOP sem keyframe periódico, o mesmo que CODECAPI_AVEncMPVGOPSize 0.
     unsafe { kind.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, 0) }
         .map_err(|err| format!("MF_MT_MAX_KEYFRAME_SPACING: {err}"))?;

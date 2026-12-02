@@ -253,7 +253,12 @@ export function nativeStreamRows(report: NativeStreamReport | null): { label: st
     label: 'TURN',
     value: report.turnStatus == null
       ? 'n/d'
-      : redactAddresses(`${report.turnStatus}${report.turnConfigured ? ' configurado' : ''}${report.turnActive ? ' ativo' : ''}`),
+      : redactAddresses([
+          report.turnStatus,
+          report.turnConfigured ? 'configurado' : '',
+          report.turnActive ? 'ativo' : '',
+          report.turnError ?? '',
+        ].filter(Boolean).join(' ')),
   });
   rows.push({
     label: 'srflx',

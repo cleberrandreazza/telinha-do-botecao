@@ -415,5 +415,31 @@ mod tests {
         assert!(!json.contains("203.0.113"));
         assert_eq!(report.viewers[0].ice.as_ref().unwrap().route, "relay");
         clear();
+        set_path(false, None, false, false, Some("allocate 400".into()));
+        publish(
+            Duration::from_millis(1_000),
+            0,
+            0,
+            1,
+            IdrReport {
+                conexao: 0,
+                pli: 0,
+                fir: 0,
+                troca_bitrate: 0,
+                espontaneo: 0,
+                fila: 0,
+            },
+            Vec::new(),
+            None,
+        );
+        let failed = current().expect("relatório");
+        assert_eq!(failed.turn_status, "unavailable");
+        assert!(!failed.turn_active);
+        assert!(!failed.turn_configured);
+        assert_eq!(failed.turn_error.as_deref(), Some("allocate 400"));
+        let json = serde_json::to_string(&failed).unwrap();
+        assert!(json.contains("\"turnStatus\":\"unavailable\""));
+        assert!(!json.contains("\"turnActive\":true"));
+        clear();
     }
 }

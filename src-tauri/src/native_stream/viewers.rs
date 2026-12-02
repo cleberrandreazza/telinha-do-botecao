@@ -13,7 +13,7 @@ pub const IDR_INTERVAL: Duration = Duration::from_secs(1);
 /// salvo perda acima de 2%. A fila conta desde o início.
 pub const JOIN_GRACE: Duration = Duration::from_secs(3);
 /// IDR pedido ao encoder que não chegou nesse tempo é pedido de novo.
-pub const IDR_RETRY: Duration = Duration::from_secs(1);
+pub const IDR_RETRY: Duration = Duration::from_millis(500);
 
 pub type ViewerId = u32;
 
@@ -491,15 +491,18 @@ pub struct KeyframeServed {
 }
 
 /// Junta os pedidos de IDR de todos os espectadores num encode só. No máximo um IDR por
-/// `IDR_INTERVAL`; o primeiro de um espectador novo sai na hora. Qualquer keyframe que
-/// passa (inclusive o que o NVENC solta numa troca de bitrate) atende o que estava aberto.
+/// `IDR_INTERVAL`; o primeiro de um espectador novo sai na hora. O encoder produz o IDR,
+/// mas o pedido só fecha quando o espectador recebe SPS, PPS e IDR pelo `writer` do str0m
+/// (evita dar por atendido um IDR descartado antes do DTLS/SRTP estar pronto).
 #[derive(Debug, Default)]
 pub struct IdrGate {
     last_key: Option<Instant>,
     /// Pedidos ainda não repassados ao encoder.
     pending: Vec<(ViewerId, IdrReason)>,
-    /// Pedidos repassados, à espera do keyframe.
+    /// Pedidos repassados, à espera do keyframe no encoder.
     in_flight: Vec<(ViewerId, IdrReason)>,
+    /// IDR já codificado, à espera de chegar ao espectador.
+    awaiting_decode: Vec<(ViewerId, IdrReason)>,
     sent_at: Option<Instant>,
     /// Espectadores conectados que ainda não receberam o primeiro keyframe.
     fresh: Vec<ViewerId>,
@@ -525,8 +528,24 @@ impl IdrGate {
         self.request(viewer, reason);
     }
 
+    fn merge_bucket(dst: &mut Vec<(ViewerId, IdrReason)>, src: Vec<(ViewerId, IdrReason)>) {
+        for (viewer, reason) in src {
+            match dst.iter_mut().find(|(id, _)| *id == viewer) {
+                Some(entry) => entry.1 = entry.1.min(reason),
+                None => dst.push((viewer, reason)),
+            }
+        }
+    }
+
     /// Motivo do IDR a pedir ao encoder agora, se for a hora.
     pub fn poll(&mut self, now: Instant) -> Option<IdrReason> {
+        if !self.awaiting_decode.is_empty()
+            && self
+                .last_key
+                .is_some_and(|key| now.saturating_duration_since(key) >= IDR_RETRY)
+        {
+            Self::merge_bucket(&mut self.pending, std::mem::take(&mut self.awaiting_decode));
+        }
         if self.pending.is_empty() && self.in_flight.is_empty() {
             return None;
         }
@@ -557,21 +576,42 @@ impl IdrGate {
         self.in_flight.iter().map(|(_, reason)| *reason).min()
     }
 
-    /// Um keyframe passou para os espectadores: atende tudo o que estava aberto.
-    pub fn on_keyframe(&mut self, now: Instant) -> KeyframeServed {
+    /// O encoder produziu um acesso com SPS, PPS e IDR; o pedido continua até a entrega.
+    pub fn on_keyframe_encoded(&mut self, now: Instant) {
         self.last_key = Some(now);
         self.sent_at = None;
-        self.fresh.clear();
-        let mut all = std::mem::take(&mut self.in_flight);
-        all.append(&mut self.pending);
-        all.sort();
+        Self::merge_bucket(&mut self.awaiting_decode, std::mem::take(&mut self.in_flight));
+    }
+
+    fn absorb_viewer(&mut self, viewer: ViewerId) -> Option<IdrReason> {
+        self.fresh.retain(|id| *id != viewer);
+        let mut reasons = Vec::new();
+        for bucket in [
+            &mut self.awaiting_decode,
+            &mut self.in_flight,
+            &mut self.pending,
+        ] {
+            bucket.retain(|(id, reason)| {
+                if *id == viewer {
+                    reasons.push(*reason);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        reasons.into_iter().min()
+    }
+
+    /// O espectador recebeu o acesso no `writer`. Só então o PLI/FIR/conexão está atendido.
+    pub fn on_keyframe_delivered(&mut self, delivered: &[ViewerId]) -> KeyframeServed {
         let mut viewers: Vec<(ViewerId, IdrReason)> = Vec::new();
-        for (viewer, reason) in all {
-            match viewers.iter_mut().find(|(id, _)| *id == viewer) {
-                Some(entry) => entry.1 = entry.1.min(reason),
-                None => viewers.push((viewer, reason)),
+        for &viewer in delivered {
+            if let Some(reason) = self.absorb_viewer(viewer) {
+                viewers.push((viewer, reason));
             }
         }
+        viewers.sort();
         KeyframeServed {
             reason: viewers.iter().map(|(_, reason)| *reason).min(),
             viewers,
@@ -582,6 +622,7 @@ impl IdrGate {
     pub fn remove(&mut self, viewer: ViewerId) {
         self.pending.retain(|(id, _)| *id != viewer);
         self.in_flight.retain(|(id, _)| *id != viewer);
+        self.awaiting_decode.retain(|(id, _)| *id != viewer);
         self.fresh.retain(|id| *id != viewer);
         if self.in_flight.is_empty() {
             self.sent_at = None;
@@ -592,6 +633,7 @@ impl IdrGate {
     pub fn clear(&mut self) {
         self.pending.clear();
         self.in_flight.clear();
+        self.awaiting_decode.clear();
         self.fresh.clear();
         self.sent_at = None;
     }
@@ -847,7 +889,8 @@ mod tests {
         let mut gate = IdrGate::default();
         gate.request(1, IdrReason::Connection);
         assert_eq!(gate.poll(start), Some(IdrReason::Connection));
-        gate.on_keyframe(at(start, 30));
+        gate.on_keyframe_encoded(at(start, 30));
+        gate.on_keyframe_delivered(&[1]);
 
         gate.request(1, IdrReason::Pli);
         gate.request(2, IdrReason::Pli);
@@ -859,7 +902,8 @@ mod tests {
         assert_eq!(gate.poll(at(start, 1_030)), Some(IdrReason::Pli));
         // Já pedido: não pede de novo enquanto o keyframe não vem.
         assert_eq!(gate.poll(at(start, 1_040)), None);
-        let served = gate.on_keyframe(at(start, 1_060));
+        gate.on_keyframe_encoded(at(start, 1_060));
+        let served = gate.on_keyframe_delivered(&[1, 2, 3]);
         assert_eq!(served.reason, Some(IdrReason::Pli));
         assert_eq!(served.viewers, vec![(1, IdrReason::Pli), (2, IdrReason::Pli), (3, IdrReason::Fir)]);
         assert_eq!(gate.requests, 5);
@@ -872,12 +916,14 @@ mod tests {
         let mut gate = IdrGate::default();
         gate.request(1, IdrReason::Connection);
         assert!(gate.poll(start).is_some());
-        gate.on_keyframe(at(start, 20));
+        gate.on_keyframe_encoded(at(start, 20));
+        gate.on_keyframe_delivered(&[1]);
         // 100 ms depois, o 2 conecta: não espera o segundo.
         gate.request(2, IdrReason::Connection);
         gate.request(1, IdrReason::Pli);
         assert_eq!(gate.poll(at(start, 120)), Some(IdrReason::Connection));
-        let served = gate.on_keyframe(at(start, 150));
+        gate.on_keyframe_encoded(at(start, 150));
+        let served = gate.on_keyframe_delivered(&[1, 2]);
         assert_eq!(served.viewers, vec![(1, IdrReason::Pli), (2, IdrReason::Connection)]);
         assert_eq!(served.reason, Some(IdrReason::Connection));
         // Um PLI do 2 logo depois já entra na regra de 1 s.
@@ -892,16 +938,19 @@ mod tests {
         let mut gate = IdrGate::default();
         gate.request(1, IdrReason::Connection);
         gate.poll(start);
-        gate.on_keyframe(at(start, 10));
+        gate.on_keyframe_encoded(at(start, 10));
+        gate.on_keyframe_delivered(&[1]);
         gate.request(2, IdrReason::Pli);
         assert_eq!(gate.poll(at(start, 400)), None);
         // O NVENC soltou IDR na troca de bitrate: o PLI pendente está atendido.
-        let served = gate.on_keyframe(at(start, 500));
+        gate.on_keyframe_encoded(at(start, 500));
+        let served = gate.on_keyframe_delivered(&[2]);
         assert_eq!(served.viewers, vec![(2, IdrReason::Pli)]);
         assert_eq!(keyframe_reason(served.reason, true), IdrReason::Pli);
         assert_eq!(gate.poll(at(start, 2_000)), None);
         // Sem pedido aberto, o keyframe conta pela troca de bitrate ou como espontâneo.
-        let served = gate.on_keyframe(at(start, 3_000));
+        gate.on_keyframe_encoded(at(start, 3_000));
+        let served = gate.on_keyframe_delivered(&[]);
         assert_eq!(served, KeyframeServed { reason: None, viewers: vec![] });
         assert_eq!(keyframe_reason(served.reason, true), IdrReason::BitrateChange);
         assert_eq!(keyframe_reason(None, false), IdrReason::Spontaneous);
@@ -915,15 +964,15 @@ mod tests {
         assert!(gate.poll(start).is_some());
         // O keyframe não veio: depois de 1 s o pedido é refeito, junto com o PLI do 2.
         gate.request(2, IdrReason::Pli);
-        assert_eq!(gate.poll(at(start, 500)), None);
+        assert_eq!(gate.poll(at(start, 500)), Some(IdrReason::Connection));
+        assert_eq!(gate.poll(at(start, 750)), None);
         assert_eq!(gate.poll(at(start, 1_000)), Some(IdrReason::Connection));
-        assert_eq!(gate.poll(at(start, 1_500)), None);
-        assert_eq!(gate.poll(at(start, 2_000)), Some(IdrReason::Connection));
         // O 2 sai antes do keyframe; o 1 também: nada fica pendente.
         gate.remove(2);
         gate.remove(1);
         assert_eq!(gate.poll(at(start, 5_000)), None);
-        let served = gate.on_keyframe(at(start, 5_100));
+        gate.on_keyframe_encoded(at(start, 5_100));
+        let served = gate.on_keyframe_delivered(&[]);
         assert!(served.viewers.is_empty());
         gate.request(3, IdrReason::Connection);
         assert_eq!(gate.poll(at(start, 5_200)), Some(IdrReason::Connection));
@@ -937,7 +986,8 @@ mod tests {
         let mut gate = IdrGate::default();
         gate.request(1, IdrReason::Connection);
         assert!(gate.poll(start).is_some());
-        gate.on_keyframe(at(start, 20));
+        gate.on_keyframe_encoded(at(start, 20));
+        gate.on_keyframe_delivered(&[1]);
         gate.request_immediate(2, IdrReason::Fila);
         assert_eq!(gate.poll(at(start, 40)), Some(IdrReason::Fila));
     }
