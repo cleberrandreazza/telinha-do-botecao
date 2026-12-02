@@ -37,7 +37,9 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC}
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 use crate::native_stream::convert::Gpu;
-use crate::native_stream::encode::{encode_even_dims, EncodedFrame, FrameAction, H264_LEVEL_IDC_42, LiveEncode};
+use crate::native_stream::encode::{
+    encode_even_dims, EncodedFrame, FrameAction, H264_GOP_FRAMES, H264_LEVEL_IDC_42, LiveEncode,
+};
 use crate::native_stream::encode_mf::to_annexb;
 use crate::native_stream::schedule::vbv_bits;
 use crate::native_stream::webrtc::annexb_has_idr;
@@ -474,7 +476,7 @@ impl NvencEncoder {
         encoder.register_texture()?;
         encoder.create_output()?;
         eprintln!(
-            "[encode-poc] nvenc preset=p4 tune=ull rc=vbr qmin={QP_MIN} qmax={QP_MAX} maxrate={bitrate} vbv_ms={vbv_ms} gop=infinito bframes=0 repeat_sps_pps=1"
+            "[encode-poc] nvenc preset=p4 tune=ull rc=vbr qmin={QP_MIN} qmax={QP_MAX} maxrate={bitrate} vbv_ms={vbv_ms} gop={H264_GOP_FRAMES} bframes=0 repeat_sps_pps=1"
         );
         Ok(encoder)
     }
@@ -570,7 +572,7 @@ impl NvencEncoder {
         self.config.version = version_high(self.api_version, 9);
         self.config.profile = BASELINE_PROFILE;
         self.config.frame_field_mode = 1;
-        self.config.gop_length = u32::MAX;
+        self.config.gop_length = H264_GOP_FRAMES;
         self.config.frame_interval_p = 1;
         self.config.rc.version = struct_version(self.api_version, 1);
         self.config.rc.rate_control_mode = RC_VBR;
@@ -583,7 +585,7 @@ impl NvencEncoder {
         self.config.codec.flags &= !DISABLE_SPS;
         self.config.codec.flags &= !FILLER;
         self.config.codec.level = H264_LEVEL_IDC_42;
-        self.config.codec.idr_period = u32::MAX;
+        self.config.codec.idr_period = H264_GOP_FRAMES;
         self.config.codec.chroma_format_idc = 1;
         self.write_rate(bitrate)?;
 
@@ -662,6 +664,10 @@ impl NvencEncoder {
         self.config.rc.max_bit_rate = bps;
         self.config.rc.vbv_buffer_size = vbv;
         self.config.rc.vbv_initial_delay = vbv;
+        eprintln!(
+            "[encode-poc] nvenc vbv max_bps={bps} buffer_bits={vbv} vbv_ms={}",
+            self.vbv_ms
+        );
         Ok(())
     }
 

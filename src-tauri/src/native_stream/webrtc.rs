@@ -805,6 +805,56 @@ struct Unit {
     bitrate_changed: bool,
 }
 
+/// Entre encode e str0m: no máximo 2 quadros; ao encher, o mais velho sai.
+const VIDEO_UNIT_QUEUE_DEPTH: usize = 2;
+
+#[derive(Default)]
+struct VideoUnitQueue {
+    inner: Mutex<VecDeque<Unit>>,
+    dropped: AtomicU64,
+}
+
+impl VideoUnitQueue {
+    fn push(&self, unit: Unit) {
+        let mut queue = self.inner.lock().expect("video_units");
+        while queue.len() >= VIDEO_UNIT_QUEUE_DEPTH {
+            queue.pop_front();
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        queue.push_back(unit);
+    }
+
+    /// O quadro mais recente; o restante da fila é descartado (evita rajada no str0m).
+    fn take_freshest(&self) -> Option<Unit> {
+        let mut queue = self.inner.lock().expect("video_units");
+        let unit = queue.pop_back()?;
+        queue.clear();
+        Some(unit)
+    }
+
+    fn drain_all(&self) {
+        self.inner.lock().expect("video_units").clear();
+    }
+}
+
+/// Datagrama que o socket não aceitou de primeira; reenvia antes do próximo `poll_output`.
+struct PendingDatagram {
+    viewer: ViewerId,
+    dest: SocketAddr,
+    bytes: Vec<u8>,
+}
+
+enum UdpSend {
+    Sent,
+    WouldBlock,
+    Dead,
+}
+
+enum TransmitError {
+    Blocked,
+    Dead,
+}
+
 /// Contadores de um espectador. Os de NACK e RTX ficam no `NackTracker` dele.
 #[derive(Default, Clone, Copy)]
 struct ViewerStats {
@@ -1119,6 +1169,7 @@ struct RtcLoop {
     /// Começa na primeira conexão.
     cpu: Option<CpuMeter>,
     summary: RtcSummary,
+    pending_udp: VecDeque<PendingDatagram>,
 }
 
 impl RtcLoop {
@@ -1165,6 +1216,7 @@ impl RtcLoop {
             wakes: 0,
             cpu: None,
             summary: RtcSummary::default(),
+            pending_udp: VecDeque::new(),
         })
     }
 
@@ -1596,11 +1648,18 @@ impl RtcLoop {
                 .map_err(|err| format!("str0m: {err}"))?
             {
                 Output::Timeout(at) => return Ok(at),
-                Output::Transmit(transmit) => {
-                    if self.send_transmit(viewer, &transmit, now)? {
-                        return Ok(now + SOCKET_WAIT_MAX);
+                Output::Transmit(transmit) => match self.send_transmit(viewer, &transmit, now) {
+                    Ok(()) => {}
+                    Err(TransmitError::Blocked) => {
+                        self.pending_udp.push_back(PendingDatagram {
+                            viewer: viewer.id,
+                            dest: transmit.destination,
+                            bytes: transmit.contents.to_vec(),
+                        });
+                        return Ok(now);
                     }
-                }
+                    Err(TransmitError::Dead) => return Ok(now + SOCKET_WAIT_MAX),
+                },
                 Output::Event(event) => self.on_event(viewer, event, now),
             }
         }
@@ -1689,7 +1748,7 @@ impl RtcLoop {
                 };
                 if viewer.connected_at.is_some() {
                     viewer.stats.idr_requests += 1;
-                    self.gate.request_immediate(viewer.id, reason);
+                    self.gate.request(viewer.id, reason);
                     eprintln!(
                         "[encode-poc] {} {} pede force_idr no encoder",
                         viewer.name(),
@@ -2111,14 +2170,13 @@ impl RtcLoop {
         true
     }
 
-    /// Manda um datagrama. Se a origem é o relay, encapsula no TURN. `true` quando o
-    /// socket quebrou e o espectador já foi marcado para sair.
+    /// Manda um datagrama. Se a origem é o relay, encapsula no TURN.
     fn send_transmit(
         &mut self,
         viewer: &mut Viewer,
         transmit: &str0m::net::Transmit,
         now: Instant,
-    ) -> Result<bool, String> {
+    ) -> Result<(), TransmitError> {
         let relay = self.turn.as_ref().map(|turn| (turn.server(), turn.relayed()));
         if let Some((server, relayed)) = relay {
             if transmit.source == relayed {
@@ -2128,31 +2186,59 @@ impl RtcLoop {
                     .expect("relay")
                     .forward(transmit.destination, &transmit.contents, now);
                 for packet in &packets {
-                    if self.write_udp(viewer, packet, server)? {
-                        return Ok(true);
+                    match self.write_udp(viewer, packet, server) {
+                        UdpSend::Sent => {}
+                        UdpSend::WouldBlock => return Err(TransmitError::Blocked),
+                        UdpSend::Dead => return Err(TransmitError::Dead),
                     }
                 }
                 viewer.stats.packets += 1;
-                return Ok(false);
+                return Ok(());
             }
         }
-        if self.write_udp(viewer, &transmit.contents, transmit.destination)? {
-            return Ok(true);
+        match self.write_udp(viewer, &transmit.contents, transmit.destination) {
+            UdpSend::Sent => {
+                viewer.stats.packets += 1;
+                Ok(())
+            }
+            UdpSend::WouldBlock => Err(TransmitError::Blocked),
+            UdpSend::Dead => Err(TransmitError::Dead),
         }
-        viewer.stats.packets += 1;
-        Ok(false)
     }
 
-    fn write_udp(&self, viewer: &mut Viewer, bytes: &[u8], dest: SocketAddr) -> Result<bool, String> {
+    fn write_udp(&self, viewer: &mut Viewer, bytes: &[u8], dest: SocketAddr) -> UdpSend {
         match self.socket.send_to(bytes, dest) {
             Ok(n) => {
                 viewer.stats.socket_bytes += n as u64;
-                Ok(false)
+                UdpSend::Sent
             }
-            Err(err) if err.kind() == ErrorKind::WouldBlock => Ok(false),
+            Err(err) if err.kind() == ErrorKind::WouldBlock => UdpSend::WouldBlock,
             Err(err) => {
                 viewer.gone.get_or_insert_with(|| format!("udp: {err}"));
-                Ok(true)
+                UdpSend::Dead
+            }
+        }
+    }
+
+    /// Reenvia datagramas que ficaram na fila quando o socket devolveu WouldBlock.
+    fn flush_pending_udp(&mut self, viewers: &mut [Viewer]) {
+        while let Some(pending) = self.pending_udp.front() {
+            let Some(viewer) = viewers
+                .iter_mut()
+                .find(|viewer| viewer.id == pending.viewer && viewer.gone.is_none())
+            else {
+                self.pending_udp.pop_front();
+                continue;
+            };
+            match self.write_udp(viewer, &pending.bytes, pending.dest) {
+                UdpSend::Sent => {
+                    viewer.stats.packets += 1;
+                    self.pending_udp.pop_front();
+                }
+                UdpSend::WouldBlock => break,
+                UdpSend::Dead => {
+                    self.pending_udp.pop_front();
+                }
             }
         }
     }
@@ -2254,6 +2340,7 @@ impl RtcLoop {
     /// str0m, sem dormir) e só então espera o próximo timeout de verdade.
     fn step(&mut self, viewers: &mut [Viewer]) {
         self.wakes += 1;
+        self.flush_pending_udp(viewers);
         self.maintain_turn();
         let now = Instant::now();
         for viewer in viewers.iter_mut() {
@@ -2710,15 +2797,6 @@ fn ice_kind_name(kind: CandidateKind) -> &'static str {
     }
 }
 
-const KEEPALIVE_IDR: Duration = Duration::from_secs(2);
-
-fn keepalive_idr_due(last: Option<Instant>, now: Instant, every: Duration) -> bool {
-    match last {
-        None => true,
-        Some(at) => now.saturating_duration_since(at) >= every,
-    }
-}
-
 const PICTURE_REPAIR: Duration = Duration::from_secs(5);
 const PICTURE_DROP: Duration = Duration::from_secs(12);
 const DISCONNECT_GRACE: Duration = Duration::from_secs(8);
@@ -3133,7 +3211,7 @@ fn rtc_loop(
     mut state: RtcLoop,
     offers: Receiver<OfferRequest>,
     signal: Receiver<ToRtc>,
-    units: Receiver<Unit>,
+    units: Arc<VideoUnitQueue>,
     audio_units: Option<Receiver<AudioUnit>>,
     done: Arc<AtomicBool>,
 ) -> RtcSummary {
@@ -3214,13 +3292,13 @@ fn rtc_loop(
         }
 
         if viewers.is_empty() {
-            while units.try_recv().is_ok() {}
+            units.drain_all();
             if let Some(audio_rx) = audio_units.as_ref() {
                 while audio_rx.try_recv().is_ok() {}
             }
             thread::sleep(SOCKET_WAIT_MAX);
         } else {
-            while let Ok(unit) = units.try_recv() {
+            if let Some(unit) = units.take_freshest() {
                 state.write(&mut viewers, unit, Instant::now());
             }
             // O áudio vai antes do passo do socket e depois do vídeo; é leve (50 pacotes
@@ -3464,7 +3542,7 @@ fn run_session(
     let counters = Arc::new(Counters::default());
     let start_bps = config.fixed_bitrate_bps.unwrap_or(rate::START_BPS);
     counters.target_bps.store(start_bps, Ordering::SeqCst);
-    let (unit_tx, unit_rx) = mpsc::channel();
+    let video_units = Arc::new(VideoUnitQueue::default());
     let done = Arc::new(AtomicBool::new(false));
     let (encoder_kind, encoder_reason) = chosen_encoder(config.encoder, gpu.device())?;
     eprintln!(
@@ -3503,7 +3581,9 @@ fn run_session(
         ),
     }
     let rtc_done = Arc::clone(&done);
-    let rtc_thread = thread::spawn(move || rtc_loop(state, offer_rx, signal_rx, unit_rx, audio_rx, rtc_done));
+    let units_rx = Arc::clone(&video_units);
+    let rtc_thread =
+        thread::spawn(move || rtc_loop(state, offer_rx, signal_rx, units_rx, audio_rx, rtc_done));
 
     let result = encode_frames(
         session,
@@ -3511,12 +3591,11 @@ fn run_session(
         config,
         encoder_kind,
         &wake_rx,
-        &unit_tx,
+        &video_units,
         &counters,
         audio_handle.as_ref().map(|_| media),
     );
     done.store(true, Ordering::SeqCst);
-    drop(unit_tx);
     let joined = rtc_thread
         .join()
         .map_err(|_| "a thread do str0m parou de forma inesperada".to_string());
@@ -3614,6 +3693,7 @@ fn open_one_encoder(
             width,
             height,
             bitrate,
+            config.vbv_ms,
             config.mft_index,
             None,
             true,
@@ -3636,7 +3716,7 @@ fn encode_frames(
     config: &RunConfig,
     encoder_kind: VideoEncoderKind,
     wake: &Receiver<Wake>,
-    units: &Sender<Unit>,
+    units: &VideoUnitQueue,
     counters: &Counters,
     media: Option<MediaClock>,
 ) -> Result<(), String> {
@@ -3656,7 +3736,6 @@ fn encode_frames(
     let start_bps = config.fixed_bitrate_bps.unwrap_or(rate::START_BPS);
     let mut applied = start_bps;
     let mut last_seq = 0u64;
-    let mut last_idr: Option<Instant> = None;
     let mut log_sps = false;
     let mut sets = ParameterSets::default();
     let mut encoder_ready = false;
@@ -3728,7 +3807,6 @@ fn encode_frames(
             encoder = None;
             sets = ParameterSets::default();
             pending_key = Some(IdrReason::Connection);
-            last_idr = None;
         }
         if encoder.is_none() {
             let opened = match open_hardware_encoder(
@@ -3750,7 +3828,7 @@ fn encode_frames(
                 }
             };
             eprintln!(
-                "[encode-poc] encoder={} profile={} rc={} bitrate={}Mbps vbv_ms={} tamanho={}x{} gop=infinito keyframe=sob_demanda subida_s={}{}",
+                "[encode-poc] encoder={} profile={} rc={} bitrate={}Mbps vbv_ms={} tamanho={}x{} gop={} keyframe=2s+sob_demanda subida_s={}{}",
                 opened.encoder_name(),
                 opened.profile_name(),
                 opened.rate_label(),
@@ -3758,6 +3836,7 @@ fn encode_frames(
                 config.vbv_ms,
                 published.width,
                 published.height,
+                crate::native_stream::encode::H264_GOP_FRAMES,
                 if encoder_kind.short_rise() { 3 } else { 10 },
                 if config.fixed_bitrate_bps.is_some() {
                     " adaptacao=nao"
@@ -3778,11 +3857,6 @@ fn encode_frames(
         if !viewer {
             last_seq = published.seq;
             continue;
-        }
-        // Safari e o Chrome do iPhone não mandam PLI. Sem um IDR novo o decoder
-        // fica na tela preta para sempre, porque o GOP é infinito.
-        if viewer && keepalive_idr_due(last_idr, Instant::now(), KEEPALIVE_IDR) {
-            pending_key.get_or_insert(IdrReason::Connection);
         }
         let reuse = !fresh
             && pending_key.is_some()
@@ -3871,15 +3945,12 @@ fn encode_frames(
         counters.frames.fetch_add(1, Ordering::SeqCst);
         counters.bytes.fetch_add(data.len() as u64, Ordering::SeqCst);
         let key = annexb_has_idr(&data);
-        if key {
-            last_idr = Some(Instant::now());
-        }
         if encoded.key && log_sps {
             log_sps = false;
             log_profile(&data);
         }
         if !data.is_empty() {
-            let _ = units.send(Unit {
+            units.push(Unit {
                 data,
                 rtp_ticks,
                 wallclock,
@@ -5642,18 +5713,6 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         assert!(annexb_has_nal_type(picture, 7));
         assert!(annexb_has_nal_type(picture, 8));
         assert!(annexb_has_idr(picture));
-    }
-
-    #[test]
-    fn a_viewer_without_pli_still_gets_a_keyframe_every_two_seconds() {
-        let now = Instant::now();
-        assert!(keepalive_idr_due(None, now, KEEPALIVE_IDR));
-        assert!(!keepalive_idr_due(Some(now), now, KEEPALIVE_IDR));
-        assert!(keepalive_idr_due(
-            Some(now - KEEPALIVE_IDR),
-            now,
-            KEEPALIVE_IDR
-        ));
     }
 
     #[test]

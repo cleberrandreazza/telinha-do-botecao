@@ -7,8 +7,8 @@ use crate::native_stream::rate;
 
 /// Espectadores ao mesmo tempo, contando os que ainda negociam.
 pub const MAX_VIEWERS: usize = 4;
-/// Intervalo mínimo entre IDRs pedidos por PLI ou FIR (o de espectador novo não espera).
-pub const IDR_INTERVAL: Duration = Duration::from_secs(1);
+/// Intervalo mínimo entre IDRs pedidos por PLI ou FIR (debounce ~500 ms; conexão nova não espera).
+pub const IDR_INTERVAL: Duration = Duration::from_millis(500);
 /// Quem entra numa sala ocupada fica fora do mínimo e da largada por este tempo,
 /// salvo perda acima de 2%. A fila conta desde o início.
 pub const JOIN_GRACE: Duration = Duration::from_secs(3);
@@ -490,8 +490,8 @@ pub struct KeyframeServed {
     pub viewers: Vec<(ViewerId, IdrReason)>,
 }
 
-/// Junta os pedidos de IDR de todos os espectadores num encode só. No máximo um IDR por
-/// `IDR_INTERVAL`; o primeiro de um espectador novo sai na hora. O encoder produz o IDR,
+/// Junta os pedidos de IDR de todos os espectadores num encode só. PLI/FIR esperam no
+/// máximo `IDR_INTERVAL` (500 ms); o primeiro IDR de espectador novo sai na hora. O encoder
 /// mas o pedido só fecha quando o espectador recebe SPS, PPS e IDR pelo `writer` do str0m
 /// (evita dar por atendido um IDR descartado antes do DTLS/SRTP estar pronto).
 #[derive(Debug, Default)]
@@ -896,13 +896,13 @@ mod tests {
         gate.request(2, IdrReason::Pli);
         gate.request(1, IdrReason::Pli);
         gate.request(3, IdrReason::Fir);
-        // Menos de 1 s desde o último keyframe: espera.
+        // Menos de 500 ms desde o último keyframe: espera.
         assert_eq!(gate.poll(at(start, 200)), None);
-        assert_eq!(gate.poll(at(start, 1_000)), None);
-        assert_eq!(gate.poll(at(start, 1_030)), Some(IdrReason::Pli));
-        // Já pedido: não pede de novo enquanto o keyframe não vem.
-        assert_eq!(gate.poll(at(start, 1_040)), None);
-        gate.on_keyframe_encoded(at(start, 1_060));
+        assert_eq!(gate.poll(at(start, 500)), None);
+        assert_eq!(gate.poll(at(start, 530)), Some(IdrReason::Pli));
+        // Já pedido: não pede de novo enquanto o keyframe não vem (debounce de 500 ms).
+        assert_eq!(gate.poll(at(start, 1_020)), None);
+        gate.on_keyframe_encoded(at(start, 560));
         let served = gate.on_keyframe_delivered(&[1, 2, 3]);
         assert_eq!(served.reason, Some(IdrReason::Pli));
         assert_eq!(served.viewers, vec![(1, IdrReason::Pli), (2, IdrReason::Pli), (3, IdrReason::Fir)]);
@@ -926,10 +926,10 @@ mod tests {
         let served = gate.on_keyframe_delivered(&[1, 2]);
         assert_eq!(served.viewers, vec![(1, IdrReason::Pli), (2, IdrReason::Connection)]);
         assert_eq!(served.reason, Some(IdrReason::Connection));
-        // Um PLI do 2 logo depois já entra na regra de 1 s.
+        // Um PLI do 2 logo depois já entra na regra de 500 ms.
         gate.request(2, IdrReason::Pli);
         assert_eq!(gate.poll(at(start, 300)), None);
-        assert_eq!(gate.poll(at(start, 1_150)), Some(IdrReason::Pli));
+        assert_eq!(gate.poll(at(start, 650)), Some(IdrReason::Pli));
     }
 
     #[test]

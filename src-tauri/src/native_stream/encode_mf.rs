@@ -23,8 +23,9 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Media::MediaFoundation::{
     eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncCommonRateControlMode_UnconstrainedVBR,
-    eAVEncH264PictureType_IDR, eAVEncH264VProfile_Base, CODECAPI_AVEncCommonMaxBitRate,
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
+    eAVEncH264PictureType_IDR, eAVEncH264VProfile_Base, CODECAPI_AVEncCommonBufferSize,
+    CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate,
+    CODECAPI_AVEncCommonRateControlMode,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncMPVProfile,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
     IMFAttributes, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFTransform,
@@ -48,7 +49,9 @@ use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHR
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_I4, VT_UI4};
 
 use crate::native_stream::convert::Gpu;
-use crate::native_stream::encode::{encode_even_dims, EncodedFrame, FrameAction, H264_LEVEL_IDC_42, LiveEncode};
+use crate::native_stream::encode::{
+    encode_even_dims, EncodedFrame, FrameAction, H264_GOP_FRAMES, H264_LEVEL_IDC_42, LiveEncode,
+};
 use crate::native_stream::schedule::{TestContent, VideoEncoderKind};
 use crate::native_stream::webrtc::{
     annexb_has_idr, annexb_has_nal_type, supply_idr_parameter_sets,
@@ -90,6 +93,7 @@ pub struct MfEncoder {
     /// Modo de taxa já resolvido. `None` é o caminho de prova do teste de troca.
     mode: Option<u32>,
     current_bps: i64,
+    vbv_ms: u64,
     pts: u64,
     provides_samples: bool,
     output_size: u32,
@@ -115,6 +119,7 @@ impl MfEncoder {
         width: u32,
         height: u32,
         bitrate: i64,
+        vbv_ms: u64,
         index: Option<usize>,
         mode: Option<u32>,
         vendor_default: bool,
@@ -220,7 +225,7 @@ impl MfEncoder {
         // Tudo isto antes do tipo. O NVIDIA recusa perfil, GOP e o modo de taxa depois, com 0x80070057,
         // e o modo lido fica CBR (rc=0).
         set_low_latency(&codec);
-        try_set_u32(&codec, &CODECAPI_AVEncMPVGOPSize, 0, "gop");
+        try_set_u32(&codec, &CODECAPI_AVEncMPVGOPSize, H264_GOP_FRAMES, "gop");
         try_set_u32(
             &codec,
             &CODECAPI_AVEncMPVProfile,
@@ -229,6 +234,7 @@ impl MfEncoder {
         );
         try_set_u32(&codec, &CODECAPI_AVEncMPVDefaultBPictureCount, 0, "bframes");
         set_rate_before_type(&codec, bitrate, mode)?;
+        apply_vbv_limits(&codec, bitrate, vbv_ms)?;
         set_types(&transform, width, height, bitrate)?;
         log_output_type(&transform);
         log_applied(&codec);
@@ -257,6 +263,7 @@ impl MfEncoder {
             chosen_index,
             mode,
             current_bps: bitrate,
+            vbv_ms,
             pts: 0,
             provides_samples,
             output_size: info.cbSize.max(256 * 1024),
@@ -279,16 +286,17 @@ impl MfEncoder {
             action,
             FrameAction::Keyframe | FrameAction::BitrateKeyframe { .. }
         );
-        let rate = match action {
-            FrameAction::Bitrate { bps, .. } | FrameAction::BitrateKeyframe { bps, .. } => {
-                Some(bps)
-            }
+        let rate = match &action {
+            FrameAction::Bitrate { bps, vbv_ms, .. }
+            | FrameAction::BitrateKeyframe { bps, vbv_ms, .. } => Some((*bps, *vbv_ms)),
             FrameAction::None | FrameAction::Keyframe => None,
         };
-        if let Some(bps) = rate {
+        if let Some((bps, vbv_ms)) = rate {
             log_bitrate_support(&self.codec);
             set_mean(&self.codec, bps)?;
+            apply_vbv_limits(&self.codec, bps, vbv_ms)?;
             self.current_bps = bps;
+            self.vbv_ms = vbv_ms;
         }
         // O primeiro quadro do fluxo já é IDR. Contá-lo como prova do ForceKeyFrame
         // travaria o método errado: o iPhone entra aí, e o Chrome pede o seguinte.
@@ -603,6 +611,7 @@ impl MfEncoder {
             self.width,
             self.height,
             self.current_bps,
+            self.vbv_ms,
             Some(self.chosen_index),
             self.mode,
             false,
@@ -663,9 +672,11 @@ impl MfEncoder {
             .map_err(|err| format!("SetSampleDuration: {err}"))?;
         let sent = unsafe { self.transform.ProcessInput(0, &sample, 0) };
         if prep.gop {
-            match set_u32(&self.codec, &CODECAPI_AVEncMPVGOPSize, 0) {
-                Ok(()) => eprintln!("[encode-poc] mft keyframe gop voltou a 0"),
-                Err(err) => eprintln!("[encode-poc] mft keyframe gop voltar a 0 falhou: {err}"),
+            match set_u32(&self.codec, &CODECAPI_AVEncMPVGOPSize, H264_GOP_FRAMES) {
+                Ok(()) => eprintln!("[encode-poc] mft keyframe gop voltou a {H264_GOP_FRAMES}"),
+                Err(err) => {
+                    eprintln!("[encode-poc] mft keyframe gop voltar a {H264_GOP_FRAMES} falhou: {err}")
+                }
             }
         }
         self.key_prep = KeyPrep::default();
@@ -991,8 +1002,8 @@ fn output_type(width: u32, height: u32, bitrate: i64) -> Result<IMFMediaType, St
         .map_err(|err| format!("MF_MT_MPEG2_PROFILE: {err}"))?;
     unsafe { kind.SetUINT32(&MF_MT_MPEG2_LEVEL, H264_LEVEL_IDC_42) }
         .map_err(|err| format!("MF_MT_MPEG2_LEVEL: {err}"))?;
-    // 0 pede GOP sem keyframe periódico, o mesmo que CODECAPI_AVEncMPVGOPSize 0.
-    unsafe { kind.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, 0) }
+    // Alinha com CODECAPI_AVEncMPVGOPSize: keyframe a cada H264_GOP_FRAMES quadros (~2 s).
+    unsafe { kind.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, H264_GOP_FRAMES) }
         .map_err(|err| format!("MF_MT_MAX_KEYFRAME_SPACING: {err}"))?;
     Ok(kind)
 }
@@ -1197,6 +1208,21 @@ fn rate_label_for(mode: Option<u32>) -> &'static str {
         Some(1) | None => "vbr_peak",
         _ => "mft",
     }
+}
+
+/// Piso e teto do VBV alinhados ao bitrate alvo (bits de buffer = alvo × vbv_ms).
+fn apply_vbv_limits(codec: &ICodecAPI, bps: i64, vbv_ms: u64) -> Result<(), String> {
+    let peak =
+        u32::try_from(bps).map_err(|_| format!("bitrate {bps} não cabe no pico do MFT"))?;
+    let buffer = u32::try_from(crate::native_stream::schedule::vbv_bits(bps, vbv_ms)?)
+        .map_err(|_| "buffer VBV grande demais para o MFT".to_string())?;
+    set_u32(codec, &CODECAPI_AVEncCommonMaxBitRate, peak)
+        .map_err(|err| format!("SetValue pico VBV: {err}"))?;
+    try_set_u32(codec, &CODECAPI_AVEncCommonBufferSize, buffer, "vbv_buffer");
+    eprintln!(
+        "[encode-poc] mft vbv pico_bps={peak} buffer_bits={buffer} vbv_ms={vbv_ms}"
+    );
+    Ok(())
 }
 
 fn set_low_latency(codec: &ICodecAPI) {
