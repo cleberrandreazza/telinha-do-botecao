@@ -385,10 +385,22 @@ async function exportJson(page, destPath, saved) {
   if (exportHandle) {
     await page.waitForFunction((btn) => !btn.disabled, exportHandle, { timeout: 20_000 });
   }
+  const qaExports = () => page.evaluate(() => window.__telinhaRelayQa?.exports?.length ?? 0);
+  const qaBefore = await qaExports();
   const before = saved.length;
   await exportButton.click();
   const deadline = Date.now() + 20_000;
+  // No app desktop o JSON não vira download (o app abriria o diálogo nativo);
+  // com `__telinhaRelayQa` ele fica em `exports` para a esteira ler.
   while (saved.length === before && Date.now() < deadline) {
+    if ((await qaExports()) > qaBefore) {
+      const json = await page.evaluate(() => {
+        const list = window.__telinhaRelayQa?.exports ?? [];
+        return list[list.length - 1]?.json ?? '';
+      });
+      await writeFile(destPath, json);
+      return;
+    }
     await Promise.all(saved.pending);
     await sleep(200);
   }

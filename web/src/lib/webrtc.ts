@@ -302,6 +302,8 @@ export class WebRTCManager {
   /** Transmissões para as quais este desktop atua como nó relay nativo. */
   private readonly nativeRelaySharers = new Set<string>();
   private readonly nativeRelayConfig = new Map<string, string>();
+  /** Sharer → link `receiver` que entrega a live dele via relay (pai ou loopback local). */
+  private readonly receiverKeyByStream = new Map<string, string>();
   /** Sharer cuja rota direta foi fechada; aguarda offer do nó relay pai (sem alerta P2P). */
   private readonly awaitingRelayParentOffer = new Set<string>();
   /** Serializa o IPC do jitter buffer para os quadros saírem na ordem. */
@@ -1827,6 +1829,11 @@ export class WebRTCManager {
     const pc = new RTCPeerConnection(ice);
 
     this.connections.set(key, pc);
+    // Atrás de relay o link é do pai (ou do loopback local), mas a tela e as
+    // estatísticas procuram pelo id de quem transmite.
+    if (role === 'receiver' && tilePeerId !== remotePeerId) {
+      this.receiverKeyByStream.set(tilePeerId, key);
+    }
     const monitor = new ConnectionMonitor({
       pc: pc as unknown as PeerConnectionLike,
       role,
@@ -2156,6 +2163,10 @@ export class WebRTCManager {
     if (this.monitors.has(receiverKey) || this.connections.has(receiverKey)) return receiverKey;
     const senderKey = linkKey('sender', peerId);
     if (this.monitors.has(senderKey) || this.connections.has(senderKey)) return senderKey;
+    const relayedKey = this.receiverKeyByStream.get(peerId);
+    if (relayedKey && (this.monitors.has(relayedKey) || this.connections.has(relayedKey))) {
+      return relayedKey;
+    }
     return null;
   }
 
