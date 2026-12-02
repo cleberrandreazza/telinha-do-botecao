@@ -217,7 +217,7 @@ export default function StatsPanel({
 
       <button
         onClick={onExport}
-        disabled={!snapshot && !canExportWithoutSnapshot}
+        disabled={!snapshot && !canExportWithoutSnapshot && !nativeStream}
         className="mt-1 h-7 rounded-lg border border-white/15 hover:bg-white/10 text-white disabled:opacity-40 disabled:hover:bg-transparent cursor-pointer"
       >
         Exportar JSON

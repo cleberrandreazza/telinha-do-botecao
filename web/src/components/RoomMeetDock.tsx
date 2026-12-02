@@ -28,6 +28,8 @@ interface RoomMeetDockProps {
   showDiagnostics?: boolean;
   diagnosticsOpen?: boolean;
   onToggleDiagnostics?: () => void;
+  /** Nome acessível do botão que abre o painel. O host nativo usa o mesmo texto do player. */
+  diagnosticsLabel?: string;
   /** Espectadores da transmissão local (contagem + lista no hover). */
   streamAudienceViewers?: PeerInfo[];
   streamSharerNickname?: string;
@@ -105,6 +107,7 @@ export default function RoomMeetDock({
   showDiagnostics = false,
   diagnosticsOpen = false,
   onToggleDiagnostics,
+  diagnosticsLabel = 'Diagnóstico',
   streamAudienceViewers,
   streamSharerNickname = 'você',
 }: RoomMeetDockProps) {
@@ -204,8 +207,8 @@ export default function RoomMeetDock({
 
         {showDiagnostics && onToggleDiagnostics && (
           <DockButton
-            label="Diagnóstico"
-            hint="Diagnóstico"
+            label={diagnosticsLabel}
+            hint={diagnosticsLabel}
             onClick={onToggleDiagnostics}
             active={diagnosticsOpen}
           >

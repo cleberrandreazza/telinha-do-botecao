@@ -87,8 +87,12 @@ const VIDEO_DEGRADATION_PREFERENCE = 'balanced';
 
 /** Relay legado no navegador (encoded streams). Mantido desligado na fase 3b nativa. */
 const EXPERIMENTAL_RELAY_ENABLED = false;
-/** Relay nativo str0m no desktop Tauri. */
-const NATIVE_RELAY_ENABLED = isTauriDesktop();
+/** Relay nativo str0m no desktop, ou no cliente marcado para o QA da fase 3b. */
+function nativeRelayEnabled(): boolean {
+  if (isTauriDesktop()) return true;
+  if (typeof window === 'undefined') return false;
+  return Boolean((window as Window & { __telinhaRelayQa?: unknown }).__telinhaRelayQa);
+}
 /** Player loopback do nó relay (offer interna do `relay_node.rs`). */
 export const NATIVE_RELAY_LOCAL_VIEWER = '__local_self__';
 
@@ -1022,7 +1026,7 @@ export class WebRTCManager {
         this.roomComms.onPeerCommsState(msg);
         break;
       case 'offer':
-        if (msg.purpose === 'native-relay' && NATIVE_RELAY_ENABLED) {
+        if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
           if (msg.from === NATIVE_RELAY_LOCAL_VIEWER) {
             const sharerId = ('sharerId' in msg && typeof msg.sharerId === 'string' && msg.sharerId) || msg.from;
             await this.handleOffer(msg.from, msg.sdp, {
@@ -1039,7 +1043,7 @@ export class WebRTCManager {
           );
           break;
         }
-        if (NATIVE_RELAY_ENABLED && !msg.purpose && this.nativeRelaySharers.has(msg.from)) {
+        if (nativeRelayEnabled() && !msg.purpose && this.nativeRelaySharers.has(msg.from)) {
           await this.forwardNativeRelaySignal({
             ...msg,
             purpose: 'native-relay',
@@ -1062,7 +1066,7 @@ export class WebRTCManager {
         await this.handleOffer(msg.from, msg.sdp);
         break;
       case 'answer':
-        if (msg.purpose === 'native-relay' && NATIVE_RELAY_ENABLED) {
+        if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
           await this.forwardNativeRelaySignal(msg);
           if (!this.nativeHost) await this.handleAnswer(msg.from, msg.sdp);
           break;
@@ -1083,7 +1087,7 @@ export class WebRTCManager {
         await this.handleAnswer(msg.from, msg.sdp);
         break;
       case 'ice-candidate':
-        if (msg.purpose === 'native-relay' && NATIVE_RELAY_ENABLED) {
+        if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
           if (msg.from === NATIVE_RELAY_LOCAL_VIEWER) {
             await this.handleIceCandidate(
               NATIVE_RELAY_LOCAL_VIEWER,
@@ -1106,7 +1110,7 @@ export class WebRTCManager {
           break;
         }
         if (
-          NATIVE_RELAY_ENABLED
+          nativeRelayEnabled()
           && this.nativeRelaySharers.has(msg.from)
           && msg.purpose !== 'native-relay'
         ) {
@@ -1133,7 +1137,7 @@ export class WebRTCManager {
         await this.handleIceCandidate(msg.from, msg.candidate, msg.linkRole);
         break;
       case 'peer-telemetry':
-        if (!NATIVE_RELAY_ENABLED) break;
+        if (!nativeRelayEnabled()) break;
         this.noteDesktopPeer(msg.from, msg.isDesktop);
         this.relayAnnouncements.set(msg.from, {
           uploadKbps: msg.uploadKbps,
@@ -1145,7 +1149,7 @@ export class WebRTCManager {
         });
         break;
       case 'relay-plan':
-        if (!NATIVE_RELAY_ENABLED || msg.from === this.myPeerId) break;
+        if (!nativeRelayEnabled() || msg.from === this.myPeerId) break;
         await this.handleRelayPlan(msg);
         break;
       case 'sharing-stopped':
@@ -2834,8 +2838,9 @@ export class WebRTCManager {
   }
 
   private startRelayLoop() {
-    if (!NATIVE_RELAY_ENABLED || this.relayTimer) return;
+    if (this.relayTimer) return;
     this.relayTimer = setInterval(() => {
+      if (!nativeRelayEnabled()) return;
       void this.refreshRelayPlan();
     }, 2000);
   }
@@ -2885,20 +2890,62 @@ export class WebRTCManager {
     if (!load) return;
     // Só o transmissor da live calcula telemetria de encaminhamento e publica relay-plan.
     if (!isActiveSharer) return;
-    for (const peerId of this.senderPeerIds()) {
-      if (this.departedPeers.has(peerId)) continue;
-      const measured = this.readPath(peerId);
+    if (this.nativeHost) {
+      await this.pushNativeHostViewerTelemetry();
+    } else {
+      for (const peerId of this.senderPeerIds()) {
+        if (this.departedPeers.has(peerId)) continue;
+        const measured = this.readPath(peerId);
+        const announced = this.relayAnnouncements.get(peerId);
+        const desktop = announced?.isDesktop === true || this.desktopPeers.has(peerId);
+        if (!measured || !desktop) continue;
+        await this.tauriInvoke('update_peer_telemetry', {
+          telemetry: {
+            peerId,
+            rttMs: measured.rttMs,
+            jitterMs: measured.jitterMs,
+            loss: measured.loss,
+            uploadKbps: announced?.uploadKbps ?? 0,
+            cpuPercent: announced?.cpuPercent ?? 100,
+            isDesktop: true,
+            activeChildren: announced?.activeChildren ?? 0,
+            isDesktopRelayCapable: false,
+            isCurrentlyBroadcasting: announced?.isCurrentlyBroadcasting === true,
+            activeRelayedStreams: announced?.activeRelayedStreams ?? 0,
+          },
+        });
+      }
+    }
+    await this.publishRoutingPlan(false);
+  }
+
+  /**
+   * O host nativo não tem RTCPeerConnection no navegador: o RTT vem do str0m
+   * (`native_stream_stats`) e, antes da primeira medida, de um fallback estável.
+   */
+  private async pushNativeHostViewerTelemetry() {
+    const stats = await this.tauriInvoke<NativeStreamReport | null>('native_stream_stats');
+    const reports = stats?.viewers ?? [];
+    const ids = new Set<string>();
+    for (const peerId of this.relayAnnouncements.keys()) ids.add(peerId);
+    for (const peerId of this.desktopPeers) ids.add(peerId);
+    const viewers = [...ids]
+      .filter((peerId) => peerId !== this.myPeerId && !this.departedPeers.has(peerId))
+      .sort((a, b) => a.localeCompare(b));
+    for (let index = 0; index < viewers.length; index += 1) {
+      const peerId = viewers[index];
       const announced = this.relayAnnouncements.get(peerId);
-      const desktop = announced?.isDesktop === true || this.desktopPeers.has(peerId);
-      if (!measured || !desktop) continue;
+      const measured = reports[index];
+      const uploadKbps = announced?.uploadKbps;
+      const cpuPercent = announced?.cpuPercent;
       await this.tauriInvoke('update_peer_telemetry', {
         telemetry: {
           peerId,
-          rttMs: measured.rttMs,
-          jitterMs: measured.jitterMs,
-          loss: measured.loss,
-          uploadKbps: announced?.uploadKbps ?? 0,
-          cpuPercent: announced?.cpuPercent ?? 100,
+          rttMs: measured?.rttMs ?? 10,
+          jitterMs: 2,
+          loss: measured?.loss ?? 0,
+          uploadKbps: uploadKbps != null && uploadKbps > 0 ? uploadKbps : 20000,
+          cpuPercent: cpuPercent != null && cpuPercent > 0 ? cpuPercent : 15,
           isDesktop: true,
           activeChildren: announced?.activeChildren ?? 0,
           isDesktopRelayCapable: false,
@@ -2907,30 +2954,6 @@ export class WebRTCManager {
         },
       });
     }
-    if (this.nativeHost) {
-      for (const [peerId, announced] of this.relayAnnouncements) {
-        if (peerId === this.myPeerId) continue;
-        if (this.departedPeers.has(peerId)) continue;
-        if (announced.isDesktop !== true) continue;
-        const measured = this.readPath(peerId);
-        await this.tauriInvoke('update_peer_telemetry', {
-          telemetry: {
-            peerId,
-            rttMs: measured?.rttMs ?? 25,
-            jitterMs: measured?.jitterMs ?? 5,
-            loss: measured?.loss ?? 0,
-            uploadKbps: announced.uploadKbps ?? 0,
-            cpuPercent: announced.cpuPercent ?? 100,
-            isDesktop: true,
-            activeChildren: announced.activeChildren ?? 0,
-            isDesktopRelayCapable: false,
-            isCurrentlyBroadcasting: announced.isCurrentlyBroadcasting === true,
-            activeRelayedStreams: announced.activeRelayedStreams ?? 0,
-          },
-        });
-      }
-    }
-    await this.publishRoutingPlan(false);
   }
 
   /** Peer que era relay, filho ou pai na árvore atual. */
@@ -2946,7 +2969,7 @@ export class WebRTCManager {
    * sem esperar o tick de 2 s.
    */
   private replanAfterPeerLeft(peerId: string, affectsTree: boolean) {
-    if (!NATIVE_RELAY_ENABLED || (!this.localStream && !this.nativeHost)) return;
+    if (!nativeRelayEnabled() || (!this.localStream && !this.nativeHost)) return;
     void this.forgetAndPublish(peerId, affectsTree);
   }
 
@@ -3085,7 +3108,7 @@ export class WebRTCManager {
     const behindRelay = !!myHop && myHop.parentId !== sharerId;
     const desktopNativeRelayNode =
       isTauriDesktop() &&
-      NATIVE_RELAY_ENABLED &&
+      nativeRelayEnabled() &&
       viewerOnly &&
       (relaying || behindRelay);
     if (desktopNativeRelayNode) {
@@ -3113,7 +3136,7 @@ export class WebRTCManager {
   }
 
   private async syncRelayPath(): Promise<'active' | 'fallback' | 'waiting'> {
-    if (!NATIVE_RELAY_ENABLED) return 'waiting';
+    if (!nativeRelayEnabled()) return 'waiting';
     if (this.nativeHost) {
       const plan = this.relayPlan;
       if (plan) await this.applyNativeHostRelayTree(plan);

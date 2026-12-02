@@ -570,7 +570,7 @@ export default function Room({
             </div>
           )}
 
-          <div className="relative flex-1 min-h-0 w-full h-full bg-black p-0 rounded-none overflow-hidden">
+          <div className="relative flex-1 min-h-0 w-full h-full bg-[#0c0e13] p-0 rounded-none overflow-hidden">
             {showSoloPreview && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
                 <StreamPreviewStage
@@ -692,7 +692,7 @@ export default function Room({
                 snapshot={selectedSender}
                 onClose={() => setShowSenderStats(false)}
                 onExport={() => exportSenderDiagnostics?.()}
-                canExportWithoutSnapshot
+                canExportWithoutSnapshot={nativeSharing ? true : !selectedSender}
                 connections={senderSnapshots.map((item, index) => ({
                   connectionId: item.sample.connectionId,
                   label: `Conexão ${index + 1}`,
@@ -734,6 +734,7 @@ export default function Room({
             pttActive={roomComms?.pttActive}
             showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
             diagnosticsOpen={showSenderStats}
+            diagnosticsLabel={nativeSharing ? 'Estatísticas da transmissão' : 'Diagnóstico'}
             onToggleDiagnostics={() => setShowSenderStats((open) => !open)}
             streamAudienceViewers={isSharing ? myStreamAudience : undefined}
             streamSharerNickname={nickname}

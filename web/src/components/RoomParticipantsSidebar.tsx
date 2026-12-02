@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PeerInfo, StreamPreviewSnapshot } from '../lib/types';
 import AvatarFace from './AvatarFace';
-import { HoverHint } from './HoverHint';
-import BotecaoIcon from './BotecaoIcon';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
 import { voicePercentToGain } from '../lib/voiceSettings';
 import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
@@ -169,16 +167,14 @@ function SidebarHeader({
       <span className="font-label-mono text-[11px] uppercase tracking-wider text-on-surface-variant font-semibold truncate">
         {title}
       </span>
-      <HoverHint hint={collapseLabel}>
-        <button
-          type="button"
-          onClick={onCollapse}
-          className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
-          aria-label={collapseLabel}
-        >
-          <span className="font-label-mono text-[11px] font-bold">{collapseGlyph}</span>
-        </button>
-      </HoverHint>
+      <button
+        type="button"
+        onClick={onCollapse}
+        className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
+        aria-label={collapseLabel}
+      >
+        <span className="font-label-mono text-[11px] font-bold">{collapseGlyph}</span>
+      </button>
     </div>
   );
 }
@@ -224,14 +220,6 @@ function VoiceVolumeSlider({
         className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
         style={{ background: volumeSliderTrackStyle(gain, 2) }}
       />
-    </div>
-  );
-}
-
-function SidebarBrandFooter({ compact = false }: { compact?: boolean }) {
-  return (
-    <div className="mt-auto shrink-0 border-t border-white/5 py-2.5 flex items-center justify-center">
-      <BotecaoIcon size={compact ? 16 : 14} />
     </div>
   );
 }
@@ -729,19 +717,17 @@ export default function RoomParticipantsSidebar({
     return (
       <>
         <aside className="shrink-0 w-16 h-full flex flex-col px-3 pt-3 border-r border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
-          <HoverHint hint="Expandir lista NA SALA" className="w-full -mx-3 px-3">
-            <button
-              type="button"
-              onClick={() => onCollapsedChange(false)}
-              className="shrink-0 h-9 w-full flex items-center justify-center text-on-surface-variant hover:text-primary border-b border-[#1f222e] cursor-pointer"
-              aria-label="Expandir lista NA SALA"
-            >
-              <span className="font-label-mono text-[11px] font-bold">&gt;|</span>
-            </button>
-          </HoverHint>
+          <button
+            type="button"
+            onClick={() => onCollapsedChange(false)}
+            className="shrink-0 h-9 flex items-center justify-center text-on-surface-variant hover:text-primary border-b border-[#1f222e] cursor-pointer -mx-3 px-3"
+            aria-label="Expandir lista NA SALA"
+          >
+            <span className="font-label-mono text-[11px] font-bold">&gt;|</span>
+          </button>
           {!hideRoomCode && roomCode && (
             <div className="shrink-0 flex justify-center py-2 border-b border-[#1f222e] -mx-3 px-3">
-              <RoomCodeCopyButton roomCode={roomCode} compact />
+              <RoomCodeCopyButton roomCode={roomCode} compact showHint={false} />
             </div>
           )}
           <div
@@ -776,7 +762,6 @@ export default function RoomParticipantsSidebar({
               );
             })}
           </div>
-          <SidebarBrandFooter compact />
         </aside>
         {hoverPopover}
       </>
@@ -799,8 +784,6 @@ export default function RoomParticipantsSidebar({
             {participants.map((peer) => participantRow(peer))}
           </ul>
         </div>
-
-        <SidebarBrandFooter />
       </aside>
       {hoverPopover}
     </>

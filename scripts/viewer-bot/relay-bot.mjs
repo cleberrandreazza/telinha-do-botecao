@@ -377,6 +377,10 @@ async function exportJson(page, destPath, saved) {
   await revealStats(page);
   const exportButton = page.getByRole('button', { name: 'Exportar JSON' });
   await exportButton.waitFor({ state: 'visible', timeout: 20_000 });
+  const exportHandle = await exportButton.elementHandle();
+  if (exportHandle) {
+    await page.waitForFunction((btn) => !btn.disabled, exportHandle, { timeout: 20_000 });
+  }
   const before = saved.length;
   await exportButton.click();
   const deadline = Date.now() + 20_000;

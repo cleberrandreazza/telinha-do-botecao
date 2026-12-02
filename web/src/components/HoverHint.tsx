@@ -129,7 +129,7 @@ export function HoverHint({
   return (
     <div
       ref={anchorRef}
-      className={`relative max-w-full ${setsDisplay ? '' : 'inline-flex'} ${className}`}
+      className={`relative ${setsDisplay ? '' : 'inline-flex'} ${className}`}
       onMouseEnter={show}
       onMouseLeave={hide}
       onFocus={show}
