@@ -69,7 +69,7 @@ jobs:
         run: npm --prefix web run build
 
       - name: Compilar o app desktop
-        run: npm run tauri:build
+        run: npx tauri build --debug --no-bundle
 
       - name: Instalar Playwright (Chromium)
         run: npm exec --prefix scripts/viewer-bot -- playwright install chromium
@@ -82,6 +82,7 @@ jobs:
 
       - name: Validação relay Fase 3b
         env:
+          RELAY_BOT_EXE: src-tauri/target/debug/Telinha do Botecão.exe
           RELAY_BOT_SIGNAL_PORT: '3001'
           RELAY_BOT_CONVERGE_MS: '25000'
           RELAY_BOT_SALA: ${{ github.event.inputs.sala || '' }}
