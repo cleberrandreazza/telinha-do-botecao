@@ -58,7 +58,8 @@ Com os números da T3 e da fase 2:
 12. **Fase T4**: regressão automática no GitHub Actions e host-robô, assim que houver algo grande a proteger (idealmente junto da fase 3).
 13. **Fase 4**: 60 FPS, só com 30 FPS sólido.
 14. **Fase 5**: escala sem infraestrutura.
-15. **Infraestrutura provisória**: só depois que a fase R medir quantas sessões dependem do TURN.
+15. **Fase 6**: watch party híbrido (addons Stremio + fallback WebRTC).
+16. **Infraestrutura provisória**: só depois que a fase R medir quantas sessões dependem do TURN.
 
 O que mudou em relação à ordem anterior:
 
@@ -818,6 +819,27 @@ Com o relay de verdade funcionando (fase 3b), o objetivo é crescer a árvore P2
 - [ ] Teto de saltos pelo atraso total medido, não por fórmula fixa.
 - [ ] Teste real com vídeo em salas de 10, 20 e 50 pessoas antes de anunciar qualquer número no README.
 
+## Fase 6: watch party híbrido (protocolo de addons Stremio + fallback WebRTC)
+
+Permitir que a sala assista filmes e séries em grupo com qualidade original (sem re-encode e sem gargalo de upload do host para quem usa o app desktop), mantendo fallback automático via transmissão de tela para participantes no navegador web.
+
+**Princípio neutro de integração:** o app não embute fontes, catálogos privados nem links de conteúdo; apenas implementa suporte ao protocolo aberto de addons HTTP/JSON compatível com Stremio (URLs configuradas pelo próprio usuário).
+
+### Etapas de entrega
+
+1. [ ] **Cliente de addons compatíveis com Stremio (`web/`):**
+   - Campo nas configurações para adicionar/remover URLs de `manifest.json` de addons externos;
+   - Interface de busca e listagem de metadados/fontes (`/catalog`, `/meta`, `/stream`, `/subtitles`) no palco da sala.
+2. [ ] **Motor de streaming sequencial local no Rust (`src-tauri` com `librqbit`):**
+   - Comandos Tauri para iniciar/parar stream HTTP local (`http://127.0.0.1:PORT/...` com suporte a HTTP Range Requests / seek);
+   - Limite de cache em disco (ex.: máx. 5 GB) com limpeza automática ao fechar o player ou sair da sala;
+   - Suporte a legendas externas `.vtt` retornadas pelos addons.
+3. [ ] **Modo híbrido (sincronização P2P + fallback WebRTC):**
+   - **Participantes desktop:** sincronização de estado (`infoHash`, `fileIdx`, `play`, `pause`, `currentTime`) via WebSocket da sala com correção automática de deriva (> 1,5 s), zero re-encode e upload próximo de zero;
+   - **Participantes web (sem app desktop):** fallback opcional para o host compartilhar a janela/aba do player pelo pipeline nativo (WGC + NVENC/MFT) já existente.
+
+**Critério de saída:** uma sala com pelo menos um desktop assistindo via stream local sincronizado e um navegador via fallback ou direto, sem que o README prometa catálogo embutido — só o protocolo de addons configurável pelo usuário.
+
 ## Infraestrutura provisória (avaliar no futuro)
 
 A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`webrtc.ts`, `ICE_SERVERS`) entraram só para dar início ao projeto. Quando o algoritmo estiver maduro, avaliar a substituição:
@@ -846,4 +868,5 @@ A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`web
 | 12 | T4 | Regressão automática no Actions e host-robô | ~1 sem | T2 |
 | 13 | 4 | 60 FPS automático | 2–3 sem | 3 |
 | 14 | 5 | Árvore P2P multi-salto com simulcast, sem servidor de mídia | variável | 3b |
-| 15 | Infra | Avaliar a troca da sinalização e do TURN | — | R (medir uso do TURN) |
+| 15 | 6 | Watch party híbrido: addons Stremio, `librqbit` local, sync na sala, fallback WebRTC | variável | 3 (nativo), sinalização |
+| 16 | Infra | Avaliar a troca da sinalização e do TURN | — | R (medir uso do TURN) |
