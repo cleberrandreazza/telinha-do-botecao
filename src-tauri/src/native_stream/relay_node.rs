@@ -32,10 +32,23 @@ static ACTIVE_STREAMS: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_CHILDREN: AtomicU8 = AtomicU8::new(0);
 static HUB: LazyLock<Mutex<RelayHub>> = LazyLock::new(|| Mutex::new(RelayHub {
     sessions: HashMap::new(),
+    early: Vec::new(),
 }));
+
+/// Sinais que chegam antes do `sync_relay_node` (a offer do pai pode vir antes do
+/// `relay-plan`) ficam guardados esse tempo e entram na sessão quando ela abre.
+const EARLY_SIGNAL_TTL: Duration = Duration::from_secs(10);
+const EARLY_SIGNAL_MAX: usize = 64;
 
 struct RelayHub {
     sessions: HashMap<String, SessionCtrl>,
+    early: Vec<EarlySignal>,
+}
+
+struct EarlySignal {
+    at: Instant,
+    sharer: String,
+    message: String,
 }
 
 struct SessionCtrl {
@@ -118,6 +131,23 @@ pub fn sync_relay_node(
         .map_err(|err| format!("thread do relay nativo: {err}"))?;
     let mut hub = HUB.lock().expect("relay hub");
     let log_sharer = sharer_id.clone();
+    let now = Instant::now();
+    let early: Vec<EarlySignal> = std::mem::take(&mut hub.early);
+    let mut replayed = 0usize;
+    for item in early {
+        if now.saturating_duration_since(item.at) > EARLY_SIGNAL_TTL {
+            continue;
+        }
+        if item.sharer.is_empty() || item.sharer == sharer_id {
+            let _ = tx.send(item.message);
+            replayed += 1;
+        } else {
+            hub.early.push(item);
+        }
+    }
+    if replayed > 0 {
+        eprintln!("[native-relay] {replayed} sinal(is) recebido(s) antes da sessão entraram agora");
+    }
     hub.sessions.insert(
         sharer_id,
         SessionCtrl {
@@ -167,14 +197,24 @@ pub fn push_signal(message: String) {
         .and_then(Value::as_str)
         .or_else(|| value.get("sharer_id").and_then(Value::as_str))
         .unwrap_or("");
-    let hub = HUB.lock().expect("relay hub");
+    let mut hub = HUB.lock().expect("relay hub");
     let Some(ctrl) = hub.sessions.get(sharer) else {
         // Sem sharerId: envia para todas as sessões (ICE/answer genéricos).
         if hub.sessions.len() == 1 {
             if let Some(ctrl) = hub.sessions.values().next() {
                 let _ = ctrl.tx.send(message);
             }
+            return;
         }
+        // Sessão ainda não existe: guarda até o `sync_relay_node`.
+        let now = Instant::now();
+        hub.early
+            .retain(|item| now.saturating_duration_since(item.at) <= EARLY_SIGNAL_TTL);
+        if hub.early.len() >= EARLY_SIGNAL_MAX {
+            hub.early.remove(0);
+        }
+        let sharer = sharer.to_string();
+        hub.early.push(EarlySignal { at: now, sharer, message });
         return;
     };
     let _ = ctrl.tx.send(message);

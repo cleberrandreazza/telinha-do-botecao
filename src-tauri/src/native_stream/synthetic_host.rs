@@ -63,30 +63,29 @@ fn annex_access_units(data: &[u8]) -> Vec<Vec<u8>> {
     if starts.is_empty() {
         return Vec::new();
     }
+    // SPS (7), PPS (8), SEI (6) e AUD (9) depois de um slice abrem o próximo
+    // access unit: o IDR precisa levar o SPS/PPS que vem antes dele.
     let mut units = Vec::new();
     let mut current = starts[0];
-    let mut has_vcl = false;
-    for pair in starts.windows(2) {
-        let kind = nal_kind(data, pair[1]);
+    let mut has_vcl = matches!(nal_kind(data, current), 1 | 5);
+    let mut next_au: Option<usize> = None;
+    for &start in &starts[1..] {
+        let kind = nal_kind(data, start);
         let vcl = kind == 1 || kind == 5;
-        if vcl && has_vcl {
-            units.push(data[current..pair[1]].to_vec());
-            current = pair[1];
+        if vcl {
+            if has_vcl {
+                let cut = next_au.unwrap_or(start);
+                units.push(data[current..cut].to_vec());
+                current = cut;
+            }
             has_vcl = true;
-        } else if vcl {
-            has_vcl = true;
+            next_au = None;
+        } else if has_vcl && next_au.is_none() && matches!(kind, 6..=9) {
+            next_au = Some(start);
         }
     }
-    if has_vcl {
-        let stop = starts.last().copied().unwrap_or(current);
-        let next = starts
-            .windows(2)
-            .map(|pair| pair[1])
-            .find(|start| *start > stop)
-            .unwrap_or(end);
-        if next > current {
-            units.push(data[current..next].to_vec());
-        }
+    if has_vcl && end > current {
+        units.push(data[current..end].to_vec());
     }
     units
 }
@@ -105,5 +104,13 @@ mod tests {
             units.iter().any(|(unit, key)| *key && annexb_has_nal_type(unit, 7)),
             "sem IDR com SPS"
         );
+        for (index, (unit, key)) in units.iter().enumerate() {
+            if *key {
+                assert!(
+                    annexb_has_nal_type(unit, 7) && annexb_has_nal_type(unit, 8),
+                    "IDR {index} sem SPS/PPS"
+                );
+            }
+        }
     }
 }
