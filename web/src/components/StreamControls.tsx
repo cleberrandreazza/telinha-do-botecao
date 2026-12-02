@@ -216,10 +216,10 @@ export default function StreamControls({
 
           {topology.mode === 'ai-relay' && (
             <div
-              className="hidden md:flex items-center ml-1 px-2 h-7 rounded-md bg-violet-500/15 border border-violet-300/25"
+              className="hidden md:flex shrink-0 items-center ml-1 px-2 h-7 rounded-md bg-violet-500/15 border border-violet-300/25 whitespace-nowrap"
               title={topology.text}
             >
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap shrink-0">
                 Via Nó Relay IA
               </span>
             </div>

@@ -14,6 +14,15 @@ const XOR_MAPPED: u16 = 0x0020;
 const MAPPED: u16 = 0x0001;
 const STUN_HOST: &str = "stun.l.google.com:19302";
 const WAIT: Duration = Duration::from_secs(2);
+const ROBUST_WAIT: Duration = Duration::from_millis(350);
+const ROBUST_ATTEMPTS: usize = 2;
+
+/// Servidores STUN públicos consultados em ordem (relay atrás de NAT).
+pub const PUBLIC_STUN_SERVERS: &[&str] = &[
+    "stun.l.google.com:19302",
+    "stun1.l.google.com:19302",
+    "stun.cloudflare.com:3478",
+];
 
 pub fn binding_request(transaction: &[u8; 12]) -> [u8; 20] {
     let mut packet = [0u8; 20];
@@ -95,20 +104,49 @@ fn decode_address(value: &[u8], xor: bool, transaction: &[u8; 12]) -> Option<Soc
 
 /// Pergunta o endereço público pelo socket que vai carregar a mídia.
 pub fn discover(socket: &UdpSocket) -> Result<SocketAddr, String> {
-    let server = STUN_HOST
+    discover_on_host(socket, STUN_HOST, WAIT)
+}
+
+/// Várias STUNs curtas no mesmo socket (relay_node antes do modo não bloqueante).
+pub fn discover_robust(socket: &UdpSocket) -> Result<SocketAddr, String> {
+    let previous = socket
+        .read_timeout()
+        .map_err(|err| format!("timeout do UDP: {err}"))?;
+    socket
+        .set_nonblocking(false)
+        .map_err(|err| format!("modo do UDP: {err}"))?;
+    let mut last_err = String::from("STUN: nenhum servidor respondeu");
+    let result = (|| {
+        for host in PUBLIC_STUN_SERVERS {
+            for _ in 0..ROBUST_ATTEMPTS {
+                match discover_on_host(socket, host, ROBUST_WAIT) {
+                    Ok(addr) => return Ok(addr),
+                    Err(err) => last_err = err,
+                }
+            }
+        }
+        Err(last_err)
+    })();
+    let _ = socket.set_nonblocking(true);
+    let _ = socket.set_read_timeout(previous);
+    result
+}
+
+fn discover_on_host(socket: &UdpSocket, host: &str, wait: Duration) -> Result<SocketAddr, String> {
+    let server = host
         .to_socket_addrs()
-        .map_err(|err| format!("STUN {STUN_HOST}: {err}"))?
+        .map_err(|err| format!("STUN {host}: {err}"))?
         .find(|addr| addr.is_ipv4())
-        .ok_or_else(|| format!("STUN {STUN_HOST} sem endereço IPv4"))?;
+        .ok_or_else(|| format!("STUN {host} sem endereço IPv4"))?;
     let transaction = transaction_id();
     let request = binding_request(&transaction);
     let previous = socket
         .read_timeout()
         .map_err(|err| format!("timeout do UDP: {err}"))?;
     socket
-        .set_read_timeout(Some(WAIT))
+        .set_read_timeout(Some(wait))
         .map_err(|err| format!("timeout do UDP: {err}"))?;
-    let found = read_mapped(socket, server, &request, &transaction);
+    let found = read_mapped(socket, server, &request, &transaction, host, wait);
     let _ = socket.set_read_timeout(previous);
     found
 }
@@ -118,6 +156,8 @@ fn read_mapped(
     server: SocketAddr,
     request: &[u8],
     transaction: &[u8; 12],
+    host: &str,
+    wait: Duration,
 ) -> Result<SocketAddr, String> {
     socket
         .send_to(request, server)
@@ -125,8 +165,8 @@ fn read_mapped(
     let started = Instant::now();
     let mut buf = [0u8; 512];
     loop {
-        if started.elapsed() > WAIT {
-            return Err(format!("STUN {STUN_HOST} não respondeu"));
+        if started.elapsed() > wait {
+            return Err(format!("STUN {host} não respondeu"));
         }
         match socket.recv_from(&mut buf) {
             Ok((size, _)) => {
@@ -134,7 +174,7 @@ fn read_mapped(
                     return Ok(addr);
                 }
             }
-            Err(err) if timed_out(&err) => return Err(format!("STUN {STUN_HOST} não respondeu")),
+            Err(err) if timed_out(&err) => return Err(format!("STUN {host} não respondeu")),
             Err(err) => return Err(format!("STUN recv: {err}")),
         }
     }

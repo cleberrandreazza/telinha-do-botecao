@@ -194,11 +194,10 @@ fn run_session(
             return;
         }
     };
-    let _ = socket.set_nonblocking(true);
     let Ok(local) = socket.local_addr() else {
         return;
     };
-    let srflx = match crate::native_stream::stun::discover(&socket) {
+    let srflx = match crate::native_stream::stun::discover_robust(&socket) {
         Ok(addr) => {
             eprintln!("[native-relay] STUN srflx {addr}");
             Some(addr)
@@ -208,6 +207,7 @@ fn run_session(
             None
         }
     };
+    let _ = socket.set_nonblocking(true);
     let mut session = RelaySession {
         sharer_id,
         parent_id,
@@ -728,7 +728,7 @@ fn gather_local_candidate_lines(session: &RelaySession, link: &mut Link) -> Resu
     }
     let srflx = session
         .srflx
-        .or_else(|| crate::native_stream::stun::discover(&session.socket).ok());
+        .or_else(|| crate::native_stream::stun::discover_robust(&session.socket).ok());
     if let Some(srflx) = srflx.filter(|addr| !hosts.contains(addr)) {
         let candidate = Candidate::server_reflexive(srflx, session.local, "udp")
             .map_err(|err| err.to_string())?;

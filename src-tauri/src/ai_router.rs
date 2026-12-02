@@ -25,6 +25,10 @@ pub const BROADCAST_LOAD_PENALTY: f64 = 0.45;
 pub const RELAYED_STREAM_PENALTY: f64 = 0.30;
 /// Com relay saudável, o host só envia um fluxo para um desktop.
 pub const HOST_DESKTOP_CHILD_LIMIT: u8 = 1;
+/// Bônus UCB1 para manter o relay primário atual quando ainda está saudável.
+pub const PRIMARY_RELAY_STICKINESS: f64 = 0.35;
+/// O desafiante precisa superar o score base do relay atual em pelo menos esta fração para migrar.
+pub const PRIMARY_RELAY_MIGRATION_MARGIN: f64 = 0.25;
 /// Capacidade base de upload estimada (link ativo, ocioso), em kbps (25 Mbps).
 const IDLE_LINK_CAPACITY_KBPS: f64 = 25_000.0;
 /// RTT de referência da recompensa do modo jogo, em ms.
@@ -101,6 +105,53 @@ fn higher_is_worse(value: f64, scale: f64) -> f64 {
 
 fn finite_or(value: f64, fallback: f64) -> f64 {
     if value.is_finite() { value } else { fallback }
+}
+
+/// Relay primário ainda elegível entre os espectadores atuais.
+fn primary_relay_still_healthy(telemetry: &PeerTelemetry) -> bool {
+    telemetry.is_desktop_relay_capable
+        && telemetry.cpu_percent.is_finite()
+        && telemetry.cpu_percent < MAX_RELAY_CPU
+        && telemetry.available_upload_kbps() >= MIN_RELAY_UPLOAD_KBPS
+}
+
+/// Mantém o relay primário enquanto saudável, salvo se outro peer superar o score base em 25%+.
+fn enforce_primary_relay_stickiness(
+    ranked: &mut Vec<(String, f64)>,
+    base_scores: &HashMap<String, f64>,
+    previous_primary: Option<&str>,
+    peers: &HashMap<String, Arm>,
+) {
+    let Some(prev_id) = previous_primary else {
+        return;
+    };
+    let Some(arm) = peers.get(prev_id) else {
+        return;
+    };
+    if !primary_relay_still_healthy(&arm.telemetry) {
+        return;
+    }
+    if ranked.first().is_some_and(|(id, _)| id == prev_id) {
+        return;
+    }
+    let Some(incumbent_base) = base_scores.get(prev_id).copied() else {
+        return;
+    };
+    if !incumbent_base.is_finite() {
+        return;
+    }
+    let challenger_base = ranked
+        .first()
+        .and_then(|(id, _)| base_scores.get(id).copied())
+        .unwrap_or(f64::NEG_INFINITY);
+    let migration_threshold = incumbent_base * (1.0 + PRIMARY_RELAY_MIGRATION_MARGIN);
+    if challenger_base.is_finite() && challenger_base >= migration_threshold {
+        return;
+    }
+    if let Some(index) = ranked.iter().position(|(id, _)| id == prev_id) {
+        let incumbent = ranked.remove(index);
+        ranked.insert(0, incumbent);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,6 +431,11 @@ impl AiTopologyEngine {
             self.local_peer_id = local_peer_id.to_string();
             self.peers.remove(local_peer_id);
         }
+        let previous_primary = self
+            .trees
+            .get(&stream_id)
+            .and_then(|plan| plan.primary_relay_id.clone());
+        let mut base_scores = HashMap::new();
         let mut ranked: Vec<(String, f64)> = self
             .peers
             .iter()
@@ -387,7 +443,14 @@ impl AiTopologyEngine {
             .map(|(id, arm)| {
                 let accumulated = if gaming_mode { arm.gaming_reward } else { arm.cinema_reward };
                 let raw = ucb1_score(accumulated, arm.pulls, self.total_pulls.max(1), self.exploration);
-                let score = apply_load_penalty(raw, arm.telemetry.load_penalty());
+                let base = apply_load_penalty(raw, arm.telemetry.load_penalty());
+                let mut score = base;
+                if previous_primary.as_deref() == Some(id.as_str())
+                    && primary_relay_still_healthy(&arm.telemetry)
+                {
+                    score += PRIMARY_RELAY_STICKINESS;
+                }
+                base_scores.insert(id.clone(), base);
                 (id.clone(), score)
             })
             .collect();
@@ -398,6 +461,12 @@ impl AiTopologyEngine {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| left.0.cmp(&right.0))
         });
+        enforce_primary_relay_stickiness(
+            &mut ranked,
+            &base_scores,
+            previous_primary.as_deref(),
+            &self.peers,
+        );
         let viewer_count = self.peers.len() as u32;
         let total_peers = viewer_count.saturating_add(1);
         let max_hops = max_hops_for(viewer_count, total_peers);
