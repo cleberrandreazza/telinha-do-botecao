@@ -25,6 +25,7 @@ const SIGNAL_PORT = String(process.env.RELAY_BOT_SIGNAL_PORT || '3001').trim();
 const CONVERGE_MS = Number(process.env.RELAY_BOT_CONVERGE_MS || 25_000);
 const LIVE_WAIT_MS = 120_000;
 const JOIN_WAIT_MS = 45_000;
+const PAGE_READY_MS = 15_000;
 const CDP_PORTS = { a: 9222, b: 9223, c: 9224 };
 
 const ISOLATED_PROFILES = [
@@ -188,14 +189,36 @@ function attachPageLogs(page, logPath) {
   return () => stream.end();
 }
 
+function isUsableAppUrl(url) {
+  const trimmed = String(url || '').trim();
+  return trimmed.length > 0 && trimmed !== 'about:blank';
+}
+
+function findReadyPage(browser) {
+  for (const context of browser.contexts()) {
+    for (const page of context.pages()) {
+      if (page.isClosed()) continue;
+      if (isUsableAppUrl(page.url())) return page;
+    }
+  }
+  return null;
+}
+
 async function pickMainPage(browser) {
-  const contexts = browser.contexts();
-  for (const context of contexts) {
+  const deadline = Date.now() + PAGE_READY_MS;
+  while (Date.now() < deadline) {
+    const page = findReadyPage(browser);
+    if (page) return page;
+    await sleep(250);
+  }
+  const fallback = findReadyPage(browser);
+  if (fallback) return fallback;
+  for (const context of browser.contexts()) {
     for (const page of context.pages()) {
       if (!page.isClosed()) return page;
     }
   }
-  const context = contexts[0] ?? await browser.newContext();
+  const context = browser.contexts()[0] ?? await browser.newContext();
   return context.newPage();
 }
 
@@ -216,7 +239,20 @@ async function dismissPrompts(page) {
   }
 }
 
+async function dismissStartupModals(page) {
+  for (const name of ['Agora não', 'Depois', 'Fechar']) {
+    const button = page.getByRole('button', { name });
+    try {
+      if (await button.isVisible()) await button.click();
+    } catch {
+      // overlay ausente
+    }
+  }
+  await dismissPrompts(page);
+}
+
 async function fillNickname(page, nickname) {
+  await dismissStartupModals(page);
   const field = page.getByLabel('Seu apelido');
   await field.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   await field.fill(nickname);
@@ -511,6 +547,10 @@ async function runExternal(roomCode) {
 }
 
 async function shutdown(sessions, closeLoggers, crashPages = []) {
+  for (const [index, page] of crashPages.entries()) {
+    if (!page || page.isClosed()) continue;
+    await saveScreenshot(page, `crash-${index}.png`).catch(() => {});
+  }
   for (const close of closeLoggers) close();
   for (const session of Object.values(sessions)) {
     await session.browser?.close().catch(() => {});
@@ -527,9 +567,6 @@ async function shutdown(sessions, closeLoggers, crashPages = []) {
         // ignore
       }
     }
-  }
-  for (const [index, page] of crashPages.entries()) {
-    await saveScreenshot(page, `crash-${index}.png`).catch(() => {});
   }
 }
 
