@@ -239,6 +239,11 @@ export default function Room({
   );
   const stageSlotCount = watchedPeerIds.length;
 
+  const myStreamAudience = useMemo(
+    () => collectStreamViewers(peers, myPeerId, myPeerId, watchedPeerIds),
+    [peers, myPeerId, watchedPeerIds],
+  );
+
   const firstLivePeer = useMemo(
     () =>
       peers
@@ -730,6 +735,8 @@ export default function Room({
             showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
             diagnosticsOpen={showSenderStats}
             onToggleDiagnostics={() => setShowSenderStats((open) => !open)}
+            streamAudienceViewers={isSharing ? myStreamAudience : undefined}
+            streamSharerNickname={nickname}
           />
 
           <button

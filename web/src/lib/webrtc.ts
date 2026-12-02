@@ -19,7 +19,6 @@ import {
   allowedDirectPeersFromHops,
   directSenderIds,
   gamingModeForFrameRate,
-  hopForPeer,
   packetizeEncodedFrame,
   relayTargetIds,
   startEncodedPump,
@@ -2868,6 +2867,7 @@ export class WebRTCManager {
   private async refreshRelayPlan() {
     if (!isTauriDesktop()) return;
     const load = await this.tauriInvoke<{ cpuPercent: number; uploadKbps: number; isDesktop: boolean }>('get_local_system_load');
+    const isActiveSharer = nativeHostIsBroadcasting(this.nativeHost, this.localStream != null);
     if (load) {
       this.signal.send({
         type: 'peer-telemetry',
@@ -2878,12 +2878,13 @@ export class WebRTCManager {
         cpuPercent: load.cpuPercent,
         activeChildren: Math.min(2, this.nativeRelaySharers.size || this.fanoutPcs.size),
         isDesktop: true,
-        isCurrentlyBroadcasting: nativeHostIsBroadcasting(this.nativeHost, this.localStream != null),
+        isCurrentlyBroadcasting: isActiveSharer,
         activeRelayedStreams: this.relayedStreamCount(),
       });
     }
     if (!load) return;
-    if (!this.localStream && !this.nativeHost) return;
+    // Só o transmissor da live calcula telemetria de encaminhamento e publica relay-plan.
+    if (!isActiveSharer) return;
     for (const peerId of this.senderPeerIds()) {
       if (this.departedPeers.has(peerId)) continue;
       const measured = this.readPath(peerId);
@@ -2958,12 +2959,12 @@ export class WebRTCManager {
   }
 
   private async publishRoutingPlan(force: boolean) {
+    if (!nativeHostIsBroadcasting(this.nativeHost, this.localStream != null)) return;
     const generation = ++this.planGeneration;
     for (const peerId of this.departedPeers) {
       await this.tauriInvoke('forget_routing_peer', { peerId });
     }
     if (generation !== this.planGeneration) return;
-    if (!this.localStream && !this.nativeHost) return;
     const streamId = streamIdFor(this.myPeerId);
     const plan = await this.tauriInvoke<RelayPlan>('compute_routing_plan', {
       gamingMode: gamingModeForFrameRate(this.currentConfig.frameRate),
@@ -3008,17 +3009,20 @@ export class WebRTCManager {
   }
 
   private async handleRelayPlan(msg: Extract<ServerMessage, { type: 'relay-plan' }>) {
+    const sharerId = msg.from;
+    const hops = msg.hops ?? [];
     const incoming: RelayPlan = {
-      streamId: msg.streamId ?? streamIdFor(msg.from),
+      streamId: msg.streamId ?? streamIdFor(sharerId),
       primaryRelayId: msg.primaryRelayId,
       secondaryRelayId: msg.secondaryRelayId,
       splitEvenOdd: msg.splitEvenOdd,
       canLocalNodeRelay: msg.canLocalNodeRelay,
-      sharerId: msg.from,
-      hops: msg.hops,
+      sharerId,
+      hops,
     };
     this.rememberPlan(incoming);
-  if (!this.localStream && !this.nativeHost) {
+    const viewerOnly = !this.localStream && !this.nativeHost;
+    if (viewerOnly) {
       this.relayPlan = incoming;
       setRelayTopology(incoming, !!incoming.primaryRelayId);
     }
@@ -3027,58 +3031,69 @@ export class WebRTCManager {
         this.openFanouts(incoming);
       }
     }
-    const childPeerIds = (incoming.hops ?? [])
+
+    const myHop = hops.find((hop) => hop.peerId === this.myPeerId);
+    const childPeerIds = hops
       .filter((hop) => hop.parentId === this.myPeerId)
       .map((hop) => hop.peerId)
+      .sort((a, b) => a.localeCompare(b))
       .slice(0, 2);
-    const myHop = hopForPeer(incoming, this.myPeerId);
-    const relaying = childPeerIds.length > 0;
-    if (relaying) {
-      const parentId = myHop?.parentId ?? msg.from;
+
+    if (childPeerIds.length > 0) {
+      const parentId = myHop?.parentId ?? sharerId;
       const sig = `${parentId}|${childPeerIds.join(',')}`;
-      const unchanged = this.nativeRelayConfig.get(msg.from) === sig && this.nativeRelaySharers.has(msg.from);
+      const unchanged =
+        this.nativeRelayConfig.get(sharerId) === sig && this.nativeRelaySharers.has(sharerId);
       if (!unchanged) {
-        this.closeLink('receiver', msg.from);
-        this.nativeRelaySharers.add(msg.from);
-        this.nativeRelayConfig.set(msg.from, sig);
+        this.closeLink('receiver', sharerId);
+        this.nativeRelaySharers.add(sharerId);
+        this.nativeRelayConfig.set(sharerId, sig);
         await this.tauriInvoke('sync_native_relay_node', {
-          sharerId: msg.from,
+          sharerId,
           parentId,
           childPeerIds,
           localPeerId: this.myPeerId,
         });
-        this.requestStream(msg.from);
       }
-    } else if (this.nativeRelaySharers.has(msg.from)) {
-      await this.tauriInvoke('stop_native_relay_node', { sharerId: msg.from });
-      this.nativeRelaySharers.delete(msg.from);
-      this.nativeRelayConfig.delete(msg.from);
-    }
-    const behindRelay = myHop && myHop.parentId !== msg.from;
-    if (behindRelay && !relaying && !this.localStream && !this.nativeHost) {
-      const hostKey = linkKey('receiver', msg.from);
-      this.closeLink('receiver', msg.from);
+      this.awaitingRelayParentOffer.delete(sharerId);
+    } else if (myHop && myHop.parentId !== sharerId) {
+      if (this.nativeRelaySharers.has(sharerId)) {
+        await this.tauriInvoke('stop_native_relay_node', { sharerId });
+        this.nativeRelaySharers.delete(sharerId);
+        this.nativeRelayConfig.delete(sharerId);
+      }
+      const hostKey = linkKey('receiver', sharerId);
+      this.closeLink('receiver', sharerId);
       this.receiverStallAnnounced.delete(hostKey);
       this.clearReceiverStallGuard(hostKey);
-      this.awaitingRelayParentOffer.add(msg.from);
-    } else if (!behindRelay) {
-      this.awaitingRelayParentOffer.delete(msg.from);
+      this.awaitingRelayParentOffer.add(sharerId);
+    } else {
+      if (this.nativeRelaySharers.has(sharerId)) {
+        await this.tauriInvoke('stop_native_relay_node', { sharerId });
+        this.nativeRelaySharers.delete(sharerId);
+        this.nativeRelayConfig.delete(sharerId);
+      }
+      this.awaitingRelayParentOffer.delete(sharerId);
+      if (viewerOnly && !incoming.primaryRelayId) {
+        setRelayTopology(null, false);
+        this.closeLink('receiver', sharerId);
+        this.requestStream(sharerId);
+      }
     }
+
+    const relaying = childPeerIds.length > 0;
+    const behindRelay = !!myHop && myHop.parentId !== sharerId;
     const desktopNativeRelayNode =
       isTauriDesktop() &&
       NATIVE_RELAY_ENABLED &&
-      !this.nativeHost &&
-      !this.localStream &&
-      (relaying || !!behindRelay);
+      viewerOnly &&
+      (relaying || behindRelay);
     if (desktopNativeRelayNode) {
       setRelayTopology(incoming, !!incoming.primaryRelayId);
-    } else if (behindRelay && !this.localStream && !this.nativeHost) {
+    } else if (behindRelay && viewerOnly) {
       setRelayTopology(incoming, true);
-    } else if (!incoming.primaryRelayId && !this.localStream && !this.nativeHost) {
-      setRelayTopology(null, false);
-      this.closeLink('receiver', msg.from);
-      this.requestStream(msg.from);
     }
+
     if (this.nativeHost) {
       await this.applyNativeHostRelayTree(incoming);
     }

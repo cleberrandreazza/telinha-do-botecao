@@ -127,8 +127,8 @@ export default function StreamControls({
         </div>
       )}
 
-      <div className="flex w-full items-center justify-between gap-2 pb-1.5 pl-2 pr-2 pt-1 sm:pl-3 sm:pr-3">
-        <div className="flex min-w-0 items-center gap-0.5">
+      <div className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           {!hidePlayback && (
             <ControlButton
               icon={paused ? 'play_arrow' : 'pause'}
@@ -158,7 +158,7 @@ export default function StreamControls({
                 onClick={onToggleMute}
               />
               <div
-                className={`max-w-0 overflow-visible opacity-0 transition-all duration-200 ease-out group-hover:opacity-100 group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 ${
+                className={`hidden max-w-0 overflow-visible opacity-0 transition-all duration-200 ease-out sm:block group-hover:opacity-100 group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 ${
                   volumeGainMax > 1
                     ? 'group-hover:max-w-[11rem] group-hover/volume:max-w-[11rem] group-focus-within/volume:max-w-[11rem]'
                     : 'group-hover:max-w-28 group-hover/volume:max-w-28 group-focus-within/volume:max-w-28'
@@ -204,39 +204,36 @@ export default function StreamControls({
             </div>
           )}
 
+        </div>
+
+        <div className="flex min-w-0 items-center justify-end gap-1.5">
           {showLiveBadge && (
-            <div className="hidden sm:flex items-center gap-1.5 ml-1 px-2 h-8 rounded-lg bg-black/35 border border-white/10 max-w-[11rem]">
+            <div className="hidden xl:flex shrink-0 items-center gap-1.5 px-2 h-8 rounded-lg bg-black/35 border border-white/10 max-w-[9rem]">
               <span className="w-1.5 h-1.5 rounded-full bg-red-500 motion-safe:animate-pulse shrink-0" aria-hidden />
-              <span className="text-[11px] font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
-              <span className="text-[12px] text-white truncate" title={nickname}>
+              <span className="text-[10px] font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
+              <span className="text-[11px] text-white truncate" title={nickname}>
                 {nickname}
               </span>
             </div>
           )}
 
-        </div>
-
-        <div className="flex shrink-0 items-center gap-0.5">
-          {(topology.mode === 'ai-relay' || (audienceViewers && audienceViewers.length > 0)) && (
-            <div className="mr-1 flex items-center gap-2 shrink-0">
-              {topology.mode === 'ai-relay' && (
-                <div
-                  className="hidden md:flex shrink-0 items-center px-2 h-8 rounded-lg border border-violet-300/25 bg-violet-500/15 whitespace-nowrap"
-                  title={topology.text}
-                >
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap">
-                    Via Nó Relay IA
-                  </span>
-                </div>
-              )}
-              {audienceViewers && audienceViewers.length > 0 ? (
-                <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="shrink-0" />
-              ) : null}
+          {topology.mode === 'ai-relay' && (
+            <div
+              className="hidden md:flex shrink-0 items-center rounded-lg border border-violet-300/25 bg-violet-500/15 px-2 py-0.5 whitespace-nowrap"
+              title={topology.text}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap">
+                Via Nó Relay IA
+              </span>
             </div>
           )}
 
+          {audienceViewers && audienceViewers.length > 0 ? (
+            <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="shrink-0" />
+          ) : null}
+
           {onZoomChange && (
-            <div className="mr-1 flex items-center">
+            <div className="flex shrink-0 items-center">
               <ControlButton
                 icon="remove"
                 title="Diminuir zoom"
@@ -249,7 +246,7 @@ export default function StreamControls({
                 onClick={() => onZoomChange(1)}
                 title="Voltar ao 100%"
                 aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
-                className="inline-flex h-8 min-w-12 items-center justify-center rounded-md px-1 font-label-mono text-[12px] font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
+                className="inline-flex h-8 min-w-10 shrink-0 items-center justify-center rounded-md px-0.5 font-label-mono text-[11px] font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
               >
                 {zoomPercent(zoom)}
               </button>
@@ -348,7 +345,7 @@ function StreamAudienceStrip({
     <div className={`group/audience relative ${className}`}>
         <button
           type="button"
-          className="flex h-8 items-center gap-1 rounded-lg border border-white/10 bg-black/35 px-2 text-[11px] font-medium text-white/90 hover:bg-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+          className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-black/35 px-2 text-[11px] font-medium text-white/90 hover:bg-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
           aria-describedby={tipId}
           aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a live de ${sharerName}`}
         >

@@ -47,6 +47,13 @@ const POPOVER_GAP = 8;
 const POPOVER_VIEWPORT_EDGE = 8;
 /** Margem extra abaixo da titlebar para o card hover não ser cortado. */
 const POPOVER_MIN_TOP = POPOVER_VIEWPORT_EDGE + 36;
+const SELF_LIVE_CARD_EST_HEIGHT = 340;
+
+/** Alinha o topo do card com o topo da linha do participante (com piso da titlebar). */
+function selfLiveHoverPopoverTop(anchorRect: DOMRect, cardHeight: number): number {
+  if (typeof window === 'undefined') return anchorRect.top;
+  return Math.max(40, Math.min(anchorRect.top, window.innerHeight - cardHeight - 16));
+}
 
 function clampHoverPopoverTop(anchorRect: DOMRect, estimatedHeight: number): number {
   const centerY = anchorRect.top + anchorRect.height / 2;
@@ -385,10 +392,11 @@ function SelfLiveHoverPopover({
   onPointerEnter,
   onPointerLeave,
 }: SelfLiveHoverPopoverProps) {
-  const top = clampHoverPopoverTop(anchorRect, 340);
+  const top = selfLiveHoverPopoverTop(anchorRect, SELF_LIVE_CARD_EST_HEIGHT);
   const left = anchorRect.right + POPOVER_GAP;
   const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
   const safeLeft = Math.min(left, maxLeft);
+  const arrowTop = anchorRect.top + anchorRect.height / 2 - top;
 
   return createPortal(
     <div
@@ -398,18 +406,19 @@ function SelfLiveHoverPopover({
         width: POPOVER_WIDTH,
         top,
         left: safeLeft,
-        transform: 'translateY(-50%)',
       }}
       onMouseEnter={onPointerEnter}
       onMouseLeave={onPointerLeave}
     >
       <div className="relative rounded-xl border border-[#272a37] bg-[#18191c]/98 shadow-2xl p-3 flex flex-col gap-2.5">
         <span
-          className="absolute top-1/2 -left-[7px] -translate-y-1/2 block w-0 h-0 border-y-[7px] border-y-transparent border-r-[7px] border-r-[#272a37] pointer-events-none"
+          className="absolute -left-[7px] block w-0 h-0 -translate-y-1/2 border-y-[7px] border-y-transparent border-r-[7px] border-r-[#272a37] pointer-events-none"
+          style={{ top: arrowTop }}
           aria-hidden
         />
         <span
-          className="absolute top-1/2 -left-[6px] -translate-y-1/2 block w-0 h-0 border-y-[6px] border-y-transparent border-r-[6px] border-r-[#18191c] pointer-events-none"
+          className="absolute -left-[6px] block w-0 h-0 -translate-y-1/2 border-y-[6px] border-y-transparent border-r-[6px] border-r-[#18191c] pointer-events-none"
+          style={{ top: arrowTop }}
           aria-hidden
         />
 
