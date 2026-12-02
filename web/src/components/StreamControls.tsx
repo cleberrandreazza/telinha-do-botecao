@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 import type { PeerInfo } from '../lib/types';
+import { gainToPercent, volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
+import AvatarFace from './AvatarFace';
 
 /**
  * Barra inferior do player, no arranjo do YouTube.
@@ -17,9 +19,11 @@ interface StreamControlsProps {
   nickname: string;
   /** O áudio está mudo? */
   muted?: boolean;
-  /** Volume 0..1. */
+  /** Ganho de áudio (1 = 100%). Com volumeGainMax > 1, aceita até 200%. */
   volume?: number;
   onVolumeChange?: (volume: number) => void;
+  /** Teto do slider (2 = 0–200% no player assistido). Padrão 1. */
+  volumeGainMax?: number;
   /** Liga/desliga o áudio (o volume continua o último escolhido). Sem ele, não há botão de som. */
   onToggleMute?: () => void;
   /** A imagem está pausada? */
@@ -70,6 +74,7 @@ export default function StreamControls({
   muted = false,
   volume = 0,
   onVolumeChange,
+  volumeGainMax = 1,
   onToggleMute,
   paused,
   onTogglePause,
@@ -93,10 +98,24 @@ export default function StreamControls({
   audienceViewers,
 }: StreamControlsProps) {
   const isMuted = muted || volume <= 0;
-  const volumeIcon = isMuted ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up';
+  const volumeIcon = isMuted
+    ? 'volume_off'
+    : volumeGainMax > 1 && volume > 1
+      ? 'campaign'
+      : volume < 0.5
+        ? 'volume_down'
+        : 'volume_up';
   const zoomIndex = Math.max(0, ZOOM_LEVELS.findIndex((level) => level === zoom));
   const lastIndex = ZOOM_LEVELS.length - 1;
-  const shownVolume = isMuted ? 0 : volume;
+  const shownGain = isMuted ? 0 : volume;
+  const sliderMaxPercent = Math.round(volumeGainMax * 100);
+  const sliderStep = volumeGainMax > 1 ? 5 : 0.05;
+  const sliderValue = volumeGainMax > 1
+    ? gainToPercent(shownGain)
+    : shownGain;
+  const sliderMin = volumeGainMax > 1 ? 0 : 0;
+  const sliderMax = volumeGainMax > 1 ? sliderMaxPercent : 1;
+  const boosted = volumeGainMax > 1 && shownGain > 1;
 
   return (
     <div data-player-controls className="flex w-full min-w-0 flex-col justify-end">
@@ -136,20 +155,49 @@ export default function StreamControls({
                 ariaLabel={isMuted ? `Ativar áudio de ${nickname}` : `Silenciar áudio de ${nickname}`}
                 onClick={onToggleMute}
               />
-              <div className="max-w-0 overflow-hidden opacity-0 transition-all duration-200 ease-out group-hover:max-w-24 group-hover:opacity-100 group-hover/volume:max-w-24 group-hover/volume:opacity-100 group-focus-within/volume:max-w-24 group-focus-within/volume:opacity-100">
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={shownVolume}
-                  onChange={(event) => onVolumeChange(Number(event.target.value))}
-                  aria-label={`Volume de ${nickname}`}
-                  className="volume-slider mx-1.5 h-1 w-16 cursor-pointer appearance-none rounded-full"
-                  style={{
-                    background: `linear-gradient(to right, rgb(16, 185, 129) ${shownVolume * 100}%, rgba(255,255,255,0.35) ${shownVolume * 100}%)`,
-                  }}
-                />
+              <div
+                className={`max-w-0 overflow-visible opacity-0 transition-all duration-200 ease-out group-hover:opacity-100 group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 ${
+                  volumeGainMax > 1
+                    ? 'group-hover:max-w-[11rem] group-hover/volume:max-w-[11rem] group-focus-within/volume:max-w-[11rem]'
+                    : 'group-hover:max-w-28 group-hover/volume:max-w-28 group-focus-within/volume:max-w-28'
+                }`}
+              >
+                <div
+                  className={`mx-1.5 flex items-center gap-1.5 py-0.5 ${
+                    volumeGainMax > 1 ? 'min-w-[10.25rem]' : 'min-w-[4.75rem]'
+                  }`}
+                >
+                  <input
+                    type="range"
+                    min={sliderMin}
+                    max={sliderMax}
+                    step={sliderStep}
+                    value={sliderValue}
+                    onChange={(event) => {
+                      const raw = Number(event.target.value);
+                      onVolumeChange(volumeGainMax > 1 ? raw / 100 : raw);
+                    }}
+                    aria-valuetext={volumeGainMax > 1 ? `${gainToPercent(shownGain)}%` : undefined}
+                    aria-label={`Volume de ${nickname}`}
+                    className={`volume-slider block shrink-0 cursor-pointer appearance-none rounded-full ${
+                      volumeGainMax > 1 ? 'w-[5.5rem]' : 'w-16'
+                    }`}
+                    style={{
+                      background: volumeGainMax > 1
+                        ? volumeSliderTrackStyle(shownGain, volumeGainMax)
+                        : `linear-gradient(to right, rgb(16, 185, 129) ${shownGain * 100}%, rgba(255,255,255,0.35) ${shownGain * 100}%)`,
+                    }}
+                  />
+                  {volumeGainMax > 1 && (
+                    <span
+                      className={`min-w-[2.25rem] text-right font-label-mono text-[10px] font-semibold leading-none ${
+                        boosted ? 'text-amber-300' : 'text-white/85'
+                      }`}
+                    >
+                      {gainToPercent(shownGain)}%
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -297,23 +345,29 @@ function StreamAudienceStrip({
         <div
           id={tipId}
           role="tooltip"
-          className="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-[min(14rem,72vw)] rounded-xl border border-[#272a37] bg-[#18191c]/98 p-2.5 opacity-0 shadow-2xl backdrop-blur-xl transition-opacity duration-150 group-hover/audience:pointer-events-auto group-hover/audience:opacity-100 group-focus-within/audience:pointer-events-auto group-focus-within/audience:opacity-100"
+          className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max min-w-[140px] max-w-[220px] -translate-x-1/2 rounded-xl border border-[#272a37] bg-[#18191c]/98 px-3 py-2 opacity-0 shadow-2xl backdrop-blur-xl transition-opacity duration-150 group-hover/audience:pointer-events-auto group-hover/audience:opacity-100 group-focus-within/audience:pointer-events-auto group-focus-within/audience:opacity-100"
         >
           <span
-            className="pointer-events-none absolute -bottom-[7px] left-4 block h-0 w-0 border-x-[7px] border-x-transparent border-t-[7px] border-t-[#272a37]"
+            className="pointer-events-none absolute -bottom-[7px] left-1/2 block h-0 w-0 -translate-x-1/2 border-x-[7px] border-x-transparent border-t-[7px] border-t-[#272a37]"
             aria-hidden
           />
           <span
-            className="pointer-events-none absolute -bottom-[6px] left-4 block h-0 w-0 border-x-[6px] border-x-transparent border-t-[6px] border-t-[#18191c]"
+            className="pointer-events-none absolute -bottom-[6px] left-1/2 block h-0 w-0 -translate-x-1/2 border-x-[6px] border-x-transparent border-t-[6px] border-t-[#18191c]"
             aria-hidden
           />
           <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
             Assistindo {sharerName}
           </p>
-          <ul className="max-h-36 overflow-y-auto flex flex-col gap-1">
+          <ul className="max-h-36 overflow-y-auto flex flex-col gap-1.5">
             {viewers.map((viewer) => (
-              <li key={viewer.id} className="text-[12px] text-on-surface truncate" title={viewer.nickname}>
-                {viewer.nickname}
+              <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-xs text-on-surface">
+                <AvatarFace
+                  nickname={viewer.nickname}
+                  avatarUrl={viewer.avatarUrl}
+                  className="h-5 w-5 shrink-0 rounded-full"
+                  initialsClassName="text-[9px] font-bold"
+                />
+                <span className="min-w-0 truncate">{viewer.nickname}</span>
               </li>
             ))}
           </ul>

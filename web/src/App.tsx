@@ -675,7 +675,9 @@ export default function App() {
         });
         break;
 
-      case 'stream-preview':
+      case 'stream-preview': {
+        const sharer = peersRef.current.find((p) => p.id === msg.from);
+        if (!sharer?.isSharing) break;
         setStreamPreviews((prev) => ({
           ...prev,
           [msg.from]: {
@@ -687,6 +689,7 @@ export default function App() {
           },
         }));
         break;
+      }
 
       case 'left-room':
         resetRoom();
@@ -940,6 +943,7 @@ export default function App() {
 
   const handleOpenSettings = () => {
     if (isTauriDesktop()) {
+      syncNativeStreamPreference();
       setError(null);
       setDesktopPickerMode('start');
       setShowDesktopPicker(true);
@@ -962,6 +966,10 @@ export default function App() {
     setShowSettings(true);
   };
 
+  const syncNativeStreamPreference = useCallback(() => {
+    setNativeStreamOn(loadSettings().nativeStream);
+  }, []);
+
   const handleProfileSettingsSave = useCallback((settings: BotecaoSettings) => {
     const nick = (settings.displayName || nickname).trim();
     const avatarUrl =
@@ -969,6 +977,7 @@ export default function App() {
     saveProfile(nick, avatarUrl);
     nickRef.current = nick;
     setNickname(nick);
+    setNativeStreamOn(settings.nativeStream);
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -1034,7 +1043,9 @@ export default function App() {
         streamResolutionRef.current = shareConfig?.resolution ?? '1080';
         setStreamFrameRate(shareConfig?.frameRate ?? 30);
         streamFrameRateRef.current = shareConfig?.frameRate ?? 30;
-        setStreamerNotice(null);
+        if (!readNativePipelineError()) {
+          setStreamerNotice(null);
+        }
 
         // Atualiza o próprio peer na lista
         setPeers(prev => prev.map(p => p.id === myPeerId ? { ...p, isSharing: true } : p));
@@ -1278,6 +1289,7 @@ export default function App() {
    */
   const handleSwitchSource = useCallback(async (source: DisplaySource) => {
     if (isTauriDesktop()) {
+      syncNativeStreamPreference();
       setDesktopPickerMode('switch');
       setShowDesktopPicker(true);
       return;
@@ -1313,17 +1325,18 @@ export default function App() {
       setMeasuredResolution(readMeasuredResolution(localStream));
       setMeasuredFrameRate(readMeasuredFrameRate(localStream));
     }
-  }, [localStream]);
+  }, [localStream, syncNativeStreamPreference]);
 
   const handleSwitchCapture = useCallback(() => {
     if (streamerBusyRef.current) return;
     if (isTauriDesktop()) {
+      syncNativeStreamPreference();
       setDesktopPickerMode('switch');
       setShowDesktopPicker(true);
       return;
     }
     void handleSwitchSource('browser');
-  }, [handleSwitchSource]);
+  }, [handleSwitchSource, syncNativeStreamPreference]);
 
   const handleNativeSwitch = async (request: NativeShareRequest) => {
     setShowDesktopPicker(false);
@@ -1355,7 +1368,15 @@ export default function App() {
         clientId: myClientIdRef.current || null,
       });
     } catch (cause) {
-      const message = shareErrorText(cause);
+      let message = shareErrorText(cause);
+      try {
+        const rustError = await invoke<string | null>('native_pipeline_error');
+        if (rustError?.trim()) {
+          message = rustError.trim();
+        }
+      } catch {
+        // invoke indisponível fora do app
+      }
       noteNativePipelineError(message);
       const notice = `Transmissão nativa falhou: ${message.replace(/^modo-compativel:\s*/i, '')}`;
       if (!isCompatibleFallback(message)) {
@@ -1634,8 +1655,8 @@ export default function App() {
     primeMockBroadcasters((readyStreams, peerIds) => {
       mockStreamsRef.current = readyStreams;
       for (const stop of mockPreviewStopsRef.current) stop();
-      mockPreviewStopsRef.current = readyStreams.map((info) =>
-        startLocalStreamPreview((clientMsg) => {
+      mockPreviewStopsRef.current = readyStreams.map((info) => {
+        const controls = startLocalStreamPreview((clientMsg) => {
           if (clientMsg.type !== 'stream-preview') return;
           setStreamPreviews((prev) => ({
             ...prev,
@@ -1647,8 +1668,9 @@ export default function App() {
               fps: clientMsg.fps ?? null,
             },
           }));
-        }, info.stream),
-      );
+        }, info.stream);
+        return controls.stop;
+      });
       if (readyStreams.length > 0) {
         const mode = gridModeForSharers(readyStreams.length + (isSharingRef.current ? 1 : 0));
         gridModeRef.current = mode;
@@ -1911,7 +1933,16 @@ export default function App() {
         const message = typeof event.payload === 'string' ? event.payload.trim() : '';
         if (!message) return;
         noteNativePipelineError(message);
-        setStreamerNotice(`Transmissão nativa: ${message.replace(/^modo-compativel:\s*/i, '')}`);
+        const detail = message.replace(/^modo-compativel:\s*/i, '');
+        if (isCompatibleFallback(message)) {
+          setShareNotice(COMPATIBLE_SHARE_LABEL);
+          setShareReason(detail);
+        }
+        setStreamerNotice(
+          isCompatibleFallback(message)
+            ? `Transmissão nativa falhou: ${detail}. Modo compatível (VP9) em uso.`
+            : `Transmissão nativa: ${detail}`,
+        );
       }));
       stops.push(await listen('native-share-ended', () => {
         if (!nativeActiveRef.current) return;
@@ -2190,7 +2221,7 @@ export default function App() {
       )}
       {showDesktopPicker && (
         <DesktopSourcePicker
-          nativeBeta={nativeStream && isTauriDesktop()}
+          nativeBeta={isTauriDesktop() && loadSettings().nativeStream}
           onNativeStart={async (request) => {
             if (desktopPickerMode === 'switch' && nativeActiveRef.current) {
               await handleNativeSwitch(request);

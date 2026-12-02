@@ -250,23 +250,44 @@ body.fullscreen-ui.mouse-inactive *::after {
   outline: none;
   height: 6px;
   cursor: pointer;
+  /* O thumb é maior que a faixa; evita corte no painel que expande no hover. */
+  padding: 0;
+  margin: 5px 0;
+  background-repeat: no-repeat;
+  background-size: 100% 6px;
+  background-position: center;
+  box-sizing: content-box;
+}
+.volume-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
 }
 .volume-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
+  margin-top: -3px;
   border-radius: 50%;
   background: #10b981;
   cursor: pointer;
   border: 2px solid #fff;
+  box-sizing: border-box;
+}
+.volume-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
+  border: none;
 }
 .volume-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: #10b981;
   border: 2px solid #fff;
   cursor: pointer;
+  box-sizing: border-box;
 }
 
 /* Toggle switch */

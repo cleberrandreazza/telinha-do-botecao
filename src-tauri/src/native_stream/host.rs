@@ -17,6 +17,9 @@ const BOOT_WAIT: Duration = Duration::from_secs(25);
 
 pub fn start(share: RoomShare) -> Result<(), String> {
     stop();
+    super::preview::reset_audience();
+    super::preview::mark_stream_started();
+    super::stats::clear_pipeline_error();
     super::stats::clear();
     STOP.store(false, std::sync::atomic::Ordering::SeqCst);
     let (tx, rx) = mpsc::channel();

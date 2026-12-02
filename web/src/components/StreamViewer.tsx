@@ -18,6 +18,12 @@ import {
   receiverPathStalled,
 } from '../lib/receiverIceStall';
 import type { PeerInfo } from '../lib/types';
+import {
+  STREAM_VIEWER_GAIN_MAX,
+  clampStreamGain,
+  createStreamVolumeGraph,
+  type StreamVolumeGraph,
+} from '../lib/streamVolumeGraph';
 
 interface StreamViewerProps {
   stream: MediaStream;
@@ -71,6 +77,12 @@ export default function StreamViewer({
   const minLoaderDone = useRef(false);
   const streamReady = useRef(false);
   const iceConnectionStateRef = useRef<string | null>(null);
+  const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
+  const usesWebAudioRef = useRef(false);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const forceMutedRef = useRef(forceMuted);
+  forceMutedRef.current = forceMuted;
 
   const setVideoElement = useCallback((node: HTMLVideoElement | null) => {
     videoRef.current = node;
@@ -128,10 +140,18 @@ export default function StreamViewer({
       const startPlayback = async () => {
         if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream)) return;
         bindTracks();
-        const level = volumeRef.current;
-        const wantSound = level > 0;
-        video.volume = wantSound ? level : 0;
-        video.muted = !wantSound;
+        const level = clampStreamGain(volumeRef.current);
+        const wantSound = level > 0 && !forceMutedRef.current;
+        if (usesWebAudioRef.current) {
+          video.volume = 0;
+          video.muted = true;
+          void volumeGraphRef.current?.resume();
+          volumeGraphRef.current?.setForceMuted(forceMutedRef.current || !wantSound);
+          volumeGraphRef.current?.setGain(level);
+        } else {
+          video.volume = wantSound ? Math.min(1, level) : 0;
+          video.muted = !wantSound;
+        }
         let audibleError: string | null = null;
         let mutedError: string | null = null;
         const blockedByPolicy = (err: unknown) => err instanceof DOMException && err.name === 'NotAllowedError';
@@ -335,21 +355,59 @@ export default function StreamViewer({
   // (limitado às bordas). O pan é local do player.
   const { pan, dragging, onPointerDown, onPointerMove, onPointerUp, onPointerCancel } = useZoomPan(containerRef, zoom);
 
-  // Volume 0 silencia. Desmutar fica no gesto (botão ou slider), não neste efeito.
-  const volumeRef = useRef(volume);
-  volumeRef.current = volume;
-  useEffect(() => {
+  const applyVolumeToOutputs = useCallback((gain: number, roomMuted: boolean) => {
     const video = videoRef.current;
     if (!video) return;
-    if (forceMuted || volume === 0) {
+    const level = clampStreamGain(gain);
+    const audible = !roomMuted && level > 0;
+    if (usesWebAudioRef.current && volumeGraphRef.current) {
+      video.volume = 0;
       video.muted = true;
-      if (forceMuted) video.volume = volume;
-      else video.volume = volume;
+      volumeGraphRef.current.setForceMuted(!audible);
+      volumeGraphRef.current.setGain(level);
       return;
     }
-    video.volume = volume;
+    if (!audible) {
+      video.muted = true;
+      video.volume = 0;
+      return;
+    }
     video.muted = false;
-  }, [volume, forceMuted]);
+    video.volume = Math.min(1, level);
+  }, []);
+
+  useEffect(() => {
+    volumeGraphRef.current?.destroy();
+    volumeGraphRef.current = null;
+    usesWebAudioRef.current = false;
+
+    const wireGraph = () => {
+      if (volumeGraphRef.current || stream.getAudioTracks().length === 0) return;
+      const graph = createStreamVolumeGraph(stream);
+      if (!graph) return;
+      volumeGraphRef.current = graph;
+      usesWebAudioRef.current = true;
+      applyVolumeToOutputs(volumeRef.current, forceMutedRef.current);
+      void graph.resume();
+    };
+
+    wireGraph();
+    const onAudioTrack = (event: MediaStreamTrackEvent) => {
+      if (event.track.kind === 'audio') wireGraph();
+    };
+    stream.addEventListener('addtrack', onAudioTrack);
+    return () => {
+      stream.removeEventListener('addtrack', onAudioTrack);
+      volumeGraphRef.current?.destroy();
+      volumeGraphRef.current = null;
+      usesWebAudioRef.current = false;
+    };
+  }, [stream, applyVolumeToOutputs]);
+
+  // Volume 0 silencia. Desmutar fica no gesto (botão ou slider), não neste efeito.
+  useEffect(() => {
+    applyVolumeToOutputs(volume, forceMuted);
+  }, [volume, forceMuted, applyVolumeToOutputs]);
 
   const describePlayError = (err: unknown) => {
     if (err instanceof DOMException || err instanceof Error) return `${err.name}: ${err.message}`;
@@ -357,12 +415,13 @@ export default function StreamViewer({
   };
 
   const commitVolume = (value: number) => {
-    onVolumeChange(value);
+    const gain = clampStreamGain(value);
+    onVolumeChange(gain);
     const video = videoRef.current;
     if (!video) return;
-    video.volume = value;
-    video.muted = value === 0;
-    if (value === 0) return;
+    applyVolumeToOutputs(gain, forceMutedRef.current);
+    void volumeGraphRef.current?.resume();
+    if (gain === 0 || forceMutedRef.current) return;
     video.play().then(() => {
       setAudioBlocked(false);
       setPlayError(null);
@@ -514,8 +573,10 @@ export default function StreamViewer({
     const reportAudio = () => {
       const current = video.srcObject instanceof MediaStream ? video.srcObject : stream;
       const report: AudioPlaybackReport = {
-        muted: video.muted,
-        volume: video.volume,
+        muted: forceMutedRef.current || volumeRef.current <= 0 || video.muted,
+        volume: usesWebAudioRef.current
+          ? (volumeGraphRef.current?.effectiveGain() ?? clampStreamGain(volumeRef.current))
+          : video.volume,
         paused: video.paused,
         blocked: blockedRef.current,
         playError: playErrorRef.current,
@@ -749,6 +810,7 @@ export default function StreamViewer({
           nickname={nickname}
           muted={forceMuted || volume === 0}
           volume={volume}
+          volumeGainMax={STREAM_VIEWER_GAIN_MAX}
           onVolumeChange={commitVolume}
           onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
           paused={isPaused}

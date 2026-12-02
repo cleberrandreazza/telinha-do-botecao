@@ -118,6 +118,8 @@ export default function Room({
   chatUnread = 0,
   onChatOpenChange,
   notice,
+  streamerNotice = null,
+  streamerNoticeInformative = false,
   onSwitchCapture,
   streamLimitNotice = null,
   onRequestStream,
@@ -534,6 +536,31 @@ export default function Room({
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#111318]/95 backdrop-blur-xl border border-primary/30 shadow-2xl">
               <span className="material-symbols-outlined text-[16px] text-primary shrink-0">check_circle</span>
               <span className="text-[12px] text-on-surface leading-snug">{notice}</span>
+            </div>
+          )}
+
+          {isSharing && (streamerNotice || captureReason) && (
+            <div
+              className={`absolute left-1/2 -translate-x-1/2 z-30 max-w-[min(92%,40rem)] flex items-start gap-2 px-3.5 py-2.5 rounded-xl backdrop-blur-xl shadow-2xl border ${
+                streamerNoticeInformative
+                  ? 'top-3 bg-[#111318]/95 border-outline-variant/50'
+                  : 'top-14 bg-amber-950/90 border-amber-500/40'
+              }`}
+              role="status"
+            >
+              <span
+                className={`material-symbols-outlined text-[16px] shrink-0 mt-0.5 ${
+                  streamerNoticeInformative ? 'text-on-surface-variant' : 'text-amber-300'
+                }`}
+              >
+                {streamerNoticeInformative ? 'info' : 'warning'}
+              </span>
+              <span className="text-[12px] text-on-surface leading-snug">
+                {streamerNotice
+                  ?? (captureReason
+                    ? `A transmissão nativa não pôde ser usada (${captureReason}). O app continua no modo compatível (VP9).`
+                    : null)}
+              </span>
             </div>
           )}
 

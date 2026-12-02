@@ -4,8 +4,15 @@ export const PREVIEW_WIDTH = 80;
 export const PREVIEW_HEIGHT = 45;
 export const PREVIEW_JPEG_QUALITY = 0.45;
 export const PREVIEW_INTERVAL_MS = 30_000;
+export const PREVIEW_INITIAL_DELAY_MS = 1_000;
 
 export type StreamPreviewSend = (msg: ClientMessage) => void;
+
+export type StreamPreviewControls = {
+  stop: () => void;
+  /** Dispara um preview antes do ciclo de 30 s (ex.: peer entrou na sala). */
+  publishBurst: (delayMs?: number) => void;
+};
 
 /** Só envia preview se há outro na sala que ainda não pediu/assiste a live. */
 export function streamPreviewCaptureNeeded(
@@ -33,7 +40,7 @@ export function startLocalStreamPreview(
   send: StreamPreviewSend,
   stream: MediaStream,
   shouldCapture?: () => boolean,
-): () => void {
+): StreamPreviewControls {
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
@@ -68,13 +75,23 @@ export function startLocalStreamPreview(
     });
   };
 
-  publish();
-  const timer = window.setInterval(publish, PREVIEW_INTERVAL_MS);
+  let burstTimer = 0;
+  const publishBurst = (delayMs = PREVIEW_INITIAL_DELAY_MS) => {
+    if (burstTimer) window.clearTimeout(burstTimer);
+    burstTimer = window.setTimeout(publish, delayMs);
+  };
 
-  return () => {
-    window.clearInterval(timer);
-    video.pause();
-    video.srcObject = null;
-    video.remove();
+  publishBurst(PREVIEW_INITIAL_DELAY_MS);
+  const intervalTimer = window.setInterval(publish, PREVIEW_INTERVAL_MS);
+
+  return {
+    stop: () => {
+      if (burstTimer) window.clearTimeout(burstTimer);
+      window.clearInterval(intervalTimer);
+      video.pause();
+      video.srcObject = null;
+      video.remove();
+    },
+    publishBurst,
   };
 }

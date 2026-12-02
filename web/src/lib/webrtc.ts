@@ -30,7 +30,12 @@ import { setRelayTopology } from './relayStatus';
 import { configureAudioSenderParameters, configureOpusReceiverSdp, configureOpusSenderSdp } from './opus';
 import { assertScreenShareSupported, captureFrameRateConstraints, captureVideoConstraints, contentHintForSurface, orderVideoCodecs } from './screenShare';
 import { asLinkRole, linkKey, oppositeRole, parseLinkKey, type LinkRole } from './links';
-import { startLocalStreamPreview, streamPreviewCaptureNeeded } from './streamPreview';
+import {
+  PREVIEW_INITIAL_DELAY_MS,
+  startLocalStreamPreview,
+  streamPreviewCaptureNeeded,
+  type StreamPreviewControls,
+} from './streamPreview';
 import { describeSwitchError, errorNameOf, replaceTrackOnSenders, type DisplaySource, type TrackSenderLike } from './sourceSwitch';
 import { noteNativeViewers, repeatNativeFrame } from './nativePipeline';
 import { nativeHostIsBroadcasting } from './nativeSharePath';
@@ -195,7 +200,7 @@ export class WebRTCManager {
   /** Descarta um ajuste de escala que ainda estava na fila da fonte anterior. */
   private scaleEpoch = 0;
   private stoppingShare = false;
-  private stopPreviewCapture: (() => void) | null = null;
+  private stopPreviewCapture: StreamPreviewControls | null = null;
   private readonly roomPeerIds = new Set<string>();
   /** Espectadores que já pediram ou têm conexão sender ativa. */
   private readonly previewWatchingPeers = new Set<string>();
@@ -392,7 +397,7 @@ export class WebRTCManager {
   }
 
   private restartPreviewCapture() {
-    this.stopPreviewCapture?.();
+    this.stopPreviewCapture?.stop();
     this.stopPreviewCapture = null;
     if (!this.localStream || this.nativeHost || !this.signal.connected) return;
     this.stopPreviewCapture = startLocalStreamPreview(
@@ -402,11 +407,16 @@ export class WebRTCManager {
     );
   }
 
+  private burstStreamPreview(delayMs = PREVIEW_INITIAL_DELAY_MS) {
+    if (!this.localStream || this.nativeHost) return;
+    this.stopPreviewCapture?.publishBurst(delayMs);
+  }
+
   stopScreenShare() {
     if (this.stoppingShare) return;
     this.stoppingShare = true;
     try {
-      this.stopPreviewCapture?.();
+      this.stopPreviewCapture?.stop();
       this.stopPreviewCapture = null;
       const pump = this.surfacePump;
       this.surfacePump = null;
@@ -873,13 +883,13 @@ export class WebRTCManager {
       case 'room-joined':
         this.syncRoomPeers(msg.peers.map((peer) => peer.id));
         for (const peer of msg.peers) this.noteDesktopPeer(peer.id, peer.isDesktop === true);
-        if (this.localStream && !this.nativeHost) this.restartPreviewCapture();
+        if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
       case 'peer-joined':
         this.departedPeers.delete(msg.peer.id);
         this.roomPeerIds.add(msg.peer.id);
         this.noteDesktopPeer(msg.peer.id, msg.peer.isDesktop === true);
-        if (this.localStream && !this.nativeHost) this.restartPreviewCapture();
+        if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
       case 'offer':
         if (msg.purpose === 'relay-fanout') {
@@ -956,7 +966,7 @@ export class WebRTCManager {
         this.closeLink('receiver', msg.peerId);
         this.onStreamEnd(msg.peerId);
         this.replanAfterPeerLeft(msg.peerId, affectsTree);
-        if (this.localStream && !this.nativeHost) this.restartPreviewCapture();
+        if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
       }
     }

@@ -139,6 +139,9 @@ pub fn clear() {
     *LATEST.lock().expect("stats") = None;
     *ENCODER.lock().expect("encoder") = None;
     *PATH.lock().expect("path") = PathStatus::EMPTY;
+}
+
+pub fn clear_pipeline_error() {
     *PIPELINE_ERROR.lock().expect("pipeline") = None;
 }
 
@@ -337,7 +340,7 @@ mod tests {
 
     #[test]
     fn pipeline_error_persists_until_clear() {
-        clear();
+        clear_pipeline_error();
         assert_eq!(pipeline_error(), None);
         set_pipeline_error("gpu: ID3D11VideoDevice indisponível");
         assert_eq!(
@@ -345,6 +348,11 @@ mod tests {
             Some("gpu: ID3D11VideoDevice indisponível")
         );
         clear();
+        assert_eq!(
+            pipeline_error().as_deref(),
+            Some("gpu: ID3D11VideoDevice indisponível")
+        );
+        clear_pipeline_error();
         assert_eq!(pipeline_error(), None);
     }
 

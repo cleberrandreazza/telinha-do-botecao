@@ -30,25 +30,55 @@ const HOVER_CLOSE_MS = 150;
 const POPOVER_WIDTH = 236;
 const POPOVER_GAP = 8;
 
+function HoverPreviewThumb({
+  peer,
+  preview,
+  className = 'relative w-full aspect-video rounded-lg overflow-hidden bg-[#14191f]',
+}: {
+  peer: PeerInfo;
+  preview: StreamPreviewSnapshot | null;
+  className?: string;
+}) {
+  return (
+    <div className={className}>
+      {preview?.dataUrl ? (
+        <img
+          src={preview.dataUrl}
+          alt=""
+          className="absolute inset-0 h-full w-full object-cover"
+          draggable={false}
+        />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center bg-[#14191f]">
+          <AvatarFace
+            nickname={peer.nickname}
+            avatarUrl={peer.avatarUrl}
+            className="w-10 h-10 rounded-full opacity-95 ring-1 ring-white/10"
+            initialsClassName="text-xs font-semibold"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PersonAvatar({
   peer,
   showStatusDot = false,
-  selected,
 }: {
   peer: PeerInfo;
   showStatusDot?: boolean;
-  selected?: boolean;
 }) {
   return (
     <div className="relative shrink-0">
       <AvatarFace
         nickname={peer.nickname}
         avatarUrl={peer.avatarUrl}
-        className={`w-8 h-8 rounded-full ${selected ? 'ring-2 ring-[#10B981]' : ''}`}
+        className="w-8 h-8 rounded-full"
       />
       {showStatusDot && peer.isSharing && (
         <span
-          className="absolute -right-px -bottom-px w-2 h-2 rounded-full bg-rose-500 border border-[#111318]"
+          className="absolute -right-px -bottom-px w-2 h-2 rounded-full bg-rose-500 ring-2 ring-[#12161B]"
           aria-hidden
         />
       )}
@@ -94,15 +124,8 @@ function SidebarHeader({
 
 function SidebarBrandFooter({ compact = false }: { compact?: boolean }) {
   return (
-    <div
-      className={`mt-auto shrink-0 border-t border-white/5 py-2.5 flex items-center gap-1.5 ${
-        compact ? 'justify-center' : ''
-      }`}
-    >
+    <div className="mt-auto shrink-0 border-t border-white/5 py-2.5 flex items-center justify-center">
       <BotecaoIcon size={compact ? 16 : 14} />
-      {!compact && (
-        <span className="text-[10px] font-medium text-on-surface-variant/80 truncate">Telinha do Botecão</span>
-      )}
     </div>
   );
 }
@@ -158,18 +181,9 @@ function LiveHoverPopover({
           aria-hidden
         />
 
-        <div className="relative w-full aspect-video rounded-lg overflow-hidden bg-[#0c0e13]">
-          {preview?.dataUrl ? (
-            <img
-              src={preview.dataUrl}
-              alt=""
-              className="absolute inset-0 h-full w-full object-cover"
-              draggable={false}
-            />
-          ) : (
-            <div className="absolute inset-0 bg-gradient-to-br from-[#1f2937] to-[#0c0e13]" />
-          )}
-          <div className="absolute inset-0 bg-black/25 pointer-events-none" aria-hidden />
+        <div className="relative w-full">
+          <HoverPreviewThumb peer={peer} preview={preview} />
+          <div className="absolute inset-0 bg-black/25 pointer-events-none rounded-lg" aria-hidden />
           <span className="absolute top-1.5 left-1.5 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white">
             <span className="text-rose-400" aria-hidden>
               ●
@@ -252,18 +266,13 @@ function SelfLiveHoverPopover({
         />
 
         <div className="flex items-start gap-2.5">
-          <div className="relative w-[80px] h-[45px] shrink-0 rounded overflow-hidden bg-[#0c0e13]">
-            {preview?.dataUrl ? (
-              <img
-                src={preview.dataUrl}
-                alt=""
-                className="absolute inset-0 h-full w-full object-cover"
-                draggable={false}
-              />
-            ) : (
-              <div className="absolute inset-0 bg-gradient-to-br from-[#1f2937] to-[#0c0e13]" />
-            )}
-            <div className="absolute inset-0 bg-black/20 pointer-events-none" aria-hidden />
+          <div className="relative w-[80px] h-[45px] shrink-0">
+            <HoverPreviewThumb
+              peer={peer}
+              preview={preview}
+              className="relative h-full w-full rounded overflow-hidden bg-[#14191f]"
+            />
+            <div className="absolute inset-0 bg-black/20 pointer-events-none rounded" aria-hidden />
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[12px] font-semibold text-on-surface truncate">{peer.nickname}</p>
@@ -343,24 +352,49 @@ export default function RoomParticipantsSidebar({
   );
   const aloneInRoom = peers.length <= 1;
 
+  const peerLiveForHover = useCallback(
+    (peer: PeerInfo) => {
+      if (peer.id === myPeerId) return selfSharing;
+      return peer.isSharing === true;
+    },
+    [myPeerId, selfSharing],
+  );
+
   const participantRow = (peer: PeerInfo) => {
     const isSelf = peer.id === myPeerId;
     const isLive = peer.isSharing === true;
-    const selected = !isSelf && isLive && isWatching(peer.id);
-    const liveInteractive = isSelf ? selfSharing : isLive;
+    const watching = !isSelf && isWatching(peer.id);
+    const selected = !isSelf && isLive && watching;
+    const hoverActive = hoverPeerId === peer.id;
+    const liveInteractive = peerLiveForHover(peer);
 
     if (liveInteractive) {
+      const engageHover = () => openHover(peer.id);
+      const rowSurface = hoverActive
+        ? 'bg-surface-container-high/45'
+        : selected
+          ? 'bg-[#10B981]/12'
+          : '';
       return (
         <li key={peer.id}>
           <div
             ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
-            onMouseEnter={() => openHover(peer.id)}
+            role="button"
+            tabIndex={0}
+            onMouseEnter={engageHover}
+            onMouseMove={engageHover}
+            onFocus={engageHover}
+            onClick={engageHover}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                engageHover();
+              }
+            }}
             onMouseLeave={scheduleClose}
-            className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-lg transition-colors cursor-pointer ${
-              selected ? 'bg-[#10B981]/12' : 'hover:bg-surface-container-high/45'
-            }`}
+            className={`w-full flex items-center gap-2 py-1.5 px-2 rounded-lg transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/40 hover:bg-surface-container-high/45 ${rowSurface}`}
           >
-            <PersonAvatar peer={peer} showStatusDot={isLive} selected={selected} />
+            <PersonAvatar peer={peer} showStatusDot={isLive} />
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-on-surface truncate">{peer.nickname}</p>
               {isSelf && <p className="text-[10px] text-on-surface-variant">Você</p>}
@@ -390,7 +424,7 @@ export default function RoomParticipantsSidebar({
         key={peer.id}
         className="flex items-center gap-2 py-1.5 px-2 rounded-lg hover:bg-surface-container-high/40"
       >
-        <PersonAvatar peer={peer} selected={isSelf} />
+        <PersonAvatar peer={peer} />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-on-surface truncate" title={peer.nickname}>
             {peer.nickname}
@@ -450,10 +484,7 @@ export default function RoomParticipantsSidebar({
 
   const hoveredIsSelf = hoverPeerId === myPeerId && selfSharing;
   const hoveredPeer = hoverPeerId
-    ? participants.find((p) => {
-        if (p.id !== hoverPeerId) return false;
-        return p.id === myPeerId ? selfSharing : p.isSharing === true;
-      })
+    ? participants.find((p) => p.id === hoverPeerId && peerLiveForHover(p))
     : null;
 
   const hoverPopover =
@@ -504,30 +535,33 @@ export default function RoomParticipantsSidebar({
           )}
           <div
             ref={scrollRef}
-            className="flex-1 min-h-0 overflow-y-auto py-2 flex flex-col items-center gap-1.5"
+            className="flex-1 min-h-0 overflow-y-auto py-3 flex flex-col items-center gap-3"
           >
             {participants.map((peer) => {
               const isSelf = peer.id === myPeerId;
               const isLive = peer.isSharing === true;
-              const liveInteractive = isSelf ? selfSharing : isLive;
-              const selected = !isSelf && isLive && isWatching(peer.id);
+              const liveInteractive = peerLiveForHover(peer);
               if (liveInteractive) {
+                const engageHover = () => openHover(peer.id);
                 return (
                   <div
                     key={peer.id}
                     ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
-                    onMouseEnter={() => openHover(peer.id)}
+                    onMouseEnter={engageHover}
+                    onMouseMove={engageHover}
+                    onFocus={engageHover}
+                    onClick={engageHover}
                     onMouseLeave={scheduleClose}
                     className="rounded-full cursor-pointer"
-                    title={isSelf ? `${peer.nickname} (você)` : peer.nickname}
+                    aria-label={isSelf ? `${peer.nickname} (você)` : peer.nickname}
                   >
-                    <PersonAvatar peer={peer} showStatusDot={isLive} selected={selected} />
+                    <PersonAvatar peer={peer} showStatusDot={isLive} />
                   </div>
                 );
               }
               return (
-                <div key={peer.id} className="rounded-full" title={peer.nickname} aria-label={peer.nickname}>
-                  <PersonAvatar peer={peer} selected={isSelf} />
+                <div key={peer.id} className="rounded-full" aria-label={peer.nickname}>
+                  <PersonAvatar peer={peer} />
                 </div>
               );
             })}
