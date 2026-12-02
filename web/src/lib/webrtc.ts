@@ -1067,9 +1067,17 @@ export class WebRTCManager {
         break;
       case 'answer':
         if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
-          await this.forwardNativeRelaySignal(msg);
-          if (!this.nativeHost) await this.handleAnswer(msg.from, msg.sdp);
-          break;
+          // O filho (`relay_node`) devolve a answer ao host. `forwardNativeRelaySignal`
+          // só existe no nó intermediário; no host ela nunca chega ao str0m.
+          if (this.nativeRelayNodeOwnsSignal(msg)) {
+            await this.forwardNativeRelaySignal(msg);
+            await this.handleAnswer(msg.from, msg.sdp);
+            break;
+          }
+          if (this.nativeHost) {
+            await this.pushNativeHostSignal(msg);
+            break;
+          }
         }
         if (msg.purpose === 'relay-fanout') {
           if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.acceptRelayAnswer(msg.from, msg.sdp);
@@ -1096,18 +1104,21 @@ export class WebRTCManager {
             );
             break;
           }
-          const relaySharer =
-            (msg.sharerId && this.nativeRelaySharers.has(msg.sharerId) && msg.sharerId) ||
-            (this.nativeRelaySharers.has(msg.from) ? msg.from : null);
-          if (relaySharer && msg.to === this.myPeerId) {
-            await this.forwardNativeRelaySignal(msg);
+          if (this.nativeRelayNodeOwnsSignal(msg)) {
+            if (msg.to === this.myPeerId) {
+              await this.forwardNativeRelaySignal(msg);
+            }
+            await this.handleIceCandidate(
+              msg.from,
+              msg.candidate,
+              msg.linkRole === 'relay' ? undefined : msg.linkRole,
+            );
+            break;
           }
-          await this.handleIceCandidate(
-            msg.from,
-            msg.candidate,
-            msg.linkRole === 'relay' ? undefined : msg.linkRole,
-          );
-          break;
+          if (this.nativeHost) {
+            await this.pushNativeHostSignal(msg);
+            break;
+          }
         }
         if (
           nativeRelayEnabled()
@@ -3024,6 +3035,25 @@ export class WebRTCManager {
       canLocalNodeRelay: published.canLocalNodeRelay,
       hops: plan.hops,
     });
+  }
+
+  /**
+   * Answer/ICE `native-relay` pertencem ao `relay_node` deste app só quando ele
+   * é nó intermediário daquele sharer. No host nativo o mesmo purpose volta do
+   * filho e tem de ir ao encoder (`push_native_signal`), não a este atalho.
+   * A sala não repassa `sharerId`; com uma sessão aberta, o handshake continua dela.
+   */
+  private nativeRelayNodeOwnsSignal(msg: { from: string; sharerId?: string }): boolean {
+    if (this.nativeHost) return false;
+    const sharerId = typeof msg.sharerId === 'string' ? msg.sharerId : '';
+    if (sharerId) return this.nativeRelaySharers.has(sharerId);
+    if (this.nativeRelaySharers.has(msg.from)) return true;
+    return this.nativeRelaySharers.size > 0;
+  }
+
+  /** Offer/answer/ICE da live nativa entram no str0m do host, sem PeerConnection no WebView. */
+  private async pushNativeHostSignal(msg: ServerMessage) {
+    await this.tauriInvoke('push_native_signal', { message: JSON.stringify(msg) });
   }
 
   private async forwardNativeRelaySignal(msg: ServerMessage & { type: string }) {

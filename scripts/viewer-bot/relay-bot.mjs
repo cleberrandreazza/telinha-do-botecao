@@ -418,7 +418,21 @@ async function readRoomCode(hostPage) {
 }
 
 async function saveScreenshot(page, name) {
-  await page.screenshot({ path: join(reportsDir, name), fullPage: true });
+  const filePath = join(reportsDir, name);
+  await page.bringToFront().catch(() => {});
+  try {
+    await page.screenshot({ path: filePath, fullPage: true, animations: 'disabled' });
+    return;
+  } catch {
+    // Janela em segundo plano: o screenshot do Playwright estoura o timeout.
+  }
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    await writeFile(filePath, Buffer.from(data, 'base64'));
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
 }
 
 async function captureCrashScreenshots(sessions, profiles) {
