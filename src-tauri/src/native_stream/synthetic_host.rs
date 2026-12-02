@@ -100,6 +100,7 @@ mod tests {
     fn qa_stream_has_idr_access_units() {
         let units = video_access_units();
         assert!(!units.is_empty(), "synthetic_qa.h264 vazio");
+        assert!(units[0].1, "o access unit 0 precisa ser IDR");
         assert!(
             units.iter().any(|(unit, key)| *key && annexb_has_nal_type(unit, 7)),
             "sem IDR com SPS"

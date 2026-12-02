@@ -107,6 +107,8 @@ pub enum Wake {
     /// Espectadores conectados agora. Zero para o encode.
     Viewers(usize),
     Keyframe(IdrReason),
+    /// O próximo quadro do encoder sintético volta ao access unit 0 (IDR + SPS/PPS).
+    ForceIdr,
     Bitrate(RateRequest),
 }
 
@@ -2024,6 +2026,7 @@ impl RtcLoop {
         }
         if let Some(reason) = self.gate.poll(now) {
             let _ = self.wake.send(Wake::Keyframe(reason));
+            let _ = self.wake.send(Wake::ForceIdr);
         }
     }
 
@@ -3850,14 +3853,17 @@ fn synthetic_encode_frames(
         match wake.recv_timeout(wait) {
             Ok(item) => match item {
                 Wake::Viewers(count) => viewer = count > 0,
+                Wake::ForceIdr => index = 0,
                 _ => {}
             },
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         for item in wake.try_iter() {
-            if let Wake::Viewers(count) = item {
-                viewer = count > 0;
+            match item {
+                Wake::Viewers(count) => viewer = count > 0,
+                Wake::ForceIdr => index = 0,
+                _ => {}
             }
         }
         if !viewer {
@@ -4238,6 +4244,11 @@ fn encode_frames(
                 Wake::Keyframe(reason) => {
                     if viewer {
                         pending_key.get_or_insert(reason);
+                    }
+                }
+                Wake::ForceIdr => {
+                    if viewer {
+                        pending_key.get_or_insert(IdrReason::Pli);
                     }
                 }
                 Wake::Bitrate(request) => {

@@ -421,15 +421,25 @@ async function saveScreenshot(page, name) {
   const filePath = join(reportsDir, name);
   await page.bringToFront().catch(() => {});
   try {
-    await page.screenshot({ path: filePath, fullPage: true, animations: 'disabled' });
+    await page.screenshot({
+      path: filePath,
+      fullPage: true,
+      animations: 'disabled',
+      timeout: 5000,
+    });
     return;
   } catch {
     // Janela em segundo plano: o screenshot do Playwright estoura o timeout.
   }
   const cdp = await page.context().newCDPSession(page);
   try {
-    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
-    await writeFile(filePath, Buffer.from(data, 'base64'));
+    const shot = await Promise.race([
+      cdp.send('Page.captureScreenshot', { format: 'png' }),
+      new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('CDP screenshot timeout')), 5000);
+      }),
+    ]);
+    await writeFile(filePath, Buffer.from(shot.data, 'base64'));
   } finally {
     await cdp.detach().catch(() => {});
   }

@@ -90,6 +90,11 @@ const EXPERIMENTAL_RELAY_ENABLED = false;
 /** Relay nativo str0m no desktop, ou no cliente marcado para o QA da fase 3b. */
 function nativeRelayEnabled(): boolean {
   if (isTauriDesktop()) return true;
+  return relayQaMode();
+}
+
+/** Esteira E2E marca a página com `__telinhaRelayQa` para forçar a árvore. */
+function relayQaMode(): boolean {
   if (typeof window === 'undefined') return false;
   return Boolean((window as Window & { __telinhaRelayQa?: unknown }).__telinhaRelayQa);
 }
@@ -2947,16 +2952,23 @@ export class WebRTCManager {
       const peerId = viewers[index];
       const announced = this.relayAnnouncements.get(peerId);
       const measured = reports[index];
-      const uploadKbps = announced?.uploadKbps;
-      const cpuPercent = announced?.cpuPercent;
+      const announcedUpload = announced?.uploadKbps;
+      const announcedCpu = announced?.cpuPercent;
+      const qa = relayQaMode();
+      const uploadKbps = qa
+        ? Math.max(announcedUpload ?? 0, 20_000)
+        : (announcedUpload != null && announcedUpload > 0 ? announcedUpload : 20_000);
+      const cpuPercent = qa
+        ? Math.min(announcedCpu != null && announcedCpu > 0 ? announcedCpu : 15, 20)
+        : (announcedCpu != null && announcedCpu > 0 ? announcedCpu : 15);
       await this.tauriInvoke('update_peer_telemetry', {
         telemetry: {
           peerId,
           rttMs: measured?.rttMs ?? 10,
           jitterMs: 2,
           loss: measured?.loss ?? 0,
-          uploadKbps: uploadKbps != null && uploadKbps > 0 ? uploadKbps : 20000,
-          cpuPercent: cpuPercent != null && cpuPercent > 0 ? cpuPercent : 15,
+          uploadKbps,
+          cpuPercent,
           isDesktop: true,
           activeChildren: announced?.activeChildren ?? 0,
           isDesktopRelayCapable: false,
@@ -3012,6 +3024,7 @@ export class WebRTCManager {
       streamId,
       isCurrentlyBroadcasting: true,
       activeRelayedStreams: this.relayedStreamCount(),
+      qaRelay: relayQaMode(),
     });
     if (!plan || generation !== this.planGeneration) return;
     this.relayPlan = { ...plan, streamId, sharerId: this.myPeerId };

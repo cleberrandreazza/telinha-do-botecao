@@ -340,6 +340,8 @@ pub struct AiTopologyEngine {
     local_upload_kbps: f64,
     local_children: u8,
     exploration: f64,
+    /// Esteira QA: desktop com telemetria ruim ainda entra na árvore.
+    qa_relay: bool,
     probe: SystemProbe,
 }
 
@@ -360,6 +362,7 @@ impl AiTopologyEngine {
             local_upload_kbps: 0.0,
             local_children: 0,
             exploration: std::f64::consts::SQRT_2,
+            qa_relay: false,
             probe: SystemProbe::new(),
         }
     }
@@ -435,11 +438,16 @@ impl AiTopologyEngine {
             .trees
             .get(&stream_id)
             .and_then(|plan| plan.primary_relay_id.clone());
+        let qa_relay = self.qa_relay;
+        let can_relay = |telemetry: &PeerTelemetry| -> bool {
+            telemetry.is_desktop_relay_capable
+                || (qa_relay && telemetry.is_desktop && telemetry.active_children < MAX_RELAY_CHILDREN)
+        };
         let mut base_scores = HashMap::new();
         let mut ranked: Vec<(String, f64)> = self
             .peers
             .iter()
-            .filter(|(_, arm)| arm.telemetry.is_desktop_relay_capable)
+            .filter(|(_, arm)| can_relay(&arm.telemetry))
             .map(|(id, arm)| {
                 let accumulated = if gaming_mode { arm.gaming_reward } else { arm.cinema_reward };
                 let raw = ucb1_score(accumulated, arm.pulls, self.total_pulls.max(1), self.exploration);
@@ -496,7 +504,7 @@ impl AiTopologyEngine {
             let mut leaves: Vec<String> = self
                 .peers
                 .iter()
-                .filter(|(id, arm)| *id != &primary && !arm.telemetry.is_desktop_relay_capable && arm.telemetry.is_desktop)
+                .filter(|(id, arm)| *id != &primary && !can_relay(&arm.telemetry) && arm.telemetry.is_desktop)
                 .map(|(id, _)| id.clone())
                 .collect();
             leaves.sort();
@@ -505,7 +513,7 @@ impl AiTopologyEngine {
                 let parent = hops
                     .iter()
                     .filter(|hop| {
-                        self.peers.get(&hop.peer_id).is_some_and(|arm| arm.telemetry.is_desktop_relay_capable)
+                        self.peers.get(&hop.peer_id).is_some_and(|arm| can_relay(&arm.telemetry))
                             && hop.hop < max_hops
                             && child_count.get(&hop.peer_id).copied().unwrap_or(0) < MAX_RELAY_CHILDREN
                     })
@@ -600,9 +608,11 @@ pub fn compute_routing_plan(
     stream_id: u32,
     is_currently_broadcasting: bool,
     active_relayed_streams: u8,
+    qa_relay: Option<bool>,
 ) -> Result<RoutingPlan, String> {
     let mut engine = state.0.lock().map_err(|err| err.to_string())?;
     engine.set_local_children(local_children);
+    engine.qa_relay = qa_relay.unwrap_or(false);
     Ok(engine.compute_plan(
         stream_id,
         gaming_mode,
@@ -761,6 +771,33 @@ mod tests {
         assert_eq!(plan.host_desktop_streams, 1);
         assert_eq!(parent_of(&plan, "solo"), Some("host"));
         assert_eq!(plan.hops[0].hop, 1);
+    }
+
+    #[test]
+    fn qa_relay_elects_a_parent_when_measured_upload_is_too_low() {
+        let mut direct = AiTopologyEngine::new();
+        direct.local_cpu = 40.0;
+        direct.local_upload_kbps = 8_000.0;
+        direct.update_peer(peer("v1", 40.0, 8.0, 95.0, 100.0, 0, true));
+        direct.update_peer(peer("v2", 55.0, 8.0, 95.0, 100.0, 0, true));
+        let flat = direct.compute_plan(1, true, "host", true, 0);
+        assert!(flat.primary_relay_id.is_none());
+        assert_eq!(flat.host_desktop_streams, 2);
+
+        let mut engine = AiTopologyEngine::new();
+        engine.qa_relay = true;
+        engine.local_cpu = 40.0;
+        engine.local_upload_kbps = 8_000.0;
+        engine.update_peer(peer("v1", 40.0, 8.0, 95.0, 100.0, 0, true));
+        engine.update_peer(peer("v2", 55.0, 8.0, 95.0, 100.0, 0, true));
+        let plan = engine.compute_plan(1, true, "host", true, 0);
+        assert_eq!(plan.viewer_count, 2);
+        assert_eq!(plan.host_desktop_streams, 1);
+        let primary = plan.primary_relay_id.clone().expect("ai-relay");
+        assert_eq!(parent_of(&plan, &primary), Some("host"));
+        let child = plan.hops.iter().find(|hop| hop.peer_id != primary).expect("filho");
+        assert_eq!(child.parent_id, primary);
+        assert_eq!(child.hop, 2);
     }
 
     #[test]
