@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PeerInfo, StreamPreviewSnapshot } from '../lib/types';
 import AvatarFace from './AvatarFace';
+import { HoverHint } from './HoverHint';
 import BotecaoIcon from './BotecaoIcon';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
 import { voicePercentToGain } from '../lib/voiceSettings';
@@ -47,12 +48,18 @@ const POPOVER_GAP = 8;
 const POPOVER_VIEWPORT_EDGE = 8;
 /** Margem extra abaixo da titlebar para o card hover não ser cortado. */
 const POPOVER_MIN_TOP = POPOVER_VIEWPORT_EDGE + 36;
-const SELF_LIVE_CARD_EST_HEIGHT = 340;
+/** Altura estimada do card “minha live” (evita empurrar o topo para baixo no clamp). */
+const SELF_LIVE_CARD_EST_HEIGHT = 288;
+/** Sobe alguns px após centralizar na linha, para o card não “pendurar” abaixo do avatar. */
+const SELF_LIVE_POPOVER_LIFT = 12;
 
-/** Alinha o topo do card com o topo da linha do participante (com piso da titlebar). */
+/** Centraliza o card na linha e sobe um pouco; seta fica no meio do avatar. */
 function selfLiveHoverPopoverTop(anchorRect: DOMRect, cardHeight: number): number {
   if (typeof window === 'undefined') return anchorRect.top;
-  return Math.max(40, Math.min(anchorRect.top, window.innerHeight - cardHeight - 16));
+  const rowCenterY = anchorRect.top + anchorRect.height / 2;
+  const centeredTop = rowCenterY - cardHeight / 2 - SELF_LIVE_POPOVER_LIFT;
+  const maxTop = window.innerHeight - cardHeight - POPOVER_VIEWPORT_EDGE;
+  return Math.max(40, Math.min(centeredTop, maxTop));
 }
 
 function clampHoverPopoverTop(anchorRect: DOMRect, estimatedHeight: number): number {
@@ -162,15 +169,16 @@ function SidebarHeader({
       <span className="font-label-mono text-[11px] uppercase tracking-wider text-on-surface-variant font-semibold truncate">
         {title}
       </span>
-      <button
-        type="button"
-        onClick={onCollapse}
-        className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
-        aria-label={collapseLabel}
-        title={collapseLabel}
-      >
-        <span className="font-label-mono text-[11px] font-bold">{collapseGlyph}</span>
-      </button>
+      <HoverHint hint={collapseLabel}>
+        <button
+          type="button"
+          onClick={onCollapse}
+          className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
+          aria-label={collapseLabel}
+        >
+          <span className="font-label-mono text-[11px] font-bold">{collapseGlyph}</span>
+        </button>
+      </HoverHint>
     </div>
   );
 }
@@ -422,9 +430,7 @@ function SelfLiveHoverPopover({
           aria-hidden
         />
 
-        <p className="text-[12px] font-semibold text-on-surface truncate px-0.5" title={peer.nickname}>
-          {peer.nickname}
-        </p>
+        <p className="text-[12px] font-semibold text-on-surface truncate px-0.5">{peer.nickname}</p>
         {meta ? <p className="text-[10px] font-label-mono text-on-surface-variant -mt-1 px-0.5">{meta}</p> : null}
 
         <HoverPreviewThumb peer={peer} preview={preview} />
@@ -552,7 +558,7 @@ export default function RoomParticipantsSidebar({
           >
             <PersonAvatar peer={peer} showStatusDot={isLive} />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-on-surface truncate flex items-center gap-1">
+              <p className="text-sm font-medium text-on-surface flex items-center gap-1 min-w-0">
                 <span className="truncate">{peer.nickname}</span>
                 <CommsIcons peer={peer} />
               </p>
@@ -599,7 +605,7 @@ export default function RoomParticipantsSidebar({
           >
             <PersonAvatar peer={peer} />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-on-surface truncate flex items-center gap-1" title={peer.nickname}>
+              <p className="text-sm font-medium text-on-surface flex items-center gap-1 min-w-0">
                 <span className="truncate">{peer.nickname}</span>
                 <CommsIcons peer={peer} />
               </p>
@@ -613,7 +619,7 @@ export default function RoomParticipantsSidebar({
       <li key={peer.id} className="flex items-center gap-2.5 py-1.5 px-1">
         <PersonAvatar peer={peer} />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-on-surface truncate flex items-center gap-1" title={peer.nickname}>
+          <p className="text-sm font-medium text-on-surface flex items-center gap-1 min-w-0">
             <span className="truncate">{peer.nickname}</span>
             <CommsIcons peer={peer} />
           </p>
@@ -723,15 +729,16 @@ export default function RoomParticipantsSidebar({
     return (
       <>
         <aside className="shrink-0 w-16 h-full flex flex-col px-3 pt-3 border-r border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
-          <button
-            type="button"
-            onClick={() => onCollapsedChange(false)}
-            className="shrink-0 h-9 flex items-center justify-center text-on-surface-variant hover:text-primary border-b border-[#1f222e] cursor-pointer -mx-3 px-3"
-            aria-label="Expandir lista NA SALA"
-            title="Expandir"
-          >
-            <span className="font-label-mono text-[11px] font-bold">&gt;|</span>
-          </button>
+          <HoverHint hint="Expandir lista NA SALA" className="w-full -mx-3 px-3">
+            <button
+              type="button"
+              onClick={() => onCollapsedChange(false)}
+              className="shrink-0 h-9 w-full flex items-center justify-center text-on-surface-variant hover:text-primary border-b border-[#1f222e] cursor-pointer"
+              aria-label="Expandir lista NA SALA"
+            >
+              <span className="font-label-mono text-[11px] font-bold">&gt;|</span>
+            </button>
+          </HoverHint>
           {!hideRoomCode && roomCode && (
             <div className="shrink-0 flex justify-center py-2 border-b border-[#1f222e] -mx-3 px-3">
               <RoomCodeCopyButton roomCode={roomCode} compact />

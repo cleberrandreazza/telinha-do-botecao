@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Activity } from 'lucide-react';
 import type { PeerInfo } from '../lib/types';
 import AvatarFace from './AvatarFace';
+import { HoverHint } from './HoverHint';
 
 interface RoomMeetDockProps {
   isSharing: boolean;
@@ -40,7 +41,7 @@ function DockButton({
   danger,
   highlight,
   disabled,
-  title,
+  hint,
   children,
 }: {
   icon?: string;
@@ -50,7 +51,7 @@ function DockButton({
   danger?: boolean;
   highlight?: 'emerald' | 'red';
   disabled?: boolean;
-  title?: string;
+  hint?: string;
   children?: ReactNode;
 }) {
   const highlightClass =
@@ -61,20 +62,22 @@ function DockButton({
         : active
           ? 'bg-surface-container-high border-outline-variant/40 text-primary'
           : 'bg-[#272B33] border-[#333842] text-on-surface hover:bg-[#323844]';
+  const hintText = hint ?? label;
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={label}
-      title={title ?? label}
-      className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border shadow-lg flex items-center justify-center transition-colors focus-visible:ring-2 focus-visible:ring-primary/60 disabled:cursor-not-allowed disabled:opacity-40 ${highlightClass} ${
-        disabled ? '' : 'cursor-pointer'
-      }`}
-    >
-      {children}
-      {icon && <span className="material-symbols-outlined text-[22px]">{icon}</span>}
-    </button>
+    <HoverHint hint={hintText} className="shrink-0" hideHint={!hintText}>
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={label}
+        className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border shadow-lg flex items-center justify-center transition-colors focus-visible:ring-2 focus-visible:ring-primary/60 disabled:cursor-not-allowed disabled:opacity-40 ${highlightClass} ${
+          disabled ? '' : 'cursor-pointer'
+        }`}
+      >
+        {children}
+        {icon && <span className="material-symbols-outlined text-[22px]">{icon}</span>}
+      </button>
+    </HoverHint>
   );
 }
 
@@ -107,7 +110,7 @@ export default function RoomMeetDock({
 }: RoomMeetDockProps) {
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-center px-3">
-      <div className="pointer-events-auto flex items-center gap-2 sm:gap-2.5 px-2 py-2 rounded-full bg-[#111318]/80 backdrop-blur-xl border border-[#272a37] shadow-2xl">
+      <div className="pointer-events-auto flex items-center gap-2 overflow-visible sm:gap-2.5 px-2 py-2 rounded-full bg-[#111318]/80 backdrop-blur-xl border border-[#272a37] shadow-2xl">
         {isSharing ? (
           <>
             {streamAudienceViewers && (
@@ -121,7 +124,7 @@ export default function RoomMeetDock({
                 icon="tab_unselected"
                 label="Trocar janela ou tela"
                 onClick={onSwitchCapture}
-                title="Trocar janela ou tela"
+                hint="Trocar janela ou tela"
               />
             )}
             {onToggleSelfPip && (
@@ -130,7 +133,7 @@ export default function RoomMeetDock({
                 label="Prévia da minha transmissão"
                 onClick={onToggleSelfPip}
                 active={selfPipOpen}
-                title="Prévia da minha transmissão"
+                hint="Prévia da minha transmissão"
               />
             )}
             <DockButton
@@ -146,7 +149,7 @@ export default function RoomMeetDock({
             label="Compartilhar Tela"
             onClick={() => onStartSharing()}
             disabled={!canShare}
-            title={!canShare ? shareTitle : undefined}
+            hint={!canShare ? shareTitle : undefined}
           />
         )}
         {!isSharing && !canShare && shareTitle && (
@@ -165,7 +168,7 @@ export default function RoomMeetDock({
                   ? 'Ativar microfone'
                   : 'Mutar microfone'
             }
-            title={
+            hint={
               pttEnabled
                 ? 'Push-to-Talk ativo (segure o atalho para falar)'
                 : micMuted
@@ -202,7 +205,7 @@ export default function RoomMeetDock({
         {showDiagnostics && onToggleDiagnostics && (
           <DockButton
             label="Diagnóstico"
-            title="Diagnóstico"
+            hint="Diagnóstico"
             onClick={onToggleDiagnostics}
             active={diagnosticsOpen}
           >
@@ -228,14 +231,39 @@ function DockStreamAudience({
   sharerName: string;
 }) {
   const count = viewers.length;
-  const tipId = `dock-audience-${sharerName.replace(/\s/g, '-')}`;
 
   return (
-    <div className="group/dock-audience relative">
+    <HoverHint
+      align="center"
+      className="shrink-0"
+      heading={count === 0 ? 'Ninguém assistindo' : undefined}
+      body={count === 0 ? 'A lista atualiza quando alguém assistir.' : undefined}
+      content={
+        count > 0 ? (
+          <>
+            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
+              Assistindo ({count})
+            </p>
+            <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+              {viewers.map((viewer) => (
+                <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-xs text-on-surface">
+                  <AvatarFace
+                    nickname={viewer.nickname}
+                    avatarUrl={viewer.avatarUrl}
+                    className="h-6 w-6 shrink-0 rounded-full"
+                    initialsClassName="text-[9px] font-bold"
+                  />
+                  <span className="min-w-0 truncate">{viewer.nickname}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : undefined
+      }
+    >
       <button
         type="button"
         className="relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#333842] bg-[#272B33] text-on-surface shadow-lg transition-colors hover:bg-[#323844] focus-visible:ring-2 focus-visible:ring-primary/60 sm:h-12 sm:w-12"
-        aria-describedby={tipId}
         aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a sua transmissão`}
       >
         <span className="material-symbols-outlined text-[22px]" aria-hidden>
@@ -245,41 +273,6 @@ function DockStreamAudience({
           {count > 99 ? '99+' : count}
         </span>
       </button>
-
-      <div
-        id={tipId}
-        role="tooltip"
-        className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max min-w-[160px] max-w-[240px] -translate-x-1/2 rounded-xl border border-[#272a37] bg-[#18191c]/98 px-3 py-2 opacity-0 shadow-2xl backdrop-blur-xl transition-opacity duration-150 group-hover/dock-audience:pointer-events-auto group-hover/dock-audience:opacity-100 group-focus-within/dock-audience:pointer-events-auto group-focus-within/dock-audience:opacity-100"
-      >
-        <span
-          className="pointer-events-none absolute -bottom-[7px] left-1/2 block h-0 w-0 -translate-x-1/2 border-x-[7px] border-x-transparent border-t-[7px] border-t-[#272a37]"
-          aria-hidden
-        />
-        <span
-          className="pointer-events-none absolute -bottom-[6px] left-1/2 block h-0 w-0 -translate-x-1/2 border-x-[6px] border-x-transparent border-t-[6px] border-t-[#18191c]"
-          aria-hidden
-        />
-        <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
-          {count === 0 ? 'Ninguém assistindo' : `Assistindo (${count})`}
-        </p>
-        {count > 0 ? (
-          <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
-            {viewers.map((viewer) => (
-              <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-xs text-on-surface">
-                <AvatarFace
-                  nickname={viewer.nickname}
-                  avatarUrl={viewer.avatarUrl}
-                  className="h-6 w-6 shrink-0 rounded-full"
-                  initialsClassName="text-[9px] font-bold"
-                />
-                <span className="min-w-0 truncate">{viewer.nickname}</span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-[11px] text-on-surface-variant">A lista atualiza quando alguém assistir.</p>
-        )}
-      </div>
-    </div>
+    </HoverHint>
   );
 }

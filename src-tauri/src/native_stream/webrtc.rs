@@ -3835,11 +3835,12 @@ fn synthetic_encode_frames(
     if access_units.is_empty() {
         return Err("fluxo H.264 sintético vazio".into());
     }
+    crate::native_stream::stats::set_encoder("synthetic-qa");
+    report_boot(Ok(()));
     let frame_period = Duration::from_nanos(1_000_000_000 / 30);
     let mut viewer = false;
     let mut index = 0usize;
     let mut rtp_ticks = 0u64;
-    let mut booted = false;
     let mut next_frame = Instant::now();
     loop {
         if STOP.load(Ordering::SeqCst) {
@@ -3881,11 +3882,6 @@ fn synthetic_encode_frames(
         units.push(unit);
         counters.frames.fetch_add(1, Ordering::Relaxed);
         counters.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-        if !booted {
-            booted = true;
-            crate::native_stream::stats::set_encoder("synthetic-qa");
-            report_boot(Ok(()));
-        }
     }
     Ok(())
 }

@@ -90,7 +90,6 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
             key={hit.id}
             type="button"
             disabled={busy}
-            title={hit.title}
             onClick={() => onPickUrl(hit.url)}
             className="w-full h-full rounded-lg overflow-hidden border border-white/10 hover:border-primary/60 bg-black/40 block cursor-pointer disabled:opacity-40 focus:border-primary/60"
           >

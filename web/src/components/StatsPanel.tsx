@@ -22,6 +22,7 @@ import {
   type MetricSample,
   type PlaybackSample,
 } from '../lib/diagnostics/index';
+import { HoverHint } from './HoverHint';
 
 interface StatsPanelProps {
   snapshot: DiagnosticsSnapshot | null;
@@ -131,21 +132,26 @@ export default function StatsPanel({
       style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       className="bg-black/85 backdrop-blur-xl border border-white/10 rounded-xl p-3 shadow-2xl text-[11px] font-label-mono text-[#dbdee1] flex flex-col gap-1.5 min-w-[250px] max-w-[340px] max-h-[min(72vh,580px)] overflow-y-auto"
     >
-      <div
-        onPointerDown={onDragStart}
-        onPointerMove={onDragMove}
-        onPointerUp={onDragEnd}
-        onPointerCancel={onDragEnd}
-        className="flex items-center justify-between gap-3 pb-1 border-b border-white/10 cursor-grab active:cursor-grabbing touch-none select-none"
-        title="Arrastar"
-      >
-        <span className="text-[10px] uppercase tracking-wider text-primary font-bold">Estatísticas</span>
-        <div className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-3 pb-1 border-b border-white/10 touch-none select-none">
+        <HoverHint hint="Arrastar" className="min-w-0 flex-1">
+          <div
+            onPointerDown={onDragStart}
+            onPointerMove={onDragMove}
+            onPointerUp={onDragEnd}
+            onPointerCancel={onDragEnd}
+            className="flex items-center min-h-[28px] cursor-grab active:cursor-grabbing"
+          >
+            <span className="text-[10px] uppercase tracking-wider text-primary font-bold">Estatísticas</span>
+          </div>
+        </HoverHint>
+        <div className="flex items-center gap-1 shrink-0">
           <ToggleButton active={view === 'summary'} onClick={() => setView('summary')}>Resumo</ToggleButton>
           <ToggleButton active={view === 'technical'} onClick={() => setView('technical')}>Técnico</ToggleButton>
-          <button className="text-white/60 hover:text-white cursor-pointer ml-1" onClick={onClose} title="Fechar">
-            <span className="material-symbols-outlined text-[14px]">close</span>
-          </button>
+          <HoverHint hint="Fechar">
+            <button type="button" className="text-white/60 hover:text-white cursor-pointer ml-1" onClick={onClose} aria-label="Fechar">
+              <span className="material-symbols-outlined text-[14px]">close</span>
+            </button>
+          </HoverHint>
         </div>
       </div>
 

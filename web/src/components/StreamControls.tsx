@@ -3,6 +3,7 @@ import type { PeerInfo } from '../lib/types';
 import { gainToPercent, volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
 import { useRelayTopology } from '../lib/relayStatus';
 import AvatarFace from './AvatarFace';
+import { HoverHint } from './HoverHint';
 
 /**
  * Barra inferior do player, no arranjo do YouTube.
@@ -211,21 +212,18 @@ export default function StreamControls({
             <div className="hidden xl:flex shrink-0 items-center gap-1.5 px-2 h-8 rounded-lg bg-black/35 border border-white/10 max-w-[9rem]">
               <span className="w-1.5 h-1.5 rounded-full bg-red-500 motion-safe:animate-pulse shrink-0" aria-hidden />
               <span className="text-[10px] font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
-              <span className="text-[11px] text-white truncate" title={nickname}>
-                {nickname}
-              </span>
+              <span className="text-[11px] text-white truncate">{nickname}</span>
             </div>
           )}
 
           {topology.mode === 'ai-relay' && (
-            <div
-              className="hidden md:flex shrink-0 items-center rounded-lg border border-violet-300/25 bg-violet-500/15 px-2 py-0.5 whitespace-nowrap"
-              title={topology.text}
-            >
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap">
-                Via Nó Relay IA
-              </span>
-            </div>
+            <HoverHint hint={topology.text} className="hidden md:flex shrink-0" placement="top">
+              <div className="flex shrink-0 items-center rounded-lg border border-violet-300/25 bg-violet-500/15 px-2 py-0.5 whitespace-nowrap">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap">
+                  Via Nó Relay IA
+                </span>
+              </div>
+            </HoverHint>
           )}
 
           {audienceViewers && audienceViewers.length > 0 ? (
@@ -241,15 +239,16 @@ export default function StreamControls({
                 onClick={() => onZoomChange(ZOOM_LEVELS[Math.max(0, zoomIndex - 1)])}
                 disabled={zoomIndex === 0}
               />
-              <button
-                type="button"
-                onClick={() => onZoomChange(1)}
-                title="Voltar ao 100%"
-                aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
-                className="inline-flex h-8 min-w-10 shrink-0 items-center justify-center rounded-md px-0.5 font-label-mono text-[11px] font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
-              >
-                {zoomPercent(zoom)}
-              </button>
+              <HoverHint hint="Voltar ao 100%">
+                <button
+                  type="button"
+                  onClick={() => onZoomChange(1)}
+                  aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
+                  className="inline-flex h-8 min-w-10 shrink-0 items-center justify-center rounded-md px-0.5 font-label-mono text-[11px] font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
+                >
+                  {zoomPercent(zoom)}
+                </button>
+              </HoverHint>
               <ControlButton
                 icon="add"
                 title="Aumentar zoom"
@@ -340,35 +339,11 @@ function StreamAudienceStrip({
   className?: string;
 }) {
   const count = viewers.length;
-  const tipId = `audience-tip-${sharerName.replace(/\s/g, '-')}`;
   return (
-    <div className={`group/audience relative ${className}`}>
-        <button
-          type="button"
-          className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-black/35 px-2 text-[11px] font-medium text-white/90 hover:bg-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
-          aria-describedby={tipId}
-          aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a live de ${sharerName}`}
-        >
-          <span className="material-symbols-outlined text-[16px] leading-none" aria-hidden>
-            visibility
-          </span>
-          <span className="font-label-mono tabular-nums">{count}</span>
-          <span className="hidden text-white/65 sm:inline">assistindo</span>
-        </button>
-
-        <div
-          id={tipId}
-          role="tooltip"
-          className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max min-w-[140px] max-w-[220px] -translate-x-1/2 rounded-xl border border-[#272a37] bg-[#18191c]/98 px-3 py-2 opacity-0 shadow-2xl backdrop-blur-xl transition-opacity duration-150 group-hover/audience:pointer-events-auto group-hover/audience:opacity-100 group-focus-within/audience:pointer-events-auto group-focus-within/audience:opacity-100"
-        >
-          <span
-            className="pointer-events-none absolute -bottom-[7px] left-1/2 block h-0 w-0 -translate-x-1/2 border-x-[7px] border-x-transparent border-t-[7px] border-t-[#272a37]"
-            aria-hidden
-          />
-          <span
-            className="pointer-events-none absolute -bottom-[6px] left-1/2 block h-0 w-0 -translate-x-1/2 border-x-[6px] border-x-transparent border-t-[6px] border-t-[#18191c]"
-            aria-hidden
-          />
+    <HoverHint
+      className={className}
+      content={
+        <>
           <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
             Assistindo {count}
           </p>
@@ -385,8 +360,21 @@ function StreamAudienceStrip({
               </li>
             ))}
           </ul>
-        </div>
-    </div>
+        </>
+      }
+    >
+      <button
+        type="button"
+        className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-black/35 px-2 text-[11px] font-medium text-white/90 hover:bg-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+        aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a live de ${sharerName}`}
+      >
+        <span className="material-symbols-outlined text-[16px] leading-none" aria-hidden>
+          visibility
+        </span>
+        <span className="font-label-mono tabular-nums">{count}</span>
+        <span className="hidden text-white/65 sm:inline">assistindo</span>
+      </button>
+    </HoverHint>
   );
 }
 
@@ -410,21 +398,22 @@ function ControlButton({
   large?: boolean;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      className={`${large ? 'h-10 w-10' : 'h-8 w-8'} flex items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent ${
-        danger
-          ? 'text-white/90 hover:bg-white/10 hover:text-white'
-          : active
-            ? 'bg-white/15 text-white'
-            : 'text-white/90 hover:bg-white/10 hover:text-white'
-      }`}
-    >
-      <span className={`material-symbols-outlined ${large ? 'text-[28px]' : 'text-[22px]'}`}>{icon}</span>
-    </button>
+    <HoverHint hint={title} zIndexClass="z-[120]">
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        className={`${large ? 'h-10 w-10' : 'h-8 w-8'} flex items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent ${
+          danger
+            ? 'text-white/90 hover:bg-white/10 hover:text-white'
+            : active
+              ? 'bg-white/15 text-white'
+              : 'text-white/90 hover:bg-white/10 hover:text-white'
+        }`}
+      >
+        <span className={`material-symbols-outlined ${large ? 'text-[28px]' : 'text-[22px]'}`}>{icon}</span>
+      </button>
+    </HoverHint>
   );
 }

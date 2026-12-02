@@ -1516,43 +1516,51 @@ export default function App() {
       void handleStartSharing(streamConfigForShare(request), stream);
       return;
     }
-    nativeActiveRef.current = true;
-    signalRef.current?.send({ type: 'start-sharing' });
-    void invoke('push_native_signal', {
-      message: JSON.stringify({
-        type: 'room-joined',
-        code: roomCode,
-        peerId: myPeerIdRef.current,
-        peers: peersRef.current
-          .filter((p) => p.id !== myPeerIdRef.current)
-          .map((p) => ({
-            id: p.id,
-            nickname: p.nickname,
-            isSharing: p.isSharing === true,
-            isDesktop: p.isDesktop === true,
-          })),
-      }),
-    });
-    for (const id of peerIdsToOffer(peersRef.current, myPeerIdRef.current)) {
-      const peer = peersRef.current.find((item) => item.id === id);
-      void invoke('push_native_signal', {
-        message: JSON.stringify({
-          type: 'stream-requested',
-          from: id,
-          nickname: peer?.nickname ?? '',
-        }),
-      });
-    }
-    setShareNotice(NATIVE_SHARE_LABEL);
+    // Ok do Rust: fecha o seletor na hora, mesmo com banner antigo de list_capture_sources.
+    clearNativePipelineError();
+    setStreamerNotice(null);
     setShareReason(null);
     setShowDesktopPicker(false);
+    nativeActiveRef.current = true;
+    rtcRef.current?.setNativeHost(true);
     setIsSharing(true);
     const nativeFps: StreamFrameRate = request.fpsMode === '30' ? 30 : 60;
     streamFrameRateRef.current = nativeFps;
     setStreamFrameRate(nativeFps);
     setPeers((prev) => prev.map((peer) => peer.id === myPeerId ? { ...peer, isSharing: true } : peer));
+    setShareNotice(NATIVE_SHARE_LABEL);
     if (roomCode) {
       saveRoomSession({ code: roomCode, nickname: nickRef.current || nickname, wasSharing: true, savedAt: Date.now() });
+    }
+    try {
+      signalRef.current?.send({ type: 'start-sharing' });
+      void invoke('push_native_signal', {
+        message: JSON.stringify({
+          type: 'room-joined',
+          code: roomCode,
+          peerId: myPeerIdRef.current,
+          peers: peersRef.current
+            .filter((p) => p.id !== myPeerIdRef.current)
+            .map((p) => ({
+              id: p.id,
+              nickname: p.nickname,
+              isSharing: p.isSharing === true,
+              isDesktop: p.isDesktop === true,
+            })),
+        }),
+      });
+      for (const id of peerIdsToOffer(peersRef.current, myPeerIdRef.current)) {
+        const peer = peersRef.current.find((item) => item.id === id);
+        void invoke('push_native_signal', {
+          message: JSON.stringify({
+            type: 'stream-requested',
+            from: id,
+            nickname: peer?.nickname ?? '',
+          }),
+        });
+      }
+    } catch (cause) {
+      console.warn('[native] transmissão iniciada; falha ao avisar a sala:', cause);
     }
   };
 

@@ -72,6 +72,7 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
     try {
       if (nativeBeta && onNativeStart) {
         await onNativeStart(request);
+        setError(null);
         return;
       }
       const stream = await openNativeCapture(request);

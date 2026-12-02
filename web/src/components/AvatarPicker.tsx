@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { colorFromString, encodeAvatarFromFile, getInitials } from '../lib/profile';
+import { HoverHint } from './HoverHint';
 
 interface AvatarPickerProps {
   nickname: string;
@@ -50,13 +51,13 @@ export default function AvatarPicker({
 
   return (
     <div className={`relative inline-flex flex-col items-center gap-2 ${className}`.trim()}>
-      <button
-        type="button"
-        onClick={pickFile}
-        disabled={busy}
-        title={title}
-        className={`${sizeClass} rounded-full overflow-hidden ring-2 ring-white/10 shadow-lg relative group cursor-pointer disabled:opacity-60`}
-      >
+      <HoverHint hint={title}>
+        <button
+          type="button"
+          onClick={pickFile}
+          disabled={busy}
+          className={`${sizeClass} rounded-full overflow-hidden ring-2 ring-white/10 shadow-lg relative group cursor-pointer disabled:opacity-60`}
+        >
         {avatarUrl ? (
           <img src={avatarUrl} alt="" className="w-full h-full object-cover" draggable={false} />
         ) : (
@@ -70,7 +71,8 @@ export default function AvatarPicker({
         <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
           <span className="material-symbols-outlined text-white text-[22px]">photo_camera</span>
         </span>
-      </button>
+        </button>
+      </HoverHint>
       <form className="sr-only" aria-hidden>
         <input ref={inputRef} type="file" accept="image/*" onChange={onFile} />
       </form>

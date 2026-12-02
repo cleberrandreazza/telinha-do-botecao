@@ -308,13 +308,8 @@ async function startNativeShare(page) {
     // layout alternativo ou VM sem checkbox visível
   }
   await page.getByRole('button', { name: 'Transmitir agora' }).click();
-  const deadline = Date.now() + LIVE_WAIT_MS;
-  while (Date.now() < deadline) {
-    const live = await page.evaluate(() => document.body?.innerText?.includes('AO VIVO') ?? false);
-    if (live) return;
-    await sleep(1000);
-  }
-  throw new Error('Host não ficou AO VIVO a tempo.');
+  // Banner antigo de list_capture_sources não invalida o Ok de start_native_transmission.
+  await page.getByText('AO VIVO').first().waitFor({ state: 'visible', timeout: LIVE_WAIT_MS });
 }
 
 async function joinExistingRoom(page, nickname, roomCode) {
@@ -454,7 +449,8 @@ async function connectProfiles(profiles, sessions, savedByRole, closeLoggers) {
     sessions[profile.id] = { browser, page };
     watchDownloads(page, savedByRole[profile.id]);
     closeLoggers.push(attachPageLogs(page, join(reportsDir, profile.log)));
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'networkidle' });
+    await sleep(500);
   }
 }
 

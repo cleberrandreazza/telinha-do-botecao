@@ -1,6 +1,7 @@
 import { SOURCE_OPTIONS, sourceLabel, type DisplaySource } from '../lib/sourceSwitch';
 import ResolutionControl, { type StreamResolution } from './ResolutionControl';
 import { FRAMERATES, type StreamFrameRate } from './StreamSettings';
+import { HoverHint } from './HoverHint';
 
 interface StreamerBarProps {
   /** Superfície capturada de verdade ("browser"/"window"/"monitor") ou null. */
@@ -110,22 +111,22 @@ export default function StreamerBar({
               {SOURCE_OPTIONS.map((option) => {
                 const active = option.value === activeSource;
                 return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => onSelectSource(option.value)}
-                    disabled={busy}
-                    aria-label={`Trocar conteúdo: ${option.label}`}
-                    aria-pressed={active}
-                    title={busy ? 'Aplicando a nova fonte…' : option.hint}
-                    className={`py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
-                      active
-                        ? 'bg-primary/10 border-2 border-primary text-primary font-semibold shadow-sm'
-                        : 'bg-surface-container border border-transparent text-on-surface hover:border-outline-variant'
-                    }`}
-                  >
-                    <span className="block text-[13px] font-medium leading-none">{option.label}</span>
-                  </button>
+                  <HoverHint key={option.value} hint={busy ? 'Aplicando a nova fonte…' : option.hint} className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onSelectSource(option.value)}
+                      disabled={busy}
+                      aria-label={`Trocar conteúdo: ${option.label}`}
+                      aria-pressed={active}
+                      className={`w-full py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+                        active
+                          ? 'bg-primary/10 border-2 border-primary text-primary font-semibold shadow-sm'
+                          : 'bg-surface-container border border-transparent text-on-surface hover:border-outline-variant'
+                      }`}
+                    >
+                      <span className="block text-[13px] font-medium leading-none">{option.label}</span>
+                    </button>
+                  </HoverHint>
                 );
               })}
             </div>
@@ -176,29 +177,32 @@ export default function StreamerBar({
             ).map((item) => {
               const active = item.value === frameRate;
               const locked = item.disabled;
+              const frameHint = locked
+                ? '60 FPS ainda não está disponível na transmissão nativa.'
+                : busy
+                  ? 'Aplicando a nova taxa de quadros…'
+                  : `${item.label} — ${item.desc}`;
               return (
-                <button
-                  key={item.value}
-                  type="button"
-                  onClick={() => { if (!locked) onSelectFrameRate(item.value); }}
-                  disabled={busy || locked}
-                  aria-label={`Taxa de quadros ${item.label}`}
-                  title={locked
-                    ? '60 FPS ainda não está disponível na transmissão nativa.'
-                    : busy ? 'Aplicando a nova taxa de quadros…' : `${item.label} — ${item.desc}`}
-                  className={`flex flex-col items-center justify-center py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
-                    active
-                      ? 'bg-primary/10 border-2 border-primary shadow-sm'
-                      : 'bg-surface-container border border-transparent hover:border-outline-variant'
-                  }`}
-                >
-                  <span className={`font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
-                    {item.label}
-                  </span>
-                  <span className={`text-[11px] pt-0.5 ${active ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
-                    {item.desc}
-                  </span>
-                </button>
+                <HoverHint key={item.value} hint={frameHint} className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => { if (!locked) onSelectFrameRate(item.value); }}
+                    disabled={busy || locked}
+                    aria-label={`Taxa de quadros ${item.label}`}
+                    className={`flex w-full flex-col items-center justify-center py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+                      active
+                        ? 'bg-primary/10 border-2 border-primary shadow-sm'
+                        : 'bg-surface-container border border-transparent hover:border-outline-variant'
+                    }`}
+                  >
+                    <span className={`font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
+                      {item.label}
+                    </span>
+                    <span className={`text-[11px] pt-0.5 ${active ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
+                      {item.desc}
+                    </span>
+                  </button>
+                </HoverHint>
               );
             })}
           </div>

@@ -30,7 +30,7 @@ function PersonMark({ nickname, avatarUrl, self = false, large = false, initials
 }) {
   const box = large ? 'w-7 h-7 rounded-full' : 'w-5 h-5 rounded-md';
   return (
-    <span title={nickname}>
+    <span className="inline-flex shrink-0">
       <AvatarFace
         nickname={nickname}
         avatarUrl={avatarUrl}
@@ -324,7 +324,6 @@ export default function ChatPanel({
           onClick={() => onCollapsedChange?.(false)}
           className="relative mt-3 mx-auto w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
           aria-label="Expandir chat"
-          title="Expandir chat"
         >
           <span className="material-symbols-outlined text-[18px]">dock_to_left</span>
           {chatUnread > 0 && (
@@ -376,7 +375,6 @@ export default function ChatPanel({
             type="button"
             onClick={() => onCollapsedChange?.(true)}
             className="w-8 h-8 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
-            title="Recolher chat"
             aria-label="Recolher chat"
           >
             <span className="material-symbols-outlined text-[18px]">dock_to_right</span>
@@ -385,7 +383,6 @@ export default function ChatPanel({
           <button
             onClick={onClose}
             className="w-7 h-7 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
-            title="Fechar o chat"
             aria-label="Fechar o chat"
           >
             <span className="material-symbols-outlined text-[18px]">close</span>
@@ -399,7 +396,7 @@ export default function ChatPanel({
       )}
       {!dockChrome && onNativeStream && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2 border-b border-[#1f222e] shrink-0">
-          <span className="text-[11px] leading-snug text-on-surface-variant" title="Ligada, o seletor transmite pela captura deste app. Desligada, continua o modo atual.">Transmissão nativa (beta)</span>
+          <span className="text-[11px] leading-snug text-on-surface-variant">Transmissão nativa (beta)</span>
           <button
             type="button"
             role="switch"
@@ -441,7 +438,7 @@ export default function ChatPanel({
       )}
       {!dockChrome && showDesktopCta && (
         <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
-          <DesktopDownloadCapsule fullWidth />
+          <DesktopDownloadCapsule fullWidth showHint={false} />
         </div>
       )}
       {!dockChrome && showDesktopStabilityHint && (
@@ -456,7 +453,6 @@ export default function ChatPanel({
             type="button"
             onClick={isSharing ? onStopSharing : onStartSharing}
             disabled={!isSharing && !canShare}
-            title={!isSharing ? shareTitle : undefined}
             className={`w-full px-3 py-2 rounded-xl font-semibold shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 ${
               isSharing
                 ? 'bg-error-container/30 hover:bg-error-container/50 text-error border border-error/30'
@@ -471,7 +467,7 @@ export default function ChatPanel({
 
       {!column && !hideRoomCode && (
         <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
-          <RoomCodeCopyButton roomCode={roomCode} />
+          <RoomCodeCopyButton roomCode={roomCode} showHint={false} />
         </div>
       )}
 
@@ -543,7 +539,6 @@ export default function ChatPanel({
                           {message.pending && (
                             <span
                               className="material-symbols-outlined text-[12px] text-outline shrink-0"
-                              title="Enviando…"
                               aria-label="Enviando"
                             >
                               schedule
@@ -567,7 +562,6 @@ export default function ChatPanel({
                           {message.pending && (
                             <span
                               className="material-symbols-outlined text-[12px] text-outline shrink-0"
-                              title="Enviando…"
                               aria-label="Enviando"
                             >
                               schedule
@@ -736,7 +730,6 @@ export default function ChatPanel({
                   setAttachMenuOpen((open) => !open);
                 }}
                 disabled={attachBusy}
-                title="Anexar"
                 aria-label="Anexar"
                 aria-expanded={attachMenuOpen}
                 aria-haspopup="menu"
@@ -764,7 +757,6 @@ export default function ChatPanel({
             <button
               onClick={submit}
               disabled={!trimmed || cooldown || attachBusy}
-              title="Enviar"
               aria-label="Enviar mensagem"
               className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center bg-transparent text-primary hover:bg-primary/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer border-0"
             >
