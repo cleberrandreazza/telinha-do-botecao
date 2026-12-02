@@ -10,6 +10,8 @@ import {
   type PlaybackSample,
 } from '../lib/diagnostics/index';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
+import { playbackNotPresented, playbackPresented, playbackRepair } from '../lib/playbackStall';
+import { assignElementStream, presentUnmutedVideo, receiverHasPicture, shouldWaitForUnmute } from '../lib/receiverStream';
 
 interface StreamTileProps {
   /** Stream de vídeo mostrada neste tile. */
@@ -82,6 +84,7 @@ export default function StreamTile({
   const [internalZoom, setInternalZoom] = useState(1);
   const [showStats, setShowStats] = useState(false);
   const [tileFullscreen, setTileFullscreen] = useState(false);
+  const [pictureWarn, setPictureWarn] = useState(false);
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
   const [livePlayback, setLivePlayback] = useState<PlaybackSample | null>(null);
   const [liveAudio, setLiveAudio] = useState<AudioPlaybackReport | null>(null);
@@ -94,7 +97,6 @@ export default function StreamTile({
   const pushPlaybackRef = useRef(pushPlayback);
   const pushAudioRef = useRef(pushAudioPlayback);
   const exportRef = useRef(onExportDiagnostics);
-  const clickTimer = useRef<number | null>(null);
   const gestureRef = useRef({ x: 0, y: 0, moved: false });
   showStatsRef.current = showStats;
   subscribeRef.current = subscribeStats;
@@ -143,12 +145,102 @@ export default function StreamTile({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (video.srcObject !== stream) video.srcObject = stream;
+    const liveVideo = stream.getVideoTracks().find((track) => track.readyState === 'live') ?? null;
+    const assigned = { ids: [] as string[] };
+    const bindTracks = () => {
+      if (shouldWaitForUnmute(liveVideo, video.srcObject === stream)) return false;
+      return assignElementStream(video, stream, assigned, (tracks) => new MediaStream(tracks));
+    };
+    const syncAssigned = () => {
+      assigned.ids = stream.getTracks().map((track) => track.id).sort();
+    };
+    bindTracks();
     const play = () => playVideo(video);
-    play();
-    video.addEventListener('loadedmetadata', play);
-    return () => video.removeEventListener('loadedmetadata', play);
+    if (!shouldWaitForUnmute(liveVideo, video.srcObject === stream)) play();
+    const onLoadedMetadata = () => play();
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
+    video.addEventListener('playing', onLoadedMetadata);
+    const onTrackChange = () => {
+      if (bindTracks()) play();
+      else play();
+    };
+    const onUnmute = () => {
+      if (presentUnmutedVideo(video, stream, (tracks) => new MediaStream(tracks))) {
+        syncAssigned();
+        play();
+      } else if (bindTracks()) {
+        play();
+      } else if (video.readyState > 0) {
+        play();
+      }
+    };
+    stream.addEventListener('addtrack', onTrackChange);
+    stream.addEventListener('removetrack', onTrackChange);
+    for (const track of stream.getVideoTracks()) track.addEventListener('unmute', onUnmute);
+    return () => {
+      video.removeEventListener('loadedmetadata', onLoadedMetadata);
+      video.removeEventListener('playing', onLoadedMetadata);
+      stream.removeEventListener('addtrack', onTrackChange);
+      stream.removeEventListener('removetrack', onTrackChange);
+      for (const track of stream.getVideoTracks()) track.removeEventListener('unmute', onUnmute);
+    };
   }, [stream]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    let attempts = 0;
+    let previousTime = video.currentTime;
+    let decoded = 0;
+    let presented: number | null = null;
+    let connection: string | null = null;
+    const unsubscribe = subscribeStats?.((snapshot) => {
+      connection = snapshot.sample.connectionState;
+      decoded = snapshot.sample.inbound?.decodedFps ?? 0;
+      presented = snapshot.sample.playback?.presentedFps ?? null;
+    });
+    const timer = window.setInterval(() => {
+      const current = video.currentTime;
+      const probe = {
+        connectionState: connection,
+        decodedFps: decoded,
+        presentedFps: presented,
+        currentTime: current,
+        previousCurrentTime: previousTime,
+        readyState: video.readyState,
+        videoWidth: video.videoWidth,
+        paused: pausedRef.current || video.paused,
+        liveVideo: stream.getVideoTracks().some((track) => track.readyState === 'live'),
+      };
+      previousTime = current;
+      const stuck = playbackNotPresented(probe);
+      if ((decoded ?? 0) > 0) {
+        setPictureWarn(false);
+      }
+      if (!stuck) {
+        if (playbackPresented(probe) || receiverHasPicture({
+          videoWidth: video.videoWidth,
+          readyState: video.readyState,
+          framePresented: presented != null && presented > 0,
+        })) {
+          setPictureWarn(false);
+          attempts = 0;
+        }
+        return;
+      }
+      const action = playbackRepair(attempts);
+      attempts += 1;
+      if (action === 'rebind') {
+        if (video.readyState > 0 && video.paused && !pausedRef.current) void video.play().catch(() => {});
+        return;
+      }
+      setPictureWarn(true);
+    }, 2500);
+    return () => {
+      unsubscribe?.();
+      window.clearInterval(timer);
+    };
+  }, [stream, subscribeStats]);
 
   // ── Pausa/reprodução do tile ──
   useEffect(() => {
@@ -227,24 +319,10 @@ export default function StreamTile({
     <div
       ref={containerRef}
       aria-label={`Transmissão de ${nickname}`}
-      onClick={(event) => {
-        const target = event.target as HTMLElement | null;
-        if (target?.closest('button, input, a, select, textarea, [data-player-controls], .player-chrome')) return;
-        if (gestureRef.current.moved || event.detail > 1) return;
-        if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
-        clickTimer.current = window.setTimeout(() => {
-          clickTimer.current = null;
-          onTogglePause();
-        }, 250);
-      }}
       onDoubleClick={(event) => {
         const target = event.target as HTMLElement | null;
         if (target?.closest('button, input, a, select, textarea, [data-player-controls], .player-chrome')) return;
         if (gestureRef.current.moved) return;
-        if (clickTimer.current !== null) {
-          window.clearTimeout(clickTimer.current);
-          clickTimer.current = null;
-        }
         toggleFullscreen();
       }}
       className={`relative rounded-2xl overflow-hidden bg-black border border-[#272a37] shadow-2xl group ${
@@ -269,28 +347,31 @@ export default function StreamTile({
         }}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
+        onClick={(event) => event.preventDefault()}
+        onPlay={() => {
+          if (pausedRef.current) videoRef.current?.pause();
+        }}
+        onPause={() => {
+          const element = videoRef.current;
+          if (!element || element.readyState === 0 || pausedRef.current) return;
+          void element.play().catch(() => {});
+        }}
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${currentZoom})`,
           transformOrigin: 'center center',
           touchAction: currentZoom > 1 ? 'none' : undefined,
           cursor: currentZoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
         }}
-        className={`w-full h-full object-contain bg-black ${
+        className={`${
+          currentZoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
+        } object-contain bg-black ${
           dragging ? '' : 'transition-transform duration-200 ease-out'
         }`}
       />
 
-      {/* Overlay de pausa: quadro congelado + aviso no centro do tile */}
-      {paused && (
-        <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px] flex items-center justify-center z-10 pointer-events-none autohide-ui">
-          <div className="flex flex-col items-center gap-2">
-            <span className="w-14 h-14 rounded-full bg-black/70 flex items-center justify-center">
-              <span className="material-symbols-outlined text-[28px] text-on-surface">play_circle</span>
-            </span>
-            <span className="text-[11px] font-label-mono font-bold text-on-surface uppercase tracking-wider leading-none text-center -mr-[0.05em]">
-              Transmissão Pausada
-            </span>
-          </div>
+      {pictureWarn && (
+        <div className="absolute left-2 right-2 top-2 z-20 rounded-lg bg-black/80 px-2 py-1 text-[11px] text-amber-100">
+          Imagem decodificada, mas não apresentada. Desligue a transmissão nativa para o modo compatível.
         </div>
       )}
 

@@ -1,3 +1,14 @@
+import { offerWithDecodableH264, videoAnswerRecvonly } from './h264Offer';
+import {
+  ensureIceServers,
+  iceServersFromEnv,
+  peerRtcConfiguration,
+  readTurnEnv,
+  shouldHoldIceCandidate,
+  uniqueIceCandidates,
+} from './icePolicy';
+import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIceStall';
+import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
 import { SignalingClient } from './signaling';
 import { isTauriDesktop } from './utils';
 import {
@@ -21,6 +32,7 @@ import { assertScreenShareSupported, captureFrameRateConstraints, captureVideoCo
 import { asLinkRole, linkKey, oppositeRole, parseLinkKey, type LinkRole } from './links';
 import { describeSwitchError, errorNameOf, replaceTrackOnSenders, type DisplaySource, type TrackSenderLike } from './sourceSwitch';
 import { noteNativeViewers, repeatNativeFrame } from './nativePipeline';
+import { nativeHostIsBroadcasting } from './nativeSharePath';
 import { resolutionScaleDownBy, scalesWithCanvas, SurfaceFramePump } from './windowUpscale';
 import type { ServerMessage, StreamInfo } from './types';
 import {
@@ -58,6 +70,7 @@ import {
   type PreparedShare,
   type ScopeStream,
 } from './diagnostics/index';
+import type { NativeStreamReport } from './diagnostics/export';
 
 /** Com banda, resolução nativa e 30 FPS ficam. Sem banda, o encoder equilibra os dois. */
 const VIDEO_DEGRADATION_PREFERENCE = 'balanced';
@@ -124,28 +137,9 @@ const BITRATE_MAP: Record<string, number> = {
   '480': 2_000_000,
 };
 
-/**
- * Servidores ICE (STUN + TURN gratuito via Open Relay)
- */
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  {
-    urls: 'turn:openrelay.metered.ca:80',
-    username: 'openrelayproject',
-    credential: 'openrelayproject',
-  },
-  {
-    urls: 'turn:openrelay.metered.ca:443',
-    username: 'openrelayproject',
-    credential: 'openrelayproject',
-  },
-  {
-    urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-    username: 'openrelayproject',
-    credential: 'openrelayproject',
-  },
-];
+function peerIceConfig(): RTCConfiguration {
+  return peerRtcConfiguration(iceServersFromEnv(readTurnEnv()));
+}
 
 /** Visão compatível. Campos medidos usam null quando o navegador não expõe o dado. */
 export interface ConnectionStats {
@@ -185,6 +179,14 @@ export class WebRTCManager {
   private signal: SignalingClient;
   /** Conexões indexadas por `papel:peerId` — os dois sentidos coexistem (ver lib/links.ts). */
   private connections = new Map<string, RTCPeerConnection>();
+  /** `disconnected` volta sozinho (tela cheia, troca de rede). Só fecha se permanecer. */
+  private linkDropTimers = new Map<string, number>();
+  /** Candidatos que chegaram antes de `setRemoteDescription`. A chave é `papel:peerId`. */
+  private earlyIce = new Map<string, RTCIceCandidateInit[]>();
+  /** Cópia local só no WebView2: o stream do ontrack não pinta no app. */
+  private syntheticStreams = new Map<string, MediaStream>();
+  /** Stream original do ontrack, reutilizado pelo player no navegador. */
+  private realStreams = new Map<string, MediaStream>();
   private localStream: MediaStream | null = null;
   /** Canvas de janela de aplicativo, ligado só enquanto a altura nativa está abaixo do alvo. Aba não usa. */
   private surfacePump: SurfaceFramePump | null = null;
@@ -192,6 +194,8 @@ export class WebRTCManager {
   /** Descarta um ajuste de escala que ainda estava na fila da fonte anterior. */
   private scaleEpoch = 0;
   private stoppingShare = false;
+  /** O encode nativo usa o socket desta sala. Answer e ICE dessa live não abrem PeerConnection. */
+  private nativeHost = false;
   private currentConfig: StreamConfig = { resolution: '1080', frameRate: 30, audio: true, audioMode: 'source' };
   private myPeerId = '';
   private onStream: OnStreamCallback;
@@ -258,6 +262,9 @@ export class WebRTCManager {
   private relaySeq = 0;
   /** Serializa o IPC do jitter buffer para os quadros saírem na ordem. */
   private relayIpc: Promise<void> = Promise.resolve();
+  private rtcIce: RTCConfiguration | null = null;
+  private readonly receiverStallTimers = new Map<string, number>();
+  private readonly receiverStallAnnounced = new Set<string>();
 
   constructor(
     signal: SignalingClient,
@@ -273,6 +280,10 @@ export class WebRTCManager {
 
   setMyPeerId(id: string) {
     this.myPeerId = id;
+  }
+
+  setNativeHost(active: boolean) {
+    this.nativeHost = active;
   }
 
   startListening() {
@@ -765,8 +776,10 @@ export class WebRTCManager {
     return true;
   }
 
-  requestStream(sharerId: string) {
+  requestStream(sharerId: string): boolean {
+    if (!this.signal.connected) return false;
     this.signal.send({ type: 'request-stream', sharerId });
+    return true;
   }
 
   /**
@@ -797,6 +810,8 @@ export class WebRTCManager {
   private async handleSignalMessage(msg: ServerMessage) {
     switch (msg.type) {
       case 'stream-requested':
+        // A offer da live nativa sai do str0m, no peer-joined, na lista da sala e neste pedido.
+        if (this.nativeHost) break;
         this.timeline.viewerRequested();
         await this.createOfferForViewer(msg.from);
         break;
@@ -819,6 +834,7 @@ export class WebRTCManager {
           if (isTauriDesktop()) await this.acceptRelayAnswer(msg.from, msg.sdp);
           break;
         }
+        if (this.nativeHost) break;
         await this.handleAnswer(msg.from, msg.sdp);
         break;
       case 'ice-candidate':
@@ -826,6 +842,7 @@ export class WebRTCManager {
           if (isTauriDesktop()) await this.addRelayIce(msg.from, msg.candidate);
           break;
         }
+        if (this.nativeHost && msg.linkRole !== 'receiver') break;
         await this.handleIceCandidate(msg.from, msg.candidate, msg.linkRole);
         break;
       case 'peer-telemetry':
@@ -887,11 +904,19 @@ export class WebRTCManager {
    * SHARER: criar PeerConnection + offer para um viewer.
    * O bitrate de vídeo continua só no setParameters. O único ajuste de SDP é o Opus estéreo.
    */
+  private async readyIceConfig(): Promise<RTCConfiguration> {
+    if (this.rtcIce) return this.rtcIce;
+    const servers = await ensureIceServers();
+    this.rtcIce = peerRtcConfiguration(servers);
+    return this.rtcIce;
+  }
+
   private async createOfferForViewer(viewerId: string) {
     if (!this.localStream) return;
     repeatNativeFrame();
 
-    const pc = this.createPeerConnection(viewerId, 'sender');
+    const ice = await this.readyIceConfig();
+    const pc = this.createPeerConnection(viewerId, 'sender', ice);
     const key = linkKey('sender', viewerId);
     if (isTauriDesktop()) this.openRelayChannel(pc, viewerId);
 
@@ -1063,27 +1088,157 @@ export class WebRTCManager {
   }
 
   /**
+   * A faixa que o `<video>` precisa é a que o receptor está usando agora.
+   * No app, o stream que veio no ontrack não pinta. Um MediaStream local,
+   * com essa faixa, pinta.
+   */
+  private publishReceiverVideo(peerId: string, key: string, track: MediaStreamTrack, carried?: MediaStream) {
+    const desktop = isTauriDesktop();
+    const carriedHasTrack = carried != null
+      && carried.getTracks().length > 0
+      && carried.getTracks().some((item) => item.id === track.id);
+    if (!desktop && carried && playerStreamChoice(false, carriedHasTrack, track.muted) === 'event') {
+      this.realStreams.set(key, carried);
+    this.notifiedPeers.add(peerId);
+    console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
+    this.onStream({ peerId, nickname: '', stream: carried });
+      const pc = this.connections.get(key);
+      if (pc) this.armReceiverStallGuard(key, pc, track);
+      return;
+    }
+    const stream = this.syntheticStreams.get(key) ?? new MediaStream();
+    this.syntheticStreams.set(key, stream);
+    try {
+      for (const old of stream.getVideoTracks()) {
+        if (old.id !== track.id) stream.removeTrack(old);
+      }
+      if (!stream.getTracks().some((item) => item.id === track.id)) stream.addTrack(track);
+      for (const audio of carried?.getAudioTracks() ?? []) {
+        if (!stream.getTracks().some((item) => item.id === audio.id)) stream.addTrack(audio);
+      }
+    } catch {
+      if (carried && carried !== stream) this.onStream({ peerId, nickname: '', stream: carried });
+      return;
+    }
+    this.notifiedPeers.add(peerId);
+    console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
+    this.onStream({ peerId, nickname: '', stream });
+    const pc = this.connections.get(key);
+    if (pc) this.armReceiverStallGuard(key, pc, track);
+  }
+
+  private clearReceiverStallGuard(key: string) {
+    const timer = this.receiverStallTimers.get(key);
+    if (timer !== undefined) window.clearTimeout(timer);
+    this.receiverStallTimers.delete(key);
+  }
+
+  private announceReceiverPathBlocked(key: string) {
+    if (this.receiverStallAnnounced.has(key)) return;
+    this.receiverStallAnnounced.add(key);
+    window.dispatchEvent(new CustomEvent('telinha-viewer-error', { detail: P2P_ROUTE_BLOCKED_MESSAGE }));
+    window.dispatchEvent(new CustomEvent('telinha-p2p-blocked'));
+  }
+
+  private armReceiverStallGuard(key: string, pc: RTCPeerConnection, track: MediaStreamTrack) {
+    if (isTauriDesktop()) return;
+    this.clearReceiverStallGuard(key);
+    const release = () => {
+      const ice = pc.iceConnectionState;
+      if (!track.muted && (ice === 'connected' || ice === 'completed')) {
+        this.clearReceiverStallGuard(key);
+        track.removeEventListener('unmute', release);
+        pc.removeEventListener('iceconnectionstatechange', onIce);
+      }
+    };
+    const onIce = () => {
+      release();
+      if (pc.iceConnectionState === 'failed') this.announceReceiverPathBlocked(key);
+    };
+    track.addEventListener('unmute', release);
+    pc.addEventListener('iceconnectionstatechange', onIce);
+    const timer = window.setTimeout(() => {
+      this.receiverStallTimers.delete(key);
+      track.removeEventListener('unmute', release);
+      pc.removeEventListener('iceconnectionstatechange', onIce);
+      const ice = pc.iceConnectionState;
+      if (track.muted || ice === 'checking' || ice === 'failed') {
+        this.announceReceiverPathBlocked(key);
+      }
+    }, RECEIVER_PATH_STALL_MS);
+    this.receiverStallTimers.set(key, timer);
+  }
+
+  /**
    * VIEWER: recebi offer, criar answer
    */
   private async handleOffer(fromId: string, sdp: RTCSessionDescriptionInit) {
-    const pc = this.createPeerConnection(fromId, 'receiver');
-    const key = linkKey('receiver', fromId);
+    let pc: RTCPeerConnection | null = null;
+    let answered = false;
+    try {
+      const key = linkKey('receiver', fromId);
+      this.earlyIce.delete(key);
+      this.earlyIce.delete(`any:${fromId}`);
+      const ice = await this.readyIceConfig();
+      pc = this.createPeerConnection(fromId, 'receiver', ice);
+      const decodable = offerWithDecodableH264(
+        sdp.sdp || '',
+        RTCRtpReceiver.getCapabilities('video')?.codecs,
+      );
+      await this.settleSoon(
+        pc.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: decodable })),
+        4000,
+        'a offer não foi aceita',
+      );
+      await this.flushEarlyIce(key);
+      // Não mudar transceiver.direction. No Chrome isso troca a faixa que o
+      // ontrack já entregou: o decoder continua e o <video> fica em readyState 0.
+      // O recvonly vai só no SDP da resposta.
+      const answer = await this.settleSoon(pc.createAnswer(), 4000, 'o navegador não gerou a resposta');
+      if (!answer || !('sdp' in answer)) throw new Error('o navegador não gerou a resposta');
+      const remoteSourceStereo = inspectAudioSdp(pc.remoteDescription?.sdp).fmtp.spropStereo;
+      const localSdp = configureOpusReceiverSdp(answer.sdp || '', remoteSourceStereo === '0' ? false : true);
+      const localAnswer = new RTCSessionDescription({ type: answer.type, sdp: localSdp });
+      // O recvonly sai só para o transmissor. setLocalDescription com essa
+      // direção troca a faixa no Chrome e o elemento não pinta.
+      const remoteAnswer = new RTCSessionDescription({ type: answer.type, sdp: videoAnswerRecvonly(localSdp) });
+      this.signal.send({
+        type: 'answer',
+        to: fromId,
+        sdp: remoteAnswer,
+      });
+      answered = true;
+      const applying = pc.setLocalDescription(localAnswer);
+      applying.catch(() => {});
+      await this.settleSoon(applying, 100);
+      this.noteAudioNegotiation(key, pc);
+    } catch (error) {
+      if (answered) return;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[WebRTC] A offer não abriu o vídeo.', error);
+      window.dispatchEvent(new CustomEvent('telinha-viewer-error', { detail: message }));
+      this.closeLink('receiver', fromId);
+      this.onStreamEnd(fromId);
+    }
+  }
 
-    await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-    this.preferVideoCodecs(pc);
-    const answer = await pc.createAnswer();
-    const remoteSourceStereo = inspectAudioSdp(pc.remoteDescription?.sdp).fmtp.spropStereo;
-    const mungedAnswer = new RTCSessionDescription({
-      type: answer.type,
-      sdp: configureOpusReceiverSdp(answer.sdp || '', remoteSourceStereo === '0' ? false : true),
-    });
-    await pc.setLocalDescription(mungedAnswer);
-    this.noteAudioNegotiation(key, pc);
-
-    this.signal.send({
-      type: 'answer',
-      to: fromId,
-      sdp: pc.localDescription!,
+  /** A promise que não termina no prazo não pode segurar a resposta. */
+  private settleSoon<T>(work: Promise<T>, ms: number, timeoutMessage?: string): Promise<T | void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (timeoutMessage) reject(new Error(timeoutMessage));
+        else resolve();
+      }, ms);
+      work.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
     });
   }
 
@@ -1096,12 +1251,23 @@ export class WebRTCManager {
     if (!pc) return;
     this.timeline.answerReceived(this.monitors.get(key)?.connectionId ?? null);
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    await this.flushEarlyIce(key);
     this.noteAudioNegotiation(key, pc);
 
     // Aplicar depois da resposta remota permite ler de volta os parâmetros negociados.
     await this.configureAudioSenders(pc);
     await this.configureVideoSender(pc, key);
+    this.requestSenderKeyframe(pc);
     if (isTauriDesktop()) void this.syncRelayPath();
+  }
+
+  /** Quem entra no meio da live precisa de um quadro novo, sem reiniciar a captura. */
+  private requestSenderKeyframe(pc: RTCPeerConnection) {
+    for (const sender of pc.getSenders()) {
+      if (sender.track?.kind !== 'video') continue;
+      const keyframe = sender as RTCRtpSender & { generateKeyFrame?: () => Promise<void> };
+      void keyframe.generateKeyFrame?.().catch(() => {});
+    }
   }
 
   /**
@@ -1113,37 +1279,69 @@ export class WebRTCManager {
   private async handleIceCandidate(fromId: string, candidate: RTCIceCandidateInit, linkRole?: LinkRole) {
     const role = asLinkRole(linkRole);
     if (role) {
-      const pc = this.connections.get(linkKey(role, fromId));
-      if (!pc) return;
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(candidate));
-      } catch {
-        // estado já mudou
-      }
+      await this.addOrHoldIce(linkKey(role, fromId), candidate);
       return;
     }
 
+    let matched = false;
     for (const [key, pc] of [...this.connections.entries()]) {
       const parsed = parseLinkKey(key);
       if (!parsed || parsed.peerId !== fromId) continue;
+      matched = true;
+      await this.addOrHoldIce(key, candidate, pc);
+    }
+    if (!matched) this.holdIce(`any:${fromId}`, candidate);
+  }
+
+  private holdIce(key: string, candidate: RTCIceCandidateInit) {
+    const queued = this.earlyIce.get(key) ?? [];
+    queued.push(candidate);
+    this.earlyIce.set(key, queued);
+  }
+
+  private async addOrHoldIce(key: string, candidate: RTCIceCandidateInit, known?: RTCPeerConnection) {
+    const pc = known ?? this.connections.get(key);
+    if (shouldHoldIceCandidate(!!pc, !!pc?.remoteDescription)) {
+      this.holdIce(key, candidate);
+      return;
+    }
+    try {
+      await pc!.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch {
+      // estado já mudou
+    }
+  }
+
+  private async flushEarlyIce(key: string) {
+    const pc = this.connections.get(key);
+    if (!pc?.remoteDescription) return;
+    const peerId = parseLinkKey(key)?.peerId;
+    const queued = uniqueIceCandidates([
+      ...(peerId ? this.earlyIce.get(`any:${peerId}`) ?? [] : []),
+      ...(this.earlyIce.get(key) ?? []),
+    ]);
+    if (!queued.length) return;
+    this.earlyIce.delete(key);
+    if (peerId) this.earlyIce.delete(`any:${peerId}`);
+    for (const candidate of queued) {
       try {
         await pc.addIceCandidate(new RTCIceCandidate(candidate));
       } catch {
-        // estado já mudou
+        // candidato de uma offer anterior
       }
     }
   }
 
-  private createPeerConnection(remotePeerId: string, role: LinkRole): RTCPeerConnection {
+  private createPeerConnection(remotePeerId: string, role: LinkRole, ice: RTCConfiguration): RTCPeerConnection {
     const key = linkKey(role, remotePeerId);
     const replaced = this.connections.has(key);
+    const heldIce = this.earlyIce.get(key);
     // Substitui só a conexão do MESMO papel: a do outro sentido continua viva.
     this.closeLinkByKey(key, replaced ? 'replace' : 'leave');
+    if (heldIce?.length) this.earlyIce.set(key, heldIce);
 
     const connectionCreatedAt = this.timeline.clock();
-    const pc = new RTCPeerConnection({
-      iceServers: ICE_SERVERS,
-    });
+    const pc = new RTCPeerConnection(ice);
 
     this.connections.set(key, pc);
     const monitor = new ConnectionMonitor({
@@ -1222,7 +1420,32 @@ export class WebRTCManager {
     };
 
     pc.ontrack = (event) => {
-      const [remoteStream] = event.streams;
+      const eventStream = event.streams[0] ?? null;
+      // str0m sem msid: event.streams vazio — não usar streams[0] vazio no player.
+      const eventStreamHasTrack = eventStream != null
+        && eventStream.getTracks().length > 0
+        && eventStream.getTracks().some((track) => track.id === event.track.id);
+      const choice = playerStreamChoice(isTauriDesktop(), eventStreamHasTrack, event.track.muted);
+      let remoteStream: MediaStream | null = null;
+      if (choice === 'event' && eventStream && eventStreamHasTrack) {
+        remoteStream = eventStream;
+        this.realStreams.set(key, eventStream);
+      } else {
+        remoteStream = this.syntheticStreams.get(key) ?? new MediaStream();
+        this.syntheticStreams.set(key, remoteStream);
+        if (!remoteStream.getTracks().some((track) => track.id === event.track.id)) {
+          remoteStream.addTrack(event.track);
+        }
+        for (const audio of eventStream?.getAudioTracks() ?? []) {
+          if (!remoteStream.getTracks().some((track) => track.id === audio.id)) {
+            try {
+              remoteStream.addTrack(audio);
+            } catch {
+              // stream remoto não aceita faixa emprestada
+            }
+          }
+        }
+      }
       if (remoteStream) {
         const updateRemoteAudio = () => {
           this.remoteAudioTracks.set(key, remoteStream.getAudioTracks().length);
@@ -1235,6 +1458,16 @@ export class WebRTCManager {
         }
         if (event.track.kind === 'video') this.timeline.firstVideo(monitor.connectionId);
         if (event.track.kind === 'audio') {
+          const shown = this.syntheticStreams.get(key);
+          if (shown && !shown.getTracks().some((item) => item.id === event.track.id)) {
+            try {
+              shown.addTrack(event.track);
+            } catch {
+              // o stream remoto continua com o áudio que já trouxe
+            }
+          }
+        }
+        if (event.track.kind === 'audio') {
           monitor.recordEvent({
             category: 'ÁUDIO',
             severity: 'info',
@@ -1246,9 +1479,24 @@ export class WebRTCManager {
             },
           });
         }
-        // Notifica uma vez por peer — e só no papel receiver, que é onde a
-        // live do outro chega. No papel sender nada chega do outro lado.
-        if (role === 'receiver' && !this.notifiedPeers.has(remotePeerId)) {
+        // A faixa muda entra no player na hora: é o sink que faz o Chrome
+        // decodificar e pedir o quadro de quem já estava ao vivo. O unmute
+        // republica o MESMO stream. O loader só sai quando há quadro.
+        if (role === 'receiver' && event.track.kind === 'video') {
+          const publishVideo = () => {
+            if (this.connections.get(key) !== pc) return;
+            if (receiverTrackShouldBind(event.track)) {
+              this.publishReceiverVideo(remotePeerId, key, event.track, remoteStream);
+            }
+          };
+          event.track.addEventListener('unmute', publishVideo);
+          publishVideo();
+        } else if (
+          role === 'receiver'
+          && !this.notifiedPeers.has(remotePeerId)
+          && remoteStream.getVideoTracks().some(receiverTrackShouldBind)
+          && remoteStream.getVideoTracks().every(receiverTrackCanPlay)
+        ) {
           this.notifiedPeers.add(remotePeerId);
           this.onStream({
             peerId: remotePeerId,
@@ -1288,10 +1536,17 @@ export class WebRTCManager {
     pc.onconnectionstatechange = () => {
       if (this.connections.get(key) !== pc) return;
       console.log(`[WebRTC] Connection state (${key}): ${pc.connectionState}`);
-      if (pc.connectionState === 'connected') monitor.markConnected();
-      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+      if (pc.connectionState === 'connected') {
+        monitor.markConnected();
+        this.cancelLinkDrop(key);
+      } else if (pc.connectionState === 'connecting') {
+        this.cancelLinkDrop(key);
+      } else if (pc.connectionState === 'failed') {
+        this.cancelLinkDrop(key);
         this.closeLink(role, remotePeerId, 'failed');
         this.onStreamEnd(remotePeerId);
+      } else if (pc.connectionState === 'disconnected') {
+        this.armLinkDrop(key, role, remotePeerId);
       }
     };
 
@@ -1369,7 +1624,7 @@ export class WebRTCManager {
   }
 
   /** Um arquivo com as conexões de envio abertas e as que já fecharam. Sem espectador, `connections` fica vazio. */
-  downloadSenderDiagnostics() {
+  downloadSenderDiagnostics(nativeStream: NativeStreamReport | null = null) {
     const connections = [];
     for (const monitor of this.monitors.values()) {
       if (monitor.role !== 'sender' || monitor.isStopped) continue;
@@ -1379,6 +1634,7 @@ export class WebRTCManager {
       sessionId: this.sessionId,
       connections,
       closedConnections: this.closedSenders,
+      nativeStream,
     });
     triggerJsonDownload(reportFilename('sender', 'sessao'), envelope);
   }
@@ -1709,6 +1965,28 @@ export class WebRTCManager {
     return true;
   }
 
+  /** Uma queda curta não encerra. Tela cheia e o celular trocam o estado para `disconnected` e voltam. */
+  private armLinkDrop(key: string, role: LinkRole, peerId: string) {
+    if (this.linkDropTimers.has(key)) return;
+    const timer = window.setTimeout(() => {
+      this.linkDropTimers.delete(key);
+      const pc = this.connections.get(key);
+      if (!pc) return;
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        this.closeLink(role, peerId, 'failed');
+        this.onStreamEnd(peerId);
+      }
+    }, 8000);
+    this.linkDropTimers.set(key, timer);
+  }
+
+  private cancelLinkDrop(key: string) {
+    const timer = this.linkDropTimers.get(key);
+    if (timer === undefined) return;
+    window.clearTimeout(timer);
+    this.linkDropTimers.delete(key);
+  }
+
   /** Fecha a conexão de um papel específico (`sender` ou `receiver`). */
   private closeLink(role: LinkRole, peerId: string, cause: LinkCloseCause = 'leave') {
     this.closeLinkByKey(linkKey(role, peerId), cause);
@@ -1721,6 +1999,12 @@ export class WebRTCManager {
   }
 
   private closeLinkByKey(key: string, cause: LinkCloseCause = 'leave') {
+    this.clearReceiverStallGuard(key);
+    this.receiverStallAnnounced.delete(key);
+    this.cancelLinkDrop(key);
+    this.earlyIce.delete(key);
+    this.syntheticStreams.delete(key);
+    this.realStreams.delete(key);
     const parsed = parseLinkKey(key);
     const monitor = this.monitors.get(key);
     const pc = this.connections.get(key);
@@ -2107,7 +2391,7 @@ export class WebRTCManager {
         cpuPercent: load.cpuPercent,
         activeChildren: Math.min(2, this.fanoutPcs.size),
         isDesktop: true,
-        isCurrentlyBroadcasting: this.localStream != null,
+        isCurrentlyBroadcasting: nativeHostIsBroadcasting(this.nativeHost, this.localStream != null),
         activeRelayedStreams: this.relayedStreamCount(),
       });
     }
@@ -2434,30 +2718,33 @@ export class WebRTCManager {
   }
 
   private openFanout(childId: string) {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    this.fanoutPcs.set(childId, pc);
-    this.openRelayChannel(pc, childId);
-    pc.onicecandidate = (event) => {
-      if (!event.candidate) return;
-      this.signal.send({
-        type: 'ice-candidate',
-        to: childId,
-        candidate: event.candidate.toJSON(),
-        linkRole: 'relay',
+    void this.readyIceConfig().then((ice) => {
+      const pc = new RTCPeerConnection(ice);
+      this.fanoutPcs.set(childId, pc);
+      this.openRelayChannel(pc, childId);
+      pc.onicecandidate = (event) => {
+        if (!event.candidate) return;
+        this.signal.send({
+          type: 'ice-candidate',
+          to: childId,
+          candidate: event.candidate.toJSON(),
+          linkRole: 'relay',
+        });
+      };
+      void pc.createOffer().then(async (offer) => {
+        await pc.setLocalDescription(offer);
+        if (!pc.localDescription) return;
+        this.signal.send({ type: 'offer', to: childId, sdp: pc.localDescription, purpose: 'relay-fanout' });
+      }).catch(() => {
+        this.closeFanout(childId);
       });
-    };
-    void pc.createOffer().then(async (offer) => {
-      await pc.setLocalDescription(offer);
-      if (!pc.localDescription) return;
-      this.signal.send({ type: 'offer', to: childId, sdp: pc.localDescription, purpose: 'relay-fanout' });
-    }).catch(() => {
-      this.closeFanout(childId);
     });
   }
 
   private async acceptRelayOffer(fromId: string, sdp: RTCSessionDescriptionInit) {
     this.closeFanout(fromId);
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const ice = await this.readyIceConfig();
+    const pc = new RTCPeerConnection(ice);
     this.fanoutPcs.set(fromId, pc);
     pc.ondatachannel = (event) => {
       if (event.channel.label === RELAY_CHANNEL_LABEL) this.bindRelayChannel(fromId, event.channel);

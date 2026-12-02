@@ -5,12 +5,17 @@ import {
   streamConfigForShare,
   type CaptureQuality,
   type CaptureSource,
+  type NativeShareRequest,
 } from '../lib/nativeCapture';
+import { frameRateForNative } from '../lib/nativeSharePath';
 import type { StreamConfig } from '../lib/webrtc';
 
 interface DesktopSourcePickerProps {
   onCancel: () => void;
   onConfirm: (stream: MediaStream, config: StreamConfig) => void;
+  /** Transmissão nativa (beta): a janela ou tela vai para o módulo em Rust. */
+  nativeBeta?: boolean;
+  onNativeStart?: (request: NativeShareRequest) => Promise<void>;
 }
 
 const QUALITIES: { value: CaptureQuality; label: string }[] = [
@@ -19,7 +24,7 @@ const QUALITIES: { value: CaptureQuality; label: string }[] = [
   { value: 'native', label: 'Nativa' },
 ];
 
-export default function DesktopSourcePicker({ onCancel, onConfirm }: DesktopSourcePickerProps) {
+export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = false, onNativeStart }: DesktopSourcePickerProps) {
   const [tab, setTab] = useState<'window' | 'monitor'>('window');
   const [sources, setSources] = useState<CaptureSource[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -59,10 +64,14 @@ export default function DesktopSourcePicker({ onCancel, onConfirm }: DesktopSour
       sourceId: selected.id,
       kind: selected.kind,
       quality,
-      fps,
+      fps: frameRateForNative(nativeBeta, fps),
       captureAudio,
     };
     try {
+      if (nativeBeta && onNativeStart) {
+        await onNativeStart(request);
+        return;
+      }
       const stream = await openNativeCapture(request);
       onConfirm(stream, streamConfigForShare(request));
     } catch (cause) {
@@ -84,7 +93,11 @@ export default function DesktopSourcePicker({ onCancel, onConfirm }: DesktopSour
             <h2 id="desktop-source-title" className="font-sans text-base font-semibold text-white">
               Compartilhar tela
             </h2>
-            <p className="font-body text-xs text-white/50">Escolha uma janela ou uma tela do computador</p>
+            <p className="font-body text-xs text-white/50">
+              {nativeBeta
+                ? 'Transmissão nativa. Uma janela leva só o som daquele programa; uma tela leva o som do Windows.'
+                : 'Escolha uma janela ou uma tela do computador'}
+            </p>
           </div>
           <button
             type="button"
@@ -166,18 +179,35 @@ export default function DesktopSourcePicker({ onCancel, onConfirm }: DesktopSour
         </div>
 
         <div className="flex flex-wrap items-center gap-3 border-t border-white/10 bg-[#0f1419] px-4 py-3">
-          <Segmented
-            label="Qualidade"
-            value={quality}
-            options={QUALITIES}
-            onChange={setQuality}
-          />
-          <Segmented
-            label="FPS"
-            value={String(fps)}
-            options={[{ value: '30', label: '30' }, { value: '60', label: '60' }]}
-            onChange={(value) => setFps(value === '60' ? 60 : 30)}
-          />
+          {nativeBeta ? (
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-white/45">30 FPS pelo app</span>
+              <button
+                type="button"
+                disabled
+                aria-label="Taxa de quadros 60 FPS"
+                title="60 FPS ainda não está disponível na transmissão nativa."
+                className="cursor-not-allowed rounded-md px-2.5 py-1 text-xs font-medium text-white/35"
+              >
+                60 FPS
+              </button>
+            </div>
+          ) : (
+            <>
+              <Segmented
+                label="Qualidade"
+                value={quality}
+                options={QUALITIES}
+                onChange={setQuality}
+              />
+              <Segmented
+                label="FPS"
+                value={String(fps)}
+                options={[{ value: '30', label: '30' }, { value: '60', label: '60' }]}
+                onChange={(value) => setFps(value === '60' ? 60 : 30)}
+              />
+            </>
+          )}
           <label className="flex items-center gap-2 text-sm text-white/80">
             <input
               type="checkbox"

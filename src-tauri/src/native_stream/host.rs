@@ -1,0 +1,103 @@
+//! Liga o seletor do app à transmissão da sala.
+//!
+//! A thread da sessão fica aqui. `start` só volta quando o encoder abriu, ou com o
+//! erro. `stop` pede o fim e espera a thread sair.
+
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use super::session::{self, RoomShare, STOP};
+use super::webrtc;
+
+static HOST: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+const BOOT_WAIT: Duration = Duration::from_secs(25);
+
+pub fn start(share: RoomShare) -> Result<(), String> {
+    stop();
+    super::stats::clear();
+    STOP.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (tx, rx) = mpsc::channel();
+    webrtc::arm_boot(tx);
+    let handle = thread::Builder::new()
+        .name("native-stream".into())
+        .spawn(move || {
+            if let Err(err) = session::run_in_room(share) {
+                eprintln!("[encode-poc] transmissão nativa: {err}");
+            }
+        })
+        .map_err(|err| format!("thread da transmissão nativa: {err}"))?;
+    *HOST.lock().expect("host") = Some(handle);
+    match rx.recv_timeout(BOOT_WAIT) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => {
+            stop();
+            Err(err)
+        }
+        Err(_) => {
+            stop();
+            Err("A transmissão nativa não entrou na sala a tempo.".into())
+        }
+    }
+}
+
+pub fn stop() {
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    let handle = HOST.lock().expect("host").take();
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
+    super::stats::clear();
+}
+
+#[tauri::command]
+pub fn native_stream_stats() -> Option<super::stats::NativeStreamReport> {
+    super::stats::current()
+}
+
+#[tauri::command]
+pub async fn start_native_transmission(
+    app: tauri::AppHandle,
+    source_id: String,
+    kind: String,
+    capture_audio: bool,
+    room_code: String,
+    nickname: String,
+    signal_url: String,
+    password: Option<String>,
+    client_id: Option<String>,
+) -> Result<(), String> {
+    let source_id = source_id
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "Fonte de captura inválida.".to_string())?;
+    let share = RoomShare {
+        kind,
+        source_id,
+        capture_audio,
+        room_code,
+        nickname,
+        password,
+        signal: signal_url,
+        client_id: client_id.unwrap_or_default(),
+    };
+    super::signal::bind_app(app);
+    tauri::async_runtime::spawn_blocking(move || start(share))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+/// Offer, answer e ICE que o socket do app recebeu para o encode.
+#[tauri::command]
+pub fn push_native_signal(message: String) {
+    super::signal::push_app_signal(message);
+}
+
+#[tauri::command]
+pub async fn stop_native_transmission() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(stop)
+        .await
+        .map_err(|err| err.to_string())
+}

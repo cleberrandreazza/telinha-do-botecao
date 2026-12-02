@@ -6,11 +6,17 @@ import { useZoomPan } from '../lib/useZoomPan';
 import {
   PlaybackMonitor,
   resolvePlayback,
-  shouldRebindSrcObject,
   type AudioPlaybackReport,
   type DiagnosticsSnapshot,
   type PlaybackSample,
 } from '../lib/diagnostics/index';
+import { playbackNotPresented, playbackPresented, playbackRepair } from '../lib/playbackStall';
+import { assignElementStream, presentUnmutedVideo, receiverHasPicture, shouldWaitForUnmute } from '../lib/receiverStream';
+import {
+  P2P_ROUTE_BLOCKED_MESSAGE,
+  RECEIVER_PATH_STALL_MS,
+  receiverPathStalled,
+} from '../lib/receiverIceStall';
 
 interface StreamViewerProps {
   stream: MediaStream;
@@ -37,28 +43,42 @@ export default function StreamViewer({
   pushAudioPlayback,
   onExportDiagnostics,
 }: StreamViewerProps) {
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [isPaused, setIsPaused] = useState(false);
+  const isPausedRef = useRef(false);
+  isPausedRef.current = isPaused;
   const [showStats, setShowStats] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [crtState, setCrtState] = useState<'turning-on' | 'on' | 'turning-off' | 'off'>('turning-on');
   const [isLoading, setIsLoading] = useState(true);
+  const [pictureWarn, setPictureWarn] = useState(false);
+  const [p2pBlocked, setP2pBlocked] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [playError, setPlayError] = useState<string | null>(null);
   const [liveAudio, setLiveAudio] = useState<AudioPlaybackReport | null>(null);
   const [zoomIndex, setZoomIndex] = useState(0);
   const minLoaderDone = useRef(false);
   const streamReady = useRef(false);
+  const iceConnectionStateRef = useRef<string | null>(null);
+
+  const setVideoElement = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    if (!node || !stream) return;
+    node.srcObject = stream;
+    void node.play().catch(() => {});
+  }, [stream]);
 
   // ── Attach stream to video ──
   useEffect(() => {
     if (videoRef.current && stream) {
       setIsLoading(true);
+      setP2pBlocked(false);
       minLoaderDone.current = false;
       streamReady.current = false;
 
       const video = videoRef.current;
+      iceConnectionStateRef.current = null;
 
       const tryFinishLoading = () => {
         if (minLoaderDone.current && streamReady.current) {
@@ -70,23 +90,33 @@ export default function StreamViewer({
         streamReady.current = true;
         tryFinishLoading();
       };
+      const markReady = () => {
+        if (receiverHasPicture({ videoWidth: video.videoWidth, readyState: video.readyState })) onPlaying();
+      };
+      const onLoadedMetadata = () => {
+        onPlaying();
+        markReady();
+      };
 
       // Listen BEFORE setting srcObject to catch early events (canvas streams fire instantly)
       video.addEventListener('playing', onPlaying);
+      video.addEventListener('loadedmetadata', onLoadedMetadata);
 
+      const liveVideoTrack = () => stream.getVideoTracks().find((track) => track.readyState === 'live') ?? null;
+      const assigned = { ids: [] as string[] };
       const bindTracks = () => {
-        const nextIds = stream.getTracks().map((track) => track.id);
-        const current = video.srcObject instanceof MediaStream ? video.srcObject : null;
-        const currentIds = current ? current.getTracks().map((track) => track.id) : [];
-        if (shouldRebindSrcObject(currentIds, nextIds)) {
-          video.srcObject = new MediaStream(stream.getTracks());
-        }
+        if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream)) return false;
+        return assignElementStream(video, stream, assigned, (tracks) => new MediaStream(tracks));
+      };
+      const syncAssigned = () => {
+        assigned.ids = stream.getTracks().map((track) => track.id).sort();
       };
       const describePlayError = (err: unknown) => {
         if (err instanceof DOMException || err instanceof Error) return `${err.name}: ${err.message}`;
         return String(err);
       };
       const startPlayback = async () => {
+        if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream)) return;
         bindTracks();
         const level = volumeRef.current;
         const wantSound = level > 0;
@@ -94,15 +124,18 @@ export default function StreamViewer({
         video.muted = !wantSound;
         let audibleError: string | null = null;
         let mutedError: string | null = null;
+        const blockedByPolicy = (err: unknown) => err instanceof DOMException && err.name === 'NotAllowedError';
         try {
           await video.play();
         } catch (err) {
+          if (!blockedByPolicy(err)) return;
           audibleError = describePlayError(err);
           if (wantSound) {
             video.muted = true;
             try {
               await video.play();
             } catch (mutedErr) {
+              if (!blockedByPolicy(mutedErr)) return;
               mutedError = describePlayError(mutedErr);
             }
           }
@@ -120,11 +153,31 @@ export default function StreamViewer({
       };
       let cancelled = false;
       const onTrackChange = () => {
+        for (const track of stream.getVideoTracks()) track.addEventListener('unmute', onUnmute);
         void startPlayback();
       };
       stream.addEventListener('addtrack', onTrackChange);
       stream.addEventListener('removetrack', onTrackChange);
+      const onUnmute = () => {
+        if (presentUnmutedVideo(video, stream, (tracks) => new MediaStream(tracks))) {
+          syncAssigned();
+        } else {
+          bindTracks();
+        }
+        if (video.paused) void video.play().catch(() => {});
+        markReady();
+        onLoadedMetadata();
+      };
+      for (const track of stream.getVideoTracks()) {
+        track.addEventListener('unmute', onUnmute);
+      }
       void startPlayback();
+      const onFrame = () => {
+        if (!cancelled) onPlaying();
+      };
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        video.requestVideoFrameCallback(onFrame);
+      }
 
       // Minimum loader display time (lets CRT animation play)
       const minTimer = setTimeout(() => {
@@ -132,9 +185,31 @@ export default function StreamViewer({
         tryFinishLoading();
       }, 800);
 
+      const stallStarted = performance.now();
+      const showP2pBlocked = () => {
+        setP2pBlocked(true);
+        setIsLoading(false);
+        setPictureWarn(false);
+      };
+      const onP2pBlocked = () => showP2pBlocked();
+      window.addEventListener('telinha-p2p-blocked', onP2pBlocked);
+      const stallTimer = window.setTimeout(() => {
+        const track = liveVideoTrack();
+        const probe = {
+          trackMuted: track?.muted ?? true,
+          iceConnectionState: iceConnectionStateRef.current,
+          hasPicture: receiverHasPicture({
+            videoWidth: video.videoWidth,
+            readyState: video.readyState,
+          }),
+          elapsedMs: performance.now() - stallStarted,
+        };
+        if (receiverPathStalled(probe)) showP2pBlocked();
+      }, RECEIVER_PATH_STALL_MS);
+
       // Fallback: poll for already-playing state (catches edge cases)
       const fallbackCheck = setInterval(() => {
-        if (!video.paused && video.readyState >= 2) {
+        if (!video.paused && receiverHasPicture({ videoWidth: video.videoWidth, readyState: video.readyState })) {
           streamReady.current = true;
           tryFinishLoading();
           clearInterval(fallbackCheck);
@@ -144,13 +219,79 @@ export default function StreamViewer({
       return () => {
         cancelled = true;
         video.removeEventListener('playing', onPlaying);
+        video.removeEventListener('loadedmetadata', onLoadedMetadata);
         stream.removeEventListener('addtrack', onTrackChange);
         stream.removeEventListener('removetrack', onTrackChange);
+        for (const track of stream.getVideoTracks()) {
+          track.removeEventListener('unmute', onUnmute);
+        }
         clearTimeout(minTimer);
+        window.clearTimeout(stallTimer);
+        window.removeEventListener('telinha-p2p-blocked', onP2pBlocked);
         clearInterval(fallbackCheck);
       };
     }
   }, [stream]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    let attempts = 0;
+    let previousTime = video.currentTime;
+    let decoded = 0;
+    let presented: number | null = null;
+    let connection: string | null = null;
+    const unsubscribe = subscribeStats?.((snapshot) => {
+      connection = snapshot.sample.connectionState;
+      iceConnectionStateRef.current = snapshot.sample.iceConnectionState;
+      decoded = snapshot.sample.inbound?.decodedFps ?? 0;
+      presented = snapshot.sample.playback?.presentedFps ?? null;
+    });
+    const timer = window.setInterval(() => {
+      const current = video.currentTime;
+      const probe = {
+        connectionState: connection,
+        decodedFps: decoded,
+        presentedFps: presented,
+        currentTime: current,
+        previousCurrentTime: previousTime,
+        readyState: video.readyState,
+        videoWidth: video.videoWidth,
+        paused: video.paused,
+        liveVideo: stream.getVideoTracks().some((track) => track.readyState === 'live'),
+      };
+      previousTime = current;
+      const stuck = playbackNotPresented(probe);
+      if ((decoded ?? 0) > 0) {
+        streamReady.current = true;
+        setIsLoading(false);
+      }
+      if (!stuck) {
+        if (playbackPresented(probe) || receiverHasPicture({
+          videoWidth: video.videoWidth,
+          readyState: video.readyState,
+          framePresented: presented != null && presented > 0,
+        })) {
+          streamReady.current = true;
+          setIsLoading(false);
+          setPictureWarn(false);
+          attempts = 0;
+        }
+        return;
+      }
+      const action = playbackRepair(attempts);
+      attempts += 1;
+      if (action === 'rebind') {
+        if (video.readyState > 0 && video.paused) void video.play().catch(() => {});
+        return;
+      }
+      setPictureWarn(true);
+    }, 2500);
+    return () => {
+      unsubscribe?.();
+      window.clearInterval(timer);
+    };
+  }, [stream, subscribeStats]);
 
   // ── CRT turn-on animation ──
   useEffect(() => {
@@ -223,14 +364,24 @@ export default function StreamViewer({
 
   // ── Play/Pause ──
   const togglePause = useCallback(() => {
-    if (!videoRef.current) return;
-    if (isPaused) {
-      videoRef.current.play();
-    } else {
-      videoRef.current.pause();
+    const video = videoRef.current;
+    if (!video) return;
+    const next = !isPausedRef.current;
+    isPausedRef.current = next;
+    setIsPaused(next);
+    if (next) video.pause();
+    else void video.play();
+  }, []);
+  const holdPlayback = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (isPausedRef.current) {
+      if (!video.paused) video.pause();
+      return;
     }
-    setIsPaused(!isPaused);
-  }, [isPaused]);
+    if (video.readyState === 0) return;
+    if (video.paused) void video.play().catch(() => {});
+  };
 
   // ── Fullscreen ──
   const toggleFullscreen = useCallback(() => {
@@ -269,7 +420,6 @@ export default function StreamViewer({
   const [chromeHeld, setChromeHeld] = useState(false);
   const idleTimer = useRef<number | null>(null);
   const gestureRef = useRef({ x: 0, y: 0, moved: false });
-  const clickTimer = useRef<number | null>(null);
   const showChrome = !chromeIdle || chromeHeld || isPaused;
 
   const armChrome = useCallback(() => {
@@ -282,7 +432,6 @@ export default function StreamViewer({
     armChrome();
     return () => {
       if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
-      if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
     };
   }, [armChrome]);
 
@@ -296,25 +445,10 @@ export default function StreamViewer({
     if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 6) gesture.moved = true;
     onPointerMove(event);
   };
-  const onStageClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    const target = event.target as HTMLElement | null;
-    if (target?.closest('button, input, a, select, textarea, [data-player-controls], .player-chrome')) return;
-    if (gestureRef.current.moved || dragging || isLoading) return;
-    if (event.detail > 1) return;
-    if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
-    clickTimer.current = window.setTimeout(() => {
-      clickTimer.current = null;
-      togglePause();
-    }, 250);
-  };
   const onStageDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
     if (target?.closest('button, input, a, select, textarea, [data-player-controls], .player-chrome')) return;
     if (gestureRef.current.moved || isLoading) return;
-    if (clickTimer.current !== null) {
-      window.clearTimeout(clickTimer.current);
-      clickTimer.current = null;
-    }
     toggleFullscreen();
   };
 
@@ -414,7 +548,6 @@ export default function StreamViewer({
         setChromeHeld(false);
         if (!isPaused) setChromeIdle(true);
       }}
-      onClick={onStageClick}
       onDoubleClick={onStageDoubleClick}
       aria-label="Player da live assistida"
       className={`relative w-full h-full flex items-center justify-center rounded-2xl overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
@@ -423,26 +556,44 @@ export default function StreamViewer({
     >
       {/* Video — zoom e arrasto são só transform: o container não muda de tamanho */}
       <video
-        ref={videoRef}
+        ref={setVideoElement}
         autoPlay
+        muted
         playsInline
         onPointerDown={onStagePointerDown}
         onPointerMove={onStagePointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
+        onClick={(event) => event.preventDefault()}
+        onPlay={holdPlayback}
+        onPause={holdPlayback}
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           transformOrigin: 'center center',
           touchAction: zoom > 1 ? 'none' : undefined,
           cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
         }}
-        className={`w-full h-full object-contain bg-black rounded-2xl transition-opacity ${
-          dragging ? '' : 'transition-transform duration-200 ease-out'
-        } ${isLoading ? 'opacity-0' : 'opacity-100'}`}
+        className={`${
+          zoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
+        } object-contain bg-black rounded-2xl transition-opacity ${
+          isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
+        } ${dragging ? '' : 'transition-transform duration-200 ease-out'}`}
       />
 
+      {pictureWarn && (
+        <div className="absolute left-3 right-3 top-3 z-30 rounded-xl border border-amber-400/40 bg-black/80 px-3 py-2 text-sm text-amber-100">
+          A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Desligue “Transmissão nativa (beta)” para voltar ao modo compatível.
+        </div>
+      )}
+
+      {p2pBlocked && (
+        <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-sm text-amber-100 text-center shadow-2xl">
+          {P2P_ROUTE_BLOCKED_MESSAGE}
+        </div>
+      )}
+
       {/* Loading State — CRT TV with loading effect */}
-      {isLoading && (
+      {isLoading && !p2pBlocked && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-black rounded-2xl z-20">
           {/* CRT scanlines full-screen overlay */}
           <div className="absolute inset-0 crt-scanlines pointer-events-none opacity-20 z-10" />
@@ -537,16 +688,6 @@ export default function StreamViewer({
       {/* Analog flash overlay on turn-on */}
       {crtState === 'turning-on' && (
         <div className="analog-flash-overlay absolute inset-0 pointer-events-none rounded-2xl" />
-      )}
-
-      {/* Pause overlay (Stitch: backdrop-blur + styled badge) */}
-      {isPaused && (
-        <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px] z-20 flex flex-col items-center justify-center gap-2 rounded-2xl">
-          <div className="w-14 h-14 rounded-full bg-black/70 border border-white/20 flex items-center justify-center shadow-2xl text-primary">
-            <span className="material-symbols-outlined text-[32px]">pause</span>
-          </div>
-          <span className="font-headline-sm text-sm font-semibold text-white tracking-wide bg-black/60 px-3 py-1 rounded-full border border-white/10">Transmissão Pausada</span>
-        </div>
       )}
 
       {showStats && (

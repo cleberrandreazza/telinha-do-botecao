@@ -101,6 +101,17 @@ interface RoomProps {
   /** Discord elevado e o app ainda sem privilégio. */
   discordAdminRestart?: boolean;
   onHideDiscordActivity?: (hidden: boolean) => void;
+  /** Transmissão nativa (beta), só no app desktop. */
+  nativeStream?: boolean;
+  onNativeStream?: (enabled: boolean) => void;
+  /** Rótulo do caminho de captura, visível na sala. */
+  captureLabel?: string | null;
+  /** Motivo técnico do caminho, só no painel de diagnóstico. */
+  captureReason?: string | null;
+  /** A transmissão atual é o encode nativo. */
+  nativeSharing?: boolean;
+  /** Última leitura do relatório nativo. null antes da primeira. */
+  nativeReport?: import('../lib/diagnostics/export').NativeStreamReport | null;
 }
 
 export default function Room({
@@ -154,6 +165,12 @@ export default function Room({
   discordConnected = false,
   discordAdminRestart = false,
   onHideDiscordActivity,
+  nativeStream = false,
+  onNativeStream,
+  captureLabel = null,
+  captureReason = null,
+  nativeSharing = false,
+  nativeReport = null,
 }: RoomProps) {
   const [mouseInactive, setMouseInactive] = useState(false);
   // A live começa muda: o som só liga quando a pessoa pede.
@@ -179,12 +196,28 @@ export default function Room({
   /** Live pausada por tile (só o quadro/audio daquele tile para). */
   const [tilePaused, setTilePaused] = useState<Record<string, boolean>>({});
 
-  // Chat aberto por padrão no desktop; fechado em telas pequenas.
+  // O chat começa fechado. O botão da sala abre quando a pessoa quiser.
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
-  const [chatOpen, setChatOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-    return window.matchMedia('(min-width: 1024px)').matches;
-  });
+  const [viewerError, setViewerError] = useState<string | null>(null);
+  useEffect(() => {
+    const onError = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail) setViewerError(detail);
+    };
+    window.addEventListener('telinha-viewer-error', onError);
+    return () => window.removeEventListener('telinha-viewer-error', onError);
+  }, []);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [noticeVisible, setNoticeVisible] = useState(false);
+  useEffect(() => {
+    if (!notice) {
+      setNoticeVisible(false);
+      return;
+    }
+    setNoticeVisible(true);
+    const timer = window.setTimeout(() => setNoticeVisible(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   // O App usa isso para contar as mensagens que chegam com o chat fechado.
   useEffect(() => {
@@ -482,7 +515,10 @@ export default function Room({
           onClose={() => setShowSettings(false)}
           showDiscordHide={discordConnected}
           discordAdminRestart={discordAdminRestart}
-          onSave={(settings) => onHideDiscordActivity?.(settings.hideDiscordActivity)}
+          onSave={(settings) => {
+            onHideDiscordActivity?.(settings.hideDiscordActivity);
+            if (desktopCapture) onNativeStream?.(settings.nativeStream);
+          }}
         />
       )}
 
@@ -540,6 +576,7 @@ export default function Room({
                           informative={streamerNoticeInformative}
                           qualityLimited={qualityLimited}
                           desktop={desktopCapture}
+                          nativeLock={nativeStream}
                         />
                       }
                     />
@@ -610,6 +647,13 @@ export default function Room({
                     onExportDiagnostics={activePeerId ? exportActive : undefined}
                   />
                 </>
+              ) : otherSharers > 0 ? (
+                <div className="flex flex-col items-center justify-center gap-3 text-center px-6">
+                  <span className="material-symbols-outlined text-[36px] text-primary">sensors</span>
+                  <p className="text-[15px] font-medium text-on-surface">Conectando à transmissão…</p>
+                  <p className="text-[13px] text-on-surface-variant max-w-sm">A sala já tem alguém compartilhando. O vídeo entra sozinho.</p>
+                  {viewerError && <p className="text-[12px] text-amber-200 max-w-md">{viewerError}</p>}
+                </div>
               ) : (
                 <CrtEmptyState
                   onShare={onStartSharing}
@@ -664,7 +708,17 @@ export default function Room({
           </div>
 
           {/* Aviso da sala (ex.: sessão restaurada após o F5) */}
-          {notice && (
+          {nativeSharing && isSharing && !showPreview && (
+            <button
+              type="button"
+              onClick={() => setShowSenderStats((open) => !open)}
+              className="absolute top-4 left-4 z-30 rounded-xl border border-[#272a37] bg-[#111318]/95 px-3 py-1.5 text-[11px] font-label-mono text-on-surface hover:border-primary/40 hover:text-primary"
+            >
+              Diagnóstico
+            </button>
+          )}
+
+          {noticeVisible && notice && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#111318]/95 backdrop-blur-xl border border-primary/30 shadow-2xl">
               <span className="material-symbols-outlined text-[16px] text-primary shrink-0">check_circle</span>
               <span className="text-[12px] text-on-surface leading-snug">{notice}</span>
@@ -686,6 +740,9 @@ export default function Room({
                 selectedConnectionId={senderConnectionId ?? null}
                 onSelectConnection={setSenderConnectionId}
                 emptyHint="Nenhum espectador conectado. A codificação só é medida quando existe uma conexão WebRTC."
+                captureLabel={captureLabel}
+                captureReason={captureReason}
+                nativeStream={nativeReport}
               />
             </div>
           )}
@@ -715,6 +772,8 @@ export default function Room({
           onDismissDesktopHint={() => setDesktopHintDismissed(true)}
           hideDiscordActivity={hideDiscordActivity}
           onHideDiscordActivity={discordConnected ? onHideDiscordActivity : undefined}
+          nativeStream={nativeStream}
+          onNativeStream={desktopCapture ? onNativeStream : undefined}
           discordAdminRestart={discordAdminRestart}
         />
       </div>

@@ -1,0 +1,56 @@
+/** A transmissão nativa fica em 30 até a etapa de 60 FPS. */
+export function frameRateForNative(native: boolean, requested: 30 | 60): 30 | 60 {
+  return native ? 30 : requested;
+}
+
+/** O que a pessoa vê. O nome do encoder fica no diagnóstico, não neste rótulo. */
+export const NATIVE_SHARE_LABEL = 'Transmissão nativa ativa';
+export const COMPATIBLE_SHARE_LABEL = 'Modo compatível';
+
+/** O Rust manda este prefixo quando NVENC e Media Foundation não abrem. */
+const COMPATIBLE_PREFIX = 'modo-compativel';
+
+export function isCompatibleFallback(message: string): boolean {
+  return message.toLowerCase().includes(COMPATIBLE_PREFIX);
+}
+
+/** Pedido, entrada, answer e ICE de quem assiste a live nativa. Quem o app assiste, e o relay, ficam no navegador. */
+export function isNativeHostSignal(msg: { type: string; purpose?: string; linkRole?: string }): boolean {
+  if (
+    msg.type === 'stream-requested'
+    || msg.type === 'peer-left'
+    || msg.type === 'peer-joined'
+    || msg.type === 'room-joined'
+  ) return true;
+  if (msg.type === 'answer') return msg.purpose !== 'relay-fanout';
+  if (msg.type === 'ice-candidate') return msg.linkRole !== 'relay' && msg.linkRole !== 'receiver';
+  return false;
+}
+
+/** A live nativa não tem MediaStream local, e mesmo assim a telemetria precisa dizer que está no ar. */
+export function nativeHostIsBroadcasting(nativeHost: boolean, hasLocalStream: boolean): boolean {
+  return nativeHost || hasLocalStream;
+}
+
+/** Peers da sala que ainda não são este app. Cada um recebe uma offer enquanto a captura nativa está ativa. */
+export function peerIdsToOffer(peers: { id: string }[], selfId: string): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const peer of peers) {
+    const id = peer.id.trim();
+    if (!id || id === selfId || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+export function shareErrorText(cause: unknown): string {
+  if (typeof cause === 'string' && cause) return cause;
+  if (cause instanceof Error && cause.message) return cause.message;
+  if (cause && typeof cause === 'object' && 'message' in cause) {
+    const message = (cause as { message?: unknown }).message;
+    if (typeof message === 'string' && message) return message;
+  }
+  return 'Não foi possível iniciar a captura.';
+}

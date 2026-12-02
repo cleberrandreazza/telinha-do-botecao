@@ -38,6 +38,7 @@ import {
   roomNickname,
   roomNoticePayload,
 } from './room-presence.mjs';
+import { encoderFor, readEncoder, relaySpeaker, visibleHost } from './native-host.mjs';
 import { startDiscordBot } from './discord-bot.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
@@ -103,7 +104,7 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
  * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null }} Room
  */
@@ -289,6 +290,15 @@ function removeFromRoom(peer) {
   const from = peer.id;
   const clientId = peer.clientId || null;
   room.peers.delete(peer.id);
+  if (peer.encoder) {
+    const host = peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
+    if (host?.isSharing) {
+      host.isSharing = false;
+      broadcast(room, { type: 'sharing-stopped', peerId: host.id });
+    }
+    if (room.peers.size === 0) scheduleRoomCleanup(room);
+    return;
+  }
   presence.noteLeave(roomCode, key, () => {
     const current = rooms.get(roomCode);
     if (!current) return;
@@ -370,6 +380,8 @@ wss.on('connection', (ws) => {
     isSharing: false,
     isDesktop: false,
     clientType: 'web',
+    encoder: false,
+    encoderHostId: null,
     lastSeen: Date.now(),
     lastChatAt: 0,
     discordUserId: null,
@@ -478,15 +490,25 @@ wss.on('connection', (ws) => {
         assignIdentity(peer, msg, discordProfile);
         applyClientType(ws, peer, msg);
         peer.roomCode = code;
+        peer.encoder = readEncoder(msg);
+        if (peer.encoder) {
+          peer.encoderHostId = visibleHost(room.peers, peer)?.id ?? null;
+        } else if (peer.clientId) {
+          for (const other of room.peers.values()) {
+            if (!other.encoder || other.clientId !== peer.clientId) continue;
+            other.encoderHostId = peer.id;
+            if (other.isSharing) peer.isSharing = true;
+          }
+        }
         room.peers.set(peerId, peer);
-        const arrival = announceArrival(room, peer);
+        const arrival = peer.encoder ? null : announceArrival(room, peer);
         // a sala voltou a ter gente: cancela a remoção pendente (F5)
         cancelRoomCleanup(room);
 
         // envia lista de peers atuais
         const peerList = [];
         for (const p of room.peers.values()) {
-          if (p.id !== peerId) {
+          if (p.id !== peerId && !p.encoder) {
             peerList.push(publicPeer(p));
           }
         }
@@ -508,14 +530,17 @@ wss.on('connection', (ws) => {
           messages: room.history.slice(),
         });
 
-        // notifica os outros
-        broadcast(room, {
-          type: 'peer-joined',
-          peer: announcedPeer(peer),
-        }, peerId);
-        if (arrival) broadcast(room, roomNoticePayload(arrival), peerId);
-
-        console.log(`[sala] ${peer.nickname} entrou em ${code}`);
+        // O encode nativo usa o peer do app. Não entra na lista nem no chat.
+        if (!peer.encoder) {
+          broadcast(room, {
+            type: 'peer-joined',
+            peer: announcedPeer(peer),
+          }, peerId);
+          if (arrival) broadcast(room, roomNoticePayload(arrival), peerId);
+          console.log(`[sala] ${peer.nickname} entrou em ${code}`);
+        } else {
+          console.log(`[sala] encode de ${peer.nickname} ligado a ${peer.encoderHostId || 'ninguém'} em ${code}`);
+        }
         break;
       }
 
@@ -531,7 +556,15 @@ wss.on('connection', (ws) => {
         if (!peer.roomCode) return;
         peer.isSharing = true;
         const room = rooms.get(peer.roomCode);
-        if (room) {
+        if (!room) break;
+        const host = peer.encoder
+          ? room.peers.get(peer.encoderHostId || '') || visibleHost(room.peers, peer)
+          : null;
+        if (host) {
+          peer.encoderHostId = host.id;
+          host.isSharing = true;
+          broadcast(room, { type: 'sharing-started', peerId: host.id, nickname: host.nickname }, peer.id);
+        } else {
           broadcast(room, { type: 'sharing-started', peerId: peer.id, nickname: peer.nickname }, peer.id);
         }
         console.log(`[share] ${peer.nickname} começou a compartilhar em ${peer.roomCode}`);
@@ -542,7 +575,12 @@ wss.on('connection', (ws) => {
         if (!peer.roomCode) return;
         peer.isSharing = false;
         const room = rooms.get(peer.roomCode);
-        if (room) {
+        if (!room) break;
+        const host = peer.encoder && peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
+        if (host) {
+          host.isSharing = false;
+          broadcast(room, { type: 'sharing-stopped', peerId: host.id }, peer.id);
+        } else {
           broadcast(room, { type: 'sharing-stopped', peerId: peer.id }, peer.id);
         }
         break;
@@ -613,8 +651,9 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const target = room.peers.get(msg.to);
         if (!target) return;
+        const dest = encoderFor(room.peers, target.id) || target;
 
-        const relay = { type: msg.type, from: peer.id };
+        const relay = { type: msg.type, from: relaySpeaker(peer) };
         if (msg.sdp) relay.sdp = msg.sdp;
         if (msg.candidate) relay.candidate = msg.candidate;
         // Papel da conexão: 'sender' ou 'receiver' valem; qualquer outro valor
@@ -624,7 +663,7 @@ wss.on('connection', (ws) => {
         if (linkRole) relay.linkRole = linkRole;
         const purpose = relayPurpose(msg.purpose);
         if (purpose) relay.purpose = purpose;
-        send(target.ws, relay);
+        send(dest.ws, relay);
         break;
       }
 
@@ -656,7 +695,8 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const sharer = room.peers.get(msg.sharerId);
         if (!sharer) return;
-        send(sharer.ws, { type: 'stream-requested', from: peer.id, nickname: peer.nickname });
+        const dest = encoderFor(room.peers, sharer.id) || sharer;
+        send(dest.ws, { type: 'stream-requested', from: peer.id, nickname: peer.nickname });
         break;
       }
 

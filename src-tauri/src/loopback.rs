@@ -106,6 +106,15 @@ pub struct AudioPump {
 enum PumpKind {
     Device(cpal::Stream),
     Process(JoinHandle<()>),
+    TimedDevice {
+        stream: cpal::Stream,
+        bridge: JoinHandle<()>,
+    },
+}
+
+enum PcmSink {
+    Samples(SyncSender<Vec<f32>>),
+    Timed(SyncSender<TimedPcm>),
 }
 
 impl AudioPump {
@@ -116,7 +125,40 @@ impl AudioPump {
             PumpKind::Process(thread) => {
                 let _ = thread.join();
             }
+            PumpKind::TimedDevice { stream, bridge } => {
+                drop(stream);
+                let _ = bridge.join();
+            }
         }
+    }
+}
+
+/// Bloco do loopback por processo, com o `pu64QPCPosition` do `GetBuffer`.
+pub struct TimedPcm {
+    pub samples: Vec<f32>,
+    /// 100 ns. `None` quando o WASAPI devolve 0 ou o caminho é o cpal, que não entrega o campo.
+    pub qpc_100ns: Option<i64>,
+}
+
+/// `pu64QPCPosition` já vem em 100 ns. Zero significa que o dispositivo não carimbou.
+pub fn qpc_position_100ns(raw: u64) -> Option<i64> {
+    (raw != 0).then_some(raw as i64)
+}
+
+/// O carimbo do bloco é o do primeiro pacote que produziu amostra. Um pacote seguinte não troca.
+struct BlockStamp {
+    qpc_100ns: Option<i64>,
+}
+
+impl BlockStamp {
+    fn note(&mut self, pending_was_empty: bool, produced: bool, qpc: Option<i64>) {
+        if pending_was_empty && produced {
+            self.qpc_100ns = qpc;
+        }
+    }
+
+    fn take(&mut self) -> Option<i64> {
+        self.qpc_100ns.take()
     }
 }
 
@@ -132,7 +174,12 @@ pub fn start(
             ProcessCapture::IncludeWindow => process_id(window_id),
         };
         let started = match pid {
-            Ok(pid) => spawn_process_loopback(pid, loopback_mode(choice), tx.clone(), Arc::clone(&stop)),
+            Ok(pid) => spawn_process_loopback(
+                pid,
+                loopback_mode(choice),
+                PcmSink::Samples(tx.clone()),
+                Arc::clone(&stop),
+            ),
             Err(err) => Err(err),
         };
         match started {
@@ -151,6 +198,60 @@ pub fn start(
     let stream = start_device_loopback(tx, stop)?;
     Ok(AudioPump {
         kind: PumpKind::Device(stream),
+    })
+}
+
+/// Igual a `start`, mas cada bloco do loopback por processo carrega o QPC do `GetBuffer`.
+/// O fallback do cpal deixa `qpc_100ns` vazio: o cpal não entrega `pu64QPCPosition`.
+pub fn start_timed(
+    kind: &str,
+    window_id: u32,
+    tx: SyncSender<TimedPcm>,
+    stop: Arc<AtomicBool>,
+) -> Result<AudioPump, String> {
+    if let Some(choice) = process_capture(kind, windows_build()) {
+        let pid = match choice {
+            ProcessCapture::ExcludeOwnTree => Ok(std::process::id()),
+            ProcessCapture::IncludeWindow => process_id(window_id),
+        };
+        let started = match pid {
+            Ok(pid) => spawn_process_loopback(
+                pid,
+                loopback_mode(choice),
+                PcmSink::Timed(tx.clone()),
+                Arc::clone(&stop),
+            ),
+            Err(err) => Err(err),
+        };
+        match started {
+            Ok(pump) => return Ok(AudioPump { kind: pump }),
+            Err(err) => {
+                let what = match choice {
+                    ProcessCapture::ExcludeOwnTree => "exclusão do próprio processo",
+                    ProcessCapture::IncludeWindow => "loopback do processo",
+                };
+                eprintln!("[captura] {what} falhou ({err}). Seguindo com o loopback do dispositivo de saída.");
+            }
+        }
+    }
+    let (plain_tx, plain_rx) = std::sync::mpsc::sync_channel(3);
+    let stream = start_device_loopback(plain_tx, Arc::clone(&stop))?;
+    let bridge = std::thread::Builder::new()
+        .name("telinha-audio-qpc".into())
+        .spawn(move || {
+            while let Ok(samples) = plain_rx.recv() {
+                match tx.try_send(TimedPcm {
+                    samples,
+                    qpc_100ns: None,
+                }) {
+                    Ok(()) | Err(TrySendError::Full(_)) => {}
+                    Err(TrySendError::Disconnected(_)) => break,
+                }
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    Ok(AudioPump {
+        kind: PumpKind::TimedDevice { stream, bridge },
     })
 }
 
@@ -180,7 +281,7 @@ pub fn process_id(window_id: u32) -> Result<u32, String> {
 fn spawn_process_loopback(
     pid: u32,
     mode: PROCESS_LOOPBACK_MODE,
-    tx: SyncSender<Vec<f32>>,
+    tx: PcmSink,
     stop: Arc<AtomicBool>,
 ) -> Result<PumpKind, String> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -204,7 +305,7 @@ fn spawn_process_loopback(
 fn run_process_loopback(
     pid: u32,
     mode: PROCESS_LOOPBACK_MODE,
-    tx: SyncSender<Vec<f32>>,
+    tx: PcmSink,
     stop: Arc<AtomicBool>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
@@ -398,36 +499,44 @@ fn mix_ptr(format: &MixFormat) -> *const WAVEFORMATEX {
     format.wave.as_ptr().cast()
 }
 
-fn read_process_audio(opened: ProcessClient, tx: &SyncSender<Vec<f32>>, stop: &AtomicBool) -> Result<(), String> {
+fn read_process_audio(opened: ProcessClient, tx: &PcmSink, stop: &AtomicBool) -> Result<(), String> {
     let mut converter = ToStereo48k::new(opened.format.rate, opened.format.channels);
     let mut pending = Vec::new();
+    let mut stamp = BlockStamp { qpc_100ns: None };
+    let mut missing_qpc = false;
     while !stop.load(Ordering::Relaxed) {
         let mut data = std::ptr::null_mut();
         let mut frames = 0u32;
         let mut flags = 0u32;
+        let mut qpc_raw = 0u64;
         unsafe {
             opened
                 .capture
-                .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc_raw))
                 .map_err(|err| err.to_string())?;
         }
         if frames == 0 {
             std::thread::sleep(Duration::from_millis(5));
             continue;
         }
+        let qpc = qpc_position_100ns(qpc_raw);
+        if qpc.is_none() && !missing_qpc {
+            missing_qpc = true;
+            eprintln!("[captura] o WASAPI devolveu pu64QPCPosition 0; este bloco fica sem carimbo.");
+        }
         let outcome = if frames > MAX_PACKET_FRAMES {
             Err("Pacote de áudio grande demais.".to_string())
         } else if data.is_null() || flags & SILENT != 0 {
             let channels = opened.format.channels.max(1) as usize;
             let silent = vec![0f32; frames as usize * channels];
-            converter.push(&silent, &mut pending);
-            flush_pcm(&mut pending, tx);
+            push_stamped(&mut converter, &silent, &mut pending, &mut stamp, qpc);
+            flush_stamped(&mut pending, &mut stamp, tx);
             Ok(())
         } else {
             match decode_samples(data, frames, &opened.format) {
                 Ok(samples) => {
-                    converter.push(&samples, &mut pending);
-                    flush_pcm(&mut pending, tx);
+                    push_stamped(&mut converter, &samples, &mut pending, &mut stamp, qpc);
+                    flush_stamped(&mut pending, &mut stamp, tx);
                     Ok(())
                 }
                 Err(err) => Err(err),
@@ -440,6 +549,35 @@ fn read_process_audio(opened: ProcessClient, tx: &SyncSender<Vec<f32>>, stop: &A
     }
     unsafe { opened.client.Stop().ok() };
     Ok(())
+}
+
+fn push_stamped(
+    converter: &mut ToStereo48k,
+    input: &[f32],
+    pending: &mut Vec<f32>,
+    stamp: &mut BlockStamp,
+    qpc: Option<i64>,
+) {
+    let was_empty = pending.is_empty();
+    converter.push(input, pending);
+    stamp.note(was_empty, !pending.is_empty(), qpc);
+}
+
+fn flush_stamped(pending: &mut Vec<f32>, stamp: &mut BlockStamp, tx: &PcmSink) {
+    let channels = usize::from(TARGET_CHANNELS);
+    if pending.len() < FLUSH_FRAMES * channels {
+        return;
+    }
+    let samples = std::mem::take(pending);
+    let qpc_100ns = stamp.take();
+    match tx {
+        PcmSink::Samples(tx) => {
+            let _ = tx.try_send(samples);
+        }
+        PcmSink::Timed(tx) => {
+            let _ = tx.try_send(TimedPcm { samples, qpc_100ns });
+        }
+    }
 }
 
 #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
@@ -740,6 +878,22 @@ mod tests {
             loopback_mode(ProcessCapture::IncludeWindow),
             PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
         );
+    }
+
+    #[test]
+    fn wasapi_qpc_zero_is_absent_and_a_value_stays_in_100ns() {
+        assert_eq!(qpc_position_100ns(0), None);
+        assert_eq!(qpc_position_100ns(12_345_000), Some(12_345_000));
+    }
+
+    #[test]
+    fn the_block_keeps_the_qpc_of_the_first_packet() {
+        let mut stamp = BlockStamp { qpc_100ns: None };
+        stamp.note(true, true, Some(1_000));
+        stamp.note(false, true, Some(9_000));
+        assert_eq!(stamp.take(), Some(1_000));
+        stamp.note(true, false, Some(9_000));
+        assert_eq!(stamp.take(), None);
     }
 
     #[test]
