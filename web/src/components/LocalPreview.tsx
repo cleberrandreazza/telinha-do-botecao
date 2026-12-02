@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { isDesktopVisualPaused } from '../lib/desktopVisualPause';
 import { useDesktopVisualPaused } from '../lib/useHeldVisualUpdate';
-import BotecaoIcon from './BotecaoIcon';
 import StreamControls from './StreamControls';
 
 interface LocalPreviewProps {
@@ -91,11 +90,13 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
     const video = videoRef.current;
     if (!video) return;
     if (pausedRef.current) {
-      void video.play().catch(() => {});
+      pausedRef.current = false;
       setPaused(false);
+      void video.play().catch(() => {});
     } else {
-      video.pause();
+      pausedRef.current = true;
       setPaused(true);
+      video.pause();
     }
   };
 
@@ -104,7 +105,7 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
   return (
     <div
       aria-label="Sua transmissão"
-      className={`relative h-full w-full min-h-0 flex flex-col rounded-2xl overflow-hidden bg-black border border-[#272a37] shadow-2xl ${className ?? ''}`}
+      className={`relative h-full w-full min-h-0 flex flex-col overflow-hidden bg-black ${className ?? ''}`}
     >
       <div className="relative flex-1 min-h-0 overflow-hidden bg-black">
         <video
@@ -112,20 +113,16 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
           playsInline
           muted
           className="w-full h-full object-contain bg-black"
+          onClick={(event) => event.preventDefault()}
+          onPlay={() => {
+            if (pausedRef.current || holdPausedRef.current || isDesktopVisualPaused()) videoRef.current?.pause();
+          }}
+          onPause={() => {
+            if (!pausedRef.current && !holdPausedRef.current && !isDesktopVisualPaused()) {
+              void videoRef.current?.play().catch(() => {});
+            }
+          }}
         />
-        {paused && (
-          <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px] flex items-center justify-center z-10 pointer-events-none">
-            <div className="flex flex-col items-center gap-2">
-              <span className="w-14 h-14 rounded-full bg-black/70 flex items-center justify-center">
-                <BotecaoIcon size={28} />
-              </span>
-              <span className="text-[11px] font-label-mono font-bold text-on-surface tracking-wider leading-none text-center -mr-[0.05em]">
-                preview pausado
-              </span>
-            </div>
-          </div>
-        )}
-
         {/* Selo do preview e, logo abaixo, a configuração escolhida. */}
         <div className="absolute top-2 left-2 z-10 flex flex-col items-start gap-1.5 pointer-events-none">
           <div className="h-6 px-2 rounded-lg bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-1.5">

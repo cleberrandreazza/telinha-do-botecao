@@ -7,6 +7,11 @@ export interface PeerInfo {
   isDesktop?: boolean;
   /** Foto pública do Discord. Ausente fora da sala do Discord. */
   avatarUrl?: string;
+  /** Live que este peer está assistindo (espectador), quando conhecida. */
+  watchingSharerId?: string | null;
+  micMuted?: boolean;
+  camOn?: boolean;
+  speaking?: boolean;
 }
 
 export interface PeerTelemetryReport {
@@ -23,12 +28,19 @@ export interface PeerTelemetryReport {
   activeRelayedStreams?: number;
 }
 
+export interface RelayHopReport {
+  peerId: string;
+  parentId: string;
+  hop: number;
+}
+
 export interface RelayPlanReport {
   streamId?: number;
   primaryRelayId: string | null;
   secondaryRelayId: string | null;
   splitEvenOdd: boolean;
   canLocalNodeRelay: boolean;
+  hops?: RelayHopReport[];
 }
 
 export interface RoomState {
@@ -46,6 +58,13 @@ export interface RoomState {
 export type GridMode = 1 | 2 | 4;
 
 // ── Chat ───────────────────────────────────────────────
+export interface ChatFileAttachment {
+  fileId: string;
+  name: string;
+  size: number;
+  mimeType: string;
+}
+
 export interface ChatMessage {
   id: string;
   from: string;
@@ -65,22 +84,39 @@ export interface ChatMessage {
   pending?: boolean;
   /** O eco do servidor não chegou — a mensagem pode ter sido descartada. */
   failed?: boolean;
+  /** Foto embutida (data URL webp/jpeg). */
+  imageDataUrl?: string;
+  /** Metadados de arquivo — bytes via WebRTC ao baixar. */
+  attachment?: ChatFileAttachment;
+  /** Estado local do download P2P (não vem do servidor). */
+  downloadProgress?: number;
+  downloadActive?: boolean;
+  downloadError?: string;
 }
+
+export type ChatOutgoing =
+  | { kind: 'text'; text: string }
+  | { kind: 'image'; text: string; imageDataUrl: string }
+  | { kind: 'file'; text: string; attachment: ChatFileAttachment; file: File };
 
 // ── Signaling messages (client → server) ───────────────
 export type ClientMessage =
   | { type: 'hello'; clientVersion?: string; isDesktop?: boolean; clientType?: 'desktop' | 'web' }
-  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string }
-  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string }
+  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
+  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
+  | { type: 'update-profile'; nickname?: string; avatarUrl?: string | null }
   | { type: 'leave-room' }
   | { type: 'start-sharing' }
   | { type: 'stop-sharing' }
   | { type: 'request-stream'; sharerId: string }
-  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
-  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
+  | { type: 'stop-watching'; sharerId: string }
+  | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
+  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
+  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
-  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay' }
-  | { type: 'chat-message'; text: string; clientId?: string }
+  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
+  | { type: 'comms-state'; micMuted?: boolean; camOn?: boolean; speaking?: boolean }
+  | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'heartbeat' }
   | ({ type: 'peer-telemetry' } & PeerTelemetryReport)
   | ({ type: 'relay-plan' } & RelayPlanReport);
@@ -91,15 +127,20 @@ export type ServerMessage =
   | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string }
   | { type: 'left-room' }
   | { type: 'peer-joined'; peer: PeerInfo }
+  | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }
   | { type: 'sharing-started'; peerId: string; nickname: string }
   | { type: 'sharing-stopped'; peerId: string }
+  | { type: 'stream-preview'; from: string; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'stream-requested'; from: string; nickname: string }
-  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
-  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' }
+  | { type: 'stream-web-limit'; sharerId: string; limit: number; message: string }
+  | { type: 'stop-watching'; from: string }
+  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
+  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
   /** `linkRole` propagado pelo servidor; ausente significa "sem papel definido". */
-  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay' }
-  | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string }
+  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; to?: string; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
+  | { type: 'peer-comms-state'; peerId: string; micMuted: boolean; camOn: boolean; speaking: boolean }
+  | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
   | { type: 'chat-history'; messages: ChatMessage[] }
   | { type: 'error'; message: string; code?: string }
@@ -115,4 +156,12 @@ export interface StreamInfo {
   peerId: string;
   nickname: string;
   stream: MediaStream;
+}
+
+export interface StreamPreviewSnapshot {
+  peerId: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  fps?: number | null;
 }

@@ -38,11 +38,14 @@ import {
   roomNickname,
   roomNoticePayload,
 } from './room-presence.mjs';
+import { encoderFor, readEncoder, relaySpeaker, visibleHost } from './native-host.mjs';
 import { startDiscordBot } from './discord-bot.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { restoreVoiceRoom } from './discord-rooms.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
+import { handleLinkPreviewRequest } from './link-preview.mjs';
+import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
 
 // ── Config ──────────────────────────────────────────────
 const PORT = parseInt(process.env.PORT || '4000', 10);
@@ -78,6 +81,8 @@ const PEER_TTL = 90_000; // 90s sem heartbeat = desconecta
 // para o MESMO código (e com o histórico do chat intacto).
 // O env existe só para o teste de fumaça encurtar a janela.
 const ROOM_EMPTY_GRACE_MS = parseInt(process.env.ROOM_EMPTY_GRACE_MS || '30000', 10);
+/** Espectadores web por live (desktop segue ilimitado / árvore P2P). */
+const MAX_WEB_VIEWERS_PER_STREAM = parseInt(process.env.MAX_WEB_VIEWERS_PER_STREAM || '2', 10);
 
 // ── Chat ────────────────────────────────────────────────
 const CHAT_MAX_LENGTH = 500;        // caracteres por mensagem
@@ -85,6 +90,27 @@ const CHAT_HISTORY_LIMIT = 50;      // mensagens guardadas por sala
 const CHAT_RATE_LIMIT_MS = 500;     // intervalo mínimo entre mensagens do mesmo peer
 const CHAT_CLIENT_ID_MAX_LENGTH = 64; // tamanho máximo do clientId vindo do cliente
 const PRESENCE_NOTICE_GRACE_MS = parseInt(process.env.PRESENCE_NOTICE_GRACE_MS || '0', 10);
+/** JPEG em data URL: evita payloads enormes no WebSocket. */
+const STREAM_PREVIEW_MAX_BYTES = 256 * 1024;
+/** Foto do chat (data URL) pode passar de 64 KB — limite separado no WS. */
+const CHAT_WS_MAX_PAYLOAD = 512 * 1024;
+
+function previewSpeaker(peer, room) {
+  if (peer.encoder && peer.encoderHostId) {
+    const host = room?.peers.get(peer.encoderHostId);
+    if (host) return host.id;
+  }
+  return peer.id;
+}
+
+function clearStreamPreview(room, peerId) {
+  if (!room?.streamPreviews) return;
+  room.streamPreviews.delete(peerId);
+}
+
+function broadcastStreamPreview(room, fromPeerId, payload) {
+  broadcast(room, { type: 'stream-preview', from: fromPeerId, ...payload });
+}
 
 let nextChatId = 1;
 const presence = createPresenceTracker({ graceMs: PRESENCE_NOTICE_GRACE_MS });
@@ -103,9 +129,9 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, micMuted: boolean, camOn: boolean, speaking: boolean }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
- * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null }} Room
+ * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
  */
 
 // ── Helpers ─────────────────────────────────────────────
@@ -268,7 +294,9 @@ function assignIdentity(peer, msg, discordProfile) {
   peer.clientId = readClientId(msg.clientId);
   peer.presenceKey = presenceKey({ clientId: peer.clientId, peerId: peer.id });
   peer.nickname = roomNickname(msg.nickname, discordProfile?.username);
-  peer.avatarUrl = readAvatarUrl(discordProfile?.avatarUrl);
+  const discordAvatar = discordProfile?.avatarUrl ? readAvatarUrl(discordProfile.avatarUrl) : '';
+  const clientAvatar = readAvatarUrl(msg.avatarUrl);
+  peer.avatarUrl = discordAvatar || clientAvatar;
 }
 
 /** Entrada nova vira linha no chat. A saída também, na hora. */
@@ -278,10 +306,22 @@ function announceArrival(room, peer) {
   return commitNotice(room, peer, 'join');
 }
 
+function clearWatchingSharerForViewers(room, sharerId) {
+  for (const watcher of room.peers.values()) {
+    if (watcher.watchingSharerId !== sharerId) continue;
+    watcher.watchingSharerId = null;
+    broadcast(room, { type: 'peer-updated', peer: publicPeer(watcher) });
+  }
+}
+
 function removeFromRoom(peer) {
   if (!peer.roomCode) return;
   const room = rooms.get(peer.roomCode);
   if (!room) return;
+
+  const stoppedSharerId = peer.isSharing
+    ? peer.id
+    : (peer.encoder && peer.encoderHostId ? peer.encoderHostId : null);
 
   const roomCode = peer.roomCode;
   const key = peer.presenceKey || peer.id;
@@ -289,6 +329,16 @@ function removeFromRoom(peer) {
   const from = peer.id;
   const clientId = peer.clientId || null;
   room.peers.delete(peer.id);
+  if (peer.encoder) {
+    const host = peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
+    if (host?.isSharing) {
+      host.isSharing = false;
+      broadcast(room, { type: 'sharing-stopped', peerId: host.id });
+      clearWatchingSharerForViewers(room, host.id);
+    }
+    if (room.peers.size === 0) scheduleRoomCleanup(room);
+    return;
+  }
   presence.noteLeave(roomCode, key, () => {
     const current = rooms.get(roomCode);
     if (!current) return;
@@ -311,6 +361,11 @@ function removeFromRoom(peer) {
   if (peer.isSharing) {
     broadcast(room, { type: 'sharing-stopped', peerId: peer.id });
   }
+  if (stoppedSharerId) {
+    clearWatchingSharerForViewers(room, stoppedSharerId);
+  }
+  clearStreamPreview(room, peer.id);
+  if (peer.encoderHostId) clearStreamPreview(room, peer.encoderHostId);
 
   // Sala vazia: fica de pé por ROOM_EMPTY_GRACE_MS para o F5 poder reconectar
   // no mesmo código.
@@ -327,6 +382,10 @@ const httpServer = createServer(async (req, res) => {
   if (discordOAuth && await discordOAuth.handle(req, res)) return;
   // health check
   const requestPath = (req.url || '').split('?')[0];
+  if (requestPath === '/api/link-preview') {
+    await handleLinkPreviewRequest(req, res);
+    return;
+  }
   if (requestPath === '/stats' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ ...presenceSnapshot(), activeRooms: activeRoomCount() }));
@@ -346,9 +405,8 @@ const httpServer = createServer(async (req, res) => {
 });
 
 // ── WebSocket server ────────────────────────────────────
-// maxPayload: 64 KB — o suficiente para SDP e candidatos de ICE, e o bastante
-// para o servidor não carregar uma mensagem gigante.
-const wss = new WebSocketServer({ server: httpServer, maxPayload: 64 * 1024 });
+// maxPayload: SDP e ICE cabem em poucos KB; o teto maior permite foto do chat.
+const wss = new WebSocketServer({ server: httpServer, maxPayload: CHAT_WS_MAX_PAYLOAD });
 
 wss.on('connection', (ws) => {
   if (peers.size >= MAX_CONNECTIONS) {
@@ -370,10 +428,16 @@ wss.on('connection', (ws) => {
     isSharing: false,
     isDesktop: false,
     clientType: 'web',
+    encoder: false,
+    encoderHostId: null,
     lastSeen: Date.now(),
     lastChatAt: 0,
     discordUserId: null,
     discordVoiceChannelId: null,
+    micMuted: true,
+    camOn: false,
+    speaking: false,
+    watchingSharerId: null,
   };
   peers.set(ws, peer);
   ws.clientType = 'web';
@@ -426,6 +490,7 @@ wss.on('connection', (ws) => {
           discordPrivate: false,
           discordRestricted: false,
           discordHoldTimer: null,
+          streamPreviews: new Map(),
         };
         rooms.set(code, room);
         const arrival = announceArrival(room, peer);
@@ -478,15 +543,25 @@ wss.on('connection', (ws) => {
         assignIdentity(peer, msg, discordProfile);
         applyClientType(ws, peer, msg);
         peer.roomCode = code;
+        peer.encoder = readEncoder(msg);
+        if (peer.encoder) {
+          peer.encoderHostId = visibleHost(room.peers, peer)?.id ?? null;
+        } else if (peer.clientId) {
+          for (const other of room.peers.values()) {
+            if (!other.encoder || other.clientId !== peer.clientId) continue;
+            other.encoderHostId = peer.id;
+            if (other.isSharing) peer.isSharing = true;
+          }
+        }
         room.peers.set(peerId, peer);
-        const arrival = announceArrival(room, peer);
+        const arrival = peer.encoder ? null : announceArrival(room, peer);
         // a sala voltou a ter gente: cancela a remoção pendente (F5)
         cancelRoomCleanup(room);
 
         // envia lista de peers atuais
         const peerList = [];
         for (const p of room.peers.values()) {
-          if (p.id !== peerId) {
+          if (p.id !== peerId && !p.encoder) {
             peerList.push(publicPeer(p));
           }
         }
@@ -508,14 +583,69 @@ wss.on('connection', (ws) => {
           messages: room.history.slice(),
         });
 
-        // notifica os outros
-        broadcast(room, {
-          type: 'peer-joined',
-          peer: announcedPeer(peer),
-        }, peerId);
-        if (arrival) broadcast(room, roomNoticePayload(arrival), peerId);
+        if (room.streamPreviews?.size) {
+          for (const [fromId, preview] of room.streamPreviews) {
+            const sharer = room.peers.get(fromId);
+            if (sharer?.isSharing) {
+              send(ws, {
+                type: 'stream-preview',
+                from: fromId,
+                dataUrl: preview.dataUrl,
+                width: preview.width,
+                height: preview.height,
+                fps: preview.fps,
+              });
+            }
+          }
+        }
 
-        console.log(`[sala] ${peer.nickname} entrou em ${code}`);
+        // O encode nativo usa o peer do app. Não entra na lista nem no chat.
+        if (!peer.encoder) {
+          broadcast(room, {
+            type: 'peer-joined',
+            peer: announcedPeer(peer),
+          }, peerId);
+          if (arrival) broadcast(room, roomNoticePayload(arrival), peerId);
+          console.log(`[sala] ${peer.nickname} entrou em ${code}`);
+        } else {
+          console.log(`[sala] encode de ${peer.nickname} ligado a ${peer.encoderHostId || 'ninguém'} em ${code}`);
+        }
+        break;
+      }
+
+      case 'update-profile': {
+        if (!peer.roomCode) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        if (typeof msg.nickname === 'string') {
+          const nextNick = roomNickname(msg.nickname, null);
+          if (nextNick) peer.nickname = nextNick;
+        }
+        if (msg.avatarUrl === null || msg.avatarUrl === '') {
+          peer.avatarUrl = '';
+        } else if (msg.avatarUrl !== undefined) {
+          const nextAvatar = readAvatarUrl(msg.avatarUrl);
+          if (nextAvatar) peer.avatarUrl = nextAvatar;
+        }
+        broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) }, peer.id);
+        send(ws, { type: 'peer-updated', peer: publicPeer(peer) });
+        break;
+      }
+
+      case 'comms-state': {
+        if (!peer.roomCode) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        if (typeof msg.micMuted === 'boolean') peer.micMuted = msg.micMuted;
+        if (typeof msg.camOn === 'boolean') peer.camOn = msg.camOn;
+        if (typeof msg.speaking === 'boolean') peer.speaking = msg.speaking;
+        broadcast(room, {
+          type: 'peer-comms-state',
+          peerId: peer.id,
+          micMuted: peer.micMuted !== false,
+          camOn: peer.camOn === true,
+          speaking: peer.speaking === true,
+        }, peer.id);
         break;
       }
 
@@ -531,7 +661,15 @@ wss.on('connection', (ws) => {
         if (!peer.roomCode) return;
         peer.isSharing = true;
         const room = rooms.get(peer.roomCode);
-        if (room) {
+        if (!room) break;
+        const host = peer.encoder
+          ? room.peers.get(peer.encoderHostId || '') || visibleHost(room.peers, peer)
+          : null;
+        if (host) {
+          peer.encoderHostId = host.id;
+          host.isSharing = true;
+          broadcast(room, { type: 'sharing-started', peerId: host.id, nickname: host.nickname }, peer.id);
+        } else {
           broadcast(room, { type: 'sharing-started', peerId: peer.id, nickname: peer.nickname }, peer.id);
         }
         console.log(`[share] ${peer.nickname} começou a compartilhar em ${peer.roomCode}`);
@@ -542,9 +680,39 @@ wss.on('connection', (ws) => {
         if (!peer.roomCode) return;
         peer.isSharing = false;
         const room = rooms.get(peer.roomCode);
-        if (room) {
+        if (!room) break;
+        const host = peer.encoder && peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
+        if (host) {
+          host.isSharing = false;
+          broadcast(room, { type: 'sharing-stopped', peerId: host.id }, peer.id);
+        } else {
           broadcast(room, { type: 'sharing-stopped', peerId: peer.id }, peer.id);
         }
+        const stoppedId = host?.id ?? peer.id;
+        clearStreamPreview(room, stoppedId);
+        clearWatchingSharerForViewers(room, stoppedId);
+        break;
+      }
+
+      case 'stream-preview': {
+        if (!peer.roomCode) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const dataUrl = typeof msg.dataUrl === 'string' ? msg.dataUrl.trim() : '';
+        if (!dataUrl.startsWith('data:image/jpeg;base64,')) return;
+        if (dataUrl.length > STREAM_PREVIEW_MAX_BYTES) return;
+        const width = Number(msg.width);
+        const height = Number(msg.height);
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+        const fps = msg.fps == null ? null : Number(msg.fps);
+        const safeFps = fps != null && Number.isFinite(fps) ? fps : null;
+        const fromId = previewSpeaker(peer, room);
+        const sharer = room.peers.get(fromId);
+        if (!sharer?.isSharing) return;
+        if (!room.streamPreviews) room.streamPreviews = new Map();
+        const payload = { dataUrl, width, height, fps: safeFps };
+        room.streamPreviews.set(fromId, payload);
+        broadcastStreamPreview(room, fromId, payload);
         break;
       }
 
@@ -555,7 +723,9 @@ wss.on('connection', (ws) => {
         if (!room) return;
 
         const text = sanitizeChatText(msg.text);
-        if (!text) return;
+        const imageDataUrl = readChatImageDataUrl(msg.imageDataUrl);
+        const attachment = readChatFileAttachment(msg.attachment);
+        if (!text && !imageDataUrl && !attachment) return;
         if (!Array.isArray(room.history)) room.history = [];
 
         const now = Date.now();
@@ -583,6 +753,8 @@ wss.on('connection', (ws) => {
           ts: now,
           clientId: clientId || null,
           ...(peer.avatarUrl ? { avatarUrl: peer.avatarUrl } : {}),
+          ...(imageDataUrl ? { imageDataUrl } : {}),
+          ...(attachment ? { attachment } : {}),
         };
 
         // guarda no histórico da sala (últimas 50)
@@ -600,6 +772,8 @@ wss.on('connection', (ws) => {
         };
         if (entry.clientId) payload.clientId = entry.clientId;
         if (entry.avatarUrl) payload.avatarUrl = entry.avatarUrl;
+        if (entry.imageDataUrl) payload.imageDataUrl = entry.imageDataUrl;
+        if (entry.attachment) payload.attachment = entry.attachment;
         broadcast(room, payload);
         break;
       }
@@ -613,8 +787,9 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const target = room.peers.get(msg.to);
         if (!target) return;
+        const dest = encoderFor(room.peers, target.id) || target;
 
-        const relay = { type: msg.type, from: peer.id };
+        const relay = { type: msg.type, from: relaySpeaker(peer) };
         if (msg.sdp) relay.sdp = msg.sdp;
         if (msg.candidate) relay.candidate = msg.candidate;
         // Papel da conexão: 'sender' ou 'receiver' valem; qualquer outro valor
@@ -624,7 +799,7 @@ wss.on('connection', (ws) => {
         if (linkRole) relay.linkRole = linkRole;
         const purpose = relayPurpose(msg.purpose);
         if (purpose) relay.purpose = purpose;
-        send(target.ws, relay);
+        send(dest.ws, relay);
         break;
       }
 
@@ -656,7 +831,42 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const sharer = room.peers.get(msg.sharerId);
         if (!sharer) return;
-        send(sharer.ws, { type: 'stream-requested', from: peer.id, nickname: peer.nickname });
+        if (!peer.isDesktop && peer.watchingSharerId !== sharer.id) {
+          let webViewers = 0;
+          for (const p of room.peers.values()) {
+            if (p.isDesktop) continue;
+            if (p.watchingSharerId === sharer.id) webViewers += 1;
+          }
+          if (webViewers >= MAX_WEB_VIEWERS_PER_STREAM) {
+            send(ws, {
+              type: 'stream-web-limit',
+              sharerId: sharer.id,
+              limit: MAX_WEB_VIEWERS_PER_STREAM,
+              message:
+                'Limite de espectadores via navegador atingido nesta live para preservar a qualidade. Baixe o App Desktop (Windows) para assistir sem limites via rede P2P!',
+            });
+            return;
+          }
+        }
+        peer.watchingSharerId = sharer.id;
+        broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
+        const dest = encoderFor(room.peers, sharer.id) || sharer;
+        send(dest.ws, { type: 'stream-requested', from: peer.id, nickname: peer.nickname });
+        break;
+      }
+
+      case 'stop-watching': {
+        if (!peer.roomCode || !msg.sharerId) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const sharer = room.peers.get(msg.sharerId);
+        if (!sharer) return;
+        if (peer.watchingSharerId === sharer.id) {
+          peer.watchingSharerId = null;
+          broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
+        }
+        const dest = encoderFor(room.peers, sharer.id) || sharer;
+        send(dest.ws, { type: 'stop-watching', from: peer.id });
         break;
       }
 

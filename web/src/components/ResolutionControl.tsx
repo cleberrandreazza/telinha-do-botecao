@@ -1,4 +1,5 @@
 import { RESOLUTIONS } from './StreamSettings';
+import { HoverHint } from './HoverHint';
 
 /** Resoluções aceitas pelo encoder (mesma lista do StreamSettings). */
 export type StreamResolution = '2160' | '1080' | '720' | '480';
@@ -81,31 +82,35 @@ export default function ResolutionControl({
             : DETAIL[item.value];
           const active = item.value === resolution;
           return (
-            <button
+            <HoverHint
               key={item.value}
-              type="button"
-              onClick={() => onSelect(item.value)}
-              disabled={busy}
-              aria-label={`Resolução ${detail.badge}`}
-              title={busy ? 'Aplicando a nova resolução…' : `Mudar para ${detail.label} (${detail.badge})`}
-              className={`flex flex-col items-start px-3.5 py-2.5 rounded-xl text-left transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
-                active
-                  ? 'bg-primary/10 border-2 border-primary shadow-sm'
-                  : 'bg-surface-container border border-transparent hover:border-outline-variant'
-              }`}
+              hint={busy ? 'Aplicando a nova resolução…' : `Mudar para ${detail.label} (${detail.badge})`}
+              className="min-w-0"
             >
-              <div className="flex items-center justify-between w-full gap-2">
-                <span className={`font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
-                  {detail.label}
+              <button
+                type="button"
+                onClick={() => onSelect(item.value)}
+                disabled={busy}
+                aria-label={`Resolução ${detail.badge}`}
+                className={`flex w-full flex-col items-start px-3.5 py-2.5 rounded-xl text-left transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+                  active
+                    ? 'bg-primary/10 border-2 border-primary shadow-sm'
+                    : 'bg-surface-container border border-transparent hover:border-outline-variant'
+                }`}
+              >
+                <div className="flex items-center justify-between w-full gap-2">
+                  <span className={`font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
+                    {detail.label}
+                  </span>
+                  <span className={`text-[11px] font-label-mono ${active ? 'text-primary font-semibold' : 'text-on-surface-variant'}`}>
+                    {detail.badge}
+                  </span>
+                </div>
+                <span className={`text-[11px] pt-0.5 ${active ? 'text-on-surface font-medium' : 'text-on-surface-variant'}`}>
+                  {detail.desc}
                 </span>
-                <span className={`text-[11px] font-label-mono ${active ? 'text-primary font-semibold' : 'text-on-surface-variant'}`}>
-                  {detail.badge}
-                </span>
-              </div>
-              <span className={`text-[11px] pt-0.5 ${active ? 'text-on-surface font-medium' : 'text-on-surface-variant'}`}>
-                {detail.desc}
-              </span>
-            </button>
+              </button>
+            </HoverHint>
           );
         })}
       </div>

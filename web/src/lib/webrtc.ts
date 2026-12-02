@@ -1,3 +1,14 @@
+import { offerWithDecodableH264, videoAnswerRecvonly } from './h264Offer';
+import {
+  ensureIceServers,
+  iceServersFromEnv,
+  peerRtcConfiguration,
+  readTurnEnv,
+  shouldHoldIceCandidate,
+  uniqueIceCandidates,
+} from './icePolicy';
+import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIceStall';
+import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
 import { SignalingClient } from './signaling';
 import { isTauriDesktop } from './utils';
 import {
@@ -5,6 +16,7 @@ import {
   RELAY_CHANNEL_OPTIONS,
   directBitrateCeiling,
   shouldRefreshUplinkCap,
+  allowedDirectPeersFromHops,
   directSenderIds,
   gamingModeForFrameRate,
   packetizeEncodedFrame,
@@ -19,8 +31,15 @@ import { setRelayTopology } from './relayStatus';
 import { configureAudioSenderParameters, configureOpusReceiverSdp, configureOpusSenderSdp } from './opus';
 import { assertScreenShareSupported, captureFrameRateConstraints, captureVideoConstraints, contentHintForSurface, orderVideoCodecs } from './screenShare';
 import { asLinkRole, linkKey, oppositeRole, parseLinkKey, type LinkRole } from './links';
+import {
+  PREVIEW_INITIAL_DELAY_MS,
+  startLocalStreamPreview,
+  streamPreviewCaptureNeeded,
+  type StreamPreviewControls,
+} from './streamPreview';
 import { describeSwitchError, errorNameOf, replaceTrackOnSenders, type DisplaySource, type TrackSenderLike } from './sourceSwitch';
 import { noteNativeViewers, repeatNativeFrame } from './nativePipeline';
+import { nativeHostIsBroadcasting } from './nativeSharePath';
 import { resolutionScaleDownBy, scalesWithCanvas, SurfaceFramePump } from './windowUpscale';
 import type { ServerMessage, StreamInfo } from './types';
 import {
@@ -58,9 +77,36 @@ import {
   type PreparedShare,
   type ScopeStream,
 } from './diagnostics/index';
+import type { NativeStreamReport } from './diagnostics/export';
+import { ChatFileBridge } from './chatFileBridge';
+import { RoomCommsManager, type RoomCommsSnapshot } from './roomComms';
+import type { ChatFileAttachmentMeta } from './chatFileProtocol';
 
 /** Com banda, resolução nativa e 30 FPS ficam. Sem banda, o encoder equilibra os dois. */
 const VIDEO_DEGRADATION_PREFERENCE = 'balanced';
+
+/** Relay legado no navegador (encoded streams). Mantido desligado na fase 3b nativa. */
+const EXPERIMENTAL_RELAY_ENABLED = false;
+/** Relay nativo str0m no desktop, ou no cliente marcado para o QA da fase 3b. */
+function nativeRelayEnabled(): boolean {
+  if (isTauriDesktop()) return true;
+  return relayQaMode();
+}
+
+/** Esteira E2E marca a página com `__telinhaRelayQa` para forçar a árvore. */
+function relayQaMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean((window as Window & { __telinhaRelayQa?: unknown }).__telinhaRelayQa);
+}
+/** Player loopback do nó relay (offer interna do `relay_node.rs`). */
+export const NATIVE_RELAY_LOCAL_VIEWER = '__local_self__';
+
+type NativeRelayOfferOptions = {
+  localRelayLoopback?: boolean;
+  relayParentId?: string;
+  streamPeerId?: string;
+  sharerId?: string;
+};
 
 /** Causa interna do fechamento. `replace` vira `replaced` no pacote. */
 type LinkCloseCause = 'leave' | 'replace' | 'failed';
@@ -124,28 +170,9 @@ const BITRATE_MAP: Record<string, number> = {
   '480': 2_000_000,
 };
 
-/**
- * Servidores ICE (STUN + TURN gratuito via Open Relay)
- */
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  {
-    urls: 'turn:openrelay.metered.ca:80',
-    username: 'openrelayproject',
-    credential: 'openrelayproject',
-  },
-  {
-    urls: 'turn:openrelay.metered.ca:443',
-    username: 'openrelayproject',
-    credential: 'openrelayproject',
-  },
-  {
-    urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-    username: 'openrelayproject',
-    credential: 'openrelayproject',
-  },
-];
+function peerIceConfig(): RTCConfiguration {
+  return peerRtcConfiguration(iceServersFromEnv(readTurnEnv()));
+}
 
 /** Visão compatível. Campos medidos usam null quando o navegador não expõe o dado. */
 export interface ConnectionStats {
@@ -185,6 +212,16 @@ export class WebRTCManager {
   private signal: SignalingClient;
   /** Conexões indexadas por `papel:peerId` — os dois sentidos coexistem (ver lib/links.ts). */
   private connections = new Map<string, RTCPeerConnection>();
+  /** `disconnected` volta sozinho (tela cheia, troca de rede). Só fecha se permanecer. */
+  private linkDropTimers = new Map<string, number>();
+  /** Candidatos que chegaram antes de `setRemoteDescription`. A chave é `papel:peerId`. */
+  private earlyIce = new Map<string, RTCIceCandidateInit[]>();
+  /** Cópia local só no WebView2: o stream do ontrack não pinta no app. */
+  private syntheticStreams = new Map<string, MediaStream>();
+  /** Stream original do ontrack, reutilizado pelo player no navegador. */
+  private realStreams = new Map<string, MediaStream>();
+  /** O palco re-renderiza quando o MediaStream remoto ganha faixas novas. */
+  private readonly receiverStreamListeners = new Map<string, Set<() => void>>();
   private localStream: MediaStream | null = null;
   /** Canvas de janela de aplicativo, ligado só enquanto a altura nativa está abaixo do alvo. Aba não usa. */
   private surfacePump: SurfaceFramePump | null = null;
@@ -192,6 +229,12 @@ export class WebRTCManager {
   /** Descarta um ajuste de escala que ainda estava na fila da fonte anterior. */
   private scaleEpoch = 0;
   private stoppingShare = false;
+  private stopPreviewCapture: StreamPreviewControls | null = null;
+  private readonly roomPeerIds = new Set<string>();
+  /** Espectadores que já pediram ou têm conexão sender ativa. */
+  private readonly previewWatchingPeers = new Set<string>();
+  /** O encode nativo usa o socket desta sala. Answer e ICE dessa live não abrem PeerConnection. */
+  private nativeHost = false;
   private currentConfig: StreamConfig = { resolution: '1080', frameRate: 30, audio: true, audioMode: 'source' };
   private myPeerId = '';
   private onStream: OnStreamCallback;
@@ -256,8 +299,19 @@ export class WebRTCManager {
   /** Invalida um relay-plan que ainda estava sendo calculado. */
   private planGeneration = 0;
   private relaySeq = 0;
+  /** Transmissões para as quais este desktop atua como nó relay nativo. */
+  private readonly nativeRelaySharers = new Set<string>();
+  private readonly nativeRelayConfig = new Map<string, string>();
+  /** Sharer cuja rota direta foi fechada; aguarda offer do nó relay pai (sem alerta P2P). */
+  private readonly awaitingRelayParentOffer = new Set<string>();
   /** Serializa o IPC do jitter buffer para os quadros saírem na ordem. */
   private relayIpc: Promise<void> = Promise.resolve();
+  private rtcIce: RTCConfiguration | null = null;
+  private readonly receiverStallTimers = new Map<string, number>();
+  private readonly receiverStallAnnounced = new Set<string>();
+  private readonly senderOfferTurn = new Map<string, Promise<void>>();
+  private readonly chatFileBridge: ChatFileBridge;
+  private readonly roomComms: RoomCommsManager;
 
   constructor(
     signal: SignalingClient,
@@ -269,10 +323,69 @@ export class WebRTCManager {
     this.onStream = onStream;
     this.onStreamEnd = onStreamEnd;
     this.timeline = new SessionTimeline(now);
+    this.chatFileBridge = new ChatFileBridge(signal);
+    this.roomComms = new RoomCommsManager(signal);
+  }
+
+  registerChatFile(fileId: string, file: File) {
+    this.chatFileBridge.registerFile(fileId, file);
+  }
+
+  discardChatFile(fileId: string) {
+    this.chatFileBridge.discardFile(fileId);
+  }
+
+  downloadChatFile(
+    peerId: string,
+    attachment: ChatFileAttachmentMeta,
+    onProgress: (pct: number) => void,
+  ): Promise<Blob> {
+    return this.chatFileBridge.downloadFromPeer(peerId, attachment, onProgress);
   }
 
   setMyPeerId(id: string) {
     this.myPeerId = id;
+    this.roomComms.setMyPeerId(id);
+  }
+
+  subscribeRoomComms(cb: () => void): () => void {
+    return this.roomComms.subscribe(cb);
+  }
+
+  getRoomCommsSnapshot(): RoomCommsSnapshot {
+    return this.roomComms.getSnapshot();
+  }
+
+  toggleRoomMic(): void {
+    this.roomComms.toggleMic();
+  }
+
+  toggleRoomCam(): void {
+    this.roomComms.toggleCam();
+  }
+
+  toggleRoomPtt(): void {
+    this.roomComms.togglePttMode();
+  }
+
+  setRoomCommsAppAudioMuted(muted: boolean): void {
+    this.roomComms.setAppAudioMuted(muted);
+  }
+
+  setPeerVoiceVolume(peerId: string, percent: number): void {
+    this.roomComms.setPeerVoiceVolume(peerId, percent);
+  }
+
+  reloadRoomCommsSettings(): void {
+    this.roomComms.reloadSettings();
+  }
+
+  syncRoomCommsPeers(remotePeerIds: string[]): void {
+    void this.roomComms.onRoomJoined(remotePeerIds);
+  }
+
+  setNativeHost(active: boolean) {
+    this.nativeHost = active;
   }
 
   startListening() {
@@ -355,13 +468,58 @@ export class WebRTCManager {
         this.syncNativePace();
       },
     });
+    this.restartPreviewCapture();
     return this.localStream ?? stream;
+  }
+
+  private previewCaptureNeeded(): boolean {
+    return streamPreviewCaptureNeeded(this.myPeerId, this.roomPeerIds, this.previewWatchingPeers);
+  }
+
+  private syncRoomPeers(peerIds: Iterable<string>) {
+    this.roomPeerIds.clear();
+    for (const id of peerIds) {
+      if (id) this.roomPeerIds.add(id);
+    }
+    if (this.myPeerId) this.roomPeerIds.add(this.myPeerId);
+  }
+
+  private restartPreviewCapture() {
+    this.stopPreviewCapture?.stop();
+    this.stopPreviewCapture = null;
+    if (!this.localStream || this.nativeHost || !this.signal.connected) return;
+    this.stopPreviewCapture = startLocalStreamPreview(
+      (msg) => this.signal.send(msg),
+      this.localStream,
+      () => this.previewCaptureNeeded(),
+    );
+  }
+
+  private burstStreamPreview(delayMs = PREVIEW_INITIAL_DELAY_MS) {
+    if (!this.localStream || this.nativeHost) return;
+    this.stopPreviewCapture?.publishBurst(delayMs);
+  }
+
+  /** Thumbnail 320×180 do WGC (Rust) — republica no WebSocket da sala para preview e hover. */
+  publishNativeStreamPreview(dataUrl: string, width: number, height: number, fps?: number | null) {
+    if (!this.nativeHost || !this.signal.connected) return;
+    if (!dataUrl.startsWith('data:image/jpeg;base64,')) return;
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    this.signal.send({
+      type: 'stream-preview',
+      dataUrl,
+      width: Math.round(width),
+      height: Math.round(height),
+      fps: fps ?? null,
+    });
   }
 
   stopScreenShare() {
     if (this.stoppingShare) return;
     this.stoppingShare = true;
     try {
+      this.stopPreviewCapture?.stop();
+      this.stopPreviewCapture = null;
       const pump = this.surfacePump;
       this.surfacePump = null;
       pump?.stop();
@@ -765,8 +923,54 @@ export class WebRTCManager {
     return true;
   }
 
-  requestStream(sharerId: string) {
+  requestStream(sharerId: string): boolean {
+    if (!this.signal.connected) return false;
     this.signal.send({ type: 'request-stream', sharerId });
+    return true;
+  }
+
+  /** Fecha o receptor e pede offer nova (sem F5) após falha de rota ICE/TURN. */
+  reconnectReceiver(sharerId: string): boolean {
+    if (!this.signal.connected) return false;
+    const key = linkKey('receiver', sharerId);
+    this.receiverStallAnnounced.delete(key);
+    this.clearReceiverStallGuard(key);
+    this.closeLink('receiver', sharerId);
+    this.earlyIce.delete(key);
+    this.earlyIce.delete(`any:${sharerId}`);
+    this.notifiedPeers.delete(sharerId);
+    this.signal.send({ type: 'request-stream', sharerId });
+    return true;
+  }
+
+  getReceiverStream(peerId: string): MediaStream | null {
+    const key = linkKey('receiver', peerId);
+    return this.syntheticStreams.get(key) ?? this.realStreams.get(key) ?? null;
+  }
+
+  subscribeReceiverStream(peerId: string, cb: () => void): () => void {
+    let listeners = this.receiverStreamListeners.get(peerId);
+    if (!listeners) {
+      listeners = new Set();
+      this.receiverStreamListeners.set(peerId, listeners);
+    }
+    listeners.add(cb);
+    return () => {
+      listeners?.delete(cb);
+      if (listeners && listeners.size === 0) this.receiverStreamListeners.delete(peerId);
+    };
+  }
+
+  private emitReceiverStreamListeners(peerId: string) {
+    const listeners = this.receiverStreamListeners.get(peerId);
+    if (!listeners) return;
+    for (const cb of listeners) cb();
+  }
+
+  /** Propaga foto de perfil e apelido pela sinalização da sala. */
+  updateRoomProfile(patch: { nickname?: string; avatarUrl?: string | null }) {
+    if (!this.signal.connected) return;
+    this.signal.send({ type: 'update-profile', ...patch });
   }
 
   /**
@@ -775,6 +979,9 @@ export class WebRTCManager {
    */
   stopReceiving(peerId: string) {
     this.closeLink('receiver', peerId);
+    if (this.signal.connected) {
+      this.signal.send({ type: 'stop-watching', sharerId: peerId });
+    }
   }
 
   destroy() {
@@ -790,6 +997,8 @@ export class WebRTCManager {
       this.closePeer(peerId);
     }
     this.diagnosticsListeners.clear();
+    this.chatFileBridge.destroy();
+    this.roomComms.destroy();
   }
 
   // ── Handlers de sinalização ──
@@ -797,39 +1006,154 @@ export class WebRTCManager {
   private async handleSignalMessage(msg: ServerMessage) {
     switch (msg.type) {
       case 'stream-requested':
+        // Offer (Web ou nativa) só depois que o espectador pediu a live.
+        if (this.nativeHost) break;
+        this.previewWatchingPeers.add(msg.from);
         this.timeline.viewerRequested();
-        await this.createOfferForViewer(msg.from);
+        await this.createOfferForViewer(msg.from, { forceRenew: true });
         break;
-      case 'room-joined':
+      case 'room-joined': {
+        this.syncRoomPeers(msg.peers.map((peer) => peer.id));
         for (const peer of msg.peers) this.noteDesktopPeer(peer.id, peer.isDesktop === true);
+        const remoteIds = msg.peers.map((peer) => peer.id).filter((id) => id && id !== this.myPeerId);
+        void this.roomComms.onRoomJoined(remoteIds);
+        if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
+      }
       case 'peer-joined':
         this.departedPeers.delete(msg.peer.id);
+        this.roomPeerIds.add(msg.peer.id);
         this.noteDesktopPeer(msg.peer.id, msg.peer.isDesktop === true);
+        this.roomComms.onPeerJoined(msg.peer.id);
+        if (this.localStream && !this.nativeHost) this.burstStreamPreview();
+        break;
+      case 'peer-comms-state':
+        this.roomComms.onPeerCommsState(msg);
         break;
       case 'offer':
+        if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
+          if (msg.from === NATIVE_RELAY_LOCAL_VIEWER) {
+            const sharerId = ('sharerId' in msg && typeof msg.sharerId === 'string' && msg.sharerId) || msg.from;
+            await this.handleOffer(msg.from, msg.sdp, {
+              localRelayLoopback: true,
+              streamPeerId: sharerId,
+              sharerId,
+            });
+            break;
+          }
+          await this.handleOffer(
+            ('sharerId' in msg && typeof msg.sharerId === 'string' && msg.sharerId) || msg.from,
+            msg.sdp,
+            { relayParentId: msg.from, streamPeerId: ('sharerId' in msg && msg.sharerId) || msg.from, sharerId: ('sharerId' in msg && msg.sharerId) || undefined },
+          );
+          break;
+        }
+        if (nativeRelayEnabled() && !msg.purpose && this.nativeRelaySharers.has(msg.from)) {
+          await this.forwardNativeRelaySignal({
+            ...msg,
+            purpose: 'native-relay',
+            sharerId: msg.from,
+          } as ServerMessage & { type: string; sharerId: string });
+          break;
+        }
         if (msg.purpose === 'relay-fanout') {
-          if (isTauriDesktop()) await this.acceptRelayOffer(msg.from, msg.sdp);
+          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.acceptRelayOffer(msg.from, msg.sdp);
+          break;
+        }
+        if (msg.purpose === 'chat-file') {
+          await this.chatFileBridge.acceptOffer(msg.from, msg.sdp);
+          break;
+        }
+        if (msg.purpose === 'room-comms') {
+          await this.roomComms.acceptOffer(msg.from, msg.sdp);
           break;
         }
         await this.handleOffer(msg.from, msg.sdp);
         break;
       case 'answer':
+        if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
+          // O filho (`relay_node`) devolve a answer ao host. `forwardNativeRelaySignal`
+          // só existe no nó intermediário; no host ela nunca chega ao str0m.
+          if (this.nativeRelayNodeOwnsSignal(msg)) {
+            await this.forwardNativeRelaySignal(msg);
+            await this.handleAnswer(msg.from, msg.sdp);
+            break;
+          }
+          if (this.nativeHost) {
+            await this.pushNativeHostSignal(msg);
+            break;
+          }
+        }
         if (msg.purpose === 'relay-fanout') {
-          if (isTauriDesktop()) await this.acceptRelayAnswer(msg.from, msg.sdp);
+          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.acceptRelayAnswer(msg.from, msg.sdp);
           break;
         }
+        if (msg.purpose === 'chat-file') {
+          await this.chatFileBridge.acceptAnswer(msg.from, msg.sdp);
+          break;
+        }
+        if (msg.purpose === 'room-comms') {
+          await this.roomComms.acceptAnswer(msg.from, msg.sdp);
+          break;
+        }
+        if (this.nativeHost) break;
         await this.handleAnswer(msg.from, msg.sdp);
         break;
       case 'ice-candidate':
-        if (msg.linkRole === 'relay') {
-          if (isTauriDesktop()) await this.addRelayIce(msg.from, msg.candidate);
+        if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
+          if (msg.from === NATIVE_RELAY_LOCAL_VIEWER) {
+            await this.handleIceCandidate(
+              NATIVE_RELAY_LOCAL_VIEWER,
+              msg.candidate,
+              'receiver',
+            );
+            break;
+          }
+          if (this.nativeRelayNodeOwnsSignal(msg)) {
+            if (msg.to === this.myPeerId) {
+              await this.forwardNativeRelaySignal(msg);
+            }
+            await this.handleIceCandidate(
+              msg.from,
+              msg.candidate,
+              msg.linkRole === 'relay' ? undefined : msg.linkRole,
+            );
+            break;
+          }
+          if (this.nativeHost) {
+            await this.pushNativeHostSignal(msg);
+            break;
+          }
+        }
+        if (
+          nativeRelayEnabled()
+          && this.nativeRelaySharers.has(msg.from)
+          && msg.purpose !== 'native-relay'
+        ) {
+          await this.forwardNativeRelaySignal({
+            ...msg,
+            purpose: 'native-relay',
+            sharerId: msg.from,
+          } as ServerMessage & { type: string; sharerId: string });
           break;
         }
+        if (msg.purpose === 'chat-file') {
+          await this.chatFileBridge.addIce(msg.from, msg.candidate);
+          break;
+        }
+        if (msg.purpose === 'room-comms') {
+          await this.roomComms.addIce(msg.from, msg.candidate);
+          break;
+        }
+        if (msg.linkRole === 'relay') {
+          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.addRelayIce(msg.from, msg.candidate);
+          break;
+        }
+        if (this.nativeHost && msg.linkRole !== 'receiver') break;
         await this.handleIceCandidate(msg.from, msg.candidate, msg.linkRole);
         break;
       case 'peer-telemetry':
-        if (!isTauriDesktop()) break;
+        if (!nativeRelayEnabled()) break;
         this.noteDesktopPeer(msg.from, msg.isDesktop);
         this.relayAnnouncements.set(msg.from, {
           uploadKbps: msg.uploadKbps,
@@ -841,25 +1165,8 @@ export class WebRTCManager {
         });
         break;
       case 'relay-plan':
-        if (!isTauriDesktop() || msg.from === this.myPeerId) break;
-        {
-          const incoming: RelayPlan = {
-            streamId: msg.streamId ?? streamIdFor(msg.from),
-            primaryRelayId: msg.primaryRelayId,
-            secondaryRelayId: msg.secondaryRelayId,
-            splitEvenOdd: msg.splitEvenOdd,
-            canLocalNodeRelay: msg.canLocalNodeRelay,
-            sharerId: msg.from,
-          };
-          this.rememberPlan(incoming);
-          if (incoming.primaryRelayId === this.myPeerId || incoming.secondaryRelayId === this.myPeerId) {
-            this.openFanouts(incoming);
-          }
-          if (!this.localStream) {
-            this.relayPlan = incoming;
-            setRelayTopology(incoming, !!incoming.primaryRelayId);
-          }
-        }
+        if (!nativeRelayEnabled() || msg.from === this.myPeerId) break;
+        await this.handleRelayPlan(msg);
         break;
       case 'sharing-stopped':
         // Aquele peer parou de enviar: fecha só o papel `receiver` dele.
@@ -869,15 +1176,25 @@ export class WebRTCManager {
       case 'peer-left': {
         const affectsTree = this.peerAffectsTree(msg.peerId);
         this.departedPeers.add(msg.peerId);
+        this.roomPeerIds.delete(msg.peerId);
+        this.previewWatchingPeers.delete(msg.peerId);
         this.forgetDesktopPeer(msg.peerId);
         this.stopRelayPump(msg.peerId);
+        if (this.nativeRelaySharers.has(msg.peerId)) {
+          void this.tauriInvoke('stop_native_relay_node', { sharerId: msg.peerId });
+          this.nativeRelaySharers.delete(msg.peerId);
+          this.nativeRelayConfig.delete(msg.peerId);
+        }
         // O peer saiu: fecha só a live que eu assistia (papel `receiver`).
         // O papel `sender` — a minha transmissão para ele — NÃO é derrubado
         // aqui: derrubá-lo derrubaria o meu compartilhamento. A própria
         // conexão morre junto com o peer e se fecha pelo `connectionState`.
         this.closeLink('receiver', msg.peerId);
         this.onStreamEnd(msg.peerId);
+        this.chatFileBridge.closePeer(msg.peerId);
+        this.roomComms.onPeerLeft(msg.peerId);
         this.replanAfterPeerLeft(msg.peerId, affectsTree);
+        if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
       }
     }
@@ -887,13 +1204,69 @@ export class WebRTCManager {
    * SHARER: criar PeerConnection + offer para um viewer.
    * O bitrate de vídeo continua só no setParameters. O único ajuste de SDP é o Opus estéreo.
    */
-  private async createOfferForViewer(viewerId: string) {
+  private async readyIceConfig(): Promise<RTCConfiguration> {
+    if (this.rtcIce) return this.rtcIce;
+    const servers = await ensureIceServers();
+    this.rtcIce = peerRtcConfiguration(servers);
+    return this.rtcIce;
+  }
+
+  private async withPeerTurn(
+    turnMap: Map<string, Promise<void>>,
+    peerId: string,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const prior = turnMap.get(peerId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prior.then(() => gate);
+    turnMap.set(peerId, chained);
+    await prior;
+    try {
+      await work();
+    } finally {
+      release();
+      if (turnMap.get(peerId) === chained) turnMap.delete(peerId);
+    }
+  }
+
+  private async createOfferForViewer(viewerId: string, options?: { forceRenew?: boolean }) {
+    await this.withPeerTurn(this.senderOfferTurn, viewerId, async () => {
+      await this.createOfferForViewerBody(viewerId, options);
+    });
+  }
+
+  private async createOfferForViewerBody(viewerId: string, options?: { forceRenew?: boolean }) {
     if (!this.localStream) return;
+
+    const key = linkKey('sender', viewerId);
+    const existing = this.connections.get(key);
+    if (options?.forceRenew && existing) {
+      this.closeLink('sender', viewerId);
+    }
+    const renewed = this.connections.get(key);
+    if (
+      !options?.forceRenew
+      && renewed
+      && renewed.localDescription?.type === 'offer'
+      && renewed.signalingState !== 'closed'
+      && renewed.connectionState !== 'closed'
+    ) {
+      this.signal.send({
+        type: 'offer',
+        to: viewerId,
+        sdp: renewed.localDescription,
+      });
+      return;
+    }
+
     repeatNativeFrame();
 
-    const pc = this.createPeerConnection(viewerId, 'sender');
-    const key = linkKey('sender', viewerId);
-    if (isTauriDesktop()) this.openRelayChannel(pc, viewerId);
+    const ice = await this.readyIceConfig();
+    const pc = this.createPeerConnection(viewerId, 'sender', ice);
+    if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) this.openRelayChannel(pc, viewerId);
 
     // Clona a video track para cada PC para que cada encoder opere de forma
     // independente. Sem o clone, Chrome compartilha o encoder interno e quando
@@ -927,7 +1300,7 @@ export class WebRTCManager {
     // VP9 na frente; H.264 fica logo atrás para Safari/iOS.
     this.preferVideoCodecs(pc);
 
-    const offer = await pc.createOffer();
+    const offer = await pc.createOffer(options?.forceRenew ? { iceRestart: true } : undefined);
     const mungedOffer = new RTCSessionDescription({
       type: offer.type,
       sdp: configureOpusSenderSdp(offer.sdp || '', this.audioCapture.format?.settings.channelCount),
@@ -1063,27 +1436,286 @@ export class WebRTCManager {
   }
 
   /**
+   * A faixa que o `<video>` precisa é a que o receptor está usando agora.
+   * No app, o stream que veio no ontrack não pinta. Um MediaStream local,
+   * com essa faixa, pinta.
+   */
+  private publishReceiverVideo(peerId: string, key: string, track: MediaStreamTrack, carried?: MediaStream) {
+    const desktop = isTauriDesktop();
+    const carriedHasTrack = carried != null
+      && carried.getTracks().length > 0
+      && carried.getTracks().some((item) => item.id === track.id);
+    const pc = this.connections.get(key);
+    if (carried && carriedHasTrack && this.realStreams.get(key) === carried) {
+      this.notifiedPeers.add(peerId);
+      console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
+      this.onStream({ peerId, nickname: '', stream: carried });
+      this.emitReceiverStreamListeners(peerId);
+      if (pc) this.armReceiverStallGuard(key, pc, track);
+      return;
+    }
+    if (!desktop && carried && playerStreamChoice(false, carriedHasTrack, track.muted) === 'event') {
+      this.realStreams.set(key, carried);
+      this.notifiedPeers.add(peerId);
+      console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
+      this.onStream({ peerId, nickname: '', stream: carried });
+      this.emitReceiverStreamListeners(peerId);
+      if (pc) this.armReceiverStallGuard(key, pc, track);
+      return;
+    }
+    const stream = this.syntheticStreams.get(key) ?? new MediaStream();
+    this.syntheticStreams.set(key, stream);
+    try {
+      for (const old of stream.getVideoTracks()) {
+        if (old.id !== track.id) stream.removeTrack(old);
+      }
+      if (!stream.getTracks().some((item) => item.id === track.id)) stream.addTrack(track);
+      for (const audio of carried?.getAudioTracks() ?? []) {
+        if (!stream.getTracks().some((item) => item.id === audio.id)) stream.addTrack(audio);
+      }
+      if (desktop && pc) {
+        for (const receiver of pc.getReceivers()) {
+          const audio = receiver.track;
+          if (audio?.kind !== 'audio' || audio.readyState === 'ended') continue;
+          if (!stream.getTracks().some((item) => item.id === audio.id)) {
+            try {
+              stream.addTrack(audio);
+            } catch {
+              // a faixa remota não entrou neste MediaStream local
+            }
+          }
+        }
+      }
+    } catch {
+      if (carried && carried !== stream) {
+        this.onStream({ peerId, nickname: '', stream: carried });
+        this.emitReceiverStreamListeners(peerId);
+      }
+      return;
+    }
+    this.notifiedPeers.add(peerId);
+    console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
+    this.onStream({ peerId, nickname: '', stream });
+    this.emitReceiverStreamListeners(peerId);
+    if (pc) this.armReceiverStallGuard(key, pc, track);
+  }
+
+  private clearReceiverStallGuard(key: string) {
+    const timer = this.receiverStallTimers.get(key);
+    if (timer !== undefined) window.clearTimeout(timer);
+    this.receiverStallTimers.delete(key);
+  }
+
+  private announceReceiverPathBlocked(key: string) {
+    if (this.receiverStallAnnounced.has(key)) return;
+    const parsed = parseLinkKey(key);
+    if (parsed?.role === 'receiver' && this.awaitingRelayParentOffer.has(parsed.peerId)) return;
+    this.receiverStallAnnounced.add(key);
+    window.dispatchEvent(new CustomEvent('telinha-viewer-error', { detail: P2P_ROUTE_BLOCKED_MESSAGE }));
+    window.dispatchEvent(new CustomEvent('telinha-p2p-blocked'));
+  }
+
+  private armReceiverStallGuard(key: string, pc: RTCPeerConnection, track: MediaStreamTrack) {
+    if (isTauriDesktop()) return;
+    this.clearReceiverStallGuard(key);
+    const disarm = () => {
+      this.clearReceiverStallGuard(key);
+      track.removeEventListener('unmute', release);
+      pc.removeEventListener('iceconnectionstatechange', onIce);
+    };
+    const release = () => {
+      const ice = pc.iceConnectionState;
+      if (!track.muted && (ice === 'connected' || ice === 'completed')) {
+        disarm();
+      }
+    };
+    const onIce = () => {
+      const ice = pc.iceConnectionState;
+      if (ice === 'connected' || ice === 'completed') {
+        disarm();
+        return;
+      }
+      release();
+      if (ice === 'failed') this.announceReceiverPathBlocked(key);
+    };
+    track.addEventListener('unmute', release);
+    pc.addEventListener('iceconnectionstatechange', onIce);
+    const timer = window.setTimeout(() => {
+      this.receiverStallTimers.delete(key);
+      track.removeEventListener('unmute', release);
+      pc.removeEventListener('iceconnectionstatechange', onIce);
+      const ice = pc.iceConnectionState;
+      if (ice === 'connected' || ice === 'completed') return;
+      if (track.muted || ice === 'checking' || ice === 'failed') {
+        this.announceReceiverPathBlocked(key);
+      }
+    }, RECEIVER_PATH_STALL_MS);
+    this.receiverStallTimers.set(key, timer);
+  }
+
+  /**
    * VIEWER: recebi offer, criar answer
    */
-  private async handleOffer(fromId: string, sdp: RTCSessionDescriptionInit) {
-    const pc = this.createPeerConnection(fromId, 'receiver');
-    const key = linkKey('receiver', fromId);
+  /** Offer do `relay_node` via evento Tauri `native-signal` (não repassa ao relay de novo). */
+  ingestNativeRelayIceFromRust(candidate: RTCIceCandidateInit) {
+    void this.handleSignalMessage({
+      type: 'ice-candidate',
+      from: NATIVE_RELAY_LOCAL_VIEWER,
+      candidate,
+      purpose: 'native-relay',
+      linkRole: 'receiver',
+    } as ServerMessage);
+  }
 
-    await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-    this.preferVideoCodecs(pc);
-    const answer = await pc.createAnswer();
-    const remoteSourceStereo = inspectAudioSdp(pc.remoteDescription?.sdp).fmtp.spropStereo;
-    const mungedAnswer = new RTCSessionDescription({
-      type: answer.type,
-      sdp: configureOpusReceiverSdp(answer.sdp || '', remoteSourceStereo === '0' ? false : true),
-    });
-    await pc.setLocalDescription(mungedAnswer);
-    this.noteAudioNegotiation(key, pc);
+  ingestNativeRelayAppSignal(message: Record<string, unknown>) {
+    if (message.type !== 'offer') return;
+    const sdp = message.sdp as RTCSessionDescriptionInit | undefined;
+    if (!sdp) return;
+    const from = typeof message.from === 'string' ? message.from : NATIVE_RELAY_LOCAL_VIEWER;
+    const sharerId = typeof message.sharerId === 'string' ? message.sharerId : undefined;
+    const to = typeof message.to === 'string' ? message.to : undefined;
+    if (from === NATIVE_RELAY_LOCAL_VIEWER) {
+      void this.handleSignalMessage({
+        type: 'offer',
+        from: NATIVE_RELAY_LOCAL_VIEWER,
+        sdp,
+        purpose: 'native-relay',
+        sharerId,
+      } as ServerMessage);
+      return;
+    }
+    if (to && to !== NATIVE_RELAY_LOCAL_VIEWER) {
+      this.signal.send({
+        type: 'offer',
+        to,
+        sdp,
+        purpose: 'native-relay',
+        sharerId,
+      });
+    }
+  }
 
-    this.signal.send({
-      type: 'answer',
-      to: fromId,
-      sdp: pc.localDescription!,
+  private async handleOffer(fromId: string, sdp: RTCSessionDescriptionInit, options?: NativeRelayOfferOptions) {
+    let pc: RTCPeerConnection | null = null;
+    let answered = false;
+    const connectionPeerId = options?.relayParentId ?? fromId;
+    const streamPeerId = options?.streamPeerId ?? fromId;
+    if (options?.relayParentId && options?.sharerId) {
+      this.awaitingRelayParentOffer.delete(options.sharerId);
+    }
+    try {
+      const key = linkKey('receiver', connectionPeerId);
+      this.earlyIce.delete(key);
+      this.earlyIce.delete(`any:${connectionPeerId}`);
+      const ice = await this.readyIceConfig();
+      pc = this.createPeerConnection(connectionPeerId, 'receiver', ice, streamPeerId);
+      const decodable = offerWithDecodableH264(
+        sdp.sdp || '',
+        RTCRtpReceiver.getCapabilities('video')?.codecs,
+      );
+      await this.settleSoon(
+        pc.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: decodable })),
+        4000,
+        'a offer não foi aceita',
+      );
+      await this.flushEarlyIce(key);
+      // Não mudar transceiver.direction. No Chrome isso troca a faixa que o
+      // ontrack já entregou: o decoder continua e o <video> fica em readyState 0.
+      // O recvonly vai só no SDP da resposta.
+      const answer = await this.settleSoon(pc.createAnswer(), 4000, 'o navegador não gerou a resposta');
+      if (!answer || !('sdp' in answer)) throw new Error('o navegador não gerou a resposta');
+      const remoteSourceStereo = inspectAudioSdp(pc.remoteDescription?.sdp).fmtp.spropStereo;
+      const localSdp = configureOpusReceiverSdp(answer.sdp || '', remoteSourceStereo === '0' ? false : true);
+      const localAnswer = new RTCSessionDescription({ type: answer.type, sdp: localSdp });
+      // O recvonly sai só para o transmissor. setLocalDescription com essa
+      // direção troca a faixa no Chrome e o elemento não pinta.
+      const remoteAnswer = new RTCSessionDescription({ type: answer.type, sdp: videoAnswerRecvonly(localSdp) });
+      if (options?.localRelayLoopback) {
+        pc.onicecandidate = (event) => {
+          if (!event.candidate) return;
+          void this.tauriInvoke('push_native_relay_signal', {
+            message: JSON.stringify({
+              type: 'ice-candidate',
+              from: NATIVE_RELAY_LOCAL_VIEWER,
+              purpose: 'native-relay',
+              sharerId: options.sharerId,
+              candidate: event.candidate.toJSON(),
+            }),
+          });
+        };
+      } else if (options?.relayParentId) {
+        pc.onicecandidate = (event) => {
+          if (!event.candidate) return;
+          this.signal.send({
+            type: 'ice-candidate',
+            to: options.relayParentId!,
+            candidate: event.candidate.toJSON(),
+            purpose: 'native-relay',
+            sharerId: options.sharerId,
+            linkRole: 'receiver',
+          });
+        };
+      }
+      await this.settleSoon(
+        pc.setLocalDescription(localAnswer),
+        4000,
+        'o navegador não aplicou a resposta local',
+      );
+      if (options?.localRelayLoopback) {
+        await this.tauriInvoke('push_native_relay_signal', {
+          message: JSON.stringify({
+            type: 'answer',
+            from: NATIVE_RELAY_LOCAL_VIEWER,
+            purpose: 'native-relay',
+            sharerId: options.sharerId,
+            sdp: remoteAnswer,
+          }),
+        });
+      } else if (options?.relayParentId) {
+        this.signal.send({
+          type: 'answer',
+          to: options.relayParentId,
+          sdp: remoteAnswer,
+          purpose: 'native-relay',
+          sharerId: options.sharerId,
+        });
+      } else {
+        this.signal.send({
+          type: 'answer',
+          to: fromId,
+          sdp: remoteAnswer,
+        });
+      }
+      answered = true;
+      await this.flushEarlyIce(key);
+      this.noteAudioNegotiation(key, pc);
+    } catch (error) {
+      if (answered) return;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[WebRTC] A offer não abriu o vídeo.', error);
+      window.dispatchEvent(new CustomEvent('telinha-viewer-error', { detail: message }));
+      this.closeLink('receiver', connectionPeerId);
+      this.onStreamEnd(streamPeerId);
+    }
+  }
+
+  /** A promise que não termina no prazo não pode segurar a resposta. */
+  private settleSoon<T>(work: Promise<T>, ms: number, timeoutMessage?: string): Promise<T | void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (timeoutMessage) reject(new Error(timeoutMessage));
+        else resolve();
+      }, ms);
+      work.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
     });
   }
 
@@ -1096,12 +1728,23 @@ export class WebRTCManager {
     if (!pc) return;
     this.timeline.answerReceived(this.monitors.get(key)?.connectionId ?? null);
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    await this.flushEarlyIce(key);
     this.noteAudioNegotiation(key, pc);
 
     // Aplicar depois da resposta remota permite ler de volta os parâmetros negociados.
     await this.configureAudioSenders(pc);
     await this.configureVideoSender(pc, key);
+    this.requestSenderKeyframe(pc);
     if (isTauriDesktop()) void this.syncRelayPath();
+  }
+
+  /** Quem entra no meio da live precisa de um quadro novo, sem reiniciar a captura. */
+  private requestSenderKeyframe(pc: RTCPeerConnection) {
+    for (const sender of pc.getSenders()) {
+      if (sender.track?.kind !== 'video') continue;
+      const keyframe = sender as RTCRtpSender & { generateKeyFrame?: () => Promise<void> };
+      void keyframe.generateKeyFrame?.().catch(() => {});
+    }
   }
 
   /**
@@ -1113,37 +1756,75 @@ export class WebRTCManager {
   private async handleIceCandidate(fromId: string, candidate: RTCIceCandidateInit, linkRole?: LinkRole) {
     const role = asLinkRole(linkRole);
     if (role) {
-      const pc = this.connections.get(linkKey(role, fromId));
-      if (!pc) return;
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(candidate));
-      } catch {
-        // estado já mudou
-      }
+      await this.addOrHoldIce(linkKey(role, fromId), candidate);
       return;
     }
 
+    let matched = false;
     for (const [key, pc] of [...this.connections.entries()]) {
       const parsed = parseLinkKey(key);
       if (!parsed || parsed.peerId !== fromId) continue;
+      matched = true;
+      await this.addOrHoldIce(key, candidate, pc);
+    }
+    if (!matched) this.holdIce(`any:${fromId}`, candidate);
+  }
+
+  private holdIce(key: string, candidate: RTCIceCandidateInit) {
+    const queued = this.earlyIce.get(key) ?? [];
+    queued.push(candidate);
+    this.earlyIce.set(key, queued);
+  }
+
+  private async addOrHoldIce(key: string, candidate: RTCIceCandidateInit, known?: RTCPeerConnection) {
+    const pc = known ?? this.connections.get(key);
+    if (shouldHoldIceCandidate(!!pc, !!pc?.remoteDescription)) {
+      this.holdIce(key, candidate);
+      return;
+    }
+    try {
+      await pc!.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch {
+      // estado já mudou
+    }
+  }
+
+  private async flushEarlyIce(key: string) {
+    const pc = this.connections.get(key);
+    if (!pc?.remoteDescription) return;
+    const peerId = parseLinkKey(key)?.peerId;
+    const queued = uniqueIceCandidates([
+      ...(peerId ? this.earlyIce.get(`any:${peerId}`) ?? [] : []),
+      ...(this.earlyIce.get(key) ?? []),
+    ]);
+    if (!queued.length) return;
+    this.earlyIce.delete(key);
+    if (peerId) this.earlyIce.delete(`any:${peerId}`);
+    for (const candidate of queued) {
       try {
         await pc.addIceCandidate(new RTCIceCandidate(candidate));
       } catch {
-        // estado já mudou
+        // candidato de uma offer anterior
       }
     }
   }
 
-  private createPeerConnection(remotePeerId: string, role: LinkRole): RTCPeerConnection {
+  private createPeerConnection(
+    remotePeerId: string,
+    role: LinkRole,
+    ice: RTCConfiguration,
+    streamPeerId?: string,
+  ): RTCPeerConnection {
     const key = linkKey(role, remotePeerId);
+    const tilePeerId = streamPeerId ?? remotePeerId;
     const replaced = this.connections.has(key);
+    const heldIce = this.earlyIce.get(key);
     // Substitui só a conexão do MESMO papel: a do outro sentido continua viva.
     this.closeLinkByKey(key, replaced ? 'replace' : 'leave');
+    if (heldIce?.length) this.earlyIce.set(key, heldIce);
 
     const connectionCreatedAt = this.timeline.clock();
-    const pc = new RTCPeerConnection({
-      iceServers: ICE_SERVERS,
-    });
+    const pc = new RTCPeerConnection(ice);
 
     this.connections.set(key, pc);
     const monitor = new ConnectionMonitor({
@@ -1222,10 +1903,47 @@ export class WebRTCManager {
     };
 
     pc.ontrack = (event) => {
-      const [remoteStream] = event.streams;
+      if (role === 'receiver' && event.track.kind === 'video') {
+        const receiver = event.receiver as RTCRtpReceiver & {
+          playoutDelayHint?: number;
+          jitterBufferTarget?: number;
+        };
+        try {
+          if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0.06;
+          if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 60;
+        } catch {
+          // navegador não expõe hint de jitter buffer
+        }
+      }
+      const eventStream = event.streams[0] ?? null;
+      // str0m sem msid: event.streams vazio — não usar streams[0] vazio no player.
+      const eventStreamHasTrack = eventStream != null
+        && eventStream.getTracks().length > 0
+        && eventStream.getTracks().some((track) => track.id === event.track.id);
+      const choice = playerStreamChoice(isTauriDesktop(), eventStreamHasTrack, event.track.muted);
+      let remoteStream: MediaStream | null = null;
+      if (choice === 'event' && eventStream && eventStreamHasTrack) {
+        remoteStream = eventStream;
+        this.realStreams.set(key, eventStream);
+      } else {
+        remoteStream = this.syntheticStreams.get(key) ?? new MediaStream();
+        this.syntheticStreams.set(key, remoteStream);
+        if (!remoteStream.getTracks().some((track) => track.id === event.track.id)) {
+          remoteStream.addTrack(event.track);
+        }
+        for (const audio of eventStream?.getAudioTracks() ?? []) {
+          if (!remoteStream.getTracks().some((track) => track.id === audio.id)) {
+            try {
+              remoteStream.addTrack(audio);
+            } catch {
+              // stream remoto não aceita faixa emprestada
+            }
+          }
+        }
+      }
       if (remoteStream) {
         const updateRemoteAudio = () => {
-          this.remoteAudioTracks.set(key, remoteStream.getAudioTracks().length);
+          this.remoteAudioTracks.set(key, remoteStream!.getAudioTracks().length);
         };
         updateRemoteAudio();
         if (!this.watchedRemoteStreams.has(remoteStream)) {
@@ -1234,6 +1952,16 @@ export class WebRTCManager {
           remoteStream.addEventListener('removetrack', updateRemoteAudio);
         }
         if (event.track.kind === 'video') this.timeline.firstVideo(monitor.connectionId);
+        if (event.track.kind === 'audio') {
+          const shown = this.syntheticStreams.get(key);
+          if (shown && !shown.getTracks().some((item) => item.id === event.track.id)) {
+            try {
+              shown.addTrack(event.track);
+            } catch {
+              // o stream remoto continua com o áudio que já trouxe
+            }
+          }
+        }
         if (event.track.kind === 'audio') {
           monitor.recordEvent({
             category: 'ÁUDIO',
@@ -1246,22 +1974,36 @@ export class WebRTCManager {
             },
           });
         }
-        // Notifica uma vez por peer — e só no papel receiver, que é onde a
-        // live do outro chega. No papel sender nada chega do outro lado.
-        if (role === 'receiver' && !this.notifiedPeers.has(remotePeerId)) {
-          this.notifiedPeers.add(remotePeerId);
+        // A faixa muda entra no player na hora: é o sink que faz o Chrome
+        // decodificar e pedir o quadro de quem já estava ao vivo. O unmute
+        // republica o MESMO stream. O loader só sai quando há quadro.
+        if (role === 'receiver' && event.track.kind === 'video') {
+          const publishVideo = () => {
+            if (this.connections.get(key) !== pc) return;
+            this.publishReceiverVideo(tilePeerId, key, event.track, remoteStream);
+          };
+          event.track.addEventListener('unmute', publishVideo);
+          publishVideo();
+        } else if (
+          role === 'receiver'
+          && !this.notifiedPeers.has(tilePeerId)
+          && remoteStream.getVideoTracks().some(receiverTrackShouldBind)
+          && remoteStream.getVideoTracks().every(receiverTrackCanPlay)
+        ) {
+          this.notifiedPeers.add(tilePeerId);
           this.onStream({
-            peerId: remotePeerId,
+            peerId: tilePeerId,
             nickname: '',
             stream: remoteStream,
           });
+          this.emitReceiverStreamListeners(tilePeerId);
         }
 
         const track = event.track;
         track.onended = () => {
           if (this.connections.get(key) !== pc) return;
           this.closeLink(role, remotePeerId);
-          this.onStreamEnd(remotePeerId);
+          this.onStreamEnd(tilePeerId);
         };
 
         track.onmute = () => {
@@ -1288,10 +2030,17 @@ export class WebRTCManager {
     pc.onconnectionstatechange = () => {
       if (this.connections.get(key) !== pc) return;
       console.log(`[WebRTC] Connection state (${key}): ${pc.connectionState}`);
-      if (pc.connectionState === 'connected') monitor.markConnected();
-      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+      if (pc.connectionState === 'connected') {
+        monitor.markConnected();
+        this.cancelLinkDrop(key);
+      } else if (pc.connectionState === 'connecting') {
+        this.cancelLinkDrop(key);
+      } else if (pc.connectionState === 'failed') {
+        this.cancelLinkDrop(key);
         this.closeLink(role, remotePeerId, 'failed');
         this.onStreamEnd(remotePeerId);
+      } else if (pc.connectionState === 'disconnected') {
+        this.armLinkDrop(key, role, remotePeerId);
       }
     };
 
@@ -1369,7 +2118,10 @@ export class WebRTCManager {
   }
 
   /** Um arquivo com as conexões de envio abertas e as que já fecharam. Sem espectador, `connections` fica vazio. */
-  downloadSenderDiagnostics() {
+  downloadSenderDiagnostics(
+    nativeStream: NativeStreamReport | null = null,
+    nativePipelineError: string | null = null,
+  ) {
     const connections = [];
     for (const monitor of this.monitors.values()) {
       if (monitor.role !== 'sender' || monitor.isStopped) continue;
@@ -1379,6 +2131,8 @@ export class WebRTCManager {
       sessionId: this.sessionId,
       connections,
       closedConnections: this.closedSenders,
+      nativeStream,
+      nativePipelineError,
     });
     triggerJsonDownload(reportFilename('sender', 'sessao'), envelope);
   }
@@ -1456,6 +2210,7 @@ export class WebRTCManager {
     this.signal.send({ type: 'start-sharing' });
     this.timeline.transmissionStarted();
     this.syncNativePace();
+    this.restartPreviewCapture();
     return stream;
   }
 
@@ -1709,6 +2464,28 @@ export class WebRTCManager {
     return true;
   }
 
+  /** Uma queda curta não encerra. Tela cheia e o celular trocam o estado para `disconnected` e voltam. */
+  private armLinkDrop(key: string, role: LinkRole, peerId: string) {
+    if (this.linkDropTimers.has(key)) return;
+    const timer = window.setTimeout(() => {
+      this.linkDropTimers.delete(key);
+      const pc = this.connections.get(key);
+      if (!pc) return;
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        this.closeLink(role, peerId, 'failed');
+        this.onStreamEnd(peerId);
+      }
+    }, 8000);
+    this.linkDropTimers.set(key, timer);
+  }
+
+  private cancelLinkDrop(key: string) {
+    const timer = this.linkDropTimers.get(key);
+    if (timer === undefined) return;
+    window.clearTimeout(timer);
+    this.linkDropTimers.delete(key);
+  }
+
   /** Fecha a conexão de um papel específico (`sender` ou `receiver`). */
   private closeLink(role: LinkRole, peerId: string, cause: LinkCloseCause = 'leave') {
     this.closeLinkByKey(linkKey(role, peerId), cause);
@@ -1721,7 +2498,17 @@ export class WebRTCManager {
   }
 
   private closeLinkByKey(key: string, cause: LinkCloseCause = 'leave') {
+    this.clearReceiverStallGuard(key);
+    this.receiverStallAnnounced.delete(key);
+    this.cancelLinkDrop(key);
+    this.earlyIce.delete(key);
+    this.syntheticStreams.delete(key);
+    this.realStreams.delete(key);
     const parsed = parseLinkKey(key);
+    if (parsed?.role === 'receiver') {
+      this.receiverStreamListeners.delete(parsed.peerId);
+      this.notifiedPeers.delete(parsed.peerId);
+    }
     const monitor = this.monitors.get(key);
     const pc = this.connections.get(key);
     this.connections.delete(key);
@@ -1734,7 +2521,10 @@ export class WebRTCManager {
       const countsAsLeave = cause === 'leave' || cause === 'failed';
       if (countsAsLeave) {
         this.timeline.setViewerCount(this.activeViewerCount());
-        if (parsed?.role === 'sender') this.syncNativePace();
+        if (parsed?.role === 'sender') {
+          this.previewWatchingPeers.delete(parsed.peerId);
+          this.syncNativePace();
+        }
       }
       this.timeline.connectionClosed(monitor.connectionId);
       if (countsAsLeave && monitor.role === 'sender') {
@@ -2064,8 +2854,9 @@ export class WebRTCManager {
   }
 
   private startRelayLoop() {
-    if (!isTauriDesktop() || this.relayTimer) return;
+    if (this.relayTimer) return;
     this.relayTimer = setInterval(() => {
+      if (!nativeRelayEnabled()) return;
       void this.refreshRelayPlan();
     }, 2000);
   }
@@ -2097,6 +2888,7 @@ export class WebRTCManager {
   private async refreshRelayPlan() {
     if (!isTauriDesktop()) return;
     const load = await this.tauriInvoke<{ cpuPercent: number; uploadKbps: number; isDesktop: boolean }>('get_local_system_load');
+    const isActiveSharer = nativeHostIsBroadcasting(this.nativeHost, this.localStream != null);
     if (load) {
       this.signal.send({
         type: 'peer-telemetry',
@@ -2105,27 +2897,78 @@ export class WebRTCManager {
         loss: 0,
         uploadKbps: load.uploadKbps,
         cpuPercent: load.cpuPercent,
-        activeChildren: Math.min(2, this.fanoutPcs.size),
+        activeChildren: Math.min(2, this.nativeRelaySharers.size || this.fanoutPcs.size),
         isDesktop: true,
-        isCurrentlyBroadcasting: this.localStream != null,
+        isCurrentlyBroadcasting: isActiveSharer,
         activeRelayedStreams: this.relayedStreamCount(),
       });
     }
-    if (!this.localStream || !load) return;
-    for (const peerId of this.senderPeerIds()) {
-      if (this.departedPeers.has(peerId)) continue;
-      const measured = this.readPath(peerId);
+    if (!load) return;
+    // Só o transmissor da live calcula telemetria de encaminhamento e publica relay-plan.
+    if (!isActiveSharer) return;
+    if (this.nativeHost) {
+      await this.pushNativeHostViewerTelemetry();
+    } else {
+      for (const peerId of this.senderPeerIds()) {
+        if (this.departedPeers.has(peerId)) continue;
+        const measured = this.readPath(peerId);
+        const announced = this.relayAnnouncements.get(peerId);
+        const desktop = announced?.isDesktop === true || this.desktopPeers.has(peerId);
+        if (!measured || !desktop) continue;
+        await this.tauriInvoke('update_peer_telemetry', {
+          telemetry: {
+            peerId,
+            rttMs: measured.rttMs,
+            jitterMs: measured.jitterMs,
+            loss: measured.loss,
+            uploadKbps: announced?.uploadKbps ?? 0,
+            cpuPercent: announced?.cpuPercent ?? 100,
+            isDesktop: true,
+            activeChildren: announced?.activeChildren ?? 0,
+            isDesktopRelayCapable: false,
+            isCurrentlyBroadcasting: announced?.isCurrentlyBroadcasting === true,
+            activeRelayedStreams: announced?.activeRelayedStreams ?? 0,
+          },
+        });
+      }
+    }
+    await this.publishRoutingPlan(false);
+  }
+
+  /**
+   * O host nativo não tem RTCPeerConnection no navegador: o RTT vem do str0m
+   * (`native_stream_stats`) e, antes da primeira medida, de um fallback estável.
+   */
+  private async pushNativeHostViewerTelemetry() {
+    const stats = await this.tauriInvoke<NativeStreamReport | null>('native_stream_stats');
+    const reports = stats?.viewers ?? [];
+    const ids = new Set<string>();
+    for (const peerId of this.relayAnnouncements.keys()) ids.add(peerId);
+    for (const peerId of this.desktopPeers) ids.add(peerId);
+    const viewers = [...ids]
+      .filter((peerId) => peerId !== this.myPeerId && !this.departedPeers.has(peerId))
+      .sort((a, b) => a.localeCompare(b));
+    for (let index = 0; index < viewers.length; index += 1) {
+      const peerId = viewers[index];
       const announced = this.relayAnnouncements.get(peerId);
-      const desktop = announced?.isDesktop === true || this.desktopPeers.has(peerId);
-      if (!measured || !desktop) continue;
+      const measured = reports[index];
+      const announcedUpload = announced?.uploadKbps;
+      const announcedCpu = announced?.cpuPercent;
+      const qa = relayQaMode();
+      const uploadKbps = qa
+        ? Math.max(announcedUpload ?? 0, 20_000)
+        : (announcedUpload != null && announcedUpload > 0 ? announcedUpload : 20_000);
+      const cpuPercent = qa
+        ? Math.min(announcedCpu != null && announcedCpu > 0 ? announcedCpu : 15, 20)
+        : (announcedCpu != null && announcedCpu > 0 ? announcedCpu : 15);
       await this.tauriInvoke('update_peer_telemetry', {
         telemetry: {
           peerId,
-          rttMs: measured.rttMs,
-          jitterMs: measured.jitterMs,
-          loss: measured.loss,
-          uploadKbps: announced?.uploadKbps ?? 0,
-          cpuPercent: announced?.cpuPercent ?? 100,
+          rttMs: measured?.rttMs ?? 10,
+          jitterMs: 2,
+          loss: measured?.loss ?? 0,
+          uploadKbps,
+          cpuPercent,
           isDesktop: true,
           activeChildren: announced?.activeChildren ?? 0,
           isDesktopRelayCapable: false,
@@ -2134,7 +2977,6 @@ export class WebRTCManager {
         },
       });
     }
-    await this.publishRoutingPlan(false);
   }
 
   /** Peer que era relay, filho ou pai na árvore atual. */
@@ -2150,7 +2992,7 @@ export class WebRTCManager {
    * sem esperar o tick de 2 s.
    */
   private replanAfterPeerLeft(peerId: string, affectsTree: boolean) {
-    if (!isTauriDesktop() || !this.localStream) return;
+    if (!nativeRelayEnabled() || (!this.localStream && !this.nativeHost)) return;
     void this.forgetAndPublish(peerId, affectsTree);
   }
 
@@ -2163,19 +3005,26 @@ export class WebRTCManager {
   }
 
   private async publishRoutingPlan(force: boolean) {
+    if (!nativeHostIsBroadcasting(this.nativeHost, this.localStream != null)) return;
     const generation = ++this.planGeneration;
     for (const peerId of this.departedPeers) {
       await this.tauriInvoke('forget_routing_peer', { peerId });
     }
-    if (generation !== this.planGeneration || !this.localStream) return;
+    if (generation !== this.planGeneration) return;
     const streamId = streamIdFor(this.myPeerId);
     const plan = await this.tauriInvoke<RelayPlan>('compute_routing_plan', {
       gamingMode: gamingModeForFrameRate(this.currentConfig.frameRate),
       localPeerId: this.myPeerId,
-      localChildren: Math.min(2, this.fanoutPcs.size),
+      localChildren: Math.min(
+        2,
+        this.nativeHost
+          ? allowedDirectPeersFromHops(this.relayPlan, this.myPeerId).length
+          : this.nativeRelaySharers.size || this.fanoutPcs.size,
+      ),
       streamId,
       isCurrentlyBroadcasting: true,
       activeRelayedStreams: this.relayedStreamCount(),
+      qaRelay: relayQaMode(),
     });
     if (!plan || generation !== this.planGeneration) return;
     this.relayPlan = { ...plan, streamId, sharerId: this.myPeerId };
@@ -2197,11 +3046,145 @@ export class WebRTCManager {
       secondaryRelayId: published.secondaryRelayId,
       splitEvenOdd: published.splitEvenOdd,
       canLocalNodeRelay: published.canLocalNodeRelay,
+      hops: plan.hops,
     });
   }
 
+  /**
+   * Answer/ICE `native-relay` pertencem ao `relay_node` deste app só quando ele
+   * é nó intermediário daquele sharer. No host nativo o mesmo purpose volta do
+   * filho e tem de ir ao encoder (`push_native_signal`), não a este atalho.
+   * A sala não repassa `sharerId`; com uma sessão aberta, o handshake continua dela.
+   */
+  private nativeRelayNodeOwnsSignal(msg: { from: string; sharerId?: string }): boolean {
+    if (this.nativeHost) return false;
+    const sharerId = typeof msg.sharerId === 'string' ? msg.sharerId : '';
+    if (sharerId) return this.nativeRelaySharers.has(sharerId);
+    if (this.nativeRelaySharers.has(msg.from)) return true;
+    return this.nativeRelaySharers.size > 0;
+  }
+
+  /** Offer/answer/ICE da live nativa entram no str0m do host, sem PeerConnection no WebView. */
+  private async pushNativeHostSignal(msg: ServerMessage) {
+    await this.tauriInvoke('push_native_signal', { message: JSON.stringify(msg) });
+  }
+
+  private async forwardNativeRelaySignal(msg: ServerMessage & { type: string }) {
+    const payload = { ...msg, sharerId: ('sharerId' in msg && msg.sharerId) || undefined };
+    await this.tauriInvoke('push_native_relay_signal', { message: JSON.stringify(payload) });
+  }
+
+  private async handleRelayPlan(msg: Extract<ServerMessage, { type: 'relay-plan' }>) {
+    const sharerId = msg.from;
+    const hops = msg.hops ?? [];
+    const incoming: RelayPlan = {
+      streamId: msg.streamId ?? streamIdFor(sharerId),
+      primaryRelayId: msg.primaryRelayId,
+      secondaryRelayId: msg.secondaryRelayId,
+      splitEvenOdd: msg.splitEvenOdd,
+      canLocalNodeRelay: msg.canLocalNodeRelay,
+      sharerId,
+      hops,
+    };
+    this.rememberPlan(incoming);
+    const viewerOnly = !this.localStream && !this.nativeHost;
+    if (viewerOnly) {
+      this.relayPlan = incoming;
+      setRelayTopology(incoming, !!incoming.primaryRelayId);
+    }
+    if (EXPERIMENTAL_RELAY_ENABLED) {
+      if (incoming.primaryRelayId === this.myPeerId || incoming.secondaryRelayId === this.myPeerId) {
+        this.openFanouts(incoming);
+      }
+    }
+
+    const myHop = hops.find((hop) => hop.peerId === this.myPeerId);
+    const childPeerIds = hops
+      .filter((hop) => hop.parentId === this.myPeerId)
+      .map((hop) => hop.peerId)
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, 2);
+
+    if (childPeerIds.length > 0) {
+      const parentId = myHop?.parentId ?? sharerId;
+      const sig = `${parentId}|${childPeerIds.join(',')}`;
+      const unchanged =
+        this.nativeRelayConfig.get(sharerId) === sig && this.nativeRelaySharers.has(sharerId);
+      if (!unchanged) {
+        this.closeLink('receiver', sharerId);
+        this.nativeRelaySharers.add(sharerId);
+        this.nativeRelayConfig.set(sharerId, sig);
+        await this.tauriInvoke('sync_native_relay_node', {
+          sharerId,
+          parentId,
+          childPeerIds,
+          localPeerId: this.myPeerId,
+        });
+      }
+      this.awaitingRelayParentOffer.delete(sharerId);
+    } else if (myHop && myHop.parentId !== sharerId) {
+      if (this.nativeRelaySharers.has(sharerId)) {
+        await this.tauriInvoke('stop_native_relay_node', { sharerId });
+        this.nativeRelaySharers.delete(sharerId);
+        this.nativeRelayConfig.delete(sharerId);
+      }
+      const hostKey = linkKey('receiver', sharerId);
+      this.closeLink('receiver', sharerId);
+      this.receiverStallAnnounced.delete(hostKey);
+      this.clearReceiverStallGuard(hostKey);
+      this.awaitingRelayParentOffer.add(sharerId);
+    } else {
+      if (this.nativeRelaySharers.has(sharerId)) {
+        await this.tauriInvoke('stop_native_relay_node', { sharerId });
+        this.nativeRelaySharers.delete(sharerId);
+        this.nativeRelayConfig.delete(sharerId);
+      }
+      this.awaitingRelayParentOffer.delete(sharerId);
+      if (viewerOnly && !incoming.primaryRelayId) {
+        setRelayTopology(null, false);
+        this.closeLink('receiver', sharerId);
+        this.requestStream(sharerId);
+      }
+    }
+
+    const relaying = childPeerIds.length > 0;
+    const behindRelay = !!myHop && myHop.parentId !== sharerId;
+    const desktopNativeRelayNode =
+      isTauriDesktop() &&
+      nativeRelayEnabled() &&
+      viewerOnly &&
+      (relaying || behindRelay);
+    if (desktopNativeRelayNode) {
+      setRelayTopology(incoming, !!incoming.primaryRelayId);
+    } else if (behindRelay && viewerOnly) {
+      setRelayTopology(incoming, true);
+    }
+
+    if (this.nativeHost) {
+      await this.applyNativeHostRelayTree(incoming);
+    }
+  }
+
+  private async applyNativeHostRelayTree(plan: RelayPlan) {
+    const allowed = allowedDirectPeersFromHops(plan, this.myPeerId);
+    const hasTree = !!plan.primaryRelayId;
+    await this.tauriInvoke('push_native_signal', {
+      message: JSON.stringify({
+        type: 'update-relay-tree',
+        allowedDirectPeers: hasTree ? allowed : null,
+      }),
+    });
+    if (plan.primaryRelayId) setRelayTopology(plan, true);
+    else setRelayTopology(null, false);
+  }
+
   private async syncRelayPath(): Promise<'active' | 'fallback' | 'waiting'> {
-    if (!isTauriDesktop()) return 'waiting';
+    if (!nativeRelayEnabled()) return 'waiting';
+    if (this.nativeHost) {
+      const plan = this.relayPlan;
+      if (plan) await this.applyNativeHostRelayTree(plan);
+      return plan?.primaryRelayId ? 'active' : 'waiting';
+    }
     const plan = this.relayPlan;
     const targets = relayTargetIds(plan);
     let active = false;
@@ -2375,6 +3358,7 @@ export class WebRTCManager {
 
   /** Streams de outras pessoas que esta máquina já retransmite. */
   private relayedStreamCount(): number {
+    if (this.nativeRelaySharers.size > 0) return Math.min(255, this.nativeRelaySharers.size);
     let count = 0;
     for (const plan of this.relayPlans.values()) {
       if (!plan.sharerId || plan.sharerId === this.myPeerId) continue;
@@ -2434,30 +3418,33 @@ export class WebRTCManager {
   }
 
   private openFanout(childId: string) {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    this.fanoutPcs.set(childId, pc);
-    this.openRelayChannel(pc, childId);
-    pc.onicecandidate = (event) => {
-      if (!event.candidate) return;
-      this.signal.send({
-        type: 'ice-candidate',
-        to: childId,
-        candidate: event.candidate.toJSON(),
-        linkRole: 'relay',
+    void this.readyIceConfig().then((ice) => {
+      const pc = new RTCPeerConnection(ice);
+      this.fanoutPcs.set(childId, pc);
+      this.openRelayChannel(pc, childId);
+      pc.onicecandidate = (event) => {
+        if (!event.candidate) return;
+        this.signal.send({
+          type: 'ice-candidate',
+          to: childId,
+          candidate: event.candidate.toJSON(),
+          linkRole: 'relay',
+        });
+      };
+      void pc.createOffer().then(async (offer) => {
+        await pc.setLocalDescription(offer);
+        if (!pc.localDescription) return;
+        this.signal.send({ type: 'offer', to: childId, sdp: pc.localDescription, purpose: 'relay-fanout' });
+      }).catch(() => {
+        this.closeFanout(childId);
       });
-    };
-    void pc.createOffer().then(async (offer) => {
-      await pc.setLocalDescription(offer);
-      if (!pc.localDescription) return;
-      this.signal.send({ type: 'offer', to: childId, sdp: pc.localDescription, purpose: 'relay-fanout' });
-    }).catch(() => {
-      this.closeFanout(childId);
     });
   }
 
   private async acceptRelayOffer(fromId: string, sdp: RTCSessionDescriptionInit) {
     this.closeFanout(fromId);
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const ice = await this.readyIceConfig();
+    const pc = new RTCPeerConnection(ice);
     this.fanoutPcs.set(fromId, pc);
     pc.ondatachannel = (event) => {
       if (event.channel.label === RELAY_CHANNEL_LABEL) this.bindRelayChannel(fromId, event.channel);

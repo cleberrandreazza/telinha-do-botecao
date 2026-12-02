@@ -25,6 +25,12 @@ pub const BROADCAST_LOAD_PENALTY: f64 = 0.45;
 pub const RELAYED_STREAM_PENALTY: f64 = 0.30;
 /// Com relay saudável, o host só envia um fluxo para um desktop.
 pub const HOST_DESKTOP_CHILD_LIMIT: u8 = 1;
+/// Bônus UCB1 para manter o relay primário atual quando ainda está saudável.
+pub const PRIMARY_RELAY_STICKINESS: f64 = 0.35;
+/// O desafiante precisa superar o score base do relay atual em pelo menos esta fração para migrar.
+pub const PRIMARY_RELAY_MIGRATION_MARGIN: f64 = 0.25;
+/// Capacidade base de upload estimada (link ativo, ocioso), em kbps (25 Mbps).
+const IDLE_LINK_CAPACITY_KBPS: f64 = 25_000.0;
 /// RTT de referência da recompensa do modo jogo, em ms.
 const RTT_SCALE_MS: f64 = 400.0;
 /// Jitter de referência da recompensa do modo cinema, em ms.
@@ -99,6 +105,53 @@ fn higher_is_worse(value: f64, scale: f64) -> f64 {
 
 fn finite_or(value: f64, fallback: f64) -> f64 {
     if value.is_finite() { value } else { fallback }
+}
+
+/// Relay primário ainda elegível entre os espectadores atuais.
+fn primary_relay_still_healthy(telemetry: &PeerTelemetry) -> bool {
+    telemetry.is_desktop_relay_capable
+        && telemetry.cpu_percent.is_finite()
+        && telemetry.cpu_percent < MAX_RELAY_CPU
+        && telemetry.available_upload_kbps() >= MIN_RELAY_UPLOAD_KBPS
+}
+
+/// Mantém o relay primário enquanto saudável, salvo se outro peer superar o score base em 25%+.
+fn enforce_primary_relay_stickiness(
+    ranked: &mut Vec<(String, f64)>,
+    base_scores: &HashMap<String, f64>,
+    previous_primary: Option<&str>,
+    peers: &HashMap<String, Arm>,
+) {
+    let Some(prev_id) = previous_primary else {
+        return;
+    };
+    let Some(arm) = peers.get(prev_id) else {
+        return;
+    };
+    if !primary_relay_still_healthy(&arm.telemetry) {
+        return;
+    }
+    if ranked.first().is_some_and(|(id, _)| id == prev_id) {
+        return;
+    }
+    let Some(incumbent_base) = base_scores.get(prev_id).copied() else {
+        return;
+    };
+    if !incumbent_base.is_finite() {
+        return;
+    }
+    let challenger_base = ranked
+        .first()
+        .and_then(|(id, _)| base_scores.get(id).copied())
+        .unwrap_or(f64::NEG_INFINITY);
+    let migration_threshold = incumbent_base * (1.0 + PRIMARY_RELAY_MIGRATION_MARGIN);
+    if challenger_base.is_finite() && challenger_base >= migration_threshold {
+        return;
+    }
+    if let Some(index) = ranked.iter().position(|(id, _)| id == prev_id) {
+        let incumbent = ranked.remove(index);
+        ranked.insert(0, incumbent);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +281,12 @@ struct SystemProbe {
     upload_kbps: f64,
 }
 
+fn has_active_interface(networks: &Networks) -> bool {
+    networks.iter().any(|(name, data)| {
+        !name.is_empty() && (data.total_received() > 0 || data.total_transmitted() > 0)
+    })
+}
+
 impl SystemProbe {
     fn new() -> Self {
         Self {
@@ -247,15 +306,26 @@ impl SystemProbe {
             self.cpu_percent = f64::from(cpu);
         }
         self.networks.refresh(false);
-        let transmitted: u64 = self.networks.iter().map(|(_, data)| data.total_transmitted()).sum();
+        let transmitted: u64 = self
+            .networks
+            .iter()
+            .map(|(_, data)| data.total_transmitted())
+            .sum();
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_at).as_secs_f64();
+        let mut measured_occupied_kbps = self.upload_kbps;
         if self.last_transmitted > 0 && elapsed >= 0.05 && transmitted >= self.last_transmitted {
             let bits = (transmitted - self.last_transmitted) as f64 * 8.0;
-            self.upload_kbps = bits / elapsed / 1000.0;
+            measured_occupied_kbps = bits / elapsed / 1000.0;
         }
         self.last_transmitted = transmitted;
         self.last_at = now;
+        let active = has_active_interface(&self.networks);
+        self.upload_kbps = if active && self.cpu_percent < MAX_RELAY_CPU {
+            (IDLE_LINK_CAPACITY_KBPS - measured_occupied_kbps).max(0.0)
+        } else {
+            measured_occupied_kbps
+        };
         (self.cpu_percent, self.upload_kbps)
     }
 }
@@ -270,6 +340,8 @@ pub struct AiTopologyEngine {
     local_upload_kbps: f64,
     local_children: u8,
     exploration: f64,
+    /// Esteira QA: desktop com telemetria ruim ainda entra na árvore.
+    qa_relay: bool,
     probe: SystemProbe,
 }
 
@@ -290,6 +362,7 @@ impl AiTopologyEngine {
             local_upload_kbps: 0.0,
             local_children: 0,
             exploration: std::f64::consts::SQRT_2,
+            qa_relay: false,
             probe: SystemProbe::new(),
         }
     }
@@ -361,14 +434,31 @@ impl AiTopologyEngine {
             self.local_peer_id = local_peer_id.to_string();
             self.peers.remove(local_peer_id);
         }
+        let previous_primary = self
+            .trees
+            .get(&stream_id)
+            .and_then(|plan| plan.primary_relay_id.clone());
+        let qa_relay = self.qa_relay;
+        let can_relay = |telemetry: &PeerTelemetry| -> bool {
+            telemetry.is_desktop_relay_capable
+                || (qa_relay && telemetry.is_desktop && telemetry.active_children < MAX_RELAY_CHILDREN)
+        };
+        let mut base_scores = HashMap::new();
         let mut ranked: Vec<(String, f64)> = self
             .peers
             .iter()
-            .filter(|(_, arm)| arm.telemetry.is_desktop_relay_capable)
+            .filter(|(_, arm)| can_relay(&arm.telemetry))
             .map(|(id, arm)| {
                 let accumulated = if gaming_mode { arm.gaming_reward } else { arm.cinema_reward };
                 let raw = ucb1_score(accumulated, arm.pulls, self.total_pulls.max(1), self.exploration);
-                let score = apply_load_penalty(raw, arm.telemetry.load_penalty());
+                let base = apply_load_penalty(raw, arm.telemetry.load_penalty());
+                let mut score = base;
+                if previous_primary.as_deref() == Some(id.as_str())
+                    && primary_relay_still_healthy(&arm.telemetry)
+                {
+                    score += PRIMARY_RELAY_STICKINESS;
+                }
+                base_scores.insert(id.clone(), base);
                 (id.clone(), score)
             })
             .collect();
@@ -379,6 +469,12 @@ impl AiTopologyEngine {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| left.0.cmp(&right.0))
         });
+        enforce_primary_relay_stickiness(
+            &mut ranked,
+            &base_scores,
+            previous_primary.as_deref(),
+            &self.peers,
+        );
         let viewer_count = self.peers.len() as u32;
         let total_peers = viewer_count.saturating_add(1);
         let max_hops = max_hops_for(viewer_count, total_peers);
@@ -408,7 +504,7 @@ impl AiTopologyEngine {
             let mut leaves: Vec<String> = self
                 .peers
                 .iter()
-                .filter(|(id, arm)| *id != &primary && !arm.telemetry.is_desktop_relay_capable && arm.telemetry.is_desktop)
+                .filter(|(id, arm)| *id != &primary && !can_relay(&arm.telemetry) && arm.telemetry.is_desktop)
                 .map(|(id, _)| id.clone())
                 .collect();
             leaves.sort();
@@ -417,7 +513,7 @@ impl AiTopologyEngine {
                 let parent = hops
                     .iter()
                     .filter(|hop| {
-                        self.peers.get(&hop.peer_id).is_some_and(|arm| arm.telemetry.is_desktop_relay_capable)
+                        self.peers.get(&hop.peer_id).is_some_and(|arm| can_relay(&arm.telemetry))
                             && hop.hop < max_hops
                             && child_count.get(&hop.peer_id).copied().unwrap_or(0) < MAX_RELAY_CHILDREN
                     })
@@ -454,7 +550,9 @@ impl AiTopologyEngine {
         let primary_relay_id = if use_tree { ranked.first().map(|(id, _)| id.clone()) } else { None };
         let secondary_relay_id = if use_tree { ranked.get(1).map(|(id, _)| id.clone()) } else { None };
         let sent = u8::from(local_broadcasting).saturating_add(local_relayed_streams);
-        let local_available = (self.local_upload_kbps - f64::from(sent) * STREAM_UPLOAD_BUDGET_KBPS).max(0.0);
+        // `local_upload_kbps` vem do probe como capacidade livre estimada no link, não o upload medido.
+        let local_available =
+            (self.local_upload_kbps - f64::from(sent) * STREAM_UPLOAD_BUDGET_KBPS).max(0.0);
         let plan = RoutingPlan {
             stream_id,
             primary_relay_id,
@@ -510,9 +608,11 @@ pub fn compute_routing_plan(
     stream_id: u32,
     is_currently_broadcasting: bool,
     active_relayed_streams: u8,
+    qa_relay: Option<bool>,
 ) -> Result<RoutingPlan, String> {
     let mut engine = state.0.lock().map_err(|err| err.to_string())?;
     engine.set_local_children(local_children);
+    engine.qa_relay = qa_relay.unwrap_or(false);
     Ok(engine.compute_plan(
         stream_id,
         gaming_mode,
@@ -526,6 +626,7 @@ pub fn compute_routing_plan(
 pub fn get_local_system_load(state: tauri::State<'_, RouterState>) -> Result<LocalSystemLoad, String> {
     let mut engine = state.0.lock().map_err(|err| err.to_string())?;
     engine.refresh_local_probe();
+    engine.set_local_children(crate::native_stream::relay_node::active_relay_children());
     Ok(engine.local_load())
 }
 
@@ -673,6 +774,33 @@ mod tests {
     }
 
     #[test]
+    fn qa_relay_elects_a_parent_when_measured_upload_is_too_low() {
+        let mut direct = AiTopologyEngine::new();
+        direct.local_cpu = 40.0;
+        direct.local_upload_kbps = 8_000.0;
+        direct.update_peer(peer("v1", 40.0, 8.0, 95.0, 100.0, 0, true));
+        direct.update_peer(peer("v2", 55.0, 8.0, 95.0, 100.0, 0, true));
+        let flat = direct.compute_plan(1, true, "host", true, 0);
+        assert!(flat.primary_relay_id.is_none());
+        assert_eq!(flat.host_desktop_streams, 2);
+
+        let mut engine = AiTopologyEngine::new();
+        engine.qa_relay = true;
+        engine.local_cpu = 40.0;
+        engine.local_upload_kbps = 8_000.0;
+        engine.update_peer(peer("v1", 40.0, 8.0, 95.0, 100.0, 0, true));
+        engine.update_peer(peer("v2", 55.0, 8.0, 95.0, 100.0, 0, true));
+        let plan = engine.compute_plan(1, true, "host", true, 0);
+        assert_eq!(plan.viewer_count, 2);
+        assert_eq!(plan.host_desktop_streams, 1);
+        let primary = plan.primary_relay_id.clone().expect("ai-relay");
+        assert_eq!(parent_of(&plan, &primary), Some("host"));
+        let child = plan.hops.iter().find(|hop| hop.peer_id != primary).expect("filho");
+        assert_eq!(child.parent_id, primary);
+        assert_eq!(child.hop, 2);
+    }
+
+    #[test]
     fn two_desktop_viewers_make_the_host_send_one_stream() {
         let mut engine = AiTopologyEngine::new();
         engine.local_cpu = 10.0;
@@ -691,6 +819,45 @@ mod tests {
         assert_eq!(parent_of(&plan, "espectador-2"), Some("relay-1"));
         assert_eq!(plan.hops.iter().find(|hop| hop.peer_id == "espectador-2").unwrap().hop, 2);
         assert_one_desktop_upload(&plan);
+    }
+
+    #[test]
+    fn idle_link_capacity_enables_relay_tree_for_two_desktop_viewers() {
+        let mut engine = AiTopologyEngine::new();
+        engine.local_cpu = 40.0;
+        engine.local_upload_kbps = IDLE_LINK_CAPACITY_KBPS;
+        for _ in 0..12 {
+            engine.update_peer(capable_desktop("relay-1", 22.0));
+            engine.update_peer(capable_desktop("espectador-2", 60.0));
+        }
+        let plan = engine.compute_plan(1, true, "host", true, 0);
+        assert!(plan.primary_relay_id.is_some());
+        assert_eq!(plan.host_desktop_streams, 1);
+        assert!(plan.can_local_node_relay);
+        assert_one_desktop_upload(&plan);
+    }
+
+    #[test]
+    fn probe_turns_occupied_bandwidth_into_available_headroom() {
+        let mut probe = SystemProbe::new();
+        probe.cpu_percent = 20.0;
+        probe.upload_kbps = 500.0;
+        probe.last_transmitted = 1;
+        probe.last_at = Instant::now();
+        let active = has_active_interface(&probe.networks);
+        let occupied = 800.0;
+        let available = if active && probe.cpu_percent < MAX_RELAY_CPU {
+            (IDLE_LINK_CAPACITY_KBPS - occupied).max(0.0)
+        } else {
+            occupied
+        };
+        if active {
+            assert!(available >= IDLE_LINK_CAPACITY_KBPS - occupied - 1.0);
+        }
+        let (_, reported) = probe.sample();
+        if active && probe.cpu_percent < MAX_RELAY_CPU {
+            assert!(reported >= (IDLE_LINK_CAPACITY_KBPS - 500.0).max(0.0) - 1.0);
+        }
     }
 
     #[test]

@@ -6,15 +6,29 @@ import { useZoomPan } from '../lib/useZoomPan';
 import {
   PlaybackMonitor,
   resolvePlayback,
-  shouldRebindSrcObject,
   type AudioPlaybackReport,
   type DiagnosticsSnapshot,
   type PlaybackSample,
 } from '../lib/diagnostics/index';
+import { playbackNotPresented, playbackPresented, playbackRepair } from '../lib/playbackStall';
+import { receiverHasPicture, receiverStreamHasLiveVideo, shouldWaitForUnmute } from '../lib/receiverStream';
+import {
+  P2P_ROUTE_BLOCKED_MESSAGE,
+  RECEIVER_PATH_STALL_MS,
+  receiverPathStalled,
+} from '../lib/receiverIceStall';
+import type { PeerInfo } from '../lib/types';
+import {
+  createStreamVolumeGraph,
+  STREAM_VIEWER_GAIN_MAX,
+  type StreamVolumeGraph,
+} from '../lib/streamVolumeGraph';
+import { isTauriDesktop } from '../lib/utils';
 
 interface StreamViewerProps {
   stream: MediaStream;
   nickname: string;
+  audienceViewers?: PeerInfo[];
   onClose: () => void;
   mouseInactive: boolean;
   volume: number;
@@ -23,11 +37,18 @@ interface StreamViewerProps {
   pushPlayback?: (sample: PlaybackSample) => boolean;
   pushAudioPlayback?: (report: AudioPlaybackReport) => boolean;
   onExportDiagnostics?: () => void;
+  forceMuted?: boolean;
+  onToggleTheater?: () => void;
+  theater?: boolean;
+  stagePeerId?: string;
+  onReconnect?: () => void;
 }
 
 export default function StreamViewer({
   stream,
   nickname,
+  audienceViewers,
+  stagePeerId,
   onClose,
   mouseInactive,
   volume,
@@ -36,29 +57,95 @@ export default function StreamViewer({
   pushPlayback,
   pushAudioPlayback,
   onExportDiagnostics,
+  forceMuted = false,
+  onToggleTheater,
+  theater,
 }: StreamViewerProps) {
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
   const containerRef = useRef<HTMLDivElement>(null);
   const [isPaused, setIsPaused] = useState(false);
+  const isPausedRef = useRef(false);
+  isPausedRef.current = isPaused;
   const [showStats, setShowStats] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [crtState, setCrtState] = useState<'turning-on' | 'on' | 'turning-off' | 'off'>('turning-on');
   const [isLoading, setIsLoading] = useState(true);
+  const [pictureWarn, setPictureWarn] = useState(false);
+  const [p2pBlocked, setP2pBlocked] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [playError, setPlayError] = useState<string | null>(null);
   const [liveAudio, setLiveAudio] = useState<AudioPlaybackReport | null>(null);
   const [zoomIndex, setZoomIndex] = useState(0);
   const minLoaderDone = useRef(false);
   const streamReady = useRef(false);
+  const iceConnectionStateRef = useRef<string | null>(null);
+  const stallTimerRef = useRef<number | null>(null);
+
+  const clearP2pStallWarning = useCallback(() => {
+    setP2pBlocked(false);
+    if (stallTimerRef.current !== null) {
+      window.clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  }, []);
+
+  const snapVideoToLiveEdge = useCallback(
+    (opts?: { maxLagSec?: number; holdFromEndSec?: number; requirePlaying?: boolean }) => {
+      const video = videoRef.current;
+      if (!video) return;
+      if (opts?.requirePlaying && video.paused) return;
+      const { buffered } = video;
+      if (buffered.length === 0) return;
+      const liveEdge = buffered.end(buffered.length - 1);
+      const hold = opts?.holdFromEndSec ?? 0;
+      const maxLag = opts?.maxLagSec ?? 0.25;
+      if (liveEdge - video.currentTime > maxLag) {
+        try {
+          video.currentTime = Math.max(0, liveEdge - hold);
+        } catch {
+          // seek fora do range durante transição de buffer
+        }
+      }
+    },
+    [],
+  );
+
+  const setVideoElement = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    if (!node || !stream) return;
+    if (isTauriDesktop()) {
+      node.srcObject = new MediaStream(stream.getTracks());
+    } else {
+      node.srcObject = stream;
+    }
+    void node.play().catch(() => {});
+  }, [stream]);
 
   // ── Attach stream to video ──
   useEffect(() => {
     if (videoRef.current && stream) {
+      volumeGraphRef.current?.destroy();
+      volumeGraphRef.current = createStreamVolumeGraph(stream);
+
       setIsLoading(true);
+      setP2pBlocked(false);
       minLoaderDone.current = false;
       streamReady.current = false;
 
       const video = videoRef.current;
+      const level = volumeRef.current;
+      const graph = volumeGraphRef.current;
+      if (graph) {
+        graph.setGain(level);
+        graph.setForceMuted(forceMuted || level === 0);
+        video.muted = true;
+        video.volume = Math.min(1, level);
+        void graph.resume();
+      }
+      iceConnectionStateRef.current = null;
 
       const tryFinishLoading = () => {
         if (minLoaderDone.current && streamReady.current) {
@@ -67,19 +154,42 @@ export default function StreamViewer({
       };
 
       const onPlaying = () => {
+        snapVideoToLiveEdge();
         streamReady.current = true;
+        clearP2pStallWarning();
         tryFinishLoading();
+      };
+      const markReady = () => {
+        if (receiverHasPicture({ videoWidth: video.videoWidth, readyState: video.readyState })) {
+          snapVideoToLiveEdge();
+          clearP2pStallWarning();
+          onPlaying();
+        }
+      };
+      const onLoadedMetadata = () => {
+        onPlaying();
+        markReady();
       };
 
       // Listen BEFORE setting srcObject to catch early events (canvas streams fire instantly)
       video.addEventListener('playing', onPlaying);
+      video.addEventListener('loadedmetadata', onLoadedMetadata);
 
-      const bindTracks = () => {
-        const nextIds = stream.getTracks().map((track) => track.id);
-        const current = video.srcObject instanceof MediaStream ? video.srcObject : null;
-        const currentIds = current ? current.getTracks().map((track) => track.id) : [];
-        if (shouldRebindSrcObject(currentIds, nextIds)) {
+      const desktop = isTauriDesktop();
+      const liveVideoTrack = () => stream.getVideoTracks().find((track) => track.readyState === 'live') ?? null;
+      const streamOnElement = () => {
+        const current = video.srcObject;
+        return current instanceof MediaStream ? current : null;
+      };
+      const bindCanonical = () => {
+        if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream || streamOnElement() !== null)) return;
+        if (!receiverStreamHasLiveVideo(stream) && stream.getTracks().length === 0) return;
+        if (desktop) {
           video.srcObject = new MediaStream(stream.getTracks());
+          void video.play().catch(() => {});
+        } else {
+          video.srcObject = stream;
+          void video.play().catch(() => {});
         }
       };
       const describePlayError = (err: unknown) => {
@@ -87,22 +197,34 @@ export default function StreamViewer({
         return String(err);
       };
       const startPlayback = async () => {
-        bindTracks();
+        if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream)) return;
+        bindCanonical();
         const level = volumeRef.current;
-        const wantSound = level > 0;
-        video.volume = wantSound ? level : 0;
-        video.muted = !wantSound;
+        const wantSound = level > 0 && !forceMuted;
+        const graph = volumeGraphRef.current;
+        if (graph) {
+          graph.setGain(level);
+          graph.setForceMuted(!wantSound);
+          video.muted = true;
+          video.volume = Math.min(1, level);
+        } else {
+          video.volume = wantSound ? Math.min(1, level) : 0;
+          video.muted = !wantSound;
+        }
         let audibleError: string | null = null;
         let mutedError: string | null = null;
+        const blockedByPolicy = (err: unknown) => err instanceof DOMException && err.name === 'NotAllowedError';
         try {
           await video.play();
         } catch (err) {
+          if (!blockedByPolicy(err)) return;
           audibleError = describePlayError(err);
           if (wantSound) {
             video.muted = true;
             try {
               await video.play();
             } catch (mutedErr) {
+              if (!blockedByPolicy(mutedErr)) return;
               mutedError = describePlayError(mutedErr);
             }
           }
@@ -120,11 +242,27 @@ export default function StreamViewer({
       };
       let cancelled = false;
       const onTrackChange = () => {
+        for (const track of stream.getVideoTracks()) track.addEventListener('unmute', onUnmute);
         void startPlayback();
       };
       stream.addEventListener('addtrack', onTrackChange);
       stream.addEventListener('removetrack', onTrackChange);
+      const onUnmute = () => {
+        bindCanonical();
+        snapVideoToLiveEdge();
+        markReady();
+        onLoadedMetadata();
+      };
+      for (const track of stream.getVideoTracks()) {
+        track.addEventListener('unmute', onUnmute);
+      }
       void startPlayback();
+      const onFrame = () => {
+        if (!cancelled) onPlaying();
+      };
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        video.requestVideoFrameCallback(onFrame);
+      }
 
       // Minimum loader display time (lets CRT animation play)
       const minTimer = setTimeout(() => {
@@ -132,10 +270,34 @@ export default function StreamViewer({
         tryFinishLoading();
       }, 800);
 
+      const stallStarted = performance.now();
+      const showP2pBlocked = () => {
+        setP2pBlocked(true);
+        setIsLoading(false);
+        setPictureWarn(false);
+      };
+      const onP2pBlocked = () => showP2pBlocked();
+      window.addEventListener('telinha-p2p-blocked', onP2pBlocked);
+      stallTimerRef.current = window.setTimeout(() => {
+        stallTimerRef.current = null;
+        const track = liveVideoTrack();
+        const probe = {
+          trackMuted: track?.muted ?? true,
+          iceConnectionState: iceConnectionStateRef.current,
+          hasPicture: receiverHasPicture({
+            videoWidth: video.videoWidth,
+            readyState: video.readyState,
+          }),
+          elapsedMs: performance.now() - stallStarted,
+        };
+        if (receiverPathStalled(probe)) showP2pBlocked();
+      }, RECEIVER_PATH_STALL_MS);
+
       // Fallback: poll for already-playing state (catches edge cases)
       const fallbackCheck = setInterval(() => {
-        if (!video.paused && video.readyState >= 2) {
+        if (!video.paused && receiverHasPicture({ videoWidth: video.videoWidth, readyState: video.readyState })) {
           streamReady.current = true;
+          clearP2pStallWarning();
           tryFinishLoading();
           clearInterval(fallbackCheck);
         }
@@ -143,14 +305,87 @@ export default function StreamViewer({
 
       return () => {
         cancelled = true;
+        volumeGraphRef.current?.destroy();
+        volumeGraphRef.current = null;
         video.removeEventListener('playing', onPlaying);
+        video.removeEventListener('loadedmetadata', onLoadedMetadata);
         stream.removeEventListener('addtrack', onTrackChange);
         stream.removeEventListener('removetrack', onTrackChange);
+        for (const track of stream.getVideoTracks()) {
+          track.removeEventListener('unmute', onUnmute);
+        }
         clearTimeout(minTimer);
+        if (stallTimerRef.current !== null) {
+          window.clearTimeout(stallTimerRef.current);
+          stallTimerRef.current = null;
+        }
+        window.removeEventListener('telinha-p2p-blocked', onP2pBlocked);
         clearInterval(fallbackCheck);
       };
     }
-  }, [stream]);
+  }, [stream, forceMuted, clearP2pStallWarning, snapVideoToLiveEdge]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    let attempts = 0;
+    let previousTime = video.currentTime;
+    let decoded = 0;
+    let presented: number | null = null;
+    let connection: string | null = null;
+    const unsubscribe = subscribeStats?.((snapshot) => {
+      connection = snapshot.sample.connectionState;
+      iceConnectionStateRef.current = snapshot.sample.iceConnectionState;
+      decoded = snapshot.sample.inbound?.decodedFps ?? 0;
+      presented = snapshot.sample.playback?.presentedFps ?? null;
+    });
+    const timer = window.setInterval(() => {
+      snapVideoToLiveEdge({ maxLagSec: 0.35, holdFromEndSec: 0.05, requirePlaying: true });
+      const current = video.currentTime;
+      const probe = {
+        connectionState: connection,
+        decodedFps: decoded,
+        presentedFps: presented,
+        currentTime: current,
+        previousCurrentTime: previousTime,
+        readyState: video.readyState,
+        videoWidth: video.videoWidth,
+        paused: video.paused,
+        liveVideo: stream.getVideoTracks().some((track) => track.readyState === 'live'),
+      };
+      previousTime = current;
+      const stuck = playbackNotPresented(probe);
+      if ((decoded ?? 0) > 0) {
+        streamReady.current = true;
+        setIsLoading(false);
+      }
+      if (!stuck) {
+        if (playbackPresented(probe) || receiverHasPicture({
+          videoWidth: video.videoWidth,
+          readyState: video.readyState,
+          framePresented: presented != null && presented > 0,
+        })) {
+          streamReady.current = true;
+          clearP2pStallWarning();
+          setIsLoading(false);
+          setPictureWarn(false);
+          attempts = 0;
+        }
+        return;
+      }
+      const action = playbackRepair(attempts);
+      attempts += 1;
+      if (action === 'rebind') {
+        if (video.readyState > 0 && video.paused) void video.play().catch(() => {});
+        return;
+      }
+      setPictureWarn(true);
+    }, 2500);
+    return () => {
+      unsubscribe?.();
+      window.clearInterval(timer);
+    };
+  }, [stream, subscribeStats, clearP2pStallWarning, snapVideoToLiveEdge]);
 
   // ── CRT turn-on animation ──
   useEffect(() => {
@@ -185,14 +420,27 @@ export default function StreamViewer({
   const { pan, dragging, onPointerDown, onPointerMove, onPointerUp, onPointerCancel } = useZoomPan(containerRef, zoom);
 
   // Volume 0 silencia. Desmutar fica no gesto (botão ou slider), não neste efeito.
-  const volumeRef = useRef(volume);
-  volumeRef.current = volume;
-  useEffect(() => {
+  const applyStreamVolume = useCallback((gain: number) => {
     const video = videoRef.current;
-    if (!video) return;
-    video.volume = volume;
-    if (volume === 0) video.muted = true;
-  }, [volume]);
+    const graph = volumeGraphRef.current;
+    const silenced = forceMuted || gain === 0;
+    if (graph) {
+      graph.setGain(gain);
+      graph.setForceMuted(silenced);
+      if (video) {
+        video.muted = true;
+        video.volume = Math.min(1, gain);
+      }
+      void graph.resume();
+    } else if (video) {
+      video.volume = Math.min(1, gain);
+      video.muted = silenced;
+    }
+  }, [forceMuted]);
+
+  useEffect(() => {
+    applyStreamVolume(volume);
+  }, [volume, applyStreamVolume]);
 
   const describePlayError = (err: unknown) => {
     if (err instanceof DOMException || err instanceof Error) return `${err.name}: ${err.message}`;
@@ -201,11 +449,11 @@ export default function StreamViewer({
 
   const commitVolume = (value: number) => {
     onVolumeChange(value);
+    applyStreamVolume(value);
+    if (value === 0) return;
     const video = videoRef.current;
     if (!video) return;
-    video.volume = value;
-    video.muted = value === 0;
-    if (value === 0) return;
+    void volumeGraphRef.current?.resume();
     video.play().then(() => {
       setAudioBlocked(false);
       setPlayError(null);
@@ -223,14 +471,24 @@ export default function StreamViewer({
 
   // ── Play/Pause ──
   const togglePause = useCallback(() => {
-    if (!videoRef.current) return;
-    if (isPaused) {
-      videoRef.current.play();
-    } else {
-      videoRef.current.pause();
+    const video = videoRef.current;
+    if (!video) return;
+    const next = !isPausedRef.current;
+    isPausedRef.current = next;
+    setIsPaused(next);
+    if (next) video.pause();
+    else void video.play();
+  }, []);
+  const holdPlayback = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (isPausedRef.current) {
+      if (!video.paused) video.pause();
+      return;
     }
-    setIsPaused(!isPaused);
-  }, [isPaused]);
+    if (video.readyState === 0) return;
+    if (video.paused) void video.play().catch(() => {});
+  };
 
   // ── Fullscreen ──
   const toggleFullscreen = useCallback(() => {
@@ -269,7 +527,6 @@ export default function StreamViewer({
   const [chromeHeld, setChromeHeld] = useState(false);
   const idleTimer = useRef<number | null>(null);
   const gestureRef = useRef({ x: 0, y: 0, moved: false });
-  const clickTimer = useRef<number | null>(null);
   const showChrome = !chromeIdle || chromeHeld || isPaused;
 
   const armChrome = useCallback(() => {
@@ -282,7 +539,6 @@ export default function StreamViewer({
     armChrome();
     return () => {
       if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
-      if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
     };
   }, [armChrome]);
 
@@ -296,25 +552,10 @@ export default function StreamViewer({
     if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 6) gesture.moved = true;
     onPointerMove(event);
   };
-  const onStageClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    const target = event.target as HTMLElement | null;
-    if (target?.closest('button, input, a, select, textarea, [data-player-controls], .player-chrome')) return;
-    if (gestureRef.current.moved || dragging || isLoading) return;
-    if (event.detail > 1) return;
-    if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
-    clickTimer.current = window.setTimeout(() => {
-      clickTimer.current = null;
-      togglePause();
-    }, 250);
-  };
   const onStageDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
     if (target?.closest('button, input, a, select, textarea, [data-player-controls], .player-chrome')) return;
     if (gestureRef.current.moved || isLoading) return;
-    if (clickTimer.current !== null) {
-      window.clearTimeout(clickTimer.current);
-      clickTimer.current = null;
-    }
     toggleFullscreen();
   };
 
@@ -403,6 +644,29 @@ export default function StreamViewer({
 
   const containerStyle: React.CSSProperties = !showChrome || (isFullscreen && mouseInactive && !chromeHeld) ? { cursor: 'none' } : {};
 
+  const controls = (
+    <StreamControls
+      nickname={nickname}
+      audienceViewers={audienceViewers}
+      volumeGainMax={STREAM_VIEWER_GAIN_MAX}
+      muted={volume === 0 || forceMuted}
+      volume={volume}
+      onVolumeChange={commitVolume}
+      onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
+      paused={isPaused}
+      onTogglePause={togglePause}
+      zoom={zoom}
+      onZoomChange={(next) => setZoomIndex(Math.max(0, ZOOM_LEVELS.findIndex((level) => level === next)))}
+      fullscreen={isFullscreen}
+      onToggleFullscreen={toggleFullscreen}
+      onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
+      statsActive={showStats}
+      onClose={handleClose}
+      onToggleTheater={onToggleTheater}
+      theater={theater}
+    />
+  );
+
   return (
     <div
       ref={containerRef}
@@ -414,36 +678,51 @@ export default function StreamViewer({
         setChromeHeld(false);
         if (!isPaused) setChromeIdle(true);
       }}
-      onClick={onStageClick}
       onDoubleClick={onStageDoubleClick}
       aria-label="Player da live assistida"
-      className={`relative w-full h-full flex items-center justify-center rounded-2xl overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+      className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
         crtState === 'turning-on' ? 'crt-turn-on' : ''
       } ${crtState === 'turning-off' ? 'crt-turn-off' : ''}`}
     >
-      {/* Video — zoom e arrasto são só transform: o container não muda de tamanho */}
       <video
-        ref={videoRef}
-        autoPlay
-        playsInline
-        onPointerDown={onStagePointerDown}
-        onPointerMove={onStagePointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-        style={{
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-          transformOrigin: 'center center',
-          touchAction: zoom > 1 ? 'none' : undefined,
-          cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
-        }}
-        className={`w-full h-full object-contain bg-black rounded-2xl transition-opacity ${
-          dragging ? '' : 'transition-transform duration-200 ease-out'
-        } ${isLoading ? 'opacity-0' : 'opacity-100'}`}
-      />
+          ref={setVideoElement}
+          data-stage-peer={stagePeerId}
+          autoPlay
+          muted
+          playsInline
+          onPointerDown={onStagePointerDown}
+          onPointerMove={onStagePointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onClick={(event) => event.preventDefault()}
+          onPlay={holdPlayback}
+          onPause={holdPlayback}
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: 'center center',
+            touchAction: zoom > 1 ? 'none' : undefined,
+            cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
+          }}
+          className={`w-full h-full object-contain bg-black rounded-none transition-opacity ${
+            isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
+          } ${dragging ? '' : 'transition-transform duration-200 ease-out'}`}
+        />
+
+      {pictureWarn && (
+        <div className="absolute left-3 right-3 top-3 z-30 rounded-xl border border-amber-400/40 bg-black/80 px-3 py-2 text-sm text-amber-100">
+          A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Desligue “Transmissão nativa (beta)” para voltar ao modo compatível.
+        </div>
+      )}
+
+      {p2pBlocked && (
+        <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-sm text-amber-100 text-center shadow-2xl">
+          {P2P_ROUTE_BLOCKED_MESSAGE}
+        </div>
+      )}
 
       {/* Loading State — CRT TV with loading effect */}
-      {isLoading && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black rounded-2xl z-20">
+      {isLoading && !p2pBlocked && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black rounded-none z-20">
           {/* CRT scanlines full-screen overlay */}
           <div className="absolute inset-0 crt-scanlines pointer-events-none opacity-20 z-10" />
           {/* Ambient glow */}
@@ -533,20 +812,8 @@ export default function StreamViewer({
         </div>
       )}
 
-
-      {/* Analog flash overlay on turn-on */}
       {crtState === 'turning-on' && (
-        <div className="analog-flash-overlay absolute inset-0 pointer-events-none rounded-2xl" />
-      )}
-
-      {/* Pause overlay (Stitch: backdrop-blur + styled badge) */}
-      {isPaused && (
-        <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px] z-20 flex flex-col items-center justify-center gap-2 rounded-2xl">
-          <div className="w-14 h-14 rounded-full bg-black/70 border border-white/20 flex items-center justify-center shadow-2xl text-primary">
-            <span className="material-symbols-outlined text-[32px]">pause</span>
-          </div>
-          <span className="font-headline-sm text-sm font-semibold text-white tracking-wide bg-black/60 px-3 py-1 rounded-full border border-white/10">Transmissão Pausada</span>
-        </div>
+        <div className="analog-flash-overlay absolute inset-0 pointer-events-none rounded-none" />
       )}
 
       {showStats && (
@@ -562,14 +829,15 @@ export default function StreamViewer({
         </div>
       )}
 
-      {/* Streamer name badge (top-left) */}
-      <div className={`absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-surface/80 backdrop-blur-md border border-outline-variant/30 flex items-center gap-2 z-10 transition-opacity duration-300 ${showChrome ? 'opacity-100' : 'opacity-0'}`}>
+      <div
+        className={`absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-surface/80 backdrop-blur-md border border-outline-variant/30 flex items-center gap-2 z-10 transition-opacity duration-300 ${showChrome ? 'opacity-100' : 'opacity-0'}`}
+      >
         <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
         <span className="text-[12px] font-body text-on-surface font-medium">{nickname}</span>
       </div>
 
       {audioBlocked && (
-        <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1">
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1">
           <button
             type="button"
             onClick={enableAudio}
@@ -592,26 +860,11 @@ export default function StreamViewer({
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
         }}
-        className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/80 via-black/40 to-transparent pt-10 transition-opacity duration-300 ${
+        className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/70 via-black/25 to-transparent pt-6 transition-opacity duration-300 ${
           showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
-        <StreamControls
-          nickname={nickname}
-          muted={volume === 0}
-          volume={volume}
-          onVolumeChange={commitVolume}
-          onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
-          paused={isPaused}
-          onTogglePause={togglePause}
-          zoom={zoom}
-          onZoomChange={(next) => setZoomIndex(Math.max(0, ZOOM_LEVELS.findIndex((level) => level === next)))}
-          fullscreen={isFullscreen}
-          onToggleFullscreen={toggleFullscreen}
-          onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
-          statsActive={showStats}
-          onClose={handleClose}
-        />
+        {controls}
       </div>
     </div>
   );

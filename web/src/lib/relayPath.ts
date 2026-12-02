@@ -112,6 +112,16 @@ export function directSenderIds(senderIds: string[], plan: RelayPlan | null): st
   return senderIds.filter((id) => !relays.has(id));
 }
 
+/** Peers que o host nativo ainda alimenta diretamente (filhos imediatos na árvore). */
+export function allowedDirectPeersFromHops(plan: RelayPlan | null, hostId: string): string[] {
+  if (!plan?.hops?.length || !hostId) return [];
+  return plan.hops.filter((hop) => hop.parentId === hostId).map((hop) => hop.peerId);
+}
+
+export function hopForPeer(plan: RelayPlan | null, peerId: string) {
+  return plan?.hops?.find((hop) => hop.peerId === peerId) ?? null;
+}
+
 export function topologyView(plan: RelayPlan | null, active: boolean): TopologyView {
   if (!active || !plan?.primaryRelayId) {
     return { mode: 'direct', text: 'Rota Direta P2P', relayNodeId: null };

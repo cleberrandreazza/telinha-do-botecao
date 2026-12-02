@@ -10,6 +10,7 @@ interface ImportMetaEnv {
   readonly VITE_SIGNAL_HOST?: string;
   /** URL completa do WebSocket. Só o app desktop em produção usa este valor. */
   readonly VITE_SIGNALING_URL?: string;
+  readonly VITE_GIPHY_API_KEY?: string;
 }
 
 interface ImportMeta {

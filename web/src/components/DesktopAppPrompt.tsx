@@ -5,6 +5,7 @@ import {
   DESKTOP_SHARE_PROMPT,
   DESKTOP_VIEWER_HINT,
 } from '../lib/desktopPrompt';
+import { HoverHint } from './HoverHint';
 
 const DOWNLOAD_LABEL = 'Baixar App Desktop (Windows)';
 
@@ -37,17 +38,18 @@ export function DesktopDownloadCard() {
   );
 }
 
-export function DesktopDownloadCapsule({ fullWidth = false }: { fullWidth?: boolean }) {
+export function DesktopDownloadCapsule({ fullWidth = false, showHint = true }: { fullWidth?: boolean; showHint?: boolean }) {
   return (
     <div className={fullWidth ? 'flex w-full flex-col items-stretch gap-1' : 'inline-flex max-w-sm flex-col items-start gap-1'}>
-      <a
-        href={DESKTOP_APP_DOWNLOAD_URL}
-        title={`${DESKTOP_APP_BENEFIT} ${DESKTOP_FIRST_OPEN_NOTICE}`}
-        className={`${fullWidth ? 'flex w-full justify-center' : 'inline-flex max-w-full'} items-center gap-1.5 rounded-full border border-emerald-500/30 bg-[#111318]/95 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-2xl backdrop-blur-xl hover:border-emerald-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70`}
-      >
-        <span className="material-symbols-outlined text-[14px]" aria-hidden="true">download</span>
-        <span className="truncate">{DOWNLOAD_LABEL}</span>
-      </a>
+      <HoverHint hint={`${DESKTOP_APP_BENEFIT} ${DESKTOP_FIRST_OPEN_NOTICE}`} className={fullWidth ? 'w-full' : ''} hideHint={!showHint}>
+        <a
+          href={DESKTOP_APP_DOWNLOAD_URL}
+          className={`${fullWidth ? 'flex w-full justify-center' : 'inline-flex max-w-full'} items-center gap-1.5 rounded-full border border-emerald-500/30 bg-[#111318]/95 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-2xl backdrop-blur-xl hover:border-emerald-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70`}
+        >
+          <span className="material-symbols-outlined text-[14px]" aria-hidden="true">download</span>
+          <span className="truncate">{DOWNLOAD_LABEL}</span>
+        </a>
+      </HoverHint>
       <p className={`text-[10px] leading-snug text-slate-400 ${fullWidth ? 'text-center' : ''}`}>
         {DESKTOP_FIRST_OPEN_NOTICE}
       </p>

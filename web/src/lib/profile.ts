@@ -3,11 +3,15 @@
 export interface UserProfile {
   nickname: string;
   avatarColor: string;
-  avatarImage: string | null; // base64 data URL da foto
+  avatarImage: string | null; // data URL 96×96
 }
 
 const STORAGE_KEY = 'telinha-profile';
-const MAX_AVATAR_SIZE = 128; // px — tamanho máximo do avatar salvo
+export const AVATAR_PIXEL_SIZE = 96;
+/** Tamanho máximo salvo no cliente (antes do envio ao servidor). */
+export const AVATAR_STORAGE_MAX_BYTES = 25_000;
+/** Limite aceito pelo servidor na sinalização. */
+export const AVATAR_SIGNAL_MAX_BYTES = 32_000;
 
 // Paleta de cores para avatares
 const AVATAR_COLORS = [
@@ -37,6 +41,31 @@ export function getInitials(name: string): string {
     .slice(0, 2);
 }
 
+/** data:image JPEG ou WebP permitido na sala. */
+export function isLocalAvatarDataUrl(value: string): boolean {
+  return (
+    value.startsWith('data:image/jpeg;base64,')
+    || value.startsWith('data:image/webp;base64,')
+  );
+}
+
+/** Normaliza avatar vindo do servidor ou do localStorage. */
+export function peerAvatarSrc(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  if (value.length > AVATAR_SIGNAL_MAX_BYTES) return undefined;
+  if (isLocalAvatarDataUrl(value)) return value;
+  try {
+    const url = new URL(value);
+    const pathOk = url.pathname.startsWith('/avatars/') || url.pathname.startsWith('/embed/avatars/');
+    if (url.protocol === 'https:' && url.hostname === 'cdn.discordapp.com' && pathOk) {
+      return url.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /** Gera um avatar SVG como data URL */
 export function generateAvatarSvg(nickname: string, color?: string): string {
   const initials = getInitials(nickname);
@@ -55,32 +84,78 @@ export function getPlaceholderAvatar(): string {
   return generateAvatarSvg('?', '#555555');
 }
 
-/** Redimensiona uma imagem para caber no avatar (retorna base64 JPEG) */
-export function resizeImage(file: File): Promise<string> {
+function drawCenterCrop(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  size: number,
+) {
+  const side = Math.min(img.width, img.height);
+  const sx = (img.width - side) / 2;
+  const sy = (img.height - side) / 2;
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+}
+
+function dataUrlByteLength(dataUrl: string): number {
+  return new Blob([dataUrl]).size;
+}
+
+function encodeCanvas(
+  canvas: HTMLCanvasElement,
+  mime: 'image/webp' | 'image/jpeg',
+  quality: number,
+): string | null {
+  try {
+    const data = canvas.toDataURL(mime, quality);
+    return data.length > 32 ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Recorta ao centro 96×96, WebP com fallback JPEG (qualidade até caber em 25 KB). */
+export function encodeAvatarFromFile(file: File): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        canvas.width = MAX_AVATAR_SIZE;
-        canvas.height = MAX_AVATAR_SIZE;
-        const ctx = canvas.getContext('2d')!;
+        canvas.width = AVATAR_PIXEL_SIZE;
+        canvas.height = AVATAR_PIXEL_SIZE;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        drawCenterCrop(ctx, img, AVATAR_PIXEL_SIZE);
 
-        // Crop quadrado centralizado
-        const size = Math.min(img.width, img.height);
-        const sx = (img.width - size) / 2;
-        const sy = (img.height - size) / 2;
+        const tryExport = (mime: 'image/webp' | 'image/jpeg', startQ: number): string | null => {
+          for (let q = startQ; q >= 0.35; q -= 0.08) {
+            const data = encodeCanvas(canvas, mime, q);
+            if (data && dataUrlByteLength(data) <= AVATAR_STORAGE_MAX_BYTES) return data;
+          }
+          return null;
+        };
 
-        ctx.drawImage(img, sx, sy, size, size, 0, 0, MAX_AVATAR_SIZE, MAX_AVATAR_SIZE);
-        resolve(canvas.toDataURL('image/jpeg', 0.8));
+        const webp = tryExport('image/webp', 0.75);
+        if (webp) {
+          resolve(webp);
+          return;
+        }
+        const jpeg = tryExport('image/jpeg', 0.75);
+        resolve(jpeg);
       };
-      img.onerror = reject;
+      img.onerror = () => reject(new Error('Imagem inválida'));
       img.src = reader.result as string;
     };
-    reader.onerror = reject;
+    reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
     reader.readAsDataURL(file);
   });
+}
+
+/** @deprecated use `encodeAvatarFromFile` */
+export function resizeImage(file: File): Promise<string> {
+  return encodeAvatarFromFile(file).then((url) => url ?? '');
 }
 
 /** Carrega o perfil salvo */
@@ -100,10 +175,18 @@ export function loadProfile(): UserProfile | null {
 /** Salva o perfil */
 export function saveProfile(nickname: string, avatarImage?: string | null): UserProfile {
   const existing = loadProfile();
+  let nextImage: string | null;
+  if (avatarImage === undefined) {
+    nextImage = existing?.avatarImage ?? null;
+  } else if (avatarImage && !isLocalAvatarDataUrl(avatarImage)) {
+    nextImage = existing?.avatarImage ?? null;
+  } else {
+    nextImage = avatarImage;
+  }
   const profile: UserProfile = {
     nickname: nickname.trim(),
     avatarColor: colorFromString(nickname.trim()),
-    avatarImage: avatarImage !== undefined ? avatarImage : (existing?.avatarImage || null),
+    avatarImage: nextImage,
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
@@ -126,4 +209,11 @@ export function getAvatarUrl(profile: UserProfile | null, nickname?: string): st
   const name = profile?.nickname || nickname || '';
   if (name.trim()) return generateAvatarSvg(name);
   return getPlaceholderAvatar();
+}
+
+/** Avatar local para join/create (omitir se inválido ou ausente). */
+export function clientAvatarForSignaling(): string | undefined {
+  const image = loadProfile()?.avatarImage;
+  if (!image) return undefined;
+  return peerAvatarSrc(image);
 }

@@ -9,8 +9,24 @@ export function readIsDesktop(value) {
   return value === true;
 }
 
+const DATA_IMAGE_AVATAR_MAX = 32 * 1024;
+
+function readDataImageAvatar(value) {
+  if (typeof value !== 'string' || value.length > DATA_IMAGE_AVATAR_MAX) return '';
+  if (
+    value.startsWith('data:image/jpeg;base64,')
+    || value.startsWith('data:image/webp;base64,')
+  ) {
+    return value;
+  }
+  return '';
+}
+
 export function readAvatarUrl(value) {
-  if (typeof value !== 'string' || value.length > 200) return '';
+  if (typeof value !== 'string') return '';
+  const dataImage = readDataImageAvatar(value);
+  if (dataImage) return dataImage;
+  if (value.length > 200) return '';
   if (
     value.startsWith('https://cdn.discordapp.com/avatars/')
     || value.startsWith('https://cdn.discordapp.com/embed/avatars/')
@@ -24,6 +40,10 @@ export function publicPeer(peer) {
     nickname: peer.nickname,
     isSharing: !!peer.isSharing,
     isDesktop: peer.isDesktop === true,
+    micMuted: peer.micMuted !== false,
+    camOn: peer.camOn === true,
+    speaking: peer.speaking === true,
+    watchingSharerId: peer.watchingSharerId || null,
   };
   const avatarUrl = readAvatarUrl(peer.avatarUrl);
   if (avatarUrl) result.avatarUrl = avatarUrl;
@@ -36,6 +56,7 @@ export function announcedPeer(peer) {
     id: peer.id,
     nickname: peer.nickname,
     isDesktop: peer.isDesktop === true,
+    watchingSharerId: peer.watchingSharerId || null,
   };
   const avatarUrl = readAvatarUrl(peer.avatarUrl);
   if (avatarUrl) result.avatarUrl = avatarUrl;
@@ -77,18 +98,32 @@ function peerIdOrNull(value) {
   return id;
 }
 
+function summarizeHop(item) {
+  if (!item || typeof item !== 'object') return null;
+  const peerId = peerIdOrNull(item.peerId);
+  const parentId = peerIdOrNull(item.parentId);
+  const rawHop = finite(item.hop);
+  if (!peerId || !parentId || rawHop === null) return null;
+  const hop = Math.max(1, Math.min(6, Math.floor(rawHop)));
+  return { peerId, parentId, hop };
+}
+
 export function summarizePlan(msg) {
   if (!msg || typeof msg !== 'object') return null;
   const primaryRelayId = peerIdOrNull(msg.primaryRelayId);
   const secondaryRelayId = peerIdOrNull(msg.secondaryRelayId);
   const rawStream = finite(msg.streamId);
   const streamId = rawStream === null ? 0 : Math.max(0, Math.min(0xffffffff, Math.floor(rawStream)));
+  const hops = Array.isArray(msg.hops)
+    ? msg.hops.map(summarizeHop).filter(Boolean)
+    : [];
   return {
     streamId,
     primaryRelayId,
     secondaryRelayId: secondaryRelayId && secondaryRelayId !== primaryRelayId ? secondaryRelayId : null,
     splitEvenOdd: msg.splitEvenOdd === true && !!primaryRelayId && !!secondaryRelayId,
     canLocalNodeRelay: msg.canLocalNodeRelay === true,
+    hops,
   };
 }
 
@@ -98,5 +133,8 @@ export function relayLinkRole(value) {
 }
 
 export function relayPurpose(value) {
-  return value === 'relay-fanout' ? value : null;
+  if (value === 'relay-fanout' || value === 'chat-file' || value === 'room-comms' || value === 'native-relay') {
+    return value;
+  }
+  return null;
 }

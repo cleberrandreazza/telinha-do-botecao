@@ -1,0 +1,98 @@
+# Validação E2E da Fase 3b (relay nativo zero-transcoding) com 3 instâncias desktop.
+
+name: Relay Fase 3b (E2E)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sala:
+        description: Código da sala descartável sem senha (deixe vazio para testar 100% isolado no runner)
+        required: false
+        type: string
+        default: ''
+  pull_request:
+    paths:
+      - 'src-tauri/src/native_stream/**'
+      - 'src-tauri/src/ai_router.rs'
+      - 'src-tauri/src/lib.rs'
+      - 'web/src/lib/webrtc.ts'
+      - 'scripts/viewer-bot/relay-bot.mjs'
+      - '.github/workflows/relay-validation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  relay-validation:
+    name: Host + p2 + p3 (WebView2 CDP)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+            scripts/viewer-bot/package-lock.json
+            server/package-lock.json
+
+      - name: Dependências
+        run: |
+          npm ci
+          npm ci --prefix web
+          npm ci --prefix server
+          npm ci --prefix scripts/viewer-bot
+
+      - name: Rust estável
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build do frontend (sinalização local)
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.sala == ''
+        shell: bash
+        env:
+          VITE_SIGNALING_URL: ws://127.0.0.1:3001
+        run: npm --prefix web run build
+
+      - name: Build do frontend (produção / sala externa)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.sala != ''
+        run: npm --prefix web run build
+
+      - name: Compilar o app desktop
+        run: npx tauri build --debug --no-bundle
+
+      - name: Instalar Playwright (Chromium)
+        run: npm exec --prefix scripts/viewer-bot -- playwright install chromium
+
+      - name: Mascarar sala externa
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.sala != ''
+        env:
+          RELAY_BOT_SALA: ${{ github.event.inputs.sala }}
+        run: node -e "const c=process.env.RELAY_BOT_SALA;if(c)console.log('::add-mask::'+c)"
+
+      - name: Validação relay Fase 3b
+        env:
+          RELAY_BOT_EXE: src-tauri/target/debug/Telinha do Botecão.exe
+          RELAY_BOT_SIGNAL_PORT: '3001'
+          RELAY_BOT_CONVERGE_MS: '25000'
+          RELAY_BOT_SALA: ${{ github.event.inputs.sala || '' }}
+        run: node scripts/viewer-bot/relay-bot.mjs
+
+      - name: Relatórios relay-validation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relay-validation-reports
+          path: reports/
+          retention-days: 7
+          if-no-files-found: warn

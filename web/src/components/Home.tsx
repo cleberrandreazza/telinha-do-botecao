@@ -50,6 +50,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
   const [joinPassword, setJoinPassword] = useState('');
   const [code, setCode] = useState(initialCode);
   const [fieldError, setFieldError] = useState<FieldError>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (!initialCode) return;
@@ -62,6 +63,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
     const saved = loadProfile();
     if (saved) {
       setNickname(saved.nickname);
+      setAvatarUrl(saved.avatarImage ?? null);
     }
   }, []);
 
@@ -73,7 +75,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
       return;
     }
     setFieldError(null);
-    saveProfile(nickname.trim());
+    saveProfile(nickname.trim(), avatarUrl);
     onCreateRoom(nickname.trim(), createPassword || undefined);
   };
 
@@ -89,7 +91,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
       return;
     }
     setFieldError(null);
-    saveProfile(nickname.trim());
+    saveProfile(nickname.trim(), avatarUrl);
     onJoinRoom(cleanCode(code), nickname.trim(), joinPassword || undefined);
   };
 
@@ -354,6 +356,13 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
           >
             Código aberto no GitHub
           </a>
+          <span className="text-slate-700 select-none">•</span>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 font-medium">
+            <svg className="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" />
+            </svg>
+            Desenvolvido com Google AI
+          </span>
         </div>
       </footer>
     </div>

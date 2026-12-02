@@ -12,11 +12,27 @@ import {
   patchNativePipeline,
   readNativePipeline,
   readNativePipelineDelta,
+  readNativePipelineError,
+  clearNativePipelineError,
+  noteNativePipelineError,
   recordNativeCaptureStats,
   repeatHoldMs,
   repeatNativeFrame,
   type NativeCaptureRead,
 } from './nativePipeline.ts';
+
+test('o erro da pipeline nativa fica no relatório até a próxima tentativa', () => {
+  clearNativePipelineError();
+  assert.equal(readNativePipelineError(), null);
+  noteNativePipelineError('wgc: monitor primário negado');
+  assert.equal(readNativePipelineError(), 'wgc: monitor primário negado');
+  openNativePipeline(1);
+  assert.equal(readNativePipelineError(), 'wgc: monitor primário negado');
+  closeNativePipeline(1);
+  assert.equal(readNativePipelineError(), 'wgc: monitor primário negado');
+  clearNativePipelineError();
+  assert.equal(readNativePipelineError(), null);
+});
 
 test('fechar a sessão antiga não apaga a sessão nova', () => {
   openNativePipeline(11);

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { AudioMode } from '../lib/diagnostics/audio';
-import { clampWebPreset } from '../lib/desktopPrompt';
+import { clampBrowserStreamPreset } from '../lib/desktopPrompt';
+import { isTauriDesktop } from '../lib/utils';
 import { loadSettings, type BotecaoSettings } from './SettingsModal';
 export interface StreamConfig {
   resolution: '2160' | '1080' | '720' | '480';
-  frameRate: 30 | 15 | 5;
+  frameRate: 60 | 30 | 15 | 5;
   audio: boolean;
   audioMode: AudioMode;
 }
@@ -28,6 +29,7 @@ export const RESOLUTIONS = [
 
 /** Taxas de quadros — reusada pela barra do streamer (troca durante a live). */
 export const FRAMERATES = [
+  { value: 60, label: '60 FPS', desc: 'Máximo' },
   { value: 30, label: '30 FPS', desc: 'Fluido' },
   { value: 15, label: '15 FPS', desc: 'Moderado' },
   { value: 5, label: '5 FPS', desc: 'Slides' },
@@ -46,19 +48,28 @@ interface StreamSettingsProps {
 }
 
 export default function StreamSettings({ onStart, onCancel, qualityLimited = false }: StreamSettingsProps) {
-  // Load saved settings from localStorage
+  const desktop = isTauriDesktop();
   const saved = loadSettings();
-  const initial = clampWebPreset(settingsResToStreamRes(saved.resolution), saved.fps, qualityLimited);
+  const savedRes = settingsResToStreamRes(saved.resolution);
+  const initial = desktop
+    ? { resolution: savedRes, frameRate: saved.fps as StreamConfig['frameRate'] }
+    : clampBrowserStreamPreset(savedRes, saved.fps, qualityLimited);
   const [resolution, setResolution] = useState<StreamConfig['resolution']>(initial.resolution);
   const [frameRate, setFrameRate] = useState<StreamConfig['frameRate']>(initial.frameRate);
   const [audioMode, setAudioMode] = useState<AudioMode>(saved.audioMode);
-  const resolutions = qualityLimited ? RESOLUTIONS.filter((item) => item.value === '720' || item.value === '480') : RESOLUTIONS;
+  const resolutions = desktop
+    ? RESOLUTIONS
+    : qualityLimited
+      ? RESOLUTIONS.filter((item) => item.value === '720' || item.value === '480')
+      : RESOLUTIONS.filter((item) => item.value !== '2160');
+  const framerates = desktop ? FRAMERATES : FRAMERATES.filter((item) => item.value !== 60);
 
   useEffect(() => {
-    if (!qualityLimited) return;
-    setResolution((current) => clampWebPreset(current, frameRate, true).resolution);
-    setFrameRate((current) => clampWebPreset(resolution, current, true).frameRate);
-  }, [qualityLimited, frameRate, resolution]);
+    if (desktop) return;
+    const capped = clampBrowserStreamPreset(resolution, frameRate, qualityLimited);
+    if (capped.resolution !== resolution) setResolution(capped.resolution);
+    if (capped.frameRate !== frameRate) setFrameRate(capped.frameRate);
+  }, [desktop, qualityLimited, resolution, frameRate]);
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm">
       <div className="bg-surface-container border border-outline-variant/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-5 shadow-2xl">
@@ -78,7 +89,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
           <label className="block text-xs font-body font-semibold text-on-surface-variant uppercase tracking-wider mb-2">
             Resolução
           </label>
-          <div className={`grid gap-1.5 ${qualityLimited ? 'grid-cols-2' : 'grid-cols-4'}`}>
+          <div className={`grid gap-1.5 ${desktop ? 'grid-cols-4' : qualityLimited ? 'grid-cols-2' : 'grid-cols-3'}`}>
             {resolutions.map((r) => (
               <button
                 key={r.value}
@@ -106,8 +117,8 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
           <label className="block text-xs font-body font-semibold text-on-surface-variant uppercase tracking-wider mb-2">
             Taxa de quadros
           </label>
-          <div className="grid grid-cols-3 gap-1.5">
-            {FRAMERATES.map((f) => (
+          <div className={`grid gap-1.5 ${desktop ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
+            {framerates.map((f) => (
               <button
                 key={f.value}
                 onClick={() => setFrameRate(f.value)}
@@ -122,6 +133,11 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
               </button>
             ))}
           </div>
+          {!desktop && (
+            <p className="mt-2 text-[11px] leading-snug text-outline">
+              4K e 60 FPS estão disponíveis no App Desktop (Windows).
+            </p>
+          )}
         </div>
 
         <div className="mb-5 flex flex-col gap-2">
@@ -159,7 +175,9 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
           </button>
           <button
             onClick={() => {
-              const capped = clampWebPreset(resolution, frameRate, qualityLimited);
+              const capped = desktop
+                ? { resolution, frameRate }
+                : clampBrowserStreamPreset(resolution, frameRate, qualityLimited);
               onStart({ resolution: capped.resolution, frameRate: capped.frameRate, audio: audioMode !== 'off', audioMode });
             }}
             className="flex-1 px-4 py-2.5 rounded-xl bg-primary hover:bg-primary-container text-on-primary-container transition-all text-sm font-body font-semibold cursor-pointer shadow-sm"

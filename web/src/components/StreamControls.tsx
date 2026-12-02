@@ -1,10 +1,15 @@
 import type { ReactNode } from 'react';
+import type { PeerInfo } from '../lib/types';
+import { gainToPercent, volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
+import { useRelayTopology } from '../lib/relayStatus';
+import AvatarFace from './AvatarFace';
+import { HoverHint } from './HoverHint';
 
 /**
  * Barra inferior do player, no arranjo do YouTube.
  *
  * Esquerda: reproduzir e volume (o slider abre ao lado do alto-falante).
- * Direita: zoom, estatísticas e, por último, tela cheia.
+ * Direita: relay IA (se houver), quem assiste, zoom, estatísticas e, por último, tela cheia.
  * O preview e a grade usam a mesma barra; cada um só liga os botões que tem.
  */
 
@@ -16,9 +21,11 @@ interface StreamControlsProps {
   nickname: string;
   /** O áudio está mudo? */
   muted?: boolean;
-  /** Volume 0..1. */
+  /** Ganho de áudio (1 = 100%). Com volumeGainMax > 1, aceita até 200%. */
   volume?: number;
   onVolumeChange?: (volume: number) => void;
+  /** Teto do slider (2 = 0–200% no player assistido). Padrão 1. */
+  volumeGainMax?: number;
   /** Liga/desliga o áudio (o volume continua o último escolhido). Sem ele, não há botão de som. */
   onToggleMute?: () => void;
   /** A imagem está pausada? */
@@ -49,6 +56,15 @@ interface StreamControlsProps {
   onStopSharing?: () => void;
   /** Fecha o player (só no modo 1 tela). */
   onClose?: () => void;
+  /** Badge ● AO VIVO • apelido, no grupo esquerdo. */
+  showLiveBadge?: boolean;
+  /** Modo teatro: recolhe sidebars da sala. */
+  onToggleTheater?: () => void;
+  theater?: boolean;
+  /** Esconde play/pause (player sob demanda usa só Parar de assistir). */
+  hidePlayback?: boolean;
+  /** Espectadores desta live (contagem + lista no hover). */
+  audienceViewers?: PeerInfo[];
 }
 
 function zoomPercent(value: number): string {
@@ -60,6 +76,7 @@ export default function StreamControls({
   muted = false,
   volume = 0,
   onVolumeChange,
+  volumeGainMax = 1,
   onToggleMute,
   paused,
   onTogglePause,
@@ -76,12 +93,32 @@ export default function StreamControls({
   onStopWatching,
   onStopSharing,
   onClose,
+  showLiveBadge = false,
+  onToggleTheater,
+  theater = false,
+  hidePlayback = false,
+  audienceViewers,
 }: StreamControlsProps) {
+  const topology = useRelayTopology();
   const isMuted = muted || volume <= 0;
-  const volumeIcon = isMuted ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up';
+  const volumeIcon = isMuted
+    ? 'volume_off'
+    : volumeGainMax > 1 && volume > 1
+      ? 'campaign'
+      : volume < 0.5
+        ? 'volume_down'
+        : 'volume_up';
   const zoomIndex = Math.max(0, ZOOM_LEVELS.findIndex((level) => level === zoom));
   const lastIndex = ZOOM_LEVELS.length - 1;
-  const shownVolume = isMuted ? 0 : volume;
+  const shownGain = isMuted ? 0 : volume;
+  const sliderMaxPercent = Math.round(volumeGainMax * 100);
+  const sliderStep = volumeGainMax > 1 ? 5 : 0.05;
+  const sliderValue = volumeGainMax > 1
+    ? gainToPercent(shownGain)
+    : shownGain;
+  const sliderMin = volumeGainMax > 1 ? 0 : 0;
+  const sliderMax = volumeGainMax > 1 ? sliderMaxPercent : 1;
+  const boosted = volumeGainMax > 1 && shownGain > 1;
 
   return (
     <div data-player-controls className="flex w-full min-w-0 flex-col justify-end">
@@ -91,15 +128,27 @@ export default function StreamControls({
         </div>
       )}
 
-      <div className="flex w-full items-center justify-between gap-2 pb-1.5 pl-2 pr-2 pt-1 sm:pl-3 sm:pr-3">
-        <div className="flex min-w-0 items-center gap-0.5">
-          <ControlButton
-            icon={paused ? 'play_arrow' : 'pause'}
-            title={paused ? 'Reproduzir' : 'Pausar'}
-            ariaLabel={paused ? `Reproduzir transmissão de ${nickname}` : `Pausar transmissão de ${nickname}`}
-            onClick={onTogglePause}
-            large
-          />
+      <div className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!hidePlayback && (
+            <ControlButton
+              icon={paused ? 'play_arrow' : 'pause'}
+              title={paused ? 'Reproduzir' : 'Pausar'}
+              ariaLabel={paused ? `Reproduzir transmissão de ${nickname}` : `Pausar transmissão de ${nickname}`}
+              onClick={onTogglePause}
+              large
+            />
+          )}
+
+          {onStopWatching && (
+            <ControlButton
+              icon="stop_circle"
+              title="Parar de assistir"
+              ariaLabel={`Parar de assistir a transmissão de ${nickname}`}
+              onClick={onStopWatching}
+              large
+            />
+          )}
 
           {onToggleMute && onVolumeChange && (
             <div className="group/volume flex items-center">
@@ -109,28 +158,80 @@ export default function StreamControls({
                 ariaLabel={isMuted ? `Ativar áudio de ${nickname}` : `Silenciar áudio de ${nickname}`}
                 onClick={onToggleMute}
               />
-              <div className="max-w-0 overflow-hidden opacity-0 transition-all duration-200 ease-out group-hover:max-w-24 group-hover:opacity-100 group-hover/volume:max-w-24 group-hover/volume:opacity-100 group-focus-within/volume:max-w-24 group-focus-within/volume:opacity-100">
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={shownVolume}
-                  onChange={(event) => onVolumeChange(Number(event.target.value))}
-                  aria-label={`Volume de ${nickname}`}
-                  className="volume-slider mx-1.5 h-1 w-16 cursor-pointer appearance-none rounded-full"
-                  style={{
-                    background: `linear-gradient(to right, rgb(16, 185, 129) ${shownVolume * 100}%, rgba(255,255,255,0.35) ${shownVolume * 100}%)`,
-                  }}
-                />
+              <div
+                className={`hidden max-w-0 overflow-visible opacity-0 transition-all duration-200 ease-out sm:block group-hover:opacity-100 group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 ${
+                  volumeGainMax > 1
+                    ? 'group-hover:max-w-[11rem] group-hover/volume:max-w-[11rem] group-focus-within/volume:max-w-[11rem]'
+                    : 'group-hover:max-w-28 group-hover/volume:max-w-28 group-focus-within/volume:max-w-28'
+                }`}
+              >
+                <div
+                  className={`mx-1.5 flex items-center gap-1.5 py-0.5 ${
+                    volumeGainMax > 1 ? 'min-w-[10.25rem]' : 'min-w-[4.75rem]'
+                  }`}
+                >
+                  <input
+                    type="range"
+                    min={sliderMin}
+                    max={sliderMax}
+                    step={sliderStep}
+                    value={sliderValue}
+                    onChange={(event) => {
+                      const raw = Number(event.target.value);
+                      onVolumeChange(volumeGainMax > 1 ? raw / 100 : raw);
+                    }}
+                    aria-valuetext={volumeGainMax > 1 ? `${gainToPercent(shownGain)}%` : undefined}
+                    aria-label={`Volume de ${nickname}`}
+                    className={`volume-slider block shrink-0 cursor-pointer appearance-none rounded-full ${
+                      volumeGainMax > 1 ? 'w-[5.5rem]' : 'w-16'
+                    }`}
+                    style={{
+                      background: volumeGainMax > 1
+                        ? volumeSliderTrackStyle(shownGain, volumeGainMax)
+                        : `linear-gradient(to right, rgb(16, 185, 129) ${shownGain * 100}%, rgba(255,255,255,0.35) ${shownGain * 100}%)`,
+                    }}
+                  />
+                  {volumeGainMax > 1 && (
+                    <span
+                      className={`min-w-[2.25rem] text-right font-label-mono text-[10px] font-semibold leading-none ${
+                        boosted ? 'text-amber-300' : 'text-white/85'
+                      }`}
+                    >
+                      {gainToPercent(shownGain)}%
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           )}
+
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex min-w-0 items-center justify-end gap-1.5">
+          {showLiveBadge && (
+            <div className="hidden xl:flex shrink-0 items-center gap-1.5 px-2 h-8 rounded-lg bg-black/35 border border-white/10 max-w-[9rem]">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-500 motion-safe:animate-pulse shrink-0" aria-hidden />
+              <span className="text-[10px] font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
+              <span className="text-[11px] text-white truncate">{nickname}</span>
+            </div>
+          )}
+
+          {topology.mode === 'ai-relay' && (
+            <HoverHint hint={topology.text} className="hidden md:flex shrink-0" placement="top">
+              <div className="flex shrink-0 items-center rounded-lg border border-violet-300/25 bg-violet-500/15 px-2 py-0.5 whitespace-nowrap">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap">
+                  Via Nó Relay IA
+                </span>
+              </div>
+            </HoverHint>
+          )}
+
+          {audienceViewers && audienceViewers.length > 0 ? (
+            <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="shrink-0" />
+          ) : null}
+
           {onZoomChange && (
-            <div className="mr-1 flex items-center">
+            <div className="flex shrink-0 items-center">
               <ControlButton
                 icon="remove"
                 title="Diminuir zoom"
@@ -138,15 +239,16 @@ export default function StreamControls({
                 onClick={() => onZoomChange(ZOOM_LEVELS[Math.max(0, zoomIndex - 1)])}
                 disabled={zoomIndex === 0}
               />
-              <button
-                type="button"
-                onClick={() => onZoomChange(1)}
-                title="Voltar ao 100%"
-                aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
-                className="inline-flex h-8 min-w-12 items-center justify-center rounded-md px-1 font-label-mono text-[12px] font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
-              >
-                {zoomPercent(zoom)}
-              </button>
+              <HoverHint hint="Voltar ao 100%">
+                <button
+                  type="button"
+                  onClick={() => onZoomChange(1)}
+                  aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
+                  className="inline-flex h-8 min-w-10 shrink-0 items-center justify-center rounded-md px-0.5 font-label-mono text-[11px] font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
+                >
+                  {zoomPercent(zoom)}
+                </button>
+              </HoverHint>
               <ControlButton
                 icon="add"
                 title="Aumentar zoom"
@@ -182,13 +284,13 @@ export default function StreamControls({
             </div>
           )}
 
-          {onStopWatching && (
+          {onToggleTheater && (
             <ControlButton
-              icon="visibility_off"
-              title="Parar de assistir"
-              ariaLabel={`Parar de assistir a transmissão de ${nickname}`}
-              onClick={onStopWatching}
-              danger
+              icon={theater ? 'view_sidebar' : 'theaters'}
+              title={theater ? 'Sair do modo teatro' : 'Modo teatro'}
+              ariaLabel={theater ? 'Sair do modo teatro' : 'Modo teatro'}
+              onClick={onToggleTheater}
+              active={theater}
             />
           )}
 
@@ -202,16 +304,6 @@ export default function StreamControls({
             />
           )}
 
-          {onClose && (
-            <ControlButton
-              icon="close"
-              title="Fechar transmissão"
-              ariaLabel="Fechar transmissão"
-              onClick={onClose}
-              danger
-            />
-          )}
-
           {onToggleFullscreen && (
             <ControlButton
               icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
@@ -221,9 +313,68 @@ export default function StreamControls({
               active={fullscreen}
             />
           )}
+
+          {onClose && (
+            <ControlButton
+              icon="close"
+              title="Fechar transmissão"
+              ariaLabel="Fechar transmissão"
+              onClick={onClose}
+              danger
+            />
+          )}
         </div>
       </div>
     </div>
+  );
+}
+
+function StreamAudienceStrip({
+  viewers,
+  sharerName,
+  className = '',
+}: {
+  viewers: PeerInfo[];
+  sharerName: string;
+  className?: string;
+}) {
+  const count = viewers.length;
+  return (
+    <HoverHint
+      className={className}
+      content={
+        <>
+          <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
+            Assistindo {count}
+          </p>
+          <ul className="max-h-36 overflow-y-auto flex flex-col gap-1.5">
+            {viewers.map((viewer) => (
+              <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-xs text-on-surface">
+                <AvatarFace
+                  nickname={viewer.nickname}
+                  avatarUrl={viewer.avatarUrl}
+                  className="h-5 w-5 shrink-0 rounded-full"
+                  initialsClassName="text-[9px] font-bold"
+                />
+                <span className="min-w-0 truncate">{viewer.nickname}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      }
+    >
+      <button
+        type="button"
+        className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-black/35 px-2 text-[11px] font-medium text-white/90 hover:bg-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+        aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a live de ${sharerName}`}
+      >
+        <span className="material-symbols-outlined text-[16px] leading-none" aria-hidden>
+          visibility
+        </span>
+        <span className="font-label-mono tabular-nums">{count}</span>
+        <span className="hidden text-white/65 sm:inline">assistindo</span>
+      </button>
+    </HoverHint>
   );
 }
 
@@ -247,21 +398,22 @@ function ControlButton({
   large?: boolean;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      className={`${large ? 'h-10 w-10' : 'h-8 w-8'} flex items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent ${
-        danger
-          ? 'text-white/90 hover:bg-white/10 hover:text-white'
-          : active
-            ? 'bg-white/15 text-white'
-            : 'text-white/90 hover:bg-white/10 hover:text-white'
-      }`}
-    >
-      <span className={`material-symbols-outlined ${large ? 'text-[28px]' : 'text-[22px]'}`}>{icon}</span>
-    </button>
+    <HoverHint hint={title} zIndexClass="z-[120]">
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        className={`${large ? 'h-10 w-10' : 'h-8 w-8'} flex items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent ${
+          danger
+            ? 'text-white/90 hover:bg-white/10 hover:text-white'
+            : active
+              ? 'bg-white/15 text-white'
+              : 'text-white/90 hover:bg-white/10 hover:text-white'
+        }`}
+      >
+        <span className={`material-symbols-outlined ${large ? 'text-[28px]' : 'text-[22px]'}`}>{icon}</span>
+      </button>
+    </HoverHint>
   );
 }

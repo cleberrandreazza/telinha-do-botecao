@@ -1,0 +1,717 @@
+/**
+ * Validação E2E da Fase 3b: relay nativo zero-transcoding.
+ *
+ * Modo isolado (sem --sala / RELAY_BOT_SALA vazio): host + p2 + p3, server local :3001.
+ * Modo sala externa: p1 + p2 + p3 entram na sala já transmitindo (sinalização do build).
+ *
+ * Uso:
+ *   node scripts/viewer-bot/relay-bot.mjs
+ *   node scripts/viewer-bot/relay-bot.mjs --sala AB234C
+ */
+
+import { createWriteStream } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+
+const ROOM_ALPHABET = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
+const FORBIDDEN = new Set(['--password', '--senha', '--senha-sala', '--ticket']);
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const reportsDir = join(repoRoot, 'reports');
+const SIGNAL_PORT = String(process.env.RELAY_BOT_SIGNAL_PORT || '3001').trim();
+const CONVERGE_MS = Number(process.env.RELAY_BOT_CONVERGE_MS || 25_000);
+const LIVE_WAIT_MS = 120_000;
+const JOIN_WAIT_MS = 45_000;
+const PAGE_READY_MS = 15_000;
+const CDP_PORTS = { a: 9222, b: 9223, c: 9224 };
+
+const ISOLATED_PROFILES = [
+  { id: 'host', cdp: CDP_PORTS.a, log: 'console-host.log' },
+  { id: 'p2', cdp: CDP_PORTS.b, log: 'console-p2.log' },
+  { id: 'p3', cdp: CDP_PORTS.c, log: 'console-p3.log' },
+];
+
+const EXTERNAL_PROFILES = [
+  { id: 'p1', cdp: CDP_PORTS.a, log: 'console-p1.log' },
+  { id: 'p2', cdp: CDP_PORTS.b, log: 'console-p2.log' },
+  { id: 'p3', cdp: CDP_PORTS.c, log: 'console-p3.log' },
+];
+
+const defaultExe = join(repoRoot, 'src-tauri', 'target', 'release', 'Telinha do Botecão.exe');
+const exePath = process.env.RELAY_BOT_EXE?.trim() || defaultExe;
+
+const failures = [];
+const children = [];
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function noteFailure(message) {
+  failures.push(message);
+  console.error(`[relay-bot] FALHA: ${message}`);
+}
+
+function parseArgs(argv) {
+  const args = { sala: '', help: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (FORBIDDEN.has(arg)) {
+      throw new Error('O relay-bot não entra em sala com senha. Use uma sala descartável e aberta.');
+    }
+    const next = argv[i + 1];
+    if (arg === '--sala') {
+      args.sala = String(next || '');
+      i += 1;
+    } else if (arg === '--help' || arg === '-h') {
+      args.help = true;
+    } else {
+      throw new Error(`Argumento desconhecido: ${arg}`);
+    }
+  }
+  if (!args.sala && process.env.RELAY_BOT_SALA) {
+    args.sala = process.env.RELAY_BOT_SALA;
+  }
+  return args;
+}
+
+function normalizeRoom(raw) {
+  return String(raw || '').replace(/[-\s]/g, '').toUpperCase();
+}
+
+function resolveRoomCode(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  const code = normalizeRoom(trimmed);
+  if (!ROOM_ALPHABET.test(code)) {
+    throw new Error('O código da sala precisa ter 6 caracteres, sem I, O, 0 ou 1.');
+  }
+  return code;
+}
+
+function maskRoom(code) {
+  console.log(`::add-mask::${code}`);
+}
+
+function qaInitScript() {
+  return `
+    (() => {
+      const STORAGE_KEY = 'botecao-settings';
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        const base = raw ? JSON.parse(raw) : {};
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...base, nativeStream: true }));
+      } catch { /* ignore */ }
+      window.__telinhaRelayQa = { roomCode: '' };
+      const Original = window.WebSocket;
+      function Wrapped(url, protocols) {
+        const socket = protocols === undefined ? new Original(url) : new Original(url, protocols);
+        socket.addEventListener('message', (event) => {
+          if (typeof event.data !== 'string') return;
+          let message;
+          try { message = JSON.parse(event.data); } catch { return; }
+          if (!message || typeof message !== 'object') return;
+          if (message.type === 'room-created' || message.type === 'room-joined') {
+            if (typeof message.code === 'string') window.__telinhaRelayQa.roomCode = message.code;
+          }
+        });
+        return socket;
+      }
+      Wrapped.prototype = Original.prototype;
+      Wrapped.CONNECTING = Original.CONNECTING;
+      Wrapped.OPEN = Original.OPEN;
+      Wrapped.CLOSING = Original.CLOSING;
+      Wrapped.CLOSED = Original.CLOSED;
+      window.WebSocket = Wrapped;
+    })();
+  `;
+}
+
+async function waitForCdp(port, timeoutMs = 90_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/version`);
+      if (res.ok) return;
+    } catch {
+      // WebView2 ainda não abriu a porta.
+    }
+    await sleep(500);
+  }
+  throw new Error(`CDP em 127.0.0.1:${port} não respondeu em ${timeoutMs / 1000}s`);
+}
+
+function spawnLogged(command, args, options) {
+  const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+  children.push(child);
+  child.stdout?.on('data', (chunk) => process.stdout.write(`[${command}] ${chunk}`));
+  child.stderr?.on('data', (chunk) => process.stderr.write(`[${command}] ${chunk}`));
+  child.on('exit', (code, signal) => {
+    if (code !== 0 && code !== null) {
+      noteFailure(`${command} encerrou com código ${code}${signal ? ` (${signal})` : ''}`);
+    }
+  });
+  return child;
+}
+
+function startSignalingServer() {
+  const serverDir = join(repoRoot, 'server');
+  return spawnLogged(process.execPath, ['index.mjs'], {
+    cwd: serverDir,
+    env: { ...process.env, PORT: SIGNAL_PORT },
+    detached: false,
+  });
+}
+
+const RUST_PROCESS_LOG = {
+  host: 'rust-host.log',
+  p2: 'rust-p2.log',
+  p3: 'rust-p3.log',
+  p1: 'rust-p1.log',
+};
+
+function launchDesktop(profile, cdpPort, extraEnv = {}) {
+  const logName = RUST_PROCESS_LOG[profile] ?? `rust-${profile}.log`;
+  const logPath = join(reportsDir, logName);
+  const stream = createWriteStream(logPath, { flags: 'a' });
+  const env = {
+    ...process.env,
+    TELINHA_PROFILE: profile,
+    TELINHA_CDP_PORT: String(cdpPort),
+    ...extraEnv,
+  };
+  const child = spawn(exePath, [], {
+    env,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  children.push(child);
+  const writeChunk = (prefix, chunk) => {
+    const text = String(chunk);
+    stream.write(`[${profile}:${prefix}] ${text}`);
+    if (prefix === 'stderr') process.stderr.write(`[exe:${profile}] ${text}`);
+    else process.stdout.write(`[exe:${profile}] ${text}`);
+  };
+  child.stdout?.on('data', (chunk) => writeChunk('stdout', chunk));
+  child.stderr?.on('data', (chunk) => writeChunk('stderr', chunk));
+  child.on('exit', (code, signal) => {
+    stream.end();
+    if (code !== 0 && code !== null) {
+      noteFailure(`${profile}.exe encerrou com código ${code}${signal ? ` (${signal})` : ''}`);
+    }
+  });
+  return child;
+}
+
+function attachPageLogs(page, logPath) {
+  const stream = createWriteStream(logPath, { flags: 'a' });
+  page.on('console', (msg) => {
+    stream.write(`[${msg.type()}] ${msg.text()}\n`);
+  });
+  page.on('pageerror', (error) => {
+    stream.write(`[pageerror] ${error?.message || error}\n`);
+  });
+  return () => stream.end();
+}
+
+function isUsableAppUrl(url) {
+  const trimmed = String(url || '').trim();
+  return trimmed.length > 0 && trimmed !== 'about:blank';
+}
+
+function findReadyPage(browser) {
+  for (const context of browser.contexts()) {
+    for (const page of context.pages()) {
+      if (page.isClosed()) continue;
+      if (isUsableAppUrl(page.url())) return page;
+    }
+  }
+  return null;
+}
+
+async function pickMainPage(browser) {
+  const deadline = Date.now() + PAGE_READY_MS;
+  while (Date.now() < deadline) {
+    const page = findReadyPage(browser);
+    if (page) return page;
+    await sleep(250);
+  }
+  const fallback = findReadyPage(browser);
+  if (fallback) return fallback;
+  for (const context of browser.contexts()) {
+    for (const page of context.pages()) {
+      if (!page.isClosed()) return page;
+    }
+  }
+  const context = browser.contexts()[0] ?? await browser.newContext();
+  return context.newPage();
+}
+
+async function connectProfile(cdpPort) {
+  await waitForCdp(cdpPort);
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
+  const page = await pickMainPage(browser);
+  await page.addInitScript(qaInitScript());
+  return { browser, page };
+}
+
+async function dismissPrompts(page) {
+  const closeHint = page.getByRole('button', { name: 'Fechar aviso do app desktop' });
+  const count = await closeHint.count();
+  for (let i = 0; i < count; i += 1) {
+    const button = closeHint.nth(i);
+    if (await button.isVisible()) await button.click();
+  }
+}
+
+async function dismissStartupModals(page) {
+  for (const name of ['Agora não', 'Depois', 'Fechar']) {
+    const button = page.getByRole('button', { name });
+    try {
+      if (await button.isVisible()) await button.click();
+    } catch {
+      // overlay ausente
+    }
+  }
+  await dismissPrompts(page);
+}
+
+async function fillNickname(page, nickname) {
+  await dismissStartupModals(page);
+  const field = page.getByLabel('Seu apelido');
+  await field.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  await field.fill(nickname);
+}
+
+async function createRoom(page) {
+  await fillNickname(page, 'qa-host');
+  await page.getByRole('button', { name: /Criar Sala Agora/ }).click();
+  await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
+}
+
+async function startNativeShare(page) {
+  await page.getByRole('button', { name: 'Compartilhar Tela' }).click({ timeout: 30_000 });
+  const telas = page.getByRole('button', { name: 'Telas' });
+  await telas.click();
+  const monitor = page.locator('button').filter({ has: page.locator('img') }).first();
+  await monitor.waitFor({ state: 'visible', timeout: 30_000 });
+  await monitor.click();
+  const audioCheckbox = page.getByLabel('Compartilhar áudio');
+  try {
+    if (await audioCheckbox.isVisible({ timeout: 3000 }) && await audioCheckbox.isChecked()) {
+      await audioCheckbox.uncheck();
+    }
+  } catch {
+    // layout alternativo ou VM sem checkbox visível
+  }
+  await page.getByRole('button', { name: 'Transmitir agora' }).click();
+  // Banner antigo de list_capture_sources não invalida o Ok de start_native_transmission.
+  await page.getByText('AO VIVO').first().waitFor({ state: 'visible', timeout: LIVE_WAIT_MS });
+}
+
+async function joinExistingRoom(page, nickname, roomCode) {
+  await dismissStartupModals(page);
+  const nicknameField = page.getByLabel('Seu apelido');
+  await nicknameField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  await nicknameField.fill(nickname);
+  const codeField = page.getByLabel('Código da sala').or(page.getByPlaceholder('ABC-DEF'));
+  await codeField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  const normalized = roomCode.replace(/[-\s]/g, '').toUpperCase();
+  await codeField.fill(normalized);
+  await page.getByRole('button', { name: 'Entrar na Sala' }).click();
+  await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
+}
+
+async function watchActiveLive(page) {
+  await dismissPrompts(page);
+  const watch = page.getByRole('button', { name: 'Assistir live' }).first();
+  await watch.waitFor({ state: 'visible', timeout: 60_000 });
+  await watch.click();
+}
+
+async function waitUntilVideoLive(page, label) {
+  const deadline = Date.now() + LIVE_WAIT_MS;
+  while (Date.now() < deadline) {
+    await dismissPrompts(page);
+    if (await videoIsLive(page)) return;
+    await sleep(1000);
+  }
+  throw new Error(`${label}: nenhum vídeo vivo em ${LIVE_WAIT_MS / 1000}s.`);
+}
+
+async function videoIsLive(page) {
+  return page.evaluate(() => {
+    const videos = [...document.querySelectorAll('video')];
+    return videos.some((video) => video.readyState >= 2 && video.videoWidth > 0 && !video.ended);
+  });
+}
+
+async function hasAiRelayIndicator(page) {
+  const domText = await page.evaluate(() => document.body?.innerText?.includes('Via Nó Relay IA') ?? false);
+  if (domText) return true;
+  return page.evaluate(() => {
+    try {
+      const topology = window.__TELINHA_RELAY_TOPOLOGY__;
+      return topology?.mode === 'ai-relay';
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function revealStats(page) {
+  const exportButton = page.getByRole('button', { name: 'Exportar JSON' });
+  if (await exportButton.isVisible()) return;
+  const stats = page.getByRole('button', { name: /Estatísticas da transmissão/ });
+  if (await stats.count()) {
+    await stats.first().click({ timeout: 8000 });
+    await exportButton.waitFor({ state: 'visible', timeout: 8000 });
+  }
+}
+
+async function exportJson(page, destPath, saved) {
+  await dismissPrompts(page);
+  await revealStats(page);
+  const exportButton = page.getByRole('button', { name: 'Exportar JSON' });
+  await exportButton.waitFor({ state: 'visible', timeout: 20_000 });
+  const exportHandle = await exportButton.elementHandle();
+  if (exportHandle) {
+    await page.waitForFunction((btn) => !btn.disabled, exportHandle, { timeout: 20_000 });
+  }
+  const before = saved.length;
+  await exportButton.click();
+  const deadline = Date.now() + 20_000;
+  while (saved.length === before && Date.now() < deadline) {
+    await Promise.all(saved.pending);
+    await sleep(200);
+  }
+  await Promise.all(saved.pending);
+  if (saved.length === before) throw new Error('Exportar JSON não gerou download.');
+  const latest = saved[saved.length - 1];
+  await rename(latest, destPath).catch(async () => {
+    const body = await readFile(latest);
+    await writeFile(destPath, body);
+  });
+}
+
+function watchDownloads(page, saved) {
+  page.on('download', (download) => {
+    const pending = (async () => {
+      const suggested = download.suggestedFilename().replace(/[\\/]/g, '_');
+      const file = join(reportsDir, `tmp-${Date.now()}-${suggested}`);
+      await download.saveAs(file);
+      saved.push(file);
+    })().catch((error) => {
+      saved.failed = error;
+    });
+    saved.pending.push(pending);
+  });
+}
+
+async function readRoomCode(hostPage) {
+  const fromHook = await hostPage.evaluate(() => window.__telinhaRelayQa?.roomCode || '');
+  if (fromHook && fromHook.length >= 6) return fromHook;
+  throw new Error('Não foi possível ler o código da sala no host.');
+}
+
+async function saveScreenshot(page, name) {
+  const filePath = join(reportsDir, name);
+  await page.bringToFront().catch(() => {});
+  try {
+    await page.screenshot({
+      path: filePath,
+      fullPage: true,
+      animations: 'disabled',
+      timeout: 5000,
+    });
+    return;
+  } catch {
+    // Janela em segundo plano: o screenshot do Playwright estoura o timeout.
+  }
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const shot = await Promise.race([
+      cdp.send('Page.captureScreenshot', { format: 'png' }),
+      new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('CDP screenshot timeout')), 5000);
+      }),
+    ]);
+    await writeFile(filePath, Buffer.from(shot.data, 'base64'));
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
+
+async function captureCrashScreenshots(sessions, profiles) {
+  for (const profile of profiles) {
+    const page = sessions[profile.id]?.page;
+    if (!page || page.isClosed()) continue;
+    const png = `${profile.id}.png`;
+    try {
+      await saveScreenshot(page, png);
+      console.log(`[relay-bot] screenshot de falha: ${png}`);
+    } catch (error) {
+      noteFailure(
+        `Screenshot ${png}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+}
+
+function makeSavedStore(ids) {
+  const store = {};
+  for (const id of ids) {
+    store[id] = [];
+    store[id].pending = [];
+    store[id].failed = null;
+  }
+  return store;
+}
+
+async function connectProfiles(profiles, sessions, savedByRole, closeLoggers) {
+  for (const profile of profiles) {
+    const { browser, page } = await connectProfile(profile.cdp);
+    sessions[profile.id] = { browser, page };
+    watchDownloads(page, savedByRole[profile.id]);
+    closeLoggers.push(attachPageLogs(page, join(reportsDir, profile.log)));
+    await page.reload({ waitUntil: 'networkidle' });
+    await sleep(500);
+  }
+}
+
+async function exportViewerArtifacts(entries) {
+  for (const { page, saved, png, json } of entries) {
+    try {
+      await saveScreenshot(page, png);
+    } catch (error) {
+      noteFailure(`Screenshot ${png}: ${error instanceof Error ? error.message : error}`);
+    }
+    try {
+      await exportJson(page, join(reportsDir, json), saved);
+    } catch (error) {
+      noteFailure(`Export ${json}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+}
+
+async function validateHostSenderArtifact() {
+  try {
+    const hostRaw = await readFile(join(reportsDir, 'host-sender.json'), 'utf8');
+    const host = JSON.parse(hostRaw);
+    const viewers = host?.nativeStream?.viewers;
+    if (!Array.isArray(viewers) || viewers.length !== 1) {
+      noteFailure(`host-sender.json: esperado nativeStream.viewers.length === 1, obteve ${viewers?.length ?? 'n/d'}.`);
+    }
+  } catch (error) {
+    noteFailure(`host-sender.json ilegível: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+async function launchApps(profiles) {
+  for (let index = 0; index < profiles.length; index += 1) {
+    const profile = profiles[index];
+    const extraEnv =
+      profiles === ISOLATED_PROFILES && index === 0
+        ? { TELINHA_SYNTHETIC_HOST: '1' }
+        : {};
+    if (extraEnv.TELINHA_SYNTHETIC_HOST === '1') {
+      console.log(`[relay-bot] ${profile.id}: TELINHA_SYNTHETIC_HOST=1 (vídeo H.264 + Opus sintético, sem WGC/WASAPI)`);
+    }
+    launchDesktop(profile.id, profile.cdp, extraEnv);
+    await sleep(2000);
+  }
+}
+
+async function runIsolated() {
+  console.log('[relay-bot] modo isolado (host + p2 + p3, sinalização local)');
+
+  startSignalingServer();
+  await sleep(1500);
+  await launchApps(ISOLATED_PROFILES);
+
+  const sessions = {};
+  const closeLoggers = [];
+  const savedByRole = makeSavedStore(['host', 'p2', 'p3']);
+
+  await connectProfiles(ISOLATED_PROFILES, sessions, savedByRole, closeLoggers);
+
+  const hostPage = sessions.host.page;
+  const p2Page = sessions.p2.page;
+  const p3Page = sessions.p3.page;
+
+  try {
+    await createRoom(hostPage);
+    const roomCode = await readRoomCode(hostPage);
+    console.log('[relay-bot] sala criada');
+    maskRoom(roomCode);
+
+    await startNativeShare(hostPage);
+
+    await joinExistingRoom(p2Page, 'qa-p2', roomCode);
+    await watchActiveLive(p2Page);
+    await waitUntilVideoLive(p2Page, 'p2');
+
+    await joinExistingRoom(p3Page, 'qa-p3', roomCode);
+    await watchActiveLive(p3Page);
+    await waitUntilVideoLive(p3Page, 'p3');
+  } catch (error) {
+    await captureCrashScreenshots(sessions, ISOLATED_PROFILES);
+    throw error;
+  }
+
+  console.log(`[relay-bot] aguardando ${CONVERGE_MS / 1000}s para a árvore P2P convergir…`);
+  await sleep(CONVERGE_MS);
+
+  if (!(await hasAiRelayIndicator(p3Page))) {
+    noteFailure('p3 não exibe indicador "Via Nó Relay IA" (modo ai-relay).');
+  }
+  if (!(await videoIsLive(p2Page))) {
+    noteFailure('p2: vídeo não está vivo após convergência.');
+  }
+  if (!(await videoIsLive(p3Page))) {
+    noteFailure('p3: vídeo não está vivo após convergência.');
+  }
+
+  await exportViewerArtifacts([
+    { page: hostPage, saved: savedByRole.host, png: 'host.png', json: 'host-sender.json' },
+    { page: p2Page, saved: savedByRole.p2, png: 'p2.png', json: 'p2-receiver.json' },
+    { page: p3Page, saved: savedByRole.p3, png: 'p3.png', json: 'p3-receiver.json' },
+  ]);
+  await validateHostSenderArtifact();
+
+  return { sessions, closeLoggers };
+}
+
+async function runExternal(roomCode) {
+  console.log('[relay-bot] modo sala externa (p1 + p2 + p3, sinalização do build)');
+  maskRoom(roomCode);
+
+  await launchApps(EXTERNAL_PROFILES);
+
+  const sessions = {};
+  const closeLoggers = [];
+  const savedByRole = makeSavedStore(['p1', 'p2', 'p3']);
+
+  await connectProfiles(EXTERNAL_PROFILES, sessions, savedByRole, closeLoggers);
+
+  const p1Page = sessions.p1.page;
+  const p2Page = sessions.p2.page;
+  const p3Page = sessions.p3.page;
+
+  try {
+    await joinExistingRoom(p1Page, 'qa-p1', roomCode);
+    await watchActiveLive(p1Page);
+    await waitUntilVideoLive(p1Page, 'p1');
+
+    await joinExistingRoom(p2Page, 'qa-p2', roomCode);
+    await watchActiveLive(p2Page);
+    await waitUntilVideoLive(p2Page, 'p2');
+
+    await joinExistingRoom(p3Page, 'qa-p3', roomCode);
+    await watchActiveLive(p3Page);
+    await waitUntilVideoLive(p3Page, 'p3');
+  } catch (error) {
+    await captureCrashScreenshots(sessions, EXTERNAL_PROFILES);
+    throw error;
+  }
+
+  console.log(`[relay-bot] aguardando ${CONVERGE_MS / 1000}s para a árvore P2P convergir…`);
+  await sleep(CONVERGE_MS);
+
+  for (const [id, page] of [['p1', p1Page], ['p2', p2Page], ['p3', p3Page]]) {
+    if (!(await videoIsLive(page))) {
+      noteFailure(`${id}: vídeo não está vivo (readyState >= 2 e videoWidth > 0).`);
+    }
+  }
+
+  const relayP2 = await hasAiRelayIndicator(p2Page);
+  const relayP3 = await hasAiRelayIndicator(p3Page);
+  if (!relayP2 && !relayP3) {
+    noteFailure('Nenhum nó filho (p2 ou p3) exibe "Via Nó Relay IA" — árvore P2P não ativou.');
+  }
+
+  await exportViewerArtifacts([
+    { page: p1Page, saved: savedByRole.p1, png: 'p1.png', json: 'p1-receiver.json' },
+    { page: p2Page, saved: savedByRole.p2, png: 'p2.png', json: 'p2-receiver.json' },
+    { page: p3Page, saved: savedByRole.p3, png: 'p3.png', json: 'p3-receiver.json' },
+  ]);
+
+  return { sessions, closeLoggers };
+}
+
+async function shutdown(sessions, closeLoggers, crashPages = []) {
+  for (const [index, page] of crashPages.entries()) {
+    if (!page || page.isClosed()) continue;
+    await saveScreenshot(page, `crash-${index}.png`).catch(() => {});
+  }
+  for (const close of closeLoggers) close();
+  for (const session of Object.values(sessions)) {
+    await session.browser?.close().catch(() => {});
+  }
+  for (const child of children) {
+    if (!child.killed) {
+      try {
+        if (child.pid && process.platform === 'win32') {
+          spawn('taskkill', ['/pid', String(child.pid), '/f', '/t'], { stdio: 'ignore' });
+        } else {
+          child.kill('SIGTERM');
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log('Uso: node scripts/viewer-bot/relay-bot.mjs [--sala CODIGO]');
+    console.log('  RELAY_BOT_SALA ou --sala: sala externa sem senha; vazio = isolado no runner.');
+    return;
+  }
+
+  const externalRoom = resolveRoomCode(args.sala);
+  const profiles = externalRoom ? EXTERNAL_PROFILES : ISOLATED_PROFILES;
+
+  await mkdir(reportsDir, { recursive: true });
+  for (const profile of profiles) {
+    await writeFile(join(reportsDir, profile.log), '', 'utf8');
+    const rustLog = RUST_PROCESS_LOG[profile.id];
+    if (rustLog) await writeFile(join(reportsDir, rustLog), '', 'utf8');
+  }
+
+  let sessions = {};
+  let closeLoggers = [];
+  let crashPages = [];
+
+  try {
+    if (externalRoom) {
+      ({ sessions, closeLoggers } = await runExternal(externalRoom));
+    } else {
+      ({ sessions, closeLoggers } = await runIsolated());
+    }
+  } catch (error) {
+    noteFailure(error instanceof Error ? error.message : String(error));
+    await captureCrashScreenshots(sessions, profiles);
+    crashPages = Object.values(sessions).map((s) => s.page).filter(Boolean);
+  } finally {
+    await shutdown(sessions, closeLoggers, crashPages);
+  }
+
+  if (failures.length > 0) {
+    console.error('\n[relay-bot] Resumo das falhas:');
+    for (const item of failures) console.error(`  - ${item}`);
+    await writeFile(join(reportsDir, 'relay-bot-summary.txt'), failures.join('\n'), 'utf8');
+    process.exit(1);
+  }
+  console.log('[relay-bot] Fase 3b validada com sucesso.');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

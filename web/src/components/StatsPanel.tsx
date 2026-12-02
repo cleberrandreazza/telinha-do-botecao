@@ -1,5 +1,6 @@
 import { useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { getRelayTopology, subscribeRelayTopology } from '../lib/relayStatus';
+import { useRelayTopology } from '../lib/relayStatus';
+import { nativeStreamRows, type NativeStreamReport } from '../lib/diagnostics/export';
 import {
   diagnosisSummary,
   effectiveResolution,
@@ -21,6 +22,7 @@ import {
   type MetricSample,
   type PlaybackSample,
 } from '../lib/diagnostics/index';
+import { HoverHint } from './HoverHint';
 
 interface StatsPanelProps {
   snapshot: DiagnosticsSnapshot | null;
@@ -36,6 +38,12 @@ interface StatsPanelProps {
   selectedConnectionId?: string | null;
   onSelectConnection?: (connectionId: string) => void;
   emptyHint?: string;
+  /** Caminho da captura no desktop: nativo ou o pipeline atual. */
+  captureLabel?: string | null;
+  /** Motivo técnico, só no diagnóstico. Não substitui métrica ausente. */
+  captureReason?: string | null;
+  /** Relatório do encode nativo. null antes da primeira leitura. */
+  nativeStream?: NativeStreamReport | null;
 }
 
 export default function StatsPanel({
@@ -50,6 +58,9 @@ export default function StatsPanel({
   selectedConnectionId,
   onSelectConnection,
   emptyHint,
+  captureLabel = null,
+  captureReason = null,
+  nativeStream = null,
 }: StatsPanelProps) {
   const [view, setView] = useState<'summary' | 'technical'>('summary');
   const panelRef = useRef<HTMLDivElement>(null);
@@ -121,21 +132,26 @@ export default function StatsPanel({
       style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       className="bg-black/85 backdrop-blur-xl border border-white/10 rounded-xl p-3 shadow-2xl text-[11px] font-label-mono text-[#dbdee1] flex flex-col gap-1.5 min-w-[250px] max-w-[340px] max-h-[min(72vh,580px)] overflow-y-auto"
     >
-      <div
-        onPointerDown={onDragStart}
-        onPointerMove={onDragMove}
-        onPointerUp={onDragEnd}
-        onPointerCancel={onDragEnd}
-        className="flex items-center justify-between gap-3 pb-1 border-b border-white/10 cursor-grab active:cursor-grabbing touch-none select-none"
-        title="Arrastar"
-      >
-        <span className="text-[10px] uppercase tracking-wider text-primary font-bold">Estatísticas</span>
-        <div className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-3 pb-1 border-b border-white/10 touch-none select-none">
+        <HoverHint hint="Arrastar" className="min-w-0 flex-1">
+          <div
+            onPointerDown={onDragStart}
+            onPointerMove={onDragMove}
+            onPointerUp={onDragEnd}
+            onPointerCancel={onDragEnd}
+            className="flex items-center min-h-[28px] cursor-grab active:cursor-grabbing"
+          >
+            <span className="text-[10px] uppercase tracking-wider text-primary font-bold">Estatísticas</span>
+          </div>
+        </HoverHint>
+        <div className="flex items-center gap-1 shrink-0">
           <ToggleButton active={view === 'summary'} onClick={() => setView('summary')}>Resumo</ToggleButton>
           <ToggleButton active={view === 'technical'} onClick={() => setView('technical')}>Técnico</ToggleButton>
-          <button className="text-white/60 hover:text-white cursor-pointer ml-1" onClick={onClose} title="Fechar">
-            <span className="material-symbols-outlined text-[14px]">close</span>
-          </button>
+          <HoverHint hint="Fechar">
+            <button type="button" className="text-white/60 hover:text-white cursor-pointer ml-1" onClick={onClose} aria-label="Fechar">
+              <span className="material-symbols-outlined text-[14px]">close</span>
+            </button>
+          </HoverHint>
         </div>
       </div>
 
@@ -150,6 +166,20 @@ export default function StatsPanel({
           ))}
         </select>
       )}
+
+      {captureLabel && (
+        <div className="flex flex-col gap-0.5">
+          <span className="font-semibold text-on-surface">{captureLabel}</span>
+          {captureReason && <span className="text-white/55 leading-snug">{captureReason}</span>}
+        </div>
+      )}
+
+      {nativeStreamRows(nativeStream).map((row) => (
+        <div key={row.label} className="flex flex-col gap-0.5">
+          <span className="text-white/45">{row.label}</span>
+          <span className="text-on-surface leading-snug">{row.value}</span>
+        </div>
+      ))}
 
       <div className="flex flex-col gap-0.5">
         <span className={`font-semibold ${stateClass(diagnosis?.state ?? 'INDETERMINADO')}`}>{summary}</span>
@@ -187,7 +217,7 @@ export default function StatsPanel({
 
       <button
         onClick={onExport}
-        disabled={!snapshot && !canExportWithoutSnapshot}
+        disabled={!snapshot && !canExportWithoutSnapshot && !nativeStream}
         className="mt-1 h-7 rounded-lg border border-white/15 hover:bg-white/10 text-white disabled:opacity-40 disabled:hover:bg-transparent cursor-pointer"
       >
         Exportar JSON
@@ -281,7 +311,12 @@ function Technical({
   const inn = sample?.inbound;
   const net = sample?.network;
   const play = sample?.playback ?? livePlayback;
-  const topology = useSyncExternalStore(subscribeRelayTopology, getRelayTopology, getRelayTopology);
+  const topology = useRelayTopology();
+  const topologyLabel = topology.mode === 'ai-relay' ? 'Via Nó Relay IA' : topology.text;
+  const relayNodeLabel =
+    topology.mode === 'ai-relay'
+      ? topology.relayNodeId ?? 'ativo'
+      : topology.relayNodeId ?? UNAVAILABLE_LABEL;
   return (
     <div className="flex flex-col gap-2">
       <Layer title="Captura / codificação">
@@ -301,8 +336,8 @@ function Technical({
       </Layer>
       <Layer title="Rede / transporte">
         <Row label="Rota" value={net ? routeLabel(net.route) : UNAVAILABLE_LABEL} />
-        <Row label="Topologia" value={topology.text} />
-        <Row label="Nó relay" value={topology.relayNodeId ?? UNAVAILABLE_LABEL} />
+        <Row label="Topologia" value={topologyLabel} />
+        <Row label="Nó relay" value={relayNodeLabel} />
         <Row label="Candidato local" value={net?.localCandidateType ?? UNAVAILABLE_LABEL} />
         <Row label="Candidato remoto" value={net?.remoteCandidateType ?? UNAVAILABLE_LABEL} />
         <Row label="Protocolo" value={net?.protocol ?? UNAVAILABLE_LABEL} />

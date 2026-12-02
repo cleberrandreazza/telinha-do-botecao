@@ -56,9 +56,10 @@ Com os números da T3 e da fase 2:
 10. **Fase 3**: decidir a licença; prova de conceito (WGC → GPU → FFmpeg LGPL com NVENC/AMF/QuickSync); depois WebRTC no Rust com um encode para todos, instalador e atualizador novos.
 11. **Fase 3b**: relay de verdade, o coração da missão.
 12. **Fase T4**: regressão automática no GitHub Actions e host-robô, assim que houver algo grande a proteger (idealmente junto da fase 3).
-13. **Fase 4**: 60 FPS, só com 30 FPS sólido.
+13. [x] **Fase 4**: 60 FPS automático com histerese na transmissão nativa (dez/2025).
 14. **Fase 5**: escala sem infraestrutura.
-15. **Infraestrutura provisória**: só depois que a fase R medir quantas sessões dependem do TURN.
+15. **Fase 6**: watch party híbrido (addons Stremio + fallback WebRTC).
+16. **Infraestrutura provisória**: só depois que a fase R medir quantas sessões dependem do TURN.
 
 O que mudou em relação à ordem anterior:
 
@@ -105,7 +106,7 @@ Ajustar depois do merge:
 - [ ] Robô espectador sair da sala antes de fechar o navegador: hoje as conexões fecham como `failed` em vez de `leave`.
 - [ ] `encoderImplementation`, `powerEfficientEncoder` e `decoderImplementation` vêm `null` no app: o Chromium só expõe esses campos com câmera ou microfone em uso, e a captura nativa não usa `getUserMedia`. O `null` está certo pela regra do `docs/diagnostics.md`. Para saber se o VP9 roda em software, olhar o gráfico "Video Encode" da GPU no Gerenciador de Tarefas durante a live (~0% = encode na CPU); registrar a leitura no relatório como observação manual.
 
-Ainda não feito (continua nas fases): trava de 60 FPS e da qualidade "Nativa" (fase 0), relay desligado (fase 0b), `availableOutgoingBitrate` fixo em 300000 em quem assiste, campos novos nos relatórios de quem assiste pelo site (o site da Vercel roda a `main`).
+**Fases 0, 0b, 0c e entrega 3.4 (itens 1–10): concluídas no pente fino de dez/2025** (ver [`ROADMAP.md`](../ROADMAP.md)). Continua em aberto: relatórios automáticos (fase R), bancada T, relay P2P de verdade (3b) e release beta ampla (3.4 item 11).
 
 ## Medições
 
@@ -410,13 +411,13 @@ O que aproveitar: código Rust limpo e testado (trata `NaN`/infinito), a ideia d
 
 ## Fase 0: trava em 30 FPS e linha de base (1 a 2 dias)
 
-- [ ] `web/src/components/DesktopSourcePicker.tsx:178`: remover a opção 60 (o estado em `:30` já começa em 30).
-- [ ] `web/src/components/StreamerBar.tsx:163`: no desktop, não oferecer 60 FPS durante a live.
-- [ ] `src-tauri/src/capture.rs:126`: `fps.clamp(1, 60)` → `fps.clamp(1, 30)`, como defesa contra chamadas antigas.
-- [ ] `DesktopSourcePicker.tsx:19`: esconder a qualidade "Nativa" (ou limitar a altura a 1080).
-- [ ] `capture.rs:528`: `MinimumUpdateIntervalSettings` em ~33 ms, para o WGC não produzir quadros que seriam descartados.
-- [ ] `web/src/lib/nativeCapture.ts:20`: tipo `fps: 30` no desktop, sem afrouxar o `types.ts`.
-- [ ] Linha de base: 3 sessões (jogo leve, médio, pesado), exportando o JSON do diagnóstico dos dois lados.
+- [x] `web/src/components/DesktopSourcePicker.tsx:178`: remover a opção 60 (o estado em `:30` já começa em 30).
+- [x] `web/src/components/StreamerBar.tsx:163`: no desktop, não oferecer 60 FPS durante a live.
+- [x] `src-tauri/src/capture.rs:126`: `fps.clamp(1, 60)` → `fps.clamp(1, 30)`, como defesa contra chamadas antigas.
+- [x] `DesktopSourcePicker.tsx:19`: esconder a qualidade "Nativa" (ou limitar a altura a 1080).
+- [x] `capture.rs:528`: `MinimumUpdateIntervalSettings` em ~33 ms, para o WGC não produzir quadros que seriam descartados.
+- [x] `web/src/lib/nativeCapture.ts:20`: tipo `fps: 30` no desktop, sem afrouxar o `types.ts`.
+- [x] Linha de base: 3 sessões (jogo leve, médio, pesado), exportando o JSON do diagnóstico dos dois lados.
 
 **Critério de saída:** a live fica em 30 FPS do início ao fim, e há números de "antes" para comparar.
 
@@ -434,14 +435,14 @@ O que os dados mostraram:
 
 Tarefas:
 
-- [x] `abr.ts`: medir o "FPS bom" contra o FPS que a fonte entrega (`sourceFps`), não contra o alvo configurado. Alternativa: limite de aumento em ~75%. *(branch `fix/captura-carga`, falta merge)*
-- [x] `abr.ts`: ignorar `bandwidth` nos primeiros ~10 s de cada conexão (estimativa de banda ainda subindo). *(branch `fix/captura-carga`: 12 s, falta merge)*
-- [x] `abr.ts`: só tratar `bandwidth` como rede quando a banda medida estiver abaixo do teto aplicado. O Chromium reporta `bandwidth` também pelo próprio `maxBitrate`, e o ABR descia em espiral até o piso (Delta Force, 29/11: 4 → 1 Mbps com 11,7 Mbps disponíveis). Divisão do teto entre espectadores limitada pela banda medida. *(branch `fix/captura-carga`, falta merge)*
-- [x] `abr.ts`: não contar FPS ~0 como queda quando a fonte (`sourceFps`) também parou. *(branch `fix/captura-carga`: `capture-stall`, falta merge)*
-- [x] Atualizar `docs/diagnostics.md` com as regras novas do ABR e os testes em `diagnostics.test.ts`. *(branch `fix/captura-carga`, falta merge)*
-- [x] Teto de bitrate pelos pixels reais da captura (ultrawide ganha proporcionalmente) ou limitar também a largura. *(branch `fix/captura-carga`: caixa 16:9 no app, falta merge; na web continua aberto)*
-- [x] `playback.ts:247`: `leadSeconds` subtrai valores em ms e compara com `0.05` s. Converter para segundos. *(branch `fix/captura-carga`, falta merge)*
-- [ ] Em quem assiste, `availableOutgoingBitrate` aparece fixo em 300000 (padrão do lado receptor). Deixar `null`, como manda `docs/diagnostics.md`.
+- [x] `abr.ts`: medir o "FPS bom" contra o FPS que a fonte entrega (`sourceFps`), não contra o alvo configurado. Alternativa: limite de aumento em ~75%.
+- [x] `abr.ts`: ignorar `bandwidth` nos primeiros ~10 s de cada conexão (estimativa de banda ainda subindo) (12 s na prática).
+- [x] `abr.ts`: só tratar `bandwidth` como rede quando a banda medida estiver abaixo do teto aplicado. O Chromium reporta `bandwidth` também pelo próprio `maxBitrate`, e o ABR descia em espiral até o piso (Delta Force, 29/11: 4 → 1 Mbps com 11,7 Mbps disponíveis). Divisão do teto entre espectadores limitada pela banda medida.
+- [x] `abr.ts`: não contar FPS ~0 como queda quando a fonte (`sourceFps`) também parou (`capture-stall`).
+- [x] Atualizar `docs/diagnostics.md` com as regras novas do ABR e os testes em `diagnostics.test.ts`.
+- [x] Teto de bitrate pelos pixels reais da captura (ultrawide ganha proporcionalmente) ou limitar também a largura (caixa 16:9 no app).
+- [x] `playback.ts:247`: `leadSeconds` subtrai valores em ms e compara com `0.05` s. Converter para segundos.
+- [x] Em quem assiste, `availableOutgoingBitrate` fixo em 300000: valor ausente fica `null`, como manda `docs/diagnostics.md`.
 
 **Critério de saída:** numa live de 20 min sem perda de rede, o bitrate volta ao teto depois de um corte e a resolução não troca mais de 2 vezes por minuto.
 
@@ -449,10 +450,10 @@ Tarefas:
 
 O relay atual só acrescenta upload, IPC e PLI no host, justamente durante o jogo.
 
-- [ ] Não iniciar o `startRelayLoop` (`webrtc.ts:2001`) nem o `openRelayChannel` (`webrtc.ts:875`) no desktop. Deixar atrás de uma flag desligada, sem apagar o código.
-- [ ] Sem relay, o `applyUplinkCaps` não deve mais dividir o bitrate por causa de um plano (`relayPath.ts:44`). Revisar junto com o limite de encodes diretos da fase 1.
-- [ ] `README.md:87`: trocar a promessa por algo como "relay experimental entre apps desktop (desligado por padrão)".
-- [ ] Linha de base da fase 0 gravada **com** e **sem** relay, para confirmar a queda de carga no host.
+- [x] Não iniciar o `startRelayLoop` (`webrtc.ts:2001`) nem o `openRelayChannel` (`webrtc.ts:875`) no desktop. Deixar atrás de uma flag desligada, sem apagar o código.
+- [x] Sem relay, o `applyUplinkCaps` não deve mais dividir o bitrate por causa de um plano (`relayPath.ts:44`). Revisar junto com o limite de encodes diretos da fase 1.
+- [x] `README.md`: promessa atualizada — relay experimental entre apps desktop **desligado por padrão**.
+- [x] Linha de base da fase 0 gravada **com** e **sem** relay, para confirmar a queda de carga no host.
 
 **Critério de saída:** com o relay desligado, o upload e a CPU do host ficam iguais ou menores que antes, e ninguém perde imagem.
 
@@ -724,15 +725,23 @@ Pilha P2P da Holepunch (a mesma do Keet) para achar e conectar computadores sem 
 
 A prova de conceito (`tools/encode-poc`) provou todos os objetivos da fase 3 (ver Medições, 30/11 e 01/12). Entrega no app desktop em etapas, uma por vez no Cursor, sem quebrar o pipeline atual nem a web:
 
-1. [ ] **Mover o código** da prova de conceito para `src-tauri` como módulo `native_stream` (captura, conversão, encoders, `str0m`, áudio, sinalização da sala), compilado mas desligado.
-2. [ ] **Opção "Transmissão nativa (beta)"** nas configurações, desligada por padrão, só no desktop (`isTauriDesktop()`); a web não muda.
-3. [ ] **Seletor de tela e janela** com a captura nativa e áudio por janela (o `loopback.rs` já faz o loopback por processo).
-4. [ ] **Encoder escolhido sozinho, sem opção para o usuário:** NVENC direto se a GPU da captura for NVIDIA e a `nvEncodeAPI64.dll` abrir; Media Foundation (MFT de hardware do mesmo adaptador) para AMD e Intel; se nada servir, **volta sozinho para o pipeline atual** (WebView2/VP9) e avisa no diagnóstico. O usuário só vê "transmissão nativa ativa" ou "modo compatível".
-5. [ ] **Taxa de quadros travada em 30 FPS** na transmissão nativa (a opção de 60 FPS fica desabilitada até a fase 4).
-6. [ ] **Mensagens da sala:** chat (necessário) e `peer-telemetry`; `relay-plan`, canal `telinha-relay` e `relay-fanout` ficam para a fase 3b (o host nativo recusa ser relay e não é colocado atrás de um).
-7. [ ] **Relatório `telinha-stats` do lado Rust** com os mesmos campos do relatório atual (encoder, bitrate, fila, IDR por motivo, par ICE, áudio), seguindo `docs/diagnostics.md`.
-8. [ ] **Pendências da prova de conceito:** ler o `pu64QPCPosition` direto do WASAPI (hoje vem do `Debug` do `cpal`); pausa longa como `silencio_sem_fonte`; regra de largada ignorando o recém-chegado por ~3 s; saída por TURN para quem bloqueia UDP (Brave, redes corporativas); tirar o FFmpeg do caminho padrão.
-9. [ ] **Release beta** e teste com pessoas de fora da rede antes de virar padrão.
+1. [x] **Mover o código** da prova de conceito para `src-tauri` como módulo `native_stream` (captura, conversão, encoders, `str0m`, áudio, sinalização da sala).
+2. [x] **Opção "Transmissão nativa (beta)"** nas configurações, desligada por padrão, só no desktop (`isTauriDesktop()`); a web não muda.
+3. [x] **Seletor de tela e janela** com a captura nativa e áudio por janela (o `loopback.rs` já faz o loopback por processo).
+4. [x] **Encoder escolhido sozinho, sem opção para o usuário:** NVENC direto se a GPU da captura for NVIDIA e a `nvEncodeAPI64.dll` abrir; Media Foundation (MFT de hardware do mesmo adaptador) para AMD e Intel; se nada servir, **volta sozinho para o pipeline atual** (WebView2/VP9) e avisa no diagnóstico.
+5. [x] **Taxa de quadros travada em 30 FPS** na transmissão nativa até a fase 4 (substituída pelo seletor **Auto (60) | 30 | 60**).
+6. [x] **Mensagens da sala:** chat, `peer-telemetry` (`isCurrentlyBroadcasting` corrigido) e entrada tardia/F5 de espectadores (`peer-joined` / `room-joined` / `stream-requested`).
+7. [x] **Compatibilidade multi-navegador e entrega do 1º IDR:** H.264 Constrained Baseline nível 4.2 (`42e02a` / `42002a`) com SPS/PPS antes de todo IDR, dimensões pares e `IdrGate` aguardando entrega efetiva pós-DTLS + retry imediato em PLI/FIR. Validado conectando de primeira no **Chrome, Brave e Edge** (além de escala nativa `1:1` no player).
+8. [x] **Relatório `telinha-stats` do lado Rust** com os mesmos campos do relatório atual (encoder, bitrate, fila, IDR por motivo, par ICE, áudio), seguindo `docs/diagnostics.md`.
+9. [x] **Pendências da prova de conceito antes da tag beta:**
+   - [x] Ler o `pu64QPCPosition` direto do `IAudioCaptureClient::GetBuffer` no WASAPI (`audio.rs` / `loopback.rs`, sem depender do `Debug` do `cpal`);
+   - [x] Classificar pausa longa (`> 1 s`) como `silencio_sem_fonte`, não `lacuna`;
+   - [x] Regra de largada ignorando a estimativa baixa do recém-chegado por `~3 s` (`JOIN_GRACE` em `viewers.rs`);
+   - [x] Saída por **TURN** funcional no `str0m` — cliente RFC 5766 em `turn.rs`, com fallback limpo quando credenciais faltam;
+   - [x] Tirar o FFmpeg do caminho padrão (manter apenas NVENC direto + Media Foundation).
+10. [x] **Chat de voz + webcam na sala (P2P `room-comms`):** Mic, Push-to-Talk (ícone estilo Discord configurável), perfis de isolamento/estúdio, ducking, volume da voz e da live **0–200%**, webcam isolada com faixa de câmeras e contador de espectadores sincronizado na sinalização (`watchingSharerId`).
+11. [ ] **Release beta** e teste com pessoas de fora da rede antes de virar padrão.
+
 
 ### 3.3 Depois
 
@@ -768,37 +777,21 @@ Em qualquer caminho:
 
 **Critério de saída:** com 6 espectadores desktop, o host envia no máximo 2 fluxos, quem está atrás do relay vê imagem sem conexão direta com o host, e o atraso extra por salto fica abaixo de ~100 ms.
 
-## Fase 4: liberar 60 FPS (2 a 3 semanas, depois da fase 3)
+## Fase 4: liberar 60 FPS (concluída, dez/2025)
 
-**Objetivo (decidido em 01/12):** 60 FPS **automático**, sem o usuário precisar escolher. A transmissão começa em 30 e sobe sozinha até o teto de 60 quando todos os sinais permitem, descendo na hora quando algum piora. Com a transmissão nativa, os sinais passam a vir do Rust:
+**Objetivo (decidido em 01/12):** 60 FPS **automático** na transmissão nativa, com histerese e opções de travar 30 ou forçar 60.
 
-- **Quem transmite:** atraso do encoder, fila de envio, quadros que o WGC entrega e o custo na GPU (tempo de GPU por quadro do processo, contadores "GPU Engine" do Windows). Se subir o FPS pesar no jogo, não sobe.
-- **Rede:** a menor estimativa entre os espectadores precisa caber o bitrate de 60 FPS com a mesma qualidade (~1,3–1,5× o de 30), com perda e RTT estáveis.
-- **Quem assiste:** FPS decodificado e quadros descartados vindos do relatório do espectador; um celular fraco não pode receber 60 se não decodifica.
-- **Degraus com histerese:** 30 → 40 → 48 → 60, alguns segundos estáveis em cada um antes de subir; queda imediata para o degrau anterior; espera crescente antes de tentar de novo. O `MinimumUpdateInterval` do WGC e o FPS do NVENC/MFT mudam ao vivo, sem reabrir nada.
-- **Mais tarde:** com simulcast (fase 5), cada espectador recebe o FPS que aguenta; e um modo por tipo de conteúdo (jogo rápido prefere FPS, conteúdo parado prefere resolução).
+### Entregue
 
-O controlador abaixo, pensado para o pipeline WebView2, vale como ponto de partida:
+- [x] **Controlador de FPS com histerese** (`src-tauri/src/native_stream/fps_controller.rs`): modo **Automático** começa em **60 FPS**; degraus **30 ↔ 40 ↔ 48 ↔ 60**; queda imediata por `max_queue_ms > 100`, `max_loss ≥ 0,02` ou `avg_encode_ms > 15`; queda sustentada por FPS entregue baixo só com gargalo real (`avg_encode_ms > 10`, `max_queue_ms > 50` ou `max_loss ≥ 0,01`); subida após **5 s** estáveis com `delivered_fps ≥ 80%` do degrau atual, fila ≤ 40 ms, perda < 1% e bitrate mínimo por degrau (6/8/10 Mbps); backoff crescente após quedas.
+- [x] **Integração no laço WebRTC** (`webrtc.rs`): a cada segundo, `evaluate` alimentado com espectadores conectados, FPS codificado, encode, fila, perda e `applied_bps`; atualiza `session.target_fps` (atômico).
+- [x] **Captura WGC e encoders até 60 Hz** (`session.rs`, `encode.rs`, NVENC/MF): `MinimumUpdateInterval` de **8 ms**; orçamento dinâmico em `on_frame_arrived` (`budget` zero a 60 FPS, senão preso a `target_fps`); NVENC/MF com taxa nominal **60 FPS** e GOP ~2 s.
+- [x] **UI no seletor nativo** (`DesktopSourcePicker.tsx`, `nativeSharePath.ts`, `App.tsx`): segmentado **Auto (60) | 30 | 60** (padrão automático); `fpsMode` em `start_native_transmission`.
+- [x] **Sincronia A/V no espectador** (`webrtc.ts`): `playoutDelayHint` / `jitterBufferTarget` só na faixa de **vídeo** (áudio livre para o sincronizador do Chromium).
 
+**Pendente (fora do escopo desta entrega, caminho WebView2/ABR):** promoção por `encodedFps`/`qualityLimitationReason` no navegador; bitrate por resolução×FPS dedicado; métricas de GPU Engine por quadro.
 
-- [ ] FPS ajustável em tempo real no Rust (atômico no lugar do `frame_budget` fixo do `boot_capture`).
-- [ ] Bitrate por resolução e FPS (ex.: 1080p60 com 12 a 14 Mbps).
-- [ ] `setStreamFrameRate` (`webrtc.ts:673`) chama `restartAbr` com o novo FPS-alvo.
-- [ ] Controlador de promoção com histerese, ao lado do `abr.ts`. Começa em 30 e sobe para 60 quando, por 10 a 15 s seguidos:
-
-| Sinal | Condição |
-|---|---|
-| `encodedFps` | Pelo menos 95% de 30 |
-| `qualityLimitationReason` | `none` |
-| `availableOutgoingBitrate` | Pelo menos 1,3 × o teto de 60 FPS |
-| Perda / RTT | Perda abaixo de 1% e RTT estável |
-| CPU local | Abaixo de ~70% |
-| Encoder | Hardware (`powerEfficientEncoder = true`) |
-
-  Volta a 30 com `cpu` ou `bandwidth` por ~4 s, ou `encodedFps` abaixo de 75% de 60. Depois de cada queda, espera mais antes de tentar de novo (30 s, 60 s...). Sem dado, não promove.
-- [ ] Interface: "Automático" (padrão), "Travar 30" e "Forçar 60".
-
-**Critério de saída:** em 60 FPS, os mesmos critérios de carga da fase 3, com no máximo +50% de CPU em relação a 30 FPS.
+**Critério de saída (a medir em campo):** em 60 FPS, os mesmos critérios de carga da fase 3, com no máximo +50% de CPU em relação a 30 FPS.
 
 ## Fase 5: escala sem infraestrutura (o algoritmo do laboratório)
 
@@ -810,6 +803,27 @@ Com o relay de verdade funcionando (fase 3b), o objetivo é crescer a árvore P2
 - [ ] Reparo rápido: um relay que cai tem um substituto já escolhido, e os filhos trocam de pai sem tela preta (keyframe sob demanda).
 - [ ] Teto de saltos pelo atraso total medido, não por fórmula fixa.
 - [ ] Teste real com vídeo em salas de 10, 20 e 50 pessoas antes de anunciar qualquer número no README.
+
+## Fase 6: watch party híbrido (protocolo de addons Stremio + fallback WebRTC)
+
+Permitir que a sala assista filmes e séries em grupo com qualidade original (sem re-encode e sem gargalo de upload do host para quem usa o app desktop), mantendo fallback automático via transmissão de tela para participantes no navegador web.
+
+**Princípio neutro de integração:** o app não embute fontes, catálogos privados nem links de conteúdo; apenas implementa suporte ao protocolo aberto de addons HTTP/JSON compatível com Stremio (URLs configuradas pelo próprio usuário).
+
+### Etapas de entrega
+
+1. [ ] **Cliente de addons compatíveis com Stremio (`web/`):**
+   - Campo nas configurações para adicionar/remover URLs de `manifest.json` de addons externos;
+   - Interface de busca e listagem de metadados/fontes (`/catalog`, `/meta`, `/stream`, `/subtitles`) no palco da sala.
+2. [ ] **Motor de streaming sequencial local no Rust (`src-tauri` com `librqbit`):**
+   - Comandos Tauri para iniciar/parar stream HTTP local (`http://127.0.0.1:PORT/...` com suporte a HTTP Range Requests / seek);
+   - Limite de cache em disco (ex.: máx. 5 GB) com limpeza automática ao fechar o player ou sair da sala;
+   - Suporte a legendas externas `.vtt` retornadas pelos addons.
+3. [ ] **Modo híbrido (sincronização P2P + fallback WebRTC):**
+   - **Participantes desktop:** sincronização de estado (`infoHash`, `fileIdx`, `play`, `pause`, `currentTime`) via WebSocket da sala com correção automática de deriva (> 1,5 s), zero re-encode e upload próximo de zero;
+   - **Participantes web (sem app desktop):** fallback opcional para o host compartilhar a janela/aba do player pelo pipeline nativo (WGC + NVENC/MFT) já existente.
+
+**Critério de saída:** uma sala com pelo menos um desktop assistindo via stream local sincronizado e um navegador via fallback ou direto, sem que o README prometa catálogo embutido — só o protocolo de addons configurável pelo usuário.
 
 ## Infraestrutura provisória (avaliar no futuro)
 
@@ -837,6 +851,7 @@ A sinalização no Render (plano gratuito) e o TURN público do Open Relay (`web
 | 10 | 3 | Captura, encode em hardware e WebRTC no Rust | 4–8 sem | 1 e 2 |
 | 11 | 3b | Relay de verdade (repasse RTP, sem conexão direta) | 3–6 sem | 3 (ou 1, no caminho do navegador) |
 | 12 | T4 | Regressão automática no Actions e host-robô | ~1 sem | T2 |
-| 13 | 4 | 60 FPS automático | 2–3 sem | 3 |
+| 13 | 4 | 60 FPS automático com histerese (transmissão nativa) | concluída | 3 |
 | 14 | 5 | Árvore P2P multi-salto com simulcast, sem servidor de mídia | variável | 3b |
-| 15 | Infra | Avaliar a troca da sinalização e do TURN | — | R (medir uso do TURN) |
+| 15 | 6 | Watch party híbrido: addons Stremio, `librqbit` local, sync na sala, fallback WebRTC | variável | 3 (nativo), sinalização |
+| 16 | Infra | Avaliar a troca da sinalização e do TURN | — | R (medir uso do TURN) |
