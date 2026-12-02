@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -12,6 +13,11 @@ const RELEASES_URL: &str =
     "https://api.github.com/repos/cleberrandreazza/telinha-do-botecao/releases/latest";
 const EVENT_AVAILABLE: &str = "desktop-update-available";
 const EVENT_PROGRESS: &str = "desktop-update-progress";
+
+static RELEASE_CHECK: tokio::sync::OnceCell<Result<Option<UpdateInfo>, String>> =
+    tokio::sync::OnceCell::const_new();
+static RELEASE_CHECK_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +103,19 @@ fn http_client() -> Result<reqwest::Client, String> {
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|error| error.to_string())
+}
+
+async fn cached_latest_release() -> Result<Option<UpdateInfo>, String> {
+    if let Some(cached) = RELEASE_CHECK.get() {
+        return cached.clone();
+    }
+    let _guard = RELEASE_CHECK_MUTEX.lock().await;
+    if let Some(cached) = RELEASE_CHECK.get() {
+        return cached.clone();
+    }
+    let result = latest_release().await;
+    let _ = RELEASE_CHECK.set(result.clone());
+    result
 }
 
 async fn latest_release() -> Result<Option<UpdateInfo>, String> {
@@ -208,7 +227,7 @@ async fn download_update(app: &AppHandle, info: &UpdateInfo, destination: &Path)
 pub fn spawn_startup(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         cleanup_old_executables();
-        match latest_release().await {
+        match cached_latest_release().await {
             Ok(Some(info)) => {
                 let _ = app.emit(EVENT_AVAILABLE, info);
             }
@@ -220,26 +239,48 @@ pub fn spawn_startup(app: AppHandle) {
 
 #[tauri::command]
 pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
-    latest_release().await
+    cached_latest_release().await
 }
 
 #[tauri::command]
 pub async fn install_portable_update(app: AppHandle) -> Result<(), String> {
-    let info = latest_release()
-        .await?
-        .ok_or_else(|| "Nenhuma atualização disponível.".to_string())?;
+    if INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Já há uma atualização em andamento.".into());
+    }
+
+    let local = env!("CARGO_PKG_VERSION");
+    let info = match cached_latest_release().await {
+        Ok(Some(info)) if remote_is_newer(&info.version, local) => info,
+        Ok(_) => {
+            INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
+            return Err("Nenhuma atualização disponível.".to_string());
+        }
+        Err(error) => {
+            INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+    };
+
     let current = std::env::current_exe().map_err(|error| error.to_string())?;
     let (new_path, _) = portable_paths(&current)?;
     if let Err(error) = download_update(&app, &info, &new_path).await {
         let _ = tokio::fs::remove_file(&new_path).await;
+        INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
         return Err(error);
     }
-    swap_executable(&current, &new_path)?;
+    // Windows: renomeia o .exe em execução para .old antes de colocar o novo no lugar.
+    if let Err(error) = swap_executable(&current, &new_path) {
+        let _ = tokio::fs::remove_file(&new_path).await;
+        INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
+        return Err(error);
+    }
     std::process::Command::new(&current)
         .spawn()
         .map_err(|error| format!("Não iniciei o executável novo: {error}"))?;
-    app.exit(0);
-    Ok(())
+    std::process::exit(0);
 }
 
 #[cfg(test)]

@@ -5388,7 +5388,7 @@ dependencies = [
 
 [[package]]
 name = "telinha-do-botecao"
-version = "0.1.8"
+version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "cpal",

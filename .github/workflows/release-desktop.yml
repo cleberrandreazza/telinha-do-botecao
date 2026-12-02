@@ -40,6 +40,19 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Validar versão da tag com manifestos
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/v}"
+          CARGO=$(grep -m1 '^version = ' src-tauri/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          TAURI=$(node -pe "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")
+          if [ "$TAG" != "$CARGO" ] || [ "$TAG" != "$TAURI" ]; then
+            echo "::error::A tag v${TAG} não coincide com Cargo.toml (${CARGO}) nem tauri.conf.json (${TAURI})."
+            exit 1
+          fi
+          echo "Versão alinhada: ${TAG}"
+
       - name: Compilar o executável portátil
         run: npm run tauri:build
 
