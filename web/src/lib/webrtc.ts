@@ -18,6 +18,7 @@ import {
   shouldRefreshUplinkCap,
   allowedDirectPeersFromHops,
   directSenderIds,
+  hopForPeer,
   gamingModeForFrameRate,
   packetizeEncodedFrame,
   relayTargetIds,
@@ -304,6 +305,8 @@ export class WebRTCManager {
   private readonly nativeRelayConfig = new Map<string, string>();
   /** Sharer cuja rota direta foi fechada; aguarda offer do nó relay pai (sem alerta P2P). */
   private readonly awaitingRelayParentOffer = new Set<string>();
+  /** Folha atrás do relay que já avisou o host para cortar o direto (make-before-break). */
+  private readonly relayPathReadyAnnounced = new Set<string>();
   /** Serializa o IPC do jitter buffer para os quadros saírem na ordem. */
   private relayIpc: Promise<void> = Promise.resolve();
   private rtcIce: RTCConfiguration | null = null;
@@ -1497,7 +1500,23 @@ export class WebRTCManager {
     console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
     this.onStream({ peerId, nickname: '', stream });
     this.emitReceiverStreamListeners(peerId);
+    this.maybeAnnounceRelayPathReady();
     if (pc) this.armReceiverStallGuard(key, pc, track);
+  }
+
+  private maybeAnnounceRelayPathReady() {
+    if (this.nativeHost || !nativeRelayEnabled()) return;
+    const plan = this.relayPlan;
+    const sharerId = plan?.sharerId;
+    if (!plan || !sharerId) return;
+    const hop = hopForPeer(plan, this.myPeerId);
+    if (!hop || hop.parentId === sharerId) return;
+    const token = `${sharerId}:${this.myPeerId}`;
+    if (this.relayPathReadyAnnounced.has(token)) return;
+    this.relayPathReadyAnnounced.add(token);
+    void this.tauriInvoke('push_native_signal', {
+      message: JSON.stringify({ type: 'relay-path-ready', peerId: this.myPeerId }),
+    });
   }
 
   private clearReceiverStallGuard(key: string) {
@@ -3168,10 +3187,16 @@ export class WebRTCManager {
   private async applyNativeHostRelayTree(plan: RelayPlan) {
     const allowed = allowedDirectPeersFromHops(plan, this.myPeerId);
     const hasTree = !!plan.primaryRelayId;
+    const pendingDisconnects = hasTree
+      ? (plan.hops ?? [])
+          .filter((hop) => hop.parentId !== this.myPeerId && hop.peerId.length > 0)
+          .map((hop) => ({ peerId: hop.peerId, relayParentId: hop.parentId }))
+      : [];
     await this.tauriInvoke('push_native_signal', {
       message: JSON.stringify({
         type: 'update-relay-tree',
         allowedDirectPeers: hasTree ? allowed : null,
+        pendingDisconnects,
       }),
     });
     if (plan.primaryRelayId) setRelayTopology(plan, true);

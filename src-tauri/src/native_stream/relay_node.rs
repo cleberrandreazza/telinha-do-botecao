@@ -32,11 +32,21 @@ static ACTIVE_STREAMS: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_CHILDREN: AtomicU8 = AtomicU8::new(0);
 static HUB: LazyLock<Mutex<RelayHub>> = LazyLock::new(|| Mutex::new(RelayHub {
     sessions: HashMap::new(),
+    pending: HashMap::new(),
 }));
 
 struct RelayHub {
     sessions: HashMap<String, SessionCtrl>,
+    /// Sinais que chegaram antes da sessão existir (corrida com `sync_relay_node`).
+    pending: HashMap<String, Vec<QueuedSignal>>,
 }
+
+struct QueuedSignal {
+    message: String,
+    at: Instant,
+}
+
+const SIGNAL_QUEUE_TTL: Duration = Duration::from_secs(15);
 
 struct SessionCtrl {
     tx: Sender<String>,
@@ -119,12 +129,13 @@ pub fn sync_relay_node(
     let mut hub = HUB.lock().expect("relay hub");
     let log_sharer = sharer_id.clone();
     hub.sessions.insert(
-        sharer_id,
+        sharer_id.clone(),
         SessionCtrl {
             tx,
             _handle: handle,
         },
     );
+    flush_pending_signals(&mut hub, &sharer_id);
     ACTIVE_STREAMS.fetch_add(1, Ordering::Relaxed);
     ACTIVE_CHILDREN.store(children.len().min(MAX_RELAY_CHILDREN as usize) as u8, Ordering::Relaxed);
     eprintln!(
@@ -158,26 +169,68 @@ fn recount_children(hub: &RelayHub) {
     ACTIVE_CHILDREN.store(active.saturating_mul(MAX_RELAY_CHILDREN), Ordering::Relaxed);
 }
 
+fn signal_sharer_id(value: &Value) -> String {
+    value
+        .get("sharerId")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("sharer_id").and_then(Value::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn prune_pending(hub: &mut RelayHub) {
+    let now = Instant::now();
+    hub.pending.retain(|_, queue| {
+        queue.retain(|item| now.saturating_duration_since(item.at) <= SIGNAL_QUEUE_TTL);
+        !queue.is_empty()
+    });
+}
+
+fn flush_pending_signals(hub: &mut RelayHub, sharer: &str) {
+    let Some(queue) = hub.pending.remove(sharer) else {
+        return;
+    };
+    let Some(ctrl) = hub.sessions.get(sharer) else {
+        hub.pending.insert(sharer.to_string(), queue);
+        return;
+    };
+    let count = queue.len();
+    for item in queue {
+        let _ = ctrl.tx.send(item.message);
+    }
+    if count > 0 {
+        eprintln!("[native-relay] {count} sinal(is) drenados da fila sharer={sharer}");
+    }
+}
+
 pub fn push_signal(message: String) {
     let Ok(value) = serde_json::from_str::<Value>(&message) else {
         return;
     };
-    let sharer = value
-        .get("sharerId")
-        .and_then(Value::as_str)
-        .or_else(|| value.get("sharer_id").and_then(Value::as_str))
-        .unwrap_or("");
-    let hub = HUB.lock().expect("relay hub");
-    let Some(ctrl) = hub.sessions.get(sharer) else {
-        // Sem sharerId: envia para todas as sessões (ICE/answer genéricos).
-        if hub.sessions.len() == 1 {
-            if let Some(ctrl) = hub.sessions.values().next() {
-                let _ = ctrl.tx.send(message);
-            }
+    let sharer = signal_sharer_id(&value);
+    let mut hub = HUB.lock().expect("relay hub");
+    prune_pending(&mut hub);
+    if let Some(ctrl) = hub.sessions.get(&sharer) {
+        let _ = ctrl.tx.send(message);
+        return;
+    }
+    if sharer.is_empty() && hub.sessions.len() == 1 {
+        if let Some(ctrl) = hub.sessions.values().next() {
+            let _ = ctrl.tx.send(message);
         }
         return;
-    };
-    let _ = ctrl.tx.send(message);
+    }
+    if !sharer.is_empty() {
+        hub.pending
+            .entry(sharer.clone())
+            .or_default()
+            .push(QueuedSignal {
+                message,
+                at: Instant::now(),
+            });
+        eprintln!("[native-relay] sinal enfileirado sharer={sharer}");
+    }
 }
 
 fn run_session(

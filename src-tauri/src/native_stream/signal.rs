@@ -153,23 +153,12 @@ fn route_relay_app_signal(message: &str) -> bool {
     };
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     if kind == "update-relay-tree" {
-        let allowed = value.get("allowedDirectPeers").and_then(Value::as_array).map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::trim).filter(|id| !id.is_empty()).map(str::to_string))
-                .collect::<Vec<_>>()
-        });
         if let Some(tx) = BRIDGE.lock().expect("bridge").as_ref().map(|bridge| bridge.tx.clone()) {
-            let routed = serde_json::to_string(&json!({
-                "type": "update-relay-tree",
-                "allowedDirectPeers": allowed
-            }))
-            .unwrap_or_default();
-            let _ = tx.send(routed);
+            let _ = tx.send(message.to_string());
         }
         return true;
     }
-    if kind == "relay-keyframe-request" {
+    if kind == "relay-keyframe-request" || kind == "relay-path-ready" {
         if let Some(tx) = BRIDGE.lock().expect("bridge").as_ref().map(|bridge| bridge.tx.clone()) {
             let _ = tx.send(message.to_string());
         }
@@ -204,7 +193,10 @@ pub enum ToRtc {
     /// Espectadores que o host pode alimentar diretamente. `None` libera todos.
     UpdateRelayTree {
         allowed_direct_peers: Option<Vec<String>>,
+        pending_disconnects: Vec<(String, String)>,
     },
+    /// O espectador atrás do relay já recebeu vídeo; o host pode cortar o direto.
+    RelayPathReady { peer: String },
     /// PLI de um filho do relay pedindo IDR ao host.
     RelayKeyframeRequest { peer: String },
 }
@@ -860,14 +852,42 @@ fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>
                     .filter_map(|item| item.as_str().map(str::trim).filter(|id| !id.is_empty()).map(str::to_string))
                     .collect::<Vec<_>>()
             });
+            let pending_disconnects = value
+                .get("pendingDisconnects")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let peer = item.get("peerId").and_then(Value::as_str)?;
+                            let parent = item.get("relayParentId").and_then(Value::as_str)?;
+                            Some((peer.trim().to_string(), parent.trim().to_string()))
+                        })
+                        .filter(|(peer, parent)| !peer.is_empty() && !parent.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             let _ = to_rtc.send(ToRtc::UpdateRelayTree {
                 allowed_direct_peers: allowed,
+                pending_disconnects,
             });
             return;
         }
         if kind == "relay-keyframe-request" {
             if let Some(peer) = value.get("from").and_then(Value::as_str).map(str::to_string) {
                 let _ = to_rtc.send(ToRtc::RelayKeyframeRequest { peer });
+            }
+            return;
+        }
+        if kind == "relay-path-ready" {
+            if let Some(peer) = value
+                .get("peerId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+            {
+                let _ = to_rtc.send(ToRtc::RelayPathReady { peer });
             }
             return;
         }
