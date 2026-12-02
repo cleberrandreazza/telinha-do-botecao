@@ -89,6 +89,9 @@ struct RelaySession {
     children: HashMap<String, Link>,
     socket: UdpSocket,
     local: SocketAddr,
+    /// Endereços anunciados como candidatos host. O socket escuta em 0.0.0.0,
+    /// e o str0m só aceita um pacote cujo destino é um candidato local.
+    hosts: Vec<SocketAddr>,
     srflx: Option<SocketAddr>,
     child_ids: Vec<String>,
     last_keyframe: Option<Instant>,
@@ -257,6 +260,7 @@ fn run_session(
         children: HashMap::new(),
         socket,
         local,
+        hosts: crate::native_stream::webrtc::announced_udp_hosts(local),
         srflx,
         child_ids,
         last_keyframe: None,
@@ -633,12 +637,12 @@ fn receive_udp(session: &mut RelaySession, now: Instant) {
         match session.socket.recv_from(&mut buf) {
             Ok((n, source)) => {
                 let payload: &[u8] = &buf[..n];
-                if let Some(parent) = session.parent.as_mut() {
-                    ingest(parent, session.local, now, source, payload);
-                }
-                for child in session.children.values_mut() {
-                    ingest(child, session.local, now, source, payload);
-                }
+                let hosts = &session.hosts;
+                let mut links = session
+                    .parent
+                    .iter_mut()
+                    .chain(session.children.values_mut());
+                links.any(|link| ingest(link, hosts, now, source, payload));
             }
             Err(err)
                 if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
@@ -650,20 +654,34 @@ fn receive_udp(session: &mut RelaySession, now: Instant) {
     }
 }
 
-fn ingest(link: &mut Link, local: SocketAddr, now: Instant, source: SocketAddr, bytes: &[u8]) {
-    let Ok(contents) = bytes.try_into() else {
-        return;
-    };
-    let input = Input::Receive(
-        now,
-        Receive {
-            proto: Protocol::Udp,
-            source,
-            destination: local,
-            contents,
-        },
-    );
-    let _ = link.rtc.handle_input(input);
+/// Entrega o datagrama ao link cujo str0m o aceita, tentando cada endereço host
+/// como destino (o socket está em 0.0.0.0). Devolve se algum link aceitou.
+fn ingest(
+    link: &mut Link,
+    hosts: &[SocketAddr],
+    now: Instant,
+    source: SocketAddr,
+    bytes: &[u8],
+) -> bool {
+    for destination in hosts {
+        let Ok(contents) = bytes.try_into() else {
+            return false;
+        };
+        let input = Input::Receive(
+            now,
+            Receive {
+                proto: Protocol::Udp,
+                source,
+                destination: *destination,
+                contents,
+            },
+        );
+        if link.rtc.accepts(&input) {
+            let _ = link.rtc.handle_input(input);
+            return true;
+        }
+    }
+    false
 }
 
 fn build_link(peer: &str, send: bool, now: Instant) -> Result<Link, String> {
@@ -756,7 +774,7 @@ fn push_remote_ice(socket: &UdpSocket, link: &mut Link, line: &str) {
 
 fn gather_local_candidate_lines(session: &RelaySession, link: &mut Link) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    let hosts = crate::native_stream::webrtc::announced_udp_hosts(session.local);
+    let hosts = session.hosts.clone();
     for addr in &hosts {
         let host = Candidate::host(*addr, "udp").map_err(|err| err.to_string())?;
         if let Some(line) = link
@@ -771,7 +789,9 @@ fn gather_local_candidate_lines(session: &RelaySession, link: &mut Link) -> Resu
         .srflx
         .or_else(|| crate::native_stream::stun::discover_robust(&session.socket).ok());
     if let Some(srflx) = srflx.filter(|addr| !hosts.contains(addr)) {
-        let candidate = Candidate::server_reflexive(srflx, session.local, "udp")
+        // A base do srflx precisa ser um candidato host real, não 0.0.0.0.
+        let base = hosts.last().copied().unwrap_or(session.local);
+        let candidate = Candidate::server_reflexive(srflx, base, "udp")
             .map_err(|err| err.to_string())?;
         if let Some(line) = link
             .rtc
