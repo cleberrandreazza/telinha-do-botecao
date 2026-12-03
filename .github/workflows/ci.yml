@@ -53,6 +53,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      # O teste de vazão (three_viewers_drain_*) mede 12 Mbps x 3 espectadores em tempo real
+      # e não tolera disputa de CPU, então roda sozinho, depois do resto.
       - name: cargo test
         working-directory: src-tauri
-        run: cargo test --lib --locked
+        run: |
+          cargo test --lib --locked -- --skip three_viewers_drain
+          cargo test --lib --locked three_viewers_drain -- --test-threads=1
