@@ -338,13 +338,6 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership, invit
       await begin(roomCode, client, res, cookie ? [clearSessionCookie(secure)] : []);
       return true;
     }
-    const invitePage = /^\/discord\/invite\/([A-Za-z0-9_-]{16,32})$/.exec(url.pathname);
-    if (req.method === 'GET' && invitePage) {
-      const roomCode = invites?.resolve(invitePage[1]);
-      if (!roomCode) return sendText(res, 410, 'Este link do Telinha expirou. Use /telinha de novo no canal de voz.');
-      redirect(res, `/discord/entry/${roomCode}?target=desktop`);
-      return true;
-    }
     if (url.pathname === '/discord/invite/resolve') {
       const requestOrigin = allowExchangeOrigin(req, res);
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }

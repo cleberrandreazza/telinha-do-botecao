@@ -1,4 +1,7 @@
-import { discordInviteUrl, discordEntryUrls, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRoom } from './discord-rooms.mjs';
+import { formatInviteKey } from './discord-invites.mjs';
+import { discordEntryUrls, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRoom } from './discord-rooms.mjs';
+
+const KEY_BUTTON_PREFIX = 'telinha-key:';
 
 export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMembership, onTelinhaInvoked, invites }) {
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
@@ -36,6 +39,28 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
     updateMember(memberId, guildId, newState.channelId);
   });
 
+  // "Copiar chave": o Discord não escreve na área de transferência; a chave vai num bloco de código
+  // (com botão de copiar) só para quem está mesmo no canal de voz da sala.
+  client.on('interactionCreate', async (interaction) => {
+    if (!interaction.isButton?.() || !interaction.customId.startsWith(KEY_BUTTON_PREFIX)) return;
+    try {
+      const roomCode = interaction.customId.slice(KEY_BUTTON_PREFIX.length);
+      const room = rooms.get(roomCode);
+      const membership = voiceMembers.get(interaction.user.id);
+      if (!room || !invites || !membership || membership.guildId !== room.guildId || membership.channelId !== room.voiceChannelId) {
+        await interaction.reply({ content: 'Entre no canal de voz desta sala para pegar a chave.', ephemeral: true });
+        return;
+      }
+      const key = formatInviteKey(invites.create(room.code));
+      await interaction.reply({
+        content: `Copie a chave abaixo (vale 30 min) e abra o Telinha com a detecção ligada: ele pergunta se você quer entrar.\n\`\`\`\n${key}\n\`\`\``,
+        ephemeral: true,
+      });
+    } catch (error) {
+      console.error('[discord] botão de chave falhou:', error.message);
+    }
+  });
+
   client.on('interactionCreate', async (interaction) => {
     if (!interaction.isChatInputCommand() || interaction.commandName !== 'telinha') return;
     try {
@@ -68,18 +93,14 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
         roomCode: room.code,
         memberIds: [...voiceMembers].filter(([, m]) => m.guildId === interaction.guildId && m.channelId === voiceChannelId).map(([id]) => id),
       })) || 0;
-      const inviteUrl = invites ? discordInviteUrl({
-        redirectOrigin: process.env.PUBLIC_APP_REDIRECT_URL || process.env.RENDER_EXTERNAL_URL || redirectFromCallback,
-        token: invites.create(room.code),
-      }) : null;
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setLabel('Entrar pelo navegador').setStyle(ButtonStyle.Link).setURL(browserUrl),
         new ButtonBuilder().setLabel('Abrir aplicativo').setStyle(ButtonStyle.Link).setURL(desktopUrl),
+        ...(invites ? [new ButtonBuilder().setLabel('Copiar chave').setStyle(ButtonStyle.Secondary).setCustomId(`${KEY_BUTTON_PREFIX}${room.code}`)] : []),
       );
       await interaction.reply({
-        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Compartilhe este link com quem está na call. Cada pessoa autoriza o Discord uma vez; a entrada só funciona enquanto estiver neste canal. ${created ? '' : 'Reutilizando a sala existente.'}${syncedCount > 0 ? ` ${syncedCount === 1 ? '1 pessoa' : `${syncedCount} pessoas`} com o app aberto e a entrada automática ligada foi chamada.` : ''}${inviteUrl ? `\nLink único (vale 30 min): ${inviteUrl}\nQuem copiar esse link e abrir o Telinha com a detecção ligada recebe a pergunta para entrar.` : ''}`,
+        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Quem está na call e não foi chamado pode usar os botões. Cada pessoa autoriza o Discord uma vez; a entrada só funciona enquanto estiver neste canal. ${created ? '' : 'Reutilizando a sala existente.'}${syncedCount > 0 ? ` ${syncedCount === 1 ? '1 pessoa' : `${syncedCount} pessoas`} com o app aberto e a entrada automática ligada foi chamada.` : ''}`,
         components: [row],
-        ephemeral: true,
       });
     } catch (error) {
       console.error('[discord] comando /telinha falhou:', error.message);

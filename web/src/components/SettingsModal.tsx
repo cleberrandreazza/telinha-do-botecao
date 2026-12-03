@@ -36,7 +36,7 @@ export interface BotecaoSettings {
   hideDiscordActivity: boolean;
   /** Entrar sozinho na sala quando o /telinha for usado no canal de voz em que estou. */
   discordAutoJoin: boolean;
-  /** Ao abrir o app, procura um link do /telinha copiado e pergunta se quer entrar. */
+  /** Ao abrir o app, procura uma chave do /telinha copiada e pergunta se quer entrar. */
   discordClipboard: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
   nativeStream: boolean;
@@ -580,14 +580,14 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
                     <div data-setting="discord-clipboard" className="rounded-xl">
                       <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                         <div className="flex flex-col gap-0.5 pr-3">
-                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Detectar link do Telinha copiado</span>
-                          <span className="text-caption pt-0.5 text-on-surface-variant">Ao abrir o app, lê a área de transferência só para achar o link do /telinha e perguntar se você quer entrar. Nada é enviado nem guardado.</span>
+                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Detectar chave do Telinha copiada</span>
+                          <span className="text-caption pt-0.5 text-on-surface-variant">Ao abrir o app, lê a área de transferência só para achar a chave do /telinha e perguntar se você quer entrar. Nada é enviado nem guardado.</span>
                         </div>
                         <button
                           type="button"
                           role="switch"
                           aria-checked={settings.discordClipboard}
-                          aria-label="Detectar link do Telinha copiado"
+                          aria-label="Detectar chave do Telinha copiada"
                           onClick={() => update('discordClipboard', !settings.discordClipboard)}
                           className={switchClass(settings.discordClipboard)}
                         >

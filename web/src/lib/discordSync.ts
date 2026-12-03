@@ -20,14 +20,14 @@ export function discordSyncSubscription(enabled: boolean, sessionToken: string):
   return enabled && /^[A-Za-z0-9_-]{40,64}$/.test(sessionToken) ? sessionToken : null;
 }
 
-/** Token do link único do /telinha dentro de um texto copiado. Só aceita esse formato exato. */
+/** Token da chave do /telinha (`TLN-<token>`) dentro de um texto copiado. Só aceita esse formato exato. */
 export function extractInviteToken(text: string): string | null {
   if (typeof text !== 'string' || text.length > 2000) return null;
-  const match = /\/discord\/invite\/([A-Za-z0-9_-]{16,32})(?![A-Za-z0-9_-])/.exec(text);
+  const match = /(?<![A-Za-z0-9_-])TLN-([A-Za-z0-9_-]{16,32})(?![A-Za-z0-9_-])/.exec(text);
   return match ? match[1] : null;
 }
 
-/** Link detectado na área de transferência sempre pergunta; nunca entra sozinho. */
+/** Chave detectada na área de transferência sempre pergunta; nunca entra sozinho. */
 export function clipboardInviteAction(input: { inRoom: boolean; currentCode: string; inviteCode: string }): 'ignore' | 'confirm' {
   return discordInviteAction(input) === 'ignore' ? 'ignore' : 'confirm';
 }

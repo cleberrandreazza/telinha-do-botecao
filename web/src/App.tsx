@@ -2128,7 +2128,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [discordAutoJoin, discordSyncRev, screen]);
 
-  // Link único do /telinha copiado: ao abrir ou focar o app, pergunta se quer entrar (nunca entra sozinho).
+  // Chave do /telinha copiada: ao abrir ou focar o app, pergunta se quer entrar (nunca entra sozinho).
   useEffect(() => {
     if (!discordClipboard) return;
     let busy = false;

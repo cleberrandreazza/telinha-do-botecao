@@ -23,3 +23,8 @@ test('cada /telinha gera um token diferente', () => {
   const store = createInviteStore();
   assert.notEqual(store.create('ABC234'), store.create('ABC234'));
 });
+
+import { formatInviteKey } from './discord-invites.mjs';
+test('a chave leva um prefixo reconhecível', () => {
+  assert.equal(formatInviteKey('abc'), 'TLN-abc');
+});

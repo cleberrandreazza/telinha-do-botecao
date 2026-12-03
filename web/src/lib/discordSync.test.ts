@@ -25,14 +25,14 @@ test('inscrição exige opt-in e sessão válida', () => {
 
 import { clipboardInviteAction, extractInviteToken } from './discordSync.ts';
 
-test('acha o token só no formato do link do Telinha', () => {
-  assert.equal(extractInviteToken('olha https://x.onrender.com/discord/invite/abcDEF123_-456789abcd ok'), 'abcDEF123_-456789abcd');
+test('acha o token só no formato da chave do Telinha', () => {
+  assert.equal(extractInviteToken('olha TLN-abcDEF123_-456789abcd ok'), 'abcDEF123_-456789abcd');
   assert.equal(extractInviteToken('https://x.com/outra/coisa'), null);
-  assert.equal(extractInviteToken('/discord/invite/curto'), null);
+  assert.equal(extractInviteToken('TLN-curto'), null);
   assert.equal(extractInviteToken('x'.repeat(3000)), null);
 });
 
-test('link da área de transferência sempre pergunta', () => {
+test('chave da área de transferência sempre pergunta', () => {
   assert.equal(clipboardInviteAction({ inRoom: false, currentCode: '', inviteCode: 'ABC234' }), 'confirm');
   assert.equal(clipboardInviteAction({ inRoom: true, currentCode: 'ABC234', inviteCode: 'ABC234' }), 'ignore');
 });

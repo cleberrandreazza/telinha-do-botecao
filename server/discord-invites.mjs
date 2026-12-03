@@ -2,6 +2,11 @@ import { randomBytes } from 'node:crypto';
 
 export const INVITE_TTL_MS = 30 * 60 * 1000;
 const MAX_INVITES = 500;
+/** A chave que a pessoa copia: prefixo reconhecível + token curto. */
+export const INVITE_KEY_PREFIX = 'TLN-';
+export function formatInviteKey(token) {
+  return `${INVITE_KEY_PREFIX}${token}`;
+}
 export const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,32}$/;
 
 /** Links únicos e curtos do /telinha. Ficam em memória: valem poucos minutos e só apontam para um código de sala. */
