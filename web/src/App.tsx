@@ -1091,6 +1091,7 @@ export default function App() {
       remoteCommsState: {},
       peerVoiceVolumes: {},
       attenuationFactor: 1,
+      peerRtt: {},
     };
   }, [commsRevision]);
 

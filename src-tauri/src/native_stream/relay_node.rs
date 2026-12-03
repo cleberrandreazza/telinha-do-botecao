@@ -257,7 +257,8 @@ fn run_session(
     };
     let srflx = match crate::native_stream::stun::discover_robust(&socket) {
         Ok(addr) => {
-            eprintln!("[native-relay] STUN srflx {addr}");
+            // Sem o endereço no log: IP de ninguém aparece em registro.
+            eprintln!("[native-relay] STUN srflx descoberto");
             Some(addr)
         }
         Err(err) => {

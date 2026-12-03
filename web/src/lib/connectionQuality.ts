@@ -31,3 +31,22 @@ export function classifyPing(ms: number | null | undefined): PingQuality {
 export function formatPing(ms: number | null | undefined): string {
   return ms == null || !Number.isFinite(ms) ? '— ms' : `${Math.round(ms)} ms`;
 }
+
+export interface PeerPing {
+  id: string;
+  ms: number;
+}
+
+/**
+ * Média do RTT até as pessoas conectadas. Recebe só `id -> ms` (o id da pessoa na sala): nenhum endereço
+ * de rede passa por aqui. Ignora valores inválidos; `avgMs` é `null` sem nenhuma medida.
+ */
+export function averagePeerPing(rtts: Readonly<Record<string, number>>): { avgMs: number | null; peers: PeerPing[] } {
+  const peers = Object.entries(rtts)
+    .filter(([, ms]) => Number.isFinite(ms) && ms >= 0)
+    .map(([id, ms]) => ({ id, ms: Math.round(ms) }))
+    .sort((a, b) => b.ms - a.ms || a.id.localeCompare(b.id));
+  if (peers.length === 0) return { avgMs: null, peers };
+  const avgMs = Math.round(peers.reduce((sum, p) => sum + p.ms, 0) / peers.length);
+  return { avgMs, peers };
+}

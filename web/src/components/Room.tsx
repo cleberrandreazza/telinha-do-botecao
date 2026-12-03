@@ -242,6 +242,16 @@ export default function Room({
   }, [notice]);
 
   const screenShare = useMemo(() => detectScreenShareSupport(readScreenShareEnvironment()), []);
+  const peerPings = useMemo(
+    () =>
+      Object.entries(roomComms?.peerRtt ?? {})
+        .filter(([id]) => id !== myPeerId)
+        .flatMap(([id, ms]) => {
+          const peer = peers.find((p) => p.id === id);
+          return peer ? [{ id, nickname: peer.nickname, ms }] : [];
+        }),
+    [roomComms?.peerRtt, peers, myPeerId],
+  );
   const otherSharers = peers.filter((p) => p.isSharing && p.id !== myPeerId).length;
   const shareSlotsFull = !isSharing && areShareSlotsFull(otherSharers);
   const canShare = isSharing || (screenShare.supported && !shareSlotsFull);
@@ -849,6 +859,7 @@ export default function Room({
           avatarUrl={peers.find((p) => p.id === myPeerId)?.avatarUrl}
           sidebarCollapsed={sidebarCollapsed}
           latencyMs={latencyMs}
+          peerPings={peerPings}
         />
 
       {canSelfPip && selfPipOpen && selfPipExpanded && (
