@@ -22,10 +22,14 @@ test('o teto direto divide o bitrate e não passa de um quarto do piso', () => {
   assert.equal(directBitrateCeiling(0, 4), 0);
 });
 
-test('a divisão não desce abaixo da cota da banda medida', () => {
-  assert.equal(directBitrateCeiling(8_000_000, 2, 11_700_000), 5_850_000);
+test('a banda medida da conexão sobe o teto sem nova divisão', () => {
+  assert.equal(directBitrateCeiling(8_000_000, 2, 5_850_000), 5_850_000);
   assert.equal(directBitrateCeiling(8_000_000, 2, 30_000_000), 8_000_000);
   assert.equal(directBitrateCeiling(8_000_000, 2, null), 4_000_000);
+  // 3 espectadores com ~5,5 Mbps por conexão: não pode cair para 8/3 Mbps.
+  assert.equal(directBitrateCeiling(8_000_000, 3, 5_500_000), 5_500_000);
+  // medida baixa não derruba o teto abaixo da divisão.
+  assert.equal(directBitrateCeiling(8_000_000, 3, 1_000_000), Math.floor(8_000_000 / 3));
 });
 
 test('teto novo só entra acima de 20% e depois de 10 s', () => {
