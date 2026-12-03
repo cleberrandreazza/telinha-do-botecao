@@ -50,6 +50,9 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Depois do shutdown os filhos morrem de propósito (taskkill); o código de saída deles não é falha. */
+let shuttingDown = false;
+
 function noteFailure(message) {
   failures.push(message);
   console.error(`[relay-bot] FALHA: ${message}`);
@@ -150,7 +153,7 @@ function spawnLogged(command, args, options) {
   child.stdout?.on('data', (chunk) => process.stdout.write(`[${command}] ${chunk}`));
   child.stderr?.on('data', (chunk) => process.stderr.write(`[${command}] ${chunk}`));
   child.on('exit', (code, signal) => {
-    if (code !== 0 && code !== null) {
+    if (code !== 0 && code !== null && !shuttingDown) {
       noteFailure(`${command} encerrou com código ${code}${signal ? ` (${signal})` : ''}`);
     }
   });
@@ -199,7 +202,7 @@ function launchDesktop(profile, cdpPort, extraEnv = {}) {
   child.stderr?.on('data', (chunk) => writeChunk('stderr', chunk));
   child.on('exit', (code, signal) => {
     stream.end();
-    if (code !== 0 && code !== null) {
+    if (code !== 0 && code !== null && !shuttingDown) {
       noteFailure(`${profile}.exe encerrou com código ${code}${signal ? ` (${signal})` : ''}`);
     }
   });
@@ -673,6 +676,7 @@ async function runExternal(roomCode) {
 }
 
 async function shutdown(sessions, closeLoggers, crashPages = []) {
+  shuttingDown = true;
   for (const [index, page] of crashPages.entries()) {
     if (!page || page.isClosed()) continue;
     await saveScreenshot(page, `crash-${index}.png`).catch(() => {});
@@ -720,7 +724,7 @@ async function main() {
       }
     }
     setTimeout(() => process.exit(1), 2000);
-  }, hardMs);
+  }, hardMs).unref();
 
   const externalRoom = resolveRoomCode(args.sala);
   const profiles = externalRoom ? EXTERNAL_PROFILES : ISOLATED_PROFILES;
@@ -757,6 +761,8 @@ async function main() {
     process.exit(1);
   }
   console.log('[relay-bot] Fase 3b validada com sucesso.');
+  // Sem isso o Node espera handles abertos (sockets CDP, pipes dos filhos) e o job fica parado.
+  process.exit(0);
 }
 
 main().catch((error) => {
