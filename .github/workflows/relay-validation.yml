@@ -40,7 +40,7 @@ jobs:
   relay-validation:
     name: Host + p2 + p3 (WebView2 CDP)
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -95,16 +95,28 @@ jobs:
         run: node -e "const c=process.env.RELAY_BOT_SALA;if(c)console.log('::add-mask::'+c)"
 
       - name: Validação relay Fase 3b
-        timeout-minutes: 15
+        # O bot se encerra sozinho em RELAY_BOT_HARD_MS (10 min); o limite do passo é só a rede de segurança.
+        timeout-minutes: 14
         env:
+          RELAY_BOT_HARD_MS: '600000'
           RELAY_BOT_EXE: src-tauri/target/debug/Telinha do Botecão.exe
           RELAY_BOT_SIGNAL_PORT: '3001'
           RELAY_BOT_CONVERGE_MS: '25000'
           RELAY_BOT_SALA: ${{ github.event.inputs.sala || '' }}
         run: node scripts/viewer-bot/relay-bot.mjs
 
+      # Processos órfãos (app de teste e WebView2) seguravam o job por minutos depois da falha.
+      - name: Encerrar processos de teste
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($name in 'Telinha do Botecão', 'msedgewebview2') {
+            Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID } | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Relatórios relay-validation
         if: always()
+        timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
           name: relay-validation-reports

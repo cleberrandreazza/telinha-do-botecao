@@ -728,7 +728,7 @@ async function shutdown(sessions, closeLoggers, crashPages = []) {
   }
   for (const close of closeLoggers) close();
   for (const session of Object.values(sessions)) {
-    await session.browser?.close().catch(() => {});
+    await withTimeout(Promise.resolve(session.browser?.close()), 5000, 'fechar navegador').catch(() => {});
   }
   for (const child of children) {
     if (!child.killed) {
