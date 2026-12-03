@@ -2133,7 +2133,8 @@ export default function App() {
     if (!discordClipboard) return;
     let busy = false;
     const check = async () => {
-      if (busy || document.visibilityState !== 'visible') return;
+      // Sem Discord conectado a chave não leva a lugar nenhum: nem lê a área de transferência.
+      if (busy || document.visibilityState !== 'visible' || !readDiscordSessionToken()) return;
       busy = true;
       try {
         const text = await navigator.clipboard.readText();

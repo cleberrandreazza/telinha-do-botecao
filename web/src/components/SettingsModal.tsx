@@ -52,7 +52,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   soundVolumes: DEFAULT_SOUND_VOLUMES,
   hideDiscordActivity: false,
   discordAutoJoin: true,
-  discordClipboard: false,
+  discordClipboard: true,
   nativeStream: false,
 };
 
@@ -121,7 +121,7 @@ export function loadSettings(): BotecaoSettings {
         soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
         hideDiscordActivity: parsed.hideDiscordActivity === true,
         discordAutoJoin: parsed.discordAutoJoin !== false,
-        discordClipboard: parsed.discordClipboard === true,
+        discordClipboard: parsed.discordClipboard !== false,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
       return normalizeSettingsForSave(loaded, desktop);
@@ -581,7 +581,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
                       <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                         <div className="flex flex-col gap-0.5 pr-3">
                           <span className="font-body-md text-body text-on-surface font-medium leading-none">Detectar chave do Telinha copiada</span>
-                          <span className="text-caption pt-0.5 text-on-surface-variant">Ao abrir o app, lê a área de transferência só para achar a chave do /telinha e perguntar se você quer entrar. Nada é enviado nem guardado.</span>
+                          <span className="text-caption pt-0.5 text-on-surface-variant">Ao abrir o app, lê a área de transferência só para achar a chave do /telinha (começa com TLN-) e perguntar se você quer entrar. Só funciona com o Discord conectado. Nada é enviado nem guardado.</span>
                         </div>
                         <button
                           type="button"
