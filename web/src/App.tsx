@@ -4,6 +4,7 @@ import { ensureIceServers } from './lib/icePolicy';
 import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
 import type { RoomCommsSnapshot } from './lib/roomComms';
 import { invoke } from '@tauri-apps/api/core';
+import { logSinal, readSinal, stampSinal } from './lib/sinalTrace';
 import { getSignalingUrl, isTauriDesktop } from './lib/utils';
 import { startDesktopVisualPause } from './lib/desktopVisualPause';
 import { useHeldVisualDispatch } from './lib/useHeldVisualUpdate';
@@ -2127,20 +2128,25 @@ export default function App() {
             ? JSON.parse(event.payload) as Record<string, unknown>
             : (event.payload as Record<string, unknown>);
           const purpose = message.purpose;
+          const sinal = readSinal(message);
           if (purpose === 'native-relay') {
             const to = typeof message.to === 'string' ? message.to : '';
             if (to !== '__local_self__') {
-              signalRef.current?.send(message as ClientMessage);
+              logSinal('app-js', sinal, `repassa ao servidor type=${String(message.type)} to=${to}`);
+              signalRef.current?.send(stampSinal(message) as ClientMessage);
               return;
             }
             if (message.type === 'offer') {
+              logSinal('app-js', sinal, 'ingest loopback offer do relay_node');
               rtcRef.current?.ingestNativeRelayAppSignal(message);
               return;
             }
             if (message.type === 'ice-candidate') {
+              logSinal('app-js', sinal, 'ingest loopback ICE do relay_node');
               rtcRef.current?.ingestNativeRelayIceFromRust(message.candidate as RTCIceCandidateInit);
               return;
             }
+            logSinal('app-js', sinal, `descarta tipo=${String(message.type)} (loopback sem handler)`);
             return;
           }
           if (!nativeActiveRef.current) return;

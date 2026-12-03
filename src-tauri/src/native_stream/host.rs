@@ -167,6 +167,11 @@ pub fn stop_native_relay_node(sharer_id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn push_native_relay_signal(message: String) -> Result<(), String> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
+        let sinal = super::sinal_trace::peek(&value);
+        let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("-");
+        super::sinal_trace::log("app-bridge", sinal, &format!("push_native_relay_signal type={kind}"));
+    }
     super::relay_node::push_signal(message);
     Ok(())
 }

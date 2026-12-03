@@ -27,6 +27,7 @@ import {
   readAvatarUrl,
   relayLinkRole,
   relayPurpose,
+  relaySharerId,
   summarizePlan,
   summarizeTelemetry,
 } from './relay-protocol.mjs';
@@ -799,6 +800,8 @@ wss.on('connection', (ws) => {
         if (linkRole) relay.linkRole = linkRole;
         const purpose = relayPurpose(msg.purpose);
         if (purpose) relay.purpose = purpose;
+        const sharerId = relaySharerId(msg.sharerId);
+        if (sharerId) relay.sharerId = sharerId;
         send(dest.ws, relay);
         break;
       }

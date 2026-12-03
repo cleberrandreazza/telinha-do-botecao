@@ -12,7 +12,7 @@
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
@@ -42,6 +42,11 @@ const EXTERNAL_PROFILES = [
 
 const defaultExe = join(repoRoot, 'src-tauri', 'target', 'release', 'Telinha do Botecão.exe');
 const exePath = process.env.RELAY_BOT_EXE?.trim() || defaultExe;
+const resolvedExePath = isAbsolute(exePath) ? exePath : resolve(repoRoot, exePath);
+
+const DEV_APP_DEVURL = 'http://127.0.0.1:3000';
+const DEV_MODE_FAIL_MESSAGE =
+  'o executável está em modo dev; rode npm --prefix web run dev ou compile com npx tauri build --debug --no-bundle';
 
 const failures = [];
 const children = [];
@@ -183,7 +188,7 @@ function launchDesktop(profile, cdpPort, extraEnv = {}) {
     TELINHA_CDP_PORT: String(cdpPort),
     ...extraEnv,
   };
-  const child = spawn(exePath, [], {
+  const child = spawn(resolvedExePath, [], {
     env,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -220,6 +225,37 @@ function attachPageLogs(page, logPath) {
 function isUsableAppUrl(url) {
   const trimmed = String(url || '').trim();
   return trimmed.length > 0 && trimmed !== 'about:blank';
+}
+
+function isDevAppUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname === 'localhost' ? '127.0.0.1' : parsed.hostname;
+    return host === '127.0.0.1' && parsed.port === '3000';
+  } catch {
+    return false;
+  }
+}
+
+async function devServerReachable() {
+  try {
+    const res = await fetch(DEV_APP_DEVURL, { signal: AbortSignal.timeout(2500) });
+    return res.status > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function reloadPageWithDiagnostics(profileId, page) {
+  const url = page.url();
+  console.log(`[relay-bot] ${profileId}: exe=${resolvedExePath} url=${url}`);
+  if (isDevAppUrl(url)) {
+    const up = await devServerReachable();
+    if (!up) {
+      throw new Error(DEV_MODE_FAIL_MESSAGE);
+    }
+  }
+  await page.reload({ waitUntil: 'networkidle' });
 }
 
 function findReadyPage(browser) {
@@ -477,7 +513,7 @@ async function connectProfiles(profiles, sessions, savedByRole, closeLoggers) {
     sessions[profile.id] = { browser, page };
     watchDownloads(page, savedByRole[profile.id]);
     closeLoggers.push(attachPageLogs(page, join(reportsDir, profile.log)));
-    await page.reload({ waitUntil: 'networkidle' });
+    await reloadPageWithDiagnostics(profile.id, page);
     await sleep(500);
   }
 }

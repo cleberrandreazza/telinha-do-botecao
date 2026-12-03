@@ -305,6 +305,7 @@ fn run_session(
 
 fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
     let value: Value = serde_json::from_str(text).map_err(|err| format!("json: {err}"))?;
+    let sinal = crate::native_stream::sinal_trace::peek(&value);
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     let from = value
         .get("from")
@@ -312,6 +313,11 @@ fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_string);
+    crate::native_stream::sinal_trace::log(
+        "relay_node",
+        sinal,
+        &format!("ingest kind={kind} from={}", from.as_deref().unwrap_or("-")),
+    );
     match kind {
         "offer" => {
             let Some(from) = from else {
@@ -321,7 +327,14 @@ fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
                 return Ok(());
             };
             if from == session.parent_id {
-                accept_parent(session, &from, &sdp)?;
+                if let Err(err) = accept_parent(session, &from, &sdp, sinal) {
+                    crate::native_stream::sinal_trace::log(
+                        "relay_node",
+                        sinal,
+                        &format!("accept_parent erro={err}"),
+                    );
+                    return Err(err);
+                }
             }
         }
         "answer" => {
@@ -347,7 +360,7 @@ fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn accept_parent(session: &mut RelaySession, peer: &str, sdp: &str) -> Result<(), String> {
+fn accept_parent(session: &mut RelaySession, peer: &str, sdp: &str, sinal: u64) -> Result<(), String> {
     let now = Instant::now();
     let offer = SdpOffer::from_sdp_string(sdp).map_err(|err| format!("offer inválida: {err}"))?;
     let mut link = build_link(peer, false, now)?;
@@ -384,7 +397,13 @@ fn accept_parent(session: &mut RelaySession, peer: &str, sdp: &str) -> Result<()
             obj.insert("from".into(), json!(session.local_peer_id));
         }
     }
+    if sinal > 0 {
+        if let Some(obj) = answer_msg.as_object_mut() {
+            obj.insert("sinal".into(), json!(sinal));
+        }
+    }
     emit_signal(answer_msg);
+    crate::native_stream::sinal_trace::log("relay_node", sinal, "answer emitida ao host");
     for line in ice_lines {
         emit_ice_candidate(session, peer, &line, "0", 0, false);
     }
@@ -848,10 +867,19 @@ fn emit_ice_candidate(
     emit_signal(value);
 }
 
-fn emit_signal(value: Value) {
+fn emit_signal(mut value: Value) {
+    let sinal = crate::native_stream::sinal_trace::stamp(&mut value);
+    let payload = value.to_string();
     let app = signal::app_handle();
     if let Some(app) = app {
-        let _ = app.emit(APP_SIGNAL_EVENT, value.to_string());
+        let _ = app.emit(APP_SIGNAL_EVENT, payload);
+        crate::native_stream::sinal_trace::log("relay_node", sinal, "APP_SIGNAL_EVENT emitido");
+    } else {
+        crate::native_stream::sinal_trace::log(
+            "relay_node",
+            sinal,
+            "APP_SIGNAL_EVENT perdido (sem AppHandle)",
+        );
     }
 }
 

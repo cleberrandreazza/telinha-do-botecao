@@ -138,3 +138,8 @@ export function relayPurpose(value) {
   }
   return null;
 }
+
+/** `sharerId` curto repassado em offer/answer/ICE do relay nativo. */
+export function relaySharerId(value) {
+  return peerIdOrNull(value);
+}

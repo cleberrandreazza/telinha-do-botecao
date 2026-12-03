@@ -127,7 +127,11 @@ fn host_rtc_from_relay_app_signal(value: &Value) -> Option<ToRtc> {
                 .filter(|id| !id.is_empty())
                 .map(str::to_string)?;
             let sdp = value.get("sdp").and_then(session_sdp)?;
-            Some(ToRtc::Answer { peer, sdp })
+            Some(ToRtc::Answer {
+                peer,
+                sdp,
+                sinal: value.get("sinal").and_then(Value::as_u64).unwrap_or(0),
+            })
         }
         "ice-candidate" => {
             let peer = value
@@ -187,7 +191,11 @@ pub fn validate_signal_url(url: &str) -> Result<(), String> {
 /// O que a thread do str0m precisa fazer por causa de uma mensagem do servidor.
 pub enum ToRtc {
     Watch { peer: String },
-    Answer { peer: String, sdp: String },
+    Answer {
+        peer: String,
+        sdp: String,
+        sinal: u64,
+    },
     Ice { peer: String, candidate: String },
     Left { peer: String },
     /// Espectadores que o host pode alimentar diretamente. `None` libera todos.
@@ -259,9 +267,12 @@ pub fn heartbeat_message() -> String {
 }
 
 pub fn offer_message(peer: &str, sdp: &str) -> String {
+    let sinal = super::sinal_trace::next();
+    super::sinal_trace::log("host", sinal, &format!("offer enviada peer={peer}"));
     json!({
         "type": "offer",
         "to": peer,
+        "sinal": sinal,
         "sdp": { "type": "offer", "sdp": sdp }
     })
     .to_string()
@@ -901,7 +912,11 @@ fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>
         return;
     }
     let message = match incoming {
-        Incoming::Answer { peer, sdp } => ToRtc::Answer { peer, sdp },
+        Incoming::Answer { peer, sdp } => ToRtc::Answer {
+            peer,
+            sdp,
+            sinal: 0,
+        },
         Incoming::Ice { peer, candidate } => ToRtc::Ice { peer, candidate },
         Incoming::Left { peer } => ToRtc::Left { peer },
         Incoming::Error { message } => {

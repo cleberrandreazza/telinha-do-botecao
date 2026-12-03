@@ -1565,6 +1565,8 @@ impl RtcLoop {
         let candidates = self.local_candidate_lines(&mut viewer)?;
         viewer.timeout = self.drain(&mut viewer, now)?;
         self.next_id = id;
+        let sinal = crate::native_stream::sinal_trace::next();
+        crate::native_stream::sinal_trace::log("host", sinal, &format!("offer originada peer={peer}"));
         eprintln!(
             "[encode-poc] offer para {peer} espectador={} na_sala={} mid={mid}",
             viewer.name(),
@@ -1637,7 +1639,7 @@ impl RtcLoop {
         Ok(order_ice(lines))
     }
 
-    fn accept_remote_answer(&mut self, viewers: &mut [Viewer], peer: &str, sdp: &str) {
+    fn accept_remote_answer(&mut self, viewers: &mut [Viewer], peer: &str, sdp: &str, sinal: u64) {
         let Some(viewer) = viewers.iter_mut().find(|viewer| {
             viewer.gone.is_none() && viewer.key.as_deref() == Some(peer)
         }) else {
@@ -1670,6 +1672,7 @@ impl RtcLoop {
         if self.audio.enabled {
             negotiated_audio(viewer);
         }
+        crate::native_stream::sinal_trace::log("host", sinal, &format!("answer aplicada peer={peer}"));
         let early = std::mem::take(&mut viewer.early_ice);
         for line in &early {
             push_remote_ice(viewer, line);
@@ -3486,8 +3489,17 @@ fn rtc_loop(
                         }
                     }
                 }
-                ToRtc::Answer { peer, sdp } => {
-                    state.accept_remote_answer(&mut viewers, &peer, &sdp);
+                ToRtc::Answer {
+                    peer,
+                    sdp,
+                    sinal,
+                } => {
+                    crate::native_stream::sinal_trace::log(
+                        "host",
+                        sinal,
+                        &format!("answer recebida peer={peer}"),
+                    );
+                    state.accept_remote_answer(&mut viewers, &peer, &sdp, sinal);
                     reoffer_attempts.remove(&peer);
                     reoffers.retain(|item| item.peer != peer);
                     state.relay_negotiation_retries.remove(&peer);
@@ -6533,7 +6545,7 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             applied_ice += take_remote_ice(&mut state, &mut viewers, &dir.join("remote-ice.txt"), &viewer, applied_ice);
             if let Ok(answer) = std::fs::read_to_string(dir.join("answer.sdp")) {
                 if !answer.trim().is_empty() {
-                    state.accept_remote_answer(&mut viewers, &viewer, &answer);
+                    state.accept_remote_answer(&mut viewers, &viewer, &answer, 0);
                     answered = true;
                 }
             }

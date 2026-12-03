@@ -9,6 +9,7 @@ import {
 } from './icePolicy';
 import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIceStall';
 import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
+import { logSinal, readSinal, stampSinal } from './sinalTrace';
 import { SignalingClient } from './signaling';
 import { isTauriDesktop } from './utils';
 import {
@@ -1052,6 +1053,11 @@ export class WebRTCManager {
           break;
         }
         if (nativeRelayEnabled() && !msg.purpose && this.nativeRelaySharers.has(msg.from)) {
+          logSinal(
+            'webrtc-js',
+            readSinal(msg as { sinal?: number }),
+            `offer do host → relay_node sharer=${msg.from}`,
+          );
           await this.forwardNativeRelaySignal({
             ...msg,
             purpose: 'native-relay',
@@ -3085,11 +3091,18 @@ export class WebRTCManager {
 
   /** Offer/answer/ICE da live nativa entram no str0m do host, sem PeerConnection no WebView. */
   private async pushNativeHostSignal(msg: ServerMessage) {
-    await this.tauriInvoke('push_native_signal', { message: JSON.stringify(msg) });
+    const sinal = readSinal(msg as { sinal?: number });
+    logSinal('webrtc-js', sinal, `→ push_native_signal type=${msg.type}${'purpose' in msg ? ` purpose=${String(msg.purpose)}` : ''}`);
+    await this.tauriInvoke('push_native_signal', { message: JSON.stringify(stampSinal(msg as Record<string, unknown>)) });
   }
 
   private async forwardNativeRelaySignal(msg: ServerMessage & { type: string }) {
-    const payload = { ...msg, sharerId: ('sharerId' in msg && msg.sharerId) || undefined };
+    const sinal = readSinal(msg as { sinal?: number });
+    const payload = stampSinal({
+      ...msg,
+      sharerId: ('sharerId' in msg && msg.sharerId) || undefined,
+    } as Record<string, unknown>);
+    logSinal('webrtc-js', sinal || readSinal(payload), `→ push_native_relay_signal type=${msg.type}`);
     await this.tauriInvoke('push_native_relay_signal', { message: JSON.stringify(payload) });
   }
 
@@ -3133,6 +3146,7 @@ export class WebRTCManager {
         this.closeLink('receiver', sharerId);
         this.nativeRelaySharers.add(sharerId);
         this.nativeRelayConfig.set(sharerId, sig);
+        logSinal('webrtc-js', 0, `sync_native_relay_node sharer=${sharerId} pai=${parentId}`);
         await this.tauriInvoke('sync_native_relay_node', {
           sharerId,
           parentId,
