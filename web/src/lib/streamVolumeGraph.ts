@@ -22,14 +22,14 @@ export function volumeSliderFillPercent(gain: number, gainMax: number): number {
   return (capped / gainMax) * 100;
 }
 
-/** Cor da faixa preenchida: verde até 100% e âmbar acima quando gainMax > 1. */
+/** Cor da faixa preenchida: cor do tema (primária) até 100% e âmbar acima quando gainMax > 1. */
 export function volumeSliderTrackStyle(gain: number, gainMax: number): string {
   const fill = volumeSliderFillPercent(gain, gainMax);
-  const neutral = 'rgba(255,255,255,0.35)';
-  const emerald = 'rgb(16, 185, 129)';
-  const amber = 'rgb(245, 158, 11)';
+  const neutral = 'rgb(var(--c-overlay) / 0.35)';
+  const emerald = 'rgb(var(--c-primary-container))';
+  const amber = 'rgb(var(--c-tertiary-container))';
   const marker = gainMax > 1
-    ? `, linear-gradient(to right, transparent calc(50% - 1px), rgba(255,255,255,0.45) calc(50% - 1px), rgba(255,255,255,0.45) calc(50% + 1px), transparent calc(50% + 1px))`
+    ? `, linear-gradient(to right, transparent calc(50% - 1px), rgb(var(--c-overlay) / 0.45) calc(50% - 1px), rgb(var(--c-overlay) / 0.45) calc(50% + 1px), transparent calc(50% + 1px))`
     : '';
   if (gainMax <= 1 || fill <= 50) {
     return `linear-gradient(to right, ${emerald} ${fill}%, ${neutral} ${fill}%)${marker}`;

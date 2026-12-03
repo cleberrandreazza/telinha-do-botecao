@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { browserRoomUrl, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './roomLink.ts';
+import { browserRoomUrl, codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './roomLink.ts';
 
 test('código da URL ignora traço e recusa letra ambígua', () => {
   assert.equal(normalizeRoomCode('ab2-34c'), 'AB234C');
@@ -54,4 +54,14 @@ test('links de convite', () => {
     browserRoomUrl('https://telinha-do-botecao.vercel.app/', 'AB234C'),
     'https://telinha-do-botecao.vercel.app/AB234C',
   );
+});
+
+test('colar link, atalho do app ou código solto devolve o código', () => {
+  assert.equal(codeFromPastedText('https://telinha.app/K7P2MX'), 'K7P2MX');
+  assert.equal(codeFromPastedText('  https://telinha.app/abrir/k7p-2mx?ticket=abc '), 'K7P2MX');
+  assert.equal(codeFromPastedText('https://telinha.app/?sala=K7P2MX'), 'K7P2MX');
+  assert.equal(codeFromPastedText('telinha://sala/k7p2mx'), 'K7P2MX');
+  assert.equal(codeFromPastedText('Entra aí: https://telinha.app/K7P2MX'), 'K7P2MX');
+  assert.equal(codeFromPastedText('k7p-2mx'), 'K7P2MX');
+  assert.equal(codeFromPastedText('oi tudo bem'), null);
 });

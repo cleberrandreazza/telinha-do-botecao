@@ -13,6 +13,7 @@ import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import { SHARE_SLOTS_FULL_NOTICE, areShareSlotsFull } from '../lib/grid';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from '../lib/diagnostics/index';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
+import { loadRoomPanels, saveRoomPanels } from '../lib/roomPanels';
 import RoomParticipantsSidebar, {
   comparePeersByNameAndId,
   type PeerStreamMeta,
@@ -21,7 +22,8 @@ import RoomMeetDock from './RoomMeetDock';
 import { collectStreamViewers } from '../lib/streamAudience';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import StreamPreviewStage from './StreamPreviewStage';
-import type { NativePipFrame } from './BroadcasterSelfPip';
+import type { SectionId } from '../lib/settingsIndex';
+import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
 import { isTauriDesktop } from '../lib/utils';
 import type { StreamPreviewSnapshot } from '../lib/types';
 import { capturePreviewFrameFromVideo } from '../lib/streamPreview';
@@ -61,6 +63,8 @@ interface RoomProps {
   onStartSharing: () => void;
   onStopSharing: () => void;
   onLeaveRoom: () => void;
+  /** Latência (ms) até o servidor da sala; null enquanto não há medida. */
+  latencyMs?: number | null;
   subscribeStats?: (peerId: string, cb: (snapshot: DiagnosticsSnapshot) => void) => () => void;
   pushPlayback?: (peerId: string, sample: PlaybackSample) => boolean;
   pushAudioPlayback?: (peerId: string, report: AudioPlaybackReport) => boolean;
@@ -106,7 +110,8 @@ interface RoomProps {
   onHideDiscordActivity?: (hidden: boolean) => void;
   nativeStream?: boolean;
   onNativeStream?: (enabled: boolean) => void;
-  onOpenProfileSettings?: () => void;
+  onOpenProfileSettings?: (tab?: SectionId) => void;
+  onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
   captureReason?: string | null;
   nativeSharing?: boolean;
@@ -132,6 +137,7 @@ export default function Room({
   onStartSharing,
   onStopSharing,
   onLeaveRoom,
+  latencyMs = null,
   subscribeStats,
   pushPlayback,
   pushAudioPlayback,
@@ -169,6 +175,7 @@ export default function Room({
   nativeStream = false,
   onNativeStream,
   onOpenProfileSettings,
+  onVoiceSettingsChanged,
   captureLabel = null,
   captureReason = null,
   nativeSharing = false,
@@ -185,8 +192,9 @@ export default function Room({
   const [senderConnectionId, setSenderConnectionId] = useState<string | null>(null);
   const [mouseInactive, setMouseInactive] = useState(false);
   const [isRoomFullscreen, setIsRoomFullscreen] = useState(false);
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [chatCollapsed, setChatCollapsed] = useState(false);
+  // Lista e chat lembram o último estado (nesta máquina) e voltam assim na próxima sala.
+  const [leftCollapsed, setLeftCollapsed] = useState(() => loadRoomPanels().leftCollapsed);
+  const [chatCollapsed, setChatCollapsed] = useState(() => loadRoomPanels().chatCollapsed);
   const [theaterMode, setTheaterMode] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
@@ -198,6 +206,7 @@ export default function Room({
   const [peerStreamMeta, setPeerStreamMeta] = useState<Record<string, PeerStreamMeta>>({});
   const [noticeVisible, setNoticeVisible] = useState(false);
   const [selfPipOpen, setSelfPipOpen] = useState(false);
+  const [selfPipExpanded, setSelfPipExpanded] = useState(false);
   const [nativePipFrame, setNativePipFrame] = useState<NativePipFrame | null>(null);
   const [receiverStreamEpoch, setReceiverStreamEpoch] = useState<Record<string, number>>({});
 
@@ -206,6 +215,10 @@ export default function Room({
 
   const stageRef = useRef<HTMLDivElement>(null);
   const mouseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    saveRoomPanels({ leftCollapsed, chatCollapsed });
+  }, [leftCollapsed, chatCollapsed]);
 
   const sidebarCollapsed = theaterMode || leftCollapsed;
   const chatRailCollapsed = theaterMode || chatCollapsed;
@@ -307,8 +320,13 @@ export default function Room({
   useEffect(() => {
     if (isSharing) return;
     setSelfPipOpen(false);
+    setSelfPipExpanded(false);
     setNativePipFrame(null);
   }, [isSharing]);
+
+  useEffect(() => {
+    if (!selfPipOpen) setSelfPipExpanded(false);
+  }, [selfPipOpen]);
 
   useEffect(() => {
     if (!nativePipMode) return;
@@ -317,7 +335,7 @@ export default function Room({
       setNativePipFrame(null);
       return;
     }
-    void invoke('set_native_broadcast_preview', { active: true }).catch(() => {});
+    void invoke('set_native_broadcast_preview', { active: true, expanded: selfPipExpanded }).catch(() => {});
     let unlisten: (() => void) | undefined;
     void listen<NativePipFrame>('broadcaster-preview', (event) => {
       setNativePipFrame(event.payload);
@@ -328,7 +346,7 @@ export default function Room({
       unlisten?.();
       void invoke('set_native_broadcast_preview', { active: false }).catch(() => {});
     };
-  }, [nativePipMode, selfPipOpen]);
+  }, [nativePipMode, selfPipOpen, selfPipExpanded]);
 
   const blockedSharers = useMemo(() => new Set(webBlockedSharers), [webBlockedSharers]);
 
@@ -451,16 +469,6 @@ export default function Room({
     senderSnapshots[0] ??
     null;
 
-  const toggleRoomFullscreen = useCallback(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    if (!document.fullscreenElement) {
-      void el.requestFullscreen();
-    } else {
-      void document.exitFullscreen();
-    }
-  }, []);
-
   useEffect(() => {
     const onFs = () => {
       const active = document.fullscreenElement !== null;
@@ -515,8 +523,13 @@ export default function Room({
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
       <div className="relative z-10 flex-1 flex min-h-0 w-full">
-        <div className="hidden lg:flex h-full min-h-0">
+        <div
+          className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden transition-[width] duration-medium ease-out ${
+            sidebarCollapsed ? 'w-16' : 'w-60'
+          }`}
+        >
           <RoomParticipantsSidebar
+            dockTall={Boolean(canSelfPip && selfPipOpen)}
             myPeerId={myPeerId}
             myNickname={nickname}
             myIsSharing={isSharing}
@@ -575,6 +588,7 @@ export default function Room({
                 <StreamPreviewStage
                   peer={previewPeer}
                   preview={streamPreviews[previewPeer.id] ?? null}
+                  viewerCount={collectStreamViewers(peers, previewPeer.id, myPeerId, watchedPeerIds).length}
                   onWatch={() => handleWatch(previewPeer.id)}
                 />
               </div>
@@ -704,38 +718,6 @@ export default function Room({
             </div>
           )}
 
-          <RoomMeetDock
-            isSharing={isSharing}
-            canShare={canShare}
-            shareTitle={canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message}
-            onStartSharing={onStartSharing}
-            onStopSharing={onStopSharing}
-            onSwitchCapture={onSwitchCapture}
-            selfPipOpen={selfPipOpen}
-            onToggleSelfPip={
-              canSelfPip
-                ? () => setSelfPipOpen((open) => !open)
-                : undefined
-            }
-            appAudioMuted={appAudioMuted}
-            onToggleAppAudioMute={() => setAppAudioMuted((m) => !m)}
-            onToggleRoomFullscreen={toggleRoomFullscreen}
-            roomFullscreen={isRoomFullscreen}
-            onLeaveRoom={onLeaveRoom}
-            onOpenSettings={onOpenProfileSettings}
-            micMuted={roomComms?.micMuted}
-            onToggleMic={onToggleCommsMic}
-            camOn={roomComms?.camOn}
-            onToggleCam={onToggleCommsCam}
-            pttEnabled={roomComms?.pttEnabled}
-            pttActive={roomComms?.pttActive}
-            showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
-            diagnosticsOpen={showSenderStats}
-            diagnosticsLabel={nativeSharing ? 'Estatísticas da transmissão' : 'Diagnóstico'}
-            onToggleDiagnostics={() => setShowSenderStats((open) => !open)}
-            streamAudienceViewers={isSharing ? myStreamAudience : undefined}
-            streamSharerNickname={nickname}
-          />
 
           <button
             type="button"
@@ -752,7 +734,11 @@ export default function Room({
           </button>
         </main>
 
-        <div className="hidden lg:flex h-full min-h-0 shrink-0">
+        <div
+          className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden transition-[width] duration-medium ease-out ${
+            chatRailCollapsed ? 'w-14' : 'w-80'
+          }`}
+        >
           <ChatPanel
             messages={chatMessages}
             myPeerId={myPeerId}
@@ -778,18 +764,6 @@ export default function Room({
             }}
             dockChrome
             chatUnread={chatUnread}
-            broadcasterPip={
-              canSelfPip && selfPipOpen
-                ? {
-                    open: true,
-                    onClose: () => setSelfPipOpen(false),
-                    localStream,
-                    nativeFrame: nativePipFrame,
-                    nativeMode: nativePipMode,
-                    fallbackFrame: streamPreviews[myPeerId] ?? null,
-                  }
-                : undefined
-            }
           />
         </div>
 
@@ -827,6 +801,68 @@ export default function Room({
         )}
       </div>
 
+      {/* Painel de voz (canto inferior esquerdo, modelo Discord) */}
+        <RoomMeetDock
+          isSharing={isSharing}
+          canShare={canShare}
+          shareTitle={canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message}
+          onStartSharing={onStartSharing}
+          onStopSharing={onStopSharing}
+          onSwitchCapture={onSwitchCapture}
+          selfPipOpen={selfPipOpen}
+          onToggleSelfPip={
+            canSelfPip
+              ? () => setSelfPipOpen((open) => !open)
+              : undefined
+          }
+          selfPreview={
+            canSelfPip && selfPipOpen ? (
+              <BroadcasterSelfPip
+                variant="thumb"
+                open
+                onClose={() => setSelfPipOpen(false)}
+                onExpand={() => setSelfPipExpanded(true)}
+                localStream={localStream}
+                nativeFrame={nativePipFrame}
+                nativeMode={nativePipMode}
+                fallbackFrame={streamPreviews[myPeerId] ?? null}
+              />
+            ) : undefined
+          }
+          appAudioMuted={appAudioMuted}
+          onToggleAppAudioMute={() => setAppAudioMuted((m) => !m)}
+          onLeaveRoom={onLeaveRoom}
+          onOpenSettings={onOpenProfileSettings}
+          onVoiceSettingsChanged={onVoiceSettingsChanged}
+          micMuted={roomComms?.micMuted}
+          onToggleMic={onToggleCommsMic}
+          camOn={roomComms?.camOn}
+          onToggleCam={onToggleCommsCam}
+          pttEnabled={roomComms?.pttEnabled}
+          pttActive={roomComms?.pttActive}
+          showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
+          diagnosticsOpen={showSenderStats}
+          diagnosticsLabel={nativeSharing ? 'Estatísticas da transmissão' : 'Diagnóstico'}
+          onToggleDiagnostics={() => setShowSenderStats((open) => !open)}
+          streamAudienceViewers={isSharing ? myStreamAudience : undefined}
+          streamSharerNickname={nickname}
+          avatarUrl={peers.find((p) => p.id === myPeerId)?.avatarUrl}
+          sidebarCollapsed={sidebarCollapsed}
+          latencyMs={latencyMs}
+        />
+
+      {canSelfPip && selfPipOpen && selfPipExpanded && (
+        <BroadcasterSelfPip
+          variant="modal"
+          open
+          onClose={() => setSelfPipExpanded(false)}
+          localStream={localStream}
+          nativeFrame={nativePipFrame}
+          nativeMode={nativePipMode}
+          fallbackFrame={streamPreviews[myPeerId] ?? null}
+        />
+      )}
+
       {webLimitNotice && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-fade-in"
@@ -860,7 +896,7 @@ export default function Room({
               <button
                 type="button"
                 onClick={() => onDismissWebLimitNotice?.()}
-                className="cursor-pointer rounded-xl border border-white/15 px-4 py-3 text-body font-medium text-white/80 transition-colors hover:bg-white/10"
+                className="cursor-pointer rounded-xl border border-overlay/15 px-4 py-3 text-body font-medium text-overlay/80 transition-colors hover:bg-overlay/10"
               >
                 Entendi
               </button>

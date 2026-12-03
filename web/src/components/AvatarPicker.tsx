@@ -57,7 +57,7 @@ export default function AvatarPicker({
           type="button"
           onClick={pickFile}
           disabled={busy}
-          className={`${sizeClass} rounded-full overflow-hidden ring-2 ring-white/10 shadow-float relative group cursor-pointer disabled:opacity-60`}
+          className={`${sizeClass} rounded-full overflow-hidden ring-2 ring-overlay/10 shadow-float relative group cursor-pointer disabled:opacity-60`}
         >
         {avatarUrl ? (
           <img src={avatarUrl} alt="" className="w-full h-full object-cover" draggable={false} />

@@ -95,7 +95,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
               <button
                 key={r.value}
                 onClick={() => setResolution(r.value)}
-                className={`px-2 py-3 rounded-xl border text-center transition cursor-pointer ${
+                className={`px-2 py-3 rounded-xl border text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
  resolution === r.value
  ? 'border-primary bg-primary/10 text-primary'
  : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface hover:bg-surface-container-high hover:border-outline-variant/40'
@@ -123,7 +123,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
               <button
                 key={f.value}
                 onClick={() => setFrameRate(f.value)}
-                className={`px-2 py-3 rounded-xl border text-center transition cursor-pointer ${
+                className={`px-2 py-3 rounded-xl border text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
  frameRate === f.value
  ? 'border-primary bg-primary/10 text-primary'
  : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface hover:bg-surface-container-high hover:border-outline-variant/40'
@@ -150,10 +150,10 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
                 key={opt.value}
                 type="button"
                 onClick={() => setAudioMode(opt.value)}
-                className={`flex flex-col items-start w-full px-3 py-3 rounded-xl text-left transition cursor-pointer ${
+                className={`flex flex-col items-start w-full px-3 py-3 rounded-xl text-left transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
  active
- ? 'border-2 border-primary bg-primary/10'
- : 'border border-outline-variant/20 bg-surface-container-high/40 hover:bg-surface-container-high'
+ ? 'border-2 border-primary bg-primary/10 animate-select-pop'
+ : 'border-2 border-outline-variant/20 bg-surface-container-high/40 hover:bg-surface-container-high'
  }`}
               >
                 <span className="block text-body font-body font-medium text-on-surface">{opt.label}</span>

@@ -19,6 +19,38 @@
 
 export type SoundKind = 'message' | 'peer-joined' | 'peer-left' | 'stream-started';
 
+/** Ordem e nome de cada som na tela de Configurações. */
+export const SOUND_KINDS: SoundKind[] = ['peer-joined', 'peer-left', 'stream-started', 'message'];
+
+export const SOUND_LABELS: Record<SoundKind, string> = {
+  'peer-joined': 'Alguém entrou',
+  'peer-left': 'Alguém saiu',
+  'stream-started': 'Começou a transmitir',
+  message: 'Mensagem',
+};
+
+/** Volume de cada som em % do volume padrão dele (0 a 200; 100 é o padrão). */
+export type SoundVolumes = Record<SoundKind, number>;
+
+export const DEFAULT_SOUND_VOLUMES: SoundVolumes = {
+  'peer-joined': 100,
+  'peer-left': 100,
+  'stream-started': 100,
+  message: 100,
+};
+
+export function normalizeSoundVolumes(raw: unknown): SoundVolumes {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const next = { ...DEFAULT_SOUND_VOLUMES };
+  for (const kind of SOUND_KINDS) {
+    const value = Number(source[kind]);
+    if (source[kind] !== undefined && source[kind] !== null && Number.isFinite(value)) {
+      next[kind] = Math.min(200, Math.max(0, Math.round(value)));
+    }
+  }
+  return next;
+}
+
 /** Eventos da sala que podem tocar um som. */
 export type RoomSoundEvent =
   | { type: 'peer-joined' }
@@ -83,6 +115,7 @@ const SOUND_TONES: Record<SoundKind, Tone[]> = {
 let context: AudioContext | null = null;
 let unlockInstalled = false;
 let enabled = true;
+let volumes: SoundVolumes = { ...DEFAULT_SOUND_VOLUMES };
 
 /**
  * Lê o valor persistido de "Sons de eventos".
@@ -98,6 +131,17 @@ export function resolveEventSounds(value: unknown): boolean {
 /** Volume que o browser aplicaria: 0 desliga os sons de uma vez. */
 export function setSoundsEnabled(next: boolean): void {
   enabled = next;
+}
+
+/** Aplica os volumes salvos em Configurações a todo som tocado daqui em diante. */
+export function setSoundVolumes(next: unknown): void {
+  volumes = normalizeSoundVolumes(next);
+}
+
+/** Ganho final de um som: volume padrão dele × a porcentagem escolhida, com teto para não estourar. */
+export function soundGainFor(kind: SoundKind, percent: number): number {
+  const base = SOUND_VOLUME[kind] ?? 0.2;
+  return Math.min(0.6, Math.max(0, base * (percent / 100)));
 }
 
 export function areSoundsEnabled(): boolean {
@@ -142,8 +186,8 @@ export function installAudioUnlock(): void {
  * Silencioso quando os sons estão desligados, quando não há áudio no browser
  * ou quando o contexto ainda está suspenso por falta de gesto do usuário.
  */
-export function playSound(kind: SoundKind): void {
-  if (!enabled) return;
+export function playSound(kind: SoundKind, options: { force?: boolean; volumePercent?: number } = {}): void {
+  if (!enabled && !options.force) return;
   const ctx = getContext();
   if (!ctx) return;
 
@@ -154,7 +198,8 @@ export function playSound(kind: SoundKind): void {
 
   const tones = SOUND_TONES[kind];
   if (!tones || tones.length === 0) return;
-  const volume = SOUND_VOLUME[kind] ?? 0.2;
+  const volume = soundGainFor(kind, options.volumePercent ?? volumes[kind]);
+  if (volume <= 0) return;
   const now = ctx.currentTime;
 
   for (const tone of tones) {
@@ -173,4 +218,9 @@ export function playSound(kind: SoundKind): void {
     oscillator.start(start);
     oscillator.stop(start + tone.duration + 0.02);
   }
+}
+
+/** Pré-escuta em Configurações: toca no volume pedido mesmo com os sons desligados. */
+export function previewSound(kind: SoundKind, volumePercent: number): void {
+  playSound(kind, { force: true, volumePercent });
 }

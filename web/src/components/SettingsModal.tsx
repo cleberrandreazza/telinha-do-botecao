@@ -1,17 +1,25 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import DiscordAdminNotice from './DiscordAdminNotice';
 import VoiceSettingsTab from './VoiceSettingsTab';
+import ThemeSettingsTab from './ThemeSettingsTab';
+import DesktopAppSection from './DesktopAppSection';
+import DiscordAccountSection from './DiscordAccountSection';
+import { SECTIONS, SETTING_ITEMS, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
+import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
 import { loadProfile, saveProfile } from '../lib/profile';
 import AvatarPicker from './AvatarPicker';
 import { migrateAudioMode, type AudioMode } from '../lib/diagnostics/audio';
 import { nativeStreamEnabled, nativeStreamToStore } from '../lib/nativeStreamSetting';
-import { resolveEventSounds, setSoundsEnabled } from '../lib/sounds';
+import { DEFAULT_SOUND_VOLUMES, normalizeSoundVolumes, resolveEventSounds, setSoundVolumes, setSoundsEnabled, type SoundVolumes } from '../lib/sounds';
+import SoundVolumesBox from './SoundVolumesBox';
 import { NATIVE_BETA_RESOLUTIONS, normalizeSettingsForSave } from '../lib/settingsModalEnv';
 import { isTauriDesktop } from '../lib/utils';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
 import Button from './ui/Button';
+import { useModalClose } from '../lib/useModalClose';
+import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 const STORAGE_KEY = 'botecao-settings';
 
 export interface BotecaoSettings {
@@ -22,6 +30,8 @@ export interface BotecaoSettings {
   audioMode: AudioMode;
   /** Bipes curtos de evento da sala (mensagem, entrou, saiu, nova stream). */
   eventSounds: boolean;
+  /** Volume de cada som de evento, em % do padrão (0 a 200). */
+  soundVolumes: SoundVolumes;
   /** Não publica código nem botão de entrada no Discord. */
   hideDiscordActivity: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
@@ -35,6 +45,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   fps: 30,
   audioMode: 'source',
   eventSounds: true,
+  soundVolumes: DEFAULT_SOUND_VOLUMES,
   hideDiscordActivity: false,
   nativeStream: false,
 };
@@ -99,6 +110,7 @@ export function loadSettings(): BotecaoSettings {
         fps,
         audioMode: migrateAudioMode(parsed),
         eventSounds: resolveEventSounds(parsed.eventSounds),
+        soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
         hideDiscordActivity: parsed.hideDiscordActivity === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
@@ -152,6 +164,7 @@ export function setNativeStream(enabled: boolean): void {
 
 interface SettingsModalProps {
   nickname: string;
+  initialTab?: SectionId;
   onClose: () => void;
   onSave: (settings: BotecaoSettings) => void;
   /** Some quando o Discord não está no pipe local. */
@@ -160,9 +173,58 @@ interface SettingsModalProps {
   discordAdminRestart?: boolean;
 }
 
-export default function SettingsModal({ nickname, onClose, onSave, showDiscordHide = false, discordAdminRestart = false }: SettingsModalProps) {
+export default function SettingsModal({ nickname, initialTab = 'profile', onClose, onSave, showDiscordHide = false, discordAdminRestart = false }: SettingsModalProps) {
   const desktop = isTauriDesktop();
-  const [settingsTab, setSettingsTab] = useState<'general' | 'voice'>('general');
+  const [section, setSection] = useState<SectionId>(initialTab);
+  const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pendingAnchor = useRef<string | null>(null);
+  const visibleSections = SECTIONS.filter((sec) => !sec.desktopOnly || desktop);
+  const currentSection = visibleSections.find((sec) => sec.id === section) ?? visibleSections[0];
+  const searching = query.trim().length > 0;
+  const results = useMemo(
+    () => searchSettings(query, SETTING_ITEMS.filter((item) => !item.desktopOnly || desktop)),
+    [query, desktop],
+  );
+  const sectionLabel = (id: SectionId) => SECTIONS.find((sec) => sec.id === id)?.label ?? '';
+  const goToSection = (id: SectionId) => {
+    setQuery('');
+    setSection(id);
+    scrollRef.current?.scrollTo({ top: 0 });
+  };
+  const openResult = (item: SettingItem) => {
+    pendingAnchor.current = item.anchor;
+    setQuery('');
+    setSection(item.section);
+  };
+  // Depois de abrir a seção do resultado: rola até a opção e dá um destaque curto.
+  useEffect(() => {
+    const anchor = pendingAnchor.current;
+    if (!anchor || searching) return;
+    pendingAnchor.current = null;
+    const frame = requestAnimationFrame(() => {
+      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-setting="${anchor}"]`);
+      if (!el) return;
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el.classList.remove('setting-flash');
+      void el.offsetWidth;
+      el.classList.add('setting-flash');
+      window.setTimeout(() => el.classList.remove('setting-flash'), 1800);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [section, searching]);
+  const [themePref, setThemePref] = useState<ThemePreference>(() => loadThemePreference());
+  const themeSaved = useRef(false);
+  const systemLight = () => window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false;
+  const changeTheme = (next: ThemePreference) => {
+    setThemePref(next);
+    applyTheme(effectiveThemeId(next, systemLight()), { animate: true });
+  };
+  // Fechar sem salvar desfaz a pré-visualização.
+  useEffect(() => () => {
+    if (!themeSaved.current) applyTheme(effectiveThemeId(loadThemePreference(), systemLight()), { animate: true });
+  }, []);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
   const [settings, setSettings] = useState<BotecaoSettings>(() => {
     const loaded = loadSettings();
@@ -199,71 +261,107 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
     saveProfile(nick, normalized.avatarUrl ?? null);
     saveSettings(normalized);
     saveVoiceSettings(voiceSettings);
+    saveThemePreference(themePref);
+    themeSaved.current = true;
     setSoundsEnabled(resolveEventSounds(normalized.eventSounds));
+    setSoundVolumes(normalized.soundVolumes);
     onSave(normalized);
-    onClose();
+    requestClose();
   };
 
-  const switchClass = (on: boolean) =>
-    `shrink-0 w-11 h-6 rounded-full transition-colors duration-fast ease-out relative cursor-pointer ${
- on ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
- }`;
+  const { closing, requestClose } = useModalClose(onClose);
 
-  const switchKnob = (on: boolean) =>
-    `absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-[transform,background-color] duration-fast ease-out ${on ? 'translate-x-5 bg-on-primary' : 'translate-x-0 bg-outline'}`;
+  const switchClass = (on: boolean) => switchTrackClass(on);
+  const switchKnob = (on: boolean) => switchKnobClass(on);
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-container-lowest/80 backdrop-blur-md animate-fade-in"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-container-lowest/80 backdrop-blur-md ${closing ? 'animate-fade-out' : 'animate-fade-in'}`}
+      onClick={(e) => { if (e.target === e.currentTarget) requestClose(); }}
     >
-      <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="relative w-full max-w-lg max-h-[90vh] rounded-2xl bg-surface-container-low border border-line shadow-modal flex flex-col overflow-hidden animate-pop-in">
-        <div className="shrink-0 h-panel-head flex items-center justify-between px-6">
-          <div className="flex items-center gap-2 text-on-surface">
+      <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className={`relative w-full max-w-3xl h-[min(90vh,680px)] rounded-2xl bg-surface-container-low border border-line shadow-modal flex flex-col overflow-hidden ${closing ? 'animate-pop-out' : 'animate-pop-in'}`}>
+        <div className="shrink-0 flex items-center gap-3 px-6 h-panel-head">
+          <div className="flex items-center gap-2 text-on-surface shrink-0">
             <Icon name="tune" size={20} className="text-primary" />
             <h2 id="settings-title" className="font-headline-md text-title font-semibold tracking-tight text-on-surface">Configurações</h2>
           </div>
-          <IconButton icon="close" label="Fechar configurações" onClick={onClose} size="md" />
+          <div className="relative flex-1 min-w-0 max-w-sm ml-auto">
+            <Icon name="search" size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-outline pointer-events-none" />
+            <input
+              ref={searchRef}
+              type="search"
+              role="searchbox"
+              aria-label="Pesquisar nas configurações"
+              placeholder="Pesquisar configurações"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); }
+              }}
+              className="w-full h-9 rounded-lg bg-surface-container border border-surface-container-high focus:border-primary pl-9 pr-3 text-body text-on-surface placeholder:text-outline focus:outline-none transition-colors [&::-webkit-search-cancel-button]:hidden"
+            />
+          </div>
+          <IconButton icon="close" label="Fechar configurações" onClick={requestClose} size="md" />
         </div>
 
-        <div className="shrink-0 flex gap-2 px-6 pb-4">
-          {(['general', 'voice'] as const).map((tab) => {
-            const active = settingsTab === tab;
-            const label = tab === 'general' ? 'Geral & Live' : 'Voz & Áudio';
-            return (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setSettingsTab(tab)}
-                className={`flex-1 h-9 rounded-lg text-body font-semibold cursor-pointer transition-colors duration-quick ease-out ${
- active
- ? 'bg-primary/15 text-primary border border-primary/40'
- : 'bg-surface-container text-on-surface-variant border border-transparent hover:border-outline-variant/40'
- }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
+        <div className="flex-1 min-h-0 flex flex-col sm:flex-row border-t border-line-soft">
+          <nav aria-label="Seções das configurações" className="shrink-0 flex sm:flex-col gap-1 p-2 sm:w-52 overflow-x-auto sm:overflow-y-auto border-b sm:border-b-0 sm:border-r border-line-soft">
+            {visibleSections.map((sec) => {
+              const active = !searching && section === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => goToSection(sec.id)}
+                  className={`flex items-center gap-2.5 shrink-0 h-9 px-3 rounded-lg text-body font-medium text-left cursor-pointer whitespace-nowrap transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.98] ${
+                    active ? 'bg-primary/15 text-primary' : 'text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface'
+                  }`}
+                >
+                  <Icon name={sec.icon} size={16} className={active ? 'text-primary' : 'text-outline'} />
+                  <span>{sec.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 pt-1 pb-6 scroll-pt-3">
-          {settingsTab === 'voice' ? (
-            <VoiceSettingsTab settings={voiceSettings} onChange={setVoiceSettings} />
-          ) : (
-          <div className="flex flex-col gap-4 pr-0.5">
-            <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30 text-on-surface-variant">
-              <Icon name="security" size={20} className="text-primary shrink-0" />
-              <span className="font-body-sm text-label leading-relaxed text-on-surface-variant">
-                Todas as suas informações e preferências são salvas localmente no navegador, sem armazenamento em servidores.
-              </span>
-            </div>
+          <div ref={scrollRef} className="flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain px-6 pt-5 pb-8 scroll-pt-3">
+            {searching ? (
+              <div className="flex flex-col gap-2 animate-rise-in" role="region" aria-label="Resultados da pesquisa" aria-live="polite">
+                <p className="text-label text-on-surface-variant pb-1">
+                  {results.length === 0 ? `Nenhuma opção encontrada para “${query.trim()}”.` : `${results.length} ${results.length === 1 ? 'resultado' : 'resultados'}`}
+                </p>
+                {results.map((item) => (
+                  <button
+                    key={`${item.anchor}-${item.title}`}
+                    type="button"
+                    onClick={() => openResult(item)}
+                    className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-left bg-surface-container/60 border border-outline-variant/30 hover:border-primary/50 cursor-pointer transition-[border-color,background-color] duration-quick ease-out"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-body font-medium text-on-surface truncate">{item.title}</span>
+                      <span className="block text-caption text-on-surface-variant">{sectionLabel(item.section)}</span>
+                    </span>
+                    <Icon name="chevron_right" size={16} className="shrink-0 text-on-surface-variant" />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div key={section} className="flex flex-col gap-4 animate-rise-in">
+                <div className="pb-1">
+                  <h3 className="font-headline-md text-title font-semibold text-on-surface">{currentSection.label}</h3>
+                  <p className="text-label text-on-surface-variant pt-0.5">{currentSection.description}</p>
+                </div>
 
+                {section === 'profile' && (
+                  <>
+            <div data-setting="display-name" className="empty:hidden">
             <div className="flex flex-col gap-2">
-              <label className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">NOME DE EXIBIÇÃO</label>
+              <label htmlFor="settings-display-name" className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">NOME DE EXIBIÇÃO</label>
               <div className="relative flex items-center">
                 <Icon name="badge" size={18} className="absolute left-3.5 text-outline pointer-events-none" />
                 <input
+                  id="settings-display-name"
                   className="w-full bg-surface-container border border-surface-container-high focus:border-primary rounded-xl pl-10 pr-3 py-3 text-on-surface font-body-md text-body placeholder:text-outline focus:outline-none transition-colors shadow-inner"
                   maxLength={30}
                   placeholder={nickname}
@@ -273,7 +371,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 />
               </div>
             </div>
-
+            </div>
+            <div data-setting="avatar" className="empty:hidden">
             <div className="flex flex-col gap-2">
               <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">FOTO DE PERFIL</span>
               <div className="flex justify-center p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
@@ -285,7 +384,19 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 />
               </div>
             </div>
+            </div>
+            <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30 text-on-surface-variant">
+              <Icon name="security" size={20} className="text-primary shrink-0" />
+              <span className="font-body-sm text-label leading-relaxed text-on-surface-variant">
+                Todas as suas informações e preferências são salvas localmente no navegador, sem armazenamento em servidores.
+              </span>
+            </div>
+                  </>
+                )}
 
+                {section === 'stream' && (
+                  <>
+            <div data-setting="native-stream" className="empty:hidden rounded-xl">
             {desktop && (
               <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                 <div className="flex flex-col gap-0.5 pr-3">
@@ -304,10 +415,11 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 </button>
               </div>
             )}
-
+            </div>
+            <div data-setting="resolution" className="empty:hidden">
             <div className="flex flex-col gap-2">
               <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">RESOLUÇÃO</span>
-              <div className={`grid gap-3 ${nativeOn ? 'grid-cols-2' : 'grid-cols-2'}`}>
+              <div className="grid grid-cols-2 gap-3">
                 {resOptions.map((opt) => {
                   const active = settings.resolution === opt.key;
                   return (
@@ -315,10 +427,10 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                       key={opt.key}
                       type="button"
                       onClick={() => update('resolution', opt.key)}
-                      className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition cursor-pointer ${
+                      className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
  active
- ? 'bg-primary/10 border-2 border-primary '
- : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ ? 'bg-primary/10 border-2 border-primary animate-select-pop'
+ : 'bg-surface-container border-2 border-transparent hover:border-outline-variant'
  }`}
                     >
                       <div className="flex items-center justify-between w-full">
@@ -337,7 +449,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 })}
               </div>
             </div>
-
+            </div>
+            <div data-setting="fps" className="empty:hidden">
             <div className="flex flex-col gap-2">
               <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">TAXA DE QUADROS</span>
               {nativeOn ? (
@@ -354,10 +467,10 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                         key={opt.key}
                         type="button"
                         onClick={() => update('fps', opt.key)}
-                        className={`flex flex-col items-center justify-center py-3 px-3 rounded-xl text-center transition cursor-pointer ${
+                        className={`flex flex-col items-center justify-start min-h-[76px] py-3 px-3 rounded-xl text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
  active
- ? 'bg-primary/10 border-2 border-primary '
- : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ ? 'bg-primary/10 border-2 border-primary animate-select-pop'
+ : 'bg-surface-container border-2 border-transparent hover:border-outline-variant'
  }`}
                       >
                         <span className={`font-headline-sm text-callout font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
@@ -372,7 +485,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 </div>
               )}
             </div>
-
+            </div>
+            <div data-setting="audio-mode" className="empty:hidden">
             {desktop && (
               <div className="flex flex-col gap-2">
                 <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">ÁUDIO</span>
@@ -384,10 +498,10 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                         key={opt.key}
                         type="button"
                         onClick={() => update('audioMode', opt.key)}
-                        className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition cursor-pointer ${
+                        className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
  active
- ? 'bg-primary/10 border-2 border-primary '
- : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ ? 'bg-primary/10 border-2 border-primary animate-select-pop'
+ : 'bg-surface-container border-2 border-transparent hover:border-outline-variant'
  }`}
                       >
                         <span className={`font-body-md text-body font-medium ${active ? 'text-primary' : 'text-on-surface'}`}>{opt.label}</span>
@@ -401,7 +515,22 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 </span>
               </div>
             )}
+            </div>
+            {!desktop && (
+              <p className="text-caption leading-snug text-on-surface-variant pb-1">
+                No navegador, o áudio da transmissão vem do seletor de compartilhamento de tela do próprio browser.
+              </p>
+            )}
+                  </>
+                )}
 
+                {section === 'voice' && <VoiceSettingsTab part="voice" settings={voiceSettings} onChange={setVoiceSettings} />}
+                {section === 'video' && <VoiceSettingsTab part="video" settings={voiceSettings} onChange={setVoiceSettings} />}
+
+                {section === 'sounds' && (
+                  <>
+            <div data-setting="event-sounds" className="empty:hidden">
+            <div>
             <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
               <div className="flex flex-col gap-0.5 pr-3">
                 <span className="font-body-md text-body text-on-surface font-medium leading-none">Sons de eventos</span>
@@ -417,9 +546,29 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 <span className={switchKnob(settings.eventSounds)} />
               </button>
             </div>
+            <SoundVolumesBox
+              open={settings.eventSounds}
+              volumes={settings.soundVolumes}
+              onChange={(soundVolumes) => update('soundVolumes', soundVolumes)}
+            />
+            </div>
+            </div>
+                  </>
+                )}
 
+                {section === 'appearance' && (
+                  <div data-setting="theme" className="rounded-xl">
+                    <ThemeSettingsTab preference={themePref} onChange={changeTheme} />
+                  </div>
+                )}
+
+                {section === 'app' && desktop && <DesktopAppSection />}
+
+                {section === 'integrations' && (
+                  <>
+                    <DiscordAccountSection />
             {desktop && discordAdminRestart && <DiscordAdminNotice />}
-
+            <div data-setting="discord-hide" className="empty:hidden rounded-xl">
             {desktop && showDiscordHide && (
               <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                 <div className="flex flex-col gap-0.5 pr-3">
@@ -438,20 +587,19 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 </button>
               </div>
             )}
-
-            {!desktop && (
-              <p className="text-caption leading-snug text-on-surface-variant pb-1">
-                No navegador, o áudio da transmissão vem do seletor de compartilhamento de tela do próprio browser.
-              </p>
+            </div>
+                  </>
+                )}
+              </div>
             )}
           </div>
-          )}
         </div>
+
 
         {/* Rodapé fixo: o degradê indica que há mais conteúdo rolando por baixo. */}
         <div className="relative shrink-0 flex items-center justify-end gap-2 px-6 py-4 border-t border-line-soft bg-surface-container-low">
           <div aria-hidden className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-surface-container-low to-transparent" />
-          <Button variant="ghost" onClick={onClose}>Cancelar</Button>
+          <Button variant="ghost" onClick={requestClose}>Cancelar</Button>
           <Button variant="primary" icon="check" onClick={handleSave}>Salvar</Button>
         </div>
       </div>

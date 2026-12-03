@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { StreamPreviewSnapshot } from '../lib/types';
+import { useModalClose } from '../lib/useModalClose';
+import Icon from './ui/Icon';
 
 export interface NativePipFrame {
   dataUrl: string;
@@ -15,11 +17,18 @@ interface BroadcasterSelfPipProps {
   nativeMode: boolean;
   /** Fallback de `streamPreviews[myPeerId]` quando o evento `broadcaster-preview` ainda não chegou. */
   fallbackFrame?: StreamPreviewSnapshot | null;
-  /** Dentro da coluna do chat, acima do campo de mensagem. */
+  /** `thumb`: miniatura no painel de voz (lado esquerdo). `modal`: prévia grande em tempo real. */
+  variant?: 'thumb' | 'modal';
+  /** Só na miniatura: abre a prévia grande. */
+  onExpand?: () => void;
+  /** Legado: coluna do chat. Equivale a `thumb`. */
   embedded?: boolean;
 }
 
-/** Prévia da própria transmissão (coluna do chat ou flutuante legado). */
+/**
+ * Prévia da própria transmissão. Reusa o stream local num <video> (sem copiar a tela para canvas),
+ * então a miniatura e a modal juntas custam quase nada. No modo nativo vem do quadro do host.
+ */
 export default function BroadcasterSelfPip({
   open,
   onClose,
@@ -27,8 +36,11 @@ export default function BroadcasterSelfPip({
   nativeFrame,
   nativeMode,
   fallbackFrame = null,
+  variant,
+  onExpand,
   embedded = false,
 }: BroadcasterSelfPipProps) {
+  const mode = variant ?? (embedded ? 'thumb' : 'modal');
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -48,50 +60,110 @@ export default function BroadcasterSelfPip({
   const fallbackUrl = fallbackFrame?.dataUrl?.trim() || null;
   const nativeSrc = nativeFrameUrl ?? fallbackUrl;
 
-  const shellClass = embedded
-    ? 'pointer-events-auto w-full rounded-xl border border-line-strong bg-background/95 shadow-float overflow-hidden shrink-0 mb-2'
-    : 'pointer-events-auto fixed bottom-24 right-3 z-[45] w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-line-strong bg-background/95 shadow-modal backdrop-blur-md overflow-hidden';
+  const picture = (
+    <div className="relative aspect-video w-full bg-black">
+      {nativeMode ? (
+        nativeSrc ? (
+          <img
+            src={nativeSrc}
+            alt="Prévia da captura nativa"
+            className="h-full w-full object-contain"
+            width={nativeFrame?.width || fallbackFrame?.width}
+            height={nativeFrame?.height || fallbackFrame?.height}
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-caption text-subtle">
+            Aguardando captura…
+          </div>
+        )
+      ) : (
+        <video ref={videoRef} className="h-full w-full object-contain" muted autoPlay playsInline />
+      )}
+    </div>
+  );
+
+  if (mode === 'modal') {
+    return <ExpandedPreview onClose={onClose}>{picture}</ExpandedPreview>;
+  }
+
+  return (
+    <div className="px-2 pb-1">
+      <div
+        role="group"
+        aria-label="Prévia da minha transmissão"
+        className="relative w-full rounded-xl border border-line-strong bg-background overflow-hidden animate-pop-in"
+      >
+        {picture}
+        <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">
+          ● Sua tela
+        </span>
+        <div className="absolute right-1.5 top-1.5 flex gap-1">
+          {onExpand && (
+            <button
+              type="button"
+              onClick={onExpand}
+              aria-label="Expandir prévia"
+              title="Expandir prévia"
+              className="flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-white/90 hover:bg-black/90 cursor-pointer transition-colors duration-quick ease-out"
+            >
+              <Icon name="fullscreen" size={14} />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar prévia"
+            title="Fechar prévia"
+            className="flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-white/90 hover:bg-black/90 cursor-pointer transition-colors duration-quick ease-out"
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ExpandedPreview({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  const { closing, requestClose } = useModalClose(onClose);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') requestClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [requestClose]);
 
   return (
     <div
-      className={shellClass}
-      role="dialog"
-      aria-label="Prévia da minha transmissão"
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-container-lowest/80 backdrop-blur-md ${closing ? 'animate-fade-out' : 'animate-fade-in'}`}
+      onClick={(event) => { if (event.target === event.currentTarget) requestClose(); }}
     >
-      <div className="relative aspect-video w-full bg-black">
-        {nativeMode ? (
-          nativeSrc ? (
-            <img
-              src={nativeSrc}
-              alt="Prévia da captura nativa"
-              className="h-full w-full object-contain"
-              width={nativeFrame?.width || fallbackFrame?.width}
-              height={nativeFrame?.height || fallbackFrame?.height}
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center text-caption text-subtle">
-              Aguardando captura…
-            </div>
-          )
-        ) : (
-          <video
-            ref={videoRef}
-            className="h-full w-full object-contain"
-            muted
-            autoPlay
-            playsInline
-          />
-        )}
-        <span className="absolute left-2 top-2 rounded-lg bg-black/70 px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-emerald-400">
-          ● SUA TELA
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute right-2 top-2 rounded-lg bg-black/70 px-2 py-0.5 text-caption text-on-surface hover:bg-black/90 cursor-pointer"
-        >
-          Fechar
-        </button>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="self-preview-title"
+        className={`w-full max-w-4xl rounded-2xl bg-surface-container-low border border-line shadow-modal overflow-hidden ${closing ? 'animate-pop-out' : 'animate-pop-in'}`}
+      >
+        <div className="flex items-center justify-between gap-3 h-panel-head px-5">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="relative flex h-2 w-2 shrink-0" aria-hidden>
+              <span className="absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-60 animate-ping motion-reduce:animate-none" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-red-400" />
+            </span>
+            <h2 id="self-preview-title" className="text-title font-semibold tracking-tight text-on-surface truncate">Sua tela ao vivo</h2>
+          </div>
+          <button
+            type="button"
+            onClick={requestClose}
+            aria-label="Fechar prévia"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-overlay/[0.06] cursor-pointer transition-colors duration-quick ease-out"
+          >
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+        {children}
       </div>
     </div>
   );

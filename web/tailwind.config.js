@@ -19,49 +19,52 @@ export default {
         'body-lg': ['Geist'],
       },
       colors: {
+        // Cores lidas de variáveis CSS (index.css, :root) para o app trocar de tema em tempo real.
+        // O valor é "R G B"; o `<alpha-value>` mantém bg-primary/10 e afins funcionando.
+        'overlay': 'rgb(var(--c-overlay) / <alpha-value>)', // véu de hover: branco no escuro, preto no claro
         // MD3 Surface hierarchy
-        'surface': '#111318',
-        'surface-dim': '#111318',
-        'surface-bright': '#37393f',
-        'surface-tint': '#4edea3',
-        'surface-variant': '#33353a',
-        'surface-container-lowest': '#0c0e13',
-        'surface-container-low': '#1a1b21',
-        'surface-container': '#1e2025',
-        'surface-container-high': '#282a2f',
-        'surface-container-highest': '#33353a',
-        'background': '#0c0e13',
+        'surface': 'rgb(var(--c-surface) / <alpha-value>)',
+        'surface-dim': 'rgb(var(--c-surface-dim) / <alpha-value>)',
+        'surface-bright': 'rgb(var(--c-surface-bright) / <alpha-value>)',
+        'surface-tint': 'rgb(var(--c-surface-tint) / <alpha-value>)',
+        'surface-variant': 'rgb(var(--c-surface-variant) / <alpha-value>)',
+        'surface-container-lowest': 'rgb(var(--c-surface-container-lowest) / <alpha-value>)',
+        'surface-container-low': 'rgb(var(--c-surface-container-low) / <alpha-value>)',
+        'surface-container': 'rgb(var(--c-surface-container) / <alpha-value>)',
+        'surface-container-high': 'rgb(var(--c-surface-container-high) / <alpha-value>)',
+        'surface-container-highest': 'rgb(var(--c-surface-container-highest) / <alpha-value>)',
+        'background': 'rgb(var(--c-background) / <alpha-value>)',
 
         // MD3 Primary
-        'primary': '#4edea3',
-        'primary-container': '#10b981',
-        'primary-fixed': '#6ffbbe',
-        'primary-fixed-dim': '#4edea3',
-        'on-primary': '#003824',
-        'on-primary-container': '#00422b',
-        'on-primary-fixed': '#002113',
-        'on-primary-fixed-variant': '#005236',
-        'inverse-primary': '#006c49',
+        'primary': 'rgb(var(--c-primary) / <alpha-value>)',
+        'primary-container': 'rgb(var(--c-primary-container) / <alpha-value>)',
+        'primary-fixed': 'rgb(var(--c-primary-fixed) / <alpha-value>)',
+        'primary-fixed-dim': 'rgb(var(--c-primary-fixed-dim) / <alpha-value>)',
+        'on-primary': 'rgb(var(--c-on-primary) / <alpha-value>)',
+        'on-primary-container': 'rgb(var(--c-on-primary-container) / <alpha-value>)',
+        'on-primary-fixed': 'rgb(var(--c-on-primary-fixed) / <alpha-value>)',
+        'on-primary-fixed-variant': 'rgb(var(--c-on-primary-fixed-variant) / <alpha-value>)',
+        'inverse-primary': 'rgb(var(--c-inverse-primary) / <alpha-value>)',
 
         // MD3 Secondary
-        'secondary': '#4fdbc8',
-        'secondary-container': '#04b4a2',
-        'secondary-fixed': '#71f8e4',
-        'secondary-fixed-dim': '#4fdbc8',
-        'on-secondary': '#003731',
-        'on-secondary-container': '#003f38',
-        'on-secondary-fixed': '#00201c',
-        'on-secondary-fixed-variant': '#005048',
+        'secondary': 'rgb(var(--c-secondary) / <alpha-value>)',
+        'secondary-container': 'rgb(var(--c-secondary-container) / <alpha-value>)',
+        'secondary-fixed': 'rgb(var(--c-secondary-fixed) / <alpha-value>)',
+        'secondary-fixed-dim': 'rgb(var(--c-secondary-fixed-dim) / <alpha-value>)',
+        'on-secondary': 'rgb(var(--c-on-secondary) / <alpha-value>)',
+        'on-secondary-container': 'rgb(var(--c-on-secondary-container) / <alpha-value>)',
+        'on-secondary-fixed': 'rgb(var(--c-on-secondary-fixed) / <alpha-value>)',
+        'on-secondary-fixed-variant': 'rgb(var(--c-on-secondary-fixed-variant) / <alpha-value>)',
 
         // MD3 Tertiary
-        'tertiary': '#ffb95f',
-        'tertiary-container': '#e29100',
-        'tertiary-fixed': '#ffddb8',
-        'tertiary-fixed-dim': '#ffb95f',
-        'on-tertiary': '#472a00',
-        'on-tertiary-container': '#523200',
-        'on-tertiary-fixed': '#2a1700',
-        'on-tertiary-fixed-variant': '#653e00',
+        'tertiary': 'rgb(var(--c-tertiary) / <alpha-value>)',
+        'tertiary-container': 'rgb(var(--c-tertiary-container) / <alpha-value>)',
+        'tertiary-fixed': 'rgb(var(--c-tertiary-fixed) / <alpha-value>)',
+        'tertiary-fixed-dim': 'rgb(var(--c-tertiary-fixed-dim) / <alpha-value>)',
+        'on-tertiary': 'rgb(var(--c-on-tertiary) / <alpha-value>)',
+        'on-tertiary-container': 'rgb(var(--c-on-tertiary-container) / <alpha-value>)',
+        'on-tertiary-fixed': 'rgb(var(--c-on-tertiary-fixed) / <alpha-value>)',
+        'on-tertiary-fixed-variant': 'rgb(var(--c-on-tertiary-fixed-variant) / <alpha-value>)',
 
         // MD3 Error
         'error': '#ffb4ab',
@@ -70,30 +73,30 @@ export default {
         'on-error-container': '#ffdad6',
 
         // MD3 Neutral / On-surface
-        'on-surface': '#e2e2e9',
-        'on-surface-variant': '#bbcabf',
-        'on-background': '#e2e2e9',
-        'inverse-surface': '#e2e2e9',
-        'inverse-on-surface': '#2e3036',
-        'outline': '#86948a',
-        'outline-variant': '#3c4a42',
+        'on-surface': 'rgb(var(--c-on-surface) / <alpha-value>)',
+        'on-surface-variant': 'rgb(var(--c-on-surface-variant) / <alpha-value>)',
+        'on-background': 'rgb(var(--c-on-background) / <alpha-value>)',
+        'inverse-surface': 'rgb(var(--c-inverse-surface) / <alpha-value>)',
+        'inverse-on-surface': 'rgb(var(--c-inverse-on-surface) / <alpha-value>)',
+        'outline': 'rgb(var(--c-outline) / <alpha-value>)',
+        'outline-variant': 'rgb(var(--c-outline-variant) / <alpha-value>)',
 
         // ── Papéis (use estes nos componentes) ──
-        'line': '#272a37',          // borda padrão de painel, cartão e campo
-        'line-soft': '#1f222e',     // divisória entre linhas/seções
-        'line-strong': '#333842',   // borda no hover
-        'subtle': '#94a3b8',        // texto de apoio legível (7:1 no fundo escuro)
-        'placeholder': '#64748b',   // só placeholder
-        'primary-container-hover': '#34d399', // hover do botão principal (texto escuro)
+        'line': 'rgb(var(--c-line) / <alpha-value>)',          // borda padrão de painel, cartão e campo
+        'line-soft': 'rgb(var(--c-line-soft) / <alpha-value>)',     // divisória entre linhas/seções
+        'line-strong': 'rgb(var(--c-line-strong) / <alpha-value>)',   // borda no hover
+        'subtle': 'rgb(var(--c-subtle) / <alpha-value>)',        // texto de apoio legível (7:1 no fundo escuro)
+        'placeholder': 'rgb(var(--c-placeholder) / <alpha-value>)',   // só placeholder
+        'primary-container-hover': 'rgb(var(--c-primary-container-hover) / <alpha-value>)', // hover do botão principal (texto escuro)
         'live': '#e11d48',          // AO VIVO (texto branco 4,7:1)
 
         // Legacy Home screen surface tokens
-        'surface-base': '#0c0e13',
-        'surface-lowest': '#0a0c10',
-        'surface-card': '#141620',
-        'surface-card-hover': '#1a1d2b',
-        'surface-input': '#10121a',
-        'surface-border': '#1e2235',
+        'surface-base': 'rgb(var(--c-surface-base) / <alpha-value>)',
+        'surface-lowest': 'rgb(var(--c-surface-lowest) / <alpha-value>)',
+        'surface-card': 'rgb(var(--c-surface-card) / <alpha-value>)',
+        'surface-card-hover': 'rgb(var(--c-surface-card-hover) / <alpha-value>)',
+        'surface-input': 'rgb(var(--c-surface-input) / <alpha-value>)',
+        'surface-border': 'rgb(var(--c-surface-border) / <alpha-value>)',
 
         // Legacy compat (for Home screen)
         'brand': {
@@ -149,12 +152,24 @@ export default {
       },
       keyframes: {
         'fade-in': { from: { opacity: '0' }, to: { opacity: '1' } },
-        'pop-in': { from: { opacity: '0', transform: 'scale(0.98) translateY(4px)' }, to: { opacity: '1', transform: 'none' } },
+        'pop-in': {
+          '0%': { opacity: '0', transform: 'scale(0.94) translateY(14px)' },
+          '60%': { opacity: '1' },
+          '100%': { opacity: '1', transform: 'none' },
+        },
+        'pop-out': { from: { opacity: '1', transform: 'none' }, to: { opacity: '0', transform: 'scale(0.96) translateY(8px)' } },
+        'fade-out': { from: { opacity: '1' }, to: { opacity: '0' } },
+        'rise-in': { from: { opacity: '0', transform: 'translateY(8px)' }, to: { opacity: '1', transform: 'none' } },
+        'select-pop': { '0%': { transform: 'scale(0.96)' }, '55%': { transform: 'scale(1.025)' }, '100%': { transform: 'scale(1)' } },
         'slide-in-right': { from: { opacity: '0', transform: 'translateX(16px)' }, to: { opacity: '1', transform: 'none' } },
       },
       animation: {
         'fade-in': 'fade-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
-        'pop-in': 'pop-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
+        'pop-in': 'pop-in 380ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'pop-out': 'pop-out 180ms cubic-bezier(0.4, 0, 1, 1) both',
+        'fade-out': 'fade-out 180ms cubic-bezier(0.4, 0, 1, 1) both',
+        'rise-in': 'rise-in 280ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'select-pop': 'select-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both',
         'slide-in-right': 'slide-in-right 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
       },
     },

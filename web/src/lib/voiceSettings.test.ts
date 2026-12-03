@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  DEFAULT_PTT_KEYBIND,
   DEFAULT_VOICE_SETTINGS,
+  applyCamAdjust,
+  readCamCapabilities,
+  videoConstraintsForDevice,
   formatPttKeybind,
   mouseButtonToPttCode,
   normalizeVoiceSettings,
@@ -30,4 +34,48 @@ test('voicePercentToGain vai de 0 a 2', () => {
   assert.equal(voicePercentToGain(0), 0);
   assert.equal(voicePercentToGain(100), 1);
   assert.equal(voicePercentToGain(500), 2);
+});
+
+test('câmera: padrão, normalização e restrições de resolução e quadros', () => {
+  const d = normalizeVoiceSettings({});
+  assert.equal(d.camResolution, '360p');
+  assert.equal(d.camFps, 30);
+  assert.equal(d.camMirror, true);
+  assert.deepEqual(d.camAdjust, {});
+
+  const bad = normalizeVoiceSettings({ camResolution: '4k' as never, camFps: 60 as never, camAdjust: { zoom: Number.NaN, brightness: 5, autoFocus: 'x' } as never });
+  assert.equal(bad.camResolution, '360p');
+  assert.equal(bad.camFps, 30);
+  assert.deepEqual(bad.camAdjust, { brightness: 5 });
+
+  const c = videoConstraintsForDevice('abc', { camResolution: '1080p', camFps: 15 });
+  assert.deepEqual(c.width, { ideal: 1920 });
+  assert.deepEqual(c.height, { ideal: 1080 });
+  assert.deepEqual(c.frameRate, { ideal: 15, max: 15 });
+  assert.deepEqual(c.deviceId, { exact: 'abc' });
+});
+
+test('câmera: só expõe e aplica o que a câmera suporta', async () => {
+  const applied: unknown[] = [];
+  const track = {
+    getCapabilities: () => ({ brightness: { min: 0, max: 255, step: 1 }, zoom: { min: 1, max: 3, step: 0.1 }, focusMode: ['continuous', 'manual'] }),
+    applyConstraints: async (c: unknown) => { applied.push(c); },
+  } as unknown as MediaStreamTrack;
+  const caps = readCamCapabilities(track);
+  assert.ok(caps.brightness && caps.zoom && caps.focus);
+  assert.equal(caps.contrast, undefined);
+  await applyCamAdjust(track, { brightness: 999, contrast: 10, zoom: 2, autoFocus: false });
+  assert.deepEqual(applied, [
+    { advanced: [{ brightness: 255 }] },
+    { advanced: [{ zoom: 2 }] },
+    { advanced: [{ focusMode: 'manual' }] },
+  ]);
+  assert.deepEqual(readCamCapabilities(null), {});
+});
+
+test('atalho do PTT: padrão F8 e volta ao padrão quando vazio', () => {
+  assert.equal(DEFAULT_PTT_KEYBIND, 'F8');
+  assert.equal(DEFAULT_VOICE_SETTINGS.pttKeybind, 'F8');
+  assert.equal(normalizeVoiceSettings({ pttKeybind: '' }).pttKeybind, 'F8');
+  assert.equal(normalizeVoiceSettings({ pttKeybind: 'KeyV' }).pttKeybind, 'KeyV');
 });

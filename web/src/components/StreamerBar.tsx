@@ -118,9 +118,9 @@ export default function StreamerBar({
                       disabled={busy}
                       aria-label={`Trocar conteúdo: ${option.label}`}
                       aria-pressed={active}
-                      className={`w-full py-3 px-2 rounded-xl text-center transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+                      className={`w-full py-3 px-2 rounded-xl text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
  active
- ? 'bg-primary/10 border-2 border-primary text-primary font-semibold '
+ ? 'bg-primary/10 border-2 border-primary text-primary font-semibold animate-select-pop'
  : 'bg-surface-container border border-transparent text-on-surface hover:border-outline-variant'
  }`}
                     >
@@ -189,10 +189,10 @@ export default function StreamerBar({
                     onClick={() => { if (!locked) onSelectFrameRate(item.value); }}
                     disabled={busy || locked}
                     aria-label={`Taxa de quadros ${item.label}`}
-                    className={`flex w-full flex-col items-center justify-center py-3 px-2 rounded-xl text-center transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+                    className={`flex w-full flex-col items-center justify-center py-3 px-2 rounded-xl text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
  active
- ? 'bg-primary/10 border-2 border-primary '
- : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ ? 'bg-primary/10 border-2 border-primary animate-select-pop'
+ : 'bg-surface-container border-2 border-transparent hover:border-outline-variant'
  }`}
                   >
                     <span className={`font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>

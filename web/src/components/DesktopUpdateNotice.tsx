@@ -37,7 +37,7 @@ export default function DesktopUpdateNotice({
         </p>
         {installing && (
           <div className="mt-4">
-            <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
+            <div className="h-1.5 overflow-hidden rounded-full bg-overlay/10">
               <div
                 className="h-full rounded-full bg-primary transition-[width]"
                 style={{ width: percent === null ? '40%' : `${percent}%` }}

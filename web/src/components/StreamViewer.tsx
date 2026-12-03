@@ -685,7 +685,7 @@ export default function StreamViewer({
       }}
       onDoubleClick={onStageDoubleClick}
       aria-label="Player da live assistida"
-      className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden transition-opacity duration-fast ease-out ${
+      className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60 transition-opacity duration-fast ease-out ${
  crtState === 'turning-on' ? 'animate-fade-in' : ''
  } ${crtState === 'turning-off' ? 'opacity-0' : 'opacity-100'}`}
     >

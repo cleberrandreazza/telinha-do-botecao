@@ -10,6 +10,8 @@ export interface PeerInfo {
   /** Live que este peer está assistindo (espectador), quando conhecida. */
   watchingSharerId?: string | null;
   micMuted?: boolean;
+  /** Áudio da sala desligado (fone mutado): ele não está ouvindo ninguém. */
+  deafened?: boolean;
   camOn?: boolean;
   speaking?: boolean;
 }
@@ -115,7 +117,7 @@ export type ClientMessage =
   | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
   | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
-  | { type: 'comms-state'; micMuted?: boolean; camOn?: boolean; speaking?: boolean }
+  | { type: 'comms-state'; micMuted?: boolean; deafened?: boolean; camOn?: boolean; speaking?: boolean }
   | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'heartbeat' }
   | ({ type: 'peer-telemetry' } & PeerTelemetryReport)
@@ -139,7 +141,7 @@ export type ServerMessage =
   | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
   /** `linkRole` propagado pelo servidor; ausente significa "sem papel definido". */
   | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; to?: string; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
-  | { type: 'peer-comms-state'; peerId: string; micMuted: boolean; camOn: boolean; speaking: boolean }
+  | { type: 'peer-comms-state'; peerId: string; micMuted: boolean; deafened?: boolean; camOn: boolean; speaking: boolean }
   | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
   | { type: 'chat-history'; messages: ChatMessage[] }

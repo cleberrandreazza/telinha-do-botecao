@@ -15,7 +15,7 @@ export type ButtonSize = 'sm' | 'md' | 'lg';
 const VARIANT: Record<ButtonVariant, string> = {
   primary: 'bg-primary-container text-on-primary hover:bg-primary-container-hover',
   secondary: 'bg-surface-container-high text-on-surface border border-line hover:border-line-strong hover:bg-surface-container-highest',
-  ghost: 'bg-transparent text-on-surface-variant hover:text-on-surface hover:bg-white/[0.06]',
+  ghost: 'bg-transparent text-on-surface-variant hover:text-on-surface hover:bg-overlay/[0.06]',
   danger: 'bg-red-500/15 text-red-300 hover:bg-red-600 hover:text-white',
 };
 

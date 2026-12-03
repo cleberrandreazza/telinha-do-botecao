@@ -67,7 +67,7 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
         <button
           type="button"
           onClick={dismissOrClear}
-          className="w-7 h-7 shrink-0 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-white/5 cursor-pointer"
+          className="w-7 h-7 shrink-0 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-overlay/5 cursor-pointer"
           aria-label={query.trim() ? 'Limpar busca' : 'Fechar'}
         >
           <Icon name="close" size={18} />
@@ -92,7 +92,7 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
             type="button"
             disabled={busy}
             onClick={() => onPickUrl(hit.url)}
-            className="w-full h-full rounded-lg overflow-hidden border border-white/10 hover:border-primary/60 bg-black/40 block cursor-pointer disabled:opacity-40 focus:border-primary/60"
+            className="w-full h-full rounded-lg overflow-hidden border border-overlay/10 hover:border-primary/60 bg-black/40 block cursor-pointer disabled:opacity-40 focus:border-primary/60"
           >
             <img src={hit.previewUrl} alt="" className="w-full h-full object-cover block" loading="lazy" />
           </button>
@@ -102,7 +102,7 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
         type="button"
         disabled={busy}
         onClick={onPickFile}
-        className="shrink-0 m-2 py-2 rounded-lg border border-line text-label font-semibold text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer"
+        className="shrink-0 m-2 py-2 rounded-lg border border-line text-label font-semibold text-on-surface hover:bg-overlay/[0.06] disabled:opacity-40 cursor-pointer"
       >
         Escolher arquivo .gif…
       </button>

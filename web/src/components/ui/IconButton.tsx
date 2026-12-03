@@ -14,7 +14,7 @@ export type IconButtonVariant = 'ghost' | 'surface' | 'active' | 'off' | 'danger
 export type IconButtonSize = 'sm' | 'md' | 'lg';
 
 const VARIANT: Record<IconButtonVariant, string> = {
-  ghost: 'bg-transparent text-on-surface-variant hover:text-on-surface hover:bg-white/[0.06]',
+  ghost: 'bg-transparent text-on-surface-variant hover:text-on-surface hover:bg-overlay/[0.06]',
   surface: 'bg-surface-container-high text-on-surface hover:bg-surface-container-highest',
   active: 'bg-primary-container text-on-primary hover:bg-primary-container-hover',
   off: 'bg-red-500/15 text-red-300 hover:bg-red-500/25 ring-1 ring-inset ring-red-400/30',

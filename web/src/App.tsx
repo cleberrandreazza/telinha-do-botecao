@@ -27,7 +27,9 @@ import type {
 } from './lib/types';
 import { sanitizeChatText, isOwnMessage } from './lib/chat';
 import { triggerBlobDownload } from './lib/chatFileProtocol';
-import { installAudioUnlock, playSound, setSoundsEnabled } from './lib/sounds';
+import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled } from './lib/sounds';
+import type { SectionId } from './lib/settingsIndex';
+import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
 import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
 import { startLocalStreamPreview } from './lib/streamPreview';
@@ -283,6 +285,7 @@ export default function App() {
   const [isSharing, setIsSharing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showProfileSettings, setShowProfileSettings] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SectionId>('profile');
   const [showDesktopPrompt, setShowDesktopPrompt] = useState(false);
   const [webQualityLimited, setWebQualityLimited] = useState(false);
   const webQualityLimitedRef = useRef(false);
@@ -369,6 +372,7 @@ export default function App() {
    */
   const connectPromiseRef = useRef<Promise<SignalingClient> | null>(null);
   const signalEpochRef = useRef(0);
+  const [signalLatency, setSignalLatency] = useState<number | null>(null);
   const homeRetryRef = useRef<number | null>(null);
   const homeMountedRef = useRef(true);
   const connectHomeRef = useRef<() => void>(() => {});
@@ -596,6 +600,7 @@ export default function App() {
           isSharing: peer.isSharing === true,
           isDesktop: peer.isDesktop === true,
           micMuted: peer.micMuted !== false,
+          deafened: peer.deafened === true,
           camOn: peer.camOn === true,
           speaking: peer.speaking === true,
           watchingSharerId: peer.watchingSharerId ?? null,
@@ -660,6 +665,7 @@ export default function App() {
           isSharing: msg.peer.isSharing === true,
           isDesktop: msg.peer.isDesktop === true,
           micMuted: msg.peer.micMuted !== false,
+          deafened: msg.peer.deafened === true,
           camOn: msg.peer.camOn === true,
           speaking: msg.peer.speaking === true,
           watchingSharerId: msg.peer.watchingSharerId ?? null,
@@ -681,12 +687,14 @@ export default function App() {
         peersRef.current = peersRef.current.map((p) => (p.id === msg.peerId ? {
           ...p,
           micMuted: msg.micMuted,
+          deafened: msg.deafened === true,
           camOn: msg.camOn,
           speaking: msg.speaking,
         } : p));
         setPeers((prev) => prev.map((p) => (p.id === msg.peerId ? {
           ...p,
           micMuted: msg.micMuted,
+          deafened: msg.deafened === true,
           camOn: msg.camOn,
           speaking: msg.speaking,
         } : p)));
@@ -908,6 +916,7 @@ export default function App() {
     const epoch = signalEpochRef.current;
     const pending = (async (): Promise<SignalingClient> => {
       const signal = new SignalingClient(getSignalingUrl());
+      signal.onLatency(setSignalLatency);
 
       // Setup WebRTC manager
       const rtc = new WebRTCManager(signal, handleNewStream, handleStreamEnd);
@@ -1072,6 +1081,7 @@ export default function App() {
     void commsRevision;
     return rtcRef.current?.getRoomCommsSnapshot() ?? {
       micMuted: true,
+      deafened: false,
       camOn: false,
       speaking: false,
       pttEnabled: false,
@@ -1096,12 +1106,14 @@ export default function App() {
       peersRef.current = peersRef.current.map((p) => (p.id === id ? {
         ...p,
         micMuted: snap.micMuted,
+        deafened: snap.deafened,
         camOn: snap.camOn,
         speaking: snap.speaking,
       } : p));
       setPeers((prev) => prev.map((p) => (p.id === id ? {
         ...p,
         micMuted: snap.micMuted,
+        deafened: snap.deafened,
         camOn: snap.camOn,
         speaking: snap.speaking,
       } : p)));
@@ -1817,7 +1829,9 @@ export default function App() {
   // Configurações (M11) decide se eles tocam: desligado é desligado desde já.
   useEffect(() => {
     installAudioUnlock();
-    setSoundsEnabled(loadSettings().eventSounds);
+    const saved = loadSettings();
+    setSoundsEnabled(saved.eventSounds);
+    setSoundVolumes(saved.soundVolumes);
   }, []);
 
   // O aviso de limite some sozinho: ele é informativo, não bloqueia a sala.
@@ -1969,6 +1983,20 @@ export default function App() {
       if (discordSessionRef.current) window.localStorage.setItem(DISCORD_SESSION_KEY, discordSessionRef.current);
     } catch { /* storage indisponível */ }
     setDiscordEntry(params.get('source') === 'discord');
+    // Retorno do login avulso no navegador: troca o código pela sessão e reabre as Configurações.
+    const accountCode = params.get('source') === 'discord-account' ? params.get('discord_code') : null;
+    if (accountCode) {
+      params.delete('source');
+      params.delete('discord_code');
+      window.history.replaceState(null, '', `${window.location.pathname}${params.toString() ? `?${params}` : ''}${window.location.hash}`);
+      void completeDiscordLogin(accountCode)
+        .then(() => {
+          discordSessionRef.current = readDiscordSessionToken();
+          setSettingsInitialTab('integrations');
+          setShowProfileSettings(true);
+        })
+        .catch((cause) => setError(cause instanceof Error ? cause.message : 'Não foi possível conectar o Discord.'));
+    }
     const link = roomCodeFromLocation(window.location.pathname, window.location.search);
     if (params.has('discord_code')) {
       params.delete('discord_code');
@@ -2041,9 +2069,32 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const finishDiscordAccountLogin = async (discordCode: string) => {
+    try {
+      await completeDiscordLogin(discordCode);
+      discordSessionRef.current = readDiscordSessionToken();
+      setSettingsInitialTab('integrations');
+      setShowProfileSettings(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível conectar o Discord.');
+    }
+  };
+
+  // Conectar ou desconectar nas Configurações: o App relê a sessão para os próximos convites.
+  useEffect(() => {
+    const onAccount = () => { discordSessionRef.current = readDiscordSessionToken(); };
+    window.addEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
+    return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
+  }, []);
+
   const joinLinkRef = useRef<(code: string, ticket?: string | null, discordCode?: string | null) => void>(() => {});
   const lastDesktopJoin = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   joinLinkRef.current = (code: string, ticket?: string | null, discordCode?: string | null) => {
+    if (code === DISCORD_ACCOUNT_ROOM) {
+      // Retorno do "Conectar Discord" das Configurações: só guarda a sessão, não entra em sala.
+      if (discordCode) void finishDiscordAccountLogin(discordCode);
+      return;
+    }
     const key = `${code}:${ticket ?? ''}:${discordCode ?? ''}`;
     const now = Date.now();
     if (lastDesktopJoin.current.key === key && now - lastDesktopJoin.current.at < 2000) return;
@@ -2437,7 +2488,9 @@ export default function App() {
             setNativeStream(enabled);
             setNativeStreamOn(enabled);
           }}
-          onOpenProfileSettings={() => setShowProfileSettings(true)}
+          onOpenProfileSettings={(tab) => { setSettingsInitialTab(tab ?? 'profile'); setShowProfileSettings(true); }}
+          onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
+          latencyMs={signalLatency}
           roomComms={roomCommsSnapshot}
           onToggleCommsMic={() => { rtcRef.current?.toggleRoomMic(); }}
           onToggleCommsCam={() => { rtcRef.current?.toggleRoomCam(); }}
@@ -2471,7 +2524,8 @@ export default function App() {
       {showProfileSettings && (
         <SettingsModal
           nickname={nickname}
-          onClose={() => setShowProfileSettings(false)}
+          initialTab={settingsInitialTab}
+          onClose={() => { setShowProfileSettings(false); setSettingsInitialTab('profile'); }}
           onSave={handleProfileSettingsSave}
           showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}

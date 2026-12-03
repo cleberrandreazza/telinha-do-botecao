@@ -89,14 +89,14 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
         role="dialog"
         aria-modal="true"
         aria-labelledby="desktop-source-title"
-        className="flex w-full max-w-4xl max-h-[min(760px,92vh)] flex-col overflow-hidden rounded-xl border border-white/10 bg-background shadow-modal"
+        className="flex w-full max-w-4xl max-h-[min(760px,92vh)] flex-col overflow-hidden rounded-xl border border-overlay/10 bg-background shadow-modal"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+        <div className="flex items-center justify-between gap-3 border-b border-overlay/10 px-4 py-3">
           <div>
             <h2 id="desktop-source-title" className="font-sans text-callout font-semibold text-white">
               Compartilhar tela
             </h2>
-            <p className="font-body text-label text-white/50">
+            <p className="font-body text-label text-overlay/50">
               {nativeBeta
                 ? 'Transmissão nativa. Uma janela leva só o som daquele programa; uma tela leva o som do Windows.'
                 : 'Escolha uma janela ou uma tela do computador'}
@@ -105,13 +105,13 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg px-2 py-1 text-body text-white/70 hover:bg-white/10 hover:text-white"
+            className="rounded-lg px-2 py-1 text-body text-overlay/70 hover:bg-overlay/10 hover:text-white"
           >
             Fechar
           </button>
         </div>
 
-        <div className="flex items-center gap-2 border-b border-white/10 bg-surface-container-low px-4 py-2">
+        <div className="flex items-center gap-2 border-b border-overlay/10 bg-surface-container-low px-4 py-2">
           <div className="flex rounded-lg bg-black/30 p-1">
             <TabButton active={tab === 'window'} onClick={() => { setTab('window'); setSelectedId(null); }}>
               Aplicativos
@@ -124,7 +124,7 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
             type="button"
             onClick={() => void refresh()}
             disabled={loading || starting}
-            className="ml-auto rounded-lg border border-white/10 px-3 py-2 text-label font-medium text-white/80 hover:bg-white/10 disabled:opacity-40"
+            className="ml-auto rounded-lg border border-overlay/10 px-3 py-2 text-label font-medium text-overlay/80 hover:bg-overlay/10 disabled:opacity-40"
           >
             {loading ? 'Atualizando…' : 'Atualizar'}
           </button>
@@ -137,9 +137,9 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
             </p>
           )}
           {loading && visible.length === 0 ? (
-            <p className="py-16 text-center text-body text-white/50">Buscando miniaturas…</p>
+            <p className="py-16 text-center text-body text-overlay/50">Buscando miniaturas…</p>
           ) : visible.length === 0 ? (
-            <p className="py-16 text-center text-body text-white/50">
+            <p className="py-16 text-center text-body text-overlay/50">
               {tab === 'window' ? 'Nenhuma janela visível.' : 'Nenhuma tela encontrada.'}
             </p>
           ) : (
@@ -157,19 +157,19 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
                     }}
                     aria-pressed={active}
                     className={`overflow-hidden rounded-lg text-left transition ${
- active ? 'ring-2 ring-primary-container' : 'ring-1 ring-white/10 hover:ring-white/30'
+ active ? 'ring-2 ring-primary-container' : 'ring-1 ring-overlay/10 hover:ring-overlay/30'
  }`}
                   >
                     <div className="aspect-video bg-black">
                       {source.thumbnail ? (
                         <img src={source.thumbnail} alt="" className="h-full w-full object-contain" />
                       ) : (
-                        <div className="flex h-full items-center justify-center text-label text-white/40">Sem miniatura</div>
+                        <div className="flex h-full items-center justify-center text-label text-overlay/40">Sem miniatura</div>
                       )}
                     </div>
                     <div className="bg-background px-3 py-2">
                       <div className="truncate text-body font-medium text-white">{label}</div>
-                      <div className="truncate text-caption text-white/45">
+                      <div className="truncate text-caption text-overlay/45">
                         {source.title !== label ? `${source.title} · ` : ''}
                         {source.width}x{source.height}
                       </div>
@@ -181,7 +181,7 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 border-t border-white/10 bg-background px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3 border-t border-overlay/10 bg-background px-4 py-3">
           {nativeBeta ? (
             <Segmented
               label="FPS"
@@ -209,7 +209,7 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
               />
             </>
           )}
-          <label className="flex items-center gap-2 text-body text-white/80">
+          <label className="flex items-center gap-2 text-body text-overlay/80">
             <input
               type="checkbox"
               checked={captureAudio}
@@ -238,7 +238,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
       type="button"
       onClick={onClick}
       className={`rounded-lg px-3 py-2 text-body font-medium ${
- active ? 'bg-primary-container text-on-primary' : 'text-white/70 hover:text-white'
+ active ? 'bg-primary-container text-on-primary' : 'text-overlay/70 hover:text-white'
  }`}
     >
       {children}
@@ -259,7 +259,7 @@ function Segmented<T extends string>({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="text-caption font-semibold uppercase tracking-wider text-white/45">{label}</span>
+      <span className="text-caption font-semibold uppercase tracking-wider text-overlay/45">{label}</span>
       <div className="flex rounded-lg bg-surface-container-low p-0.5">
         {options.map((option) => (
           <button
@@ -267,7 +267,7 @@ function Segmented<T extends string>({
             type="button"
             onClick={() => onChange(option.value)}
             className={`rounded-lg px-3 py-1 text-label font-medium ${
- value === option.value ? 'bg-primary-container text-on-primary' : 'text-white/70 hover:text-white'
+ value === option.value ? 'bg-primary-container text-on-primary' : 'text-overlay/70 hover:text-white'
  }`}
           >
             {option.label}

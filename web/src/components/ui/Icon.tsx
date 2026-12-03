@@ -1,6 +1,6 @@
 import {
-  Activity, AppWindow, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Clapperboard,
-  CloudOff, Copy, Download, Eye, FileUp, IdCard, Image, ImagePlay, Info, LayoutGrid, Link, LogIn, LogOut,
+  Activity, AppWindow, ArrowLeft, ChevronRight, Search, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Clapperboard,
+  CloudOff, Copy, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, IdCard, Image, ImagePlay, Info, LayoutGrid, Link, Lock, LogIn, LogOut,
   Maximize, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog,
   PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, PictureInPicture2, Play, Plus, RefreshCw,
   ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SlidersHorizontal, TriangleAlert, Video, VideoOff, Volume,
@@ -27,6 +27,9 @@ const ICONS: Record<string, LucideIcon> = {
   dock_to_left: PanelLeftClose,
   dock_to_right: PanelRightClose,
   download: Download,
+  arrow_back: ArrowLeft,
+  chevron_right: ChevronRight,
+  search: Search,
   expand_less: ChevronUp,
   expand_more: ChevronDown,
   forum: MessagesSquare,
@@ -37,6 +40,7 @@ const ICONS: Record<string, LucideIcon> = {
   image: Image,
   info: Info,
   link: Link,
+  lock: Lock,
   login: LogIn,
   logout: LogOut,
   mic: Mic,
@@ -67,6 +71,13 @@ const ICONS: Record<string, LucideIcon> = {
   volume_off: VolumeX,
   volume_up: Volume2,
   warning: TriangleAlert,
+  more_horiz: Ellipsis,
+  headset: Headphones,
+  headset_off: HeadphoneOff,
+  signal: Signal,
+  phone_off: PhoneOff,
+  panel_left_open: PanelLeftOpen,
+  panel_right_open: PanelRightOpen,
 };
 
 export type IconName = keyof typeof ICONS;

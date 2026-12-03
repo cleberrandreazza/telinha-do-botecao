@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_PTT_KEYBIND,
+  applyCamAdjust,
+  CAM_RESOLUTIONS,
   formatPttKeybind,
+  readCamCapabilities,
+  type CamAdjust,
+  type CamCapabilities,
+  type CamFps,
+  type CamRange,
+  type CamResolution,
   mediaConstraintsForProfile,
   mouseButtonToPttCode,
   type VoiceSettings,
@@ -12,9 +21,14 @@ import { isTauriDesktop } from '../lib/utils';
 import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
 
 import Icon from './ui/Icon';
+import Button from './ui/Button';
+import MicMeter, { levelFromRms, meterStatus } from './MicMeter';
+import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 interface VoiceSettingsTabProps {
   settings: VoiceSettings;
   onChange: (next: VoiceSettings) => void;
+  /** 'voice' = microfone, saída, PTT; 'video' = webcam; 'all' = tudo junto. */
+  part?: 'voice' | 'video' | 'all';
 }
 
 function PercentSlider({
@@ -56,6 +70,149 @@ function deviceLabel(id: string, devices: MediaDeviceInfo[]): string {
   const found = devices.find((d) => d.deviceId === id);
   if (found?.label) return found.label;
   return `Dispositivo ${id.slice(0, 6)}`;
+}
+
+/** Texto de erro de getUserMedia, em português claro. */
+function mediaErrorText(cause: unknown, kind: 'mic' | 'cam'): string {
+  const name = cause instanceof DOMException || cause instanceof Error ? cause.name : '';
+  const thing = kind === 'mic' ? 'microfone' : 'câmera';
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return `Sem permissão para usar o ${thing}. Libere o acesso nas permissões do app ou do navegador e tente de novo.`;
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+    return kind === 'mic'
+      ? 'Nenhum microfone encontrado. Conecte um ou escolha outro dispositivo acima.'
+      : 'Nenhuma câmera encontrada. Conecte uma ou escolha outro dispositivo acima.';
+  }
+  if (name === 'NotReadableError' || name === 'AbortError') {
+    return `O ${thing} está em uso por outro programa. Feche-o e tente de novo.`;
+  }
+  return `Não foi possível acessar o ${thing}.`;
+}
+
+/** Cabeçalho comum dos cards de teste: ícone e título à esquerda, ao vivo e Testar/Parar à direita. */
+function SegmentedRow<T extends string | number>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-body text-on-surface">{label}</span>
+      <div role="radiogroup" aria-label={label} className="flex gap-1 p-0.5 rounded-lg bg-surface-container-high">
+        {options.map((opt) => {
+          const active = opt.value === value;
+          return (
+            <button
+              key={String(opt.value)}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => onChange(opt.value)}
+              className={`h-7 min-w-[52px] px-2.5 rounded-md text-label font-semibold cursor-pointer transition-[background-color,color] duration-quick ease-out ${
+                active ? 'bg-primary-container text-on-primary' : 'text-on-surface-variant hover:text-on-surface'
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function CamSlider({
+  label,
+  range,
+  value,
+  onChange,
+}: {
+  label: string;
+  range: CamRange;
+  value: number;
+  onChange: (v: number) => void;
+}) {
+  const id = `cam-${label}`;
+  const pct = Math.round(((value - range.min) / (range.max - range.min)) * 100);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex justify-between items-center">
+        <label htmlFor={id} className="text-body text-on-surface">{label}</label>
+        <span className="text-caption font-label-mono text-on-surface-variant">{pct}%</span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={range.min}
+        max={range.max}
+        step={range.step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
+        style={{ background: volumeSliderTrackStyle(pct / 100, 1) }}
+      />
+    </div>
+  );
+}
+
+function TestCardHeader({
+  icon,
+  title,
+  live,
+  busy,
+  onToggle,
+}: {
+  icon: string;
+  title: string;
+  live: boolean;
+  busy: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 min-h-9">
+      <div className="flex items-center gap-2 min-w-0 text-body font-medium text-on-surface">
+        <Icon name={icon} size={18} className="text-primary" />
+        <span className="truncate">{title}</span>
+      </div>
+      <div className="flex items-center gap-3 shrink-0">
+        {live && (
+          <span className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-red-300">
+            <span className="relative flex h-2 w-2" aria-hidden>
+              <span className="absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-60 animate-ping motion-reduce:animate-none" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-red-400" />
+            </span>
+            Ao vivo
+          </span>
+        )}
+        <Button
+          size="sm"
+          variant={live ? 'danger' : 'secondary'}
+          icon={live ? 'stop_circle' : 'play_arrow'}
+          loading={busy}
+          onClick={onToggle}
+          className="min-w-[88px]"
+        >
+          {live ? 'Parar' : 'Testar'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function TestError({ text }: { text: string }) {
+  return (
+    <p role="alert" className="flex items-start gap-2 text-label leading-snug text-red-300">
+      <Icon name="warning" size={14} className="mt-0.5" />
+      <span>{text}</span>
+    </p>
+  );
 }
 
 function DevicePicker({
@@ -168,19 +325,17 @@ function ToggleRow({
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`shrink-0 w-11 h-6 rounded-full transition-colors relative cursor-pointer ${
- checked ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
- }`}
+        className={switchTrackClass(checked)}
       >
-        <span
-          className={`absolute top-0.5 w-5 h-5 rounded-full transition ${checked ? 'left-[22px] bg-on-primary' : 'left-0.5 bg-outline'}`}
-        />
+        <span className={switchKnobClass(checked)} />
       </button>
     </div>
   );
 }
 
-export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTabProps) {
+export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: VoiceSettingsTabProps) {
+  const showVoice = part !== 'video';
+  const showVideo = part !== 'voice';
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
@@ -188,6 +343,12 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
   const [micTesting, setMicTesting] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [camPreview, setCamPreview] = useState(false);
+  const [micBusy, setMicBusy] = useState(false);
+  const [camBusy, setCamBusy] = useState(false);
+  const [camCaps, setCamCaps] = useState<CamCapabilities>({});
+  const [camCurrent, setCamCurrent] = useState<{ brightness?: number; contrast?: number; zoom?: number; focusMode?: string }>({});
+  const [micError, setMicError] = useState<string | null>(null);
+  const [camError, setCamError] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const testStreamRef = useRef<MediaStream | null>(null);
   const testCtxRef = useRef<AudioContext | null>(null);
@@ -218,6 +379,11 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      // Esc cancela e mantém o atalho atual.
+      if (e.code === 'Escape') {
+        setRecordingKey(false);
+        return;
+      }
       onChange({ ...settings, pttKeybind: e.code });
       setRecordingKey(false);
     };
@@ -261,22 +427,48 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
     void videoPreviewRef.current.play().catch(() => undefined);
   }, [camPreview]);
 
-  const runCamPreview = async () => {
-    if (camPreview) {
+  const runCamPreview = async (restart = false) => {
+    if (camPreview && !restart) {
       stopCamPreview();
       return;
     }
+    if (restart) stopCamPreview();
+    setCamError(null);
+    setCamBusy(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: videoConstraintsForDevice(settings.videoDeviceId),
+        video: videoConstraintsForDevice(settings.videoDeviceId, settings),
         audio: false,
       });
       await refreshDevices();
+      const track = stream.getVideoTracks()[0];
+      await applyCamAdjust(track, settings.camAdjust);
+      setCamCaps(readCamCapabilities(track));
+      setCamCurrent(track?.getSettings() as typeof camCurrent ?? {});
       camStreamRef.current = stream;
       setCamPreview(true);
-    } catch {
+    } catch (cause) {
       stopCamPreview();
+      setCamError(mediaErrorText(cause, 'cam'));
+    } finally {
+      setCamBusy(false);
     }
+  };
+
+  // Trocar resolução ou quadros com a prévia ligada reabre a câmera já com o novo valor.
+  const camQualityKey = `${settings.camResolution}/${settings.camFps}`;
+  const camQualityRef = useRef(camQualityKey);
+  useEffect(() => {
+    if (camQualityRef.current === camQualityKey) return;
+    camQualityRef.current = camQualityKey;
+    if (camStreamRef.current) void runCamPreview(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [camQualityKey]);
+
+  const setCamAdjust = (patch: Partial<CamAdjust>) => {
+    const camAdjust = { ...settings.camAdjust, ...patch };
+    onChange({ ...settings, camAdjust });
+    void applyCamAdjust(camStreamRef.current?.getVideoTracks()[0], patch);
   };
 
   useEffect(() => () => {
@@ -289,50 +481,64 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
       stopMicTest();
       return;
     }
+    setMicError(null);
+    setMicBusy(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: mediaConstraintsForProfile(settings, settings.inputDeviceId),
       });
       await refreshDevices();
-      const ctx = new AudioContext();
+      const ctx = new AudioContext({ latencyHint: 'interactive' });
+      // Criado depois de aguardas: o navegador pode deixá-lo suspenso (sem áudio e sem nível).
+      await ctx.resume().catch(() => undefined);
       const source = ctx.createMediaStreamSource(stream);
       const gain = ctx.createGain();
       gain.gain.value = voicePercentToGain(settings.inputVolume);
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
+      analyser.fftSize = 1024;
       source.connect(analyser);
       source.connect(gain);
-      const dest = ctx.createMediaStreamDestination();
-      gain.connect(dest);
-      const monitor = new Audio();
-      monitor.srcObject = dest.stream;
-      monitor.volume = Math.min(1, voicePercentToGain(settings.outputVolume));
-      if (settings.outputDeviceId !== 'default' && 'setSinkId' in monitor) {
-        try {
-          await (monitor as HTMLAudioElement & { setSinkId: (id: string) => Promise<void> })
-            .setSinkId(settings.outputDeviceId);
-        } catch { /* noop */ }
+      // Retorno direto no grafo de áudio (sem <audio> + MediaStream no meio, que picota
+      // quando a interface repinta). Só o volume de saída, limitado a 100%.
+      const out = ctx.createGain();
+      out.gain.value = Math.min(1, voicePercentToGain(settings.outputVolume));
+      gain.connect(out);
+      out.connect(ctx.destination);
+      const ctxWithSink = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+      if (settings.outputDeviceId !== 'default' && typeof ctxWithSink.setSinkId === 'function') {
+        try { await ctxWithSink.setSinkId(settings.outputDeviceId); } catch { /* noop */ }
       }
-      void monitor.play().catch(() => undefined);
       testStreamRef.current = stream;
       testCtxRef.current = ctx;
       setMicTesting(true);
-      const buf = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        analyser.getByteFrequencyData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) sum += buf[i];
-        setMicLevel(Math.min(1, sum / (buf.length * 180)));
+      const buf = new Float32Array(analyser.fftSize);
+      let lastPaint = 0;
+      let shown = -1;
+      const tick = (now: number) => {
+        // ~30 quadros por segundo, e só repinta se o nível mudou: não disputa a thread de áudio.
+        if (now - lastPaint >= 33) {
+          lastPaint = now;
+          analyser.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+          const level = levelFromRms(Math.sqrt(sum / buf.length));
+          if (Math.abs(level - shown) > 0.004) {
+            shown = level;
+            setMicLevel(level);
+          }
+        }
         testRafRef.current = requestAnimationFrame(tick);
       };
       testRafRef.current = requestAnimationFrame(tick);
-    } catch {
+    } catch (cause) {
       stopMicTest();
+      setMicError(mediaErrorText(cause, 'mic'));
+    } finally {
+      setMicBusy(false);
     }
   };
 
-  const segmentCount = 12;
-  const litSegments = Math.round(micLevel * segmentCount);
+  const micStatus = meterStatus(micLevel, micTesting, settings.sensitivityAuto ? null : settings.sensitivityThreshold);
 
   const profileCards: { key: VoiceSettings['inputProfile']; title: string; desc: string }[] = [
     { key: 'isolation', title: 'Isolamento de Voz', desc: 'Corte de ruído, eco e filtro passa-alta' },
@@ -342,7 +548,9 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {showVoice && (
+      <>
+      <div data-setting="devices" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <DevicePicker
           label="Microfone"
           deviceId={settings.inputDeviceId}
@@ -357,7 +565,7 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
         />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div data-setting="volumes" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <PercentSlider
           label="Volume do Microfone"
           value={settings.inputVolume}
@@ -372,57 +580,146 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
         />
       </div>
 
-      <div className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
-        <button type="button" onClick={() => void runMicTest()} className="flex items-center gap-2 text-body font-medium text-on-surface cursor-pointer">
-          <Icon name={micTesting ? 'stop_circle' : 'mic'} size={18} className="text-primary" />
-          {micTesting ? 'Parar teste' : 'Testar Mic'}
-        </button>
-        <div className="flex gap-1 mt-1">
-          {Array.from({ length: segmentCount }, (_, i) => (
-            <div
-              key={i}
-              className={`h-6 flex-1 rounded-sm ${i < litSegments ? 'bg-emerald-400' : 'bg-surface-container-high'}`}
-            />
-          ))}
+      <div data-setting="mic-test" className="flex flex-col gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+        <TestCardHeader
+          icon="mic"
+          title="Testar microfone"
+          live={micTesting}
+          busy={micBusy}
+          onToggle={() => void runMicTest()}
+        />
+        <MicMeter
+          level={micLevel}
+          active={micTesting}
+          threshold={settings.sensitivityAuto ? null : settings.sensitivityThreshold}
+          onThresholdChange={(sensitivityThreshold) => onChange({ ...settings, sensitivityThreshold })}
+        />
+        {micError ? (
+          <TestError text={micError} />
+        ) : (
+          <p className={`text-label leading-snug ${micStatus.tone}`}>
+            {micTesting ? micStatus.text : 'Fale algo: a barra mostra o nível e você se ouve na saída escolhida.'}
+          </p>
+        )}
+        <div className="flex flex-col gap-1.5 pt-3 border-t border-line-soft">
+          <ToggleRow
+            label="Ajustar sensibilidade automaticamente"
+            checked={settings.sensitivityAuto}
+            onChange={(sensitivityAuto) => onChange({ ...settings, sensitivityAuto })}
+          />
+          <p className="text-caption leading-snug text-on-surface-variant">
+            {settings.sensitivityAuto
+              ? 'O app acompanha o ruído da sala e só transmite quando você fala.'
+              : 'Arraste o marcador na barra: só o som acima dele é transmitido. Com PTT ligado, a tecla manda.'}
+          </p>
         </div>
       </div>
+      </>
+      )}
 
-      <div className="flex flex-col gap-2 pt-1">
-        <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Vídeo / Webcam</span>
+      {showVideo && (
+      <div data-setting="webcam" className="flex flex-col gap-2 pt-1">
+        {part !== 'video' && <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Vídeo / Webcam</span>}
         <DevicePicker
           label="Câmera"
           deviceId={settings.videoDeviceId}
           devices={cameras}
           onChange={(videoDeviceId) => onChange({ ...settings, videoDeviceId })}
         />
-        <div className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
-          <button
-            type="button"
-            onClick={() => void runCamPreview()}
-            className="flex items-center gap-2 text-body font-medium text-on-surface cursor-pointer"
-          >
-            <Icon name={camPreview ? 'stop_circle' : 'videocam'} size={18} className="text-primary" />
-            {camPreview ? 'Parar prévia' : 'Testar Câmera'}
-          </button>
-          <div className="aspect-video w-full rounded-xl overflow-hidden bg-surface border border-outline-variant/30">
+        <div className="flex flex-col gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+          <TestCardHeader
+            icon="videocam"
+            title="Testar câmera"
+            live={camPreview}
+            busy={camBusy}
+            onToggle={() => void runCamPreview()}
+          />
+          <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-surface border border-outline-variant/30">
             {camPreview ? (
-              <video
-                ref={videoPreviewRef}
-                autoPlay
-                playsInline
-                muted
-                className="w-full h-full object-cover -scale-x-100"
-              />
+              <>
+                <video
+                  ref={videoPreviewRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`w-full h-full object-cover animate-fade-in ${settings.camMirror ? '-scale-x-100' : ''}`}
+                />
+              </>
             ) : (
-              <div className="w-full h-full flex items-center justify-center text-on-surface-variant text-label">
-                Prévia da câmera aparece aqui
+              <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-6 text-center text-on-surface-variant text-label">
+                <Icon name={camError ? 'videocam_off' : 'videocam'} size={28} className={camError ? 'text-red-300' : 'text-outline'} />
+                <span>{camError ?? 'A prévia da câmera aparece aqui'}</span>
               </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-3 pt-1">
+            <SegmentedRow<CamResolution>
+              label="Resolução"
+              value={settings.camResolution}
+              options={(Object.keys(CAM_RESOLUTIONS) as CamResolution[]).map((key) => ({ value: key, label: key }))}
+              onChange={(camResolution) => onChange({ ...settings, camResolution })}
+            />
+            <SegmentedRow<CamFps>
+              label="Quadros por segundo"
+              value={settings.camFps}
+              options={[{ value: 15, label: '15 fps' }, { value: 30, label: '30 fps' }]}
+              onChange={(camFps) => onChange({ ...settings, camFps })}
+            />
+            <ToggleRow label="Espelhar prévia" checked={settings.camMirror} onChange={(camMirror) => onChange({ ...settings, camMirror })} />
+            {camPreview && camCaps.brightness && (
+              <CamSlider
+                label="Brilho"
+                range={camCaps.brightness}
+                value={settings.camAdjust.brightness ?? camCurrent.brightness ?? camCaps.brightness.min}
+                onChange={(brightness) => setCamAdjust({ brightness })}
+              />
+            )}
+            {camPreview && camCaps.contrast && (
+              <CamSlider
+                label="Contraste"
+                range={camCaps.contrast}
+                value={settings.camAdjust.contrast ?? camCurrent.contrast ?? camCaps.contrast.min}
+                onChange={(contrast) => setCamAdjust({ contrast })}
+              />
+            )}
+            {camPreview && camCaps.zoom && (
+              <CamSlider
+                label="Zoom"
+                range={camCaps.zoom}
+                value={settings.camAdjust.zoom ?? camCurrent.zoom ?? camCaps.zoom.min}
+                onChange={(zoom) => setCamAdjust({ zoom })}
+              />
+            )}
+            {camPreview && camCaps.focus && (
+              <ToggleRow
+                label="Foco automático"
+                checked={settings.camAdjust.autoFocus ?? camCurrent.focusMode !== 'manual'}
+                onChange={(autoFocus) => setCamAdjust({ autoFocus })}
+              />
+            )}
+            {camPreview && Object.keys(settings.camAdjust).length > 0 && (
+              <button
+                type="button"
+                onClick={() => onChange({ ...settings, camAdjust: {} })}
+                className="self-start text-label font-semibold text-primary cursor-pointer hover:underline"
+              >
+                Restaurar ajustes da câmera
+              </button>
+            )}
+            {!camPreview && (
+              <span className="text-caption text-on-surface-variant">
+                Ligue a prévia para ver os ajustes que a sua câmera aceita (brilho, contraste, zoom e foco). Resolução e quadros valem também para a câmera na sala.
+              </span>
             )}
           </div>
         </div>
       </div>
+      )}
 
-      <div className="flex flex-col gap-2">
+      {showVoice && (
+      <>
+      <div data-setting="input-profile" className="flex flex-col gap-2">
         <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Perfil de Entrada</span>
         <div className="grid gap-2">
           {profileCards.map((opt) => {
@@ -432,10 +729,10 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
                 key={opt.key}
                 type="button"
                 onClick={() => onChange({ ...settings, inputProfile: opt.key })}
-                className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition cursor-pointer ${
+                className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
  active
- ? 'bg-primary/10 border-2 border-primary'
- : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ ? 'bg-primary/10 border-2 border-primary animate-select-pop'
+ : 'bg-surface-container border-2 border-transparent hover:border-outline-variant'
  }`}
               >
                 <span className={`font-body-md text-body font-medium ${active ? 'text-primary' : 'text-on-surface'}`}>{opt.title}</span>
@@ -453,7 +750,7 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
         )}
       </div>
 
-      <div className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+      <div data-setting="ptt" className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
         <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Push to Talk</span>
         <ToggleRow label="Ativar PTT" checked={settings.pttEnabled} onChange={(pttEnabled) => onChange({ ...settings, pttEnabled })} />
         <ToggleRow
@@ -461,15 +758,31 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
           checked={settings.pttKeepMicIconOpen}
           onChange={(pttKeepMicIconOpen) => onChange({ ...settings, pttKeepMicIconOpen })}
         />
-        <button
-          type="button"
-          onClick={() => setRecordingKey(true)}
-          className={`w-full py-2 rounded-lg border text-body font-medium cursor-pointer ${
- recordingKey ? 'border-emerald-400 text-emerald-300 bg-emerald-500/10' : 'border-outline-variant/40 text-on-surface hover:bg-surface-container-high'
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRecordingKey((recording) => !recording)}
+            aria-live="polite"
+            className={`flex-1 min-w-0 h-10 rounded-lg border text-body font-medium cursor-pointer transition-colors duration-quick ease-out ${
+ recordingKey ? 'border-primary text-primary bg-primary-container/10' : 'border-outline-variant/40 text-on-surface hover:bg-surface-container-high'
  }`}
-        >
-          {recordingKey ? 'Pressione uma tecla ou botão do mouse…' : `Atalho: ${formatPttKeybind(settings.pttKeybind)}`}
-        </button>
+          >
+            {recordingKey ? 'Pressione uma tecla ou botão do mouse…' : `Atalho: ${formatPttKeybind(settings.pttKeybind)}`}
+          </button>
+          {recordingKey ? (
+            <Button size="sm" variant="ghost" onClick={() => setRecordingKey(false)} className="shrink-0">Cancelar (Esc)</Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={settings.pttKeybind === DEFAULT_PTT_KEYBIND}
+              onClick={() => onChange({ ...settings, pttKeybind: DEFAULT_PTT_KEYBIND })}
+              className="shrink-0"
+            >
+              Restaurar padrão ({formatPttKeybind(DEFAULT_PTT_KEYBIND)})
+            </Button>
+          )}
+        </div>
         {isTauriDesktop() && globalShortcutForPttCode(settings.pttKeybind) ? (
           <p className="text-caption text-outline leading-snug">
             No app desktop o atalho também funciona com a janela fora de foco (jogando). Nesse caso o
@@ -511,6 +824,8 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
             onChange={(attenuateWhenOthersSpeak) => onChange({ ...settings, attenuateWhenOthersSpeak })}
           />
         </div>
+      )}
+      </>
       )}
     </div>
   );

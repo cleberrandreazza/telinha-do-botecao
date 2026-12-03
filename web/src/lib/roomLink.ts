@@ -107,3 +107,27 @@ export function desktopRoomUrl(code: string, ticket?: string | null, discordCode
 export function browserRoomUrl(origin: string, code: string): string {
   return `${origin.replace(/\/+$/, '')}/${code}`;
 }
+
+/**
+ * Texto colado no campo de código: link do site, `telinha://` ou o código solto.
+ * Acha o link mesmo no meio de uma mensagem ("Entra aí: https://…").
+ */
+export function codeFromPastedText(raw: string): string | null {
+  const text = raw.trim();
+  const desktop = text.match(/telinha:\S+/i);
+  if (desktop) {
+    const target = roomTargetFromDesktopUrl(desktop[0]);
+    if (target) return target.code;
+  }
+  const web = text.match(/https?:\/\/\S+/i);
+  if (web) {
+    try {
+      const url = new URL(web[0]);
+      const link = roomCodeFromLocation(url.pathname, url.search);
+      if (link) return link.code;
+    } catch {
+      // Link quebrado: tenta como código solto.
+    }
+  }
+  return normalizeRoomCode(text);
+}

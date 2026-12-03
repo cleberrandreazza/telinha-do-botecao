@@ -92,10 +92,10 @@ export default function ResolutionControl({
                 onClick={() => onSelect(item.value)}
                 disabled={busy}
                 aria-label={`Resolução ${detail.badge}`}
-                className={`flex w-full flex-col items-start px-3 py-3 rounded-xl text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`flex w-full flex-col items-start px-3 py-3 rounded-xl text-left transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
  active
- ? 'bg-primary/10 border-2 border-primary '
- : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ ? 'bg-primary/10 border-2 border-primary animate-select-pop'
+ : 'bg-surface-container border-2 border-transparent hover:border-outline-variant'
  }`}
               >
                 <div className="flex items-center justify-between w-full gap-2">

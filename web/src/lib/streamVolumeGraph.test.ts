@@ -30,11 +30,11 @@ test('maps fill position for 0..200% slider', () => {
   assert.equal(volumeSliderFillPercent(0.5, 1), 50);
 });
 
-test('uses amber gradient above 100% when gainMax is 2', () => {
+test('uses warm (tertiary) gradient above 100% when gainMax is 2', () => {
   const high = volumeSliderTrackStyle(1.5, 2);
-  assert.ok(/245,\s*158,\s*11/.test(high));
+  assert.ok(high.includes('--c-tertiary-container'));
   const low = volumeSliderTrackStyle(0.8, 2);
-  assert.ok(!/245,\s*158,\s*11/.test(low));
+  assert.ok(!low.includes('--c-tertiary-container'));
   assert.ok(volumeSliderTrackStyle(1, 2).includes('50%'));
 });
 test('com grafo WebAudio o <video> fica sempre mudo (sem áudio duplicado)', () => {

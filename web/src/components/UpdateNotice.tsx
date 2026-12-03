@@ -23,7 +23,7 @@ export default function UpdateNotice({ onUpdate, onDismiss }: UpdateNoticeProps)
       <button
         type="button"
         onClick={onDismiss}
-        className="h-8 px-3 rounded-full border border-white/15 text-label font-medium text-on-surface/80 cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/60"
+        className="h-8 px-3 rounded-full border border-overlay/15 text-label font-medium text-on-surface/80 cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/60"
       >
         Depois
       </button>

@@ -69,7 +69,7 @@ export default function WebcamStrip({
             <div
               key={tile.id}
               className={`relative rounded-lg overflow-hidden bg-black aspect-video w-44 ring-2 ${
- tile.speaking ? 'ring-emerald-400' : 'ring-transparent'
+ tile.speaking ? 'ring-primary' : 'ring-transparent'
  }`}
             >
               <video

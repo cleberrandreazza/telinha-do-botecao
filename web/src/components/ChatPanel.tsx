@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatMessage, ChatOutgoing } from '../lib/types';
-import { CHAT_MAX_LENGTH, formatChatTime, isOwnMessage } from '../lib/chat';
+import { CHAT_MAX_LENGTH, continuesChatGroup, formatChatTime, isOwnMessage } from '../lib/chat';
 import { prepareChatImageForChat, readChatGifFile } from '../lib/chatImage';
 import ChatGifPicker from './ChatGifPicker';
 import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
@@ -15,6 +15,7 @@ import DiscordAdminNotice from './DiscordAdminNotice';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
 
 import Icon from './ui/Icon';
+import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import IconButton from './ui/IconButton';
 /**
  * Intervalo mínimo entre dois envios. O servidor descarta silenciosamente
@@ -22,28 +23,6 @@ import IconButton from './ui/IconButton';
  * então o cliente trava o envio pelo mesmo tempo — sem isso a mensagem
  * simplesmente desapareceria.
  */
-function PersonMark({ nickname, avatarUrl, self = false, large = false, initialsClassName, initialsStyle }: {
-  nickname: string;
-  avatarUrl?: string;
-  self?: boolean;
-  large?: boolean;
-  initialsClassName: string;
-  initialsStyle?: CSSProperties;
-}) {
-  const box = large ? 'w-7 h-7 rounded-full' : 'w-5 h-5 rounded-lg';
-  return (
-    <span className="inline-flex shrink-0">
-      <AvatarFace
-        nickname={nickname}
-        avatarUrl={avatarUrl}
-        className={`${box} shrink-0 ${self ? 'ring-1 ring-primary/70' : ''}`}
-        initialsClassName={`font-semibold ${initialsClassName}`}
-        initialsStyle={initialsStyle}
-      />
-    </span>
-  );
-}
-
 const SEND_COOLDOWN_MS = 500;
 
 /** Distância do fim (px) a partir da qual o auto-scroll deixa de rolar sozinho. */
@@ -320,14 +299,14 @@ export default function ChatPanel({
 
   if (column && collapsed) {
     return (
-      <aside className="shrink-0 w-12 sm:w-14 h-full flex flex-col items-center border-l border-line bg-surface/95 backdrop-blur-xl min-h-0">
+      <aside key="rail" className="w-full h-full flex flex-col items-center border-l border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
         <button
           type="button"
           onClick={() => onCollapsedChange?.(false)}
           className="relative mt-3 mx-auto w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
           aria-label="Expandir chat"
         >
-          <Icon name="dock_to_left" size={18} />
+          <Icon name="panel_right_open" size={18} />
           {chatUnread > 0 && (
             <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-micro font-bold flex items-center justify-center">
               {chatUnread > 99 ? '99+' : chatUnread}
@@ -359,11 +338,11 @@ export default function ChatPanel({
   };
 
   const asideClass = column
-    ? 'relative shrink-0 w-80 h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden animate-slide-in-right'
+    ? 'relative w-80 min-w-80 h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden animate-fade-in'
     : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-80 lg:shrink-0 lg:my-3 lg:mr-3 bg-surface/95 backdrop-blur-2xl border border-line rounded-2xl shadow-modal flex flex-col min-h-0 overflow-hidden animate-slide-in-right';
 
   return (
-    <aside className={asideClass}>
+    <aside key={column ? 'column' : 'overlay'} className={asideClass}>
       {/* ── Topo ── */}
       <div className="h-panel-head flex items-center justify-between px-3 border-b border-line-soft shrink-0 gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -392,15 +371,9 @@ export default function ChatPanel({
             aria-checked={nativeStream}
             aria-label="Transmissão nativa (beta)"
             onClick={() => onNativeStream(!nativeStream)}
-            className={`shrink-0 w-9 h-5 rounded-full transition-colors relative cursor-pointer ${
- nativeStream ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
- }`}
+            className={switchTrackClass(nativeStream, 'sm')}
           >
-            <span
-              className={`absolute top-0.5 w-4 h-4 rounded-full transition ${
- nativeStream ? 'left-[18px] bg-on-primary' : 'left-0.5 bg-outline'
- }`}
-            />
+            <span className={switchKnobClass(nativeStream, 'sm')} />
           </button>
         </div>
       )}
@@ -413,15 +386,9 @@ export default function ChatPanel({
             aria-checked={hideDiscordActivity}
             aria-label="Ocultar atividade no Discord"
             onClick={() => onHideDiscordActivity(!hideDiscordActivity)}
-            className={`shrink-0 w-9 h-5 rounded-full transition-colors relative cursor-pointer ${
- hideDiscordActivity ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
- }`}
+            className={switchTrackClass(hideDiscordActivity, 'sm')}
           >
-            <span
-              className={`absolute top-0.5 w-4 h-4 rounded-full transition ${
- hideDiscordActivity ? 'left-[18px] bg-on-primary' : 'left-0.5 bg-outline'
- }`}
-            />
+            <span className={switchKnobClass(hideDiscordActivity, 'sm')} />
           </button>
         </div>
       )}
@@ -469,7 +436,7 @@ export default function ChatPanel({
         aria-relevant="additions"
         aria-label="Mensagens da sala"
         tabIndex={0}
-        className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-3 focus:outline-none focus-visible:border-primary/40"
+        className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
       >
         {messages.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 py-8 select-none">
@@ -478,7 +445,7 @@ export default function ChatPanel({
             <span className="text-caption text-outline">Manda a primeira!</span>
           </div>
         ) : (
-          messages.map((message) => {
+          messages.map((message, index) => {
             // A identidade vem do clientId (sobrevive ao F5); o peerId e o
             // apelido são os fallbacks para mensagens sem clientId.
             const isMine = isOwnMessage(message, {
@@ -495,91 +462,65 @@ export default function ChatPanel({
                 </p>
               );
             }
+            // Lista plana: avatar, nome e hora só na primeira mensagem de cada sequência.
+            const continued = continuesChatGroup(messages[index - 1], message);
+            const time = formatChatTime(message.ts);
+            const retry = message.failed && onRetry && (
+              <button
+                onClick={() => onRetry(message)}
+                className="mt-0.5 text-caption text-error hover:underline cursor-pointer"
+              >
+                Tentar de novo
+              </button>
+            );
+            if (continued) {
+              return (
+                <div
+                  key={message.id}
+                  className={`group relative -mx-1.5 flex gap-2.5 rounded-md px-1.5 py-px hover:bg-white/[0.03] ${message.failed ? 'opacity-60' : ''}`}
+                >
+                  <span className="w-8 shrink-0 pt-0.5 text-right text-micro font-label-mono text-outline opacity-0 group-hover:opacity-100 transition-opacity">
+                    {time}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <ChatMessageBody message={message} onOpenImage={setLightboxSrc} onDownloadFile={onDownloadFile} />
+                    {message.pending && <span className="sr-only">Enviando</span>}
+                    {retry}
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={message.id}
-                className={`flex w-full gap-2 items-start ${
- isMine ? 'justify-end' : 'justify-start'
- } ${message.failed ? 'opacity-60' : ''}`}
+                className={`group -mx-1.5 mt-2.5 first:mt-0 flex gap-2.5 rounded-md px-1.5 py-0.5 hover:bg-white/[0.03] ${message.failed ? 'opacity-60' : ''}`}
               >
-                {!isMine ? (
-                  <PersonMark
+                <span className="pt-0.5">
+                  <AvatarFace
                     nickname={nickname}
                     avatarUrl={message.avatarUrl}
-                    large
-                    initialsClassName="font-label-md"
-                    initialsStyle={{
-                      backgroundColor: `${color}33`,
-                      color,
-                    }}
+                    className="w-8 h-8 rounded-full shrink-0"
+                    initialsClassName="font-semibold font-label-md"
+                    initialsStyle={{ backgroundColor: `${color}33`, color }}
                   />
-                ) : null}
-                <div className="min-w-0 max-w-[82%]">
-                  <div
-                    className={`rounded-xl px-3 py-2 border ${
- isMine
- ? 'bg-primary/[0.07] border-primary/25'
- : 'bg-surface-container/50 border-line-soft'
- }`}
-                  >
-                    <div className={`flex items-center gap-2 mb-0.5 ${isMine ? 'justify-end' : ''}`}>
-                      {isMine ? (
-                        <>
-                          {message.pending && (
-                            <Icon name="schedule" size={12} className="text-outline shrink-0" aria-label="Enviando" />
-                          )}
-                          <span className="text-micro font-label-mono text-outline shrink-0">
-                            {formatChatTime(message.ts)}
-                          </span>
-                          <span className="text-label font-semibold truncate text-primary">
-                            {nickname}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="text-label font-semibold truncate text-on-surface">
-                            {nickname}
-                          </span>
-                          <span className="text-micro font-label-mono text-outline shrink-0">
-                            {formatChatTime(message.ts)}
-                          </span>
-                          {message.pending && (
-                            <Icon name="schedule" size={12} className="text-outline shrink-0" aria-label="Enviando" />
-                          )}
-                        </>
-                      )}
-                    </div>
-                    <ChatMessageBody
-                      message={message}
-                      onOpenImage={setLightboxSrc}
-                      onDownloadFile={onDownloadFile}
-                      className={isMine ? 'text-left' : ''}
-                    />
-                  </div>
-
-                  {/* Mensagem sem eco do servidor: dá para tentar de novo */}
-                  {message.failed && onRetry && (
-                    <button
-                      onClick={() => onRetry(message)}
-                      className="mt-1 text-caption text-error hover:underline cursor-pointer"
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    <span
+                      className={`text-body font-semibold truncate ${isMine ? 'text-primary' : ''}`}
+                      style={isMine ? undefined : { color }}
                     >
-                      Tentar de novo
-                    </button>
-                  )}
+                      {nickname}
+                    </span>
+                    {isMine && <span className="text-caption text-outline shrink-0">(você)</span>}
+                    <span className="text-micro font-label-mono text-outline shrink-0">{time}</span>
+                    {message.pending && (
+                      <Icon name="schedule" size={12} className="text-outline shrink-0 self-center" aria-label="Enviando" />
+                    )}
+                  </div>
+                  <ChatMessageBody message={message} onOpenImage={setLightboxSrc} onDownloadFile={onDownloadFile} />
+                  {retry}
                 </div>
-                {isMine ? (
-                  <PersonMark
-                    nickname={nickname}
-                    avatarUrl={message.avatarUrl}
-                    large
-                    self
-                    initialsClassName="font-label-md"
-                    initialsStyle={{
-                      backgroundColor: `${color}33`,
-                      color,
-                    }}
-                  />
-                ) : null}
               </div>
             );
           })
@@ -669,7 +610,7 @@ export default function ChatPanel({
                       setAttachMenuOpen(false);
                       imageInputRef.current?.click();
                     }}
-                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-overlay/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
                     <Icon name="image" size={20} className="text-on-surface-variant" />
                     Enviar foto
@@ -682,7 +623,7 @@ export default function ChatPanel({
                       setAttachMenuOpen(false);
                       setGifPickerOpen(true);
                     }}
-                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-overlay/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
                     <Icon name="gif_box" size={20} className="text-on-surface-variant" />
                     Enviar GIF
@@ -695,7 +636,7 @@ export default function ChatPanel({
                       setAttachMenuOpen(false);
                       fileInputRef.current?.click();
                     }}
-                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-overlay/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
                     <Icon name="upload_file" size={20} className="text-on-surface-variant" />
                     Enviar arquivo
@@ -715,7 +656,7 @@ export default function ChatPanel({
                 className={`w-8 h-8 flex items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-transparent border-0 ${
  attachMenuOpen
  ? 'text-primary'
- : 'text-outline hover:text-on-surface hover:bg-white/[0.05]'
+ : 'text-outline hover:text-on-surface hover:bg-overlay/[0.05]'
  }`}
               >
                 <Icon name="add" size={22} />

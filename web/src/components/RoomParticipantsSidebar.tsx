@@ -21,6 +21,8 @@ export function comparePeersByNameAndId(a: PeerInfo, b: PeerInfo): number {
 }
 
 interface RoomParticipantsSidebarProps {
+  /** O painel de voz está mais alto (miniatura da transmissão): reserva mais espaço no fim da lista. */
+  dockTall?: boolean;
   myPeerId: string;
   myNickname: string;
   myAvatarUrl?: string;
@@ -96,7 +98,7 @@ function HoverPreviewThumb({
           <AvatarFace
             nickname={peer.nickname}
             avatarUrl={peer.avatarUrl}
-            className="w-10 h-10 rounded-full opacity-95 ring-1 ring-white/10"
+            className="w-10 h-10 rounded-full opacity-95 ring-1 ring-overlay/10"
             initialsClassName="text-label font-semibold"
           />
         </div>
@@ -118,7 +120,7 @@ function PersonAvatar({
       <AvatarFace
         nickname={peer.nickname}
         avatarUrl={peer.avatarUrl}
-        className={`w-8 h-8 rounded-full ${speaking ? 'ring-2 ring-emerald-400' : ''}`}
+        className={`w-8 h-8 rounded-full ${speaking ? 'ring-2 ring-primary' : ''}`}
       />
       {showStatusDot && peer.isSharing && (
         <span
@@ -135,7 +137,8 @@ function CommsIcons({ peer }: { peer: PeerInfo }) {
   return (
     <span className="flex shrink-0 items-center justify-end gap-1 text-on-surface-variant">
       {peer.camOn && <Icon name="videocam" size={14} />}
-      {muted && <Icon name="mic_off" size={14} className="text-red-300/80" />}
+      {muted && <Icon name="mic_off" size={14} className="text-on-surface" title="Microfone mutado" />}
+      {peer.deafened === true && <Icon name="headset_off" size={14} className="text-on-surface" title="Não está ouvindo" />}
     </span>
   );
 }
@@ -279,7 +282,7 @@ function LiveHoverPopover({
       onMouseEnter={onPointerEnter}
       onMouseLeave={onPointerLeave}
     >
-      <div className="relative rounded-xl border border-line bg-surface-container-low/98 backdrop-blur-xl shadow-modal p-3 flex flex-col gap-3">
+      <div className="relative rounded-xl border border-line bg-surface-container-low backdrop-blur-xl shadow-modal p-3 flex flex-col gap-3">
         <PopoverSideArrow />
 
         <div className="relative w-full">
@@ -357,7 +360,7 @@ function VoiceHoverPopover({
       onMouseEnter={onPointerEnter}
       onMouseLeave={onPointerLeave}
     >
-      <div className="relative rounded-xl border border-line bg-surface-container-low/98 backdrop-blur-xl shadow-modal p-3 flex flex-col gap-3">
+      <div className="relative rounded-xl border border-line bg-surface-container-low backdrop-blur-xl shadow-modal p-3 flex flex-col gap-3">
         <PopoverSideArrow />
         <div className="flex items-center gap-3 min-w-0">
           <AvatarFace
@@ -416,7 +419,7 @@ function SelfLiveHoverPopover({
       onMouseEnter={onPointerEnter}
       onMouseLeave={onPointerLeave}
     >
-      <div className="relative rounded-xl border border-line bg-surface-container-low/98 shadow-modal p-3 flex flex-col gap-3">
+      <div className="relative rounded-xl border border-line bg-surface-container-low shadow-modal p-3 flex flex-col gap-3">
         <span
           className="absolute -left-[7px] block w-0 h-0 -translate-y-1/2 border-y-[7px] border-y-transparent border-r-[7px] border-r-line pointer-events-none"
           style={{ top: arrowTop }}
@@ -428,8 +431,7 @@ function SelfLiveHoverPopover({
           aria-hidden
         />
 
-        <p className="text-label font-semibold text-on-surface truncate px-0.5">{peer.nickname}</p>
-        {meta ? <p className="text-micro font-label-mono text-on-surface-variant -mt-1 px-0.5">{meta}</p> : null}
+        {meta ? <p className="text-micro font-label-mono text-on-surface-variant px-0.5">{meta}</p> : null}
 
         <HoverPreviewThumb peer={peer} preview={preview} />
 
@@ -469,6 +471,7 @@ function registerAnchor(
 }
 
 export default function RoomParticipantsSidebar({
+  dockTall = false,
   myPeerId,
   myNickname,
   myAvatarUrl,
@@ -535,7 +538,7 @@ export default function RoomParticipantsSidebar({
 
     if (liveInteractive) {
       const engageHover = () => openHover(peer.id);
-      const rowSurface = selected ? 'bg-primary-container/10' : 'hover:bg-white/[0.04]';
+      const rowSurface = selected ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.04]';
       return (
         <li key={peer.id}>
           <div
@@ -581,7 +584,7 @@ export default function RoomParticipantsSidebar({
               }
             }}
             onMouseLeave={scheduleClose}
-            className={`${ROW_BASE} cursor-pointer hover:bg-white/[0.04]`}
+            className={`${ROW_BASE} cursor-pointer hover:bg-overlay/[0.04]`}
           >
             <PersonAvatar peer={peer} />
             <span className="min-w-0 flex-1 truncate text-body font-medium text-on-surface">{peer.nickname}</span>
@@ -700,14 +703,14 @@ export default function RoomParticipantsSidebar({
   if (collapsed) {
     return (
       <>
-        <aside className="shrink-0 w-16 h-full flex flex-col px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0">
+        <aside key="rail" className="w-full h-full flex flex-col px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
           <button
             type="button"
             onClick={() => onCollapsedChange(false)}
             className="shrink-0 h-9 flex items-center justify-center text-on-surface-variant hover:text-primary border-b border-line-soft cursor-pointer -mx-3 px-3"
             aria-label="Expandir lista NA SALA"
           >
-            <span className="font-label-mono text-caption font-bold">&gt;|</span>
+            <Icon name="panel_left_open" size={18} />
           </button>
           {!hideRoomCode && roomCode && (
             <div className="shrink-0 flex justify-center py-2 border-b border-line-soft -mx-3 px-3">
@@ -716,7 +719,7 @@ export default function RoomParticipantsSidebar({
           )}
           <div
             ref={scrollRef}
-            className="flex-1 min-h-0 overflow-y-auto py-3 flex flex-col items-center gap-3"
+            className={`flex-1 min-h-0 overflow-y-auto pt-3 ${dockTall ? 'pb-72' : 'pb-36'} flex flex-col items-center gap-3`}
           >
             {participants.map((peer) => {
               const isSelf = peer.id === myPeerId;
@@ -754,7 +757,7 @@ export default function RoomParticipantsSidebar({
 
   return (
     <>
-      <aside className="shrink-0 w-60 h-full flex flex-col px-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0">
+      <aside key="list" className="w-60 min-w-60 h-full flex flex-col px-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
         <SidebarHeader title="NA SALA" collapseLabel="Recolher" onCollapse={() => onCollapsedChange(true)} collapseGlyph="|<" />
 
         {!hideRoomCode && roomCode && (
@@ -763,7 +766,7 @@ export default function RoomParticipantsSidebar({
           </div>
         )}
 
-        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-visible py-2 flex flex-col gap-2">
+        <div ref={scrollRef} className={`flex-1 min-h-0 overflow-y-auto overflow-x-visible pt-2 ${dockTall ? 'pb-72' : 'pb-32'} flex flex-col gap-2`}>
           <ul className="flex flex-col gap-1">
             {participants.map((peer) => participantRow(peer))}
           </ul>

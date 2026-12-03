@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CHAT_MAX_LENGTH, discordAvatarSrc, formatChatTime, isOwnMessage, sanitizeChatText } from './chat.ts';
+import { CHAT_MAX_LENGTH, continuesChatGroup, discordAvatarSrc, formatChatTime, isOwnMessage, sanitizeChatText } from './chat.ts';
 
 test('texto vazio ou só com espaços fica vazio', () => {
   assert.equal(sanitizeChatText(''), '');
@@ -99,4 +99,17 @@ test('clientId em branco é ignorado (cai no peerId)', () => {
   const me = { clientId: 'abc-123', peerId: 'p7', nickname: 'Zé' };
 
   assert.equal(isOwnMessage(message, me), true);
+});
+
+test('mensagens seguidas da mesma pessoa, em até 5 minutos, viram um grupo', () => {
+  const base = { id: 'a', from: 'p1', nickname: 'zk', text: 'oi', ts: 1_000_000, clientId: 'c1' };
+  const next = { ...base, id: 'b', ts: base.ts + 60_000 };
+  assert.equal(continuesChatGroup(base, next), true);
+  assert.equal(continuesChatGroup(undefined, next), false);
+  assert.equal(continuesChatGroup(base, { ...next, clientId: 'c2', nickname: 'Bia' }), false);
+  assert.equal(continuesChatGroup(base, { ...next, ts: base.ts + 6 * 60_000 }), false);
+  assert.equal(continuesChatGroup({ ...base, notice: 'join' }, next), false);
+  assert.equal(continuesChatGroup(base, { ...next, notice: 'leave' }), false);
+  // Sem clientId: o apelido decide.
+  assert.equal(continuesChatGroup({ ...base, clientId: undefined }, { ...next, clientId: undefined }), true);
 });

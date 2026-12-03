@@ -67,8 +67,8 @@ export default function Reconnecting({
         ) : (
           /* ── Tentando reconectar ── */
           <>
-            <div className="mb-5 w-16 h-16 rounded-2xl bg-surface-card border border-emerald-500/30 flex items-center justify-center shadow-float">
-              <Icon name="sync" size={32} className="text-emerald-400 animate-spin" />
+            <div className="mb-5 w-16 h-16 rounded-2xl bg-surface-card border border-primary-container/30 flex items-center justify-center shadow-float">
+              <Icon name="sync" size={32} className="text-primary animate-spin" />
             </div>
 
             <h1 className="font-headline-md text-title text-on-surface font-semibold leading-tight">
