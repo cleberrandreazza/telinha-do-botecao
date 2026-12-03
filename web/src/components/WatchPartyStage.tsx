@@ -11,6 +11,7 @@ export interface WatchPartyActions {
   end: () => void;
   control: (playing: boolean, position: number) => void;
   dismissError: () => void;
+  sharePlugin: (pluginId: string) => void;
   serverNow: () => number;
 }
 
@@ -61,6 +62,8 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           onPickFile={actions.startFile}
           onPickUrl={actions.startUrl}
           error={media.status === 'error' ? media.error : null}
+          sharedPlugins={snapshot.sharedPlugins}
+          onSharePlugin={actions.sharePlugin}
         />
       </Panel>
     );

@@ -125,6 +125,7 @@ export type ClientMessage =
   | { type: 'party-join'; partyId: string }
   | { type: 'party-leave'; partyId: string }
   | { type: 'party-end'; partyId: string }
+  | { type: 'room-plugin'; pluginId: string }
   | { type: 'heartbeat' }
   | ({ type: 'peer-telemetry' } & PeerTelemetryReport)
   | ({ type: 'relay-plan' } & RelayPlanReport);
@@ -154,6 +155,7 @@ export type ServerMessage =
   | { type: 'error'; message: string; code?: string }
   | { type: 'presence-stats'; total: number; web: number; desktop: number }
   | { type: 'party-state'; state: PartyState | null; serverNow: number }
+  | { type: 'room-plugins'; plugins: string[] }
   | { type: 'heartbeat-ack' }
   | ({ type: 'peer-telemetry'; from: string } & PeerTelemetryReport)
   | ({ type: 'relay-plan'; from: string } & RelayPlanReport);

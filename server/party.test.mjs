@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addRoomPlugin,
   applyControl,
   clampPosition,
   createParty,
@@ -57,4 +58,11 @@ test('participantes entram, saem e são filtrados pelos peers vivos', () => {
   party = withParticipant(party, 'p1', false);
   assert.deepEqual(party.participants, ['p2']);
   assert.equal(publicParty(null, new Set()), null);
+});
+
+test('plugins da sala: só ids conhecidos, sem repetir', () => {
+  assert.deepEqual(addRoomPlugin(undefined, 'archive-org'), ['archive-org']);
+  assert.deepEqual(addRoomPlugin(['archive-org'], 'archive-org'), ['archive-org']);
+  assert.equal(addRoomPlugin([], 'https://evil.test/manifest.json'), null);
+  assert.equal(addRoomPlugin([], 42), null);
 });

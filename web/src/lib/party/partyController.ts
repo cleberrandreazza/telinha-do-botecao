@@ -148,6 +148,11 @@ export class PartyController {
     this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position });
   }
 
+  /** Ativa um plugin de fonte para toda a sala. */
+  sharePlugin(pluginId: string): void {
+    this.signal.send({ type: 'room-plugin', pluginId });
+  }
+
   /** Limpa o erro da tela de escolha. */
   dismissError(): void {
     if (this.snapshot.media.status === 'error' && !this.snapshot.party) this.setMedia(EMPTY_PARTY_MEDIA);
@@ -159,6 +164,10 @@ export class PartyController {
     if (msg.type === 'error' && msg.code === 'party-source') {
       this.pendingHost = null;
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: msg.message });
+      return;
+    }
+    if (msg.type === 'room-plugins') {
+      this.update({ sharedPlugins: msg.plugins });
       return;
     }
     if (msg.type !== 'party-state') return;

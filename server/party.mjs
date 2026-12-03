@@ -101,3 +101,12 @@ export function publicParty(party, livePeerIds) {
   if (!party) return null;
   return { ...party, participants: party.participants.filter((id) => livePeerIds.has(id)) };
 }
+
+/** Plugins de fonte conhecidos pelo servidor. Só o id circula pela sala; o código fica no app. */
+export const PARTY_PLUGIN_IDS = ['archive-org'];
+
+export function addRoomPlugin(current, pluginId) {
+  if (typeof pluginId !== 'string' || !PARTY_PLUGIN_IDS.includes(pluginId)) return null;
+  const list = Array.isArray(current) ? current : [];
+  return list.includes(pluginId) ? list : [...list, pluginId];
+}

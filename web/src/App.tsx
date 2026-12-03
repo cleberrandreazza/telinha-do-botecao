@@ -377,6 +377,7 @@ export default function App() {
     end: () => partyRef.current?.end(),
     control: (playing, position) => partyRef.current?.control(playing, position),
     dismissError: () => partyRef.current?.dismissError(),
+    sharePlugin: (id) => partyRef.current?.sharePlugin(id),
     serverNow: () => partyRef.current?.serverNow() ?? Date.now(),
   }), []);
   const destroyParty = useCallback(() => {

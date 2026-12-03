@@ -48,6 +48,8 @@ export interface PartySnapshot {
   /** Esta pessoa entrou na party (baixa e toca). */
   joined: boolean;
   media: PartyMedia;
+  /** Plugins de fonte que a sala ativou (ids). Cada pessoa os guarda no próprio PC. */
+  sharedPlugins: string[];
 }
 
 export const EMPTY_PARTY_MEDIA: PartyMedia = {
@@ -63,4 +65,5 @@ export const EMPTY_PARTY_SNAPSHOT: PartySnapshot = {
   party: null,
   joined: false,
   media: EMPTY_PARTY_MEDIA,
+  sharedPlugins: [],
 };

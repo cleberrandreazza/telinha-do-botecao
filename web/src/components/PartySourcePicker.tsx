@@ -1,20 +1,29 @@
 import { useRef, useState, type DragEvent } from 'react';
 import { formatWarning } from '../lib/party/partyFormats';
 import Button from './ui/Button';
+import PartyCatalog from './PartyCatalog';
 import Icon from './ui/Icon';
 
-type Tab = 'file' | 'url';
+type Tab = 'file' | 'url' | 'catalog';
 
 interface PartySourcePickerProps {
   onPickFile: (file: File) => void;
   onPickUrl: (url: string, title?: string) => void;
   error?: string | null;
+  sharedPlugins?: string[];
+  onSharePlugin?: (pluginId: string) => void;
 }
 
 const ACCEPT = 'video/*,.mkv,.mp4,.webm,.mov,.m4v';
 
 /** Fluxo de escolha: arquivo do computador (vai P2P para a sala) ou link direto de vídeo. */
-export default function PartySourcePicker({ onPickFile, onPickUrl, error = null }: PartySourcePickerProps) {
+export default function PartySourcePicker({
+  onPickFile,
+  onPickUrl,
+  error = null,
+  sharedPlugins = [],
+  onSharePlugin = () => undefined,
+}: PartySourcePickerProps) {
   const [tab, setTab] = useState<Tab>('file');
   const [dragging, setDragging] = useState(false);
   const [picked, setPicked] = useState<File | null>(null);
@@ -35,7 +44,7 @@ export default function PartySourcePicker({ onPickFile, onPickUrl, error = null 
   };
 
   const tabClass = (active: boolean) =>
-    `h-8 rounded-lg px-3 text-label font-semibold transition-colors duration-quick ${
+    `h-8 whitespace-nowrap rounded-lg px-3 text-label font-semibold transition-colors duration-quick ${
       active ? 'bg-surface-container-highest text-on-surface' : 'text-on-surface-variant hover:text-on-surface'
     }`;
 
@@ -48,17 +57,22 @@ export default function PartySourcePicker({ onPickFile, onPickUrl, error = null 
 
       <div className="mt-4 flex gap-1" role="tablist" aria-label="Origem do vídeo">
         <button type="button" role="tab" aria-selected={tab === 'file'} className={tabClass(tab === 'file')} onClick={() => setTab('file')}>
-          Arquivo do computador
+          Arquivo
         </button>
         <button type="button" role="tab" aria-selected={tab === 'url'} className={tabClass(tab === 'url')} onClick={() => setTab('url')}>
-          Link de vídeo
+          Link
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'catalog'} className={tabClass(tab === 'catalog')} onClick={() => setTab('catalog')}>
+          Catálogo
         </button>
         <button type="button" role="tab" disabled title="Em breve" className={`${tabClass(false)} cursor-not-allowed opacity-45`}>
           Magnet · em breve
         </button>
       </div>
 
-      {tab === 'file' ? (
+      {tab === 'catalog' ? (
+        <PartyCatalog sharedPlugins={sharedPlugins} onSharePlugin={onSharePlugin} onPickUrl={onPickUrl} />
+      ) : tab === 'file' ? (
         <div className="mt-3">
           <div
             onDragOver={(event) => {

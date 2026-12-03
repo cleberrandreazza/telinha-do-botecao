@@ -49,6 +49,7 @@ import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
 import {
   PARTY_MIN_CONTROL_GAP_MS,
+  addRoomPlugin,
   applyControl,
   createParty,
   publicParty,
@@ -608,6 +609,7 @@ wss.on('connection', (ws) => {
         });
 
         if (room.party && !peer.encoder) sendPartyState(room, peer);
+        if (room.plugins?.length && !peer.encoder) send(ws, { type: 'room-plugins', plugins: room.plugins });
 
         if (room.streamPreviews?.size) {
           for (const [fromId, preview] of room.streamPreviews) {
@@ -871,6 +873,17 @@ wss.on('connection', (ws) => {
         peer.lastPartyAt = now;
         room.party = next;
         sendPartyState(room);
+        break;
+      }
+
+      case 'room-plugin': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const next = addRoomPlugin(room.plugins, msg.pluginId);
+        if (!next) return;
+        room.plugins = next;
+        broadcast(room, { type: 'room-plugins', plugins: next });
         break;
       }
 
