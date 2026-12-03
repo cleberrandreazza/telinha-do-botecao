@@ -14,6 +14,8 @@ export const PARTY_MAX_POSITION = 24 * 60 * 60;
 export const PARTY_MIN_CONTROL_GAP_MS = 60;
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const HEX40 = /^[0-9a-f]{40}$/;
+const MAX_SUBTITLES = 12;
 
 function cleanText(value, max) {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
@@ -46,7 +48,52 @@ export function sanitizePartySource(raw) {
     if (!HEX64.test(manifestHash)) return null;
     return { kind: 'file', title, size, pieceSize, mimeType, manifestHash };
   }
+  if (raw.kind === 'stream') {
+    const url = httpUrl(raw.url);
+    if (raw.url && !url) return null;
+    const infoHash = typeof raw.infoHash === 'string' && raw.infoHash ? raw.infoHash.toLowerCase() : '';
+    if (infoHash && !HEX40.test(infoHash)) return null;
+    if (!url && !infoHash) return null;
+    const fileIdx = raw.fileIdx == null || raw.fileIdx === '' ? 0 : Number(raw.fileIdx);
+    if (!Number.isInteger(fileIdx) || fileIdx < 0 || fileIdx > 100_000) return null;
+    return { kind: 'stream', title, infoHash, fileIdx, url: url ?? '', subtitles: sanitizeSubtitles(raw.subtitles) };
+  }
   return null;
+}
+
+function httpUrl(value) {
+  if (typeof value !== 'string') return null;
+  const url = value.trim();
+  if (!url || url.length > PARTY_MAX_URL) return null;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  return parsed.toString();
+}
+
+function sanitizeSubtitles(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const url = httpUrl(item.url);
+    if (!url) continue;
+    let pathname = '';
+    try {
+      pathname = new URL(url).pathname.toLowerCase();
+    } catch {
+      continue;
+    }
+    if (!pathname.endsWith('.vtt')) continue;
+    const lang = cleanText(item.lang, 16) || 'und';
+    out.push({ lang, label: cleanText(item.label, 40) || lang, url });
+    if (out.length >= MAX_SUBTITLES) break;
+  }
+  return out;
 }
 
 export function clampPosition(value) {

@@ -64,6 +64,7 @@ export default function PartyPlayer({
   const [toast, setToast] = useState<string | null>(null);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [subtitleIndex, setSubtitleIndex] = useState(-1);
   partyRef.current = party;
 
   const tryPlay = useCallback(() => {
@@ -134,6 +135,25 @@ export default function PartyPlayer({
   }, [volume, muted, forceMuted, src]);
 
   useEffect(() => {
+    setSubtitleIndex(-1);
+  }, [src]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const apply = () => {
+      const tracks = video.textTracks;
+      for (let index = 0; index < tracks.length; index += 1) {
+        const track = tracks[index];
+        if (track) track.mode = index === subtitleIndex ? 'showing' : 'disabled';
+      }
+    };
+    apply();
+    video.textTracks.addEventListener('addtrack', apply);
+    return () => video.textTracks.removeEventListener('addtrack', apply);
+  }, [subtitleIndex, src, media.subtitles]);
+
+  useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current);
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
@@ -177,6 +197,7 @@ export default function PartyPlayer({
         <video
           ref={videoRef}
           src={src}
+          crossOrigin={src.startsWith('http://127.0.0.1:') ? 'anonymous' : undefined}
           playsInline
           className="h-full w-full cursor-pointer bg-black object-contain"
           onClick={togglePlay}
@@ -203,7 +224,11 @@ export default function PartyPlayer({
                 : 'Não consegui carregar o vídeo.',
             );
           }}
-        />
+        >
+          {media.subtitles.map((track, index) => (
+            <track key={`${track.url}:${index}`} kind="subtitles" src={track.url} srcLang={trackLang(track.lang)} label={track.label || track.lang} />
+          ))}
+        </video>
 
         {needsGesture && !playError && (
           <button
@@ -229,6 +254,7 @@ export default function PartyPlayer({
           <p className="truncate text-label font-semibold text-on-surface" title={party.source.title}>{party.source.title}</p>
           <p className="text-caption text-on-surface-variant">
             {party.participants.length} assistindo
+            {party.source.kind === 'stream' ? ' · neste computador' : ''}
             {party.source.kind === 'file' && media.links > 0
               ? ` · ${media.links} ${media.links === 1 ? 'par' : 'pares'} P2P`
               : ''}
@@ -269,6 +295,19 @@ export default function PartyPlayer({
           }}
           className="min-w-0 flex-1 accent-primary"
         />
+        {media.subtitles.length > 0 && (
+          <select
+            aria-label="Legendas"
+            value={String(subtitleIndex)}
+            onChange={(event) => setSubtitleIndex(Number(event.target.value))}
+            className="max-w-36 shrink-0 rounded-lg border border-line bg-surface px-2 py-1 text-label text-on-surface"
+          >
+            <option value="-1">Sem legenda</option>
+            {media.subtitles.map((track, index) => (
+              <option key={`${track.url}:${index}`} value={String(index)}>{track.label || track.lang}</option>
+            ))}
+          </select>
+        )}
         <IconButton
           icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
           label={effectiveMuted ? 'Ligar o som (só para você)' : 'Silenciar (só para você)'}
@@ -319,4 +358,8 @@ export default function PartyPlayer({
       </div>
     </div>
   );
+}
+
+function trackLang(lang: string): string {
+  return /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(lang) ? lang : 'und';
 }

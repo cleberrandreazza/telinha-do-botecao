@@ -372,6 +372,7 @@ export default function App() {
   const partyActions = useMemo<WatchPartyActions>(() => ({
     startFile: (file) => void partyRef.current?.startFile(file),
     startUrl: (url, title) => partyRef.current?.startUrl(url, title),
+    startPlayback: (source, title) => partyRef.current?.startPlayback(source, title),
     join: (partyId) => partyRef.current?.join(partyId),
     leave: () => partyRef.current?.leave(),
     end: () => partyRef.current?.end(),

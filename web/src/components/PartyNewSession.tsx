@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatWarning } from '../lib/party/partyFormats';
-import { loadInstalledPlugins, pluginKey, toPlugin, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
+import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin, type PartyCatalogQuery, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
 import Button from './ui/Button';
 
 interface PartyNewSessionProps {
@@ -37,29 +37,54 @@ export function Poster({ item, className = '' }: { item: PluginItem; className?:
   );
 }
 
+interface CatalogRow {
+  key: string;
+  title: string;
+  plugin: PartyPlugin;
+  supportsSearch: boolean;
+  supportsSkip: boolean;
+  genres: string[];
+  load: (input?: PartyCatalogQuery) => Promise<PluginItem[]>;
+}
+
+const CATALOGS_ON_SCREEN = 8;
+
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
 export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, onOpenSettings, error = null }: PartyNewSessionProps) {
-  const [installed] = useState(() => loadInstalledPlugins());
+  const [installed, setInstalled] = useState(() => loadInstalledPlugins());
   const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
+  const catalogs = useMemo(() => plugins.flatMap(({ key, plugin }) => catalogRows(key, plugin)), [plugins]);
   const [query, setQuery] = useState('');
-  const [rows, setRows] = useState<Record<string, { items: PluginItem[]; loading: boolean; error: string | null }>>({});
+  const [showAll, setShowAll] = useState(false);
+  const [genres, setGenres] = useState<Record<string, string>>({});
+  const [rows, setRows] = useState<Record<string, { items: PluginItem[]; loading: boolean; error: string | null; exhausted: boolean }>>({});
   const [picked, setPicked] = useState<File | null>(null);
   const [showLink, setShowLink] = useState(false);
   const [url, setUrl] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const visible = catalogs.filter((catalog) => (query.trim() ? catalog.supportsSearch : true));
+  const shown = query.trim() || showAll ? visible : visible.slice(0, CATALOGS_ON_SCREEN);
+  const shownKey = shown.map((catalog) => catalog.key).join('\n');
+  const genreKey = shown.map((catalog) => genres[catalog.key] ?? '').join('\n');
+
+  useEffect(() => {
+    const refresh = () => setInstalled(loadInstalledPlugins());
+    window.addEventListener(PARTY_PLUGINS_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(PARTY_PLUGINS_CHANGED_EVENT, refresh);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    setRows(Object.fromEntries(plugins.map(({ key }) => [key, { items: [], loading: true, error: null }])));
+    setRows(Object.fromEntries(shown.map((catalog) => [catalog.key, { items: [], loading: true, error: null, exhausted: false }])));
     const timer = window.setTimeout(() => {
-      for (const { key, plugin } of plugins) {
-        plugin
-          .search(query)
-          .then((items) => !cancelled && setRows((prev) => ({ ...prev, [key]: { items, loading: false, error: null } })))
+      for (const catalog of shown) {
+        catalog
+          .load({ query, genre: genres[catalog.key] || undefined })
+          .then((items) => !cancelled && setRows((prev) => ({ ...prev, [catalog.key]: { items, loading: false, error: null, exhausted: false } })))
           .catch((reason: unknown) => {
             if (cancelled) return;
             const message = reason instanceof Error ? reason.message : 'Falha na busca.';
-            setRows((prev) => ({ ...prev, [key]: { items: [], loading: false, error: message } }));
+            setRows((prev) => ({ ...prev, [catalog.key]: { items: [], loading: false, error: message, exhausted: false } }));
           });
       }
     }, query ? 400 : 0);
@@ -67,7 +92,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [plugins, query]);
+    // shown e genres entram por shownKey/genreKey para não refazer a busca a cada render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey, genreKey, query]);
 
   const warning = picked ? formatWarning(picked.name) : null;
   const input = 'h-9 rounded-lg border border-line bg-surface-container px-3 text-body text-on-surface placeholder:text-subtle';
@@ -163,13 +190,31 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
       {plugins.length === 0 && (
         <p className="mt-6 text-body text-on-surface-variant">Nenhum plugin instalado. Instale um nas configurações, ou use um arquivo ou link.</p>
       )}
-      {plugins.map(({ key, plugin }) => {
-        const row = rows[key];
+      {query.trim() && visible.length === 0 && plugins.length > 0 && (
+        <p className="mt-6 text-body text-on-surface-variant">Nenhum catálogo instalado aceita busca. Tente outro termo ou escolha um catálogo sem filtro.</p>
+      )}
+      {shown.map((catalog) => {
+        const row = rows[catalog.key];
         return (
-          <section key={key} className="mt-6">
-            <h2 className="text-callout font-semibold text-on-surface">
-              {query ? `Resultados em ${plugin.name}` : `Populares em ${plugin.name}`}
-            </h2>
+          <section key={catalog.key} className="mt-6">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-callout font-semibold text-on-surface">
+                {query ? `Resultados em ${catalog.title}` : catalog.title}
+              </h2>
+              {catalog.genres.length > 0 && (
+                <select
+                  aria-label={`Gênero em ${catalog.title}`}
+                  value={genres[catalog.key] ?? ''}
+                  onChange={(event) => setGenres((prev) => ({ ...prev, [catalog.key]: event.target.value }))}
+                  className="h-8 rounded-lg border border-line bg-surface-container px-2 text-label text-on-surface"
+                >
+                  <option value="">Todos</option>
+                  {catalog.genres.map((genre) => (
+                    <option key={genre} value={genre}>{genre}</option>
+                  ))}
+                </select>
+              )}
+            </div>
             {row?.error && <p role="alert" className="mt-2 text-label text-red-200">{row.error}</p>}
             {row?.loading && <p className="mt-3 text-label text-on-surface-variant">Buscando…</p>}
             {row && !row.loading && !row.error && row.items.length === 0 && (
@@ -177,10 +222,10 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
             )}
             <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
               {row?.items.map((item) => (
-                <li key={item.id} className="w-36 shrink-0">
+                <li key={`${catalog.key}:${item.id}`} className="w-36 shrink-0">
                   <button
                     type="button"
-                    onClick={() => onOpenItem(plugin, item)}
+                    onClick={() => onOpenItem(catalog.plugin, item)}
                     className="block w-full text-left transition-transform duration-quick hover:scale-[1.04]"
                     title={item.title}
                   >
@@ -189,9 +234,57 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                 </li>
               ))}
             </ul>
+            {catalog.supportsSkip && row && !row.loading && !row.exhausted && row.items.length > 0 && (
+              <button
+                type="button"
+                className="mt-1 text-label text-on-surface-variant hover:text-on-surface"
+                onClick={() => {
+                  void catalog.load({ query, skip: row.items.length, genre: genres[catalog.key] || undefined }).then((extra) => {
+                    setRows((prev) => {
+                      const current = prev[catalog.key];
+                      if (!current) return prev;
+                      return { ...prev, [catalog.key]: { ...current, items: [...current.items, ...extra], exhausted: extra.length === 0 } };
+                    });
+                  }).catch((reason: unknown) => {
+                    const message = reason instanceof Error ? reason.message : 'Falha ao carregar mais.';
+                    setRows((prev) => ({ ...prev, [catalog.key]: { ...(prev[catalog.key] ?? { items: [], loading: false, exhausted: false }), error: message } }));
+                  });
+                }}
+              >
+                Carregar mais
+              </button>
+            )}
           </section>
         );
       })}
+      {!query.trim() && !showAll && visible.length > CATALOGS_ON_SCREEN && (
+        <button type="button" className="mt-4 text-label text-on-surface-variant hover:text-on-surface" onClick={() => setShowAll(true)}>
+          Mostrar todos os catálogos ({visible.length})
+        </button>
+      )}
     </div>
   );
+}
+
+function catalogRows(key: string, plugin: PartyPlugin): CatalogRow[] {
+  if (plugin.catalogs?.length) {
+    return plugin.catalogs.map((catalog) => ({
+      key: `${key}/${catalog.key}`,
+      title: `${catalog.name} · ${plugin.name}`,
+      plugin,
+      supportsSearch: catalog.supportsSearch,
+      supportsSkip: catalog.supportsSkip,
+      genres: catalog.genres,
+      load: (input) => catalog.load(input),
+    }));
+  }
+  return [{
+    key,
+    title: plugin.name,
+    plugin,
+    supportsSearch: true,
+    supportsSkip: false,
+    genres: [],
+    load: (input) => plugin.search(input?.query ?? ''),
+  }];
 }

@@ -1,6 +1,9 @@
 import type { SignalingClient } from '../signaling';
 import type { ServerMessage } from '../types';
+import { isTauriDesktop } from '../utils';
 import { estimateServerOffset } from './partyClock';
+import { partyLocalClear, partyLocalStart, partyLocalStop } from './partyLocal';
+import type { PluginSource } from './plugins';
 import {
   EMPTY_PARTY_MEDIA,
   EMPTY_PARTY_SNAPSHOT,
@@ -8,12 +11,14 @@ import {
   type PartySnapshot,
   type PartySource,
   type PartyState,
+  type PartySubtitle,
 } from './partyTypes';
 import { PartySwarm } from './partySwarm';
 import { buildManifest, manifestDigest, type PartyManifest } from './manifest';
 import { PARTY_PIECE_BYTES } from './swarmProtocol';
 
 type FileSource = Extract<PartySource, { kind: 'file' }>;
+type StreamSource = Extract<PartySource, { kind: 'stream' }>;
 
 interface PendingHost {
   file: File;
@@ -38,6 +43,8 @@ export class PartyController {
   private pendingHost: PendingHost | null = null;
   private objectUrl: string | null = null;
   private preparing = 0;
+  /** Invalida um openStream que ainda não voltou (sair do player ou da sala). */
+  private playbackGen = 0;
 
   constructor(signal: SignalingClient, getMyPeerId: () => string) {
     this.signal = signal;
@@ -57,9 +64,11 @@ export class PartyController {
   serverNow = (): number => Date.now() + this.offsetMs;
 
   destroy() {
+    this.playbackGen += 1;
     this.unsub();
     this.swarm.destroy();
     this.revokeUrl();
+    void partyLocalClear();
     this.listeners.clear();
   }
 
@@ -112,6 +121,45 @@ export class PartyController {
     this.armStartTimeout();
   }
 
+  /**
+   * Fonte vinda de um addon. No desktop cada um baixa o próprio arquivo
+   * (servidor local, sem reencode e sem upload). A sala só sincroniza o estado.
+   */
+  startPlayback(source: PluginSource, title: string): void {
+    const infoHash = /^[0-9a-f]{40}$/i.test(source.infoHash ?? '') ? source.infoHash!.toLowerCase() : '';
+    const subtitles = vttSubtitles(source.subtitles);
+    const fileIdx = Number.isInteger(source.fileIdx) && (source.fileIdx ?? 0) >= 0 ? source.fileIdx! : 0;
+    const useStream = Boolean(infoHash) || subtitles.length > 0 || isTauriDesktop();
+    if (!useStream) {
+      this.startUrl(source.url, title);
+      return;
+    }
+    let url = '';
+    if (source.url) {
+      try {
+        const parsed = new URL(source.url);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.toString();
+      } catch {
+        url = '';
+      }
+    }
+    if (!url && !infoHash) {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: 'Esse link não parece válido.' });
+      return;
+    }
+    this.awaitingOwnStart = true;
+    const stream: StreamSource = {
+      kind: 'stream',
+      title: (title.trim() || 'Vídeo').slice(0, 120),
+      infoHash,
+      fileIdx,
+      url,
+      subtitles,
+    };
+    this.signal.send({ type: 'party-start', source: stream });
+    this.armStartTimeout();
+  }
+
   /** Sem resposta da sala em 8 s: avisa em vez de ficar parado (ex.: servidor sem a versão nova). */
   private armStartTimeout() {
     const token = ++this.startToken;
@@ -137,6 +185,10 @@ export class PartyController {
     this.update({ joined: true, party });
     if (party.source.kind === 'url') {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: party.source.url });
+      return;
+    }
+    if (party.source.kind === 'stream') {
+      this.openStream(party.source);
       return;
     }
     this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
@@ -214,13 +266,64 @@ export class PartyController {
         this.attachHost(mine, host);
         return;
       }
-      if (mine && !host && mine.source.kind === 'url') {
+      if (mine && !host && (mine.source.kind === 'url' || mine.source.kind === 'stream')) {
         this.awaitingOwnStart = false;
         this.join(mine.partyId);
         return;
       }
     }
-    if (current && this.snapshot.joined) this.swarm.setParticipants(current.participants);
+    if (current && this.snapshot.joined && current.source.kind === 'file') this.swarm.setParticipants(current.participants);
+  }
+
+  /** Cada desktop abre o próprio servidor local. A web toca o link direto, se houver. */
+  private openStream(source: StreamSource) {
+    const gen = ++this.playbackGen;
+    if (!source.url) {
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'error',
+        error: 'Esse título só traz o infoHash, sem um link direto. Esta versão ainda não baixa o torrent.',
+      });
+      return;
+    }
+    if (!isTauriDesktop()) {
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'ready',
+        progress: 100,
+        src: source.url,
+        subtitles: source.subtitles,
+      });
+      return;
+    }
+    this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
+    void partyLocalStart({
+      url: source.url,
+      infoHash: source.infoHash,
+      fileIdx: source.fileIdx,
+      subtitles: source.subtitles,
+    })
+      .then((started) => {
+        if (gen !== this.playbackGen) {
+          void partyLocalStop();
+          return;
+        }
+        this.setMedia({
+          ...EMPTY_PARTY_MEDIA,
+          status: 'ready',
+          progress: 100,
+          src: started.playbackUrl,
+          subtitles: started.subtitles,
+        });
+      })
+      .catch((error: unknown) => {
+        if (gen !== this.playbackGen) return;
+        this.setMedia({
+          ...EMPTY_PARTY_MEDIA,
+          status: 'error',
+          error: error instanceof Error ? error.message : 'Não consegui abrir o vídeo neste computador.',
+        });
+      });
   }
 
   private attachHost(party: PartyState, host: PendingHost) {
@@ -243,11 +346,13 @@ export class PartyController {
 
   private resetLocal() {
     this.preparing += 1;
+    this.playbackGen += 1;
     this.pendingHost = null;
     this.currentId = null;
     this.awaitingOwnStart = false;
     this.swarm.stop();
     this.revokeUrl();
+    void partyLocalStop();
     this.update({ joined: false, party: null, media: EMPTY_PARTY_MEDIA });
   }
 
@@ -264,4 +369,24 @@ export class PartyController {
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of this.listeners) listener();
   }
+}
+
+function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
+  const out: PartySubtitle[] = [];
+  for (const item of list ?? []) {
+    let url = '';
+    try {
+      const parsed = new URL(item.url);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.pathname.toLowerCase().endsWith('.vtt')) {
+        url = parsed.toString();
+      }
+    } catch {
+      url = '';
+    }
+    if (!url) continue;
+    const lang = (item.lang || 'und').slice(0, 16);
+    out.push({ lang, label: (item.label || lang).slice(0, 40), url });
+    if (out.length >= 12) break;
+  }
+  return out;
 }

@@ -114,7 +114,8 @@ test('plugins instalados: começa vazio, guarda e recarrega', () => {
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
   saveInstalledPlugins([ARCHIVE_INSTALLED, remote, remote], storage);
   const back = loadInstalledPlugins(storage);
-  assert.equal(back.length, 2);
+  assert.equal(back.length, 1);
+  assert.equal(back[0]?.kind, 'remote');
   saveInstalledPlugins([], storage);
   assert.equal(loadInstalledPlugins(storage).length, 0);
   assert.equal(normalizeInstalled([{ kind: 'remote', url: 'magnet:x', manifest }]).length, 0);

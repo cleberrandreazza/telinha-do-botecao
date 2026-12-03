@@ -1,0 +1,155 @@
+import type { FetchLike, PartyCatalog, PartyCatalogQuery, PartyPlugin, PluginItem, PluginSource } from '../plugins.ts';
+import { fetchAddonCatalog, fetchAddonMeta, fetchAddonStreams, fetchAddonSubtitles, stremioTransportBase } from './client.ts';
+import type { StremioInstalled, StremioMeta, StremioStream, StremioSubtitle } from './types.ts';
+import { addonResource, idMatchesPrefixes } from './validate.ts';
+
+function yearOf(releaseInfo?: string): number | undefined {
+  const match = /^(\d{4})/.exec(releaseInfo ?? '');
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  return year > 1800 ? year : undefined;
+}
+
+function minutesOf(runtime?: string): number | undefined {
+  const match = /^(\d+)/.exec(runtime ?? '');
+  return match ? Number(match[1]) : undefined;
+}
+
+export function metaToPluginItem(meta: StremioMeta): PluginItem {
+  const year = yearOf(meta.releaseInfo);
+  const runtime = minutesOf(meta.runtime);
+  return {
+    id: `${meta.type}:${meta.id}`,
+    title: meta.name,
+    ...(meta.poster ? { poster: meta.poster } : {}),
+    ...(meta.description ? { description: meta.description } : {}),
+    ...(meta.genres?.length ? { genres: meta.genres } : {}),
+    ...(year ? { year } : {}),
+    ...(runtime ? { runtime } : {}),
+    stremio: { type: meta.type, id: meta.id },
+  };
+}
+
+function httpUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function vttSubtitles(list: StremioSubtitle[] | undefined): NonNullable<PluginSource['subtitles']> {
+  const out: NonNullable<PluginSource['subtitles']> = [];
+  for (const item of list ?? []) {
+    const url = httpUrl(item.url);
+    if (!url) continue;
+    try {
+      if (!new URL(url).pathname.toLowerCase().endsWith('.vtt')) continue;
+    } catch {
+      continue;
+    }
+    const lang = item.lang || 'und';
+    out.push({ url, lang, label: lang });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function playableSource(stream: StremioStream): PluginSource | null {
+  const rawUrl = stream.url ? httpUrl(stream.url) : null;
+  const direct = Boolean(rawUrl && /\.(mp4|m4v|webm)$/i.test(new URL(rawUrl).pathname));
+  const infoHash = stream.infoHash && /^[0-9a-f]{40}$/i.test(stream.infoHash) ? stream.infoHash.toLowerCase() : '';
+  if (!direct && !infoHash) return null;
+  const type = rawUrl && /\.webm$/i.test(new URL(rawUrl).pathname) ? 'webm' : 'mp4';
+  const fileIdx = typeof stream.fileIdx === 'number' && Number.isInteger(stream.fileIdx) && stream.fileIdx >= 0 ? stream.fileIdx : 0;
+  const subtitles = vttSubtitles(stream.subtitles);
+  return {
+    label: stream.title || stream.name || (infoHash ? 'Torrent' : type.toUpperCase()),
+    url: direct && rawUrl ? rawUrl : '',
+    type,
+    ...(infoHash ? { infoHash, fileIdx } : {}),
+    ...(subtitles.length ? { subtitles } : {}),
+  };
+}
+
+function assertMetaId(installed: StremioInstalled, type: string, id: string) {
+  const resource = addonResource(installed.manifest, 'meta');
+  if (!resource) return;
+  if (resource.types?.length && !resource.types.includes(type)) {
+    throw new Error('Esse addon não detalha esse tipo de título.');
+  }
+  if (!idMatchesPrefixes(resource.idPrefixes, id)) {
+    throw new Error('O id desse título não é aceito por esse addon.');
+  }
+}
+
+export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlugin {
+  const base = () => stremioTransportBase(installed.manifest, installed.url, installed.config);
+  const catalogs: PartyCatalog[] = installed.manifest.catalogs.map((catalog) => {
+    const supportsSearch = catalog.extra?.some((extra) => extra.name === 'search') ?? false;
+    const supportsSkip = catalog.extra?.some((extra) => extra.name === 'skip') ?? false;
+    const genres = catalog.extra?.find((extra) => extra.name === 'genre')?.options ?? [];
+    return {
+      key: `${catalog.type}/${catalog.id}`,
+      name: catalog.name,
+      supportsSearch,
+      supportsSkip,
+      genres,
+      async load(input: PartyCatalogQuery = {}, fetchFn: FetchLike = fetch) {
+        const extra: Record<string, string | number | undefined> = {};
+        const query = input.query?.trim();
+        if (query && supportsSearch) extra.search = query;
+        if (input.genre && genres.includes(input.genre)) extra.genre = input.genre;
+        if (input.skip && input.skip > 0 && supportsSkip) extra.skip = input.skip;
+        const body = await fetchAddonCatalog(base(), catalog.type, catalog.id, extra, fetchFn);
+        return body.metas.map(metaToPluginItem);
+      },
+    };
+  });
+
+  return {
+    id: installed.manifest.id,
+    name: installed.manifest.name,
+    description: installed.manifest.description,
+    catalogs,
+    async search(query, fetchFn = fetch) {
+      const picked = catalogs.filter((catalog) => (query.trim() ? catalog.supportsSearch : true)).slice(0, query.trim() ? 4 : 1);
+      const chunks = await Promise.all(picked.map((catalog) => catalog.load({ query }, fetchFn)));
+      return chunks.flat().slice(0, 40);
+    },
+    async sources(item, fetchFn = fetch) {
+      const ref = item.stremio;
+      if (!ref) return item.sources ?? [];
+      assertMetaId(installed, ref.type, ref.id);
+      const metaResource = addonResource(installed.manifest, 'meta');
+      const meta = metaResource ? (await fetchAddonMeta(base(), ref.type, ref.id, fetchFn)).meta : null;
+      const videoId = meta?.behaviorHints?.defaultVideoId || ref.id;
+      const embedded = (meta?.videos ?? []).flatMap((video) => video.streams ?? []).map(playableSource).filter((source): source is PluginSource => source !== null);
+      if (embedded.length) return withAddonSubtitles(ref.type, videoId, embedded, fetchFn);
+      if (!addonResource(installed.manifest, 'stream')) {
+        throw new Error('Esse addon só traz catálogo e ficha. Para assistir, use um arquivo, um link ou um addon com stream.');
+      }
+      const streams = await fetchAddonStreams(base(), ref.type, videoId, fetchFn);
+      const playable = streams.streams.map(playableSource).filter((source): source is PluginSource => source !== null);
+      if (!playable.length) throw new Error('Nenhuma fonte em MP4, WebM ou infoHash nesse addon.');
+      return withAddonSubtitles(ref.type, videoId, playable, fetchFn);
+    },
+  };
+
+  async function withAddonSubtitles(type: string, id: string, sources: PluginSource[], fetchFn: FetchLike): Promise<PluginSource[]> {
+    if (!addonResource(installed.manifest, 'subtitles')) return sources;
+    try {
+      const body = await fetchAddonSubtitles(base(), type, id, fetchFn);
+      const extra = vttSubtitles(body.subtitles);
+      if (!extra.length) return sources;
+      return sources.map((source) => ({
+        ...source,
+        subtitles: [...(source.subtitles ?? []), ...extra].slice(0, 8),
+      }));
+    } catch {
+      return sources;
+    }
+  };
+}

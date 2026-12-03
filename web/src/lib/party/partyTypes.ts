@@ -1,3 +1,9 @@
+export interface PartySubtitle {
+  lang: string;
+  label: string;
+  url: string;
+}
+
 /** Fonte do vídeo da watch party. Sempre algo que alguém da sala trouxe: não há catálogo. */
 export type PartySource =
   | { kind: 'url'; title: string; url: string }
@@ -9,6 +15,16 @@ export type PartySource =
       mimeType: string;
       /** SHA-256 do manifesto (tamanho, tamanho do pedaço e hash de cada pedaço). */
       manifestHash: string;
+    }
+  | {
+      kind: 'stream';
+      title: string;
+      /** BTIH de 40 hex, ou vazio quando a fonte é só um link. */
+      infoHash: string;
+      fileIdx: number;
+      /** Link http(s) direto. Vazio quando o addon só manda infoHash. */
+      url: string;
+      subtitles: PartySubtitle[];
     };
 
 /** Estado da party, guardado e repetido pelo servidor de sinalização. */
@@ -41,6 +57,8 @@ export interface PartyMedia {
   uploadedPieces: number;
   /** Quantos pares estão ligados no swarm agora. */
   links: number;
+  /** Legendas .vtt que o player pode ligar. No desktop, URLs locais. */
+  subtitles: PartySubtitle[];
 }
 
 export interface PartySnapshot {
@@ -60,6 +78,7 @@ export const EMPTY_PARTY_MEDIA: PartyMedia = {
   error: null,
   uploadedPieces: 0,
   links: 0,
+  subtitles: [],
 };
 
 export const EMPTY_PARTY_SNAPSHOT: PartySnapshot = {

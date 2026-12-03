@@ -59,7 +59,7 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'theme', section: 'appearance', title: 'Seguir o sistema', keywords: 'automático claro escuro windows' },
   { anchor: 'discord-account', section: 'integrations', title: 'Conta do Discord', keywords: 'conectar desconectar login sair vincular' },
   { anchor: 'discord-hide', section: 'integrations', title: 'Ocultar atividade no Discord', keywords: 'status presença rich presence código', desktopOnly: true },
-  { anchor: 'party-plugins', section: 'party', title: 'Plugins do Watch party', keywords: 'catálogo filmes instalar remover manifest internet archive', },
+  { anchor: 'party-plugins', section: 'party', title: 'Plugins do Watch party', keywords: 'catálogo filmes instalar remover manifest addon stremio language region', },
   { anchor: 'autostart', section: 'app', title: 'Iniciar com o Windows', keywords: 'bandeja tray inicialização minimizado logon', desktopOnly: true },
   { anchor: 'close-to-tray', section: 'app', title: 'Minimizar para a bandeja ao fechar', keywords: 'bandeja tray fechar x esconder janela', desktopOnly: true },
 ];

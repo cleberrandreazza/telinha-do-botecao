@@ -31,6 +31,30 @@ test('valida a fonte de arquivo local', () => {
   assert.equal(sanitizePartySource({ kind: 'magnet', title: 'x' }), null);
 });
 
+test('aceita stream com infoHash, fileIdx e legenda vtt', () => {
+  const hash = 'ab'.repeat(20);
+  const source = sanitizePartySource({
+    kind: 'stream',
+    title: ' Filme ',
+    infoHash: hash.toUpperCase(),
+    fileIdx: 2,
+    url: 'https://cdn.test/a.mp4',
+    subtitles: [
+      { lang: 'pt-BR', label: 'Português', url: 'https://cdn.test/a.vtt' },
+      { lang: 'en', url: 'https://cdn.test/a.srt' },
+      { lang: 'es', url: 'javascript:alert(1)' },
+    ],
+  });
+  assert.equal(source?.kind, 'stream');
+  assert.equal(source.infoHash, hash);
+  assert.equal(source.fileIdx, 2);
+  assert.equal(source.url, 'https://cdn.test/a.mp4');
+  assert.deepEqual(source.subtitles, [{ lang: 'pt-BR', label: 'Português', url: 'https://cdn.test/a.vtt' }]);
+  assert.equal(sanitizePartySource({ kind: 'stream', title: 'x' }), null);
+  assert.equal(sanitizePartySource({ kind: 'stream', title: 'x', infoHash: 'abc', url: 'https://cdn.test/a.mp4' }), null);
+  assert.equal(sanitizePartySource({ kind: 'stream', title: 'x', infoHash: hash, fileIdx: -1 }), null);
+});
+
 test('play, pause e seek incrementam a sequência e guardam quem mexeu', () => {
   const party = createParty({ partyId: 'pt1', source: { kind: 'url', title: 't', url: 'https://x.test/' }, byId: 'p1', byName: 'Ana', now: 1000 });
   const paused = applyControl(party, { partyId: 'pt1', playing: false, position: 42.5 }, { byId: 'p2', byName: 'Bia', now: 2000 });

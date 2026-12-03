@@ -89,7 +89,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: Part
         {!sources && !error && <p className="mt-3 text-label text-on-surface-variant">Procurando fontes…</p>}
         <ul className="mt-3 flex flex-col gap-2">
           {sources?.map((source, index) => (
-            <li key={source.url}>
+            <li key={source.url || `${source.infoHash ?? 'fonte'}:${source.fileIdx ?? 0}:${index}`}>
               <button
                 type="button"
                 onClick={() => setSelected(index)}
@@ -103,7 +103,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: Part
             </li>
           ))}
         </ul>
-        <p className="mt-3 text-caption text-subtle">Só aparecem fontes que tocam aqui (MP4 ou WebM).</p>
+        <p className="mt-3 text-caption text-subtle">MP4, WebM ou infoHash, com legenda .vtt quando o addon manda. No app desktop o vídeo toca neste computador.</p>
       </aside>
     </div>
   );

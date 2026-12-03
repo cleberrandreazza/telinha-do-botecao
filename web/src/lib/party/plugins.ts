@@ -9,12 +9,30 @@
  *               "catalog": "https://host/catalogo.json?q={query}" }
  *   catálogo: { "items": [ { "id", "title", "year?", "poster?", "description?", "genres?": [],
  *               "runtime?": minutos, "sources": [ { "label", "url", "type": "mp4" | "webm" } ] } ] }
+ *
+ * Também aceita manifest de addon Stremio (resources, catalogs, config). Ver `stremio/`.
+ * Um stream pode trazer infoHash, fileIdx e legendas .vtt. O torrent em si não é baixado aqui.
  */
+
+import { createStremioPartyPlugin } from './stremio/partyPlugin.ts';
+import type { StremioInstalled, StremioManifest } from './stremio/types.ts';
+import { splitAddonManifestUrl } from './stremio/transport.ts';
+import { configFromFields, defaultAddonConfig, looksLikeStremioManifest, parseStremioManifest } from './stremio/validate.ts';
+
+export interface PluginSubtitle {
+  url: string;
+  lang: string;
+  label?: string;
+}
 
 export interface PluginSource {
   label: string;
   url: string;
   type: 'mp4' | 'webm';
+  /** BTIH de 40 hex, quando o addon devolve um stream torrent. */
+  infoHash?: string;
+  fileIdx?: number;
+  subtitles?: PluginSubtitle[];
 }
 
 export interface PluginItem {
@@ -27,6 +45,24 @@ export interface PluginItem {
   runtime?: number;
   /** Ausente quando o plugin só sabe as fontes ao abrir o detalhe (`sources`). */
   sources?: PluginSource[];
+  /** Preenchido quando o item veio de um addon Stremio (tipo + id do manifesto). */
+  stremio?: { type: string; id: string };
+}
+
+export interface PartyCatalogQuery {
+  query?: string;
+  skip?: number;
+  genre?: string;
+}
+
+/** Um catálogo listável dentro de um plugin (addon Stremio tem vários). */
+export interface PartyCatalog {
+  key: string;
+  name: string;
+  supportsSearch: boolean;
+  supportsSkip: boolean;
+  genres: string[];
+  load(input?: PartyCatalogQuery, fetchFn?: FetchLike): Promise<PluginItem[]>;
 }
 
 export interface FetchResult {
@@ -39,6 +75,8 @@ export interface PartyPlugin {
   id: string;
   name: string;
   description: string;
+  /** Quando existe, a nova sessão mostra uma fileira por catálogo. */
+  catalogs?: PartyCatalog[];
   search(query: string, fetchFn?: FetchLike): Promise<PluginItem[]>;
   sources(item: PluginItem, fetchFn?: FetchLike): Promise<PluginSource[]>;
 }
@@ -250,9 +288,11 @@ export const ARCHIVE_PLUGIN: PartyPlugin = {
 
 export type InstalledPlugin =
   | { kind: 'builtin'; id: string }
-  | { kind: 'remote'; url: string; manifest: PluginManifest };
+  | { kind: 'remote'; url: string; manifest: PluginManifest }
+  | StremioInstalled;
 
 export const INSTALLED_PLUGINS_KEY = 'botecao-party-plugins-v2';
+export const PARTY_PLUGINS_CHANGED_EVENT = 'botecao-party-plugins-changed';
 export const DEFAULT_INSTALLED: InstalledPlugin[] = [];
 export const ARCHIVE_INSTALLED: InstalledPlugin = { kind: 'builtin', id: 'archive-org' };
 
@@ -262,34 +302,103 @@ export function normalizeInstalled(raw: unknown): InstalledPlugin[] {
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const e = entry as Record<string, unknown>;
-    if (e.kind === 'builtin' && e.id === ARCHIVE_PLUGIN.id) out.push({ kind: 'builtin', id: ARCHIVE_PLUGIN.id });
+    if (e.kind === 'builtin') continue;
     if (e.kind === 'remote') {
       const url = safeHttpUrl(e.url);
       const manifest = parseManifest({ schema: 1, ...(e.manifest as object) });
       if (url && manifest) out.push({ kind: 'remote', url, manifest });
+    }
+    if (e.kind === 'stremio') {
+      const url = safeHttpUrl(e.url);
+      const manifest = parseStremioManifest(e.manifest);
+      if (url && manifest) out.push({ kind: 'stremio', manifest, ...stremioSaved(url, manifest, e.config) });
     }
   }
   const unique = out.filter((p, i) => out.findIndex((q) => pluginKey(q) === pluginKey(p)) === i);
   return unique;
 }
 
+function configRecord(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item === 'string') out[key] = item;
+  }
+  return out;
+}
+
+/**
+ * A URL instalada pode trazer a config no caminho (base64 ou JSON).
+ * Se o valor salvo ainda é o default do manifest, vale o que estava no link.
+ */
+function stremioSaved(url: string, manifest: StremioManifest, stored: unknown): { url: string; config: Record<string, string> } {
+  let located: ReturnType<typeof splitAddonManifestUrl> | null = null;
+  try {
+    located = splitAddonManifestUrl(url);
+  } catch {
+    located = null;
+  }
+  const fromUrl = located?.config ?? {};
+  const saved = configRecord(stored);
+  const defaults = defaultAddonConfig(manifest.config);
+  const merged: Record<string, string> = { ...defaults, ...saved };
+  for (const [key, value] of Object.entries(fromUrl)) {
+    if (!saved[key] || saved[key] === defaults[key]) merged[key] = value;
+  }
+  try {
+    return { url: located?.manifestUrl ?? url, config: configFromFields(manifest.config, merged) };
+  } catch {
+    return { url: located?.manifestUrl ?? url, config: { ...defaults, ...saved } };
+  }
+}
+
 export function pluginKey(plugin: InstalledPlugin): string {
-  return plugin.kind === 'builtin' ? `builtin:${plugin.id}` : `remote:${plugin.manifest.id}`;
+  if (plugin.kind === 'builtin') return `builtin:${plugin.id}`;
+  if (plugin.kind === 'stremio') return `stremio:${plugin.manifest.id}`;
+  return `remote:${plugin.manifest.id}`;
+}
+
+export function pluginTitle(plugin: InstalledPlugin): string {
+  if (plugin.kind === 'builtin') return 'Internet Archive';
+  return plugin.manifest.name;
 }
 
 export function toPlugin(installed: InstalledPlugin): PartyPlugin {
-  return installed.kind === 'builtin' ? ARCHIVE_PLUGIN : createRemotePlugin(installed.manifest);
+  if (installed.kind === 'builtin') return ARCHIVE_PLUGIN;
+  if (installed.kind === 'stremio') return createStremioPartyPlugin(installed);
+  return createRemotePlugin(installed.manifest);
 }
 
-/** Baixa e valida o manifest de um plugin. */
+function stremioInstalled(url: string, manifest: StremioManifest, fromUrl: Record<string, string> | null): StremioInstalled {
+  const merged = { ...defaultAddonConfig(manifest.config), ...(fromUrl ?? {}) };
+  try {
+    return { kind: 'stremio', url, manifest, config: configFromFields(manifest.config, merged) };
+  } catch {
+    return { kind: 'stremio', url, manifest, config: merged };
+  }
+}
+
+/** Baixa e valida o manifest (Telinha schema 1 ou addon Stremio). */
 export async function fetchManifest(url: string, fetchFn: FetchLike = defaultFetch): Promise<InstalledPlugin> {
   const safe = safeHttpUrl(url);
   if (!safe) throw new Error('Esse endereço não parece válido.');
   const response = await fetchFn(safe);
   if (!response.ok) throw new Error('Não consegui abrir o manifest.');
-  const manifest = parseManifest(await response.json().catch(() => null));
-  if (!manifest) throw new Error('Esse manifest não segue o formato do Telinha (schema 1).');
-  return { kind: 'remote', url: safe, manifest };
+  const raw = await response.json().catch(() => null);
+  const telinha = parseManifest(raw);
+  if (telinha) return { kind: 'remote', url: safe, manifest: telinha };
+  if (looksLikeStremioManifest(raw)) {
+    const manifest = parseStremioManifest(raw);
+    if (!manifest) throw new Error('Esse manifest parece um addon Stremio, mas faltam id, versão, nome, resources ou types.');
+    const located = splitAddonManifestUrl(safe);
+    return stremioInstalled(located.manifestUrl, manifest, located.config);
+  }
+  throw new Error('Esse manifest não segue o formato do Telinha (schema 1) nem o de um addon Stremio.');
+}
+
+/** Atualiza a configuração de um addon Stremio já instalado. */
+export function withStremioConfig(plugin: StremioInstalled, values: Record<string, string>): StremioInstalled {
+  return { ...plugin, config: configFromFields(plugin.manifest.config, values) };
 }
 
 export function loadInstalledPlugins(storage: Pick<Storage, 'getItem'> | null = safeStorage()): InstalledPlugin[] {
@@ -304,6 +413,7 @@ export function loadInstalledPlugins(storage: Pick<Storage, 'getItem'> | null = 
 export function saveInstalledPlugins(list: InstalledPlugin[], storage: Pick<Storage, 'setItem'> | null = safeStorage()) {
   try {
     storage?.setItem(INSTALLED_PLUGINS_KEY, JSON.stringify(normalizeInstalled(list)));
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(PARTY_PLUGINS_CHANGED_EVENT));
   } catch {
     // sem armazenamento: vale só nesta sessão
   }

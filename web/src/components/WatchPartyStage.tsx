@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { PartySnapshot } from '../lib/party/partyTypes';
-import type { PartyPlugin, PluginItem } from '../lib/party/plugins';
+import { PARTY_PLUGINS_CHANGED_EVENT, type PartyPlugin, type PluginItem, type PluginSource } from '../lib/party/plugins';
 import Button from './ui/Button';
 import PartyMovieDetail from './PartyMovieDetail';
 import PartyNewSession from './PartyNewSession';
@@ -10,6 +10,7 @@ import PartySessions from './PartySessions';
 export interface WatchPartyActions {
   startFile: (file: File) => void;
   startUrl: (url: string, title?: string) => void;
+  startPlayback: (source: PluginSource, title: string) => void;
   join: (partyId: string) => void;
   leave: () => void;
   end: () => void;
@@ -51,6 +52,18 @@ function ProgressBar({ value }: { value: number }) {
 export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings }: WatchPartyStageProps) {
   const { party, joined, media, parties } = snapshot;
   const [view, setView] = useState<View>({ name: 'list' });
+  const [browseEpoch, setBrowseEpoch] = useState(0);
+
+  // Instalar ou remover um plugin recarrega o catálogo sem sair da sala nem reiniciar o app.
+  useEffect(() => {
+    const restart = () => {
+      if (joined) return;
+      setBrowseEpoch((epoch) => epoch + 1);
+      setView((current) => (current.name === 'list' ? current : { name: 'new' }));
+    };
+    window.addEventListener(PARTY_PLUGINS_CHANGED_EVENT, restart);
+    return () => window.removeEventListener(PARTY_PLUGINS_CHANGED_EVENT, restart);
+  }, [joined]);
 
   // Dentro de uma sessão: baixar, assistir ou ver o erro.
   if (joined && party) {
@@ -73,9 +86,11 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           <Card>
             <p className="break-words text-body font-semibold text-on-surface">{party.source.title}</p>
             <p className="mt-1 text-label text-on-surface-variant">
-              {searching
-                ? 'Procurando quem tem o arquivo…'
-                : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
+              {party.source.kind === 'stream'
+                ? 'Abrindo o vídeo neste computador…'
+                : searching
+                  ? 'Procurando quem tem o arquivo…'
+                  : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
             </p>
             <ProgressBar value={media.progress} />
             <div className="mt-4 flex justify-center">
@@ -118,7 +133,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
         plugin={view.plugin}
         item={view.item}
         onBack={() => setView({ name: 'new' })}
-        onWatch={(source, title) => actions.startUrl(source.url, title)}
+        onWatch={(source, title) => actions.startPlayback(source, title)}
       />
     );
   }
@@ -126,6 +141,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   if (view.name === 'new') {
     return (
       <PartyNewSession
+        key={browseEpoch}
         onBack={() => {
           actions.dismissError();
           setView({ name: 'list' });
