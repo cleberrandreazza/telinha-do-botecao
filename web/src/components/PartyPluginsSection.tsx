@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  DEFAULT_INSTALLED,
   fetchManifest,
   loadInstalledPlugins,
   pluginKey,
@@ -51,8 +52,8 @@ export default function PartyPluginsSection() {
                   {builtin ? 'Incluído no app. Filmes de domínio público.' : item.manifest.description || item.url}
                 </p>
               </div>
-              {!builtin && (
-                <Button variant="ghost" size="sm" aria-label={`Remover ${item.manifest.name}`} onClick={() => persist(installed.filter((p) => pluginKey(p) !== key))}>
+              {(
+                <Button variant="ghost" size="sm" aria-label={`Remover ${builtin ? 'Internet Archive' : item.manifest.name}`} onClick={() => persist(installed.filter((p) => pluginKey(p) !== key))}>
                   Remover
                 </Button>
               )}
@@ -60,6 +61,13 @@ export default function PartyPluginsSection() {
           );
         })}
       </ul>
+      {!installed.some((p) => p.kind === 'builtin') && (
+        <div>
+          <Button variant="secondary" size="sm" onClick={() => persist([...DEFAULT_INSTALLED, ...installed])}>
+            Reinstalar Internet Archive
+          </Button>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         <input
           value={manifestUrl}
