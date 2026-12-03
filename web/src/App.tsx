@@ -269,7 +269,6 @@ export default function App() {
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
   const [discordAutoJoin, setDiscordAutoJoin] = useState(() => loadSettings().discordAutoJoin);
-  const [discordClipboard, setDiscordClipboard] = useState(() => loadSettings().discordClipboard);
   const lastClipboardTokenRef = useRef('');
   const [discordSyncRev, setDiscordSyncRev] = useState(0);
   const [discordInvite, setDiscordInvite] = useState<{ code: string; mode: 'countdown' | 'confirm' } | null>(null);
@@ -1088,7 +1087,6 @@ export default function App() {
     setNickname(nick);
     setNativeStreamOn(settings.nativeStream);
     setDiscordAutoJoin(settings.discordAutoJoin);
-    setDiscordClipboard(settings.discordClipboard);
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -2130,7 +2128,6 @@ export default function App() {
 
   // Chave do /telinha copiada: ao abrir ou focar o app, pergunta se quer entrar (nunca entra sozinho).
   useEffect(() => {
-    if (!discordClipboard) return;
     let busy = false;
     const check = async () => {
       // Sem Discord conectado a chave não leva a lugar nenhum: nem lê a área de transferência.
@@ -2160,7 +2157,7 @@ export default function App() {
     void check();
     window.addEventListener('focus', check);
     return () => window.removeEventListener('focus', check);
-  }, [discordClipboard]);
+  }, []);
 
   const joinLinkRef = useRef<(code: string, ticket?: string | null, discordCode?: string | null) => void>(() => {});
   const lastDesktopJoin = useRef<{ key: string; at: number }>({ key: '', at: 0 });
