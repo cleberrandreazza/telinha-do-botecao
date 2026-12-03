@@ -36,6 +36,8 @@ export interface BotecaoSettings {
   hideDiscordActivity: boolean;
   /** Entrar sozinho na sala quando o /telinha for usado no canal de voz em que estou. */
   discordAutoJoin: boolean;
+  /** Ao abrir o app, procura um link do /telinha copiado e pergunta se quer entrar. */
+  discordClipboard: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
   nativeStream: boolean;
 }
@@ -50,6 +52,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   soundVolumes: DEFAULT_SOUND_VOLUMES,
   hideDiscordActivity: false,
   discordAutoJoin: false,
+  discordClipboard: false,
   nativeStream: false,
 };
 
@@ -100,6 +103,7 @@ export function loadSettings(): BotecaoSettings {
         eventSounds?: unknown;
         hideDiscordActivity?: unknown;
         discordAutoJoin?: unknown;
+        discordClipboard?: unknown;
         nativeStream?: unknown;
         fps?: unknown;
       };
@@ -117,6 +121,7 @@ export function loadSettings(): BotecaoSettings {
         soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
         hideDiscordActivity: parsed.hideDiscordActivity === true,
         discordAutoJoin: parsed.discordAutoJoin === true,
+        discordClipboard: parsed.discordClipboard === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
       return normalizeSettingsForSave(loaded, desktop);
@@ -572,6 +577,24 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
                 {section === 'integrations' && (
                   <>
                     <DiscordAccountSection />
+                    <div data-setting="discord-clipboard" className="rounded-xl">
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+                        <div className="flex flex-col gap-0.5 pr-3">
+                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Detectar link do Telinha copiado</span>
+                          <span className="text-caption pt-0.5 text-on-surface-variant">Ao abrir o app, lê a área de transferência só para achar o link do /telinha e perguntar se você quer entrar. Nada é enviado nem guardado.</span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={settings.discordClipboard}
+                          aria-label="Detectar link do Telinha copiado"
+                          onClick={() => update('discordClipboard', !settings.discordClipboard)}
+                          className={switchClass(settings.discordClipboard)}
+                        >
+                          <span className={switchKnob(settings.discordClipboard)} />
+                        </button>
+                      </div>
+                    </div>
                     <div data-setting="discord-autojoin" className="rounded-xl">
                       <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                         <div className="flex flex-col gap-0.5 pr-3">

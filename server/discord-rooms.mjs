@@ -102,3 +102,9 @@ export function restoreVoiceRoom(rooms, code, voiceChannelId, guildId) {
   rooms.set(code, room);
   return room;
 }
+
+/** Link único do /telinha: abre o app (ou o site) na sala. Sem origem HTTPS do servidor não há link. */
+export function discordInviteUrl({ redirectOrigin, token }) {
+  const bridge = normalizeHttpsOrigin(redirectOrigin);
+  return bridge && token ? `${bridge}/discord/invite/${encodeURIComponent(token)}` : null;
+}

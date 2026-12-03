@@ -1,6 +1,6 @@
-import { discordEntryUrls, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRoom } from './discord-rooms.mjs';
+import { discordInviteUrl, discordEntryUrls, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRoom } from './discord-rooms.mjs';
 
-export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMembership, onTelinhaInvoked }) {
+export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMembership, onTelinhaInvoked, invites }) {
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
   const clientId = process.env.DISCORD_CLIENT_ID?.trim();
   if (!token || !clientId) {
@@ -68,12 +68,16 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
         roomCode: room.code,
         memberIds: [...voiceMembers].filter(([, m]) => m.guildId === interaction.guildId && m.channelId === voiceChannelId).map(([id]) => id),
       })) || 0;
+      const inviteUrl = invites ? discordInviteUrl({
+        redirectOrigin: process.env.PUBLIC_APP_REDIRECT_URL || process.env.RENDER_EXTERNAL_URL || redirectFromCallback,
+        token: invites.create(room.code),
+      }) : null;
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setLabel('Entrar pelo navegador').setStyle(ButtonStyle.Link).setURL(browserUrl),
         new ButtonBuilder().setLabel('Abrir aplicativo').setStyle(ButtonStyle.Link).setURL(desktopUrl),
       );
       await interaction.reply({
-        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Compartilhe este link com quem está na call. Cada pessoa autoriza o Discord uma vez; a entrada só funciona enquanto estiver neste canal. ${created ? '' : 'Reutilizando a sala existente.'}${syncedCount > 0 ? ` ${syncedCount === 1 ? '1 pessoa' : `${syncedCount} pessoas`} com o app aberto e a entrada automática ligada foi chamada.` : ''}`,
+        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Compartilhe este link com quem está na call. Cada pessoa autoriza o Discord uma vez; a entrada só funciona enquanto estiver neste canal. ${created ? '' : 'Reutilizando a sala existente.'}${syncedCount > 0 ? ` ${syncedCount === 1 ? '1 pessoa' : `${syncedCount} pessoas`} com o app aberto e a entrada automática ligada foi chamada.` : ''}${inviteUrl ? `\nLink único (vale 30 min): ${inviteUrl}\nQuem copiar esse link e abrir o Telinha com a detecção ligada recebe a pergunta para entrar.` : ''}`,
         components: [row],
         ephemeral: true,
       });

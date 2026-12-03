@@ -31,7 +31,7 @@ import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled } from
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
 import DiscordInviteNotice from './components/DiscordInviteNotice';
-import { discordInviteAction, discordSyncSubscription } from './lib/discordSync';
+import { clipboardInviteAction, discordInviteAction, discordSyncSubscription, extractInviteToken } from './lib/discordSync';
 import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
 import { startLocalStreamPreview } from './lib/streamPreview';
@@ -269,6 +269,8 @@ export default function App() {
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
   const [discordAutoJoin, setDiscordAutoJoin] = useState(() => loadSettings().discordAutoJoin);
+  const [discordClipboard, setDiscordClipboard] = useState(() => loadSettings().discordClipboard);
+  const lastClipboardTokenRef = useRef('');
   const [discordSyncRev, setDiscordSyncRev] = useState(0);
   const [discordInvite, setDiscordInvite] = useState<{ code: string; mode: 'countdown' | 'confirm' } | null>(null);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
@@ -1086,6 +1088,7 @@ export default function App() {
     setNickname(nick);
     setNativeStreamOn(settings.nativeStream);
     setDiscordAutoJoin(settings.discordAutoJoin);
+    setDiscordClipboard(settings.discordClipboard);
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -2124,6 +2127,39 @@ export default function App() {
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [discordAutoJoin, discordSyncRev, screen]);
+
+  // Link único do /telinha copiado: ao abrir ou focar o app, pergunta se quer entrar (nunca entra sozinho).
+  useEffect(() => {
+    if (!discordClipboard) return;
+    let busy = false;
+    const check = async () => {
+      if (busy || document.visibilityState !== 'visible') return;
+      busy = true;
+      try {
+        const text = await navigator.clipboard.readText();
+        const token = extractInviteToken(text);
+        if (!token || token === lastClipboardTokenRef.current) return;
+        lastClipboardTokenRef.current = token;
+        const api = new URL(getSignalingUrl());
+        api.protocol = api.protocol === 'wss:' ? 'https:' : 'http:';
+        const response = await fetch(new URL('/discord/invite/resolve', api.origin), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
+        if (!response.ok) return;
+        const data = await response.json() as { code?: string };
+        const code = typeof data.code === 'string' ? data.code : '';
+        const action = clipboardInviteAction({ inRoom: screenRef.current === 'room', currentCode: roomCodeRef.current, inviteCode: code });
+        if (action !== 'ignore') setDiscordInvite({ code, mode: 'confirm' });
+      } catch { /* clipboard negado ou indisponível: só não detecta */ } finally {
+        busy = false;
+      }
+    };
+    void check();
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
+  }, [discordClipboard]);
 
   const joinLinkRef = useRef<(code: string, ticket?: string | null, discordCode?: string | null) => void>(() => {});
   const lastDesktopJoin = useRef<{ key: string; at: number }>({ key: '', at: 0 });
