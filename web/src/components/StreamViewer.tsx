@@ -13,6 +13,7 @@ import {
 import { playbackNotPresented, playbackPresented, playbackRepair } from '../lib/playbackStall';
 import { receiverHasPicture, receiverStreamHasLiveVideo, shouldWaitForUnmute } from '../lib/receiverStream';
 import {
+  P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE,
   P2P_ROUTE_BLOCKED_MESSAGE,
   RECEIVER_PATH_STALL_MS,
   receiverPathStalled,
@@ -721,7 +722,7 @@ export default function StreamViewer({
 
       {p2pBlocked && (
         <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-body text-amber-100 text-center shadow-modal">
-          {P2P_ROUTE_BLOCKED_MESSAGE}
+          {isTauriDesktop() ? P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE : P2P_ROUTE_BLOCKED_MESSAGE}
         </div>
       )}
 

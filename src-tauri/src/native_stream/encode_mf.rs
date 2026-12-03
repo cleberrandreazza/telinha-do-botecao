@@ -38,7 +38,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT,
-    MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
     MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING,
     MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE,
     MF_TRANSFORM_ASYNC,
@@ -684,16 +684,56 @@ impl MfEncoder {
         Ok(())
     }
 
-    fn drain_output(&self) -> Result<Vec<u8>, String> {
+    /// O MFT avisa com MF_E_TRANSFORM_STREAM_CHANGE (0xC00D6D61) que o tipo de saída mudou
+    /// (SPS novo depois de troca de bitrate ou de taxa). O contrato do Media Foundation é pegar
+    /// o tipo disponível, aplicá-lo na saída e repetir o ProcessOutput, sem derrubar a sessão.
+    fn renegotiate_output(&mut self) -> Result<(), String> {
+        let kind = unsafe { self.transform.GetOutputAvailableType(0, 0) }
+            .map_err(|err| format!("GetOutputAvailableType: {err}"))?;
+        unsafe { self.transform.SetOutputType(0, &kind, 0) }
+            .map_err(|err| format!("SetOutputType após mudança de fluxo: {err}"))?;
+        let info = unsafe { self.transform.GetOutputStreamInfo(0) }
+            .map_err(|err| format!("GetOutputStreamInfo após mudança de fluxo: {err}"))?;
+        self.provides_samples = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
+        self.output_size = info.cbSize.max(256 * 1024);
+        let fresh = sequence_sets(&self.transform);
+        if !fresh.sps.is_empty() {
+            self.sets.sps = fresh.sps;
+        }
+        if !fresh.pps.is_empty() {
+            self.sets.pps = fresh.pps;
+        }
+        eprintln!("[encode-poc] mft mudança de fluxo (0xC00D6D61): tipo de saída renegociado");
+        Ok(())
+    }
+
+    fn drain_output(&mut self) -> Result<Vec<u8>, String> {
+        let mut changes = 0;
+        loop {
+            match self.drain_output_once() {
+                Err(DrainError::StreamChange) if changes < 3 => {
+                    changes += 1;
+                    self.renegotiate_output()?;
+                }
+                Err(DrainError::StreamChange) => {
+                    return Err("o MFT pediu mudança de fluxo repetidas vezes".into())
+                }
+                Err(DrainError::Other(text)) => return Err(text),
+                Ok(bytes) => return Ok(bytes),
+            }
+        }
+    }
+
+    fn drain_output_once(&self) -> Result<Vec<u8>, DrainError> {
         let sample = if self.provides_samples {
             None
         } else {
             let buffer = unsafe { MFCreateMemoryBuffer(self.output_size) }
-                .map_err(|err| format!("MFCreateMemoryBuffer: {err}"))?;
+                .map_err(|err| DrainError::Other(format!("MFCreateMemoryBuffer: {err}")))?;
             let sample =
-                unsafe { MFCreateSample() }.map_err(|err| format!("amostra de saída: {err}"))?;
+                unsafe { MFCreateSample() }.map_err(|err| DrainError::Other(format!("amostra de saída: {err}")))?;
             unsafe { sample.AddBuffer(&buffer) }
-                .map_err(|err| format!("AddBuffer de saída: {err}"))?;
+                .map_err(|err| DrainError::Other(format!("AddBuffer de saída: {err}")))?;
             Some(sample)
         };
         let mut data = MFT_OUTPUT_DATA_BUFFER {
@@ -711,14 +751,17 @@ impl MfEncoder {
         let _events = unsafe { std::mem::ManuallyDrop::take(&mut data.pEvents) };
         if let Err(err) = result {
             if err.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
-                return Err("precisa de mais entrada".into());
+                return Err(DrainError::Other("precisa de mais entrada".into()));
             }
-            return Err(format!("ProcessOutput: {err}"));
+            if err.code() == MF_E_TRANSFORM_STREAM_CHANGE {
+                return Err(DrainError::StreamChange);
+            }
+            return Err(DrainError::Other(format!("ProcessOutput: {err}")));
         }
-        let sample = sample.ok_or("o MFT não devolveu amostra")?;
+        let sample = sample.ok_or_else(|| DrainError::Other("o MFT não devolveu amostra".into()))?;
         let buffer = unsafe { sample.ConvertToContiguousBuffer() }
-            .map_err(|err| format!("ConvertToContiguousBuffer: {err}"))?;
-        buffer_bytes(&buffer)
+            .map_err(|err| DrainError::Other(format!("ConvertToContiguousBuffer: {err}")))?;
+        buffer_bytes(&buffer).map_err(DrainError::Other)
     }
 }
 
@@ -751,6 +794,11 @@ impl LiveEncode for MfEncoder {
     }
 }
 
+
+enum DrainError {
+    StreamChange,
+    Other(String),
+}
 
 struct Band {
     bps: i64,
