@@ -1,15 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatWarning } from '../lib/party/partyFormats';
-import {
-  fetchManifest,
-  loadInstalledPlugins,
-  pluginKey,
-  saveInstalledPlugins,
-  toPlugin,
-  type InstalledPlugin,
-  type PartyPlugin,
-  type PluginItem,
-} from '../lib/party/plugins';
+import { loadInstalledPlugins, pluginKey, toPlugin, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
 import Button from './ui/Button';
 
 interface PartyNewSessionProps {
@@ -17,6 +8,8 @@ interface PartyNewSessionProps {
   onPickFile: (file: File) => void;
   onPickUrl: (url: string, title?: string) => void;
   onOpenItem: (plugin: PartyPlugin, item: PluginItem) => void;
+  /** Abre Configurações > Watch party (plugins). */
+  onOpenSettings?: () => void;
   error?: string | null;
 }
 
@@ -45,83 +38,36 @@ export function Poster({ item, className = '' }: { item: PluginItem; className?:
 }
 
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
-export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, error = null }: PartyNewSessionProps) {
-  const [installed, setInstalled] = useState<InstalledPlugin[]>(() => loadInstalledPlugins());
-  const [activeKey, setActiveKey] = useState<string>(() => pluginKey(loadInstalledPlugins()[0] ?? { kind: 'builtin', id: 'archive-org' }));
+export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, onOpenSettings, error = null }: PartyNewSessionProps) {
+  const [installed] = useState(() => loadInstalledPlugins());
+  const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
   const [query, setQuery] = useState('');
-  const [items, setItems] = useState<PluginItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const [rows, setRows] = useState<Record<string, { items: PluginItem[]; loading: boolean; error: string | null }>>({});
   const [picked, setPicked] = useState<File | null>(null);
   const [showLink, setShowLink] = useState(false);
   const [url, setUrl] = useState('');
-  const [showInstall, setShowInstall] = useState(false);
-  const [manifestUrl, setManifestUrl] = useState('');
-  const [installing, setInstalling] = useState(false);
-  const [installError, setInstallError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const activeInstalled = installed.find((plugin) => pluginKey(plugin) === activeKey) ?? installed[0] ?? null;
-  const plugin = activeInstalled ? toPlugin(activeInstalled) : null;
-
   useEffect(() => {
-    if (!plugin) {
-      setItems([]);
-      return;
-    }
     let cancelled = false;
-    setLoading(true);
-    setSearchError(null);
+    setRows(Object.fromEntries(plugins.map(({ key }) => [key, { items: [], loading: true, error: null }])));
     const timer = window.setTimeout(() => {
-      plugin
-        .search(query)
-        .then((found) => {
-          if (!cancelled) setItems(found);
-        })
-        .catch((reason: unknown) => {
-          if (!cancelled) {
-            setItems([]);
-            setSearchError(reason instanceof Error ? reason.message : 'Falha na busca.');
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
+      for (const { key, plugin } of plugins) {
+        plugin
+          .search(query)
+          .then((items) => !cancelled && setRows((prev) => ({ ...prev, [key]: { items, loading: false, error: null } })))
+          .catch((reason: unknown) => {
+            if (cancelled) return;
+            const message = reason instanceof Error ? reason.message : 'Falha na busca.';
+            setRows((prev) => ({ ...prev, [key]: { items: [], loading: false, error: message } }));
+          });
+      }
     }, query ? 400 : 0);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey, query, installed]);
-
-  const persist = (next: InstalledPlugin[]) => {
-    setInstalled(next);
-    saveInstalledPlugins(next);
-  };
-
-  const install = async () => {
-    setInstalling(true);
-    setInstallError(null);
-    try {
-      const added = await fetchManifest(manifestUrl.trim());
-      const next = [...installed.filter((p) => pluginKey(p) !== pluginKey(added)), added];
-      persist(next);
-      setActiveKey(pluginKey(added));
-      setManifestUrl('');
-      setShowInstall(false);
-    } catch (reason) {
-      setInstallError(reason instanceof Error ? reason.message : 'Não consegui instalar.');
-    } finally {
-      setInstalling(false);
-    }
-  };
-
-  const remove = (key: string) => {
-    const next = installed.filter((p) => pluginKey(p) !== key);
-    persist(next);
-    if (activeKey === key) setActiveKey(next[0] ? pluginKey(next[0]) : '');
-  };
+  }, [plugins, query]);
 
   const warning = picked ? formatWarning(picked.name) : null;
   const input = 'h-9 rounded-lg border border-line bg-surface-container px-3 text-body text-on-surface placeholder:text-subtle';
@@ -130,7 +76,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" onClick={onBack} className="text-label text-on-surface-variant hover:text-on-surface">
-          ← Sessões
+          ← Início
         </button>
         <h1 className="text-title font-semibold text-on-surface">Nova sessão</h1>
         <div className="flex-1" />
@@ -192,98 +138,60 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
         </p>
       )}
 
-      <div className="mt-5 flex flex-wrap items-center gap-2">
-        <input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Buscar filmes"
-          aria-label="Buscar filmes"
-          className={`${input} w-72`}
-        />
-        {installed.map((item) => {
-          const key = pluginKey(item);
-          const active = key === (activeInstalled && pluginKey(activeInstalled));
-          const name = item.kind === 'builtin' ? 'Internet Archive' : item.manifest.name;
-          return (
-            <span key={key} className="inline-flex items-center">
-              <button
-                type="button"
-                onClick={() => setActiveKey(key)}
-                className={`rounded-full border px-3 py-1.5 text-label ${
-                  active ? 'border-primary/40 bg-primary/15 text-primary' : 'border-line bg-surface-container-high text-on-surface-variant'
-                }`}
-              >
-                {name}{active ? ' ✓' : ''}
-              </button>
-              {item.kind === 'remote' && active && (
-                <button type="button" aria-label={`Remover ${name}`} className="ml-1 text-caption text-subtle hover:text-on-surface" onClick={() => remove(key)}>
-                  remover
-                </button>
-              )}
-            </span>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setShowInstall((value) => !value)}
-          className="rounded-full border border-line bg-surface-container-high px-3 py-1.5 text-label text-on-surface-variant hover:text-on-surface"
-        >
-          ＋ Instalar plugin
-        </button>
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        <div className="relative w-full max-w-md">
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Buscar filmes"
+            aria-label="Buscar filmes"
+            className="h-10 w-full rounded-full border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
+          />
+        </div>
+        <div className="flex-1" />
+        {onOpenSettings && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="rounded-full border border-line bg-surface-container-high px-3 py-1.5 text-label text-on-surface-variant hover:text-on-surface"
+          >
+            ⚙ Gerenciar plugins
+          </button>
+        )}
       </div>
 
-      {showInstall && (
-        <div className="mt-3 rounded-xl border border-line bg-surface-container p-3">
-          <div className="flex flex-wrap gap-2">
-            <input
-              value={manifestUrl}
-              onChange={(event) => setManifestUrl(event.target.value)}
-              placeholder="https://…/manifest.json"
-              aria-label="Endereço do manifest do plugin"
-              className={`${input} min-w-0 flex-1`}
-            />
-            <Button variant="primary" disabled={!manifestUrl.trim() || installing} onClick={() => void install()}>
-              {installing ? 'Instalando…' : 'Instalar'}
-            </Button>
-          </div>
-          <p className="mt-2 text-caption text-subtle">
-            O plugin segue o formato do Telinha (catálogo com links diretos de MP4 ou WebM). Fica só neste computador e não é compartilhado com a sala.
-          </p>
-          {installError && <p role="alert" className="mt-2 text-label text-red-200">{installError}</p>}
-        </div>
+      {plugins.length === 0 && (
+        <p className="mt-6 text-body text-on-surface-variant">Nenhum plugin instalado. Instale um nas configurações, ou use um arquivo ou link.</p>
       )}
-
-      {!plugin ? (
-        <p className="mt-6 text-body text-on-surface-variant">Nenhum plugin instalado. Instale um para ver filmes, ou use um arquivo ou link.</p>
-      ) : (
-        <>
-          <h2 className="mt-6 text-callout font-semibold text-on-surface">
-            {query ? `Resultados em ${plugin.name}` : `Populares em ${plugin.name}`}
-          </h2>
-          {searchError && <p role="alert" className="mt-2 text-label text-red-200">{searchError}</p>}
-          {loading && items.length === 0 && <p className="mt-3 text-label text-on-surface-variant">Buscando…</p>}
-          {!loading && !searchError && items.length === 0 && (
-            <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
-          )}
-          <ul className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-            {items.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  onClick={() => onOpenItem(plugin, item)}
-                  className="block w-full text-left transition-transform duration-quick hover:scale-[1.03]"
-                  title={item.title}
-                >
-                  <Poster item={item} className="aspect-[2/3] w-full" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      <p className="mt-auto pt-6 text-caption text-subtle">
-        Os plugins são só seus: ficam salvos neste computador e não são compartilhados com a sala.
-      </p>
+      {plugins.map(({ key, plugin }) => {
+        const row = rows[key];
+        return (
+          <section key={key} className="mt-6">
+            <h2 className="text-callout font-semibold text-on-surface">
+              {query ? `Resultados em ${plugin.name}` : `Populares em ${plugin.name}`}
+            </h2>
+            {row?.error && <p role="alert" className="mt-2 text-label text-red-200">{row.error}</p>}
+            {row?.loading && <p className="mt-3 text-label text-on-surface-variant">Buscando…</p>}
+            {row && !row.loading && !row.error && row.items.length === 0 && (
+              <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
+            )}
+            <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
+              {row?.items.map((item) => (
+                <li key={item.id} className="w-36 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenItem(plugin, item)}
+                    className="block w-full text-left transition-transform duration-quick hover:scale-[1.04]"
+                    title={item.title}
+                  >
+                    <Poster item={item} className="aspect-[2/3] w-full" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
     </div>
   );
 }

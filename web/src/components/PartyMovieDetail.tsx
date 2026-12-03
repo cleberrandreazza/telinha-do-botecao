@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
-import Button from './ui/Button';
 import { Poster } from './PartyNewSession';
 
 interface PartyMovieDetailProps {
@@ -37,13 +36,17 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: Part
   const chosen = sources?.[selected];
 
   return (
-    <div className="flex h-full w-full flex-col overflow-auto md:flex-row">
-      <div className="flex min-w-0 flex-1 flex-col gap-4 px-6 pb-6 pt-8 md:px-10">
+    <div className="relative flex h-full w-full flex-col overflow-auto md:flex-row">
+      {item.poster && (
+        <img src={item.poster} alt="" referrerPolicy="no-referrer" aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-30 blur-2xl" />
+      )}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-background via-background/70 to-background/30" />
+      <div className="relative flex min-w-0 flex-1 flex-col gap-4 px-6 pb-6 pt-8 md:px-10">
         <button type="button" onClick={onBack} className="self-start text-label text-on-surface-variant hover:text-on-surface">
           ← Voltar
         </button>
         <div className="flex gap-5">
-          <Poster item={item} className="hidden aspect-[2/3] w-40 shrink-0 sm:block" />
+          <Poster item={item} className="hidden aspect-[2/3] w-44 shrink-0 sm:block" />
           <div className="min-w-0">
             <h1 className="break-words text-title font-semibold text-on-surface">{item.title}</h1>
             <p className="mt-2 flex flex-wrap gap-x-5 text-body font-semibold text-on-surface">
@@ -70,13 +73,18 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: Part
           </div>
         </div>
         <div className="flex gap-2">
-          <Button variant="primary" disabled={!chosen} onClick={() => chosen && onWatch(chosen, title)}>
+          <button
+            type="button"
+            disabled={!chosen}
+            onClick={() => chosen && onWatch(chosen, title)}
+            className="rounded-full bg-white px-8 py-3 text-body font-bold text-black transition-transform duration-quick hover:scale-[1.03] disabled:opacity-40"
+          >
             ▶ Assistir com a sala
-          </Button>
+          </button>
         </div>
       </div>
 
-      <aside className="w-full shrink-0 border-t border-line bg-surface p-5 md:w-96 md:border-l md:border-t-0">
+      <aside className="relative w-full shrink-0 border-t border-line bg-surface/80 p-5 backdrop-blur md:w-96 md:border-l md:border-t-0">
         <h2 className="text-caption font-bold uppercase tracking-wide text-on-surface-variant">Fontes</h2>
         {error && <p role="alert" className="mt-3 text-label text-red-200">{error}</p>}
         {!sources && !error && <p className="mt-3 text-label text-on-surface-variant">Procurando fontes…</p>}

@@ -25,6 +25,8 @@ interface WatchPartyStageProps {
   forceMuted?: boolean;
   /** Volta para a lista de opções do palco. */
   onBack: () => void;
+  /** Abre Configurações > Watch party. */
+  onOpenSettings?: () => void;
 }
 
 type View = { name: 'list' } | { name: 'new' } | { name: 'detail'; plugin: PartyPlugin; item: PluginItem };
@@ -46,7 +48,7 @@ function ProgressBar({ value }: { value: number }) {
 }
 
 /** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
-export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack }: WatchPartyStageProps) {
+export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings }: WatchPartyStageProps) {
   const { party, joined, media, parties } = snapshot;
   const [view, setView] = useState<View>({ name: 'list' });
 
@@ -130,6 +132,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
         }}
         onPickFile={actions.startFile}
         onPickUrl={actions.startUrl}
+        onOpenSettings={onOpenSettings}
         onOpenItem={(plugin, item) => setView({ name: 'detail', plugin, item })}
         error={media.status === 'error' ? media.error : null}
       />

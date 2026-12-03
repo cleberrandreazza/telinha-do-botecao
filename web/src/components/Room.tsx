@@ -617,6 +617,7 @@ export default function Room({
                   myPeerId={myPeerId}
                   forceMuted={appAudioMuted}
                   onBack={() => setStageView('home')}
+                  onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                 />
               </div>
             ) : showSoloPreview && previewPeer ? (
