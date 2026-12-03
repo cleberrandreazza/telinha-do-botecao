@@ -66,6 +66,9 @@ export default function StreamViewer({
   const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
   const volumeRef = useRef(volume);
   volumeRef.current = volume;
+  // forceMuted lido por ref: mutar não pode refazer o attach do stream (recria o grafo e o srcObject → trava).
+  const forceMutedRef = useRef(forceMuted);
+  forceMutedRef.current = forceMuted;
   const containerRef = useRef<HTMLDivElement>(null);
   const [isPaused, setIsPaused] = useState(false);
   const isPausedRef = useRef(false);
@@ -141,7 +144,7 @@ export default function StreamViewer({
       const graph = volumeGraphRef.current;
       if (graph) {
         graph.setGain(level);
-        graph.setForceMuted(forceMuted || level === 0);
+        graph.setForceMuted(forceMutedRef.current || level === 0);
         video.muted = true;
         video.volume = Math.min(1, level);
         void graph.resume();
@@ -201,7 +204,7 @@ export default function StreamViewer({
         if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream)) return;
         bindCanonical();
         const level = volumeRef.current;
-        const wantSound = level > 0 && !forceMuted;
+        const wantSound = level > 0 && !forceMutedRef.current;
         const graph = volumeGraphRef.current;
         if (graph) {
           graph.setGain(level);
@@ -324,7 +327,7 @@ export default function StreamViewer({
         clearInterval(fallbackCheck);
       };
     }
-  }, [stream, forceMuted, clearP2pStallWarning, snapVideoToLiveEdge]);
+  }, [stream, clearP2pStallWarning, snapVideoToLiveEdge]);
 
   useEffect(() => {
     const video = videoRef.current;
