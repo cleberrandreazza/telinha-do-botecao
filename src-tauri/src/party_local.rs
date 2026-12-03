@@ -1,0 +1,781 @@
+//! Servidor HTTP só em 127.0.0.1 para o player da watch party.
+//! Entrega o arquivo com Range (seek) e guarda no máximo 5 GB em disco.
+//! O vídeo não passa pelo encoder: cada desktop baixa a própria cópia.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+
+pub const CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+const RANGE_CHUNK: u64 = 1024 * 1024;
+const SUBTITLE_LIMIT: usize = 512 * 1024;
+const MAX_SUBTITLES: usize = 8;
+
+pub struct PartyGateway {
+    inner: Mutex<GatewayInner>,
+}
+
+impl Default for PartyGateway {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(GatewayInner { dir: None, port: 0, shared: None, token: None }),
+        }
+    }
+}
+
+struct GatewayInner {
+    dir: Option<PathBuf>,
+    port: u16,
+    shared: Option<Arc<Shared>>,
+    token: Option<String>,
+}
+
+struct Shared {
+    dir: PathBuf,
+    sessions: Mutex<Vec<Session>>,
+    stop: AtomicBool,
+}
+
+struct Session {
+    token: String,
+    upstream: Option<String>,
+    total: u64,
+    mime: String,
+    media_path: PathBuf,
+    /// Intervalos já gravados, `[início, fim)`.
+    spans: Vec<(u64, u64)>,
+    subtitles: Vec<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalStart {
+    pub url: Option<String>,
+    pub info_hash: Option<String>,
+    pub file_idx: Option<u32>,
+    pub subtitles: Option<Vec<PartyLocalSubtitleIn>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalSubtitleIn {
+    pub url: String,
+    pub lang: Option<String>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalStarted {
+    pub playback_url: String,
+    pub info_hash: String,
+    pub file_idx: u32,
+    pub subtitles: Vec<PartyLocalSubtitleOut>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalSubtitleOut {
+    pub url: String,
+    pub lang: String,
+    pub label: String,
+}
+
+/// Range sem saber o tamanho ainda: `bytes=START-END` ou `bytes=START-`.
+pub fn parse_open_range(header: &str) -> Option<(u64, u64)> {
+    let value = header.trim().strip_prefix("bytes=")?.trim();
+    let (start_raw, end_raw) = value.split_once('-')?;
+    if start_raw.is_empty() {
+        return Some((0, RANGE_CHUNK - 1));
+    }
+    let start: u64 = start_raw.parse().ok()?;
+    let end = if end_raw.is_empty() {
+        start.saturating_add(RANGE_CHUNK - 1)
+    } else {
+        end_raw.parse().ok()?
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+pub fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
+    let value = header.trim().strip_prefix("bytes=")?.trim();
+    let (start_raw, end_raw) = value.split_once('-')?;
+    if total == 0 {
+        return None;
+    }
+    if start_raw.is_empty() {
+        let suffix: u64 = end_raw.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let len = suffix.min(total);
+        return Some((total - len, total - 1));
+    }
+    let start: u64 = start_raw.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_raw.is_empty() {
+        total - 1
+    } else {
+        let parsed: u64 = end_raw.parse().ok()?;
+        parsed.min(total - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+pub fn clamp_range(start: u64, end: u64) -> (u64, u64) {
+    let end = end.min(start.saturating_add(RANGE_CHUNK - 1));
+    (start, end)
+}
+
+pub fn merge_span(spans: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    if end <= start {
+        return;
+    }
+    spans.push((start, end));
+    spans.sort_by_key(|span| span.0);
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in spans.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    *spans = merged;
+}
+
+pub fn range_covered(spans: &[(u64, u64)], start: u64, end: u64) -> bool {
+    spans.iter().any(|(from, to)| *from <= start && *to >= end)
+}
+
+pub fn span_bytes(spans: &[(u64, u64)]) -> u64 {
+    spans.iter().map(|(from, to)| to.saturating_sub(*from)).sum()
+}
+
+/// Apaga os mais antigos até caber `incoming` bytes, sem mexer nos caminhos protegidos.
+pub fn eviction_plan(entries: &[(PathBuf, u64, SystemTime)], limit: u64, incoming: u64, keep: &[PathBuf]) -> Vec<PathBuf> {
+    let mut total: u64 = entries.iter().map(|(_, size, _)| *size).sum();
+    if total.saturating_add(incoming) <= limit {
+        return Vec::new();
+    }
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|index| entries[*index].2);
+    let mut doomed = Vec::new();
+    for index in order {
+        if total.saturating_add(incoming) <= limit {
+            break;
+        }
+        let (path, size, _) = &entries[index];
+        if keep.iter().any(|kept| kept == path) {
+            continue;
+        }
+        doomed.push(path.clone());
+        total = total.saturating_sub(*size);
+    }
+    doomed
+}
+
+fn http_url(value: &str) -> Option<String> {
+    let url = value.trim();
+    if url.len() > 2048 || !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    Some(url.to_string())
+}
+
+fn info_hash(value: &str) -> Option<String> {
+    let hash = value.trim().to_ascii_lowercase();
+    if hash.len() == 40 && hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        Some(hash)
+    } else {
+        None
+    }
+}
+
+fn token() -> String {
+    let mut state = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1);
+    state ^= std::process::id() as u128;
+    let mut out = String::with_capacity(32);
+    for index in 0..16 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(index + 1);
+        out.push(char::from_digit(((state >> 33) as u8 & 0x0f) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit(((state >> 37) as u8 & 0x0f) as u32, 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn blocking_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(25))
+        .build()
+        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+}
+
+fn probe_length(url: &str) -> u64 {
+    let Ok(response) = blocking_client().head(url).send() else {
+        return 0;
+    };
+    response.content_length().unwrap_or(0)
+}
+
+fn fetch_range(url: &str, start: u64, end: u64) -> Result<(Vec<u8>, Option<u64>), String> {
+    let response = blocking_client()
+        .get(url)
+        .header("Range", format!("bytes={start}-{end}"))
+        .send()
+        .map_err(|err| format!("fonte do vídeo: {err}"))?;
+    let from_range = response
+        .headers()
+        .get("content-range")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit('/').next())
+        .and_then(|value| value.parse().ok());
+    let status = response.status();
+    if status.as_u16() != 200 && status.as_u16() != 206 {
+        return Err(format!("a fonte respondeu {status}"));
+    }
+    let total = from_range.or_else(|| if status.as_u16() == 200 { response.content_length() } else { None });
+    let mut body = Vec::new();
+    response
+        .take((end - start + 1).min(RANGE_CHUNK))
+        .read_to_end(&mut body)
+        .map_err(|err| format!("ler a fonte: {err}"))?;
+    if status.as_u16() == 200 && start > 0 {
+        return Err("a fonte ignorou o pedido de trecho".into());
+    }
+    Ok((body, total))
+}
+
+fn save_subtitle(dir: &Path, token: &str, index: usize, url: &str) -> Option<PathBuf> {
+    let response = blocking_client().get(url).send().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut body = Vec::new();
+    response.take(SUBTITLE_LIMIT as u64).read_to_end(&mut body).ok()?;
+    let head = String::from_utf8_lossy(&body[..body.len().min(240)]);
+    if !head.contains("WEBVTT") {
+        return None;
+    }
+    let path = dir.join(format!("{token}-{index}.vtt"));
+    fs::write(&path, &body).ok()?;
+    Some(path)
+}
+
+fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_cache_dir().map_err(|err| err.to_string())?.join("party-stream");
+    fs::create_dir_all(&dir).map_err(|err| format!("pasta de cache: {err}"))?;
+    Ok(dir)
+}
+
+fn ensure_server(inner: &mut GatewayInner, dir: PathBuf) -> Result<u16, String> {
+    if inner.port != 0 && inner.shared.is_some() {
+        inner.dir = Some(dir);
+        return Ok(inner.port);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|err| format!("porta local: {err}"))?;
+    let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+    let shared = Arc::new(Shared { dir: dir.clone(), sessions: Mutex::new(Vec::new()), stop: AtomicBool::new(false) });
+    let shared_thread = Arc::clone(&shared);
+    thread::Builder::new()
+        .name("party-http".into())
+        .spawn(move || accept_loop(listener, shared_thread))
+        .map_err(|err| format!("thread do player: {err}"))?;
+    inner.dir = Some(dir);
+    inner.port = port;
+    inner.shared = Some(shared);
+    Ok(port)
+}
+
+fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
+    let _ = listener.set_nonblocking(false);
+    while !shared.stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((mut socket, _)) => {
+                let shared = Arc::clone(&shared);
+                thread::spawn(move || {
+                    let _ = socket.set_read_timeout(Some(Duration::from_secs(8)));
+                    let _ = socket.set_write_timeout(Some(Duration::from_secs(20)));
+                    let _ = handle_client(&mut socket, &shared);
+                });
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn handle_client(socket: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
+    let mut headers = Vec::new();
+    let mut byte = [0u8; 1];
+    while headers.len() < 8192 {
+        if socket.read(&mut byte)? == 0 {
+            break;
+        }
+        headers.push(byte[0]);
+        if headers.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&headers);
+    let mut lines = text.lines();
+    let Some(request) = lines.next() else {
+        return Ok(());
+    };
+    let mut parts = request.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("/");
+    if method == "OPTIONS" {
+        let _ = socket.write_all(cors_headers(204, "text/plain", &[]).as_bytes());
+        return Ok(());
+    }
+    if method != "GET" && method != "HEAD" {
+        let _ = socket.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    }
+    let range = text.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.eq_ignore_ascii_case("range") {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    });
+    if let Some(subtitle) = subtitle_target(path) {
+        return write_subtitle(socket, shared, &subtitle.0, subtitle.1, method == "HEAD");
+    }
+    let Some(token) = path.strip_prefix("/m/") else {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    };
+    write_media(socket, shared, token, range.as_deref(), method == "HEAD")
+}
+
+fn subtitle_target(path: &str) -> Option<(String, usize)> {
+    let rest = path.strip_prefix("/t/")?;
+    let (token, file) = rest.split_once('/')?;
+    let index = file.strip_suffix(".vtt")?.parse().ok()?;
+    Some((token.to_string(), index))
+}
+
+fn cors_headers(status: u16, content_type: &str, extra: &[(&str, String)]) -> String {
+    let mut out = format!(
+        "HTTP/1.1 {status} {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\nAccept-Ranges: bytes\r\nContent-Type: {content_type}\r\nConnection: close\r\n",
+        reason(status)
+    );
+    for (name, value) in extra {
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(value);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+    out
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        206 => "Partial Content",
+        404 => "Not Found",
+        416 => "Range Not Satisfiable",
+        _ => "Error",
+    }
+}
+
+fn write_subtitle(socket: &mut TcpStream, shared: &Shared, token: &str, index: usize, head: bool) -> std::io::Result<()> {
+    let path = {
+        let sessions = shared.sessions.lock();
+        sessions.iter().find(|session| session.token == token).and_then(|session| session.subtitles.get(index).cloned())
+    };
+    let Some(path) = path else {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    };
+    let bytes = fs::read(&path).unwrap_or_default();
+    let header = cors_headers(200, "text/vtt; charset=utf-8", &[("Content-Length", bytes.len().to_string())]);
+    socket.write_all(header.as_bytes())?;
+    if !head {
+        socket.write_all(&bytes)?;
+    }
+    Ok(())
+}
+
+fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Option<&str>, head: bool) -> std::io::Result<()> {
+    let snapshot = {
+        let sessions = shared.sessions.lock();
+        sessions.iter().find(|session| session.token == token).map(|session| {
+            (session.upstream.clone(), session.total, session.mime.clone(), session.media_path.clone(), session.spans.clone())
+        })
+    };
+    let Some((upstream, mut total, mime, path, spans)) = snapshot else {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    };
+    if total == 0 {
+        if let Some(url) = upstream.as_deref() {
+            total = probe_length(url);
+            if total > 0 {
+                store_total(shared, token, total);
+            }
+        }
+    }
+    if total == 0 && upstream.is_none() {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    }
+    let parsed = if total > 0 {
+        match range {
+            Some(value) => parse_byte_range(value, total),
+            None => Some((0, total - 1)),
+        }
+    } else {
+        Some(range.and_then(parse_open_range).unwrap_or((0, RANGE_CHUNK - 1)))
+    };
+    let Some((start, requested_end)) = parsed else {
+        let _ = socket.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    };
+    let (start, end) = clamp_range(start, requested_end);
+    let len = (end - start + 1) as usize;
+    let bytes = if range_covered(&spans, start, end + 1) {
+        read_at(&path, start, len).unwrap_or_default()
+    } else if let Some(url) = upstream.as_deref() {
+        match fetch_range(url, start, end) {
+            Ok((body, discovered)) => {
+                if let Some(discovered) = discovered.filter(|value| *value > 0) {
+                    if total == 0 {
+                        total = discovered;
+                    }
+                    store_total(shared, token, discovered);
+                }
+                remember(shared, token, &path, start, &body);
+                body
+            }
+            Err(err) => {
+                eprintln!("[party-local] {err}");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    if bytes.is_empty() {
+        let _ = socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    }
+    if total == 0 {
+        total = start + bytes.len() as u64;
+    }
+    let end = start + bytes.len() as u64 - 1;
+    let header = cors_headers(
+        206,
+        &mime,
+        &[
+            ("Content-Range", format!("bytes {start}-{end}/{total}")),
+            ("Content-Length", bytes.len().to_string()),
+        ],
+    );
+    socket.write_all(header.as_bytes())?;
+    if !head {
+        socket.write_all(&bytes)?;
+    }
+    Ok(())
+}
+
+fn read_at(path: &Path, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0u8; len];
+    let read = file.read(&mut buf)?;
+    buf.truncate(read);
+    Ok(buf)
+}
+
+fn remember(shared: &Shared, token: &str, path: &Path, start: u64, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let incoming = bytes.len() as u64;
+    let keep = {
+        let sessions = shared.sessions.lock();
+        let Some(session) = sessions.iter().find(|session| session.token == token) else {
+            return;
+        };
+        if start.saturating_add(incoming) > CACHE_LIMIT_BYTES || span_bytes(&session.spans).saturating_add(incoming) > CACHE_LIMIT_BYTES {
+            return;
+        }
+        let mut keep = vec![session.media_path.clone()];
+        keep.extend(session.subtitles.clone());
+        keep
+    };
+    evict_dir(&shared.dir, incoming, &keep);
+    if let Ok(mut file) = OpenOptions::new().create(true).write(true).open(path) {
+        if file.seek(SeekFrom::Start(start)).is_ok() && file.write_all(bytes).is_ok() {
+            let mut sessions = shared.sessions.lock();
+            if let Some(session) = sessions.iter_mut().find(|session| session.token == token) {
+                merge_span(&mut session.spans, start, start + incoming);
+            }
+        }
+    }
+}
+
+fn evict_dir(dir: &Path, incoming: u64, keep: &[PathBuf]) {
+    let mut entries = Vec::new();
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    for item in read.flatten() {
+        let path = item.path();
+        let Ok(meta) = item.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        entries.push((path, meta.len(), modified));
+    }
+    for path in eviction_plan(&entries, CACHE_LIMIT_BYTES, incoming, keep) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn store_total(shared: &Shared, token: &str, total: u64) {
+    if total == 0 {
+        return;
+    }
+    let mut sessions = shared.sessions.lock();
+    if let Some(session) = sessions.iter_mut().find(|session| session.token == token) {
+        if session.total == 0 {
+            session.total = total;
+        }
+    }
+}
+
+fn delete_session_files(session: &Session) {
+    let _ = fs::remove_file(&session.media_path);
+    for subtitle in &session.subtitles {
+        let _ = fs::remove_file(subtitle);
+    }
+}
+
+#[tauri::command]
+pub fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
+    let url = request.url.as_deref().and_then(http_url);
+    let hash = request.info_hash.as_deref().and_then(info_hash).unwrap_or_default();
+    let file_idx = request.file_idx.unwrap_or(0);
+    if url.is_none() {
+        return Err("Esse título só traz o infoHash, sem um link direto. Esta versão ainda não baixa o torrent.".into());
+    }
+    let dir = cache_dir(&app)?;
+    let (port, shared, session_token) = {
+        let mut inner = gateway.inner.lock();
+        if let Some(shared) = &inner.shared {
+            let mut sessions = shared.sessions.lock();
+            if let Some(index) = inner.token.as_ref().and_then(|token| sessions.iter().position(|session| &session.token == token)) {
+                let session = sessions.remove(index);
+                delete_session_files(&session);
+            }
+        }
+        let port = ensure_server(&mut inner, dir.clone())?;
+        let shared = inner.shared.clone().ok_or("servidor local não subiu")?;
+        let session_token = token();
+        let media_path = dir.join(format!("{session_token}.bin"));
+        let _ = File::create(&media_path);
+        let mime = if url.as_deref().is_some_and(|value| value.to_ascii_lowercase().contains(".webm")) {
+            "video/webm"
+        } else {
+            "video/mp4"
+        };
+        shared.sessions.lock().push(Session {
+            token: session_token.clone(),
+            upstream: url.clone(),
+            total: 0,
+            mime: mime.into(),
+            media_path: media_path.clone(),
+            spans: Vec::new(),
+            subtitles: Vec::new(),
+        });
+        inner.token = Some(session_token.clone());
+        (port, shared, session_token)
+    };
+    let mut subtitles = Vec::new();
+    let mut published = Vec::new();
+    for (index, subtitle) in request.subtitles.unwrap_or_default().into_iter().take(MAX_SUBTITLES).enumerate() {
+        let Some(subtitle_url) = http_url(&subtitle.url) else { continue };
+        let Some(path) = save_subtitle(&dir, &session_token, index, &subtitle_url) else { continue };
+        let lang = subtitle.lang.unwrap_or_else(|| "und".into()).chars().take(16).collect::<String>();
+        let label = subtitle.label.unwrap_or_else(|| lang.clone()).chars().take(40).collect::<String>();
+        published.push(PartyLocalSubtitleOut {
+            url: format!("http://127.0.0.1:{port}/t/{session_token}/{index}.vtt"),
+            lang,
+            label,
+        });
+        subtitles.push(path);
+    }
+    let total = url.as_deref().map(probe_length).unwrap_or(0);
+    let inner = gateway.inner.lock();
+    if inner.token.as_deref() != Some(session_token.as_str()) {
+        for path in &subtitles {
+            let _ = fs::remove_file(path);
+        }
+        return Err("a sessão local foi encerrada antes de abrir".into());
+    }
+    {
+        let mut sessions = shared.sessions.lock();
+        let Some(session) = sessions.iter_mut().find(|session| session.token == session_token) else {
+            for path in &subtitles {
+                let _ = fs::remove_file(path);
+            }
+            return Err("a sessão local foi encerrada antes de abrir".into());
+        };
+        session.total = total;
+        session.subtitles = subtitles;
+    }
+    Ok(PartyLocalStarted {
+        playback_url: format!("http://127.0.0.1:{port}/m/{session_token}"),
+        info_hash: hash,
+        file_idx,
+        subtitles: published,
+    })
+}
+
+#[tauri::command]
+pub fn party_local_stop(gateway: State<PartyGateway>) -> Result<(), String> {
+    let mut inner = gateway.inner.lock();
+    let Some(token) = inner.token.take() else {
+        return Ok(());
+    };
+    if let Some(shared) = &inner.shared {
+        let mut sessions = shared.sessions.lock();
+        if let Some(index) = sessions.iter().position(|session| session.token == token) {
+            let session = sessions.remove(index);
+            delete_session_files(&session);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn party_local_clear(gateway: State<PartyGateway>) -> Result<(), String> {
+    let dir = {
+        let mut inner = gateway.inner.lock();
+        if let Some(token) = inner.token.take() {
+            if let Some(shared) = &inner.shared {
+                let mut sessions = shared.sessions.lock();
+                if let Some(index) = sessions.iter().position(|session| session.token == token) {
+                    let session = sessions.remove(index);
+                    delete_session_files(&session);
+                }
+            }
+        }
+        inner.dir.clone()
+    };
+    if let Some(dir) = dir {
+        if let Ok(read) = fs::read_dir(dir) {
+            for item in read.flatten() {
+                let _ = fs::remove_file(item.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    #[test]
+    fn range_e_corte_de_um_megabyte() {
+        assert_eq!(parse_byte_range("bytes=0-3", 26), Some((0, 3)));
+        assert_eq!(parse_byte_range("bytes=20-", 26), Some((20, 25)));
+        assert_eq!(parse_byte_range("bytes=-4", 26), Some((22, 25)));
+        assert_eq!(parse_byte_range("bytes=30-40", 26), None);
+        assert_eq!(parse_open_range("bytes=1000-"), Some((1000, 1000 + RANGE_CHUNK - 1)));
+        let (start, end) = clamp_range(0, 9_000_000);
+        assert_eq!(end - start + 1, RANGE_CHUNK);
+    }
+
+    #[test]
+    fn spans_juntam_e_contam_bytes() {
+        let mut spans = Vec::new();
+        merge_span(&mut spans, 0, 10);
+        merge_span(&mut spans, 8, 20);
+        merge_span(&mut spans, 30, 40);
+        assert_eq!(spans, vec![(0, 20), (30, 40)]);
+        assert!(range_covered(&spans, 0, 20));
+        assert!(!range_covered(&spans, 0, 21));
+        assert_eq!(span_bytes(&spans), 30);
+    }
+
+    #[test]
+    fn evict_apaga_o_mais_antigo_e_preserva_a_sessao() {
+        let keep = PathBuf::from("ativo.bin");
+        let old = PathBuf::from("velho.bin");
+        let entries = vec![
+            (keep.clone(), 100, UNIX_EPOCH + Duration::from_secs(10)),
+            (old.clone(), 100, UNIX_EPOCH),
+        ];
+        assert_eq!(eviction_plan(&entries, 150, 80, &[keep]), vec![old]);
+        assert!(eviction_plan(&entries, 300, 10, &[]).is_empty());
+    }
+
+    #[test]
+    fn servidor_responde_206_no_trecho_pedido() {
+        let dir = std::env::temp_dir().join(format!("telinha-party-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let token = "abc123".to_string();
+        let media = dir.join("abc123.bin");
+        fs::write(&media, b"abcdefghijklmnopqrstuvwxyz").unwrap();
+        let shared = Arc::new(Shared {
+            dir: dir.clone(),
+            sessions: Mutex::new(vec![Session {
+                token: token.clone(),
+                upstream: None,
+                total: 26,
+                mime: "video/mp4".into(),
+                media_path: media,
+                spans: vec![(0, 26)],
+                subtitles: Vec::new(),
+            }]),
+            stop: AtomicBool::new(false),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shared_thread = Arc::clone(&shared);
+        thread::spawn(move || accept_loop(listener, shared_thread));
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket.write_all(b"GET /m/abc123 HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-3\r\n\r\n").unwrap();
+        let mut buf = Vec::new();
+        socket.read_to_end(&mut buf).unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        assert!(text.contains("206"), "{text}");
+        assert!(text.contains("Content-Range: bytes 0-3/26"), "{text}");
+        assert!(text.ends_with("abcd"), "{text}");
+        shared.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(("127.0.0.1", port));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
