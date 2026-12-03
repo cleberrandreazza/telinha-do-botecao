@@ -69,6 +69,9 @@ const RATE_MIN_SPAN: Duration = Duration::from_millis(200);
 /// Sem quadro novo nesse tempo, o IDR pedido sai recodificando o último quadro.
 const STATIC_KEYFRAME_WAIT: Duration = Duration::from_millis(50);
 const OFFER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Offer do host sem answer nesse tempo foi perdida no caminho (ex.: chegou ao
+/// nó relay antes do `relay-plan`); o host desiste dela e reoferece.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(6);
 /// Espectador aceito que não conecta nesse tempo sai e libera a vaga.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -2879,7 +2882,8 @@ struct PendingReoffer {
 fn recoverable_disconnect(why: &str) -> bool {
     // `sem_conexao` costuma ser timeout de 15 s na primeira negociação; deixa
     // o navegador reoferecer em vez do str0m mandar outra offer por cima.
-    matches!(why, "desconectou" | "sem imagem")
+    // `sem_answer`: a offer do host se perdeu; ninguém do outro lado vai reoferecer.
+    matches!(why, "desconectou" | "sem imagem" | "sem_answer")
         || why.starts_with("udp:")
         || why.starts_with("str0m")
 }
@@ -3528,11 +3532,15 @@ fn rtc_loop(
 
         let now = Instant::now();
         for viewer in viewers.iter_mut() {
-            if viewer.connected_at.is_none()
-                && viewer.gone.is_none()
-                && viewer.pending_offer.is_none()
-                && now.saturating_duration_since(viewer.created_at) >= CONNECT_TIMEOUT
-            {
+            if viewer.connected_at.is_some() || viewer.gone.is_some() {
+                continue;
+            }
+            let age = now.saturating_duration_since(viewer.created_at);
+            if viewer.pending_offer.is_some() {
+                if viewer.key.is_some() && age >= ANSWER_TIMEOUT {
+                    viewer.gone = Some("sem_answer".to_string());
+                }
+            } else if age >= CONNECT_TIMEOUT {
                 viewer.gone = Some("sem_conexao".to_string());
             }
         }
@@ -3552,6 +3560,14 @@ fn rtc_loop(
             if viewers.iter().any(|viewer| {
                 viewer.gone.is_none() && viewer.key.as_deref() == Some(item.peer.as_str())
             }) {
+                reoffer_attempts.remove(&item.peer);
+                continue;
+            }
+            if state
+                .allowed_direct
+                .as_ref()
+                .is_some_and(|allow| !allow.contains(&item.peer))
+            {
                 reoffer_attempts.remove(&item.peer);
                 continue;
             }
@@ -4779,6 +4795,7 @@ mod tests {
         assert!(next_reoffer(REOFFER_LIMIT, now).is_none());
         assert!(recoverable_disconnect("desconectou"));
         assert!(!recoverable_disconnect("sem_conexao"));
+        assert!(recoverable_disconnect("sem_answer"));
         assert!(!recoverable_disconnect("saiu"));
     }
 

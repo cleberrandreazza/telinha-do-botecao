@@ -32,10 +32,23 @@ static ACTIVE_STREAMS: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_CHILDREN: AtomicU8 = AtomicU8::new(0);
 static HUB: LazyLock<Mutex<RelayHub>> = LazyLock::new(|| Mutex::new(RelayHub {
     sessions: HashMap::new(),
+    early: Vec::new(),
 }));
+
+/// Sinais que chegam antes do `sync_relay_node` (a offer do pai pode vir antes do
+/// `relay-plan`) ficam guardados esse tempo e entram na sessão quando ela abre.
+const EARLY_SIGNAL_TTL: Duration = Duration::from_secs(10);
+const EARLY_SIGNAL_MAX: usize = 64;
 
 struct RelayHub {
     sessions: HashMap<String, SessionCtrl>,
+    early: Vec<EarlySignal>,
+}
+
+struct EarlySignal {
+    at: Instant,
+    sharer: String,
+    message: String,
 }
 
 struct SessionCtrl {
@@ -76,6 +89,9 @@ struct RelaySession {
     children: HashMap<String, Link>,
     socket: UdpSocket,
     local: SocketAddr,
+    /// Endereços anunciados como candidatos host. O socket escuta em 0.0.0.0,
+    /// e o str0m só aceita um pacote cujo destino é um candidato local.
+    hosts: Vec<SocketAddr>,
     srflx: Option<SocketAddr>,
     child_ids: Vec<String>,
     last_keyframe: Option<Instant>,
@@ -118,6 +134,23 @@ pub fn sync_relay_node(
         .map_err(|err| format!("thread do relay nativo: {err}"))?;
     let mut hub = HUB.lock().expect("relay hub");
     let log_sharer = sharer_id.clone();
+    let now = Instant::now();
+    let early: Vec<EarlySignal> = std::mem::take(&mut hub.early);
+    let mut replayed = 0usize;
+    for item in early {
+        if now.saturating_duration_since(item.at) > EARLY_SIGNAL_TTL {
+            continue;
+        }
+        if item.sharer.is_empty() || item.sharer == sharer_id {
+            let _ = tx.send(item.message);
+            replayed += 1;
+        } else {
+            hub.early.push(item);
+        }
+    }
+    if replayed > 0 {
+        eprintln!("[native-relay] {replayed} sinal(is) recebido(s) antes da sessão entraram agora");
+    }
     hub.sessions.insert(
         sharer_id,
         SessionCtrl {
@@ -167,14 +200,24 @@ pub fn push_signal(message: String) {
         .and_then(Value::as_str)
         .or_else(|| value.get("sharer_id").and_then(Value::as_str))
         .unwrap_or("");
-    let hub = HUB.lock().expect("relay hub");
+    let mut hub = HUB.lock().expect("relay hub");
     let Some(ctrl) = hub.sessions.get(sharer) else {
         // Sem sharerId: envia para todas as sessões (ICE/answer genéricos).
         if hub.sessions.len() == 1 {
             if let Some(ctrl) = hub.sessions.values().next() {
                 let _ = ctrl.tx.send(message);
             }
+            return;
         }
+        // Sessão ainda não existe: guarda até o `sync_relay_node`.
+        let now = Instant::now();
+        hub.early
+            .retain(|item| now.saturating_duration_since(item.at) <= EARLY_SIGNAL_TTL);
+        if hub.early.len() >= EARLY_SIGNAL_MAX {
+            hub.early.remove(0);
+        }
+        let sharer = sharer.to_string();
+        hub.early.push(EarlySignal { at: now, sharer, message });
         return;
     };
     let _ = ctrl.tx.send(message);
@@ -217,6 +260,7 @@ fn run_session(
         children: HashMap::new(),
         socket,
         local,
+        hosts: crate::native_stream::webrtc::announced_udp_hosts(local),
         srflx,
         child_ids,
         last_keyframe: None,
@@ -331,6 +375,7 @@ fn accept_parent(session: &mut RelaySession, peer: &str, sdp: &str) -> Result<()
             obj.insert("from".into(), json!(session.local_peer_id));
         }
     }
+    eprintln!("[native-relay] answer para o pai {peer}");
     emit_signal(answer_msg);
     for line in ice_lines {
         emit_ice_candidate(session, peer, &line, "0", 0, false);
@@ -592,12 +637,12 @@ fn receive_udp(session: &mut RelaySession, now: Instant) {
         match session.socket.recv_from(&mut buf) {
             Ok((n, source)) => {
                 let payload: &[u8] = &buf[..n];
-                if let Some(parent) = session.parent.as_mut() {
-                    ingest(parent, session.local, now, source, payload);
-                }
-                for child in session.children.values_mut() {
-                    ingest(child, session.local, now, source, payload);
-                }
+                let hosts = &session.hosts;
+                let mut links = session
+                    .parent
+                    .iter_mut()
+                    .chain(session.children.values_mut());
+                links.any(|link| ingest(link, hosts, now, source, payload));
             }
             Err(err)
                 if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
@@ -609,20 +654,34 @@ fn receive_udp(session: &mut RelaySession, now: Instant) {
     }
 }
 
-fn ingest(link: &mut Link, local: SocketAddr, now: Instant, source: SocketAddr, bytes: &[u8]) {
-    let Ok(contents) = bytes.try_into() else {
-        return;
-    };
-    let input = Input::Receive(
-        now,
-        Receive {
-            proto: Protocol::Udp,
-            source,
-            destination: local,
-            contents,
-        },
-    );
-    let _ = link.rtc.handle_input(input);
+/// Entrega o datagrama ao link cujo str0m o aceita, tentando cada endereço host
+/// como destino (o socket está em 0.0.0.0). Devolve se algum link aceitou.
+fn ingest(
+    link: &mut Link,
+    hosts: &[SocketAddr],
+    now: Instant,
+    source: SocketAddr,
+    bytes: &[u8],
+) -> bool {
+    for destination in hosts {
+        let Ok(contents) = bytes.try_into() else {
+            return false;
+        };
+        let input = Input::Receive(
+            now,
+            Receive {
+                proto: Protocol::Udp,
+                source,
+                destination: *destination,
+                contents,
+            },
+        );
+        if link.rtc.accepts(&input) {
+            let _ = link.rtc.handle_input(input);
+            return true;
+        }
+    }
+    false
 }
 
 fn build_link(peer: &str, send: bool, now: Instant) -> Result<Link, String> {
@@ -715,7 +774,7 @@ fn push_remote_ice(socket: &UdpSocket, link: &mut Link, line: &str) {
 
 fn gather_local_candidate_lines(session: &RelaySession, link: &mut Link) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    let hosts = crate::native_stream::webrtc::announced_udp_hosts(session.local);
+    let hosts = session.hosts.clone();
     for addr in &hosts {
         let host = Candidate::host(*addr, "udp").map_err(|err| err.to_string())?;
         if let Some(line) = link
@@ -730,7 +789,9 @@ fn gather_local_candidate_lines(session: &RelaySession, link: &mut Link) -> Resu
         .srflx
         .or_else(|| crate::native_stream::stun::discover_robust(&session.socket).ok());
     if let Some(srflx) = srflx.filter(|addr| !hosts.contains(addr)) {
-        let candidate = Candidate::server_reflexive(srflx, session.local, "udp")
+        // A base do srflx precisa ser um candidato host real, não 0.0.0.0.
+        let base = hosts.last().copied().unwrap_or(session.local);
+        let candidate = Candidate::server_reflexive(srflx, base, "udp")
             .map_err(|err| err.to_string())?;
         if let Some(line) = link
             .rtc
@@ -797,8 +858,11 @@ fn emit_ice_candidate(
 
 fn emit_signal(value: Value) {
     let app = signal::app_handle();
-    if let Some(app) = app {
-        let _ = app.emit(APP_SIGNAL_EVENT, value.to_string());
+    match app {
+        Some(app) => {
+            let _ = app.emit(APP_SIGNAL_EVENT, value.to_string());
+        }
+        None => eprintln!("[native-relay] sem app para emitir sinal; descartado"),
     }
 }
 

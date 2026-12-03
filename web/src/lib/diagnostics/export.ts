@@ -418,8 +418,20 @@ export function statsExportFilename(when = new Date()): string {
   return `telinha-stats-${stamp}.json`;
 }
 
+/** Esteira E2E (`__telinhaRelayQa`): guarda o JSON para o relay-bot em vez de abrir diálogo. */
+function captureForQa(filename: string, json: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const qa = (window as Window & { __telinhaRelayQa?: { exports?: Array<{ filename: string; json: string }> } })
+    .__telinhaRelayQa;
+  if (!qa || typeof qa !== 'object') return false;
+  qa.exports = qa.exports ?? [];
+  qa.exports.push({ filename, json });
+  return true;
+}
+
 export function triggerJsonDownload(filename: string, data: unknown) {
   const json = JSON.stringify(sanitize(data), null, 2);
+  if (captureForQa(filename, json)) return json;
   if (isTauriDesktop()) {
     const defaultFilename = statsExportFilename();
     void import('@tauri-apps/api/core')
