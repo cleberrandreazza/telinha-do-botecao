@@ -28,7 +28,7 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 const FRAME_PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 30);
-/// Intervalo mínimo pedido ao WGC (1 ms): não perde ciclos de v-sync; o teto vem do `budget` quando `target_fps < 60`.
+/// Intervalo mínimo pedido ao WGC (1 ms): não perde ciclos de v-sync; o teto vem do `FramePacer` quando `target_fps < 60`.
 const WGC_MIN_INTERVAL: Duration = Duration::from_millis(1);
 pub(crate) const FIRST_FRAME_WAIT: Duration = Duration::from_secs(15);
 
@@ -130,8 +130,8 @@ struct CaptureApp {
     started: Instant,
     last_arrival: Option<Instant>,
     pub(crate) seq: u64,
-    /// Só em `--captura-igual-ao-app`: instante do último quadro aceito.
-    last_sent: Option<Instant>,
+    /// Descarte por ritmo dinâmico (`target_fps`), com prazo fixo por período.
+    pacer: super::pacer::FramePacer,
     /// Um buffer só, reaproveitado a cada quadro (o `FramePool` do app).
     packed: Vec<u8>,
 }
@@ -684,7 +684,7 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             started: Instant::now(),
             last_arrival: None,
             seq: 0,
-            last_sent: None,
+            pacer: Default::default(),
             packed: Vec::new(),
         })
     }
@@ -704,21 +704,14 @@ impl GraphicsCaptureApiHandler for CaptureApp {
         let pace = like_app || self.session.stage.media();
         if pace {
             let fps = self.session.target_fps.load(Ordering::Relaxed).max(1);
-            let budget = if fps >= 60 {
-                Duration::ZERO
-            } else {
-                Duration::from_micros((1_000_000u64 / u64::from(fps)).saturating_sub(5_500))
-            };
-            if let Some(last) = self.last_sent {
-                if now.saturating_duration_since(last) < budget {
-                    if like_app {
-                        self.session
-                            .app_counters
-                            .paced_out
-                            .fetch_add(1, Ordering::Relaxed);
-                    }
-                    return Ok(());
+            if !self.pacer.admit(now, fps) {
+                if like_app {
+                    self.session
+                        .app_counters
+                        .paced_out
+                        .fetch_add(1, Ordering::Relaxed);
                 }
+                return Ok(());
             }
         }
         let capture_ms = self
@@ -741,11 +734,7 @@ impl GraphicsCaptureApiHandler for CaptureApp {
             Self::note_capture_preview_from_frame(frame);
         }
         let converted = if like_app {
-            let result = self.copy_like_app(frame);
-            if result.is_ok() {
-                self.last_sent = Some(now);
-            }
-            result
+            self.copy_like_app(frame)
         } else if self.session.stage == Stage::Capture {
             // Só recebe o quadro: nada de cópia, e a textura volta ao pool ao sair daqui.
             Ok(Converted {
@@ -795,9 +784,6 @@ impl GraphicsCaptureApiHandler for CaptureApp {
         });
         if let Some(wake) = &self.session.wake {
             let _ = wake.send(super::webrtc::Wake::Frame);
-        }
-        if pace {
-            self.last_sent = Some(now);
         }
         Ok(())
     }
