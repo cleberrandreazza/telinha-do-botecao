@@ -3,6 +3,7 @@ import type { AudioMode } from '../lib/diagnostics/audio';
 import { clampBrowserStreamPreset } from '../lib/desktopPrompt';
 import { isTauriDesktop } from '../lib/utils';
 import { loadSettings, type BotecaoSettings } from './SettingsModal';
+import Icon from './ui/Icon';
 export interface StreamConfig {
   resolution: '2160' | '1080' | '720' | '480';
   frameRate: 60 | 30 | 15 | 5;
@@ -71,42 +72,42 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
     if (capped.frameRate !== frameRate) setFrameRate(capped.frameRate);
   }, [desktop, qualityLimited, resolution, frameRate]);
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="bg-surface-container border border-outline-variant/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-5 shadow-2xl">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in">
+      <div className="animate-pop-in bg-surface-container border border-outline-variant/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-5 shadow-modal">
         {/* Header */}
         <div className="flex items-center gap-3 mb-4">
           <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center">
-            <span className="material-symbols-outlined text-[20px] text-primary">screen_share</span>
+            <Icon name="screen_share" size={20} className="text-primary" />
           </div>
           <div>
-            <h2 className="text-base font-sans font-semibold text-on-surface">Configurar transmissão</h2>
-            <p className="text-outline font-body text-xs">Ajuste antes de compartilhar sua tela</p>
+            <h2 className="text-callout font-sans font-semibold text-on-surface">Configurar transmissão</h2>
+            <p className="text-outline font-body text-label">Ajuste antes de compartilhar sua tela</p>
           </div>
         </div>
 
         {/* Resolution */}
         <div className="mb-4">
-          <label className="block text-xs font-body font-semibold text-on-surface-variant uppercase tracking-wider mb-2">
+          <label className="block text-label font-body font-semibold text-on-surface-variant uppercase tracking-wider mb-2">
             Resolução
           </label>
-          <div className={`grid gap-1.5 ${desktop ? 'grid-cols-4' : qualityLimited ? 'grid-cols-2' : 'grid-cols-3'}`}>
+          <div className={`grid gap-2 ${desktop ? 'grid-cols-4' : qualityLimited ? 'grid-cols-2' : 'grid-cols-3'}`}>
             {resolutions.map((r) => (
               <button
                 key={r.value}
                 onClick={() => setResolution(r.value)}
-                className={`px-2 py-2.5 rounded-xl border text-center transition-all cursor-pointer ${
-                  resolution === r.value
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface hover:bg-surface-container-high hover:border-outline-variant/40'
-                }`}
+                className={`px-2 py-3 rounded-xl border text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
+ resolution === r.value
+ ? 'border-primary bg-primary/10 text-primary'
+ : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface hover:bg-surface-container-high hover:border-outline-variant/40'
+ }`}
               >
-                <span className="block text-sm font-sans font-semibold">{r.label}</span>
-                <span className="block text-[10px] font-body opacity-60 mt-0.5">{r.desc}</span>
+                <span className="block text-body font-sans font-semibold">{r.label}</span>
+                <span className="block text-micro font-body opacity-60 mt-0.5">{r.desc}</span>
               </button>
             ))}
           </div>
           {qualityLimited && (
-            <p className="mt-2 text-[11px] leading-snug text-outline">
+            <p className="mt-2 text-caption leading-snug text-outline">
               Sem app desktop na sala, o navegador fica em até 720p / 30 fps.
             </p>
           )}
@@ -114,34 +115,34 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
 
         {/* Frame rate */}
         <div className="mb-4">
-          <label className="block text-xs font-body font-semibold text-on-surface-variant uppercase tracking-wider mb-2">
+          <label className="block text-label font-body font-semibold text-on-surface-variant uppercase tracking-wider mb-2">
             Taxa de quadros
           </label>
-          <div className={`grid gap-1.5 ${desktop ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
+          <div className={`grid gap-2 ${desktop ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
             {framerates.map((f) => (
               <button
                 key={f.value}
                 onClick={() => setFrameRate(f.value)}
-                className={`px-2 py-2.5 rounded-xl border text-center transition-all cursor-pointer ${
-                  frameRate === f.value
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface hover:bg-surface-container-high hover:border-outline-variant/40'
-                }`}
+                className={`px-2 py-3 rounded-xl border text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
+ frameRate === f.value
+ ? 'border-primary bg-primary/10 text-primary'
+ : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface hover:bg-surface-container-high hover:border-outline-variant/40'
+ }`}
               >
-                <span className="block text-sm font-sans font-semibold">{f.label}</span>
-                <span className="block text-[10px] font-body opacity-60 mt-0.5">{f.desc}</span>
+                <span className="block text-body font-sans font-semibold">{f.label}</span>
+                <span className="block text-micro font-body opacity-60 mt-0.5">{f.desc}</span>
               </button>
             ))}
           </div>
           {!desktop && (
-            <p className="mt-2 text-[11px] leading-snug text-outline">
+            <p className="mt-2 text-caption leading-snug text-outline">
               4K e 60 FPS estão disponíveis no App Desktop (Windows).
             </p>
           )}
         </div>
 
         <div className="mb-5 flex flex-col gap-2">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-outline">Áudio</span>
+          <span className="text-caption font-bold uppercase tracking-wider text-outline">Áudio</span>
           {AUDIO_MODES.map((opt) => {
             const active = audioMode === opt.value;
             return (
@@ -149,27 +150,27 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
                 key={opt.value}
                 type="button"
                 onClick={() => setAudioMode(opt.value)}
-                className={`flex flex-col items-start w-full px-3 py-2.5 rounded-xl text-left transition-all cursor-pointer ${
-                  active
-                    ? 'border-2 border-primary bg-primary/10'
-                    : 'border border-outline-variant/20 bg-surface-container-high/40 hover:bg-surface-container-high'
-                }`}
+                className={`flex flex-col items-start w-full px-3 py-3 rounded-xl text-left transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer ${
+ active
+ ? 'border-2 border-primary bg-primary/10 animate-select-pop'
+ : 'border-2 border-outline-variant/20 bg-surface-container-high/40 hover:bg-surface-container-high'
+ }`}
               >
-                <span className="block text-sm font-body font-medium text-on-surface">{opt.label}</span>
-                <span className="block text-[11px] font-body text-outline">{opt.desc}</span>
+                <span className="block text-body font-body font-medium text-on-surface">{opt.label}</span>
+                <span className="block text-caption font-body text-outline">{opt.desc}</span>
               </button>
             );
           })}
-          <p className="text-[11px] leading-snug text-outline">
+          <p className="text-caption leading-snug text-outline">
             Aba: marque “Compartilhar áudio da guia”. Janela: sai o som só do programa se o navegador isolar; senão o vídeo sai sem áudio. O som de todo o Windows só vai no modo separado.
           </p>
         </div>
 
         {/* Action buttons */}
-        <div className="flex gap-2.5">
+        <div className="flex gap-3">
           <button
             onClick={onCancel}
-            className="flex-1 px-4 py-2.5 rounded-xl border border-outline-variant/20 text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-all text-sm font-body font-medium cursor-pointer"
+            className="flex-1 px-4 py-3 rounded-xl border border-outline-variant/20 text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition text-body font-body font-medium cursor-pointer"
           >
             Cancelar
           </button>
@@ -180,7 +181,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
                 : clampBrowserStreamPreset(resolution, frameRate, qualityLimited);
               onStart({ resolution: capped.resolution, frameRate: capped.frameRate, audio: audioMode !== 'off', audioMode });
             }}
-            className="flex-1 px-4 py-2.5 rounded-xl bg-primary hover:bg-primary-container text-on-primary-container transition-all text-sm font-body font-semibold cursor-pointer shadow-sm"
+            className="flex-1 px-4 py-3 rounded-xl bg-primary hover:bg-primary-container text-on-primary-container transition text-body font-body font-semibold cursor-pointer "
           >
             Compartilhar
           </button>

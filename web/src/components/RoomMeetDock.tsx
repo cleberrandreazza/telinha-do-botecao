@@ -1,9 +1,20 @@
-import type { ReactNode } from 'react';
-import { Activity } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { PeerInfo } from '../lib/types';
 import AvatarFace from './AvatarFace';
 import { HoverHint } from './HoverHint';
+import Icon from './ui/Icon';
+import PingMeter from './PingMeter';
+import VoiceSplitButton, { CameraQuickPanel } from './VoiceQuickMenu';
+import type { SectionId } from '../lib/settingsIndex';
 
+/**
+ * Painel de voz no canto inferior esquerdo, no modelo do Discord.
+ * - Linha de voz: status da conexão/transmissão + compartilhar tela, câmera, "mais" e desligar.
+ * - Linha do usuário: avatar (o nome vai no tooltip) + microfone, áudio da sala e configurações.
+ * Ações secundárias (trocar janela, prévia, diagnóstico, tela cheia da sala) ficam no menu "mais".
+ * Com a lista lateral aberta o painel fica encostado no rodapé dela; recolhida (ou em telas
+ * pequenas), flutua no canto como um cartão.
+ */
 interface RoomMeetDockProps {
   isSharing: boolean;
   canShare: boolean;
@@ -15,10 +26,10 @@ interface RoomMeetDockProps {
   onToggleSelfPip?: () => void;
   appAudioMuted: boolean;
   onToggleAppAudioMute: () => void;
-  onToggleRoomFullscreen: () => void;
-  roomFullscreen: boolean;
   onLeaveRoom: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: SectionId) => void;
+  /** Preferência de voz mudou pelo atalho rápido: a sala reaplica ao vivo. */
+  onVoiceSettingsChanged?: () => void;
   micMuted?: boolean;
   onToggleMic?: () => void;
   camOn?: boolean;
@@ -33,53 +44,212 @@ interface RoomMeetDockProps {
   /** Espectadores da transmissão local (contagem + lista no hover). */
   streamAudienceViewers?: PeerInfo[];
   streamSharerNickname?: string;
+  /** Avatar do usuário (rodapé do painel). */
+  avatarUrl?: string;
+  /** Lista lateral recolhida: o painel vira um cartão flutuante. */
+  sidebarCollapsed?: boolean;
+  /** Miniatura da própria transmissão, entre o status e os botões (lado esquerdo). */
+  selfPreview?: ReactNode;
+  /** Latência (ms) até o servidor da sala, para o medidor de ping. */
+  latencyMs?: number | null;
 }
 
-function DockButton({
+type PanelVariant = 'default' | 'active' | 'off' | 'danger' | 'plain';
+
+const PANEL_VARIANT: Record<PanelVariant, string> = {
+  default: 'text-on-surface-variant hover:text-on-surface hover:bg-overlay/[0.06]',
+  active: 'bg-primary-container text-on-primary hover:bg-primary-container-hover',
+  off: 'text-red-300 bg-red-500/15 hover:bg-red-500/25',
+  danger: 'text-red-300 hover:bg-red-600 hover:text-white',
+  /** Dentro de um botão dividido: o fundo e o hover ficam no grupo. */
+  plain: '',
+};
+
+export const PANEL_BUTTON_CLASS =
+  'relative w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ' +
+  'transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.94] ' +
+  'disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100';
+
+function PanelButton({
   icon,
   label,
   onClick,
-  active,
-  danger,
-  highlight,
+  variant = 'default',
   disabled,
   hint,
   children,
+  buttonRef,
+  expanded,
 }: {
   icon?: string;
   label: string;
   onClick: () => void;
-  active?: boolean;
-  danger?: boolean;
-  highlight?: 'emerald' | 'red';
+  variant?: PanelVariant;
   disabled?: boolean;
   hint?: string;
   children?: ReactNode;
+  buttonRef?: Ref<HTMLButtonElement>;
+  expanded?: boolean;
 }) {
-  const highlightClass =
-    highlight === 'emerald'
-      ? 'bg-[#10B981] hover:bg-[#059669] text-white border-[#10B981]'
-      : highlight === 'red'
-        ? 'bg-red-600 hover:bg-red-700 text-white border-red-500'
-        : active
-          ? 'bg-surface-container-high border-outline-variant/40 text-primary'
-          : 'bg-[#272B33] border-[#333842] text-on-surface hover:bg-[#323844]';
-  const hintText = hint ?? label;
   return (
-    <HoverHint hint={hintText} className="shrink-0" hideHint={!hintText}>
+    <HoverHint hint={hint ?? label} className="shrink-0" placement="top">
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={label}
+        aria-expanded={expanded}
+        className={`${PANEL_BUTTON_CLASS} ${PANEL_VARIANT[variant]}`}
+      >
+        {children}
+        {icon && <Icon name={icon} size={18} />}
+      </button>
+    </HoverHint>
+  );
+}
+
+const WIDE_VARIANT: Record<PanelVariant, string> = {
+  default: 'bg-surface-container-high text-on-surface hover:bg-surface-container-highest',
+  active: 'bg-primary-container text-on-primary hover:bg-primary-container-hover',
+  off: 'bg-red-500/15 text-red-300 hover:bg-red-500/25',
+  danger: 'bg-red-600 text-white hover:bg-red-500',
+  plain: '',
+};
+
+const WIDE_BUTTON_CLASS =
+  'flex-1 h-8 rounded-lg flex items-center justify-center cursor-pointer ' +
+  'transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.96] ' +
+  'disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100';
+
+function WideButton({
+  icon,
+  label,
+  onClick,
+  variant = 'default',
+  disabled,
+  hint,
+  expanded,
+}: {
+  icon: string;
+  label: string;
+  onClick: () => void;
+  variant?: PanelVariant;
+  disabled?: boolean;
+  hint?: string;
+  expanded?: boolean;
+}) {
+  return (
+    <HoverHint hint={hint ?? label} className="flex flex-1 min-w-0" placement="top" hideHint={expanded}>
       <button
         type="button"
         onClick={onClick}
         disabled={disabled}
         aria-label={label}
-        className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border shadow-lg flex items-center justify-center transition-colors focus-visible:ring-2 focus-visible:ring-primary/60 disabled:cursor-not-allowed disabled:opacity-40 ${highlightClass} ${
-          disabled ? '' : 'cursor-pointer'
-        }`}
+        aria-expanded={expanded}
+        className={`${WIDE_BUTTON_CLASS} ${WIDE_VARIANT[variant]}`}
       >
-        {children}
-        {icon && <span className="material-symbols-outlined text-[22px]">{icon}</span>}
+        <Icon name={icon} size={18} />
       </button>
     </HoverHint>
+  );
+}
+
+interface MoreItem {
+  icon: string;
+  label: string;
+  onClick: () => void;
+  active?: boolean;
+}
+
+/**
+ * Botão de transmissão dividido, igual ao mic/fone: o ícone mantém a ação (iniciar/parar) e a
+ * setinha, sempre visível, abre o menu com as ações da transmissão.
+ */
+function ShareSplitButton({
+  items,
+  children,
+  variant,
+  label = 'Opções da transmissão',
+  panel,
+}: {
+  items: MoreItem[];
+  children: ReactNode;
+  variant: PanelVariant;
+  label?: string;
+  /** Painel próprio no lugar da lista de itens (ex.: webcam). Recebe `close`. */
+  panel?: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!panel && items.length === 0) setOpen(false);
+  }, [items.length, panel]);
+
+  return (
+    <div ref={wrapRef} className={`relative flex flex-1 min-w-0 h-8 rounded-lg transition-colors duration-quick ease-out ${WIDE_VARIANT[variant]}`}>
+      {children}
+      {(panel || items.length > 0) && (
+        <>
+          <span aria-hidden className="self-center h-4 w-px bg-current opacity-20" />
+          <HoverHint hint={label} className="shrink-0" placement="top" hideHint={open}>
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              aria-label={label}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              className="flex h-8 w-5 items-center justify-center rounded-r-lg cursor-pointer"
+            >
+              <Icon name="expand_more" size={14} className={`transition-transform duration-quick ${open ? 'rotate-180' : ''}`} />
+            </button>
+          </HoverHint>
+        </>
+      )}
+      {open && panel && panel(() => setOpen(false))}
+      {open && !panel && (
+        <div
+          role="menu"
+          className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-56 rounded-xl border border-line bg-surface-container-low p-1 shadow-modal animate-pop-in"
+        >
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                item.onClick();
+                setOpen(false);
+              }}
+              className={`w-full flex items-center gap-2 h-9 px-3 rounded-lg text-body text-left cursor-pointer transition-colors duration-quick ease-out ${
+                item.active ? 'text-primary bg-primary-container/10' : 'text-on-surface hover:bg-overlay/[0.06]'
+              }`}
+            >
+              <Icon name={item.icon} size={16} className={item.active ? 'text-primary' : 'text-on-surface-variant'} />
+              <span className="min-w-0 truncate">{item.label}</span>
+              {item.active && <Icon name="check" size={14} className="ml-auto text-primary" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -94,10 +264,9 @@ export default function RoomMeetDock({
   onToggleSelfPip,
   appAudioMuted,
   onToggleAppAudioMute,
-  onToggleRoomFullscreen,
-  roomFullscreen,
   onLeaveRoom,
   onOpenSettings,
+  onVoiceSettingsChanged,
   micMuted = true,
   onToggleMic,
   camOn = false,
@@ -110,125 +279,130 @@ export default function RoomMeetDock({
   diagnosticsLabel = 'Diagnóstico',
   streamAudienceViewers,
   streamSharerNickname = 'você',
+  avatarUrl,
+  sidebarCollapsed = false,
+  latencyMs = null,
+  selfPreview,
 }: RoomMeetDockProps) {
+  const micLabel = pttEnabled
+    ? pttActive
+      ? 'Falando (Push-to-Talk)'
+      : 'Push-to-Talk ativo (segure o atalho para falar)'
+    : micMuted
+      ? 'Ativar microfone'
+      : 'Mutar microfone';
+
+  const moreItems: MoreItem[] = [];
+  if (isSharing && onSwitchCapture) {
+    moreItems.push({ icon: 'tab_unselected', label: 'Trocar janela ou tela', onClick: onSwitchCapture });
+  }
+  if (isSharing && onToggleSelfPip) {
+    moreItems.push({ icon: 'picture_in_picture_alt', label: 'Prévia da minha transmissão', onClick: onToggleSelfPip, active: selfPipOpen });
+  }
+  if (showDiagnostics && onToggleDiagnostics) {
+    moreItems.push({ icon: 'activity', label: diagnosticsLabel, onClick: onToggleDiagnostics, active: diagnosticsOpen });
+  }
+
+  if (onOpenSettings) {
+    moreItems.push({ icon: 'settings', label: 'Configurações de transmissão', onClick: () => onOpenSettings('stream') });
+  }
+
+  // Encostado no rodapé da lista (desktop, lista aberta) ou cartão flutuante (lista recolhida / telas pequenas).
+  const shell = sidebarCollapsed
+    ? 'left-3 bottom-3 w-[232px] rounded-2xl border border-line bg-surface/95 backdrop-blur-xl shadow-float'
+    : 'left-3 bottom-3 w-[232px] rounded-2xl border border-line bg-surface/95 backdrop-blur-xl shadow-float ' +
+      'lg:left-0 lg:bottom-0 lg:w-60 lg:rounded-none lg:border-0 lg:border-t lg:border-r lg:bg-surface-container-low lg:backdrop-blur-none lg:shadow-none';
+
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-center px-3">
-      <div className="pointer-events-auto flex items-center gap-2 overflow-visible sm:gap-2.5 px-2 py-2 rounded-full bg-[#111318]/80 backdrop-blur-xl border border-[#272a37] shadow-2xl">
-        {isSharing ? (
-          <>
-            {streamAudienceViewers && (
-              <DockStreamAudience
-                viewers={streamAudienceViewers}
-                sharerName={streamSharerNickname}
-              />
-            )}
-            {onSwitchCapture && (
-              <DockButton
-                icon="tab_unselected"
-                label="Trocar janela ou tela"
-                onClick={onSwitchCapture}
-                hint="Trocar janela ou tela"
-              />
-            )}
-            {onToggleSelfPip && (
-              <DockButton
-                icon="picture_in_picture_alt"
-                label="Prévia da minha transmissão"
-                onClick={onToggleSelfPip}
-                active={selfPipOpen}
-                hint="Prévia da minha transmissão"
-              />
-            )}
-            <DockButton
-              icon="stop_screen_share"
-              label="Parar minha transmissão"
-              onClick={onStopSharing}
-              highlight="red"
-            />
-          </>
-        ) : (
-          <DockButton
-            icon="screen_share"
-            label="Compartilhar Tela"
-            onClick={() => onStartSharing()}
-            disabled={!canShare}
-            hint={!canShare ? shareTitle : undefined}
-          />
-        )}
-        {!isSharing && !canShare && shareTitle && (
-          <span className="sr-only">{shareTitle}</span>
-        )}
+    <div
+      className={`absolute z-40 transition-[left,bottom,width,border-radius] duration-medium ease-out ${shell}`}
+      role="region"
+      aria-label="Controles de voz"
+    >
+      {/* ── Linha de voz: status + desligar ── */}
+      <div className="flex items-center gap-2 pl-3 pr-2 pt-2">
+        <div className="min-w-0 flex-1">
+          {isSharing ? (
+            <DockStreamAudience viewers={streamAudienceViewers ?? []} sharerName={streamSharerNickname} />
+          ) : (
+            <PingMeter latencyMs={latencyMs} />
+          )}
+        </div>
+        <PanelButton icon="phone_off" label="Sair da sala" onClick={onLeaveRoom} variant="danger" />
+      </div>
 
-        {onToggleMic && (
-          <DockButton
-            icon={micMuted ? 'mic_off' : 'mic'}
-            label={
-              pttEnabled
-                ? pttActive
-                  ? 'Falando (Push-to-Talk)'
-                  : 'Push-to-Talk ativo (segure o atalho para falar)'
-                : micMuted
-                  ? 'Ativar microfone'
-                  : 'Mutar microfone'
-            }
-            hint={
-              pttEnabled
-                ? 'Push-to-Talk ativo (segure o atalho para falar)'
-                : micMuted
-                  ? 'Ativar microfone'
-                  : 'Mutar microfone'
-            }
-            onClick={onToggleMic}
-          />
-        )}
+      {selfPreview && <div className="pt-2">{selfPreview}</div>}
 
+      {/* ── Ações da chamada: botões largos, como no Discord ── */}
+      <div className="flex items-center gap-2 p-2">
         {onToggleCam && (
-          <DockButton
-            icon={camOn ? 'videocam' : 'videocam_off'}
-            label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
-            onClick={onToggleCam}
-            active={camOn}
-          />
-        )}
-
-        <DockButton
-          icon={appAudioMuted ? 'volume_off' : 'volume_up'}
-          label={appAudioMuted ? 'Desmutar todo o áudio recebido' : 'Mutar todo o áudio recebido'}
-          onClick={onToggleAppAudioMute}
-          active={appAudioMuted}
-        />
-
-        <DockButton
-          icon={roomFullscreen ? 'fullscreen_exit' : 'fullscreen'}
-          label={roomFullscreen ? 'Sair da tela cheia da sala' : 'Tela cheia da sala'}
-          onClick={onToggleRoomFullscreen}
-          active={roomFullscreen}
-        />
-
-        {showDiagnostics && onToggleDiagnostics && (
-          <DockButton
-            label={diagnosticsLabel}
-            hint={diagnosticsLabel}
-            onClick={onToggleDiagnostics}
-            active={diagnosticsOpen}
+          <ShareSplitButton
+            items={[]}
+            variant={camOn ? 'active' : 'default'}
+            label="Opções da câmera"
+            panel={(close) => (
+              <CameraQuickPanel
+                onChanged={onVoiceSettingsChanged}
+                onOpenVideoSettings={onOpenSettings ? () => { close(); onOpenSettings('video'); } : undefined}
+              />
+            )}
           >
-            <Activity className="w-[22px] h-[22px]" strokeWidth={2} aria-hidden />
-          </DockButton>
+            <WideButton
+              icon={camOn ? 'videocam' : 'videocam_off'}
+              label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
+              onClick={onToggleCam}
+              variant="plain"
+            />
+          </ShareSplitButton>
         )}
+        <ShareSplitButton items={moreItems} variant={isSharing ? 'off' : 'default'}>
+          {isSharing ? (
+            <WideButton icon="stop_screen_share" label="Parar minha transmissão" onClick={onStopSharing} variant="plain" />
+          ) : (
+            <WideButton
+              icon="screen_share"
+              label="Compartilhar tela"
+              onClick={() => onStartSharing()}
+              disabled={!canShare}
+              hint={!canShare ? shareTitle : undefined}
+              variant="plain"
+            />
+          )}
+        </ShareSplitButton>
+        {!isSharing && !canShare && shareTitle && <span className="sr-only">{shareTitle}</span>}
+      </div>
 
-        {onOpenSettings && (
-          <DockButton icon="settings" label="Configurações" onClick={onOpenSettings} />
+      {/* ── Linha do usuário ── */}
+      <div className="flex items-center h-14 px-3 border-t border-line-soft">
+        <div className="flex w-full items-center justify-around gap-0.5">
+        {onToggleMic && (
+          <VoiceSplitButton kind="input" tone={micMuted && !pttEnabled ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
+            <PanelButton
+              icon={micMuted ? 'mic_off' : 'mic'}
+              label={micLabel}
+              onClick={onToggleMic}
+              variant="plain"
+            />
+          </VoiceSplitButton>
         )}
-
-        <DockButton icon="logout" label="Sair da sala" onClick={onLeaveRoom} highlight="red" />
+        <VoiceSplitButton kind="output" tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
+          <PanelButton
+            icon={appAudioMuted ? 'headset_off' : 'headset'}
+            label={appAudioMuted ? 'Desmutar áudio da sala' : 'Mutar áudio da sala'}
+            onClick={onToggleAppAudioMute}
+            variant="plain"
+          />
+        </VoiceSplitButton>
+        {onOpenSettings && <PanelButton icon="settings" label="Configurações" onClick={() => onOpenSettings()} />}
+        </div>
       </div>
     </div>
   );
 }
 
+/** Status "Transmitindo · N assistindo" com a lista de quem assiste no hover. */
 function DockStreamAudience({
   viewers,
-  sharerName,
 }: {
   viewers: PeerInfo[];
   sharerName: string;
@@ -237,24 +411,21 @@ function DockStreamAudience({
 
   return (
     <HoverHint
-      align="center"
-      className="shrink-0"
-      heading={count === 0 ? 'Ninguém assistindo' : undefined}
-      body={count === 0 ? 'A lista atualiza quando alguém assistir.' : undefined}
+      align="start"
+      placement="top"
+      className="block min-w-0"
+      body={count === 0 ? 'Ninguém assistindo ainda.' : undefined}
       content={
         count > 0 ? (
           <>
-            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
-              Assistindo ({count})
-            </p>
-            <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+            <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
               {viewers.map((viewer) => (
-                <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-xs text-on-surface">
+                <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-label text-on-surface">
                   <AvatarFace
                     nickname={viewer.nickname}
                     avatarUrl={viewer.avatarUrl}
                     className="h-6 w-6 shrink-0 rounded-full"
-                    initialsClassName="text-[9px] font-bold"
+                    initialsClassName="text-micro font-bold"
                   />
                   <span className="min-w-0 truncate">{viewer.nickname}</span>
                 </li>
@@ -264,18 +435,20 @@ function DockStreamAudience({
         ) : undefined
       }
     >
-      <button
-        type="button"
-        className="relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#333842] bg-[#272B33] text-on-surface shadow-lg transition-colors hover:bg-[#323844] focus-visible:ring-2 focus-visible:ring-primary/60 sm:h-12 sm:w-12"
-        aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a sua transmissão`}
+      <div
+        tabIndex={0}
+        className="min-w-0 cursor-default rounded-md"
+        aria-label={`Transmitindo. ${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'}`}
       >
-        <span className="material-symbols-outlined text-[22px]" aria-hidden>
-          visibility
-        </span>
-        <span className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border border-[#111318] bg-primary px-1 text-[10px] font-bold leading-none text-on-primary">
-          {count > 99 ? '99+' : count}
-        </span>
-      </button>
+        <p className="flex items-center gap-1 text-label font-semibold text-red-300">
+          <span className="h-2 w-2 rounded-full bg-live pulse-dot" aria-hidden />
+          Transmitindo
+        </p>
+        <p className="flex items-center gap-1 text-caption text-subtle truncate">
+          <Icon name="visibility" size={12} />
+          {count === 1 ? '1 assistindo' : `${count} assistindo`}
+        </p>
+      </div>
     </HoverHint>
   );
 }

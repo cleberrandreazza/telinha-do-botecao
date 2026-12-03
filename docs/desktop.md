@@ -70,3 +70,14 @@ Quem já está com o aplicativo aberto consulta `https://api.github.com/repos/cl
 No `.exe` publicado a página vem de `https://tauri.localhost` ou do protocolo `tauri:`. Nesse caso o frontend não usa `ws://tauri.localhost`. A URL é `VITE_SIGNALING_URL`, se estiver definida na hora do `tauri:build`. Sem ela, o fallback é `wss://telinha-do-botecao.onrender.com`.
 
 O site continua usando só `VITE_SIGNAL_HOST`. Essa variável não muda.
+
+## Busca de GIF (Giphy)
+
+A busca online de GIF usa `VITE_GIPHY_API_KEY`, que o Vite embute no frontend na hora do build. Ela precisa existir em cada lugar onde o frontend é construído:
+
+- **Site (Vercel)**: Project Settings > Environment Variables, nome `VITE_GIPHY_API_KEY`, ambientes Production e Preview. Depois de salvar, faça um novo deploy (variável nova só vale em build novo).
+- **App desktop (exe)**: GitHub > Settings > Secrets and variables > Actions > Secrets, nome `VITE_GIPHY_API_KEY`. O workflow *Release desktop* repassa ao build do exe.
+- **Render**: não precisa. Ele só hospeda o servidor de sinalização, que não constrói o frontend.
+- **Local**: `web/.env.local` com `VITE_GIPHY_API_KEY=...` (o arquivo é ignorado pelo git).
+
+A chave de busca do Giphy é pública por natureza: fica visível no pacote do frontend. Crie uma chave só para esse uso e acompanhe o limite no painel do Giphy.

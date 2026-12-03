@@ -13,6 +13,7 @@ import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
 import { playbackNotPresented, playbackPresented, playbackRepair } from '../lib/playbackStall';
 import { assignElementStream, presentUnmutedVideo, receiverHasPicture, shouldWaitForUnmute } from '../lib/receiverStream';
 
+import Icon from './ui/Icon';
 interface StreamTileProps {
   /** Stream de vídeo mostrada neste tile. */
   stream: MediaStream;
@@ -325,9 +326,9 @@ export default function StreamTile({
         if (gestureRef.current.moved) return;
         toggleFullscreen();
       }}
-      className={`relative rounded-2xl overflow-hidden bg-black border border-[#272a37] shadow-2xl group ${
-        fill ? 'h-full w-full min-h-0' : 'aspect-video'
-      }`}
+      className={`relative rounded-2xl overflow-hidden bg-black border border-line shadow-modal group ${
+ fill ? 'h-full w-full min-h-0' : 'aspect-video'
+ }`}
     >
       {/* O vídeo do tile é mudo por padrão; o som de cada transmissor é
           ligado no próprio tile (ver o botão de volume no rodapé). */}
@@ -363,22 +364,22 @@ export default function StreamTile({
           cursor: currentZoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
         }}
         className={`${
-          currentZoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
-        } object-contain bg-black ${
-          dragging ? '' : 'transition-transform duration-200 ease-out'
-        }`}
+ currentZoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
+ } object-contain bg-black ${
+ dragging ? '' : 'transition-transform duration-fast ease-out'
+ }`}
       />
 
       {pictureWarn && (
-        <div className="absolute left-2 right-2 top-2 z-20 rounded-lg bg-black/80 px-2 py-1 text-[11px] text-amber-100">
+        <div className="absolute left-2 right-2 top-2 z-20 rounded-lg bg-black/80 px-2 py-1 text-caption text-amber-100">
           Imagem decodificada, mas não apresentada. Desligue a transmissão nativa para o modo compatível.
         </div>
       )}
 
       {/* Badge do transmissor (topo-esquerdo) */}
-      <div className="absolute top-2 left-2 h-6 px-2 rounded-lg bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-1.5 z-10 pointer-events-none autohide-ui">
+      <div className="absolute top-2 left-2 h-6 px-2 rounded-lg bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-2 z-10 pointer-events-none autohide-ui">
         <span className="w-1.5 h-1.5 rounded-full bg-primary motion-safe:animate-pulse shrink-0" />
-        <span className="text-[12px] font-body text-on-surface font-medium leading-none truncate max-w-[110px]">{nickname}</span>
+        <span className="text-label font-body text-on-surface font-medium leading-none truncate max-w-[110px]">{nickname}</span>
       </div>
 
       {onTheater && (
@@ -388,12 +389,12 @@ export default function StreamTile({
           aria-pressed={theater}
           aria-label={theater ? 'Voltar à grade' : 'Modo teatro'}
           className={`absolute top-2 right-2 z-20 w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-black/70 backdrop-blur-md border flex items-center justify-center transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/60 autohide-ui ${
-            theater
-              ? 'text-primary border-primary/40 hover:border-primary/60'
-              : 'text-on-surface border-white/10 hover:text-primary hover:border-primary/40'
-          }`}
+ theater
+ ? 'text-primary border-primary/40 hover:border-primary/60'
+ : 'text-on-surface border-white/10 hover:text-primary hover:border-primary/40'
+ }`}
         >
-          <span className="material-symbols-outlined text-[18px]">{theater ? 'grid_view' : 'theaters'}</span>
+          <Icon name={theater ? 'grid_view' : 'theaters'} size={18} />
         </button>
       )}
 

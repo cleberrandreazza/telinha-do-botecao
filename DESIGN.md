@@ -157,3 +157,57 @@ Os valores abaixo vêm de `web/tailwind.config.js`; os tons legacy continuam pre
 - Não introduzir placar, times, jogadores, feed de eventos, convidados fictícios, cartões promocionais ou navegação fora do que existe nos componentes.
 - O seletor de modo deve ser compacto e integrado ao dock do player, com duas opções claramente identificadas: “Jogo / Vídeo 60fps” e “Tela / Texto”. O selo “Áudio Estéreo Hi-Fi” deve ser pequeno, legível e integrado ao mesmo grupo de controles. São os únicos novos elementos solicitados.
 - Usar `surface-container-*`, `primary`, `on-surface`, `on-surface-variant`, `outline-variant` e os demais tokens acima; manter foco de teclado perceptível e rótulos acessíveis.
+
+---
+
+## 7. Redesign v2 — macOS (em andamento)
+> **Pausado em 2026-12-03:** o usuário decidiu manter a identidade atual (verde esmeralda) e só refiná-la (seção 8). As pranchas v2 em `docs/design/v2/` ficam como referência. Texto original: o sistema v2 substituiria o tema CRT/MD3 acima. Fonte da verdade do design: `docs/design/v2/` (`tokens.css`, `components.css` e as pranchas HTML). O código ainda usa o tema antigo até a migração.
+
+### Decisions log
+| Data | Decisão | Por quê |
+|---|---|---|
+| 2026-12-02 | Visual "macOS puro", escuro: grafite + azul do sistema `#0a84ff` como único acento; sai o verde esmeralda e o CRT | Pedido do usuário: algo moderno que lembre apps do macOS |
+| 2026-12-02 | Liquid Glass (bilalgursen) em modo híbrido: componentes WebGL só fora do vídeo (Home, diálogos, menus, configurações); sobre o vídeo, vidro em CSS (`backdrop-filter`) | A lib desenha cada controle em WebGL2 e disputaria a GPU com encoder/decoder durante a transmissão |
+| 2026-12-02 | Migrar o frontend para React 19 + Tailwind v4 + alias `@/` | Requisito da lib Liquid Glass |
+| 2026-12-02 | Três espessuras de vidro (thin/regular/thick); opacas com "reduzir transparência" | Legibilidade sobre jogos coloridos e acessibilidade |
+| 2026-12-02 | Fonte do sistema: SF Pro no Mac, Inter de reserva no Windows | SF não pode ser distribuída; Inter é a mais próxima e livre |
+| 2026-12-02 | Ícones só Lucide, traço 1,75 (sai Material Symbols) | Um só conjunto; SF Symbols não é licenciado para web |
+| 2026-12-02 | Anel de foco duplo (contorno escuro + azul) | O anel simples sumia sobre o botão azul |
+| 2026-12-02 | Barra de chamada no modelo do Discord: sobre a base do vídeo com degradê, 3 zonas (quem/status · tela, câmera, mic, Sair em pílula vermelha · volume, stats, tela cheia), botões de 36px | Pedido do usuário ("algo como o Discord") |
+| 2026-12-02 | Rodapé fixo da lista com você (avatar, mic, áudio, configurações) | Controles pessoais sempre visíveis, como no Discord |
+
+| 2026-12-02 | ~~Sala em cartões soltos (vãos de 12px, cantos de 16px, 280/340px)~~ substituída pela linha abaixo | Usuário rejeitou: "cara de layout feito por IA", vãos, cantos e painéis largos |
+| 2026-12-02 | ~~Layout "A · Janela macOS"~~ substituído pela linha "padrão Discord" abaixo. Era: (escolhido entre 3 opções): barra de título de 44px; lista de 232px, vídeo e chat de 296px encostados com divisória de 1px; estrutura com cantos retos, arredondado só nos controles; vídeo +15% | Escolha do usuário; resolve vãos, cantos e largura, com cara de app nativo |
+| 2026-12-02 | Lista compacta: linhas de 32px, avatar de 24px em tons sóbrios, AO VIVO como texto vermelho; o nome tem prioridade e a legenda encolhe | Densidade e menos cara de template |
+| 2026-12-02 | Dentro das gavetas, lista no **padrão Discord** (canal de voz). Antes era a tela inteira; a estrutura foi substituída pelo modo cinema (abaixo): lista única de pessoas sob "🔊 Sala", sem separar ao vivo de quem só está na sala; pílula AO VIVO ao lado do nome; linhas de 36px com 4px entre elas; quem fala tem anel verde e nome claro | Usuário rejeitou o layout A: "cara de Teams", muita informação no topo, usuários colados, separação desnecessária |
+| 2026-12-02 | ~~Topo da lista com nome + menu; cabeçalho do vídeo fixo~~ substituído pelo topo sobreposto do modo cinema | Usuário: a tela principal precisa ficar o mais livre possível |
+| 2026-12-02 | Painel "Voz conectada" (ping, convidar, desligar) acima do rodapé com você (mic, fone, ajustes); botão de sair vira "desligar" vermelho | Padrão Discord |
+| 2026-12-02 | **Modo cinema** (escolhido entre 3 opções: cinema, trilho, teatro): parado, a Sala é 100% vídeo. Ao mexer o mouse, aparecem por cima o topo (nome, pílulas de live clicáveis, quem está na sala, Pessoas, Chat) e a barra de chamada; somem após 3s | O app é para assistir lives; a tela tem que ficar o mais livre possível |
+| 2026-12-02 | Pessoas e Chat abrem como gavetas de vidro grosso sobre o vídeo (esquerda 280px, direita 320px), sem encolhê-lo. "Voz conectada" e seus controles ficam no rodapé da gaveta de Pessoas | Não reenquadrar o vídeo ao abrir um painel |
+| 2026-12-02 | Topo e barra ficam fixos quando não há vídeo (vazia, transmitindo) ou com gaveta aberta; a faixa de reconexão aparece mesmo parado | Ninguém fica sem saída quando não há o que assistir |
+| 2026-12-02 | Na grade de 4 telas, os controles gerais (compartilhar, mic, sair) vão para o topo; cada tela mantém só volume e tela cheia embaixo | Controles embaixo cobriam as barras das telas de baixo |
+| 2026-12-02 | Webcams flutuam sobre o vídeo (canto superior direito, arrastáveis, minimizáveis) | Escolha do usuário |
+| 2026-12-02 | Painéis fixos (participantes, chat) são opacos; vidro fica para o que flutua sobre o vídeo | Texto longo legível e menos custo de blur |
+| 2026-12-02 | Grade de 2–4 telas: cada bloco tem só volume e tela cheia; os controles gerais saem do vídeo para uma faixa abaixo da grade | Flutuando sobre a grade, cobriam as barras das telas de baixo |
+| 2026-12-02 | AO VIVO na lista nunca é cortado pelo "…" do nome | Some justo nos nomes longos |
+| 2026-12-02 | Selo de qualidade compacto (ponto + "1080p · 30") na barra de chamada | Libera espaço para o nome de quem transmite |
+| 2026-12-02 | Estados da Sala aprovados e desenhados: `docs/design/v2/3.1`–`3.8` (galeria em `index-sala.html`) | craft-states |
+
+### Open questions
+- Nenhuma no momento. Próximas telas do escopo: Chat + participantes (detalhes), Home, Configurações/stats/seletor de fonte.
+
+
+## 8. Refinamento da UI atual (aplicado em 2026-12-03)
+Identidade mantida (verde esmeralda, escuro); CRT removido. Base: `web/tailwind.config.js` + `web/src/index.css`. Auditoria completa: `claude/auditoria-ui-atual.md` no projeto.
+
+| Data | Decisão | Por quê |
+|---|---|---|
+| 2026-12-03 | Manter a identidade atual e só padronizar; remover CRT (scanlines, TV ilustrada, ligar/desligar) | Escolha do usuário após 3 rodadas de redesign |
+| 2026-12-03 | Botão principal verde com texto escuro `on-primary` (5,2:1); hover `primary-container-hover` | Branco no verde dava 2,5:1 |
+| 2026-12-03 | Ícones só Lucide via `ui/Icon` (nomes antigos mapeados); fonte Material Symbols removida | Ícones viravam texto quando a fonte não carregava |
+| 2026-12-03 | Anel de foco global (`:focus-visible`, verde, offset 2px) e `prefers-reduced-motion` | Foco existia em só 8 de 25 componentes |
+| 2026-12-03 | Tokens: 8 tamanhos de texto (`micro`…`hero`), cores de papel (`line`, `line-soft`, `line-strong`, `subtle`, `placeholder`, `live`), 2 sombras (`float`, `modal`), durações `quick/fast/medium` + uma curva | Eliminar 176 hex, 17 tamanhos e 464 valores soltos |
+| 2026-12-03 | Espaço em passos de 4px (meios-passos 1.5→2, 2.5→3, 3.5→3); cabeçalhos de painel com 56px (`h-panel-head`) | Linhas de lista e chat alinhadas |
+| 2026-12-03 | `ui/Button` (primary/secondary/ghost/danger; 28/36/44) e `ui/IconButton`; dock com variantes: só "Sair" é vermelho cheio | Dois vermelhos iguais lado a lado no dock |
+| 2026-12-03 | Lista de pessoas: ícones numa coluna à direita, selo único para AO VIVO/Assistindo | Linhas desalinhadas |
+| 2026-12-03 | Chat entra deslizando; modais com fade + escala; sem `transition-all` | Fluidez e custo de GPU com vídeo |

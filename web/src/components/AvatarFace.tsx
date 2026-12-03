@@ -14,7 +14,7 @@ export default function AvatarFace({
   nickname,
   avatarUrl,
   className = 'w-8 h-8 rounded-full',
-  initialsClassName = 'text-xs font-bold',
+  initialsClassName = 'text-label font-bold',
   initialsStyle,
 }: AvatarFaceProps) {
   const [broken, setBroken] = useState(false);

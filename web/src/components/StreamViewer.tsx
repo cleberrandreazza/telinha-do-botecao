@@ -26,6 +26,7 @@ import {
   type StreamVolumeGraph,
 } from '../lib/streamVolumeGraph';
 import { isTauriDesktop } from '../lib/utils';
+import Icon from './ui/Icon';
 
 interface StreamViewerProps {
   stream: MediaStream;
@@ -685,9 +686,9 @@ export default function StreamViewer({
       }}
       onDoubleClick={onStageDoubleClick}
       aria-label="Player da live assistida"
-      className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
-        crtState === 'turning-on' ? 'crt-turn-on' : ''
-      } ${crtState === 'turning-off' ? 'crt-turn-off' : ''}`}
+      className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60 transition-opacity duration-fast ease-out ${
+ crtState === 'turning-on' ? 'animate-fade-in' : ''
+ } ${crtState === 'turning-off' ? 'opacity-0' : 'opacity-100'}`}
     >
       <video
           ref={setVideoElement}
@@ -709,116 +710,31 @@ export default function StreamViewer({
             cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
           }}
           className={`w-full h-full object-contain bg-black rounded-none transition-opacity ${
-            isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
-          } ${dragging ? '' : 'transition-transform duration-200 ease-out'}`}
+ isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
+ } ${dragging ? '' : 'transition-transform duration-fast ease-out'}`}
         />
 
       {pictureWarn && (
-        <div className="absolute left-3 right-3 top-3 z-30 rounded-xl border border-amber-400/40 bg-black/80 px-3 py-2 text-sm text-amber-100">
+        <div className="absolute left-3 right-3 top-3 z-30 rounded-xl border border-amber-400/40 bg-black/80 px-3 py-2 text-body text-amber-100">
           A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Desligue “Transmissão nativa (beta)” para voltar ao modo compatível.
         </div>
       )}
 
       {p2pBlocked && (
-        <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-sm text-amber-100 text-center shadow-2xl">
+        <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-body text-amber-100 text-center shadow-modal">
           {isTauriDesktop() ? P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE : P2P_ROUTE_BLOCKED_MESSAGE}
         </div>
       )}
 
-      {/* Loading State — CRT TV with loading effect */}
+      {/* Carregando: só a mensagem, sem animação pesada sobre o vídeo */}
       {isLoading && !p2pBlocked && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black rounded-none z-20">
-          {/* CRT scanlines full-screen overlay */}
-          <div className="absolute inset-0 crt-scanlines pointer-events-none opacity-20 z-10" />
-          {/* Ambient glow */}
-          <div className="absolute w-80 h-80 rounded-full bg-primary/5 blur-3xl pointer-events-none" />
-
-          <div className="relative z-20 flex flex-col items-center text-center max-w-md w-full gap-5">
-            {/* ── Retro CRT TV ── */}
-            <div className="relative flex flex-col items-center select-none">
-              {/* Antennas */}
-              <div className="relative z-10 flex items-end justify-center w-full h-9 mb-[-3px] pointer-events-none">
-                <svg className="w-40 h-9 overflow-visible" fill="none" viewBox="0 0 160 36" xmlns="http://www.w3.org/2000/svg">
-                  <line x1="76" y1="34" x2="44" y2="6" stroke="#10b981" strokeWidth="2.5" strokeLinecap="square" />
-                  <line x1="44" y1="6" x2="40" y2="2" stroke="#10b981" strokeWidth="2.5" strokeLinecap="square" />
-                  <circle cx="40" cy="3" r="3" fill="#34d399" />
-                  <line x1="84" y1="34" x2="116" y2="6" stroke="#10b981" strokeWidth="2.5" strokeLinecap="square" />
-                  <line x1="116" y1="6" x2="120" y2="2" stroke="#10b981" strokeWidth="2.5" strokeLinecap="square" />
-                  <circle cx="120" cy="3" r="3" fill="#34d399" />
-                  <rect x="70" y="29" width="20" height="7" rx="2.5" fill="#1e293b" stroke="#064e3b" strokeWidth="1" />
-                  <circle cx="80" cy="32.5" r="1.8" fill="#4edea3" />
-                </svg>
-              </div>
-
-              {/* TV Body */}
-              <div className="relative w-56 sm:w-64 h-40 sm:h-44 rounded-2xl bg-[#111827] p-2.5 shadow-2xl border-4 border-[#1f2937] flex items-stretch gap-2.5 ring-2 ring-[#059669]/40">
-                {/* Top highlight */}
-                <div className="absolute inset-x-0 top-0 h-1.5 bg-white/[0.08] rounded-t-xl pointer-events-none" />
-                {/* Bottom shadow */}
-                <div className="absolute inset-x-0 bottom-0 h-2 bg-black/50 rounded-b-xl pointer-events-none" />
-
-                {/* ── Screen area with loading effect ── */}
-                <div className="relative flex-1 rounded-xl overflow-hidden bg-[#030b06] border-4 border-[#0f172a] shadow-[inset_0_0_14px_rgba(0,0,0,0.95)] flex items-center justify-center">
-                  {/* Loading bars animation */}
-                  <div className="absolute inset-0 crt-loading-bars" />
-                  {/* Scan line sweep */}
-                  <div className="absolute inset-0 crt-scan-sweep pointer-events-none" />
-                  {/* Scanlines */}
-                  <div className="absolute inset-0 crt-scanlines pointer-events-none opacity-50" />
-                  {/* Glare / shine */}
-                  <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/[0.07] to-transparent pointer-events-none" />
-                  {/* CRT radial curvature / vignette */}
-                  <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_30%,rgba(0,0,0,0.85)_100%)] pointer-events-none" />
-
-                </div>
-
-                {/* ── Side panel with knobs ── */}
-                <div className="w-12 sm:w-14 rounded-xl bg-[#0f172a] border-2 border-[#1e293b] p-1.5 flex flex-col justify-between items-center shadow-inner relative">
-                  <div className="flex flex-col items-center gap-2.5 pt-1 w-full">
-                    <div className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#1e293b] border-2 border-[#10b981]/50 shadow-md flex items-center justify-center">
-                      <div className="w-1 h-3 bg-[#34d399] rounded-full -translate-y-1.5" />
-                      <div className="w-2 h-2 rounded-full bg-[#0f172a]" />
-                    </div>
-                    <div className="relative w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#1e293b] border-2 border-[#10b981]/40 shadow-md flex items-center justify-center">
-                      <div className="w-1 h-2.5 bg-[#34d399] rounded-full -translate-y-1" />
-                      <div className="w-1.5 h-1.5 rounded-full bg-[#0f172a]" />
-                    </div>
-                  </div>
-                  <div className="w-full flex flex-col items-center gap-1 px-1">
-                    <div className="w-full h-0.5 bg-[#334155] rounded-full" />
-                    <div className="w-full h-0.5 bg-[#334155] rounded-full" />
-                    <div className="w-full h-0.5 bg-[#334155] rounded-full" />
-                    <div className="w-full h-0.5 bg-[#334155] rounded-full" />
-                  </div>
-                  <div className="flex items-center gap-1 pb-0.5">
-                    <div className="w-2 h-2 rounded-full bg-[#10b981] shadow-[0_0_6px_#10b981,0_0_12px_#10b981] animate-pulse" />
-                    <span className="font-label-mono text-[8px] font-bold text-[#6ee7b7] uppercase tracking-tighter">PWR</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* TV Feet */}
-              <div className="w-48 sm:w-56 h-3 flex items-center justify-between px-8 -mt-[1px]">
-                <div className="w-5 h-2.5 bg-[#0b0f19] rounded-b-sm border-t border-[#1e293b]" />
-                <div className="w-5 h-2.5 bg-[#0b0f19] rounded-b-sm border-t border-[#1e293b]" />
-              </div>
-            </div>
-
-            {/* ── Loading text ── */}
-            <div className="flex flex-col gap-1.5 items-center mt-1">
-              <h3 className="font-headline-md text-[17px] sm:text-[19px] text-on-surface font-semibold tracking-tight">
-                Conectando à transmissão...
-              </h3>
-              <p className="font-body-md text-[13px] text-on-surface-variant">
-                {nickname}
-              </p>
-            </div>
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black animate-fade-in">
+          <div className="flex flex-col items-center gap-3 text-center px-6">
+            <Icon name="sync" size={24} className="text-primary animate-spin" />
+            <h3 className="font-headline-md text-title font-semibold text-on-surface">Conectando à transmissão…</h3>
+            <p className="text-body text-on-surface-variant">{nickname}</p>
           </div>
         </div>
-      )}
-
-      {crtState === 'turning-on' && (
-        <div className="analog-flash-overlay absolute inset-0 pointer-events-none rounded-none" />
       )}
 
       {showStats && (
@@ -835,10 +751,10 @@ export default function StreamViewer({
       )}
 
       <div
-        className={`absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-surface/80 backdrop-blur-md border border-outline-variant/30 flex items-center gap-2 z-10 transition-opacity duration-300 ${showChrome ? 'opacity-100' : 'opacity-0'}`}
+        className={`absolute top-3 left-3 px-3 py-1 rounded-lg bg-surface/80 backdrop-blur-md border border-outline-variant/30 flex items-center gap-2 z-10 transition-opacity duration-medium ${showChrome ? 'opacity-100' : 'opacity-0'}`}
       >
         <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-        <span className="text-[12px] font-body text-on-surface font-medium">{nickname}</span>
+        <span className="text-label font-body text-on-surface font-medium">{nickname}</span>
       </div>
 
       {audioBlocked && (
@@ -846,12 +762,12 @@ export default function StreamViewer({
           <button
             type="button"
             onClick={enableAudio}
-            className="h-10 px-4 rounded-full bg-primary text-on-primary font-label-md text-[13px] font-semibold shadow-2xl cursor-pointer"
+            className="h-10 px-4 rounded-full bg-primary text-on-primary font-label-md text-body font-semibold shadow-modal cursor-pointer"
           >
             Ativar áudio
           </button>
           {playError && (
-            <span className="max-w-sm text-center text-[11px] text-white bg-black/80 border border-white/10 rounded-lg px-2 py-1">
+            <span className="max-w-sm text-center text-caption text-white bg-black/80 border border-white/10 rounded-lg px-2 py-1">
               {playError}
             </span>
           )}
@@ -865,9 +781,9 @@ export default function StreamViewer({
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
         }}
-        className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/70 via-black/25 to-transparent pt-6 transition-opacity duration-300 ${
-          showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
-        }`}
+        className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/70 via-black/25 to-transparent pt-6 transition-opacity duration-medium ${
+ showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
+ }`}
       >
         {controls}
       </div>

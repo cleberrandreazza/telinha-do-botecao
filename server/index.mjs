@@ -130,7 +130,7 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, micMuted: boolean, camOn: boolean, speaking: boolean }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
  * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
  */
@@ -436,6 +436,7 @@ wss.on('connection', (ws) => {
     discordUserId: null,
     discordVoiceChannelId: null,
     micMuted: true,
+    deafened: false,
     camOn: false,
     speaking: false,
     watchingSharerId: null,
@@ -638,12 +639,14 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         if (!room) return;
         if (typeof msg.micMuted === 'boolean') peer.micMuted = msg.micMuted;
+        if (typeof msg.deafened === 'boolean') peer.deafened = msg.deafened;
         if (typeof msg.camOn === 'boolean') peer.camOn = msg.camOn;
         if (typeof msg.speaking === 'boolean') peer.speaking = msg.speaking;
         broadcast(room, {
           type: 'peer-comms-state',
           peerId: peer.id,
           micMuted: peer.micMuted !== false,
+          deafened: peer.deafened === true,
           camOn: peer.camOn === true,
           speaking: peer.speaking === true,
         }, peer.id);

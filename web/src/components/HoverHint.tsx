@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 /** Distância entre o gatilho e o card (a seta ocupa parte desse vão). */
@@ -25,6 +25,18 @@ export interface HoverHintProps {
   className?: string;
   /** Mantido por compatibilidade; o card vai para o body com z-index fixo. */
   zIndexClass?: string;
+}
+
+/**
+ * Há um menu/popover aberto (gatilho com `aria-haspopup` e `aria-expanded="true"`)? Enquanto houver,
+ * os tooltips de fora ficam quietos: um card flutuando sobre o menu escondia e bloqueava os itens.
+ * Os tooltips de dentro do próprio menu continuam valendo.
+ */
+function popoverOpenOutside(anchor: HTMLElement | null): boolean {
+  if (typeof document === 'undefined') return false;
+  const triggers = document.querySelectorAll('[aria-haspopup][aria-expanded="true"]');
+  if (triggers.length === 0) return false;
+  return !anchor?.closest('[role="menu"], [role="dialog"], [role="listbox"]');
 }
 
 interface TipPlace {
@@ -63,6 +75,7 @@ export function HoverHint({
 
   const show = () => {
     clearClose();
+    if (hideHint || popoverOpenOutside(anchorRef.current)) return;
     setOpen(true);
   };
 
@@ -70,6 +83,25 @@ export function HoverHint({
     clearClose();
     closeTimer.current = setTimeout(() => setOpen(false), 80);
   };
+
+  // Escondido (ex.: menu do botão aberto): fecha de vez, para não reaparecer sozinho depois.
+  useEffect(() => {
+    if (!hideHint) return;
+    clearClose();
+    setOpen(false);
+  }, [hideHint]);
+
+  // Clique em qualquer lugar dispensa o tooltip (como em qualquer toolbar). Abrir um menu é um clique,
+  // então o card que estava no ar some junto, antes de cobrir o menu.
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = () => {
+      clearClose();
+      setOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
+  }, [open]);
 
   const measure = useCallback(() => {
     const anchor = anchorRef.current;
@@ -119,7 +151,7 @@ export function HoverHint({
     };
   }, [open, measure, hint, heading, body]);
 
-  if (hideHint || !hasHint) {
+  if (!hasHint) {
     return <>{children}</>;
   }
 
@@ -136,7 +168,7 @@ export function HoverHint({
       onBlur={hide}
     >
       {children}
-      {open &&
+      {open && !hideHint &&
         createPortal(
           <div
             ref={tipRef}
@@ -149,38 +181,38 @@ export function HoverHint({
               zIndex: 400,
               visibility: place ? 'visible' : 'hidden',
             }}
-            className="w-max min-w-0 max-w-[min(280px,calc(100vw-1rem))] rounded-xl border border-[#272a37] bg-[#18191c]/98 px-3 py-2 shadow-2xl backdrop-blur-xl"
-            onMouseEnter={show}
-            onMouseLeave={hide}
+            className={`${content ? '' : 'pointer-events-none '}w-max min-w-0 max-w-[min(280px,calc(100vw-1rem))] rounded-xl border border-line bg-surface-container-low px-3 py-2 shadow-modal backdrop-blur-xl`}
+            onMouseEnter={content ? show : undefined}
+            onMouseLeave={content ? hide : undefined}
           >
             <span
               className={`pointer-events-none absolute block h-0 w-0 -translate-x-1/2 border-x-[7px] border-x-transparent ${
-                arrowOnTop
-                  ? '-top-[7px] border-b-[7px] border-b-[#272a37]'
-                  : '-bottom-[7px] border-t-[7px] border-t-[#272a37]'
-              }`}
+ arrowOnTop
+ ? '-top-[7px] border-b-[7px] border-b-line'
+ : '-bottom-[7px] border-t-[7px] border-t-line'
+ }`}
               style={{ left: place?.arrow ?? '50%' }}
               aria-hidden
             />
             <span
               className={`pointer-events-none absolute block h-0 w-0 -translate-x-1/2 border-x-[6px] border-x-transparent ${
-                arrowOnTop
-                  ? '-top-[6px] border-b-[6px] border-b-[#18191c]'
-                  : '-bottom-[6px] border-t-[6px] border-t-[#18191c]'
-              }`}
+ arrowOnTop
+ ? '-top-[6px] border-b-[6px] border-b-surface-container-low'
+ : '-bottom-[6px] border-t-[6px] border-t-surface-container-low'
+ }`}
               style={{ left: place?.arrow ?? '50%' }}
               aria-hidden
             />
             {content ?? (
               <>
                 {heading ? (
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">{heading}</p>
+                  <p className="text-micro font-semibold uppercase tracking-wider text-on-surface-variant">{heading}</p>
                 ) : null}
                 {body ? (
-                  <p className={`text-[11px] text-on-surface-variant ${heading ? 'mt-1' : ''}`}>{body}</p>
+                  <p className={`text-caption text-on-surface-variant ${heading ? 'mt-1' : ''}`}>{body}</p>
                 ) : null}
                 {!heading && !body && hint ? (
-                  <p className="text-[11px] leading-snug text-on-surface">{hint}</p>
+                  <p className="text-caption leading-snug text-on-surface">{hint}</p>
                 ) : null}
               </>
             )}

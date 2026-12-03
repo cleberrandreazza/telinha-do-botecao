@@ -1,5 +1,23 @@
 export type VoiceInputProfile = 'isolation' | 'studio' | 'custom';
 
+export type CamResolution = '360p' | '720p' | '1080p';
+export type CamFps = 15 | 30;
+
+/** Ajustes de hardware da webcam, nas unidades da própria câmera (getCapabilities). Só o que a câmera suporta é guardado/aplicado. */
+export interface CamAdjust {
+  brightness?: number;
+  contrast?: number;
+  zoom?: number;
+  /** true = foco contínuo; false = manual. */
+  autoFocus?: boolean;
+}
+
+export const CAM_RESOLUTIONS: Record<CamResolution, { width: number; height: number }> = {
+  '360p': { width: 640, height: 360 },
+  '720p': { width: 1280, height: 720 },
+  '1080p': { width: 1920, height: 1080 },
+};
+
 export interface VoiceSettings {
   inputDeviceId: string;
   outputDeviceId: string;
@@ -19,7 +37,19 @@ export interface VoiceSettings {
   attenuationStrength: number;
   attenuateWhenISpeak: boolean;
   attenuateWhenOthersSpeak: boolean;
+  /** Sensibilidade do microfone: automática (acompanha o ruído da sala) ou limite manual. */
+  sensitivityAuto: boolean;
+  /** Limite manual, em % da barra do medidor (0 a 100). Só vale com `sensitivityAuto` desligado. */
+  sensitivityThreshold: number;
+  camResolution: CamResolution;
+  camFps: CamFps;
+  /** Espelha a prévia da câmera (a imagem enviada à sala não é espelhada). */
+  camMirror: boolean;
+  camAdjust: CamAdjust;
 }
+
+/** Tecla padrão do Push-to-Talk: F8 não costuma ser usada por jogos nem pelo Windows. */
+export const DEFAULT_PTT_KEYBIND = 'F8';
 
 export const VOICE_SETTINGS_KEY = 'botecao-voice-settings';
 
@@ -35,12 +65,18 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   customAutoGainControl: true,
   pttEnabled: false,
   pttKeepMicIconOpen: true,
-  pttKeybind: 'KeyV',
+  pttKeybind: DEFAULT_PTT_KEYBIND,
   pttReleaseDelayMs: 120,
   noAudioWarning: true,
   attenuationStrength: 0,
   attenuateWhenISpeak: false,
   attenuateWhenOthersSpeak: true,
+  sensitivityAuto: true,
+  sensitivityThreshold: 30,
+  camResolution: '360p',
+  camFps: 30,
+  camMirror: true,
+  camAdjust: {},
 };
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -56,6 +92,23 @@ function clampBool(value: unknown, fallback: boolean): boolean {
 function readProfile(value: unknown): VoiceInputProfile {
   if (value === 'studio' || value === 'custom' || value === 'isolation') return value;
   return DEFAULT_VOICE_SETTINGS.inputProfile;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+export function normalizeCamAdjust(raw: unknown): CamAdjust {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const out: CamAdjust = {};
+  const brightness = finiteNumber(source.brightness);
+  const contrast = finiteNumber(source.contrast);
+  const zoom = finiteNumber(source.zoom);
+  if (brightness !== undefined) out.brightness = brightness;
+  if (contrast !== undefined) out.contrast = contrast;
+  if (zoom !== undefined) out.zoom = zoom;
+  if (typeof source.autoFocus === 'boolean') out.autoFocus = source.autoFocus;
+  return out;
 }
 
 export function normalizeVoiceSettings(raw: Partial<VoiceSettings> | null | undefined): VoiceSettings {
@@ -78,6 +131,14 @@ export function normalizeVoiceSettings(raw: Partial<VoiceSettings> | null | unde
     attenuationStrength: clampInt(source.attenuationStrength, 0, 100, DEFAULT_VOICE_SETTINGS.attenuationStrength),
     attenuateWhenISpeak: clampBool(source.attenuateWhenISpeak, false),
     attenuateWhenOthersSpeak: clampBool(source.attenuateWhenOthersSpeak, true),
+    sensitivityAuto: clampBool(source.sensitivityAuto, DEFAULT_VOICE_SETTINGS.sensitivityAuto),
+    sensitivityThreshold: clampInt(source.sensitivityThreshold, 0, 100, DEFAULT_VOICE_SETTINGS.sensitivityThreshold),
+    camResolution: source.camResolution === '720p' || source.camResolution === '1080p' || source.camResolution === '360p'
+      ? source.camResolution
+      : DEFAULT_VOICE_SETTINGS.camResolution,
+    camFps: source.camFps === 15 ? 15 : 30,
+    camMirror: clampBool(source.camMirror, true),
+    camAdjust: normalizeCamAdjust(source.camAdjust),
   };
 }
 
@@ -137,13 +198,72 @@ export function mouseButtonToPttCode(button: number): string | null {
   return null;
 }
 
-export function videoConstraintsForDevice(deviceId: string): MediaTrackConstraints {
+export function videoConstraintsForDevice(
+  deviceId: string,
+  quality: Partial<Pick<VoiceSettings, 'camResolution' | 'camFps'>> = {},
+): MediaTrackConstraints {
+  const size = CAM_RESOLUTIONS[quality.camResolution ?? DEFAULT_VOICE_SETTINGS.camResolution];
+  const fps = quality.camFps ?? DEFAULT_VOICE_SETTINGS.camFps;
   return {
     deviceId: deviceId === 'default' ? undefined : { exact: deviceId },
-    width: { ideal: 640 },
-    height: { ideal: 360 },
-    frameRate: { ideal: 24, max: 24 },
+    width: { ideal: size.width },
+    height: { ideal: size.height },
+    frameRate: { ideal: fps, max: fps },
   };
+}
+
+/** Faixa suportada pela câmera para um controle numérico (getCapabilities). */
+export interface CamRange { min: number; max: number; step: number }
+
+export interface CamCapabilities {
+  brightness?: CamRange;
+  contrast?: CamRange;
+  zoom?: CamRange;
+  /** A câmera permite escolher entre foco contínuo e manual. */
+  focus?: boolean;
+}
+
+function readRange(value: unknown): CamRange | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { min, max, step } = value as { min?: unknown; max?: unknown; step?: unknown };
+  if (typeof min !== 'number' || typeof max !== 'number' || !(max > min)) return undefined;
+  return { min, max, step: typeof step === 'number' && step > 0 ? step : (max - min) / 100 };
+}
+
+/** Lê só o que a câmera realmente suporta; o resto não aparece na interface. */
+export function readCamCapabilities(track: MediaStreamTrack | null | undefined): CamCapabilities {
+  if (!track || typeof track.getCapabilities !== 'function') return {};
+  try {
+    const caps = track.getCapabilities() as Record<string, unknown>;
+    const modes = Array.isArray(caps.focusMode) ? (caps.focusMode as unknown[]) : [];
+    return {
+      brightness: readRange(caps.brightness),
+      contrast: readRange(caps.contrast),
+      zoom: readRange(caps.zoom),
+      focus: modes.includes('continuous') && modes.includes('manual'),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Aplica os ajustes salvos que a câmera suporta. Falha em um controle não derruba os outros. */
+export async function applyCamAdjust(track: MediaStreamTrack | null | undefined, adjust: CamAdjust): Promise<void> {
+  if (!track || typeof track.applyConstraints !== 'function') return;
+  const caps = readCamCapabilities(track);
+  const clamp = (v: number, r: CamRange) => Math.min(r.max, Math.max(r.min, v));
+  const wanted: Array<Record<string, unknown>> = [];
+  if (adjust.brightness !== undefined && caps.brightness) wanted.push({ brightness: clamp(adjust.brightness, caps.brightness) });
+  if (adjust.contrast !== undefined && caps.contrast) wanted.push({ contrast: clamp(adjust.contrast, caps.contrast) });
+  if (adjust.zoom !== undefined && caps.zoom) wanted.push({ zoom: clamp(adjust.zoom, caps.zoom) });
+  if (adjust.autoFocus !== undefined && caps.focus) wanted.push({ focusMode: adjust.autoFocus ? 'continuous' : 'manual' });
+  for (const constraint of wanted) {
+    try {
+      await track.applyConstraints({ advanced: [constraint as MediaTrackConstraintSet] });
+    } catch {
+      // controle recusado pela câmera: segue com o resto
+    }
+  }
 }
 
 export function mediaConstraintsForProfile(

@@ -3,6 +3,7 @@ import type { ChatMessage } from '../lib/types';
 import { splitChatTextParts, firstHttpUrl } from '../lib/chatRich';
 import { fetchLinkPreview, type LinkPreviewData } from '../lib/linkPreview';
 
+import Icon from './ui/Icon';
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -16,7 +17,7 @@ function LinkPreviewCard({ preview }: { preview: LinkPreviewData }) {
       href={preview.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="mt-2 flex gap-2 rounded-lg border border-[#272a37] bg-surface-container/40 overflow-hidden hover:border-primary/40 transition-colors"
+      className="mt-2 flex gap-2 rounded-lg border border-line bg-surface-container/40 overflow-hidden hover:border-primary/40 transition-colors"
     >
       {preview.image ? (
         <img
@@ -27,19 +28,19 @@ function LinkPreviewCard({ preview }: { preview: LinkPreviewData }) {
         />
       ) : (
         <span className="w-16 h-16 shrink-0 flex items-center justify-center bg-surface-container-high text-outline">
-          <span className="material-symbols-outlined text-[20px]">link</span>
+          <Icon name="link" size={20} />
         </span>
       )}
-      <span className="min-w-0 py-1.5 pr-2 flex flex-col justify-center">
-        <span className="text-[11px] font-semibold text-on-surface truncate">
+      <span className="min-w-0 py-2 pr-2 flex flex-col justify-center">
+        <span className="text-caption font-semibold text-on-surface truncate">
           {preview.title || preview.siteName || preview.url}
         </span>
         {preview.description ? (
-          <span className="text-[10px] text-on-surface-variant line-clamp-2 leading-snug">
+          <span className="text-micro text-on-surface-variant line-clamp-2 leading-snug">
             {preview.description}
           </span>
         ) : null}
-        <span className="text-[9px] text-outline truncate mt-0.5">{preview.siteName || preview.url}</span>
+        <span className="text-micro text-outline truncate mt-0.5">{preview.siteName || preview.url}</span>
       </span>
     </a>
   );
@@ -74,7 +75,7 @@ export default function ChatMessageBody({ message, onOpenImage, onDownloadFile, 
   return (
     <div className="min-w-0">
       {message.text ? (
-        <p className={`text-[13px] leading-snug text-on-surface/90 whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${className}`}>
+        <p className={`text-body leading-snug text-on-surface/90 whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${className}`}>
           {parts.map((part, index) => {
             if (part.kind === 'text') {
               return <span key={`t-${index}`}>{part.value}</span>;
@@ -98,7 +99,7 @@ export default function ChatMessageBody({ message, onOpenImage, onDownloadFile, 
         <button
           type="button"
           onClick={() => onOpenImage?.(message.imageDataUrl!)}
-          className="mt-2 block max-w-full rounded-lg overflow-hidden border border-[#272a37] hover:border-primary/40 transition-colors cursor-pointer"
+          className="mt-2 block max-w-full rounded-lg overflow-hidden border border-line hover:border-primary/40 transition-colors cursor-pointer"
         >
           <img
             src={message.imageDataUrl}
@@ -110,31 +111,31 @@ export default function ChatMessageBody({ message, onOpenImage, onDownloadFile, 
       ) : null}
 
       {message.attachment ? (
-        <div className="mt-2 rounded-lg border border-[#272a37] bg-surface-container/40 px-2.5 py-2 flex flex-col gap-1.5">
+        <div className="mt-2 rounded-lg border border-line bg-surface-container/40 px-3 py-2 flex flex-col gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="material-symbols-outlined text-[18px] text-primary shrink-0">attach_file</span>
+            <Icon name="attach_file" size={18} className="text-primary shrink-0" />
             <div className="min-w-0 flex-1">
-              <p className="text-[12px] font-medium text-on-surface truncate">{message.attachment.name}</p>
-              <p className="text-[10px] text-outline">{formatFileSize(message.attachment.size)}</p>
+              <p className="text-label font-medium text-on-surface truncate">{message.attachment.name}</p>
+              <p className="text-micro text-outline">{formatFileSize(message.attachment.size)}</p>
             </div>
           </div>
           {message.downloadActive ? (
             <div className="h-1.5 rounded-full bg-surface-container-high overflow-hidden">
               <div
-                className="h-full bg-primary transition-all"
+                className="h-full bg-primary transition"
                 style={{ width: `${Math.min(100, message.downloadProgress ?? 0)}%` }}
               />
             </div>
           ) : null}
           {message.downloadError ? (
-            <p className="text-[10px] text-error">{message.downloadError}</p>
+            <p className="text-micro text-error">{message.downloadError}</p>
           ) : null}
           {onDownloadFile ? (
             <button
               type="button"
               onClick={() => onDownloadFile(message)}
               disabled={message.downloadActive}
-              className="self-start text-[11px] font-semibold text-primary hover:underline disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              className="self-start text-caption font-semibold text-primary hover:underline disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
             >
               {message.downloadActive ? 'Baixando…' : 'Baixar'}
             </button>

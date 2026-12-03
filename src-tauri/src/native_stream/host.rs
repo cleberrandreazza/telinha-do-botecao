@@ -111,6 +111,12 @@ pub fn native_stream_stats() -> Option<super::stats::NativeStreamReport> {
     super::stats::current()
 }
 
+/// Liga/desliga a prévia ao vivo do próprio transmissor (evento `broadcaster-preview`).
+#[tauri::command]
+pub fn set_native_broadcast_preview(active: bool, expanded: Option<bool>) {
+    super::preview::set_live_preview(active, expanded.unwrap_or(false));
+}
+
 #[tauri::command]
 pub fn native_pipeline_error() -> Option<String> {
     super::stats::pipeline_error()

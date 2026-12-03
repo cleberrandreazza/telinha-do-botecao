@@ -4,6 +4,7 @@ import App from './App';
 import { installExternalLinkOpener } from './lib/externalUrl';
 import { isTauriDesktop } from './lib/utils';
 import './index.css';
+import { applyStoredTheme, loadThemePreference, watchSystemTheme } from './lib/theme';
 
 type EditableField = HTMLInputElement | HTMLTextAreaElement | HTMLElement;
 
@@ -49,7 +50,7 @@ function openEditMenu(x: number, y: number, field: EditableField) {
   const selected = fieldHasSelection(field);
   const menu = document.createElement('div');
   menu.setAttribute('role', 'menu');
-  menu.className = 'fixed z-[80] min-w-[11rem] rounded-xl border border-[#272a37] bg-[#111318]/95 p-1 text-[13px] text-on-surface shadow-2xl backdrop-blur-xl';
+  menu.className = 'fixed z-[80] min-w-[11rem] rounded-xl border border-line bg-surface/95 p-1 text-body text-on-surface shadow-modal backdrop-blur-xl';
   const items: Array<{ label: string; command: 'cut' | 'copy' | 'paste' | 'selectAll'; enabled: boolean }> = [
     { label: 'Recortar', command: 'cut', enabled: selected },
     { label: 'Copiar', command: 'copy', enabled: selected },
@@ -62,7 +63,7 @@ function openEditMenu(x: number, y: number, field: EditableField) {
     button.role = 'menuitem';
     button.textContent = item.label;
     button.disabled = !item.enabled;
-    button.className = 'flex w-full items-center rounded-lg px-3 py-1.5 text-left hover:bg-white/10 disabled:cursor-default disabled:text-white/35 disabled:hover:bg-transparent';
+    button.className = 'flex w-full items-center rounded-lg px-3 py-2 text-left hover:bg-overlay/10 disabled:cursor-default disabled:text-overlay/35 disabled:hover:bg-transparent';
     button.addEventListener('mousedown', (event) => event.preventDefault());
     button.addEventListener('click', () => runEditCommand(item.command));
     menu.appendChild(button);
@@ -94,6 +95,9 @@ if (isTauriDesktop()) {
   window.addEventListener('blur', closeEditMenu);
   window.addEventListener('scroll', closeEditMenu, true);
 }
+
+applyStoredTheme();
+watchSystemTheme(() => loadThemePreference());
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

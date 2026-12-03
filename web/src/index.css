@@ -3,15 +3,114 @@
 @tailwind utilities;
 
 /* ═══════════════════════════════════════════
+   Tokens globais (espelham tailwind.config.js)
+   ═══════════════════════════════════════════ */
+:root {
+  /* Fundo escuro nativo: evita a piscada branca do WebView ao repintar */
+  color-scheme: dark;
+  background-color: rgb(var(--c-background));
+  --c-surface: 17 19 24;
+  --c-surface-dim: 17 19 24;
+  --c-surface-bright: 55 57 63;
+  --c-surface-tint: 78 222 163;
+  --c-surface-variant: 51 53 58;
+  --c-surface-container-lowest: 12 14 19;
+  --c-surface-container-low: 26 27 33;
+  --c-surface-container: 30 32 37;
+  --c-surface-container-high: 40 42 47;
+  --c-surface-container-highest: 51 53 58;
+  --c-background: 12 14 19;
+  --c-primary: 78 222 163;
+  --c-primary-container: 16 185 129;
+  --c-primary-fixed: 111 251 190;
+  --c-primary-fixed-dim: 78 222 163;
+  --c-on-primary: 0 56 36;
+  --c-on-primary-container: 0 66 43;
+  --c-on-primary-fixed: 0 33 19;
+  --c-on-primary-fixed-variant: 0 82 54;
+  --c-inverse-primary: 0 108 73;
+  --c-secondary: 79 219 200;
+  --c-secondary-container: 4 180 162;
+  --c-secondary-fixed: 113 248 228;
+  --c-secondary-fixed-dim: 79 219 200;
+  --c-on-secondary: 0 55 49;
+  --c-on-secondary-container: 0 63 56;
+  --c-on-secondary-fixed: 0 32 28;
+  --c-on-secondary-fixed-variant: 0 80 72;
+  --c-tertiary: 255 185 95;
+  --c-tertiary-container: 226 145 0;
+  --c-tertiary-fixed: 255 221 184;
+  --c-tertiary-fixed-dim: 255 185 95;
+  --c-on-tertiary: 71 42 0;
+  --c-on-tertiary-container: 82 50 0;
+  --c-on-tertiary-fixed: 42 23 0;
+  --c-on-tertiary-fixed-variant: 101 62 0;
+  --c-on-surface: 226 226 233;
+  --c-on-surface-variant: 187 202 191;
+  --c-on-background: 226 226 233;
+  --c-inverse-surface: 226 226 233;
+  --c-inverse-on-surface: 46 48 54;
+  --c-outline: 134 148 138;
+  --c-outline-variant: 60 74 66;
+  --c-line: 39 42 55;
+  --c-line-soft: 31 34 46;
+  --c-line-strong: 51 56 66;
+  --c-subtle: 148 163 184;
+  --c-placeholder: 100 116 139;
+  --c-primary-container-hover: 52 211 153;
+  --c-surface-base: 12 14 19;
+  --c-surface-lowest: 10 12 16;
+  --c-surface-card: 20 22 32;
+  --c-surface-card-hover: 26 29 43;
+  --c-surface-input: 16 18 26;
+  --c-surface-border: 30 34 53;
+  --c-overlay: 255 255 255;
+  --color-line: rgb(var(--c-line));
+  --color-focus: rgb(var(--c-primary));
+  --dur-quick: 120ms;
+  --dur-fast: 200ms;
+  --dur-medium: 320ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Anel de foco único: só pelo teclado, em todo elemento interativo. */
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Menos movimento no sistema (Windows: "Efeitos de animação" desligado):
+   sem deslizes, zoom nem animações em loop. Transições curtas (abrir/fechar painéis,
+   cores) e fades continuam, senão a interface "pula" de um estado para o outro. */
+@media (prefers-reduced-motion: reduce) {
+  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-slide-in-right),
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .animate-pop-in,
+  .animate-slide-in-right {
+    animation-name: fade-in !important;
+  }
+  * {
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ═══════════════════════════════════════════
    Base Styles
    ═══════════════════════════════════════════ */
 body {
   margin: 0;
-  background-color: #0c0e13;
+  background-color: rgb(var(--c-background));
   background-image:
-    radial-gradient(circle at 50% 0%, rgba(16, 185, 129, 0.08) 0%, transparent 55%),
-    radial-gradient(circle at 50% 100%, rgba(245, 158, 11, 0.04) 0%, transparent 45%);
-  color: #e2e2e9;
+    radial-gradient(circle at 50% 0%, rgb(var(--c-primary-container) / 0.08) 0%, transparent 55%),
+    radial-gradient(circle at 50% 100%, rgb(var(--c-tertiary-container) / 0.05) 0%, transparent 45%);
+  color: rgb(var(--c-on-surface));
   font-family: 'Geist', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   min-height: 100vh;
   overscroll-behavior: none;
@@ -32,10 +131,26 @@ html.visual-pause *::after {
   animation-play-state: paused !important;
 }
 
+textarea,
+input {
+  color-scheme: dark;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Campos de texto não ganham anel próprio: a caixa em volta (focus-within) já mostra o foco.
+   `outline: none` de verdade, não o `2px solid transparent` do Tailwind, que o Windows ainda pinta.
+   !important porque `focus:outline-none` (0,2,0) ganharia por especificidade. */
+textarea:focus,
+textarea:focus-visible,
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visible {
+  outline: none !important;
+}
+
 /* Selection */
 ::selection {
-  background: rgba(16, 185, 129, 0.3);
-  color: #6ee7b7;
+  background: rgb(var(--c-primary-container) / 0.3);
+  color: rgb(var(--c-primary));
 }
 
 /* Scrollbar custom */
@@ -46,18 +161,18 @@ html.visual-pause *::after {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(134, 148, 138, 0.3);
+  background: rgb(var(--c-outline) / 0.3);
   border-radius: 2px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(134, 148, 138, 0.5);
+  background: rgb(var(--c-outline) / 0.5);
 }
 
 /* ═══════════════════════════════════════════
    Arc Sidebar Transitions
    ═══════════════════════════════════════════ */
 .arc-sidebar {
-  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+  transition: transform var(--dur-medium) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
 }
 .arc-sidebar.sidebar-collapsed {
   transform: translateX(-105%);
@@ -68,7 +183,7 @@ html.visual-pause *::after {
    Auto-hide UI on Mouse Inactivity
    ═══════════════════════════════════════════ */
 .autohide-ui {
-  transition: opacity 0.4s ease, transform 0.4s ease;
+  transition: opacity var(--dur-medium) var(--ease-out), transform var(--dur-medium) var(--ease-out);
 }
 body.fullscreen-ui.mouse-inactive .autohide-ui {
   opacity: 0 !important;
@@ -94,118 +209,6 @@ body.fullscreen-ui.mouse-inactive *::after {
 }
 
 /* ═══════════════════════════════════════════
-   CRT Retro TV Static Noise Animations
-   ═══════════════════════════════════════════ */
-@keyframes tvScanline {
-  0% { transform: translateY(0); }
-  100% { transform: translateY(100%); }
-}
-
-@keyframes pixelGlitchStatic {
-  0% { background-position: 0 0, 0 0; }
-  20% { background-position: -20px 10px, 15px -10px; }
-  40% { background-position: 30px -15px, -25px 20px; }
-  60% { background-position: -10px 25px, 20px 15px; }
-  80% { background-position: 25px -5px, -15px -25px; }
-  100% { background-position: 0 0, 0 0; }
-}
-
-@keyframes tvFlicker {
-  0%, 100% { opacity: 0.94; }
-  50% { opacity: 1; }
-  80% { opacity: 0.88; }
-}
-
-.crt-screen-noise {
-  animation: tvFlicker 0.15s infinite;
-  background-image:
-    repeating-radial-gradient(circle at 50% 50%, rgba(16, 185, 129, 0.08) 0, rgba(16, 185, 129, 0.08) 2px, transparent 3px, transparent 6px),
-    linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.45) 50%),
-    linear-gradient(90deg, rgba(16, 185, 129, 0.06), rgba(4, 180, 162, 0.04), rgba(78, 222, 163, 0.06));
-  background-size: 8px 8px, 100% 4px, 100% 100%;
-}
-
-.crt-scanlines {
-  background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0) 50%, rgba(0, 0, 0, 0.4) 50%, rgba(0, 0, 0, 0.4));
-  background-size: 100% 4px;
-}
-
-/* ═══════════════════════════════════════════
-   CRT Turn On / Off Transitions
-   ═══════════════════════════════════════════ */
-@keyframes crtTurnOn {
-  0% {
-    transform: scale(0.94) translateY(8px);
-    filter: brightness(3.5) contrast(1.8) saturate(0.2);
-    opacity: 0;
-  }
-  35% {
-    transform: scale(0.98) translateY(2px);
-    filter: brightness(2.2) contrast(1.4) saturate(0.7);
-    opacity: 0.85;
-  }
-  100% {
-    transform: scale(1) translateY(0);
-    filter: brightness(1) contrast(1) saturate(1);
-    opacity: 1;
-  }
-}
-
-@keyframes crtTurnOff {
-  0% {
-    transform: scale(1);
-    filter: brightness(1);
-    opacity: 1;
-  }
-  40% {
-    transform: scale(1.02, 0.08);
-    filter: brightness(2.8) contrast(2);
-    opacity: 0.85;
-  }
-  100% {
-    transform: scale(0.01, 0.01);
-    filter: brightness(4);
-    opacity: 0;
-  }
-}
-
-@keyframes analogFlash {
-  0% { opacity: 0.9; }
-  100% { opacity: 0; }
-}
-
-.crt-turn-on {
-  animation: crtTurnOn 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-.crt-turn-off {
-  animation: crtTurnOff 0.32s cubic-bezier(0.7, 0, 0.84, 0) forwards;
-}
-
-.analog-flash-overlay {
-  animation: analogFlash 0.32s ease-out forwards;
-}
-
-/* ═══════════════════════════════════════════
-   Ambient Background Orbs
-   ═══════════════════════════════════════════ */
-@keyframes floatOrb1 {
-  0% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(60px, 40px) scale(1.12); }
-  100% { transform: translate(-30px, 70px) scale(0.95); }
-}
-@keyframes floatOrb2 {
-  0% { transform: translate(-50%, -50%) scale(1); }
-  50% { transform: translate(-45%, -55%) scale(1.18); }
-  100% { transform: translate(-55%, -46%) scale(0.92); }
-}
-@keyframes floatOrb3 {
-  0% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(-50px, -40px) scale(1.15); }
-  100% { transform: translate(30px, -60px) scale(0.92); }
-}
-
-/* ═══════════════════════════════════════════
    Pulse dot (live indicator)
    ═══════════════════════════════════════════ */
 @keyframes pulse-dot {
@@ -224,8 +227,8 @@ body.fullscreen-ui.mouse-inactive *::after {
   background: #000;
   border-radius: 1rem;
   overflow: hidden;
-  border: 1px solid rgba(39, 42, 55, 1);
-  transition: border-color 0.2s;
+  border: 1px solid var(--color-line);
+  transition: border-color var(--dur-fast) var(--ease-out);
 }
 .video-container:fullscreen,
 .video-container:-webkit-full-screen {
@@ -269,7 +272,7 @@ body.fullscreen-ui.mouse-inactive *::after {
   height: 12px;
   margin-top: -3px;
   border-radius: 50%;
-  background: #10b981;
+  background: rgb(var(--c-primary-container));
   cursor: pointer;
   border: 2px solid #fff;
   box-sizing: border-box;
@@ -284,8 +287,36 @@ body.fullscreen-ui.mouse-inactive *::after {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #10b981;
+  background: rgb(var(--c-primary-container));
   border: 2px solid #fff;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+/* Todo range segue o tema: a cor de destaque vale também para o knob nativo (accent-color) e
+   para os sliders com `appearance-none` (faixa desenhada por gradiente inline). */
+input[type='range'] {
+  accent-color: rgb(var(--c-primary-container));
+}
+input[type='range'].appearance-none::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgb(var(--c-primary-container));
+  border: 2px solid rgb(var(--c-surface-container-lowest));
+  box-shadow: 0 0 0 1px rgb(var(--c-outline-variant) / 0.6);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+input[type='range'].appearance-none::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgb(var(--c-primary-container));
+  border: 2px solid rgb(var(--c-surface-container-lowest));
+  box-shadow: 0 0 0 1px rgb(var(--c-outline-variant) / 0.6);
   cursor: pointer;
   box-sizing: border-box;
 }
@@ -296,7 +327,7 @@ body.fullscreen-ui.mouse-inactive *::after {
   width: 2.75rem;
   height: 1.5rem;
   border-radius: 9999px;
-  transition: background-color 0.2s;
+  transition: background-color var(--dur-fast) var(--ease-out);
   cursor: pointer;
 }
 .toggle-switch::after {
@@ -307,85 +338,50 @@ body.fullscreen-ui.mouse-inactive *::after {
   width: 1.25rem;
   height: 1.25rem;
   border-radius: 50%;
-  background: #e2e2e9;
-  transition: transform 0.2s;
+  background: rgb(var(--c-on-surface));
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 .toggle-switch.active {
-  background-color: #10b981;
+  background-color: rgb(var(--c-primary-container));
 }
 .toggle-switch.active::after {
   transform: translateX(1.25rem);
-  background: #00422b;
+  background: rgb(var(--c-on-primary-container));
 }
 .toggle-switch:not(.active) {
-  background-color: #33353a;
-}
-
-/* Subtle scanline texture for home screen */
-.screen-noise {
-  background-image: linear-gradient(rgba(255, 255, 255, 0.015) 1px, transparent 1px);
-  background-size: 100% 3px;
+  background-color: rgb(var(--c-surface-container-highest));
 }
 
 /* Tab transition */
 .tab-btn {
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color var(--dur-quick) var(--ease-out), color var(--dur-quick) var(--ease-out), border-color var(--dur-quick) var(--ease-out);
 }
 
 /* Floating controls show on group hover */
 .floating-controls {
-  transition: opacity 0.3s ease, transform 0.3s ease;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
-/* ═══════════════════════════════════════════
-   CRT Loading Effect (replaces static noise)
-   ═══════════════════════════════════════════ */
-
-/* Animated loading bars — horizontal green bands that pulse upward */
-@keyframes crtLoadingBars {
-  0% { transform: translateY(100%); }
-  100% { transform: translateY(-100%); }
+/* Troca de tema: as cores deslizam em vez de pular. */
+html.theme-fade,
+html.theme-fade *,
+html.theme-fade *::before,
+html.theme-fade *::after {
+  transition: background-color 320ms var(--ease-out), border-color 320ms var(--ease-out),
+    color 320ms var(--ease-out), fill 320ms var(--ease-out), stroke 320ms var(--ease-out) !important;
 }
 
-@keyframes crtLoadingPulse {
-  0%, 100% { opacity: 0.4; }
-  50% { opacity: 0.8; }
-}
+/* Tema Claro: os tons -300/-400 de texto (feitos para fundo escuro) escurecem para manter contraste. */
+html:is([data-theme='light'], [data-theme='doomed']) :is(.text-red-300, .text-red-400, .text-rose-400, .text-error, .text-red-300\/90) { color: #b42318; }
+html:is([data-theme='light'], [data-theme='doomed']) :is(.text-emerald-300, .text-emerald-400, .text-green-400) { color: #0b7a55; }
+html:is([data-theme='light'], [data-theme='doomed']) :is(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400, .text-amber-200\/90, .text-yellow-400) { color: #8a4b00; }
+html:is([data-theme='light'], [data-theme='doomed']) :is(.text-violet-100, .text-violet-300, .text-violet-100\/90) { color: #5b32b4; }
 
-.crt-loading-bars {
-  background: repeating-linear-gradient(
-    to bottom,
-    transparent 0px,
-    transparent 6px,
-    rgba(16, 185, 129, 0.12) 6px,
-    rgba(16, 185, 129, 0.18) 8px,
-    rgba(16, 185, 129, 0.12) 10px,
-    transparent 10px,
-    transparent 16px
-  );
-  background-size: 100% 16px;
-  animation:
-    crtLoadingBars 3s linear infinite,
-    crtLoadingPulse 2s ease-in-out infinite;
+/* Destaque da opção aberta pela pesquisa das Configurações. */
+@keyframes setting-flash {
+  0% { box-shadow: 0 0 0 2px rgb(var(--c-primary) / 0.9), 0 0 0 8px rgb(var(--c-primary) / 0.18); }
+  100% { box-shadow: 0 0 0 2px rgb(var(--c-primary) / 0), 0 0 0 8px rgb(var(--c-primary) / 0); }
 }
-
-/* Bright scan line that sweeps downward repeatedly */
-@keyframes crtScanSweep {
-  0% { transform: translateY(-100%); opacity: 0; }
-  10% { opacity: 1; }
-  90% { opacity: 1; }
-  100% { transform: translateY(1000%); opacity: 0; }
-}
-
-.crt-scan-sweep {
-  background: linear-gradient(
-    to bottom,
-    transparent,
-    rgba(16, 185, 129, 0.0) 40%,
-    rgba(16, 185, 129, 0.25) 50%,
-    rgba(16, 185, 129, 0.0) 60%,
-    transparent
-  );
-  height: 20%;
-  animation: crtScanSweep 2.5s ease-in-out infinite;
+.setting-flash {
+  animation: setting-flash 1.6s var(--ease-out);
 }

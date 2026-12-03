@@ -318,16 +318,19 @@ async function dismissStartupModals(page) {
   await dismissPrompts(page);
 }
 
+// Na primeira visita a Home pergunta "Como te chamam?"; com apelido salvo o rótulo é "Seu apelido".
+const NICKNAME_LABEL = /Seu apelido|Como te chamam/;
+
 async function fillNickname(page, nickname) {
   await dismissStartupModals(page);
-  const field = page.getByLabel('Seu apelido');
+  const field = page.getByLabel(NICKNAME_LABEL);
   await field.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   await field.fill(nickname);
 }
 
 async function createRoom(page) {
   await fillNickname(page, 'qa-host');
-  await page.getByRole('button', { name: /Criar Sala Agora/ }).click();
+  await page.getByRole('button', { name: /Criar Sala (Agora|Nova)/i }).click();
   await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
 }
 
@@ -353,20 +356,20 @@ async function startNativeShare(page) {
 
 async function joinExistingRoom(page, nickname, roomCode) {
   await dismissStartupModals(page);
-  const nicknameField = page.getByLabel('Seu apelido');
+  const nicknameField = page.getByLabel(NICKNAME_LABEL);
   await nicknameField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   await nicknameField.fill(nickname);
-  const codeField = page.getByLabel('Código da sala').or(page.getByPlaceholder('ABC-DEF'));
+  const codeField = page.getByLabel('Código da sala').or(page.getByLabel('Entrar numa sala')).or(page.getByPlaceholder('ABC-DEF'));
   await codeField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   const normalized = roomCode.replace(/[-\s]/g, '').toUpperCase();
   await codeField.fill(normalized);
-  await page.getByRole('button', { name: 'Entrar na Sala' }).click();
+  await page.getByRole('button', { name: /^Entrar( na Sala)?$/i }).click();
   await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
 }
 
 async function watchActiveLive(page) {
   await dismissPrompts(page);
-  const watch = page.getByRole('button', { name: 'Assistir live' }).first();
+  const watch = page.getByRole('button', { name: /Assistir( a)? live/ }).first();
   await watch.waitFor({ state: 'visible', timeout: 60_000 });
   await watch.click();
 }
@@ -406,19 +409,25 @@ async function hasAiRelayIndicator(page) {
 }
 
 async function revealStats(page) {
-  const exportButton = page.getByRole('button', { name: 'Exportar JSON' });
+  const exportButton = page.getByRole('button', { name: /Exportar (JSON|relatório)/ });
   if (await exportButton.isVisible()) return;
   const stats = page.getByRole('button', { name: /Estatísticas da transmissão/ });
   if (await stats.count()) {
     await stats.first().click({ timeout: 8000 });
     await exportButton.waitFor({ state: 'visible', timeout: 8000 });
+    return;
   }
+  // As estatísticas ficam no menu da setinha do botão de transmissão (dock).
+  const menu = page.getByRole('button', { name: 'Opções da transmissão' });
+  await menu.first().click({ timeout: 8000 });
+  await page.getByRole('menuitem', { name: /Estatísticas da transmissão|Diagnóstico/ }).first().click({ timeout: 8000 });
+  await exportButton.waitFor({ state: 'visible', timeout: 8000 });
 }
 
 async function exportJson(page, destPath, saved) {
   await dismissPrompts(page);
   await revealStats(page);
-  const exportButton = page.getByRole('button', { name: 'Exportar JSON' });
+  const exportButton = page.getByRole('button', { name: /Exportar (JSON|relatório)/ });
   await exportButton.waitFor({ state: 'visible', timeout: 20_000 });
   const exportHandle = await exportButton.elementHandle();
   if (exportHandle) {

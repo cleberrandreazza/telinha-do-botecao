@@ -81,6 +81,7 @@ jobs:
         run: node -e "const c=process.env.RELAY_BOT_SALA;if(c)console.log('::add-mask::'+c)"
 
       - name: Validação relay Fase 3b
+        timeout-minutes: 15
         env:
           RELAY_BOT_EXE: src-tauri/target/debug/Telinha do Botecão.exe
           RELAY_BOT_SIGNAL_PORT: '3001'

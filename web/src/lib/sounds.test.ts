@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { soundForEvent, playSound, setSoundsEnabled, areSoundsEnabled, resolveEventSounds } from './sounds.ts';
+import {
+  DEFAULT_SOUND_VOLUMES, areSoundsEnabled, normalizeSoundVolumes, playSound, resolveEventSounds, setSoundsEnabled, soundForEvent, soundGainFor,
+} from './sounds.ts';
 
 test('entrar na sala toca o som de entrada', () => {
   assert.equal(soundForEvent({ type: 'peer-joined' }), 'peer-joined');
@@ -58,4 +60,22 @@ test('preferência ausente (config antiga) mantém os sons ligados', () => {
 test('preferência salva desliga só quando é false de fato', () => {
   assert.equal(resolveEventSounds(false), false);
   assert.equal(resolveEventSounds(true), true);
+});
+
+test('volumes por som: padrão 100%, valores limitados a 0–200 e lixo vira padrão', () => {
+  assert.deepEqual(normalizeSoundVolumes(undefined), DEFAULT_SOUND_VOLUMES);
+  assert.equal(normalizeSoundVolumes({ message: 50 }).message, 50);
+  assert.equal(normalizeSoundVolumes({ message: 500 }).message, 200);
+  assert.equal(normalizeSoundVolumes({ message: -3 })['peer-left'], 100);
+  assert.equal(normalizeSoundVolumes({ message: -3 }).message, 0);
+  assert.equal(normalizeSoundVolumes({ message: 'alto' }).message, 100);
+  assert.equal(normalizeSoundVolumes({ 'peer-joined': null })['peer-joined'], 100);
+});
+
+test('ganho do som: proporcional ao padrão, zero muda e teto de segurança', () => {
+  assert.equal(soundGainFor('message', 100), 0.1);
+  assert.equal(soundGainFor('message', 0), 0);
+  assert.ok(Math.abs(soundGainFor('peer-joined', 50) - 0.11) < 1e-9);
+  assert.equal(soundGainFor('stream-started', 200), 0.48);
+  assert.equal(soundGainFor('stream-started', 1000), 0.6);
 });

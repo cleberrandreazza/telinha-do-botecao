@@ -2,12 +2,14 @@ import type { SignalingClient } from './signaling';
 import type { ServerMessage } from './types';
 import { startGlobalPtt } from './globalPtt';
 import { isTauriDesktop } from './utils';
+import { autoGateThreshold, levelFromRms, nextNoiseFloor, thresholdToLevel } from './micLevel';
 import { ensureIceServers, peerRtcConfiguration } from './icePolicy';
 import {
   attenuationStrengthToFactor,
   loadVoiceSettings,
   mediaConstraintsForProfile,
   videoConstraintsForDevice,
+  applyCamAdjust,
   mouseButtonToPttCode,
   type VoiceSettings,
   voicePercentToGain,
@@ -21,6 +23,8 @@ export interface RemoteCommsState {
 
 export interface RoomCommsSnapshot {
   micMuted: boolean;
+  /** Áudio da sala desligado por este usuário. */
+  deafened: boolean;
   camOn: boolean;
   speaking: boolean;
   pttEnabled: boolean;
@@ -44,6 +48,8 @@ function clampPeerVoicePercent(value: number): number {
 const CAM_MAX_BITRATE_BPS = 500_000;
 const VAD_INTERVAL_MS = 48;
 const VAD_SPEAKING_THRESHOLD = 0.018;
+/** Tempo que o gate de sensibilidade fica aberto depois que o som cai abaixo do limite (ms). */
+const GATE_HOLD_MS = 300;
 
 type PeerRtc = {
   pc: RTCPeerConnection;
@@ -101,6 +107,11 @@ export class RoomCommsManager {
   private micGain: GainNode | null = null;
   private micHighpass: BiquadFilterNode | null = null;
   private micDestination: MediaStreamAudioDestinationNode | null = null;
+  /** Gate de sensibilidade: ganho 0 abaixo do limite, 1 acima (só sem PTT). */
+  private micGate: GainNode | null = null;
+  private gateOpen = true;
+  private gateHoldUntil = 0;
+  private noiseFloor: number | null = null;
   private micAnalyser: AnalyserNode | null = null;
   private processedMicTrack: MediaStreamTrack | null = null;
 
@@ -145,6 +156,7 @@ export class RoomCommsManager {
     for (const [id, pct] of this.peerVoiceVolumes) voiceVolumes[id] = pct;
     return {
       micMuted: this.micMuted,
+      deafened: this.appAudioMuted,
       camOn: this.camOn,
       speaking: this.speaking,
       pttEnabled: this.pttEnabled,
@@ -172,8 +184,10 @@ export class RoomCommsManager {
   }
 
   setAppAudioMuted(muted: boolean) {
+    const changed = this.appAudioMuted !== muted;
     this.appAudioMuted = muted;
     this.applyRemoteOutputGains();
+    if (changed) this.publishCommsState();
     this.emit();
   }
 
@@ -190,8 +204,14 @@ export class RoomCommsManager {
       if (this.rawMicStream) this.stopMicPipeline();
     }
 
-    if (prev.videoDeviceId !== this.settings.videoDeviceId && this.camOn) {
+    if (this.camOn && (
+      prev.videoDeviceId !== this.settings.videoDeviceId
+      || prev.camResolution !== this.settings.camResolution
+      || prev.camFps !== this.settings.camFps
+    )) {
       void this.restartCam();
+    } else if (this.camOn && JSON.stringify(prev.camAdjust) !== JSON.stringify(this.settings.camAdjust)) {
+      void applyCamAdjust(this.localCamStream?.getVideoTracks()[0], this.settings.camAdjust);
     }
     if (prev.outputDeviceId !== this.settings.outputDeviceId) {
       for (const entry of this.pcs.values()) void this.applySink(entry);
@@ -377,6 +397,7 @@ export class RoomCommsManager {
     this.signal.send({
       type: 'comms-state',
       micMuted: this.micMuted,
+      deafened: this.appAudioMuted,
       camOn: this.camOn,
       speaking: this.speaking,
     });
@@ -610,12 +631,15 @@ export class RoomCommsManager {
       this.micHighpass.type = 'highpass';
       this.micHighpass.frequency.value = 80;
       this.micDestination = this.audioContext.createMediaStreamDestination();
+      this.micGate = this.audioContext.createGain();
+      this.gateOpen = true;
       this.micAnalyser = this.audioContext.createAnalyser();
       this.micAnalyser.fftSize = 512;
       this.micSource.connect(this.micAnalyser);
       this.micSource.connect(this.micHighpass);
       this.micHighpass.connect(this.micGain);
-      this.micGain.connect(this.micDestination);
+      this.micGain.connect(this.micGate);
+      this.micGate.connect(this.micDestination);
       this.updateMicHighpass();
       this.applyMicGain();
     }
@@ -656,7 +680,7 @@ export class RoomCommsManager {
   }
 
   private updateMicHighpass() {
-    if (!this.micHighpass || !this.micGain || !this.micSource || !this.micDestination || !this.micAnalyser) return;
+    if (!this.micHighpass || !this.micGain || !this.micSource || !this.micDestination || !this.micGate || !this.micAnalyser) return;
     const useHighpass = this.settings.inputProfile === 'isolation';
     try {
       this.micSource.disconnect();
@@ -672,7 +696,8 @@ export class RoomCommsManager {
       this.micSource.connect(this.micAnalyser);
       this.micSource.connect(this.micGain);
     }
-    this.micGain.connect(this.micDestination);
+    this.micGain.connect(this.micGate);
+    this.micGate.connect(this.micDestination);
   }
 
   private stopMicPipeline() {
@@ -686,6 +711,9 @@ export class RoomCommsManager {
     this.micGain = null;
     this.micHighpass = null;
     this.micDestination = null;
+    this.micGate = null;
+    this.gateOpen = true;
+    this.noiseFloor = null;
     this.micAnalyser = null;
   }
 
@@ -693,7 +721,7 @@ export class RoomCommsManager {
     if (next === this.camOn) return;
     if (next) {
       const open = (deviceId: string) => navigator.mediaDevices.getUserMedia({
-        video: videoConstraintsForDevice(deviceId),
+        video: videoConstraintsForDevice(deviceId, this.settings),
         audio: false,
       });
       try {
@@ -714,6 +742,7 @@ export class RoomCommsManager {
         this.stopLocalCam();
         return;
       }
+      await applyCamAdjust(this.localCamStream?.getVideoTracks()[0], this.settings.camAdjust);
       this.camOn = true;
     } else {
       this.stopLocalCam();
@@ -752,14 +781,47 @@ export class RoomCommsManager {
         sum += v * v;
       }
       const rms = Math.sqrt(sum / buf.length);
+      this.updateSensitivityGate(levelFromRms(rms));
       const wasSpeaking = this.speaking;
-      const nextSpeaking = rms >= VAD_SPEAKING_THRESHOLD && this.micShouldGoOut();
+      const nextSpeaking = rms >= VAD_SPEAKING_THRESHOLD && this.micShouldGoOut() && this.gateOpen;
       if (nextSpeaking !== wasSpeaking) {
         this.speaking = nextSpeaking;
         this.publishCommsState();
         this.emit();
       }
     }, VAD_INTERVAL_MS);
+  }
+
+  /**
+   * Sensibilidade: só deixa o som sair acima do limite (manual, ou o ruído de fundo mais uma
+   * margem no modo automático). Com PTT a tecla manda, então o gate fica sempre aberto.
+   */
+  private updateSensitivityGate(level: number) {
+    if (!this.micGate || !this.audioContext) return;
+    if (this.pttEnabled || !this.micShouldGoOut()) {
+      this.setGate(true);
+      return;
+    }
+    let threshold: number;
+    if (this.settings.sensitivityAuto) {
+      this.noiseFloor = nextNoiseFloor(this.noiseFloor, level);
+      threshold = autoGateThreshold(this.noiseFloor);
+    } else {
+      threshold = thresholdToLevel(this.settings.sensitivityThreshold);
+    }
+    const now = performance.now();
+    if (level >= threshold) {
+      this.gateHoldUntil = now + GATE_HOLD_MS;
+      this.setGate(true);
+    } else if (now >= this.gateHoldUntil) {
+      this.setGate(false);
+    }
+  }
+
+  private setGate(open: boolean) {
+    if (!this.micGate || !this.audioContext || open === this.gateOpen) return;
+    this.gateOpen = open;
+    this.micGate.gain.setTargetAtTime(open ? 1 : 0, this.audioContext.currentTime, 0.015);
   }
 
   private stopVad() {

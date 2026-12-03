@@ -1,0 +1,82 @@
+/**
+ * Índice das Configurações: seções do menu lateral e o que cada opção chama, para a busca.
+ * `anchor` é o `data-setting` do elemento que recebe o foco e o destaque.
+ */
+export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'integrations' | 'app';
+
+export interface SectionDef {
+  id: SectionId;
+  label: string;
+  icon: string;
+  /** Subtítulo curto no topo da seção. */
+  description: string;
+  /** Só no app desktop. */
+  desktopOnly?: boolean;
+}
+
+export const SECTIONS: SectionDef[] = [
+  { id: 'profile', label: 'Perfil', icon: 'badge', description: 'Como os outros veem você na sala.' },
+  { id: 'stream', label: 'Transmissão', icon: 'screen_share', description: 'Qualidade e áudio de quem transmite a tela.' },
+  { id: 'voice', label: 'Voz e áudio', icon: 'mic', description: 'Microfone, saída, sensibilidade e Push-to-Talk.' },
+  { id: 'video', label: 'Vídeo e webcam', icon: 'videocam', description: 'Câmera usada na sala e ajustes da imagem.' },
+  { id: 'sounds', label: 'Sons', icon: 'volume_up', description: 'Avisos sonoros de eventos da sala.' },
+  { id: 'appearance', label: 'Aparência', icon: 'tune', description: 'Tema e cores do app.' },
+  { id: 'integrations', label: 'Integrações', icon: 'link', description: 'Conta e atividade no Discord.' },
+  { id: 'app', label: 'Aplicativo', icon: 'settings', description: 'Inicialização com o Windows e bandeja.', desktopOnly: true },
+];
+
+export interface SettingItem {
+  anchor: string;
+  section: SectionId;
+  title: string;
+  /** Texto de apoio e sinônimos que a busca também encontra. */
+  keywords: string;
+  /** Só no app desktop. */
+  desktopOnly?: boolean;
+}
+
+export const SETTING_ITEMS: SettingItem[] = [
+  { anchor: 'display-name', section: 'profile', title: 'Nome de exibição', keywords: 'apelido nome nickname' },
+  { anchor: 'avatar', section: 'profile', title: 'Foto de perfil', keywords: 'avatar imagem foto' },
+  { anchor: 'native-stream', section: 'stream', title: 'Transmissão nativa (beta)', keywords: 'captura nativa beta app desktop', desktopOnly: true },
+  { anchor: 'resolution', section: 'stream', title: 'Resolução da transmissão', keywords: '720p 1080p 1440p qualidade tela' },
+  { anchor: 'fps', section: 'stream', title: 'Taxa de quadros da transmissão', keywords: 'fps 30 60 quadros por segundo' },
+  { anchor: 'audio-mode', section: 'stream', title: 'Áudio da transmissão', keywords: 'som do jogo sistema janela separado', desktopOnly: true },
+  { anchor: 'devices', section: 'voice', title: 'Microfone e saída de áudio', keywords: 'dispositivo entrada saída fone caixa de som alto-falante' },
+  { anchor: 'volumes', section: 'voice', title: 'Volume de entrada e de saída', keywords: 'volume microfone ganho' },
+  { anchor: 'mic-test', section: 'voice', title: 'Testar microfone e sensibilidade', keywords: 'medidor nível limite automático ruído gate' },
+  { anchor: 'input-profile', section: 'voice', title: 'Perfil de entrada', keywords: 'isolamento de ruído estúdio personalizado cancelamento de eco ganho automático supressão' },
+  { anchor: 'ptt', section: 'voice', title: 'Push to Talk', keywords: 'atalho tecla falar apertar para falar ptt' },
+  { anchor: 'voice-advanced', section: 'voice', title: 'Configurações avançadas de voz', keywords: 'atenuação reduzir volume outros falando aviso sem áudio' },
+  { anchor: 'webcam', section: 'video', title: 'Câmera e prévia', keywords: 'webcam camera dispositivo testar prévia' },
+  { anchor: 'webcam', section: 'video', title: 'Resolução e quadros da câmera', keywords: 'camera webcam 360p 720p 1080p 15 30 fps' },
+  { anchor: 'webcam', section: 'video', title: 'Espelhar prévia', keywords: 'camera webcam espelho invertida' },
+  { anchor: 'webcam', section: 'video', title: 'Brilho, contraste, zoom e foco', keywords: 'camera webcam ajustes imagem foco automático' },
+  { anchor: 'event-sounds', section: 'sounds', title: 'Sons de eventos', keywords: 'bipes entrar sair mensagem avisos' },
+  { anchor: 'event-sounds', section: 'sounds', title: 'Volume de cada som', keywords: 'volume por evento entrada saída transmissão mensagem' },
+  { anchor: 'theme', section: 'appearance', title: 'Tema', keywords: 'claro escuro preto cores gradiente paleta' },
+  { anchor: 'theme', section: 'appearance', title: 'Seguir o sistema', keywords: 'automático claro escuro windows' },
+  { anchor: 'discord-account', section: 'integrations', title: 'Conta do Discord', keywords: 'conectar desconectar login sair vincular' },
+  { anchor: 'discord-hide', section: 'integrations', title: 'Ocultar atividade no Discord', keywords: 'status presença rich presence código', desktopOnly: true },
+  { anchor: 'autostart', section: 'app', title: 'Iniciar com o Windows', keywords: 'bandeja tray inicialização minimizado logon', desktopOnly: true },
+  { anchor: 'close-to-tray', section: 'app', title: 'Minimizar para a bandeja ao fechar', keywords: 'bandeja tray fechar x esconder janela', desktopOnly: true },
+];
+
+export function normalizeSearch(text: string): string {
+  return text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+}
+
+/** Itens que contêm todos os termos digitados (sem acento, sem diferença de maiúsculas). Título pesa mais. */
+export function searchSettings(query: string, items: SettingItem[] = SETTING_ITEMS): SettingItem[] {
+  const terms = normalizeSearch(query).split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return [];
+  const scored: Array<{ item: SettingItem; score: number }> = [];
+  for (const item of items) {
+    const title = normalizeSearch(item.title);
+    const all = `${title} ${normalizeSearch(item.keywords)} ${item.section}`;
+    if (!terms.every((t) => all.includes(t))) continue;
+    const score = terms.reduce((sum, t) => sum + (title.startsWith(t) ? 3 : title.includes(t) ? 2 : 1), 0);
+    scored.push({ item, score });
+  }
+  return scored.sort((a, b) => b.score - a.score).map((s) => s.item);
+}

@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Telinha — Fundações v2</title>
+<style>/* Telinha do Botecão — tokens v2 (macOS, dark)
+   Componentes usam só papéis (role tokens). A paleta crua fica em --p-*. */
+
+:root {
+  color-scheme: dark;
+
+  /* ---------- Paleta crua (não usar em componentes) ---------- */
+  --p-black: #000000;
+  --p-gray-950: #0e0e10;
+  --p-gray-900: #161618;
+  --p-gray-850: #1c1c1e; /* systemBackground (dark) */
+  --p-gray-800: #2c2c2e; /* secondarySystemBackground */
+  --p-gray-700: #3a3a3c;
+  --p-gray-600: #48484a;
+  --p-white: #ffffff;
+  --p-blue-500: #0a84ff;  /* systemBlue (dark) */
+  --p-blue-600: #0071e3;
+  --p-blue-700: #0062c4;
+  --p-green-500: #30d158;
+  --p-orange-500: #ff9f0a;
+  --p-red-500: #ff453a;
+
+  /* ---------- Texto ---------- */
+  --color-text: rgba(255, 255, 255, 0.92);
+  --color-text-muted: rgba(235, 235, 245, 0.60);
+  --color-text-placeholder: rgba(235, 235, 245, 0.32);
+  --color-text-disabled: rgba(235, 235, 245, 0.24);
+  --color-on-accent: #ffffff;
+
+  /* ---------- Fundos ---------- */
+  --color-canvas: var(--p-gray-950);      /* janela/app */
+  --color-stage: var(--p-black);          /* atrás do vídeo */
+  --color-surface: var(--p-gray-850);     /* painel opaco (fallback do vidro) */
+  --color-fill-1: rgba(118, 118, 128, 0.24); /* botão secundário, input */
+  --color-fill-2: rgba(118, 118, 128, 0.36); /* trilho, inset */
+
+  /* ---------- Linhas ---------- */
+  --color-border: rgba(255, 255, 255, 0.10);
+  --color-border-hover: rgba(255, 255, 255, 0.20);
+  --color-divider: rgba(255, 255, 255, 0.06);
+
+  /* ---------- Tints (peças sem borda) ---------- */
+  --color-tint-hover: rgba(255, 255, 255, 0.08);
+  --color-tint-selected: rgba(255, 255, 255, 0.14);
+  --color-tint-pressed: rgba(255, 255, 255, 0.18);
+
+  /* ---------- Ação principal (accent) ---------- */
+  --color-primary: var(--p-blue-500);
+  --color-primary-hover: #2b95ff;
+  --color-primary-pressed: var(--p-blue-700);
+  --color-focus: rgba(10, 132, 255, 0.55);
+
+  /* ---------- Status ---------- */
+  --color-live: var(--p-red-500);          /* AO VIVO / gravando */
+  --color-success: var(--p-green-500);
+  --color-success-bg: rgba(48, 209, 88, 0.16);
+  --color-warn: var(--p-orange-500);
+  --color-warn-bg: rgba(255, 159, 10, 0.16);
+  --color-danger: var(--p-red-500);
+  --color-danger-bg: rgba(255, 69, 58, 0.16);
+  --color-danger-action: var(--p-red-500);
+
+  /* ---------- Sobreposição ---------- */
+  --color-overlay: rgba(0, 0, 0, 0.45);
+
+  /* ---------- Materiais de vidro (CSS — leves, ok sobre o vídeo) ---------- */
+  --glass-thin-bg: rgba(40, 40, 44, 0.28);
+  --glass-thin-blur: blur(16px) saturate(170%);
+  --glass-regular-bg: rgba(30, 30, 33, 0.58);
+  --glass-regular-blur: blur(30px) saturate(180%);
+  --glass-thick-bg: rgba(24, 24, 27, 0.84);
+  --glass-thick-blur: blur(40px) saturate(180%);
+  --glass-rim: inset 0 0.5px 0 rgba(255, 255, 255, 0.22),
+               inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+
+  /* ---------- Sombras (só peças flutuantes) ---------- */
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.25);
+  --shadow-strong: 0 24px 64px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.30);
+
+  /* ---------- Tipografia ---------- */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI Variable Text", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter Display", "Inter", "Segoe UI Variable Display", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", monospace;
+
+  --text-caption: 11px;  --leading-caption: 14px;   /* metadados, badges */
+  --text-small: 12px;    --leading-small: 16px;     /* labels de controle */
+  --text-body: 13px;     --leading-body: 18px;      /* corpo padrão macOS */
+  --text-callout: 15px;  --leading-callout: 20px;   /* chat, campos grandes */
+  --text-title: 17px;    --leading-title: 22px;     /* título de painel/sheet */
+  --text-title-lg: 22px; --leading-title-lg: 28px;  /* título de janela */
+  --text-hero: 34px;     --leading-hero: 41px;      /* Home */
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* ---------- Espaço (base 4) ---------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  /* ---------- Raio ---------- */
+  --radius-sm: 6px;    /* checkbox, badge pequeno */
+  --radius-md: 10px;   /* botões, inputs */
+  --radius-lg: 16px;   /* cards, painéis, vídeo */
+  --radius-xl: 24px;   /* sheets, janelas */
+  --radius-full: 9999px; /* dock, pílulas, avatar */
+
+  /* ---------- Controles ---------- */
+  --control-sm: 28px;
+  --control-md: 36px;
+  --control-lg: 44px;   /* dock sobre o vídeo */
+
+  /* ---------- Layout ---------- */
+  --sidebar-width: 280px;   /* participantes */
+  --panel-width: 340px;     /* chat */
+  --sheet-width: 560px;     /* configurações */
+  --content-max: 960px;     /* Home */
+
+  /* ---------- Movimento ---------- */
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);  /* curva "spring-like" da Apple */
+  --dur-quick: 120ms;   /* hover, press */
+  --dur-fast: 220ms;    /* fechar, sumir */
+  --dur-medium: 340ms;  /* abrir painel/sheet */
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-thin-bg: var(--color-surface);
+    --glass-regular-bg: var(--color-surface);
+    --glass-thick-bg: var(--color-surface);
+    --glass-thin-blur: none;
+    --glass-regular-blur: none;
+    --glass-thick-blur: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-quick: 0ms; --dur-fast: 0ms; --dur-medium: 0ms; }
+}
+</style>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--color-canvas); color: var(--color-text);
+    font: var(--weight-regular) var(--text-body)/var(--leading-body) var(--font-sans);
+    -webkit-font-smoothing: antialiased; }
+  .page { max-width: 1200px; margin: 0 auto; padding: var(--space-12) var(--space-8); }
+  h1 { font: var(--weight-bold) var(--text-title-lg)/var(--leading-title-lg) var(--font-display); margin: 0 0 var(--space-1); letter-spacing: -0.01em; }
+  h2 { font: var(--weight-semibold) var(--text-title)/var(--leading-title) var(--font-display); margin: 0 0 var(--space-1); }
+  .lead { color: var(--color-text-muted); margin: 0 0 var(--space-12); max-width: 640px; }
+  section { margin-bottom: var(--space-12); padding-top: var(--space-8); border-top: 1px solid var(--color-divider); }
+  .why { color: var(--color-text-muted); margin: 0 0 var(--space-6); max-width: 720px; }
+  .grid { display: grid; gap: var(--space-4); }
+  .g4 { grid-template-columns: repeat(4, 1fr); } .g3 { grid-template-columns: repeat(3, 1fr); }
+  .cap { font-size: var(--text-caption); line-height: var(--leading-caption); color: var(--color-text-muted); }
+  .mono { font-family: var(--font-mono); font-size: var(--text-caption); color: var(--color-text-muted); }
+
+  /* swatches */
+  .sw { border-radius: var(--radius-md); border: 1px solid var(--color-border); overflow: hidden; background: var(--color-surface); }
+  .sw .chip { height: 56px; }
+  .sw .meta { padding: var(--space-2) var(--space-3); }
+  .sw b { display: block; font-weight: var(--weight-semibold); font-size: var(--text-small); }
+
+  /* palco falso: simula frame de jogo por trás do vidro */
+  .stage { position: relative; height: 300px; border-radius: var(--radius-lg); overflow: hidden;
+    background:
+      radial-gradient(circle at 18% 30%, #ff8a3d 0 9%, transparent 10%),
+      radial-gradient(circle at 70% 65%, #3dd6ff 0 7%, transparent 8%),
+      repeating-linear-gradient(115deg, #1f6b3a 0 18px, #2c8a4b 18px 36px, #134226 36px 54px),
+      #222; }
+  .stage::after { content: ""; position: absolute; left: 0; right: 0; top: 40%; height: 40px;
+    background: repeating-linear-gradient(90deg, #fff 0 4px, transparent 4px 14px); opacity: .5; }
+  .glass { position: absolute; z-index: 1; top: 40px; width: 30%; height: 220px; border-radius: var(--radius-lg);
+    padding: var(--space-4); display: flex; flex-direction: column; justify-content: flex-end; }
+  .glass.thin { left: 3%; background: var(--glass-thin-bg); backdrop-filter: var(--glass-thin-blur); -webkit-backdrop-filter: var(--glass-thin-blur); box-shadow: var(--glass-rim); }
+  .glass.regular { left: 35%; background: var(--glass-regular-bg); backdrop-filter: var(--glass-regular-blur); -webkit-backdrop-filter: var(--glass-regular-blur); box-shadow: var(--glass-rim); }
+  .glass.thick { left: 67%; background: var(--glass-thick-bg); backdrop-filter: var(--glass-thick-blur); -webkit-backdrop-filter: var(--glass-thick-blur); box-shadow: var(--glass-rim), var(--shadow-strong); }
+
+  /* tipo */
+  .type-row { display: grid; grid-template-columns: 160px 1fr 200px; align-items: baseline; padding: var(--space-3) 0; border-bottom: 1px solid var(--color-divider); }
+
+  /* espaço/raio/sombra */
+  .bar { height: 12px; background: var(--color-primary); border-radius: 3px; }
+  .rad { height: 72px; background: var(--color-fill-2); border: 1px solid var(--color-border); }
+  .shd { height: 96px; border-radius: var(--radius-lg); background: var(--color-surface); border: 1px solid var(--color-border); }
+
+  /* regras de interação: exemplos vivos */
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--color-divider); vertical-align: middle; }
+  th { font-size: var(--text-caption); font-weight: var(--weight-semibold); color: var(--color-text-muted); text-transform: uppercase; letter-spacing: .04em; }
+  td:first-child { font-weight: var(--weight-semibold); width: 120px; }
+
+  .btn-ghost, .btn-fill, .btn-primary, .field { height: var(--control-md); border-radius: var(--radius-md); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+    padding: 0 var(--space-3); white-space: nowrap; font: var(--weight-medium) var(--text-body)/1 var(--font-sans); color: var(--color-text); border: 0; }
+  .btn-ghost { background: transparent; }
+  .btn-ghost.hover { background: var(--color-tint-hover); }
+  .btn-ghost.pressed { background: var(--color-tint-pressed); transform: scale(.97); }
+  .btn-ghost.selected { background: var(--color-tint-selected); }
+  .btn-fill { background: var(--color-fill-1); }
+  .btn-fill.hover { background: var(--color-fill-2); }
+  .btn-fill.pressed { background: var(--color-fill-2); transform: scale(.97); }
+  .btn-primary { background: var(--color-primary); color: var(--color-on-accent); }
+  .btn-primary.hover { background: var(--color-primary-hover); }
+  .btn-primary.pressed { background: var(--color-primary-pressed); transform: scale(.97); }
+  .focus { box-shadow: 0 0 0 3px var(--color-focus); }
+  .disabled { color: var(--color-text-disabled) !important; }
+  .btn-primary.disabled { background: var(--color-fill-1); }
+  .field { justify-content: flex-start; width: 116px; background: var(--color-fill-1); box-shadow: inset 0 0 0 1px var(--color-border); font-weight: var(--weight-regular); color: var(--color-text-placeholder); }
+  .field.hover { box-shadow: inset 0 0 0 1px var(--color-border-hover); }
+  .field.focus { box-shadow: inset 0 0 0 1px var(--color-primary), 0 0 0 3px var(--color-focus); color: var(--color-text); }
+  .field.err { box-shadow: inset 0 0 0 1px var(--color-danger); }
+  .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; }
+
+  .writing li { margin-bottom: var(--space-2); }
+  .eg { display: inline-block; padding: 1px 6px; border-radius: var(--radius-sm); background: var(--color-fill-1); font-size: var(--text-small); }
+  .no { text-decoration: line-through; color: var(--color-text-muted); }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Telinha do Botecão — Fundações v2</h1>
+  <p class="lead">Direção aprovada: visual macOS puro, escuro, vidro. Vidro leve em CSS sobre o vídeo; componentes Liquid Glass (WebGL) só fora dele: Home, diálogos, menus e configurações. Rascunho para aprovação, sem componentes ainda.</p>
+
+  <section>
+    <h2>1 · Cor por papel</h2>
+    <p class="why">Neutros cinza-grafite do macOS escuro e um único acento, o azul do sistema. O vermelho só para "ao vivo" e erro. Texto em branco com opacidade, como no macOS, para funcionar sobre vidro e sobre fundo opaco.</p>
+    <div class="grid g4">
+      <div class="sw"><div class="chip" style="background:var(--color-canvas)"></div><div class="meta"><b>canvas</b><span class="mono">#0e0e10 · fundo do app</span></div></div>
+      <div class="sw"><div class="chip" style="background:var(--color-stage)"></div><div class="meta"><b>stage</b><span class="mono">#000 · atrás do vídeo</span></div></div>
+      <div class="sw"><div class="chip" style="background:var(--color-surface)"></div><div class="meta"><b>surface</b><span class="mono">#1c1c1e · painel opaco</span></div></div>
+      <div class="sw"><div class="chip" style="background:var(--color-surface)"><div style="height:100%;background:var(--color-fill-1)"></div></div><div class="meta"><b>fill-1 / fill-2</b><span class="mono">cinza 24% / 36%</span></div></div>
+      <div class="sw"><div class="chip" style="background:var(--color-primary)"></div><div class="meta"><b>primary</b><span class="mono">#0a84ff · ação principal</span></div></div>
+      <div class="sw"><div class="chip" style="background:var(--color-live)"></div><div class="meta"><b>live / danger</b><span class="mono">#ff453a · ao vivo, erro</span></div></div>
+      <div class="sw"><div class="chip" style="background:var(--color-success)"></div><div class="meta"><b>success</b><span class="mono">#30d158 · conectado</span></div></div>
+      <div class="sw"><div class="chip" style="background:var(--color-warn)"></div><div class="meta"><b>warn</b><span class="mono">#ff9f0a · conexão fraca</span></div></div>
+    </div>
+    <div class="grid g4" style="margin-top:var(--space-4)">
+      <div><span style="color:var(--color-text)">Texto principal</span><div class="mono">text · 92%</div></div>
+      <div><span style="color:var(--color-text-muted)">Texto secundário</span><div class="mono">text-muted · 60%</div></div>
+      <div><span style="color:var(--color-text-placeholder)">Placeholder</span><div class="mono">text-placeholder · 32%</div></div>
+      <div><span style="color:var(--color-text-disabled)">Desabilitado</span><div class="mono">text-disabled · 24%</div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>2 · Materiais de vidro</h2>
+    <p class="why">Três espessuras, todas em CSS (blur + saturação + borda de luz de 0,5px). Quanto mais importante o conteúdo do painel, mais grosso o vidro, para o texto continuar legível sobre um jogo colorido. Com "reduzir transparência" ligado no sistema, viram superfície opaca.</p>
+    <div class="stage">
+      <div class="glass thin"><b>thin</b><span class="cap">Dock e controles sobre o vídeo. Deixa ver o jogo.</span></div>
+      <div class="glass regular"><b>regular</b><span class="cap">Chat e participantes. Texto longo legível.</span></div>
+      <div class="glass thick"><b>thick + sombra forte</b><span class="cap">Sheets e diálogos. Quase opaco.</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>3 · Tipografia</h2>
+    <p class="why">Fonte do sistema: SF Pro no Mac e Inter como reserva no Windows, onde a SF não existe e não pode ser distribuída. Escala baseada no macOS (corpo de 13px). Nada de mono, exceto em números técnicos (bitrate, fps).</p>
+    <div class="type-row"><span class="mono">hero 34/41 · bold</span><span style="font:var(--weight-bold) var(--text-hero)/var(--leading-hero) var(--font-display);letter-spacing:-.02em">Telinha do Botecão</span><span class="cap">Home</span></div>
+    <div class="type-row"><span class="mono">title-lg 22/28 · bold</span><span style="font:var(--weight-bold) var(--text-title-lg)/var(--leading-title-lg) var(--font-display)">Configurações</span><span class="cap">título de janela/sheet</span></div>
+    <div class="type-row"><span class="mono">title 17/22 · semibold</span><span style="font:var(--weight-semibold) var(--text-title)/var(--leading-title) var(--font-display)">Chat da sala</span><span class="cap">título de painel</span></div>
+    <div class="type-row"><span class="mono">callout 15/20</span><span style="font-size:var(--text-callout);line-height:var(--leading-callout)">kkkk esse boss é impossível</span><span class="cap">mensagens do chat</span></div>
+    <div class="type-row"><span class="mono">body 13/18</span><span>Compartilhe uma janela ou a tela inteira com a galera.</span><span class="cap">corpo padrão</span></div>
+    <div class="type-row"><span class="mono">small 12/16 · medium</span><span style="font-size:var(--text-small);font-weight:var(--weight-medium)">Microfone · Câmera · Tela</span><span class="cap">labels de controle</span></div>
+    <div class="type-row"><span class="mono">caption 11/14</span><span class="cap" style="color:var(--color-text)">1080p · 30 fps · 6,2 Mbps</span><span class="cap">metadados (mono quando numérico)</span></div>
+  </section>
+
+  <section>
+    <h2>4 · Espaço, raio, sombra</h2>
+    <p class="why">Base de 4px. Raios maiores que os do tema atual, como no macOS 26: o raio cresce com o tamanho da peça. Sombra só no que flutua, em duas forças.</p>
+    <div class="grid g4" style="align-items:end">
+      <div><div class="bar" style="width:4px"></div><span class="mono">space-1 · 4</span></div>
+      <div><div class="bar" style="width:8px"></div><span class="mono">space-2 · 8</span></div>
+      <div><div class="bar" style="width:12px"></div><span class="mono">space-3 · 12</span></div>
+      <div><div class="bar" style="width:16px"></div><span class="mono">space-4 · 16</span></div>
+      <div><div class="bar" style="width:20px"></div><span class="mono">space-5 · 20</span></div>
+      <div><div class="bar" style="width:24px"></div><span class="mono">space-6 · 24</span></div>
+      <div><div class="bar" style="width:32px"></div><span class="mono">space-8 · 32</span></div>
+      <div><div class="bar" style="width:48px"></div><span class="mono">space-12 · 48</span></div>
+    </div>
+    <div class="grid" style="grid-template-columns:repeat(5,1fr);margin-top:var(--space-6)">
+      <div><div class="rad" style="border-radius:var(--radius-sm)"></div><span class="mono">sm 6 · badge, checkbox</span></div>
+      <div><div class="rad" style="border-radius:var(--radius-md)"></div><span class="mono">md 10 · botão, input</span></div>
+      <div><div class="rad" style="border-radius:var(--radius-lg)"></div><span class="mono">lg 16 · painel, vídeo</span></div>
+      <div><div class="rad" style="border-radius:var(--radius-xl)"></div><span class="mono">xl 24 · sheet, janela</span></div>
+      <div><div class="rad" style="border-radius:var(--radius-full)"></div><span class="mono">full · dock, pílula</span></div>
+    </div>
+    <div class="grid g3" style="margin-top:var(--space-6)">
+      <div><div class="shd"></div><span class="mono">sem sombra · painéis fixos</span></div>
+      <div><div class="shd" style="box-shadow:var(--shadow)"></div><span class="mono">shadow · menus, popovers, toasts</span></div>
+      <div><div class="shd" style="box-shadow:var(--shadow-strong)"></div><span class="mono">shadow-strong · sheets, diálogos</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>5 · Tamanhos, layout e movimento</h2>
+    <p class="why">Controles de 28, 36 e 44px; o dock sobre o vídeo usa 44 para ser fácil de acertar no canto da tela. Uma curva para quase tudo; abrir é mais lento que fechar. Com "reduzir movimento", tudo fica instantâneo.</p>
+    <table>
+      <tr><th>Token</th><th>Valor</th><th>Uso</th></tr>
+      <tr><td>control-sm / md / lg</td><td class="mono">28 / 36 / 44 px</td><td>listas e toolbars / formulários / dock sobre o vídeo</td></tr>
+      <tr><td>sidebar · panel · sheet</td><td class="mono">280 · 340 · 560 px</td><td>participantes · chat · configurações</td></tr>
+      <tr><td>content-max</td><td class="mono">960 px</td><td>coluna da Home</td></tr>
+      <tr><td>ease</td><td class="mono">cubic-bezier(.32,.72,0,1)</td><td>todas as transições</td></tr>
+      <tr><td>quick · fast · medium</td><td class="mono">120 · 220 · 340 ms</td><td>hover e press · fechar · abrir painel/sheet</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>6 · Regras de interação</h2>
+    <p class="why">Definidas uma vez; todo componente segue. Hover é sempre mais sutil que selecionado. Selecionar nunca muda o peso da fonte. O anel de foco só aparece pelo teclado. Carregando mantém o tamanho exato.</p>
+    <table>
+      <tr><th>Peça</th><th>Normal</th><th>Hover</th><th>Pressionado</th><th>Foco (teclado)</th><th>Desabilitado</th><th>Carregando</th><th>Selecionado</th></tr>
+      <tr><td>Sem borda<br><span class="cap">ícones do dock, itens de lista</span></td>
+        <td><span class="btn-ghost">Chat</span></td><td><span class="btn-ghost hover">Chat</span></td><td><span class="btn-ghost pressed">Chat</span></td>
+        <td><span class="btn-ghost focus">Chat</span></td><td><span class="btn-ghost disabled">Chat</span></td><td><span class="btn-ghost"><span class="spin"></span></span></td><td><span class="btn-ghost selected">Chat</span></td></tr>
+      <tr><td>Preenchido<br><span class="cap">botão secundário</span></td>
+        <td><span class="btn-fill">Copiar link</span></td><td><span class="btn-fill hover">Copiar link</span></td><td><span class="btn-fill pressed">Copiar link</span></td>
+        <td><span class="btn-fill focus">Copiar link</span></td><td><span class="btn-fill disabled">Copiar link</span></td><td><span class="btn-fill"><span class="spin"></span>Copiando</span></td><td class="cap">—</td></tr>
+      <tr><td>Principal<br><span class="cap">um por tela</span></td>
+        <td><span class="btn-primary">Transmitir</span></td><td><span class="btn-primary hover">Transmitir</span></td><td><span class="btn-primary pressed">Transmitir</span></td>
+        <td><span class="btn-primary focus">Transmitir</span></td><td><span class="btn-primary disabled">Transmitir</span></td><td><span class="btn-primary"><span class="spin"></span>Iniciando</span></td><td class="cap">—</td></tr>
+      <tr><td>Com borda<br><span class="cap">campos</span></td>
+        <td><span class="field">Seu apelido</span></td><td><span class="field hover">Seu apelido</span></td><td class="cap">—</td>
+        <td><span class="field focus">Cleber|</span></td><td><span class="field disabled">Seu apelido</span></td><td class="cap">—</td><td><span class="field err" style="color:var(--color-text)">Cl</span><div class="cap" style="color:var(--color-danger)">erro: borda vermelha</div></td></tr>
+    </table>
+  </section>
+
+  <section class="writing">
+    <h2>7 · Como escrevemos</h2>
+    <p class="why">O visual ficou sério; a voz pode continuar de boteco, mas curta e direta.</p>
+    <ul>
+      <li>Português do Brasil, "você", frases curtas. Botões são verbos: <span class="eg">Transmitir</span> <span class="eg">Entrar na sala</span>, <span class="no">OK</span> <span class="no">Confirmar</span>.</li>
+      <li>Erro diz o que houve e o que fazer: <span class="eg">Sem permissão de tela. Libere em Ajustes do Sistema › Privacidade.</span></li>
+      <li>Números técnicos só no painel de stats e no selo de qualidade: <span class="eg">1080p · 30 fps</span>.</li>
+      <li>Humor só em estados vazios e mensagens de espera: <span class="eg">Ninguém transmitindo ainda. Puxa uma cadeira.</span></li>
+    </ul>
+  </section>
+</div>
+</body>
+</html>

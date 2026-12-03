@@ -5,6 +5,7 @@ import { useRelayTopology } from '../lib/relayStatus';
 import AvatarFace from './AvatarFace';
 import { HoverHint } from './HoverHint';
 
+import Icon from './ui/Icon';
 /**
  * Barra inferior do player, no arranjo do YouTube.
  *
@@ -129,7 +130,7 @@ export default function StreamControls({
       )}
 
       <div className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2">
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
           {!hidePlayback && (
             <ControlButton
               icon={paused ? 'play_arrow' : 'pause'}
@@ -159,16 +160,16 @@ export default function StreamControls({
                 onClick={onToggleMute}
               />
               <div
-                className={`hidden max-w-0 overflow-visible opacity-0 transition-all duration-200 ease-out sm:block group-hover:opacity-100 group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 ${
-                  volumeGainMax > 1
-                    ? 'group-hover:max-w-[11rem] group-hover/volume:max-w-[11rem] group-focus-within/volume:max-w-[11rem]'
-                    : 'group-hover:max-w-28 group-hover/volume:max-w-28 group-focus-within/volume:max-w-28'
-                }`}
+                className={`hidden max-w-0 overflow-visible opacity-0 transition duration-fast ease-out sm:block group-hover:opacity-100 group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 ${
+ volumeGainMax > 1
+ ? 'group-hover:max-w-[11rem] group-hover/volume:max-w-[11rem] group-focus-within/volume:max-w-[11rem]'
+ : 'group-hover:max-w-28 group-hover/volume:max-w-28 group-focus-within/volume:max-w-28'
+ }`}
               >
                 <div
-                  className={`mx-1.5 flex items-center gap-1.5 py-0.5 ${
-                    volumeGainMax > 1 ? 'min-w-[10.25rem]' : 'min-w-[4.75rem]'
-                  }`}
+                  className={`mx-2 flex items-center gap-2 py-0.5 ${
+ volumeGainMax > 1 ? 'min-w-[10.25rem]' : 'min-w-[4.75rem]'
+ }`}
                 >
                   <input
                     type="range"
@@ -183,8 +184,8 @@ export default function StreamControls({
                     aria-valuetext={volumeGainMax > 1 ? `${gainToPercent(shownGain)}%` : undefined}
                     aria-label={`Volume de ${nickname}`}
                     className={`volume-slider block shrink-0 cursor-pointer appearance-none rounded-full ${
-                      volumeGainMax > 1 ? 'w-[5.5rem]' : 'w-16'
-                    }`}
+ volumeGainMax > 1 ? 'w-[5.5rem]' : 'w-16'
+ }`}
                     style={{
                       background: volumeGainMax > 1
                         ? volumeSliderTrackStyle(shownGain, volumeGainMax)
@@ -193,9 +194,9 @@ export default function StreamControls({
                   />
                   {volumeGainMax > 1 && (
                     <span
-                      className={`min-w-[2.25rem] text-right font-label-mono text-[10px] font-semibold leading-none ${
-                        boosted ? 'text-amber-300' : 'text-white/85'
-                      }`}
+                      className={`min-w-[2.25rem] text-right font-label-mono text-micro font-semibold leading-none ${
+ boosted ? 'text-amber-300' : 'text-white/85'
+ }`}
                     >
                       {gainToPercent(shownGain)}%
                     </span>
@@ -207,19 +208,19 @@ export default function StreamControls({
 
         </div>
 
-        <div className="flex min-w-0 items-center justify-end gap-1.5">
+        <div className="flex min-w-0 items-center justify-end gap-2">
           {showLiveBadge && (
-            <div className="hidden xl:flex shrink-0 items-center gap-1.5 px-2 h-8 rounded-lg bg-black/35 border border-white/10 max-w-[9rem]">
+            <div className="hidden xl:flex shrink-0 items-center gap-2 px-2 h-8 rounded-lg bg-black/35 border border-white/10 max-w-[9rem]">
               <span className="w-1.5 h-1.5 rounded-full bg-red-500 motion-safe:animate-pulse shrink-0" aria-hidden />
-              <span className="text-[10px] font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
-              <span className="text-[11px] text-white truncate">{nickname}</span>
+              <span className="text-micro font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
+              <span className="text-caption text-white truncate">{nickname}</span>
             </div>
           )}
 
           {topology.mode === 'ai-relay' && (
             <HoverHint hint={topology.text} className="hidden md:flex shrink-0" placement="top">
               <div className="flex shrink-0 items-center rounded-lg border border-violet-300/25 bg-violet-500/15 px-2 py-0.5 whitespace-nowrap">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-100 whitespace-nowrap">
+                <span className="text-micro font-semibold uppercase tracking-wider text-violet-100 whitespace-nowrap">
                   Via Nó Relay IA
                 </span>
               </div>
@@ -244,7 +245,7 @@ export default function StreamControls({
                   type="button"
                   onClick={() => onZoomChange(1)}
                   aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
-                  className="inline-flex h-8 min-w-10 shrink-0 items-center justify-center rounded-md px-0.5 font-label-mono text-[11px] font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
+                  className="inline-flex h-8 min-w-10 shrink-0 items-center justify-center rounded-lg px-0.5 font-label-mono text-caption font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
                 >
                   {zoomPercent(zoom)}
                 </button>
@@ -344,17 +345,17 @@ function StreamAudienceStrip({
       className={className}
       content={
         <>
-          <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
+          <p className="mb-2 text-micro font-semibold uppercase tracking-wider text-on-surface-variant">
             Assistindo {count}
           </p>
-          <ul className="max-h-36 overflow-y-auto flex flex-col gap-1.5">
+          <ul className="max-h-36 overflow-y-auto flex flex-col gap-2">
             {viewers.map((viewer) => (
-              <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-xs text-on-surface">
+              <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-label text-on-surface">
                 <AvatarFace
                   nickname={viewer.nickname}
                   avatarUrl={viewer.avatarUrl}
                   className="h-5 w-5 shrink-0 rounded-full"
-                  initialsClassName="text-[9px] font-bold"
+                  initialsClassName="text-micro font-bold"
                 />
                 <span className="min-w-0 truncate">{viewer.nickname}</span>
               </li>
@@ -365,12 +366,10 @@ function StreamAudienceStrip({
     >
       <button
         type="button"
-        className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-black/35 px-2 text-[11px] font-medium text-white/90 hover:bg-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+        className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-black/35 px-2 text-caption font-medium text-white/90 hover:bg-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
         aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a live de ${sharerName}`}
       >
-        <span className="material-symbols-outlined text-[16px] leading-none" aria-hidden>
-          visibility
-        </span>
+        <Icon name="visibility" size={16} />
         <span className="font-label-mono tabular-nums">{count}</span>
         <span className="hidden text-white/65 sm:inline">assistindo</span>
       </button>
@@ -404,15 +403,15 @@ function ControlButton({
         onClick={onClick}
         aria-label={ariaLabel}
         disabled={disabled}
-        className={`${large ? 'h-10 w-10' : 'h-8 w-8'} flex items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent ${
-          danger
-            ? 'text-white/90 hover:bg-white/10 hover:text-white'
-            : active
-              ? 'bg-white/15 text-white'
-              : 'text-white/90 hover:bg-white/10 hover:text-white'
-        }`}
+        className={`${large ? 'h-10 w-10' : 'h-9 w-9'} flex items-center justify-center rounded-full cursor-pointer transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.94] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:active:scale-100 ${
+ danger
+ ? 'text-white/90 hover:bg-white/10 hover:text-white'
+ : active
+ ? 'bg-white/15 text-white'
+ : 'text-white/90 hover:bg-white/10 hover:text-white'
+ }`}
       >
-        <span className={`material-symbols-outlined ${large ? 'text-[28px]' : 'text-[22px]'}`}>{icon}</span>
+        <Icon name={icon} size={large ? 24 : 20} />
       </button>
     </HoverHint>
   );

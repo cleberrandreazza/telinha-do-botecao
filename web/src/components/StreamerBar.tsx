@@ -72,25 +72,25 @@ export default function StreamerBar({
         <div
           role="status"
           aria-live="polite"
-          className={`px-2.5 py-1.5 rounded-lg border text-[11px] leading-snug ${
-            informative
-              ? 'bg-surface-container/80 border-outline-variant/30 text-on-surface-variant'
-              : 'bg-amber-500/10 border-amber-500/20 text-amber-200/90'
-          }`}
+          className={`px-3 py-2 rounded-lg border text-caption leading-snug ${
+ informative
+ ? 'bg-surface-container/80 border-outline-variant/30 text-on-surface-variant'
+ : 'bg-amber-500/10 border-amber-500/20 text-amber-200/90'
+ }`}
         >
           {notice}
         </div>
       )}
 
-      <div className="flex flex-col gap-4 rounded-2xl bg-[#18191c] border border-surface-container-highest p-3.5 shadow-2xl">
+      <div className="flex flex-col gap-4 rounded-2xl bg-surface-container-low border border-surface-container-highest p-3 shadow-modal">
         {/* ── Trocar conteúdo ── */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">
+            <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">
               Trocar conteúdo
             </span>
             <span
-              className="text-[11px] font-label-mono text-primary"
+              className="text-caption font-label-mono text-primary"
               aria-live="polite"
               aria-label="Fonte capturada"
             >
@@ -102,12 +102,12 @@ export default function StreamerBar({
               type="button"
               onClick={() => onSelectSource('window')}
               disabled={busy}
-              className="px-3.5 py-2.5 rounded-xl bg-surface-container border border-transparent hover:border-outline-variant text-on-surface font-medium text-left transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+              className="px-3 py-3 rounded-xl bg-surface-container border border-transparent hover:border-outline-variant text-on-surface font-medium text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
             >
               Trocar janela ou tela
             </button>
           ) : (
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3">
               {SOURCE_OPTIONS.map((option) => {
                 const active = option.value === activeSource;
                 return (
@@ -118,13 +118,13 @@ export default function StreamerBar({
                       disabled={busy}
                       aria-label={`Trocar conteúdo: ${option.label}`}
                       aria-pressed={active}
-                      className={`w-full py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
-                        active
-                          ? 'bg-primary/10 border-2 border-primary text-primary font-semibold shadow-sm'
-                          : 'bg-surface-container border border-transparent text-on-surface hover:border-outline-variant'
-                      }`}
+                      className={`w-full py-3 px-2 rounded-xl text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+ active
+ ? 'bg-primary/10 border-2 border-primary text-primary font-semibold animate-select-pop'
+ : 'bg-surface-container border border-transparent text-on-surface hover:border-outline-variant'
+ }`}
                     >
-                      <span className="block text-[13px] font-medium leading-none">{option.label}</span>
+                      <span className="block text-body font-medium leading-none">{option.label}</span>
                     </button>
                   </HoverHint>
                 );
@@ -132,7 +132,7 @@ export default function StreamerBar({
             </div>
           )}
           {!desktop && (
-            <p className="text-[11px] leading-snug text-on-surface-variant">
+            <p className="text-caption leading-snug text-on-surface-variant">
               O navegador decide o que capturar no seletor nativo.
             </p>
           )}
@@ -151,18 +151,18 @@ export default function StreamerBar({
         {/* ── Taxa de quadros ── */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">
+            <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">
               Taxa de quadros
             </span>
             <span
-              className="text-[11px] font-label-mono text-primary"
+              className="text-caption font-label-mono text-primary"
               aria-live="polite"
               aria-label="Taxa de quadros medida"
             >
               {busy ? 'Aplicando…' : fpsLabel}
             </span>
           </div>
-          <div className={`grid gap-2.5 ${desktop ? 'grid-cols-2' : 'grid-cols-3'}`}>
+          <div className={`grid gap-3 ${desktop ? 'grid-cols-2' : 'grid-cols-3'}`}>
             {(desktop
               ? [
                 { value: 30 as StreamFrameRate, label: '30 FPS', desc: nativeLock ? 'Pelo app' : 'Padrão', disabled: false },
@@ -189,16 +189,16 @@ export default function StreamerBar({
                     onClick={() => { if (!locked) onSelectFrameRate(item.value); }}
                     disabled={busy || locked}
                     aria-label={`Taxa de quadros ${item.label}`}
-                    className={`flex w-full flex-col items-center justify-center py-2.5 px-2 rounded-xl text-center transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
-                      active
-                        ? 'bg-primary/10 border-2 border-primary shadow-sm'
-                        : 'bg-surface-container border border-transparent hover:border-outline-variant'
-                    }`}
+                    className={`flex w-full flex-col items-center justify-center py-3 px-2 rounded-xl text-center transition-[background-color,border-color,transform] duration-fast ease-out hover:-translate-y-px active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+ active
+ ? 'bg-primary/10 border-2 border-primary animate-select-pop'
+ : 'bg-surface-container border-2 border-transparent hover:border-outline-variant'
+ }`}
                   >
                     <span className={`font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
                       {item.label}
                     </span>
-                    <span className={`text-[11px] pt-0.5 ${active ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
+                    <span className={`text-caption pt-0.5 ${active ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
                       {item.desc}
                     </span>
                   </button>

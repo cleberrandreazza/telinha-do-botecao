@@ -1,5 +1,7 @@
 import { formatCode } from '../lib/utils';
 
+import Icon from './ui/Icon';
+import Button from './ui/Button';
 interface ReconnectingProps {
   /** Código da sala que estamos tentando restaurar. */
   code: string;
@@ -32,73 +34,54 @@ export default function Reconnecting({
     <div
       role="status"
       aria-live="polite"
-      className="fixed inset-0 z-[70] flex items-center justify-center px-6 backdrop-blur-sm crt-turn-on"
+      className="fixed inset-0 z-[70] flex items-center justify-center px-6 bg-black/75 backdrop-blur-sm animate-fade-in"
     >
-      {/* Fundo da TV */}
-      <div aria-hidden="true" className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute inset-0 bg-black/75" />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_40%,rgba(12,14,19,0.85)_100%)]" />
-        {!failed && <div className="absolute inset-0 crt-loading-bars opacity-70" />}
-        {!failed && <div className="absolute inset-0 crt-scan-sweep pointer-events-none" />}
-        <div className="absolute inset-0 crt-scanlines pointer-events-none opacity-20" />
-      </div>
 
       <div className="relative z-10 w-full max-w-sm text-center flex flex-col items-center">
         {failed ? (
           /* ── Estado de falha ── */
           <>
-            <div className="mb-5 w-16 h-16 rounded-2xl bg-surface-card border border-amber-500/30 flex items-center justify-center shadow-lg">
-              <span className="material-symbols-outlined text-[32px] text-amber-400">cloud_off</span>
+            <div className="mb-5 w-16 h-16 rounded-2xl bg-surface-card border border-amber-500/30 flex items-center justify-center shadow-float">
+              <Icon name="cloud_off" size={32} className="text-amber-400" />
             </div>
 
-            <h1 className="font-headline-md text-[19px] text-on-surface font-semibold leading-tight">
+            <h1 className="font-headline-md text-title text-on-surface font-semibold leading-tight">
               Não conseguimos voltar para a sala
             </h1>
 
-            <p className="mt-2 font-body-md text-[13px] text-on-surface-variant">
+            <p className="mt-2 font-body-md text-body text-on-surface-variant">
               {message || 'Ela pode ter sido encerrada ou o servidor caiu.'}
             </p>
 
-            <div className="mt-7 flex flex-col sm:flex-row gap-2 w-full justify-center">
+            <div className="mt-6 flex flex-col sm:flex-row gap-2 w-full justify-center">
               {onRetry && (
-                <button
-                  onClick={onRetry}
-                  className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-container text-on-primary-container text-sm font-semibold transition-colors cursor-pointer"
-                >
+                <Button variant="primary" icon="sync" onClick={onRetry}>
                   Tentar de novo
-                </button>
+                </Button>
               )}
-              <button
-                onClick={onCancel}
-                className="px-4 py-2 rounded-xl border border-outline-variant/20 text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high text-sm font-body font-medium transition-colors cursor-pointer"
-              >
+              <Button variant="secondary" onClick={onCancel}>
                 Voltar ao início
-              </button>
+              </Button>
             </div>
           </>
         ) : (
           /* ── Tentando reconectar ── */
           <>
-            <div className="mb-5 w-16 h-16 rounded-2xl bg-surface-card border border-emerald-500/30 flex items-center justify-center shadow-lg">
-              <span className="material-symbols-outlined text-[32px] text-emerald-400 animate-spin">
-                sync
-              </span>
+            <div className="mb-5 w-16 h-16 rounded-2xl bg-surface-card border border-primary-container/30 flex items-center justify-center shadow-float">
+              <Icon name="sync" size={32} className="text-primary animate-spin" />
             </div>
 
-            <h1 className="font-headline-md text-[19px] text-on-surface font-semibold leading-tight">
+            <h1 className="font-headline-md text-title text-on-surface font-semibold leading-tight">
               Reconectando à sala {code ? formatCode(code) : ''}…
             </h1>
 
-            <p className="mt-2 font-body-md text-[13px] text-on-surface-variant">
+            <p className="mt-2 font-body-md text-body text-on-surface-variant">
               Restaurando sua sessão.
             </p>
 
-            <button
-              onClick={onCancel}
-              className="mt-7 px-4 py-2 rounded-xl border border-outline-variant/20 text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high text-sm font-body font-medium transition-colors cursor-pointer"
-            >
+            <Button variant="secondary" onClick={onCancel} className="mt-6">
               Cancelar
-            </button>
+            </Button>
           </>
         )}
       </div>

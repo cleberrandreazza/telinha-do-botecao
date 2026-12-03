@@ -8,6 +8,13 @@ const LOGIN_CODE_TTL_MS = 2 * 60_000;
 const SESSION_COOKIE = 'telinha_discord';
 const DISCORD_API = 'https://discord.com/api/v10';
 
+/**
+ * Código de "sala" usado só para o login avulso (Configurações → Conectar Discord). Segue o mesmo
+ * formato dos códigos de sala para reaproveitar o estado OAuth e o código de uso único, mas o
+ * retorno não entra em sala nenhuma: ver `accountReturnUrl`.
+ */
+export const ACCOUNT_ROOM = 'ACCT22';
+
 export function readCookie(header, name) {
   const source = String(header || '');
   for (const part of source.split(';')) {
@@ -30,6 +37,18 @@ export function discordReturnUrl({ client, webOrigin, roomCode, loginCode }) {
   const target = new URL('/', webOrigin);
   target.searchParams.set('sala', roomCode);
   target.searchParams.set('source', 'discord');
+  target.searchParams.set('discord_code', loginCode);
+  return target.toString();
+}
+
+/** Retorno do login avulso: só o código de uso único, sem sala. */
+export function accountReturnUrl({ client, webOrigin, loginCode }) {
+  if (client === 'desktop') {
+    // Mesmo esquema das salas: o app reconhece o código reservado e só conclui o login.
+    return `telinha://sala/${ACCOUNT_ROOM}?discord_code=${encodeURIComponent(loginCode)}`;
+  }
+  const target = new URL('/', webOrigin);
+  target.searchParams.set('source', 'discord-account');
   target.searchParams.set('discord_code', loginCode);
   return target.toString();
 }
@@ -121,6 +140,14 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership }) {
     ]);
   }
 
+  async function finishAccount(res, req, client, sessionToken) {
+    const loginCode = randomBytes(32).toString('base64url');
+    await store.createLoginCode(loginCode, sessionToken, ACCOUNT_ROOM, Date.now() + LOGIN_CODE_TTL_MS);
+    redirect(res, accountReturnUrl({ client, webOrigin: frontendOrigin, loginCode }), [
+      sessionCookie(sessionToken, requestIsSecure(req)),
+    ]);
+  }
+
   async function callback(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const code = url.searchParams.get('code');
@@ -157,7 +184,8 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership }) {
       });
       const session = randomBytes(32).toString('base64url');
       await store.createWebSession(user.id, session, Date.now() + SESSION_TTL_MS);
-      await finishEntry(res, req, client, roomCode, session);
+      if (roomCode === ACCOUNT_ROOM) await finishAccount(res, req, client, session);
+      else await finishEntry(res, req, client, roomCode, session);
     } catch (error) {
       console.error('[discord-oauth] callback falhou:', error.message);
       sendText(res, 502, 'Não foi possível concluir a autorização Discord. Tente novamente.');
@@ -264,6 +292,31 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership }) {
     }
   }
 
+  /** Encerra a sessão, apaga a autorização guardada e pede ao Discord que revogue o token. */
+  async function disconnect(sessionToken) {
+    const session = await store.getWebSession(sessionToken);
+    await store.deleteWebSession(sessionToken);
+    if (!session) return;
+    const authorization = await store.getAuthorization(session.discordUserId);
+    await store.deleteAuthorization(session.discordUserId);
+    if (authorization?.refreshToken && configured()) {
+      try {
+        await fetch(`${DISCORD_API}/oauth2/token/revoke`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: clientId,
+            client_secret: clientSecret,
+            token: authorization.refreshToken,
+            token_type_hint: 'refresh_token',
+          }),
+        });
+      } catch (error) {
+        console.warn('[discord-oauth] revogação no Discord falhou:', error.message);
+      }
+    }
+  }
+
   async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const entry = /^\/discord\/entry\/([A-HJ-NP-Z2-9]{6})$/.exec(url.pathname);
@@ -283,6 +336,33 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership }) {
         return true;
       }
       await begin(roomCode, client, res, cookie ? [clearSessionCookie(secure)] : []);
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/discord/login') {
+      await begin(ACCOUNT_ROOM, entryClient(url.searchParams.get('target')), res);
+      return true;
+    }
+    if (url.pathname === '/discord/me' || url.pathname === '/discord/logout') {
+      const requestOrigin = allowExchangeOrigin(req, res);
+      if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }
+      if (req.method !== 'POST' || !allowedExchangeOrigins.has(requestOrigin)) return sendText(res, 403, 'Origem não autorizada.');
+      const payload = await readJson(req, res);
+      if (!payload) return true;
+      const sessionToken = typeof payload.sessionToken === 'string' ? payload.sessionToken : '';
+      if (!/^[A-Za-z0-9_-]{40,64}$/.test(sessionToken)) return sendText(res, 400, 'Sessão Discord inválida.');
+      if (url.pathname === '/discord/me') {
+        const session = await store.getWebSession(sessionToken);
+        if (!session) return sendText(res, 401, 'Sessão Discord expirada.');
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          username: session.username,
+          avatarUrl: discordAvatarUrl(session.discordUserId, session.avatarHash),
+        }));
+        return true;
+      }
+      await disconnect(sessionToken);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Set-Cookie': clearSessionCookie(requestIsSecure(req)) });
+      res.end(JSON.stringify({ ok: true }));
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/discord/callback') { await callback(req, res); return true; }

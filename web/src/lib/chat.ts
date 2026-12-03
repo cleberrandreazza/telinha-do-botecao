@@ -1,5 +1,7 @@
 // ── Chat da sala (helpers puros, sem React) ─────────────
 
+import type { ChatMessage } from './types';
+
 /** Limite de caracteres por mensagem de chat. */
 export const CHAT_MAX_LENGTH = 500;
 
@@ -82,4 +84,19 @@ export function isOwnMessage(
   }
 
   return false;
+}
+
+/** Intervalo máximo entre duas mensagens da mesma pessoa para ficarem no mesmo grupo. */
+export const CHAT_GROUP_WINDOW_MS = 5 * 60_000;
+
+type GroupableMessage = Pick<ChatMessage, 'nickname' | 'ts' | 'clientId' | 'notice'>;
+
+/**
+ * A mensagem `next` continua o grupo de `prev` (mesmo autor, sem aviso no meio,
+ * até 5 min depois)? Grupos mostram avatar, nome e hora só na primeira linha.
+ */
+export function continuesChatGroup(prev: GroupableMessage | undefined, next: GroupableMessage): boolean {
+  if (!prev || prev.notice || next.notice) return false;
+  const sameAuthor = prev.clientId && next.clientId ? prev.clientId === next.clientId : prev.nickname === next.nickname;
+  return sameAuthor && next.ts - prev.ts >= 0 && next.ts - prev.ts <= CHAT_GROUP_WINDOW_MS;
 }
