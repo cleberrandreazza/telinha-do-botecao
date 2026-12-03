@@ -83,10 +83,33 @@ const STR0M_PACING_FACTOR: f64 = 1.1;
 
 /// `timeBeginPeriod(1)` enquanto a thread do str0m existe. Sem isso o Windows
 /// acorda o `recv` na granularidade de ~15 ms e o pacer não esvazia.
+///
+/// No Windows 11 e no Server 2025 o pedido é ignorado em processo sem janela
+/// visível ou em segundo plano (o runner do CI, o app minimizado durante o jogo).
+/// `IGNORE_TIMER_RESOLUTION` com a máscara de estado em zero desliga essa exceção.
 struct TimerPeriod;
 
 impl TimerPeriod {
     fn begin() -> Self {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+            PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+        };
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            StateMask: 0,
+        };
+        // Falha em Windows antigo (sem essa classe) é inofensiva: o comportamento era o anterior.
+        let _ = unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                &state as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        };
         let status = unsafe { windows::Win32::Media::timeBeginPeriod(1) };
         if status != 0 {
             eprintln!("[encode-poc] timeBeginPeriod(1) recusou ({status})");

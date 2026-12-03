@@ -53,14 +53,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      # O teste de vazão (three_viewers_drain_*) mede 12 Mbps x 3 espectadores em tempo real.
-      # Em build sem otimização e disputando CPU com os outros testes o runner entregou 36 de
-      # 60 quadros e a fila passou de 300 ms: o laço não acompanha, o código não. Por isso o
-      # build usa opt-level 2 e esse teste roda sozinho, depois do resto.
+      # O teste de vazão (three_viewers_drain_*) mede 12 Mbps x 3 espectadores em tempo real
+      # e não tolera disputa de CPU, então roda sozinho, depois do resto.
       - name: cargo test
         working-directory: src-tauri
-        env:
-          CARGO_PROFILE_DEV_OPT_LEVEL: '2'
         run: |
           cargo test --lib --locked -- --skip three_viewers_drain
           cargo test --lib --locked three_viewers_drain -- --test-threads=1
