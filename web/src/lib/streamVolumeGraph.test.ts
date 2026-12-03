@@ -5,6 +5,7 @@ import {
   clampStreamGain,
   gainToPercent,
   percentToGain,
+  videoElementMuted,
   volumeSliderFillPercent,
   volumeSliderTrackStyle,
 } from './streamVolumeGraph.ts';
@@ -35,4 +36,10 @@ test('uses amber gradient above 100% when gainMax is 2', () => {
   const low = volumeSliderTrackStyle(0.8, 2);
   assert.ok(!/245,\s*158,\s*11/.test(low));
   assert.ok(volumeSliderTrackStyle(1, 2).includes('50%'));
+});
+test('com grafo WebAudio o <video> fica sempre mudo (sem áudio duplicado)', () => {
+  assert.equal(videoElementMuted(true, false), true);
+  assert.equal(videoElementMuted(true, true), true);
+  assert.equal(videoElementMuted(false, false), false);
+  assert.equal(videoElementMuted(false, true), true);
 });

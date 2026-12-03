@@ -37,6 +37,14 @@ export function volumeSliderTrackStyle(gain: number, gainMax: number): string {
   return `linear-gradient(to right, ${emerald} 50%, ${amber} ${fill}%, ${neutral} ${fill}%)${marker}`;
 }
 
+/**
+ * Com o grafo WebAudio ativo, o som sai só por ele: o `<video>` fica sempre mudo.
+ * Desmutar o elemento junto com o grafo toca a mesma faixa duas vezes (áudio duplicado).
+ */
+export function videoElementMuted(hasGraph: boolean, playbackMuted: boolean): boolean {
+  return hasGraph ? true : playbackMuted;
+}
+
 export type StreamVolumeGraph = {
   setGain: (gain: number) => void;
   setForceMuted: (muted: boolean) => void;

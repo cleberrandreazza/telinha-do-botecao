@@ -20,6 +20,7 @@ import {
 import type { PeerInfo } from '../lib/types';
 import {
   createStreamVolumeGraph,
+  videoElementMuted,
   STREAM_VIEWER_GAIN_MAX,
   type StreamVolumeGraph,
 } from '../lib/streamVolumeGraph';
@@ -235,7 +236,7 @@ export default function StreamViewer({
           audibleError: wantSound ? audibleError : null,
           mutedError: wantSound ? mutedError : audibleError,
         });
-        video.muted = result.muted;
+        video.muted = videoElementMuted(!!volumeGraphRef.current, result.muted);
         setAudioBlocked(result.blocked);
         setPlayError(result.error);
         if (result.error) console.warn('[WebRTC] play()', result.error);
