@@ -1,6 +1,7 @@
 //! Thumbnails JPEG (320×180) para `stream-preview` no WebSocket da sala e evento Tauri.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -21,6 +22,92 @@ const JPEG_QUALITY: u8 = 45;
 /// Intervalo mínimo entre amostras do quadro capturado para o preview. O preview só sai a
 /// cada `PREVIEW_INTERVAL`; copiar o quadro inteiro a cada chegada da captura custa CPU/GPU à toa.
 const PREVIEW_SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
+
+/// Prévia ao vivo para o próprio transmissor (modal "Sua tela ao vivo"). Só fica ligada enquanto
+/// a modal está aberta; fora disso o custo é zero.
+static LIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Miniatura: leve. Modal expandida: largura grande e JPEG de qualidade alta.
+const LIVE_THUMB_W: u32 = 640;
+const LIVE_THUMB_QUALITY: u8 = 60;
+const LIVE_THUMB_INTERVAL_MS: u32 = 125;
+const LIVE_EXPANDED_W: u32 = 1600;
+const LIVE_EXPANDED_QUALITY: u8 = 85;
+const LIVE_EXPANDED_INTERVAL_MS: u32 = 100;
+static LIVE_EXPANDED: AtomicBool = AtomicBool::new(false);
+static LIVE_INTERVAL_MS: AtomicU32 = AtomicU32::new(LIVE_THUMB_INTERVAL_MS);
+static LIVE_LAST_SAMPLE: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn set_live_preview(active: bool, expanded: bool) {
+    LIVE_EXPANDED.store(expanded, Ordering::SeqCst);
+    LIVE_INTERVAL_MS.store(
+        if expanded { LIVE_EXPANDED_INTERVAL_MS } else { LIVE_THUMB_INTERVAL_MS },
+        Ordering::SeqCst,
+    );
+    LIVE_ACTIVE.store(active, Ordering::SeqCst);
+    *LIVE_LAST_SAMPLE.lock().expect("live-sample") = None;
+}
+
+fn live_due() -> bool {
+    if !LIVE_ACTIVE.load(Ordering::SeqCst) {
+        return false;
+    }
+    let mut last = LIVE_LAST_SAMPLE.lock().expect("live-sample");
+    let now = Instant::now();
+    if last.map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_millis(LIVE_INTERVAL_MS.load(Ordering::SeqCst) as u64)) {
+        *last = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
+/// Reduz direto do BGRA com média de uma pequena grade por pixel de saída (até 3×3), sem montar
+/// um RGBA do quadro inteiro. Fica bem mais nítido que vizinho mais próximo (texto legível).
+fn live_data_url(raw: &[u8], width: u32, height: u32, row_pitch: usize) -> Option<(String, u32, u32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let expanded = LIVE_EXPANDED.load(Ordering::SeqCst);
+    let (target_w, quality) = if expanded {
+        (LIVE_EXPANDED_W, LIVE_EXPANDED_QUALITY)
+    } else {
+        (LIVE_THUMB_W, LIVE_THUMB_QUALITY)
+    };
+    let out_w = target_w.min(width);
+    let out_h = ((height as u64 * out_w as u64) / width as u64).max(1) as u32;
+    let k = ((width as f32 / out_w as f32).ceil() as usize).clamp(1, 3);
+    let cell_w = width as f32 / out_w as f32;
+    let cell_h = height as f32 / out_h as f32;
+    let mut rgb = Vec::with_capacity((out_w * out_h * 3) as usize);
+    for oy in 0..out_h {
+        for ox in 0..out_w {
+            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+            for ky in 0..k {
+                let sy = ((oy as f32 + (ky as f32 + 0.5) / k as f32) * cell_h) as usize;
+                let sy = sy.min(height as usize - 1);
+                for kx in 0..k {
+                    let sx = ((ox as f32 + (kx as f32 + 0.5) / k as f32) * cell_w) as usize;
+                    let sx = sx.min(width as usize - 1);
+                    let i = sy * row_pitch + sx * 4;
+                    if i + 2 >= raw.len() {
+                        return None;
+                    }
+                    b += raw[i] as u32;
+                    g += raw[i + 1] as u32;
+                    r += raw[i + 2] as u32;
+                    n += 1;
+                }
+            }
+            rgb.extend_from_slice(&[(r / n) as u8, (g / n) as u8, (b / n) as u8]);
+        }
+    }
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, quality)
+        .encode(&rgb, out_w, out_h, ExtendedColorType::Rgb8)
+        .ok()?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some((format!("data:image/jpeg;base64,{encoded}"), out_w, out_h))
+}
 
 struct PreviewAudience {
     my_id: String,
@@ -47,6 +134,9 @@ struct PreviewRuntime {
 }
 
 struct PreviewFrameJob {
+    /// Gera também o JPEG da sala (320×180). Falso quando o quadro só serve à prévia ao vivo.
+    room: bool,
+    live: bool,
     raw: Vec<u8>,
     width: u32,
     height: u32,
@@ -141,6 +231,14 @@ fn preview_worker_loop(rx: Receiver<PreviewFrameJob>) {
     while let Ok(job) = rx.recv() {
         if STOP.load(std::sync::atomic::Ordering::SeqCst) {
             break;
+        }
+        if job.live {
+            if let Some((data_url, w, h)) = live_data_url(&job.raw, job.width, job.height, job.row_pitch) {
+                super::signal::emit_broadcaster_preview(&data_url, w, h);
+            }
+        }
+        if !job.room {
+            continue;
         }
         let Some(body) = build_preview_json(&job.raw, job.width, job.height, job.row_pitch) else {
             continue;
@@ -356,7 +454,9 @@ fn sample_due(last_sample: Option<Instant>, burst_requested: bool, now: Instant)
 /// leitura/cópia do quadro: o WGC entrega um quadro a cada movimento do mouse (até ~1000/s)
 /// e ler/copiar a tela inteira em cada um travava a captura e derrubava o FPS.
 pub fn wants_frame() -> bool {
-    runtime_mut(|rt| {
+    // A prévia ao vivo é independente da sala: só amostra enquanto a modal está aberta.
+    let live = live_due();
+    let room = runtime_mut(|rt| {
         if !rt.audience.capture_needed() {
             return false;
         }
@@ -366,15 +466,25 @@ pub fn wants_frame() -> bool {
         }
         rt.last_sample = Some(now);
         true
-    })
+    });
+    LIVE_FRAME.store(live, Ordering::SeqCst);
+    ROOM_FRAME.store(room, Ordering::SeqCst);
+    room || live
 }
+
+static LIVE_FRAME: AtomicBool = AtomicBool::new(false);
+static ROOM_FRAME: AtomicBool = AtomicBool::new(true);
 
 /// Enfileira o quadro BGRA para JPEG em thread dedicada (não bloqueia encode/WGC).
 pub fn note_bgra_frame(raw: &[u8], width: u32, height: u32, row_pitch: usize) {
-    if !runtime_mut(|rt| rt.audience.capture_needed()) {
+    let live = LIVE_FRAME.swap(false, Ordering::SeqCst);
+    let room = ROOM_FRAME.swap(true, Ordering::SeqCst) && runtime_mut(|rt| rt.audience.capture_needed());
+    if !room && !live {
         return;
     }
     let job = PreviewFrameJob {
+        room,
+        live,
         raw: raw.to_vec(),
         width,
         height,

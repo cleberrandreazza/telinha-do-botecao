@@ -3,6 +3,7 @@ mod capture;
 #[allow(dead_code)]
 mod native_stream;
 mod deep_link;
+mod desktop_prefs;
 mod discord_rpc;
 mod external_url;
 mod json_export;
@@ -22,9 +23,11 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
 
     // Primeiro plugin: um segundo `telinha://` cai nesta janela, sem outra cópia.
+    // Em build de debug (`npm run tauri:dev`) não vale: senão o dev entrega o comando ao app
+    // instalado que já está aberto e fecha na hora, sem nunca mostrar a janela de dev.
     #[cfg(windows)]
     {
-        if profile.is_none() {
+        if profile.is_none() && !cfg!(debug_assertions) {
             builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
                 deep_link::focus_main(&app);
                 deep_link::accept_args(&app, &argv);
@@ -36,6 +39,7 @@ pub fn run() {
     }
 
     builder
+        .on_window_event(desktop_prefs::on_window_event)
         .manage(capture::CaptureHost::default())
         .manage(ai_router::RouterState::default())
         .manage(packet_buffer::PacketHub::default())
@@ -52,6 +56,7 @@ pub fn run() {
             native_stream::host::push_native_relay_signal,
             native_stream::host::native_stream_stats,
             native_stream::host::native_pipeline_error,
+            native_stream::host::set_native_broadcast_preview,
             capture::list_capture_sources,
             capture::start_native_capture,
             capture::stop_native_capture,
@@ -70,6 +75,8 @@ pub fn run() {
             external_url::open_external_url,
             deep_link::take_pending_join,
             json_export::save_json_file,
+            desktop_prefs::desktop_prefs_get,
+            desktop_prefs::desktop_prefs_set,
         ])
         .setup(move |app| {
             use tauri::Manager;
@@ -79,6 +86,8 @@ pub fn run() {
                     eprintln!("[telinha] perfil {profile_name}: {err}");
                 }
             }
+            // Logon do Windows com "Iniciar com o Windows": a janela fica só na bandeja.
+            let start_hidden = desktop_prefs::init(app);
             if let Some(window) = app.webview_windows().values().next() {
                 let title = match &profile_for_setup {
                     Some(profile_name) => {
@@ -87,6 +96,9 @@ pub fn run() {
                     None => format!("Telinha do Botecão v{}", env!("CARGO_PKG_VERSION")),
                 };
                 let _ = window.set_title(&title);
+                if !start_hidden {
+                    let _ = window.show();
+                }
                 #[cfg(windows)]
                 configure_webview_permissions(window);
                 #[cfg(all(not(debug_assertions), windows))]

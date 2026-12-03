@@ -232,6 +232,11 @@ async fn download_update(app: &AppHandle, info: &UpdateInfo, destination: &Path)
 
 /// Consulta a release em segundo plano e avisa a janela sem segurar a abertura.
 pub fn spawn_startup(app: AppHandle) {
+    // Build de debug (`tauri:dev`): nunca consulta nem instala release. O instalador troca o
+    // próprio .exe em execução, que em dev é `target/debug/...`: ele viraria o app de produção.
+    if cfg!(debug_assertions) {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         cleanup_old_executables();
         match cached_latest_release().await {
@@ -246,11 +251,17 @@ pub fn spawn_startup(app: AppHandle) {
 
 #[tauri::command]
 pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    if cfg!(debug_assertions) {
+        return Ok(None);
+    }
     cached_latest_release().await
 }
 
 #[tauri::command]
 pub async fn install_portable_update(app: AppHandle) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err("Atualização automática desligada no build de desenvolvimento.".into());
+    }
     if INSTALL_IN_PROGRESS
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()

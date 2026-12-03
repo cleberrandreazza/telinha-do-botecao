@@ -18,7 +18,9 @@
         "width": 1280,
         "height": 800,
         "theme": "Dark",
+        "backgroundColor": "#0c0e13",
         "resizable": true,
+        "visible": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
       }
     ],

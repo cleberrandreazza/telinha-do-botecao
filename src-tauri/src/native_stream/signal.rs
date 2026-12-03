@@ -90,6 +90,17 @@ pub fn emit_stream_preview(json: &str) {
     }
 }
 
+/// Quadro da prévia ao vivo do próprio transmissor (modal "Sua tela ao vivo").
+pub fn emit_broadcaster_preview(data_url: &str, width: u32, height: u32) {
+    let app = APP.lock().expect("app").clone();
+    if let Some(app) = app {
+        let _ = app.emit(
+            "broadcaster-preview",
+            json!({ "dataUrl": data_url, "width": width, "height": height }),
+        );
+    }
+}
+
 pub fn push_app_signal(message: String) {
     if let Ok(value) = serde_json::from_str::<Value>(&message) {
         if value.get("purpose").and_then(Value::as_str) == Some("native-relay") {
