@@ -43,6 +43,19 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 
 Não versionar nem compartilhar `DATABASE_URL`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN` ou `DISCORD_TOKEN_ENCRYPTION_KEY`.
 
+## Release note no canal do Discord
+
+Cada versão tem o texto em `docs/release-notes/<versão>.md` (por exemplo `0.1.22.md`), escrito para quem usa o app. Quando a tag `vX.Y.Z` é publicada, o último passo do workflow **Release desktop** posta esse texto no canal configurado, usando o bot que já existe. Se algo falhar, a release continua; o passo só registra o erro.
+
+Configuração:
+
+- **Canal**: variável de repositório `DISCORD_RELEASE_CHANNEL_ID` (GitHub > Settings > Secrets and variables > Actions > Variables), com o ID numérico do canal. Se não existir, o workflow usa `1508308532741800136`.
+- **Token**: segredo de repositório `DISCORD_BOT_TOKEN` (GitHub > Settings > Secrets and variables > Actions > Secrets), o mesmo token do bot que o Render usa. Sem ele o passo é ignorado.
+- **Permissões do bot no canal**: Ver canal e Enviar mensagens. A postagem não marca ninguém (`allowed_mentions` vazio) e suprime pré-visualizações de links.
+- **Render**: o servidor não participa. Nenhuma variável nova lá.
+
+Testar sem postar: Actions > **Release note no Discord** > Run workflow, com a tag e `dry_run` ligado (mostra as mensagens no log). Com `dry_run` desligado, reposta a versão. Localmente: `node scripts/post-release-note.mjs --tag v0.1.22 --dry-run`.
+
 ## Persistência
 
 O backend cria as tabelas `discord_authorizations`, `discord_voice_rooms`, `discord_web_sessions`, `discord_oauth_states` e `discord_login_codes` automaticamente na inicialização. Refresh tokens e os tokens de sessão temporários do fluxo de troca são cifrados com AES-256-GCM; sessões, estados OAuth e códigos de login são armazenados como hashes SHA-256. Códigos de login são de uso único e expiram em 2 minutos. A sessão dura 30 dias: o cookie fica no servidor de sinalização e uma cópia do token fica no `localStorage` do site, compartilhada entre as abas do mesmo navegador.
