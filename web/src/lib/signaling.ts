@@ -20,7 +20,7 @@ export class SignalingClient {
   private latencySamples: number[] = [];
   private heartbeatSentAt: number | null = null;
   private _latencyMs: number | null = null;
-  private discordSyncToken: string | null = null;
+  private discordFollowToken: string | null = null;
   private pendingConnect: { resolve: () => void; reject: (err: Error) => void } | null = null;
 
   constructor(url: string) {
@@ -63,7 +63,7 @@ export class SignalingClient {
         this.shouldReconnect = true;
         this.startHeartbeat();
         this.send(this.helloMessage());
-        this.sendDiscordSync();
+        this.sendDiscordFollow();
         this.emitStatus(true);
         this.pendingConnect = null;
         resolve();
@@ -144,15 +144,15 @@ export class SignalingClient {
     for (const handler of this.statusHandlers) handler(connected);
   }
 
-  /** Opt-in do chamado do /telinha. Reenviado a cada reconexão; `null` desliga. */
-  setDiscordSync(token: string | null) {
-    this.discordSyncToken = token;
-    this.sendDiscordSync();
+  /** Modo seguir o Discord. Reenviado a cada reconexão; `null` desliga. */
+  setDiscordFollow(token: string | null) {
+    this.discordFollowToken = token;
+    this.sendDiscordFollow();
   }
 
-  private sendDiscordSync() {
-    if (this.discordSyncToken) this.send({ type: 'discord-sync', enabled: true, discordSession: this.discordSyncToken });
-    else this.send({ type: 'discord-sync', enabled: false });
+  private sendDiscordFollow() {
+    if (this.discordFollowToken) this.send({ type: 'discord-follow', enabled: true, discordSession: this.discordFollowToken });
+    else this.send({ type: 'discord-follow', enabled: false });
   }
 
   private helloMessage(): ClientMessage {

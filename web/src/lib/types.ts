@@ -106,7 +106,7 @@ export type ClientMessage =
   | { type: 'hello'; clientVersion?: string; isDesktop?: boolean; clientType?: 'desktop' | 'web' }
   | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
   | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
-  | { type: 'discord-sync'; enabled: boolean; discordSession?: string }
+  | { type: 'discord-follow'; enabled: boolean; discordSession?: string }
   | { type: 'update-profile'; nickname?: string; avatarUrl?: string | null }
   | { type: 'leave-room' }
   | { type: 'start-sharing' }
@@ -128,7 +128,7 @@ export type ClientMessage =
 export type ServerMessage =
   | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean }
   | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string }
-  | { type: 'discord-sync-join'; code: string }
+  | { type: 'discord-follow-room'; code: string | null }
   | { type: 'left-room' }
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-updated'; peer: PeerInfo }

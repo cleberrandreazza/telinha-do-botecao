@@ -31,7 +31,8 @@ import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled } from
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
 import DiscordInviteNotice from './components/DiscordInviteNotice';
-import { clipboardInviteAction, discordInviteAction, discordSyncSubscription, extractInviteToken } from './lib/discordSync';
+import { clipboardInviteAction, extractInviteToken } from './lib/discordInvite';
+import { discordFollowSubscription, shouldFollowJoin } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
 import { startLocalStreamPreview } from './lib/streamPreview';
@@ -268,10 +269,10 @@ export default function App() {
   // ── Estado da sala ──
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
-  const [discordAutoJoin, setDiscordAutoJoin] = useState(() => loadSettings().discordAutoJoin);
+  const [discordFollow, setDiscordFollow] = useState(() => loadSettings().discordFollow);
   const lastClipboardTokenRef = useRef('');
-  const [discordSyncRev, setDiscordSyncRev] = useState(0);
-  const [discordInvite, setDiscordInvite] = useState<{ code: string; mode: 'countdown' | 'confirm' } | null>(null);
+  const [discordFollowRev, setDiscordFollowRev] = useState(0);
+  const [discordInvite, setDiscordInvite] = useState<{ code: string } | null>(null);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
   const [nativeStream, setNativeStreamOn] = useState(() => loadSettings().nativeStream);
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({
@@ -385,6 +386,8 @@ export default function App() {
   /** Código da sala para o qual o join-room já foi enviado (evita entrar 2x). */
   const joinedCodeRef = useRef<string | null>(null);
   const screenRef = useRef<AppScreen>('home');
+  const followedCodeRef = useRef<string | null>(null);
+  const followSuppressedRef = useRef<string | null>(null);
   const roomCodeRef = useRef('');
   const endRoomRef = useRef<(message: string) => void>(() => {});
   /** Senha desta entrada: a sala conta como privada mesmo antes do servidor confirmar. */
@@ -862,13 +865,22 @@ export default function App() {
         break;
       }
 
-      case 'discord-sync-join': {
-        const action = discordInviteAction({
+      case 'discord-follow-room': {
+        // O canal de voz mudou (ou o modo acabou de ligar): a sala acompanha. Sair do canal já tira o app
+        // da sala pelo servidor; aqui só entra. A saída manual vale até o canal mudar.
+        if (followSuppressedRef.current && followSuppressedRef.current !== msg.code) followSuppressedRef.current = null;
+        if (shouldFollowJoin({
+          code: msg.code,
           inRoom: screenRef.current === 'room',
           currentCode: roomCodeRef.current,
-          inviteCode: msg.code,
-        });
-        if (action !== 'ignore') setDiscordInvite({ code: msg.code, mode: action });
+          suppressedCode: followSuppressedRef.current,
+        }) && msg.code) {
+          followedCodeRef.current = msg.code;
+          discordSessionRef.current = readDiscordSessionToken();
+          joinLinkRef.current(msg.code, null, null);
+        } else if (!msg.code) {
+          followedCodeRef.current = null;
+        }
         break;
       }
 
@@ -1086,7 +1098,7 @@ export default function App() {
     nickRef.current = nick;
     setNickname(nick);
     setNativeStreamOn(settings.nativeStream);
-    setDiscordAutoJoin(settings.discordAutoJoin);
+    setDiscordFollow(settings.discordFollow);
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -1241,6 +1253,8 @@ export default function App() {
   };
 
   const handleLeaveRoom = () => {
+    // Saída manual de uma sala seguida: o modo não puxa de volta até o canal de voz mudar.
+    if (followedCodeRef.current && followedCodeRef.current === roomCodeRef.current) followSuppressedRef.current = followedCodeRef.current;
     if (nativeActiveRef.current) {
       nativeActiveRef.current = false;
       rtcRef.current?.setNativeHost(false);
@@ -2109,22 +2123,26 @@ export default function App() {
   screenRef.current = screen;
   roomCodeRef.current = roomCode;
 
-  // Opt-in do chamado do /telinha: o servidor só puxa quem ligou e tem sessão Discord.
+  // Modo seguir o Discord: inscreve no servidor (reaplicado a cada reconexão) e recebe a sala do canal.
   useEffect(() => {
-    const onAccount = () => setDiscordSyncRev((value) => value + 1);
+    const onAccount = () => setDiscordFollowRev((value) => value + 1);
     window.addEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
     return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
   }, []);
   useEffect(() => {
-    const token = discordSyncSubscription(discordAutoJoin, readDiscordSessionToken());
-    signalRef.current?.setDiscordSync(token);
-    // Reconexões (sair da sala abre outro socket) reaplicam pelo mesmo caminho.
+    const token = discordFollowSubscription(discordFollow, readDiscordSessionToken());
+    signalRef.current?.setDiscordFollow(token);
+    if (!token) {
+      followedCodeRef.current = null;
+      followSuppressedRef.current = null;
+    }
+    // Sair da sala abre outro socket: este laço reaplica a inscrição nele.
     const timer = window.setInterval(() => {
       const current = signalRef.current;
-      if (current?.connected) current.setDiscordSync(discordSyncSubscription(discordAutoJoin, readDiscordSessionToken()));
+      if (current?.connected) current.setDiscordFollow(discordFollowSubscription(discordFollow, readDiscordSessionToken()));
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [discordAutoJoin, discordSyncRev, screen]);
+  }, [discordFollow, discordFollowRev, screen]);
 
   // Chave do /telinha copiada: ao abrir ou focar o app, pergunta se quer entrar (nunca entra sozinho).
   useEffect(() => {
@@ -2149,7 +2167,7 @@ export default function App() {
         const data = await response.json() as { code?: string };
         const code = typeof data.code === 'string' ? data.code : '';
         const action = clipboardInviteAction({ inRoom: screenRef.current === 'room', currentCode: roomCodeRef.current, inviteCode: code });
-        if (action !== 'ignore') setDiscordInvite({ code, mode: 'confirm' });
+        if (action !== 'ignore') setDiscordInvite({ code });
       } catch { /* clipboard negado ou indisponível: só não detecta */ } finally {
         busy = false;
       }
@@ -2605,8 +2623,7 @@ export default function App() {
       )}
       {discordInvite && (
         <DiscordInviteNotice
-          mode={discordInvite.mode}
-          onCancel={() => setDiscordInvite(null)}
+            onCancel={() => setDiscordInvite(null)}
           onJoin={() => {
             const code = discordInvite.code;
             setDiscordInvite(null);

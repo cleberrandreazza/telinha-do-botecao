@@ -34,8 +34,8 @@ export interface BotecaoSettings {
   soundVolumes: SoundVolumes;
   /** Não publica código nem botão de entrada no Discord. */
   hideDiscordActivity: boolean;
-  /** Entrar sozinho na sala quando o /telinha for usado no canal de voz em que estou. */
-  discordAutoJoin: boolean;
+  /** Modo seguir o Discord: o app fica na sala do canal de voz em que estou. */
+  discordFollow: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
   nativeStream: boolean;
 }
@@ -49,7 +49,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   eventSounds: true,
   soundVolumes: DEFAULT_SOUND_VOLUMES,
   hideDiscordActivity: false,
-  discordAutoJoin: true,
+  discordFollow: false,
   nativeStream: false,
 };
 
@@ -99,7 +99,7 @@ export function loadSettings(): BotecaoSettings {
         shareAudio?: unknown;
         eventSounds?: unknown;
         hideDiscordActivity?: unknown;
-        discordAutoJoin?: unknown;
+        discordFollow?: unknown;
         nativeStream?: unknown;
         fps?: unknown;
       };
@@ -116,7 +116,7 @@ export function loadSettings(): BotecaoSettings {
         eventSounds: resolveEventSounds(parsed.eventSounds),
         soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
         hideDiscordActivity: parsed.hideDiscordActivity === true,
-        discordAutoJoin: parsed.discordAutoJoin !== false,
+        discordFollow: parsed.discordFollow === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
       return normalizeSettingsForSave(loaded, desktop);
@@ -572,21 +572,21 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
                 {section === 'integrations' && (
                   <>
                     <DiscordAccountSection />
-                    <div data-setting="discord-autojoin" className="rounded-xl">
+                    <div data-setting="discord-follow" className="rounded-xl">
                       <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                         <div className="flex flex-col gap-0.5 pr-3">
-                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Entrar sozinho na sala do Discord</span>
-                          <span className="text-caption pt-0.5 text-on-surface-variant">Com o app aberto e o Discord conectado, o /telinha no seu canal de voz abre a sala para você. Um aviso de 5 segundos deixa cancelar. Só vale com o Discord conectado. Salas com senha ou privadas não puxam ninguém.</span>
+                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Seguir o Discord</span>
+                          <span className="text-caption pt-0.5 text-on-surface-variant">Com o modo ligado, o app fica sempre na sala do canal de voz do Discord em que você está: entra, troca e sai junto com você. Só vale com o Discord conectado. Quem sai da sala de propósito não é puxado de volta até mudar de canal.</span>
                         </div>
                         <button
                           type="button"
                           role="switch"
-                          aria-checked={settings.discordAutoJoin}
-                          aria-label="Entrar sozinho na sala do Discord"
-                          onClick={() => update('discordAutoJoin', !settings.discordAutoJoin)}
-                          className={switchClass(settings.discordAutoJoin)}
+                          aria-checked={settings.discordFollow}
+                          aria-label="Seguir o Discord"
+                          onClick={() => update('discordFollow', !settings.discordFollow)}
+                          className={switchClass(settings.discordFollow)}
                         >
-                          <span className={switchKnob(settings.discordAutoJoin)} />
+                          <span className={switchKnob(settings.discordFollow)} />
                         </button>
                       </div>
                     </div>

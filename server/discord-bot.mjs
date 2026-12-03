@@ -3,7 +3,7 @@ import { discordEntryUrls, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRo
 
 const KEY_BUTTON_PREFIX = 'telinha-key:';
 
-export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMembership, onTelinhaInvoked, invites }) {
+export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMembership, invites }) {
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
   const clientId = process.env.DISCORD_CLIENT_ID?.trim();
   if (!token || !clientId) {
@@ -31,6 +31,16 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
     onVoiceMembership?.(memberId, channelId ? { guildId, channelId } : null);
   }
 
+  /** Sala vinculada ao canal de voz: restaura a salva, cria se faltar e grava o vínculo. */
+  async function ensureRoomForChannel(guildId, voiceChannelId) {
+    const persistedCode = await store.getVoiceRoom(guildId, voiceChannelId);
+    const restored = persistedCode ? restoreVoiceRoom(rooms, persistedCode, voiceChannelId, guildId) : null;
+    const ensured = restored ? { room: restored, created: false } : ensureVoiceRoom(rooms, voiceChannelId, guildId);
+    if (ensured.created) holdEmptyRoom?.(ensured.room);
+    await store.saveVoiceRoom(guildId, voiceChannelId, ensured.room.code);
+    return ensured;
+  }
+
   client.on('voiceStateUpdate', (oldState, newState) => {
     const memberId = newState.id || oldState.id;
     const guildId = newState.guild?.id || oldState.guild?.id;
@@ -53,7 +63,7 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
       }
       const key = formatInviteKey(invites.create(room.code));
       await interaction.reply({
-        content: `Copie a chave abaixo (vale 30 min) e abra o Telinha com a detecção ligada: ele pergunta se você quer entrar.\n\`\`\`\n${key}\n\`\`\``,
+        content: `Copie a chave abaixo (vale 30 min) e abra o Telinha: ele reconhece a chave e pergunta se você quer entrar.\n\`\`\`\n${key}\n\`\`\``,
         ephemeral: true,
       });
     } catch (error) {
@@ -72,12 +82,7 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
       }
 
       updateMember(interaction.user.id, interaction.guildId, voiceChannelId);
-      const persistedCode = await store.getVoiceRoom(interaction.guildId, voiceChannelId);
-      const restored = persistedCode ? restoreVoiceRoom(rooms, persistedCode, voiceChannelId, interaction.guildId) : null;
-      const ensured = restored ? { room: restored, created: false } : ensureVoiceRoom(rooms, voiceChannelId, interaction.guildId);
-      const { room, created } = ensured;
-      if (created) holdEmptyRoom?.(room);
-      await store.saveVoiceRoom(interaction.guildId, voiceChannelId, room.code);
+      const { room, created } = await ensureRoomForChannel(interaction.guildId, voiceChannelId);
 
       const redirectFromCallback = normalizeHttpsOrigin(process.env.DISCORD_REDIRECT_URI);
       const links = discordEntryUrls({
@@ -87,19 +92,13 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
       });
       const browserUrl = links.browser;
       const desktopUrl = links.desktop;
-      const syncedCount = Number(onTelinhaInvoked?.({
-        guildId: interaction.guildId,
-        voiceChannelId,
-        roomCode: room.code,
-        memberIds: [...voiceMembers].filter(([, m]) => m.guildId === interaction.guildId && m.channelId === voiceChannelId).map(([id]) => id),
-      })) || 0;
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setLabel('Entrar pelo navegador').setStyle(ButtonStyle.Link).setURL(browserUrl),
         new ButtonBuilder().setLabel('Abrir aplicativo').setStyle(ButtonStyle.Link).setURL(desktopUrl),
         ...(invites ? [new ButtonBuilder().setLabel('Copiar chave').setStyle(ButtonStyle.Secondary).setCustomId(`${KEY_BUTTON_PREFIX}${room.code}`)] : []),
       );
       await interaction.reply({
-        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Quem está na call e não foi chamado pode usar os botões. Cada pessoa autoriza o Discord uma vez; a entrada só funciona enquanto estiver neste canal. ${created ? '' : 'Reutilizando a sala existente.'}${syncedCount > 0 ? ` ${syncedCount === 1 ? '1 pessoa' : `${syncedCount} pessoas`} com o app aberto e a entrada automática ligada foi chamada.` : ''}`,
+        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Quem tem o app com o modo "Seguir o Discord" ligado entra sozinho; os demais usam os botões. Cada pessoa autoriza o Discord uma vez; a entrada só funciona enquanto estiver neste canal. ${created ? '' : 'Reutilizando a sala existente.'}`,
         components: [row],
       });
     } catch (error) {
@@ -120,6 +119,11 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
   }
 
   return {
+    ensureRoomForChannel,
+    /** Canal de voz atual da pessoa segundo o gateway, ou null. */
+    getUserVoice(discordUserId) {
+      return voiceMembers.get(discordUserId) || null;
+    },
     getVoiceMembership(discordUserId, roomCode) {
       const room = rooms.get(roomCode);
       const membership = voiceMembers.get(discordUserId);
