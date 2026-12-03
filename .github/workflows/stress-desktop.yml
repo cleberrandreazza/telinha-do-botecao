@@ -1,0 +1,186 @@
+# Teste de estresse com clientes DESKTOP reais na nuvem (etapa 1).
+# Você transmite do seu PC; N runners Windows abrem K cópias do app, entram na sala
+# pelo código e assistem. O relatório sai no resumo do run.
+# Use uma sala DESCARTÁVEL e sem senha: o repositório é público, então o resumo e os
+# artefatos ficam visíveis. O código entra mascarado no log.
+
+name: Estresse desktop (nuvem)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sala:
+        description: Código da sala descartável (sem senha), com a sua live já no ar
+        required: true
+        type: string
+      runners:
+        description: Runners Windows em paralelo (1 a 12)
+        required: true
+        default: '2'
+        type: string
+      clientes:
+        description: Apps por runner (1 a 6; acima de 4 a CPU do runner tende a saturar)
+        required: true
+        default: '3'
+        type: string
+      minutos:
+        description: Minutos assistindo depois que todos entraram (1 a 30)
+        required: true
+        default: '3'
+        type: string
+      perfil:
+        description: Perfil de rede (clumsy). "misto" alterna entre os perfis por runner
+        required: true
+        default: nenhum
+        type: choice
+        options:
+          - nenhum
+          - wifi-ruim
+          - 4g-ruim
+          - misto
+
+permissions:
+  contents: read
+
+jobs:
+  plano:
+    name: Plano
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          RUNNERS: ${{ inputs.runners }}
+          PERFIL: ${{ inputs.perfil }}
+        run: |
+          node -e "
+          const n = Number(process.env.RUNNERS);
+          if (!Number.isInteger(n) || n < 1 || n > 12) { console.error('runners precisa ser de 1 a 12'); process.exit(1); }
+          const mix = ['nenhum', 'wifi-ruim', '4g-ruim'];
+          const p = process.env.PERFIL;
+          const include = Array.from({ length: n }, (_, i) => ({
+            job: 'r' + (i + 1),
+            perfil: p === 'misto' ? mix[i % mix.length] : p,
+          }));
+          require('fs').appendFileSync(process.env.GITHUB_OUTPUT, 'matrix=' + JSON.stringify({ include }) + '\n');
+          "
+
+  build:
+    name: Compilar o app
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - run: |
+          npm ci
+          npm ci --prefix web
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      # Sem VITE_SIGNALING_URL: o app usa o servidor de produção, o mesmo do seu app.
+      - run: npm --prefix web run build
+      - run: npx tauri build --debug --no-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telinha-exe
+          path: src-tauri/target/debug/Telinha do Botecão.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  clientes:
+    name: Clientes ${{ matrix.job }} (${{ matrix.perfil }})
+    needs: [plano, build]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plano.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/viewer-bot/package-lock.json
+      - run: npm ci --prefix scripts/viewer-bot
+      - run: npm exec --prefix scripts/viewer-bot -- playwright install chromium
+      - uses: actions/download-artifact@v4
+        with:
+          name: telinha-exe
+          path: exe
+
+      - name: Mascarar a sala
+        env:
+          STRESS_SALA: ${{ inputs.sala }}
+        run: node -e "const c=process.env.STRESS_SALA.replace(/[-\s]/g,'').toUpperCase();console.log('::add-mask::'+c)"
+
+      # Perfis de rede só em UDP (mídia WebRTC), sem tocar a sinalização nem o DNS.
+      # Se o driver WinDivert não carregar neste runner, o teste segue sem shaping
+      # e o relatório avisa (STRESS_SHAPING=falhou).
+      - name: Perfil de rede (clumsy)
+        id: shaping
+        if: matrix.perfil != 'nenhum'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          PERFIL: ${{ matrix.perfil }}
+        run: |
+          $rel = Invoke-RestMethod https://api.github.com/repos/jagt/clumsy/releases/latest
+          $asset = $rel.assets | Where-Object { $_.name -match 'win64' } | Select-Object -First 1
+          if (-not $asset) { throw 'release do clumsy sem asset win64' }
+          Invoke-WebRequest $asset.browser_download_url -OutFile clumsy.zip
+          Expand-Archive clumsy.zip -DestinationPath clumsy -Force
+          $exe = Get-ChildItem clumsy -Recurse -Filter clumsy.exe | Select-Object -First 1
+          $filter = 'udp and udp.DstPort != 53 and udp.SrcPort != 53'
+          if ($env:PERFIL -eq 'wifi-ruim') { $opts = @('--lag','on','--lag-time','40','--drop','on','--drop-chance','1.0') }
+          else { $opts = @('--lag','on','--lag-time','75','--drop','on','--drop-chance','2.0') }
+          # lag-time é aplicado em cada sentido: RTT extra = 2x.
+          $clumsyArgs = @('--filter', $filter) + $opts
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList $clumsyArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput clumsy.log -RedirectStandardError clumsy.err
+          Start-Sleep -Seconds 5
+          if ($p.HasExited) { Get-Content clumsy.log, clumsy.err; throw "clumsy encerrou com código $($p.ExitCode)" }
+          "clumsy rodando (pid $($p.Id))"
+
+      - name: Clientes desktop
+        env:
+          STRESS_SALA: ${{ inputs.sala }}
+          STRESS_CLIENTS: ${{ inputs.clientes }}
+          STRESS_MINUTES: ${{ inputs.minutos }}
+          STRESS_JOB: ${{ matrix.job }}
+          STRESS_PROFILE: ${{ matrix.perfil }}
+          STRESS_SHAPING: ${{ matrix.perfil == 'nenhum' && 'nenhum' || (steps.shaping.outcome == 'success' && 'ok' || 'falhou') }}
+          STRESS_EXE: exe/Telinha do Botecão.exe
+        run: node scripts/viewer-bot/stress-desktop.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-${{ matrix.job }}
+          path: reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+  relatorio:
+    name: Relatório
+    needs: clientes
+    if: always() && needs.clientes.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: stress-*
+          path: coletado
+      - run: node scripts/viewer-bot/stress-report.mjs coletado
