@@ -18,6 +18,9 @@ const PREVIEW_H: u32 = 180;
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(30);
 const PREVIEW_INITIAL_DELAY: Duration = Duration::from_secs(1);
 const JPEG_QUALITY: u8 = 45;
+/// Intervalo mínimo entre amostras do quadro capturado para o preview. O preview só sai a
+/// cada `PREVIEW_INTERVAL`; copiar o quadro inteiro a cada chegada da captura custa CPU/GPU à toa.
+const PREVIEW_SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
 
 struct PreviewAudience {
     my_id: String,
@@ -40,6 +43,7 @@ struct PreviewRuntime {
     audience: PreviewAudience,
     stream_started: Option<Instant>,
     burst_requested: bool,
+    last_sample: Option<Instant>,
 }
 
 struct PreviewFrameJob {
@@ -70,6 +74,7 @@ fn runtime_mut<R>(f: impl FnOnce(&mut PreviewRuntime) -> R) -> R {
             },
             stream_started: None,
             burst_requested: false,
+            last_sample: None,
         })
     });
     let mut rt = lock.lock().expect("preview");
@@ -179,6 +184,7 @@ pub fn reset_audience() {
 pub fn mark_stream_started() {
     runtime_mut(|rt| {
         rt.stream_started = Some(Instant::now());
+        rt.last_sample = None;
         rt.last_sent = None;
         rt.burst_requested = false;
     });
@@ -341,6 +347,28 @@ fn jpeg_data_url(image: RgbaImage) -> Option<String> {
     Some(format!("data:image/jpeg;base64,{encoded}"))
 }
 
+fn sample_due(last_sample: Option<Instant>, burst_requested: bool, now: Instant) -> bool {
+    burst_requested
+        || last_sample.map_or(true, |t| now.saturating_duration_since(t) >= PREVIEW_SAMPLE_INTERVAL)
+}
+
+/// Diz se vale amostrar este quadro para o preview. Deve ser consultado ANTES de qualquer
+/// leitura/cópia do quadro: o WGC entrega um quadro a cada movimento do mouse (até ~1000/s)
+/// e ler/copiar a tela inteira em cada um travava a captura e derrubava o FPS.
+pub fn wants_frame() -> bool {
+    runtime_mut(|rt| {
+        if !rt.audience.capture_needed() {
+            return false;
+        }
+        let now = Instant::now();
+        if !sample_due(rt.last_sample, rt.burst_requested, now) {
+            return false;
+        }
+        rt.last_sample = Some(now);
+        true
+    })
+}
+
 /// Enfileira o quadro BGRA para JPEG em thread dedicada (não bloqueia encode/WGC).
 pub fn note_bgra_frame(raw: &[u8], width: u32, height: u32, row_pitch: usize) {
     if !runtime_mut(|rt| rt.audience.capture_needed()) {
@@ -382,6 +410,16 @@ pub fn drain_pending_json() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_gate_throttles_bursts_of_frames() {
+        let t0 = Instant::now();
+        assert!(sample_due(None, false, t0));
+        assert!(!sample_due(Some(t0), false, t0 + Duration::from_millis(5)));
+        assert!(!sample_due(Some(t0), false, t0 + Duration::from_millis(999)));
+        assert!(sample_due(Some(t0), false, t0 + PREVIEW_SAMPLE_INTERVAL));
+        assert!(sample_due(Some(t0), true, t0 + Duration::from_millis(5)));
+    }
 
     #[test]
     fn preview_burst_allows_immediate_send() {
