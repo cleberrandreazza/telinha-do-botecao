@@ -18,6 +18,7 @@ mod fps_controller;
 pub(crate) mod host;
 mod loopback;
 mod opus;
+mod pacer;
 mod preview;
 pub(crate) mod relay_node;
 mod rate;
