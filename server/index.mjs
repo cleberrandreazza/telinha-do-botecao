@@ -44,6 +44,7 @@ import { startDiscordBot } from './discord-bot.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { restoreVoiceRoom } from './discord-rooms.mjs';
+import { allowSyncPush, syncTargets } from './discord-sync.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
@@ -123,6 +124,7 @@ const rooms = new Map();
 let discordStore = null;
 let discordOAuth = null;
 let discordBot = null;
+const discordSyncLastPush = new Map();
 
 /** @type {Map<WebSocket, PeerInfo>} */
 const peers = new Map();
@@ -130,7 +132,7 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, discordSyncUserId: string|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
  * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
  */
@@ -435,6 +437,7 @@ wss.on('connection', (ws) => {
     lastChatAt: 0,
     discordUserId: null,
     discordVoiceChannelId: null,
+    discordSyncUserId: null,
     micMuted: true,
     deafened: false,
     camOn: false,
@@ -461,6 +464,19 @@ wss.on('connection', (ws) => {
       case 'hello': {
         applyClientType(ws, peer, msg);
         rejectIfUpdateRequired(ws, msg);
+        break;
+      }
+
+      // ── Opt-in: receber o chamado do /telinha do canal de voz (sessão Discord válida) ──
+      case 'discord-sync': {
+        const token = typeof msg.discordSession === 'string' ? msg.discordSession : '';
+        if (!msg.enabled || !token || !discordStore) {
+          peer.discordSyncUserId = null;
+          break;
+        }
+        if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) break;
+        const session = await discordStore.getWebSession(token).catch(() => null);
+        peer.discordSyncUserId = session?.discordUserId ?? null;
         break;
       }
 
@@ -934,6 +950,23 @@ async function initializeDiscordIntegration() {
       rooms,
       store: discordStore,
       holdEmptyRoom: holdEmptyDiscordRoom,
+      onTelinhaInvoked: ({ voiceChannelId, roomCode, memberIds }) => {
+        const room = rooms.get(roomCode);
+        if (!room || !allowSyncPush(discordSyncLastPush, voiceChannelId)) return 0;
+        const subscribers = [];
+        for (const peer of peers.values()) {
+          if (!peer.discordSyncUserId) continue;
+          subscribers.push({ id: peer.id, discordUserId: peer.discordSyncUserId, isDesktop: peer.clientType === 'desktop', roomCode: peer.roomCode });
+        }
+        const targetIds = new Set(syncTargets({ room, memberIds, subscribers }));
+        let sent = 0;
+        for (const peer of peers.values()) {
+          if (!targetIds.has(peer.id)) continue;
+          send(peer.ws, { type: 'discord-sync-join', code: roomCode });
+          sent += 1;
+        }
+        return sent;
+      },
       onVoiceMembership: (discordUserId, membership) => {
         for (const peer of peers.values()) {
           if (peer.discordUserId !== discordUserId || !peer.roomCode) continue;

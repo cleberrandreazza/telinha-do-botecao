@@ -34,6 +34,8 @@ export interface BotecaoSettings {
   soundVolumes: SoundVolumes;
   /** Não publica código nem botão de entrada no Discord. */
   hideDiscordActivity: boolean;
+  /** Entrar sozinho na sala quando o /telinha for usado no canal de voz em que estou. */
+  discordAutoJoin: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
   nativeStream: boolean;
 }
@@ -47,6 +49,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   eventSounds: true,
   soundVolumes: DEFAULT_SOUND_VOLUMES,
   hideDiscordActivity: false,
+  discordAutoJoin: false,
   nativeStream: false,
 };
 
@@ -96,6 +99,7 @@ export function loadSettings(): BotecaoSettings {
         shareAudio?: unknown;
         eventSounds?: unknown;
         hideDiscordActivity?: unknown;
+        discordAutoJoin?: unknown;
         nativeStream?: unknown;
         fps?: unknown;
       };
@@ -112,6 +116,7 @@ export function loadSettings(): BotecaoSettings {
         eventSounds: resolveEventSounds(parsed.eventSounds),
         soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
         hideDiscordActivity: parsed.hideDiscordActivity === true,
+        discordAutoJoin: parsed.discordAutoJoin === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
       return normalizeSettingsForSave(loaded, desktop);
@@ -567,6 +572,24 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
                 {section === 'integrations' && (
                   <>
                     <DiscordAccountSection />
+                    <div data-setting="discord-autojoin" className="rounded-xl">
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+                        <div className="flex flex-col gap-0.5 pr-3">
+                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Entrar sozinho na sala do Discord</span>
+                          <span className="text-caption pt-0.5 text-on-surface-variant">Com o app aberto e o Discord conectado, o /telinha no seu canal de voz abre a sala para você. Um aviso de 5 segundos deixa cancelar. Salas com senha ou privadas não puxam ninguém.</span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={settings.discordAutoJoin}
+                          aria-label="Entrar sozinho na sala do Discord"
+                          onClick={() => update('discordAutoJoin', !settings.discordAutoJoin)}
+                          className={switchClass(settings.discordAutoJoin)}
+                        >
+                          <span className={switchKnob(settings.discordAutoJoin)} />
+                        </button>
+                      </div>
+                    </div>
             {desktop && discordAdminRestart && <DiscordAdminNotice />}
             <div data-setting="discord-hide" className="empty:hidden rounded-xl">
             {desktop && showDiscordHide && (

@@ -30,6 +30,8 @@ import { triggerBlobDownload } from './lib/chatFileProtocol';
 import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled } from './lib/sounds';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
+import DiscordInviteNotice from './components/DiscordInviteNotice';
+import { discordInviteAction, discordSyncSubscription } from './lib/discordSync';
 import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
 import { startLocalStreamPreview } from './lib/streamPreview';
@@ -266,6 +268,9 @@ export default function App() {
   // ── Estado da sala ──
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
+  const [discordAutoJoin, setDiscordAutoJoin] = useState(() => loadSettings().discordAutoJoin);
+  const [discordSyncRev, setDiscordSyncRev] = useState(0);
+  const [discordInvite, setDiscordInvite] = useState<{ code: string; mode: 'countdown' | 'confirm' } | null>(null);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
   const [nativeStream, setNativeStreamOn] = useState(() => loadSettings().nativeStream);
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({
@@ -378,6 +383,8 @@ export default function App() {
   const connectHomeRef = useRef<() => void>(() => {});
   /** Código da sala para o qual o join-room já foi enviado (evita entrar 2x). */
   const joinedCodeRef = useRef<string | null>(null);
+  const screenRef = useRef<AppScreen>('home');
+  const roomCodeRef = useRef('');
   const endRoomRef = useRef<(message: string) => void>(() => {});
   /** Senha desta entrada: a sala conta como privada mesmo antes do servidor confirmar. */
   const pendingSecretRef = useRef(false);
@@ -854,6 +861,16 @@ export default function App() {
         break;
       }
 
+      case 'discord-sync-join': {
+        const action = discordInviteAction({
+          inRoom: screenRef.current === 'room',
+          currentCode: roomCodeRef.current,
+          inviteCode: msg.code,
+        });
+        if (action !== 'ignore') setDiscordInvite({ code: msg.code, mode: action });
+        break;
+      }
+
       case 'presence-stats':
         if (Number.isFinite(msg.total) && Number.isFinite(msg.web) && Number.isFinite(msg.desktop)) {
           setOnlineNow({ total: msg.total, web: msg.web, desktop: msg.desktop });
@@ -1068,6 +1085,7 @@ export default function App() {
     nickRef.current = nick;
     setNickname(nick);
     setNativeStreamOn(settings.nativeStream);
+    setDiscordAutoJoin(settings.discordAutoJoin);
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -2087,6 +2105,26 @@ export default function App() {
     return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
   }, []);
 
+  screenRef.current = screen;
+  roomCodeRef.current = roomCode;
+
+  // Opt-in do chamado do /telinha: o servidor só puxa quem ligou e tem sessão Discord.
+  useEffect(() => {
+    const onAccount = () => setDiscordSyncRev((value) => value + 1);
+    window.addEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
+    return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
+  }, []);
+  useEffect(() => {
+    const token = discordSyncSubscription(discordAutoJoin, readDiscordSessionToken());
+    signalRef.current?.setDiscordSync(token);
+    // Reconexões (sair da sala abre outro socket) reaplicam pelo mesmo caminho.
+    const timer = window.setInterval(() => {
+      const current = signalRef.current;
+      if (current?.connected) current.setDiscordSync(discordSyncSubscription(discordAutoJoin, readDiscordSessionToken()));
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [discordAutoJoin, discordSyncRev, screen]);
+
   const joinLinkRef = useRef<(code: string, ticket?: string | null, discordCode?: string | null) => void>(() => {});
   const lastDesktopJoin = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   joinLinkRef.current = (code: string, ticket?: string | null, discordCode?: string | null) => {
@@ -2529,6 +2567,18 @@ export default function App() {
           onSave={handleProfileSettingsSave}
           showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
+        />
+      )}
+      {discordInvite && (
+        <DiscordInviteNotice
+          mode={discordInvite.mode}
+          onCancel={() => setDiscordInvite(null)}
+          onJoin={() => {
+            const code = discordInvite.code;
+            setDiscordInvite(null);
+            discordSessionRef.current = readDiscordSessionToken();
+            joinLinkRef.current(code, null, null);
+          }}
         />
       )}
       {showDesktopPicker && (
