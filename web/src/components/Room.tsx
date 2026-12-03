@@ -30,6 +30,7 @@ import { placeholderReceiverStreamForMount } from '../lib/receiverStream';
 import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
+import Icon from './ui/Icon';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 const STAGE_VIEWPORT =
   'absolute inset-x-0 top-0 bottom-20 min-h-0 p-0 rounded-none flex flex-col items-center justify-center';
@@ -512,7 +513,7 @@ export default function Room({
   }, []);
 
   return (
-    <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-[#0c0e13]">
+    <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
       <div className="relative z-10 flex-1 flex min-h-0 w-full">
         <div className="hidden lg:flex h-full min-h-0">
           <RoomParticipantsSidebar
@@ -544,17 +545,15 @@ export default function Room({
           {isSharing && audioNotice && (
             <div
               role="alert"
-              className="shrink-0 mb-2 flex items-start gap-2.5 rounded-xl border border-amber-300/70 bg-amber-500 px-3.5 py-2.5 text-[13px] font-semibold leading-snug text-amber-950"
+              className="shrink-0 mb-2 flex items-start gap-3 rounded-xl border border-amber-300/70 bg-amber-500 px-3 py-3 text-body font-semibold leading-snug text-amber-950"
             >
-              <span className="material-symbols-outlined text-[20px] leading-none shrink-0" aria-hidden>
-                volume_off
-              </span>
+              <Icon name="volume_off" size={20} className="shrink-0" />
               <p className="min-w-0">{audioNotice}</p>
             </div>
           )}
 
           {streamLimitNotice && (
-            <p className="shrink-0 mb-2 text-center text-[12px] text-amber-200 px-2" role="status">
+            <p className="shrink-0 mb-2 text-center text-label text-amber-200 px-2" role="status">
               {streamLimitNotice}
             </p>
           )}
@@ -570,7 +569,7 @@ export default function Room({
             </div>
           )}
 
-          <div className="relative flex-1 min-h-0 w-full h-full bg-[#0c0e13] p-0 rounded-none overflow-hidden">
+          <div className="relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden">
             {showSoloPreview && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
                 <StreamPreviewStage
@@ -595,7 +594,7 @@ export default function Room({
                     <div key={peerId} className={slotClass}>
                       {!playback && (
                         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black">
-                          <p className="text-sm text-zinc-500">
+                          <p className="text-body text-subtle">
                             Conectando à live de {displayName}…
                           </p>
                         </div>
@@ -637,8 +636,8 @@ export default function Room({
                 </div>
               </div>
             ) : (
-              <div className={`${STAGE_VIEWPORT} flex items-center justify-center bg-[#0c0e13]`}>
-                <p className="text-sm text-zinc-500">Nenhuma transmissão aberta</p>
+              <div className={`${STAGE_VIEWPORT} flex items-center justify-center bg-background`}>
+                <p className="text-body text-subtle">Nenhuma transmissão aberta</p>
               </div>
             )}
           </div>
@@ -655,29 +654,27 @@ export default function Room({
           )}
 
           {noticeVisible && notice && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#111318]/95 backdrop-blur-xl border border-primary/30 shadow-2xl">
-              <span className="material-symbols-outlined text-[16px] text-primary shrink-0">check_circle</span>
-              <span className="text-[12px] text-on-surface leading-snug">{notice}</span>
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[90%] flex items-center gap-2 px-3 py-2 rounded-xl bg-surface/95 backdrop-blur-xl border border-primary/30 shadow-modal">
+              <Icon name="check_circle" size={16} className="text-primary shrink-0" />
+              <span className="text-label text-on-surface leading-snug">{notice}</span>
             </div>
           )}
 
           {isSharing && (streamerNotice || captureReason) && (
             <div
-              className={`absolute left-1/2 -translate-x-1/2 z-30 max-w-[min(92%,40rem)] flex items-start gap-2 px-3.5 py-2.5 rounded-xl backdrop-blur-xl shadow-2xl border ${
-                streamerNoticeInformative
-                  ? 'top-3 bg-[#111318]/95 border-outline-variant/50'
-                  : 'top-3 bg-amber-950/90 border-amber-500/40'
-              }`}
+              className={`absolute left-1/2 -translate-x-1/2 z-30 max-w-[min(92%,40rem)] flex items-start gap-2 px-3 py-3 rounded-xl backdrop-blur-xl shadow-modal border ${
+ streamerNoticeInformative
+ ? 'top-3 bg-surface/95 border-outline-variant/50'
+ : 'top-3 bg-amber-950/90 border-amber-500/40'
+ }`}
               role="status"
             >
-              <span
-                className={`material-symbols-outlined text-[16px] shrink-0 mt-0.5 ${
-                  streamerNoticeInformative ? 'text-on-surface-variant' : 'text-amber-300'
-                }`}
-              >
-                {streamerNoticeInformative ? 'info' : 'warning'}
-              </span>
-              <span className="text-[12px] text-on-surface leading-snug">
+              <Icon
+                name={streamerNoticeInformative ? 'info' : 'warning'}
+                size={16}
+                className={`mt-0.5 ${streamerNoticeInformative ? 'text-on-surface-variant' : 'text-amber-300'}`}
+              />
+              <span className="text-label text-on-surface leading-snug">
                 {streamerNotice
                   ?? (captureReason
                     ? `A transmissão nativa não pôde ser usada (${captureReason}). O app continua no modo compatível (VP9).`
@@ -742,13 +739,13 @@ export default function Room({
 
           <button
             type="button"
-            className="lg:hidden fixed bottom-20 right-3 z-50 w-11 h-11 rounded-full bg-[#272B33] border border-[#333842] flex items-center justify-center text-on-surface shadow-xl"
+            className="lg:hidden fixed bottom-20 right-3 z-50 w-11 h-11 rounded-full bg-surface-container-high border border-line-strong flex items-center justify-center text-on-surface shadow-modal"
             onClick={() => setChatOpen((o) => !o)}
             aria-label={chatOpen ? 'Fechar chat' : 'Abrir chat'}
           >
-            <span className="material-symbols-outlined">chat</span>
+            <Icon name="chat" />
             {!chatOpen && chatUnread > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold flex items-center justify-center">
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary text-micro font-bold flex items-center justify-center">
                 {chatUnread > 99 ? '99+' : chatUnread}
               </span>
             )}
@@ -832,40 +829,38 @@ export default function Room({
 
       {webLimitNotice && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm animate-fade-in"
           onClick={() => onDismissWebLimitNotice?.()}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="web-limit-modal-title"
-            className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-violet-400/35 bg-gradient-to-b from-violet-950/95 via-[#111318] to-[#111318] p-6 text-center shadow-2xl shadow-violet-950/50"
+            className="animate-pop-in flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-violet-400/35 bg-gradient-to-b from-violet-950/95 via-surface to-surface p-6 text-center shadow-modal shadow-violet-950/50"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-400/30 bg-violet-500/15">
-              <span className="material-symbols-outlined text-[28px] text-violet-300" aria-hidden>
-                devices
-              </span>
+              <Icon name="devices" size={28} className="text-violet-300" />
             </div>
             <div className="flex flex-col gap-2">
-              <h2 id="web-limit-modal-title" className="text-base font-bold text-white">
+              <h2 id="web-limit-modal-title" className="text-callout font-bold text-white">
                 Limite de espectadores no navegador
               </h2>
-              <p className="text-[13px] leading-relaxed text-violet-100/90">{webLimitNotice.message}</p>
+              <p className="text-body leading-relaxed text-violet-100/90">{webLimitNotice.message}</p>
             </div>
-            <div className="flex w-full flex-col gap-2.5 pt-1 sm:flex-row">
+            <div className="flex w-full flex-col gap-3 pt-1 sm:flex-row">
               <a
                 href={DESKTOP_APP_DOWNLOAD_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-violet-500 px-4 py-2.5 text-[13px] font-bold text-white shadow-lg shadow-violet-500/25 transition-colors hover:bg-violet-400"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-violet-500 px-4 py-3 text-body font-bold text-white shadow-float shadow-violet-500/25 transition-colors hover:bg-violet-400"
               >
                 Baixar App Desktop (Windows)
               </a>
               <button
                 type="button"
                 onClick={() => onDismissWebLimitNotice?.()}
-                className="cursor-pointer rounded-xl border border-white/15 px-4 py-2.5 text-[13px] font-medium text-white/80 transition-colors hover:bg-white/10"
+                className="cursor-pointer rounded-xl border border-white/15 px-4 py-3 text-body font-medium text-white/80 transition-colors hover:bg-white/10"
               >
                 Entendi
               </button>

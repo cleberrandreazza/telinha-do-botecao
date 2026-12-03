@@ -49,8 +49,8 @@ export default function BroadcasterSelfPip({
   const nativeSrc = nativeFrameUrl ?? fallbackUrl;
 
   const shellClass = embedded
-    ? 'pointer-events-auto w-full rounded-xl border border-[#333842] bg-[#0c0e13]/95 shadow-lg overflow-hidden shrink-0 mb-2'
-    : 'pointer-events-auto fixed bottom-24 right-3 z-[45] w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#333842] bg-[#0c0e13]/95 shadow-2xl backdrop-blur-md overflow-hidden';
+    ? 'pointer-events-auto w-full rounded-xl border border-line-strong bg-background/95 shadow-float overflow-hidden shrink-0 mb-2'
+    : 'pointer-events-auto fixed bottom-24 right-3 z-[45] w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-line-strong bg-background/95 shadow-modal backdrop-blur-md overflow-hidden';
 
   return (
     <div
@@ -69,7 +69,7 @@ export default function BroadcasterSelfPip({
               height={nativeFrame?.height || fallbackFrame?.height}
             />
           ) : (
-            <div className="flex h-full w-full items-center justify-center text-[11px] text-zinc-500">
+            <div className="flex h-full w-full items-center justify-center text-caption text-subtle">
               Aguardando captura…
             </div>
           )
@@ -82,13 +82,13 @@ export default function BroadcasterSelfPip({
             playsInline
           />
         )}
-        <span className="absolute left-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-400">
+        <span className="absolute left-2 top-2 rounded-lg bg-black/70 px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-emerald-400">
           ● SUA TELA
         </span>
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-2 top-2 rounded-md bg-black/70 px-2 py-0.5 text-[11px] text-on-surface hover:bg-black/90 cursor-pointer"
+          className="absolute right-2 top-2 rounded-lg bg-black/70 px-2 py-0.5 text-caption text-on-surface hover:bg-black/90 cursor-pointer"
         >
           Fechar
         </button>

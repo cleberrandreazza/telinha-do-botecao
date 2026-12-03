@@ -14,6 +14,8 @@ import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import DiscordAdminNotice from './DiscordAdminNotice';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
 
+import Icon from './ui/Icon';
+import IconButton from './ui/IconButton';
 /**
  * Intervalo mínimo entre dois envios. O servidor descarta silenciosamente
  * mensagens enviadas com menos de 500 ms de intervalo (e a janela desliza),
@@ -28,7 +30,7 @@ function PersonMark({ nickname, avatarUrl, self = false, large = false, initials
   initialsClassName: string;
   initialsStyle?: CSSProperties;
 }) {
-  const box = large ? 'w-7 h-7 rounded-full' : 'w-5 h-5 rounded-md';
+  const box = large ? 'w-7 h-7 rounded-full' : 'w-5 h-5 rounded-lg';
   return (
     <span className="inline-flex shrink-0">
       <AvatarFace
@@ -318,16 +320,16 @@ export default function ChatPanel({
 
   if (column && collapsed) {
     return (
-      <aside className="shrink-0 w-12 sm:w-14 h-full flex flex-col items-center border-l border-[#272a37] bg-[#111318]/95 backdrop-blur-xl min-h-0">
+      <aside className="shrink-0 w-12 sm:w-14 h-full flex flex-col items-center border-l border-line bg-surface/95 backdrop-blur-xl min-h-0">
         <button
           type="button"
           onClick={() => onCollapsedChange?.(false)}
           className="relative mt-3 mx-auto w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
           aria-label="Expandir chat"
         >
-          <span className="material-symbols-outlined text-[18px]">dock_to_left</span>
+          <Icon name="dock_to_left" size={18} />
           {chatUnread > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[9px] font-bold flex items-center justify-center">
+            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-micro font-bold flex items-center justify-center">
               {chatUnread > 99 ? '99+' : chatUnread}
             </span>
           )}
@@ -357,46 +359,33 @@ export default function ChatPanel({
   };
 
   const asideClass = column
-    ? 'relative shrink-0 w-[300px] sm:w-[320px] h-full border-l border-[#272a37] bg-[#111318]/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden'
-    : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-[320px] lg:shrink-0 lg:my-3 lg:mr-3 bg-[#111318]/95 backdrop-blur-2xl border border-[#272a37] rounded-2xl shadow-2xl flex flex-col min-h-0 overflow-hidden';
+    ? 'relative shrink-0 w-80 h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden animate-slide-in-right'
+    : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-80 lg:shrink-0 lg:my-3 lg:mr-3 bg-surface/95 backdrop-blur-2xl border border-line rounded-2xl shadow-modal flex flex-col min-h-0 overflow-hidden animate-slide-in-right';
 
   return (
     <aside className={asideClass}>
       {/* ── Topo ── */}
-      <div className="flex items-center justify-between px-3.5 py-3 border-b border-[#1f222e] shrink-0 gap-2 min-w-0">
+      <div className="h-panel-head flex items-center justify-between px-3 border-b border-line-soft shrink-0 gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span className="material-symbols-outlined text-[18px] text-primary shrink-0">forum</span>
-          <span className="font-label-md text-[11px] uppercase tracking-wider text-on-surface-variant truncate">
-            CHAT DA SALA
+          <Icon name="forum" size={16} className="text-primary" />
+          <span className="text-caption font-semibold uppercase tracking-wider text-on-surface-variant truncate">
+            Chat da sala
           </span>
         </div>
         {column ? (
-          <button
-            type="button"
-            onClick={() => onCollapsedChange?.(true)}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
-            aria-label="Recolher chat"
-          >
-            <span className="material-symbols-outlined text-[18px]">dock_to_right</span>
-          </button>
+          <IconButton icon="dock_to_right" label="Recolher chat" onClick={() => onCollapsedChange?.(true)} size="sm" />
         ) : (
-          <button
-            onClick={onClose}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-outline hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
-            aria-label="Fechar o chat"
-          >
-            <span className="material-symbols-outlined text-[18px]">close</span>
-          </button>
+          <IconButton icon="close" label="Fechar o chat" onClick={onClose} size="sm" />
         )}
       </div>
       {!dockChrome && discordAdminRestart && (
-        <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
+        <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <DiscordAdminNotice />
         </div>
       )}
       {!dockChrome && onNativeStream && (
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2 border-b border-[#1f222e] shrink-0">
-          <span className="text-[11px] leading-snug text-on-surface-variant">Transmissão nativa (beta)</span>
+        <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-line-soft shrink-0">
+          <span className="text-caption leading-snug text-on-surface-variant">Transmissão nativa (beta)</span>
           <button
             type="button"
             role="switch"
@@ -404,20 +393,20 @@ export default function ChatPanel({
             aria-label="Transmissão nativa (beta)"
             onClick={() => onNativeStream(!nativeStream)}
             className={`shrink-0 w-9 h-5 rounded-full transition-colors relative cursor-pointer ${
-              nativeStream ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
-            }`}
+ nativeStream ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
+ }`}
           >
             <span
-              className={`absolute top-0.5 w-4 h-4 rounded-full transition-all ${
-                nativeStream ? 'left-[18px] bg-on-primary' : 'left-0.5 bg-outline'
-              }`}
+              className={`absolute top-0.5 w-4 h-4 rounded-full transition ${
+ nativeStream ? 'left-[18px] bg-on-primary' : 'left-0.5 bg-outline'
+ }`}
             />
           </button>
         </div>
       )}
       {!dockChrome && onHideDiscordActivity && (
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2 border-b border-[#1f222e] shrink-0">
-          <span className="text-[11px] leading-snug text-on-surface-variant">Ocultar atividade no Discord</span>
+        <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-line-soft shrink-0">
+          <span className="text-caption leading-snug text-on-surface-variant">Ocultar atividade no Discord</span>
           <button
             type="button"
             role="switch"
@@ -425,48 +414,48 @@ export default function ChatPanel({
             aria-label="Ocultar atividade no Discord"
             onClick={() => onHideDiscordActivity(!hideDiscordActivity)}
             className={`shrink-0 w-9 h-5 rounded-full transition-colors relative cursor-pointer ${
-              hideDiscordActivity ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
-            }`}
+ hideDiscordActivity ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
+ }`}
           >
             <span
-              className={`absolute top-0.5 w-4 h-4 rounded-full transition-all ${
-                hideDiscordActivity ? 'left-[18px] bg-on-primary' : 'left-0.5 bg-outline'
-              }`}
+              className={`absolute top-0.5 w-4 h-4 rounded-full transition ${
+ hideDiscordActivity ? 'left-[18px] bg-on-primary' : 'left-0.5 bg-outline'
+ }`}
             />
           </button>
         </div>
       )}
       {!dockChrome && showDesktopCta && (
-        <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
+        <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <DesktopDownloadCapsule fullWidth showHint={false} />
         </div>
       )}
       {!dockChrome && showDesktopStabilityHint && (
-        <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
+        <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <DesktopViewerHint onDismiss={() => onDismissDesktopHint?.()} />
         </div>
       )}
 
       {!dockChrome && (onStartSharing || onStopSharing) && (
-        <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
+        <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <button
             type="button"
             onClick={isSharing ? onStopSharing : onStartSharing}
             disabled={!isSharing && !canShare}
-            className={`w-full px-3 py-2 rounded-xl font-semibold shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 ${
-              isSharing
-                ? 'bg-error-container/30 hover:bg-error-container/50 text-error border border-error/30'
-                : 'bg-primary-container hover:bg-secondary-container text-on-primary-container shadow-primary-container/20'
-            }`}
+            className={`w-full px-3 py-2 rounded-xl font-semibold shadow-float transition flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 ${
+ isSharing
+ ? 'bg-error-container/30 hover:bg-error-container/50 text-error border border-error/30'
+ : 'bg-primary-container hover:bg-secondary-container text-on-primary-container shadow-primary-container/20'
+ }`}
           >
-            <span className="material-symbols-outlined text-[19px]">{isSharing ? 'stop_screen_share' : 'screen_share'}</span>
-            <span className="font-label-lg text-[13px]">{isSharing ? 'Cancelar transmissão' : 'Compartilhar Tela'}</span>
+            <Icon name={isSharing ? 'stop_screen_share' : 'screen_share'} size={19} />
+            <span className="font-label-lg text-body">{isSharing ? 'Cancelar transmissão' : 'Compartilhar Tela'}</span>
           </button>
         </div>
       )}
 
       {!column && !hideRoomCode && (
-        <div className="px-3.5 py-2 border-b border-[#1f222e] shrink-0">
+        <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <RoomCodeCopyButton roomCode={roomCode} showHint={false} />
         </div>
       )}
@@ -480,13 +469,13 @@ export default function ChatPanel({
         aria-relevant="additions"
         aria-label="Mensagens da sala"
         tabIndex={0}
-        className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-2.5 focus:outline-none focus-visible:border-primary/40"
+        className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-3 focus:outline-none focus-visible:border-primary/40"
       >
         {messages.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-center gap-1.5 py-8 select-none">
-            <span className="material-symbols-outlined text-[34px] text-outline/40">chat_bubble</span>
-            <span className="text-[13px] font-medium text-on-surface-variant">Nenhuma mensagem ainda</span>
-            <span className="text-[11px] text-outline">Manda a primeira!</span>
+          <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 py-8 select-none">
+            <Icon name="chat_bubble" size={34} className="text-outline/40" />
+            <span className="text-body font-medium text-on-surface-variant">Nenhuma mensagem ainda</span>
+            <span className="text-caption text-outline">Manda a primeira!</span>
           </div>
         ) : (
           messages.map((message) => {
@@ -501,7 +490,7 @@ export default function ChatPanel({
             const color = colorFromString(nickname);
             if (message.notice === 'join' || message.notice === 'leave') {
               return (
-                <p key={message.id} className="py-1 text-center text-[11px] leading-snug text-outline">
+                <p key={message.id} className="py-1 text-center text-caption leading-snug text-outline">
                   {message.text}
                 </p>
               );
@@ -510,8 +499,8 @@ export default function ChatPanel({
               <div
                 key={message.id}
                 className={`flex w-full gap-2 items-start ${
-                  isMine ? 'justify-end' : 'justify-start'
-                } ${message.failed ? 'opacity-60' : ''}`}
+ isMine ? 'justify-end' : 'justify-start'
+ } ${message.failed ? 'opacity-60' : ''}`}
               >
                 {!isMine ? (
                   <PersonMark
@@ -527,45 +516,35 @@ export default function ChatPanel({
                 ) : null}
                 <div className="min-w-0 max-w-[82%]">
                   <div
-                    className={`rounded-xl px-2.5 py-2 border ${
-                      isMine
-                        ? 'bg-primary/[0.07] border-primary/25'
-                        : 'bg-surface-container/50 border-[#1f222e]'
-                    }`}
+                    className={`rounded-xl px-3 py-2 border ${
+ isMine
+ ? 'bg-primary/[0.07] border-primary/25'
+ : 'bg-surface-container/50 border-line-soft'
+ }`}
                   >
                     <div className={`flex items-center gap-2 mb-0.5 ${isMine ? 'justify-end' : ''}`}>
                       {isMine ? (
                         <>
                           {message.pending && (
-                            <span
-                              className="material-symbols-outlined text-[12px] text-outline shrink-0"
-                              aria-label="Enviando"
-                            >
-                              schedule
-                            </span>
+                            <Icon name="schedule" size={12} className="text-outline shrink-0" aria-label="Enviando" />
                           )}
-                          <span className="text-[10px] font-label-mono text-outline shrink-0">
+                          <span className="text-micro font-label-mono text-outline shrink-0">
                             {formatChatTime(message.ts)}
                           </span>
-                          <span className="text-[12px] font-semibold truncate text-primary">
+                          <span className="text-label font-semibold truncate text-primary">
                             {nickname}
                           </span>
                         </>
                       ) : (
                         <>
-                          <span className="text-[12px] font-semibold truncate text-on-surface">
+                          <span className="text-label font-semibold truncate text-on-surface">
                             {nickname}
                           </span>
-                          <span className="text-[10px] font-label-mono text-outline shrink-0">
+                          <span className="text-micro font-label-mono text-outline shrink-0">
                             {formatChatTime(message.ts)}
                           </span>
                           {message.pending && (
-                            <span
-                              className="material-symbols-outlined text-[12px] text-outline shrink-0"
-                              aria-label="Enviando"
-                            >
-                              schedule
-                            </span>
+                            <Icon name="schedule" size={12} className="text-outline shrink-0" aria-label="Enviando" />
                           )}
                         </>
                       )}
@@ -582,7 +561,7 @@ export default function ChatPanel({
                   {message.failed && onRetry && (
                     <button
                       onClick={() => onRetry(message)}
-                      className="mt-1 text-[11px] text-error hover:underline cursor-pointer"
+                      className="mt-1 text-caption text-error hover:underline cursor-pointer"
                     >
                       Tentar de novo
                     </button>
@@ -611,14 +590,14 @@ export default function ChatPanel({
       {showNewMessages && messages.length > 0 && (
         <button
           onClick={scrollToBottom}
-          className="absolute bottom-[136px] right-4 rounded-full bg-primary text-on-primary text-[11px] px-3 py-1.5 shadow-glow z-10 cursor-pointer"
+          className="absolute bottom-[136px] right-4 rounded-full bg-primary text-on-primary text-caption px-3 py-2 shadow-glow z-10 cursor-pointer"
         >
           Novas mensagens ↓
         </button>
       )}
 
       {/* ── Rodapé: prévia + campo + envio ── */}
-      <div className="border-t border-[#1f222e] p-3 shrink-0">
+      <div className="border-t border-line-soft p-3 shrink-0">
         {broadcasterPip?.open ? (
           <BroadcasterSelfPip
             embedded
@@ -663,7 +642,7 @@ export default function ChatPanel({
               if (file) sendFileAttachment(file);
             }}
           />
-          <div className="relative flex flex-1 min-w-0 min-h-[44px] items-center gap-3 px-3.5 py-2.5 rounded-xl border border-[#1f222e] bg-surface-container/70 focus-within:border-primary/50 transition-colors">
+          <div className="relative flex flex-1 min-w-0 min-h-[44px] items-center gap-3 px-3 py-3 rounded-xl border border-line-soft bg-surface-container/70 focus-within:border-primary/50 transition-colors">
             {gifPickerOpen ? (
               <ChatGifPicker
                 busy={attachBusy || cooldown}
@@ -678,7 +657,7 @@ export default function ChatPanel({
             <div ref={attachMenuRef} className="relative flex shrink-0">
               {attachMenuOpen ? (
                 <div
-                  className="absolute left-0 bottom-full mb-2 w-[min(100vw-2rem,15rem)] rounded-2xl border border-[#272a37] bg-[#18191c] shadow-2xl py-2 z-50"
+                  className="absolute left-0 bottom-full mb-2 w-[min(100vw-2rem,15rem)] rounded-2xl border border-line bg-surface-container-low shadow-modal py-2 z-50"
                   role="menu"
                   aria-label="Anexos"
                 >
@@ -690,9 +669,9 @@ export default function ChatPanel({
                       setAttachMenuOpen(false);
                       imageInputRef.current?.click();
                     }}
-                    className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left text-[13px] text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
-                    <span className="material-symbols-outlined text-[20px] text-on-surface-variant">image</span>
+                    <Icon name="image" size={20} className="text-on-surface-variant" />
                     Enviar foto
                   </button>
                   <button
@@ -703,9 +682,9 @@ export default function ChatPanel({
                       setAttachMenuOpen(false);
                       setGifPickerOpen(true);
                     }}
-                    className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left text-[13px] text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
-                    <span className="material-symbols-outlined text-[20px] text-on-surface-variant">gif_box</span>
+                    <Icon name="gif_box" size={20} className="text-on-surface-variant" />
                     Enviar GIF
                   </button>
                   <button
@@ -716,9 +695,9 @@ export default function ChatPanel({
                       setAttachMenuOpen(false);
                       fileInputRef.current?.click();
                     }}
-                    className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left text-[13px] text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    className="w-full flex items-center gap-3 px-3 py-3 text-left text-body text-on-surface hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
-                    <span className="material-symbols-outlined text-[20px] text-on-surface-variant">upload_file</span>
+                    <Icon name="upload_file" size={20} className="text-on-surface-variant" />
                     Enviar arquivo
                   </button>
                 </div>
@@ -734,12 +713,12 @@ export default function ChatPanel({
                 aria-expanded={attachMenuOpen}
                 aria-haspopup="menu"
                 className={`w-8 h-8 flex items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-transparent border-0 ${
-                  attachMenuOpen
-                    ? 'text-primary'
-                    : 'text-outline hover:text-on-surface hover:bg-white/[0.05]'
-                }`}
+ attachMenuOpen
+ ? 'text-primary'
+ : 'text-outline hover:text-on-surface hover:bg-white/[0.05]'
+ }`}
               >
-                <span className="material-symbols-outlined text-[22px]">add</span>
+                <Icon name="add" size={22} />
               </button>
             </div>
             <textarea
@@ -752,7 +731,7 @@ export default function ChatPanel({
               rows={1}
               placeholder="Manda uma mensagem..."
               aria-label="Mensagem"
-              className="block flex-1 min-w-0 min-h-0 resize-none overflow-y-auto max-h-32 bg-transparent border-0 py-0 leading-6 text-sm text-on-surface placeholder:text-outline focus:outline-none"
+              className="block flex-1 min-w-0 min-h-0 resize-none overflow-y-auto max-h-32 bg-transparent border-0 py-0 leading-6 text-body text-on-surface placeholder:text-outline focus:outline-none"
             />
             <button
               onClick={submit}
@@ -760,30 +739,30 @@ export default function ChatPanel({
               aria-label="Enviar mensagem"
               className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center bg-transparent text-primary hover:bg-primary/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer border-0"
             >
-              <span className="material-symbols-outlined text-[18px]">send</span>
+              <Icon name="send" size={18} />
             </button>
           </div>
         </div>
         {showCounter && (
-          <div className="flex justify-end mt-1.5">
+          <div className="flex justify-end mt-2">
             <span
-              className={`text-[10px] font-label-mono shrink-0 ${
-                remaining <= 50 ? 'text-error' : 'text-outline'
-              }`}
+              className={`text-micro font-label-mono shrink-0 ${
+ remaining <= 50 ? 'text-error' : 'text-outline'
+ }`}
             >
               {remaining}
             </span>
           </div>
         )}
         {attachError ? (
-          <p className="text-[10px] text-error mt-1">{attachError}</p>
+          <p className="text-micro text-error mt-1">{attachError}</p>
         ) : null}
       </div>
 
       {lightboxSrc
         ? createPortal(
             <div
-              className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+              className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 animate-fade-in"
               onClick={() => setLightboxSrc(null)}
               role="dialog"
               aria-label="Visualização da imagem"
@@ -794,7 +773,7 @@ export default function ChatPanel({
                 onClick={() => setLightboxSrc(null)}
                 aria-label="Fechar"
               >
-                <span className="material-symbols-outlined text-[20px]">close</span>
+                <Icon name="close" size={20} />
               </button>
               <img
                 src={lightboxSrc}

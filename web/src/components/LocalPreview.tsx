@@ -124,14 +124,14 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
           }}
         />
         {/* Selo do preview e, logo abaixo, a configuração escolhida. */}
-        <div className="absolute top-2 left-2 z-10 flex flex-col items-start gap-1.5 pointer-events-none">
-          <div className="h-6 px-2 rounded-lg bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-1.5">
+        <div className="absolute top-2 left-2 z-10 flex flex-col items-start gap-2 pointer-events-none">
+          <div className="h-6 px-2 rounded-lg bg-black/70 backdrop-blur-md border border-white/10 flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-red-500 motion-safe:animate-pulse shrink-0" />
-            <span className="text-[12px] font-body text-on-surface font-medium leading-none truncate max-w-[140px]">Sua transmissão</span>
+            <span className="text-label font-body text-on-surface font-medium leading-none truncate max-w-[140px]">Sua transmissão</span>
           </div>
           {configLabel && (
             <div className="h-6 px-2 rounded-lg bg-black/70 backdrop-blur-md border border-white/10 flex items-center">
-              <span className="text-[12px] font-label-mono text-on-surface font-medium leading-none">{configLabel}</span>
+              <span className="text-label font-label-mono text-on-surface font-medium leading-none">{configLabel}</span>
             </div>
           )}
         </div>

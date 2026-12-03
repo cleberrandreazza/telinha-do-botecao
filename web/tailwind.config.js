@@ -78,6 +78,15 @@ export default {
         'outline': '#86948a',
         'outline-variant': '#3c4a42',
 
+        // ── Papéis (use estes nos componentes) ──
+        'line': '#272a37',          // borda padrão de painel, cartão e campo
+        'line-soft': '#1f222e',     // divisória entre linhas/seções
+        'line-strong': '#333842',   // borda no hover
+        'subtle': '#94a3b8',        // texto de apoio legível (7:1 no fundo escuro)
+        'placeholder': '#64748b',   // só placeholder
+        'primary-container-hover': '#34d399', // hover do botão principal (texto escuro)
+        'live': '#e11d48',          // AO VIVO (texto branco 4,7:1)
+
         // Legacy Home screen surface tokens
         'surface-base': '#0c0e13',
         'surface-lowest': '#0a0c10',
@@ -103,11 +112,50 @@ export default {
         'space-xl': '1.5rem',
         'gutter': '0.75rem',
         'margin': '1rem',
+        // Altura fixa dos cabeçalhos de painel (lista, chat, modais): linhas alinhadas.
+        'panel-head': '3.5rem',
       },
+      /* ── Tipografia: 8 tamanhos com nome (substituem text-[Npx]) ── */
+      fontSize: {
+        micro: ['10px', '14px'],    // selos, contadores
+        caption: ['11px', '14px'],  // legendas, rótulos em caixa alta, horários
+        label: ['12px', '16px'],    // rótulos de controle, botões pequenos
+        body: ['13px', '18px'],     // texto padrão
+        callout: ['15px', '20px'],  // mensagens do chat, campos grandes
+        title: ['17px', '22px'],    // título de painel/estado
+        'title-lg': ['22px', '28px'],
+        hero: ['32px', '38px'],     // título da Home
+      },
+      /* ── Duas sombras: só para o que flutua ── */
       boxShadow: {
-        glow: '0 0 35px -8px rgba(16, 185, 129, 0.25)',
-        'card-glow': '0 20px 40px -15px rgba(0, 0, 0, 0.7), 0 0 1px 1px rgba(255, 255, 255, 0.05)',
-        'pill': '0 8px 32px -4px rgba(0, 0, 0, 0.6)',
+        float: '0 8px 24px -6px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.04)',
+        modal: '0 24px 60px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05)',
+        // Aliases antigos apontam para as duas sombras do sistema.
+        glow: '0 8px 24px -6px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.04)',
+        'card-glow': '0 24px 60px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05)',
+        pill: '0 8px 24px -6px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.04)',
+      },
+      /* ── Movimento: três durações e uma curva ── */
+      transitionDuration: {
+        DEFAULT: '120ms', // toda transição sem duração explícita
+        quick: '120ms',   // hover, press
+        fast: '200ms',    // fechar, sumir
+        medium: '320ms',  // abrir painel/modal
+      },
+      transitionTimingFunction: {
+        DEFAULT: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+        out: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+        in: 'cubic-bezier(0.4, 0, 1, 1)',
+      },
+      keyframes: {
+        'fade-in': { from: { opacity: '0' }, to: { opacity: '1' } },
+        'pop-in': { from: { opacity: '0', transform: 'scale(0.98) translateY(4px)' }, to: { opacity: '1', transform: 'none' } },
+        'slide-in-right': { from: { opacity: '0', transform: 'translateX(16px)' }, to: { opacity: '1', transform: 'none' } },
+      },
+      animation: {
+        'fade-in': 'fade-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
+        'pop-in': 'pop-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
+        'slide-in-right': 'slide-in-right 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
       },
     },
   },

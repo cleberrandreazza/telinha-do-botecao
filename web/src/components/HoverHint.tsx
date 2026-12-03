@@ -149,38 +149,38 @@ export function HoverHint({
               zIndex: 400,
               visibility: place ? 'visible' : 'hidden',
             }}
-            className="w-max min-w-0 max-w-[min(280px,calc(100vw-1rem))] rounded-xl border border-[#272a37] bg-[#18191c]/98 px-3 py-2 shadow-2xl backdrop-blur-xl"
+            className="w-max min-w-0 max-w-[min(280px,calc(100vw-1rem))] rounded-xl border border-line bg-surface-container-low/98 px-3 py-2 shadow-modal backdrop-blur-xl"
             onMouseEnter={show}
             onMouseLeave={hide}
           >
             <span
               className={`pointer-events-none absolute block h-0 w-0 -translate-x-1/2 border-x-[7px] border-x-transparent ${
-                arrowOnTop
-                  ? '-top-[7px] border-b-[7px] border-b-[#272a37]'
-                  : '-bottom-[7px] border-t-[7px] border-t-[#272a37]'
-              }`}
+ arrowOnTop
+ ? '-top-[7px] border-b-[7px] border-b-line'
+ : '-bottom-[7px] border-t-[7px] border-t-line'
+ }`}
               style={{ left: place?.arrow ?? '50%' }}
               aria-hidden
             />
             <span
               className={`pointer-events-none absolute block h-0 w-0 -translate-x-1/2 border-x-[6px] border-x-transparent ${
-                arrowOnTop
-                  ? '-top-[6px] border-b-[6px] border-b-[#18191c]'
-                  : '-bottom-[6px] border-t-[6px] border-t-[#18191c]'
-              }`}
+ arrowOnTop
+ ? '-top-[6px] border-b-[6px] border-b-surface-container-low'
+ : '-bottom-[6px] border-t-[6px] border-t-surface-container-low'
+ }`}
               style={{ left: place?.arrow ?? '50%' }}
               aria-hidden
             />
             {content ?? (
               <>
                 {heading ? (
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">{heading}</p>
+                  <p className="text-micro font-semibold uppercase tracking-wider text-on-surface-variant">{heading}</p>
                 ) : null}
                 {body ? (
-                  <p className={`text-[11px] text-on-surface-variant ${heading ? 'mt-1' : ''}`}>{body}</p>
+                  <p className={`text-caption text-on-surface-variant ${heading ? 'mt-1' : ''}`}>{body}</p>
                 ) : null}
                 {!heading && !body && hint ? (
-                  <p className="text-[11px] leading-snug text-on-surface">{hint}</p>
+                  <p className="text-caption leading-snug text-on-surface">{hint}</p>
                 ) : null}
               </>
             )}

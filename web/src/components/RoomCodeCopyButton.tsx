@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { HoverHint } from './HoverHint';
 
+import Icon from './ui/Icon';
 interface RoomCodeCopyButtonProps {
   roomCode: string;
   className?: string;
@@ -37,7 +38,7 @@ export default function RoomCodeCopyButton({
           className={`w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high border border-outline-variant/20 cursor-pointer ${className}`}
           aria-label={`Copiar código da sala ${roomCode}`}
         >
-          <span className="material-symbols-outlined text-[18px]">{copied ? 'check' : 'content_copy'}</span>
+          <Icon name={copied ? 'check' : 'content_copy'} size={18} />
         </button>
       </HoverHint>
     );
@@ -48,12 +49,10 @@ export default function RoomCodeCopyButton({
       <button
         type="button"
         onClick={handleCopy}
-        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface-container/60 hover:bg-surface-container-high/60 border border-outline-variant/20 transition-colors group/code min-w-0 cursor-pointer ${className}`}
+        className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg bg-surface-container/60 hover:bg-surface-container-high/60 border border-outline-variant/20 transition-colors group/code min-w-0 cursor-pointer ${className}`}
       >
-        <span className="material-symbols-outlined text-[14px] text-outline group-hover/code:text-primary transition-colors shrink-0">
-          {copied ? 'check' : 'content_copy'}
-        </span>
-        <span className="font-body text-[11px] text-on-surface-variant font-semibold tracking-wider truncate">
+        <Icon name={copied ? 'check' : 'content_copy'} size={14} className="text-outline group-hover/code:text-primary transition-colors shrink-0" />
+        <span className="font-body text-caption text-on-surface-variant font-semibold tracking-wider truncate">
           {roomCode}
         </span>
       </button>

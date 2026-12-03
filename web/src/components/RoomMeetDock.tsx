@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
-import { Activity } from 'lucide-react';
 import type { PeerInfo } from '../lib/types';
 import AvatarFace from './AvatarFace';
 import { HoverHint } from './HoverHint';
 
+import Icon from './ui/Icon';
 interface RoomMeetDockProps {
   isSharing: boolean;
   canShare: boolean;
@@ -35,13 +35,26 @@ interface RoomMeetDockProps {
   streamSharerNickname?: string;
 }
 
+type DockVariant = 'default' | 'active' | 'off' | 'danger';
+
+/** Classes por variante — mesmas regras de ui/IconButton (sair é o único vermelho cheio). */
+const DOCK_VARIANT: Record<DockVariant, string> = {
+  default: 'bg-surface-container-high border-line-strong text-on-surface hover:bg-surface-container-highest',
+  active: 'bg-primary-container border-primary-container text-on-primary hover:bg-primary-container-hover',
+  off: 'bg-red-500/15 border-red-400/30 text-red-300 hover:bg-red-500/25',
+  danger: 'bg-red-600 border-red-600 text-white hover:bg-red-500',
+};
+
+export const DOCK_BUTTON_CLASS =
+  'relative w-11 h-11 rounded-full border flex items-center justify-center shrink-0 ' +
+  'transition-[background-color,color,border-color,transform] duration-quick ease-out active:scale-[0.94] ' +
+  'disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100';
+
 function DockButton({
   icon,
   label,
   onClick,
-  active,
-  danger,
-  highlight,
+  variant = 'default',
   disabled,
   hint,
   children,
@@ -49,21 +62,11 @@ function DockButton({
   icon?: string;
   label: string;
   onClick: () => void;
-  active?: boolean;
-  danger?: boolean;
-  highlight?: 'emerald' | 'red';
+  variant?: DockVariant;
   disabled?: boolean;
   hint?: string;
   children?: ReactNode;
 }) {
-  const highlightClass =
-    highlight === 'emerald'
-      ? 'bg-[#10B981] hover:bg-[#059669] text-white border-[#10B981]'
-      : highlight === 'red'
-        ? 'bg-red-600 hover:bg-red-700 text-white border-red-500'
-        : active
-          ? 'bg-surface-container-high border-outline-variant/40 text-primary'
-          : 'bg-[#272B33] border-[#333842] text-on-surface hover:bg-[#323844]';
   const hintText = hint ?? label;
   return (
     <HoverHint hint={hintText} className="shrink-0" hideHint={!hintText}>
@@ -72,12 +75,10 @@ function DockButton({
         onClick={onClick}
         disabled={disabled}
         aria-label={label}
-        className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border shadow-lg flex items-center justify-center transition-colors focus-visible:ring-2 focus-visible:ring-primary/60 disabled:cursor-not-allowed disabled:opacity-40 ${highlightClass} ${
-          disabled ? '' : 'cursor-pointer'
-        }`}
+        className={`${DOCK_BUTTON_CLASS} ${DOCK_VARIANT[variant]} ${disabled ? '' : 'cursor-pointer'}`}
       >
         {children}
-        {icon && <span className="material-symbols-outlined text-[22px]">{icon}</span>}
+        {icon && <Icon name={icon} size={20} />}
       </button>
     </HoverHint>
   );
@@ -113,7 +114,7 @@ export default function RoomMeetDock({
 }: RoomMeetDockProps) {
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-center px-3">
-      <div className="pointer-events-auto flex items-center gap-2 overflow-visible sm:gap-2.5 px-2 py-2 rounded-full bg-[#111318]/80 backdrop-blur-xl border border-[#272a37] shadow-2xl">
+      <div className="pointer-events-auto flex items-center gap-2 overflow-visible p-2 rounded-full bg-surface/80 backdrop-blur-xl border border-line shadow-float">
         {isSharing ? (
           <>
             {streamAudienceViewers && (
@@ -135,7 +136,7 @@ export default function RoomMeetDock({
                 icon="picture_in_picture_alt"
                 label="Prévia da minha transmissão"
                 onClick={onToggleSelfPip}
-                active={selfPipOpen}
+                variant={selfPipOpen ? 'active' : 'default'}
                 hint="Prévia da minha transmissão"
               />
             )}
@@ -143,7 +144,7 @@ export default function RoomMeetDock({
               icon="stop_screen_share"
               label="Parar minha transmissão"
               onClick={onStopSharing}
-              highlight="red"
+              variant="off"
             />
           </>
         ) : (
@@ -179,6 +180,7 @@ export default function RoomMeetDock({
                   : 'Mutar microfone'
             }
             onClick={onToggleMic}
+            variant={micMuted && !pttEnabled ? 'off' : 'default'}
           />
         )}
 
@@ -187,7 +189,7 @@ export default function RoomMeetDock({
             icon={camOn ? 'videocam' : 'videocam_off'}
             label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
             onClick={onToggleCam}
-            active={camOn}
+            variant={camOn ? 'active' : 'default'}
           />
         )}
 
@@ -195,14 +197,14 @@ export default function RoomMeetDock({
           icon={appAudioMuted ? 'volume_off' : 'volume_up'}
           label={appAudioMuted ? 'Desmutar todo o áudio recebido' : 'Mutar todo o áudio recebido'}
           onClick={onToggleAppAudioMute}
-          active={appAudioMuted}
+          variant={appAudioMuted ? 'off' : 'default'}
         />
 
         <DockButton
           icon={roomFullscreen ? 'fullscreen_exit' : 'fullscreen'}
           label={roomFullscreen ? 'Sair da tela cheia da sala' : 'Tela cheia da sala'}
           onClick={onToggleRoomFullscreen}
-          active={roomFullscreen}
+          variant={roomFullscreen ? 'active' : 'default'}
         />
 
         {showDiagnostics && onToggleDiagnostics && (
@@ -210,9 +212,9 @@ export default function RoomMeetDock({
             label={diagnosticsLabel}
             hint={diagnosticsLabel}
             onClick={onToggleDiagnostics}
-            active={diagnosticsOpen}
+            variant={diagnosticsOpen ? 'active' : 'default'}
           >
-            <Activity className="w-[22px] h-[22px]" strokeWidth={2} aria-hidden />
+            <Icon name="activity" size={20} />
           </DockButton>
         )}
 
@@ -220,7 +222,7 @@ export default function RoomMeetDock({
           <DockButton icon="settings" label="Configurações" onClick={onOpenSettings} />
         )}
 
-        <DockButton icon="logout" label="Sair da sala" onClick={onLeaveRoom} highlight="red" />
+        <DockButton icon="logout" label="Sair da sala" onClick={onLeaveRoom} variant="danger" />
       </div>
     </div>
   );
@@ -244,17 +246,17 @@ function DockStreamAudience({
       content={
         count > 0 ? (
           <>
-            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
+            <p className="mb-2 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">
               Assistindo ({count})
             </p>
-            <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+            <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
               {viewers.map((viewer) => (
-                <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-xs text-on-surface">
+                <li key={viewer.id} className="flex min-w-0 items-center gap-2 text-label text-on-surface">
                   <AvatarFace
                     nickname={viewer.nickname}
                     avatarUrl={viewer.avatarUrl}
                     className="h-6 w-6 shrink-0 rounded-full"
-                    initialsClassName="text-[9px] font-bold"
+                    initialsClassName="text-micro font-bold"
                   />
                   <span className="min-w-0 truncate">{viewer.nickname}</span>
                 </li>
@@ -266,13 +268,11 @@ function DockStreamAudience({
     >
       <button
         type="button"
-        className="relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#333842] bg-[#272B33] text-on-surface shadow-lg transition-colors hover:bg-[#323844] focus-visible:ring-2 focus-visible:ring-primary/60 sm:h-12 sm:w-12"
+        className={`${DOCK_BUTTON_CLASS} ${DOCK_VARIANT.default} cursor-pointer`}
         aria-label={`${count} ${count === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} a sua transmissão`}
       >
-        <span className="material-symbols-outlined text-[22px]" aria-hidden>
-          visibility
-        </span>
-        <span className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border border-[#111318] bg-primary px-1 text-[10px] font-bold leading-none text-on-primary">
+        <Icon name="visibility" size={20} />
+        <span className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border border-surface bg-primary px-1 text-micro font-bold leading-none text-on-primary">
           {count > 99 ? '99+' : count}
         </span>
       </button>

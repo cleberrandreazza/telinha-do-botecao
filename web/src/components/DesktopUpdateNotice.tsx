@@ -1,4 +1,5 @@
-interface DesktopUpdateNoticeProps {
+
+import Icon from './ui/Icon';interface DesktopUpdateNoticeProps {
   currentVersion: string;
   version: string | null;
   installing: boolean;
@@ -21,17 +22,17 @@ export default function DesktopUpdateNotice({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0c0e13]/95 px-4"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-background/95 px-4 animate-fade-in"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="desktop-update-title"
     >
-      <div className="w-full max-w-md rounded-2xl border border-primary/40 bg-[#12151c] p-6 text-on-surface shadow-[0_16px_48px_rgba(0,0,0,0.45)]">
+      <div className="animate-pop-in w-full max-w-md rounded-2xl border border-primary/40 bg-surface-container-low p-6 text-on-surface shadow-modal">
         <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-primary text-[22px] leading-none" aria-hidden="true">system_update</span>
-          <h2 id="desktop-update-title" className="text-[18px] font-semibold">Atualização obrigatória</h2>
+          <Icon name="system_update" size={22} className="text-primary" />
+          <h2 id="desktop-update-title" className="text-title font-semibold">Atualização obrigatória</h2>
         </div>
-        <p className="mt-3 text-[14px] leading-relaxed text-on-surface-variant">
+        <p className="mt-3 text-body leading-relaxed text-on-surface-variant">
           Este aplicativo está na versão {currentVersion}. Para continuar, ele vai instalar a {next} e abrir de novo.
         </p>
         {installing && (
@@ -42,21 +43,21 @@ export default function DesktopUpdateNotice({
                 style={{ width: percent === null ? '40%' : `${percent}%` }}
               />
             </div>
-            <p className="mt-2 text-[12px] text-on-surface-variant">
+            <p className="mt-2 text-label text-on-surface-variant">
               {percent === null ? 'Baixando…' : `Baixando ${percent}%`}
             </p>
           </div>
         )}
         {!installing && !error && (
-          <p className="mt-4 text-[13px] text-on-surface-variant">Preparando a atualização…</p>
+          <p className="mt-4 text-body text-on-surface-variant">Preparando a atualização…</p>
         )}
         {error && (
           <div className="mt-4 flex flex-col items-start gap-3">
-            <p className="text-[13px] leading-snug text-amber-200">{error}</p>
+            <p className="text-body leading-snug text-amber-200">{error}</p>
             <button
               type="button"
               onClick={onRetry}
-              className="h-9 rounded-full bg-primary px-4 text-[13px] font-semibold text-on-primary cursor-pointer"
+              className="h-9 rounded-full bg-primary px-4 text-body font-semibold text-on-primary cursor-pointer"
             >
               Tentar novamente
             </button>

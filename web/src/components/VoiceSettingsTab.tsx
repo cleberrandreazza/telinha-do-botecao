@@ -11,6 +11,7 @@ import { globalShortcutForPttCode } from '../lib/globalPtt';
 import { isTauriDesktop } from '../lib/utils';
 import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
 
+import Icon from './ui/Icon';
 interface VoiceSettingsTabProps {
   settings: VoiceSettings;
   onChange: (next: VoiceSettings) => void;
@@ -30,10 +31,10 @@ function PercentSlider({
   const gain = max === 200 ? voicePercentToGain(value) : value / max;
   const trackMax = max === 200 ? 2 : 1;
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-2">
       <div className="flex justify-between items-center">
-        <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">{label}</span>
-        <span className="text-[11px] font-label-mono text-on-surface-variant">
+        <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">{label}</span>
+        <span className="text-caption font-label-mono text-on-surface-variant">
           {max === 1000 ? `${value} ms` : `${value}%`}
         </span>
       </div>
@@ -99,28 +100,26 @@ function DevicePicker({
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative flex flex-col gap-1.5 min-w-0">
-      <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">{label}</span>
+    <div ref={rootRef} className="relative flex flex-col gap-2 min-w-0">
+      <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">{label}</span>
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="w-full flex items-center justify-between gap-2 bg-surface-container border border-surface-container-high hover:border-outline-variant focus:border-primary rounded-xl px-3.5 py-2.5 text-sm text-on-surface transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary/30"
+        className="w-full flex items-center justify-between gap-2 bg-surface-container border border-surface-container-high hover:border-outline-variant focus:border-primary rounded-xl px-3 py-3 text-body text-on-surface transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary/30"
       >
         <span className="truncate text-left">{deviceLabel(deviceId, devices)}</span>
-        <span
-          className={`material-symbols-outlined text-[20px] text-on-surface-variant shrink-0 transition-transform ${
-            open ? 'rotate-180' : ''
-          }`}
-        >
-          expand_more
-        </span>
+        <Icon
+          name="expand_more"
+          size={20}
+          className={`text-on-surface-variant transition-transform duration-fast ease-out ${open ? 'rotate-180' : ''}`}
+        />
       </button>
       {open && (
         <ul
           role="listbox"
-          className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-56 overflow-y-auto rounded-xl bg-[#111318] border border-[#272a37] shadow-2xl p-1 flex flex-col gap-0.5"
+          className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 max-h-56 overflow-y-auto rounded-xl bg-surface border border-line shadow-modal p-1 flex flex-col gap-0.5"
         >
           {options.map((opt) => {
             const active = opt.id === deviceId;
@@ -132,15 +131,15 @@ function DevicePicker({
                     onChange(opt.id);
                     setOpen(false);
                   }}
-                  className={`w-full px-3 py-2 rounded-lg text-left text-sm flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-primary/15 text-primary font-medium'
-                      : 'text-on-surface hover:bg-surface-container-high'
-                  }`}
+                  className={`w-full px-3 py-2 rounded-lg text-left text-body flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+ active
+ ? 'bg-primary/15 text-primary font-medium'
+ : 'text-on-surface hover:bg-surface-container-high'
+ }`}
                 >
                   <span className="truncate">{opt.name}</span>
                   {active && (
-                    <span className="material-symbols-outlined text-[18px] shrink-0">check</span>
+                    <Icon name="check" size={18} className="shrink-0" />
                   )}
                 </button>
               </li>
@@ -163,18 +162,18 @@ function ToggleRow({
 }) {
   return (
     <div className="flex items-center justify-between gap-3">
-      <span className="text-sm text-on-surface">{label}</span>
+      <span className="text-body text-on-surface">{label}</span>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
         className={`shrink-0 w-11 h-6 rounded-full transition-colors relative cursor-pointer ${
-          checked ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
-        }`}
+ checked ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
+ }`}
       >
         <span
-          className={`absolute top-0.5 w-5 h-5 rounded-full transition-all ${checked ? 'left-[22px] bg-on-primary' : 'left-0.5 bg-outline'}`}
+          className={`absolute top-0.5 w-5 h-5 rounded-full transition ${checked ? 'left-[22px] bg-on-primary' : 'left-0.5 bg-outline'}`}
         />
       </button>
     </div>
@@ -374,8 +373,8 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
       </div>
 
       <div className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
-        <button type="button" onClick={() => void runMicTest()} className="flex items-center gap-2 text-sm font-medium text-on-surface cursor-pointer">
-          <span className="material-symbols-outlined text-[18px] text-primary">{micTesting ? 'stop_circle' : 'mic'}</span>
+        <button type="button" onClick={() => void runMicTest()} className="flex items-center gap-2 text-body font-medium text-on-surface cursor-pointer">
+          <Icon name={micTesting ? 'stop_circle' : 'mic'} size={18} className="text-primary" />
           {micTesting ? 'Parar teste' : 'Testar Mic'}
         </button>
         <div className="flex gap-1 mt-1">
@@ -389,7 +388,7 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
       </div>
 
       <div className="flex flex-col gap-2 pt-1">
-        <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">Vídeo / Webcam</span>
+        <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Vídeo / Webcam</span>
         <DevicePicker
           label="Câmera"
           deviceId={settings.videoDeviceId}
@@ -400,12 +399,12 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
           <button
             type="button"
             onClick={() => void runCamPreview()}
-            className="flex items-center gap-2 text-sm font-medium text-on-surface cursor-pointer"
+            className="flex items-center gap-2 text-body font-medium text-on-surface cursor-pointer"
           >
-            <span className="material-symbols-outlined text-[18px] text-primary">{camPreview ? 'stop_circle' : 'videocam'}</span>
+            <Icon name={camPreview ? 'stop_circle' : 'videocam'} size={18} className="text-primary" />
             {camPreview ? 'Parar prévia' : 'Testar Câmera'}
           </button>
-          <div className="aspect-video w-full rounded-xl overflow-hidden bg-[#111318] border border-outline-variant/30">
+          <div className="aspect-video w-full rounded-xl overflow-hidden bg-surface border border-outline-variant/30">
             {camPreview ? (
               <video
                 ref={videoPreviewRef}
@@ -415,7 +414,7 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
                 className="w-full h-full object-cover -scale-x-100"
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center text-on-surface-variant text-xs">
+              <div className="w-full h-full flex items-center justify-center text-on-surface-variant text-label">
                 Prévia da câmera aparece aqui
               </div>
             )}
@@ -424,7 +423,7 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
       </div>
 
       <div className="flex flex-col gap-2">
-        <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">Perfil de Entrada</span>
+        <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Perfil de Entrada</span>
         <div className="grid gap-2">
           {profileCards.map((opt) => {
             const active = settings.inputProfile === opt.key;
@@ -433,14 +432,14 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
                 key={opt.key}
                 type="button"
                 onClick={() => onChange({ ...settings, inputProfile: opt.key })}
-                className={`flex flex-col items-start px-3.5 py-2.5 rounded-xl text-left transition-all cursor-pointer ${
-                  active
-                    ? 'bg-primary/10 border-2 border-primary'
-                    : 'bg-surface-container border border-transparent hover:border-outline-variant'
-                }`}
+                className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition cursor-pointer ${
+ active
+ ? 'bg-primary/10 border-2 border-primary'
+ : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ }`}
               >
-                <span className={`font-body-md text-body-md font-medium ${active ? 'text-primary' : 'text-on-surface'}`}>{opt.title}</span>
-                <span className="text-[11px] pt-0.5 text-on-surface-variant">{opt.desc}</span>
+                <span className={`font-body-md text-body font-medium ${active ? 'text-primary' : 'text-on-surface'}`}>{opt.title}</span>
+                <span className="text-caption pt-0.5 text-on-surface-variant">{opt.desc}</span>
               </button>
             );
           })}
@@ -455,7 +454,7 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
       </div>
 
       <div className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
-        <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">Push to Talk</span>
+        <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Push to Talk</span>
         <ToggleRow label="Ativar PTT" checked={settings.pttEnabled} onChange={(pttEnabled) => onChange({ ...settings, pttEnabled })} />
         <ToggleRow
           label="Manter ícone do microfone aberto"
@@ -465,14 +464,14 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
         <button
           type="button"
           onClick={() => setRecordingKey(true)}
-          className={`w-full py-2 rounded-lg border text-sm font-medium cursor-pointer ${
-            recordingKey ? 'border-emerald-400 text-emerald-300 bg-emerald-500/10' : 'border-outline-variant/40 text-on-surface hover:bg-surface-container-high'
-          }`}
+          className={`w-full py-2 rounded-lg border text-body font-medium cursor-pointer ${
+ recordingKey ? 'border-emerald-400 text-emerald-300 bg-emerald-500/10' : 'border-outline-variant/40 text-on-surface hover:bg-surface-container-high'
+ }`}
         >
           {recordingKey ? 'Pressione uma tecla ou botão do mouse…' : `Atalho: ${formatPttKeybind(settings.pttKeybind)}`}
         </button>
         {isTauriDesktop() && globalShortcutForPttCode(settings.pttKeybind) ? (
-          <p className="text-[11px] text-outline leading-snug">
+          <p className="text-caption text-outline leading-snug">
             No app desktop o atalho também funciona com a janela fora de foco (jogando). Nesse caso o
             Windows reserva a tecla e ela não chega ao jogo; prefira uma tecla que você não usa, como F8.
           </p>
@@ -488,10 +487,10 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
       <button
         type="button"
         onClick={() => setAdvancedOpen((o) => !o)}
-        className="flex items-center justify-between w-full py-2 text-left text-[11px] font-bold uppercase tracking-wider text-outline cursor-pointer"
+        className="flex items-center justify-between w-full py-2 text-left text-caption font-bold uppercase tracking-wider text-outline cursor-pointer"
       >
         Configurações Avançadas de Voz
-        <span className="material-symbols-outlined text-[18px]">{advancedOpen ? 'expand_less' : 'expand_more'}</span>
+        <Icon name={advancedOpen ? 'expand_less' : 'expand_more'} size={18} />
       </button>
       {advancedOpen && (
         <div className="flex flex-col gap-2 pl-1">

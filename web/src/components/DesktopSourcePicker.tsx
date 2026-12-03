@@ -84,19 +84,19 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" role="presentation">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4 animate-fade-in" role="presentation">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="desktop-source-title"
-        className="flex w-full max-w-4xl max-h-[min(760px,92vh)] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#0f1419] shadow-2xl"
+        className="flex w-full max-w-4xl max-h-[min(760px,92vh)] flex-col overflow-hidden rounded-xl border border-white/10 bg-background shadow-modal"
       >
         <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
           <div>
-            <h2 id="desktop-source-title" className="font-sans text-base font-semibold text-white">
+            <h2 id="desktop-source-title" className="font-sans text-callout font-semibold text-white">
               Compartilhar tela
             </h2>
-            <p className="font-body text-xs text-white/50">
+            <p className="font-body text-label text-white/50">
               {nativeBeta
                 ? 'Transmissão nativa. Uma janela leva só o som daquele programa; uma tela leva o som do Windows.'
                 : 'Escolha uma janela ou uma tela do computador'}
@@ -105,13 +105,13 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg px-2 py-1 text-sm text-white/70 hover:bg-white/10 hover:text-white"
+            className="rounded-lg px-2 py-1 text-body text-white/70 hover:bg-white/10 hover:text-white"
           >
             Fechar
           </button>
         </div>
 
-        <div className="flex items-center gap-2 border-b border-white/10 bg-[#14191f] px-4 py-2">
+        <div className="flex items-center gap-2 border-b border-white/10 bg-surface-container-low px-4 py-2">
           <div className="flex rounded-lg bg-black/30 p-1">
             <TabButton active={tab === 'window'} onClick={() => { setTab('window'); setSelectedId(null); }}>
               Aplicativos
@@ -124,22 +124,22 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
             type="button"
             onClick={() => void refresh()}
             disabled={loading || starting}
-            className="ml-auto rounded-lg border border-white/10 px-3 py-1.5 text-xs font-medium text-white/80 hover:bg-white/10 disabled:opacity-40"
+            className="ml-auto rounded-lg border border-white/10 px-3 py-2 text-label font-medium text-white/80 hover:bg-white/10 disabled:opacity-40"
           >
             {loading ? 'Atualizando…' : 'Atualizar'}
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto bg-[#14191f] p-4">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-surface-container-low p-4">
           {error && (
-            <p className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100" role="status">
+            <p className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-label text-amber-100" role="status">
               {error}
             </p>
           )}
           {loading && visible.length === 0 ? (
-            <p className="py-16 text-center text-sm text-white/50">Buscando miniaturas…</p>
+            <p className="py-16 text-center text-body text-white/50">Buscando miniaturas…</p>
           ) : visible.length === 0 ? (
-            <p className="py-16 text-center text-sm text-white/50">
+            <p className="py-16 text-center text-body text-white/50">
               {tab === 'window' ? 'Nenhuma janela visível.' : 'Nenhuma tela encontrada.'}
             </p>
           ) : (
@@ -157,19 +157,19 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
                     }}
                     aria-pressed={active}
                     className={`overflow-hidden rounded-lg text-left transition ${
-                      active ? 'ring-2 ring-[#10b981]' : 'ring-1 ring-white/10 hover:ring-white/30'
-                    }`}
+ active ? 'ring-2 ring-primary-container' : 'ring-1 ring-white/10 hover:ring-white/30'
+ }`}
                   >
                     <div className="aspect-video bg-black">
                       {source.thumbnail ? (
                         <img src={source.thumbnail} alt="" className="h-full w-full object-contain" />
                       ) : (
-                        <div className="flex h-full items-center justify-center text-xs text-white/40">Sem miniatura</div>
+                        <div className="flex h-full items-center justify-center text-label text-white/40">Sem miniatura</div>
                       )}
                     </div>
-                    <div className="bg-[#0f1419] px-2.5 py-2">
-                      <div className="truncate text-sm font-medium text-white">{label}</div>
-                      <div className="truncate text-[11px] text-white/45">
+                    <div className="bg-background px-3 py-2">
+                      <div className="truncate text-body font-medium text-white">{label}</div>
+                      <div className="truncate text-caption text-white/45">
                         {source.title !== label ? `${source.title} · ` : ''}
                         {source.width}x{source.height}
                       </div>
@@ -181,7 +181,7 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 border-t border-white/10 bg-[#0f1419] px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3 border-t border-white/10 bg-background px-4 py-3">
           {nativeBeta ? (
             <Segmented
               label="FPS"
@@ -209,12 +209,12 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
               />
             </>
           )}
-          <label className="flex items-center gap-2 text-sm text-white/80">
+          <label className="flex items-center gap-2 text-body text-white/80">
             <input
               type="checkbox"
               checked={captureAudio}
               onChange={(event) => setCaptureAudio(event.target.checked)}
-              className="accent-[#10b981]"
+              className="accent-primary-container"
             />
             Compartilhar áudio
           </label>
@@ -222,7 +222,7 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
             type="button"
             onClick={() => void transmit()}
             disabled={!selected || starting}
-            className="ml-auto rounded-lg bg-[#10b981] px-4 py-2 text-sm font-semibold text-white hover:bg-[#059669] disabled:cursor-not-allowed disabled:opacity-40"
+            className="ml-auto rounded-lg bg-primary-container px-4 py-2 text-body font-semibold text-on-primary hover:bg-primary-container-hover disabled:cursor-not-allowed disabled:opacity-40"
           >
             {starting ? 'Conectando…' : 'Transmitir agora'}
           </button>
@@ -237,9 +237,9 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-md px-3 py-1.5 text-sm font-medium ${
-        active ? 'bg-[#10b981] text-white' : 'text-white/70 hover:text-white'
-      }`}
+      className={`rounded-lg px-3 py-2 text-body font-medium ${
+ active ? 'bg-primary-container text-on-primary' : 'text-white/70 hover:text-white'
+ }`}
     >
       {children}
     </button>
@@ -259,16 +259,16 @@ function Segmented<T extends string>({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="text-[11px] font-semibold uppercase tracking-wide text-white/45">{label}</span>
-      <div className="flex rounded-lg bg-[#14191f] p-0.5">
+      <span className="text-caption font-semibold uppercase tracking-wider text-white/45">{label}</span>
+      <div className="flex rounded-lg bg-surface-container-low p-0.5">
         {options.map((option) => (
           <button
             key={option.value}
             type="button"
             onClick={() => onChange(option.value)}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-              value === option.value ? 'bg-[#10b981] text-white' : 'text-white/70 hover:text-white'
-            }`}
+            className={`rounded-lg px-3 py-1 text-label font-medium ${
+ value === option.value ? 'bg-primary-container text-on-primary' : 'text-white/70 hover:text-white'
+ }`}
           >
             {option.label}
           </button>

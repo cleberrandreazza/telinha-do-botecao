@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { RemoteCommsState } from '../lib/roomComms';
 import type { PeerInfo } from '../lib/types';
 
+import Icon from './ui/Icon';
 interface WebcamStripProps {
   myPeerId: string;
   peers: PeerInfo[];
@@ -56,20 +57,20 @@ export default function WebcamStrip({
       <button
         type="button"
         onClick={() => setCollapsed((c) => !c)}
-        className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#111318]/90 border border-[#272a37] text-[11px] text-on-surface cursor-pointer"
+        className="pointer-events-auto flex items-center gap-2 px-3 py-1 rounded-full bg-surface/90 border border-line text-caption text-on-surface cursor-pointer"
       >
-        <span className="material-symbols-outlined text-[16px]">videocam</span>
+        <Icon name="videocam" size={16} />
         Câmeras ({tiles.length})
-        <span className="material-symbols-outlined text-[16px]">{collapsed ? 'expand_more' : 'expand_less'}</span>
+        <Icon name={collapsed ? 'expand_more' : 'expand_less'} size={16} />
       </button>
       {!collapsed && (
-        <div className="pointer-events-auto flex flex-col gap-2 p-2 rounded-xl bg-[#111318]/90 border border-[#272a37] backdrop-blur-md max-h-[40vh] overflow-y-auto">
+        <div className="pointer-events-auto flex flex-col gap-2 p-2 rounded-xl bg-surface/90 border border-line backdrop-blur-md max-h-[40vh] overflow-y-auto">
           {tiles.map((tile) => (
             <div
               key={tile.id}
               className={`relative rounded-lg overflow-hidden bg-black aspect-video w-44 ring-2 ${
-                tile.speaking ? 'ring-emerald-400' : 'ring-transparent'
-              }`}
+ tile.speaking ? 'ring-emerald-400' : 'ring-transparent'
+ }`}
             >
               <video
                 autoPlay
@@ -84,7 +85,7 @@ export default function WebcamStrip({
                 }}
                 className={`w-full h-full object-cover ${tile.mirror ? '-scale-x-100' : ''}`}
               />
-              <span className="absolute bottom-1 left-1 text-[10px] px-1.5 py-0.5 rounded bg-black/70 text-white truncate max-w-[90%]">
+              <span className="absolute bottom-1 left-1 text-micro px-2 py-0.5 rounded bg-black/70 text-white truncate max-w-[90%]">
                 {tile.label}
               </span>
             </div>

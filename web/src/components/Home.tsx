@@ -3,6 +3,7 @@ import { cleanCode, formatCode, isTauriDesktop } from '../lib/utils';
 import { loadProfile, saveProfile } from '../lib/profile';
 import { DesktopDownloadCard } from './DesktopAppPrompt';
 
+import Icon from './ui/Icon';
 const DISCORD_BOT_INVITE_URL =
   'https://discord.com/oauth2/authorize?client_id=1576204543526703144&permissions=0&scope=bot%20applications.commands';
 
@@ -19,10 +20,10 @@ interface HomeProps {
 
 function OnlineNow({ stats }: { stats: { total: number; web: number; desktop: number } | null }) {
   if (!stats) {
-    return <p className="mt-3 text-[12px] font-medium text-outline">Conectando...</p>;
+    return <p className="mt-3 text-label font-medium text-outline">Conectando...</p>;
   }
   return (
-    <p className="mt-3 inline-flex items-center gap-2 text-[12px] font-semibold text-on-surface">
+    <p className="mt-3 inline-flex items-center gap-2 text-label font-semibold text-on-surface">
       <span className="relative flex h-2 w-2" aria-hidden="true">
         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
         <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
@@ -38,8 +39,9 @@ type FieldError = { field: 'nickname' | 'code'; message: string } | null;
 // A cor da borda fica fora do INPUT: no estado de erro a borda precisa
 // ficar vermelha (Tela A) e, com `border-white/10` no mesmo lugar, quem
 // vence dependeria da ordem de geração do Tailwind.
-const INPUT = 'w-full h-12 bg-surface-input/90 text-white placeholder:text-slate-500 border rounded-xl px-4 text-sm leading-5 transition-all outline-none';
-const LABEL = 'block text-xs font-semibold uppercase tracking-wider text-slate-300';
+// Campo de texto: o foco aparece pela borda + anel suave (por isso sem o contorno global).
+const INPUT = 'w-full h-12 bg-surface-input/90 text-white placeholder:text-placeholder border rounded-xl px-4 text-body leading-5 transition outline-none focus:ring-2';
+const LABEL = 'block text-label font-semibold uppercase tracking-wider text-slate-300';
 
 export default function Home({ onCreateRoom, onJoinRoom, error, connecting, initialCode = '', onlineNow = null }: HomeProps) {
   // No desktop as duas colunas aparecem juntas; no mobile o segmented
@@ -100,7 +102,6 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
       {/* Ambient Backdrop */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <div className="absolute -top-[15%] left-1/2 -translate-x-1/2 w-[700px] h-[350px] bg-emerald-500/10 rounded-full blur-[110px]" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full screen-noise opacity-40" />
       </div>
 
       {/* Main Content */}
@@ -109,7 +110,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
         <header className="text-center mb-8 flex flex-col items-center">
           {/* Retro TV Icon */}
           <div className="mb-4 relative group">
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-surface-card to-surface-lowest border border-emerald-500/30 flex items-center justify-center shadow-lg shadow-emerald-950/40">
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-surface-card to-surface-lowest border border-emerald-500/30 flex items-center justify-center shadow-float shadow-emerald-950/40">
               <svg
                 className="w-9 h-9 text-emerald-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.5)]"
                 fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75}
@@ -131,13 +132,13 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
           </div>
 
           {/* Title */}
-          <h1 className="text-3xl sm:text-[34px] font-extrabold tracking-tight text-white mb-2 leading-tight">
+          <h1 className="text-hero sm:text-hero font-extrabold tracking-tight text-white mb-2 leading-tight">
             Telinha{' '}
             <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-400">
               do Botecão
             </span>
           </h1>
-          <p className="text-slate-400 text-sm font-medium tracking-normal max-w-xs sm:max-w-sm">
+          <p className="text-subtle text-body font-medium tracking-normal max-w-xs sm:max-w-sm">
             Compartilhe sua tela sem travar, sem conta, sem custo
           </p>
           <OnlineNow stats={onlineNow} />
@@ -147,18 +148,18 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
         <div
           role="tablist"
           aria-label="Criar ou entrar numa sala"
-          className="md:hidden w-full grid grid-cols-2 gap-1.5 p-1.5 bg-surface-lowest/90 border border-white/5 rounded-xl mb-4"
+          className="md:hidden w-full grid grid-cols-2 gap-2 p-2 bg-surface-lowest/90 border border-white/5 rounded-xl mb-4"
         >
           <button
             role="tab"
             type="button"
             aria-selected={tab === 'create'}
             onClick={() => setTab('create')}
-            className={`tab-btn py-2.5 px-3 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer focus:outline-none ${
-              tab === 'create'
-                ? 'text-white bg-surface-card-hover shadow-sm border border-white/10'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.03]'
-            }`}
+            className={`tab-btn py-3 px-3 rounded-lg text-body font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+ tab === 'create'
+ ? 'text-white bg-surface-card-hover border border-white/10'
+ : 'text-subtle hover:text-slate-200 hover:bg-white/[0.03]'
+ }`}
           >
             <svg className={`w-4 h-4 ${tab === 'create' ? 'text-emerald-400' : ''}`} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
               <path d="M12 5v14M5 12h14" />
@@ -170,13 +171,13 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
             type="button"
             aria-selected={tab === 'join'}
             onClick={() => setTab('join')}
-            className={`tab-btn py-2.5 px-3 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer focus:outline-none ${
-              tab === 'join'
-                ? 'text-white bg-surface-card-hover shadow-sm border border-white/10'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.03]'
-            }`}
+            className={`tab-btn py-3 px-3 rounded-lg text-body font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+ tab === 'join'
+ ? 'text-white bg-surface-card-hover border border-white/10'
+ : 'text-subtle hover:text-slate-200 hover:bg-white/[0.03]'
+ }`}
           >
-            <svg className={`w-4 h-4 ${tab === 'join' ? 'text-amber-300' : 'text-slate-400'}`} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
+            <svg className={`w-4 h-4 ${tab === 'join' ? 'text-amber-300' : 'text-subtle'}`} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
               <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3" />
             </svg>
             <span>Entrar</span>
@@ -186,7 +187,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
         {/* Interaction Card */}
         <section className="w-full bg-surface-card/90 backdrop-blur-md border border-surface-border rounded-2xl p-6 sm:p-7 shadow-card-glow">
           {/* Apelido compartilhado pelas duas ações */}
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <label htmlFor="home-nickname" className={LABEL}>
               Seu apelido
             </label>
@@ -204,7 +205,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
               className={`${INPUT} ${fieldError?.field === 'nickname' ? 'border-red-400 focus:border-red-400 focus:ring-red-500/20' : 'border-white/10 focus:border-emerald-500 focus:ring-emerald-500/20'}`}
             />
             {fieldError?.field === 'nickname' && (
-              <p id="home-nickname-error" role="alert" className="text-xs text-red-300 pt-1">
+              <p id="home-nickname-error" role="alert" className="text-label text-red-300 pt-1">
                 {fieldError.message}
               </p>
             )}
@@ -215,7 +216,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
             <div
               role="alert"
               aria-live="polite"
-              className="mt-4 p-3 bg-red-900/30 border border-red-700/50 rounded-xl text-red-300 text-sm"
+              className="mt-4 p-3 bg-red-900/30 border border-red-700/50 rounded-xl text-red-300 text-body"
             >
               {error}
             </div>
@@ -225,17 +226,17 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
           <div className="grid md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/5 mt-6">
             {/* ── Coluna CRIAR SALA ── */}
             <div className={`py-6 md:py-0 md:pr-7 ${tab === 'join' ? 'hidden md:block' : ''}`}>
-              <h2 className="font-label-md uppercase tracking-wider text-[11px] text-outline flex items-center gap-1.5 mb-4">
-                <span className="material-symbols-outlined text-[15px]">add</span>
+              <h2 className="font-label-md uppercase tracking-wider text-caption text-outline flex items-center gap-2 mb-4">
+                <Icon name="add" size={15} />
                 Criar sala
               </h2>
 
               {/* noValidate: a validação é nossa (mensagem no campo + borda
                   vermelha). O balão nativo do browser destoa do layout. */}
               <form onSubmit={handleCreate} noValidate className="space-y-4">
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <label htmlFor="create-password" className={LABEL}>
-                    Senha <span className="text-slate-500 normal-case font-normal">(opcional)</span>
+                    Senha <span className="text-subtle normal-case font-normal">(opcional)</span>
                   </label>
                   <input
                     id="create-password"
@@ -250,11 +251,11 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
                 <button
                   type="submit"
                   disabled={!nickname.trim() || connecting}
-                  className="w-full mt-2 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-500 text-slate-950 font-bold py-3.5 px-5 rounded-xl shadow-glow transition-all duration-200 transform active:scale-[0.99] flex items-center justify-center gap-2 group cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
+                  className="w-full mt-2 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-500 text-slate-950 font-bold py-3 px-5 rounded-xl shadow-glow transition duration-fast transform active:scale-[0.99] flex items-center justify-center gap-2 group cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
                 >
                   <span>{connecting ? 'Criando...' : 'Criar Sala Agora'}</span>
                   {!connecting && (
-                    <svg className="w-4 h-4 stroke-[2.5] transition-transform duration-200 group-hover:translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg className="w-4 h-4 stroke-[2.5] transition-transform duration-fast group-hover:translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   )}
@@ -264,13 +265,13 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
 
             {/* ── Coluna ENTRAR NA SALA ── */}
             <div className={`py-6 md:py-0 md:pl-7 ${tab === 'create' ? 'hidden md:block' : ''}`}>
-              <h2 className="font-label-md uppercase tracking-wider text-[11px] text-outline flex items-center gap-1.5 mb-4">
-                <span className="material-symbols-outlined text-[15px]">login</span>
+              <h2 className="font-label-md uppercase tracking-wider text-caption text-outline flex items-center gap-2 mb-4">
+                <Icon name="login" size={15} />
                 Entrar na sala
               </h2>
 
               <form onSubmit={handleJoin} noValidate className="space-y-4">
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <label htmlFor="join-code" className={LABEL}>
                     Código da sala
                   </label>
@@ -284,18 +285,18 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
                     required
                     aria-describedby={fieldError?.field === 'code' ? 'join-code-error' : undefined}
                     aria-invalid={fieldError?.field === 'code' ? true : undefined}
-                    className={`${INPUT} ${fieldError?.field === 'code' ? 'border-red-400' : 'border-white/10'} text-amber-400 placeholder:text-slate-600 text-center font-mono font-bold tracking-widest uppercase ${fieldError?.field === 'code' ? 'focus:border-red-400 focus:ring-red-500/20' : 'focus:border-amber-400 focus:ring-amber-400/20'}`}
+                    className={`${INPUT} ${fieldError?.field === 'code' ? 'border-red-400' : 'border-white/10'} text-amber-400 placeholder:text-placeholder text-center font-mono font-bold tracking-wider uppercase ${fieldError?.field === 'code' ? 'focus:border-red-400 focus:ring-red-500/20' : 'focus:border-amber-400 focus:ring-amber-400/20'}`}
                   />
                   {fieldError?.field === 'code' && (
-                    <p id="join-code-error" role="alert" className="text-xs text-red-300 pt-1">
+                    <p id="join-code-error" role="alert" className="text-label text-red-300 pt-1">
                       {fieldError.message}
                     </p>
                   )}
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <label htmlFor="join-password" className={LABEL}>
-                    Senha <span className="text-slate-500 normal-case font-normal">(se necessário)</span>
+                    Senha <span className="text-subtle normal-case font-normal">(se necessário)</span>
                   </label>
                   <input
                     id="join-password"
@@ -310,11 +311,11 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
                 <button
                   type="submit"
                   disabled={!nickname.trim() || connecting}
-                  className="w-full mt-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-500 text-slate-950 font-bold py-3.5 px-5 rounded-xl shadow-lg shadow-amber-950/40 transition-all duration-200 transform active:scale-[0.99] flex items-center justify-center gap-2 group cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
+                  className="w-full mt-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-500 text-slate-950 font-bold py-3 px-5 rounded-xl shadow-float shadow-amber-950/40 transition duration-fast transform active:scale-[0.99] flex items-center justify-center gap-2 group cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
                 >
                   <span>{connecting ? 'Entrando...' : 'Entrar na Sala'}</span>
                   {!connecting && (
-                    <svg className="w-4 h-4 stroke-[2.5] transition-transform duration-200 group-hover:translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg className="w-4 h-4 stroke-[2.5] transition-transform duration-fast group-hover:translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15M12 9l-3 3m0 0 3 3m-3-3h12.75" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   )}
@@ -329,19 +330,19 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
 
       {/* Footer */}
       <footer className="relative z-10 text-center py-4">
-        <p className="mb-2 text-[11px] leading-snug text-slate-500">
+        <p className="mb-2 text-caption leading-snug text-subtle">
           Gostou do projeto e quer ele no Discord?{' '}
           <a
             href={DISCORD_BOT_INVITE_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-slate-400 underline decoration-slate-600 underline-offset-2 transition-colors duration-200 hover:text-emerald-400"
+            className="text-subtle underline decoration-slate-600 underline-offset-2 transition-colors duration-fast hover:text-emerald-400"
           >
             Convide o bot para o seu servidor
           </a>
           .
         </p>
-        <div className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-slate-500 tracking-wide">
+        <div className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-label text-subtle tracking-wide">
           <span>P2P via WebRTC</span>
           <span className="text-slate-700 select-none">•</span>
           <span>Sem servidor de vídeo</span>
@@ -352,12 +353,12 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
             href="https://github.com/cleberrandreazza/telinha-do-botecao"
             target="_blank"
             rel="noopener noreferrer"
-            className="text-slate-400 transition-colors duration-200 hover:text-emerald-400"
+            className="text-subtle transition-colors duration-fast hover:text-emerald-400"
           >
             Código aberto no GitHub
           </a>
           <span className="text-slate-700 select-none">•</span>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 font-medium">
+          <span className="inline-flex items-center gap-2 px-3 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 font-medium">
             <svg className="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" />
             </svg>

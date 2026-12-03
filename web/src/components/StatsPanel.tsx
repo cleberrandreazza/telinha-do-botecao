@@ -24,6 +24,7 @@ import {
 } from '../lib/diagnostics/index';
 import { HoverHint } from './HoverHint';
 
+import Icon from './ui/Icon';
 interface StatsPanelProps {
   snapshot: DiagnosticsSnapshot | null;
   /** FPS de track.getSettings(), só como valor solicitado. Nunca substitui o medido. */
@@ -130,7 +131,7 @@ export default function StatsPanel({
     <div
       ref={panelRef}
       style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
-      className="bg-black/85 backdrop-blur-xl border border-white/10 rounded-xl p-3 shadow-2xl text-[11px] font-label-mono text-[#dbdee1] flex flex-col gap-1.5 min-w-[250px] max-w-[340px] max-h-[min(72vh,580px)] overflow-y-auto"
+      className="bg-black/85 backdrop-blur-xl border border-white/10 rounded-xl p-3 shadow-modal text-caption font-label-mono text-[#dbdee1] flex flex-col gap-2 min-w-[250px] max-w-[340px] max-h-[min(72vh,580px)] overflow-y-auto"
     >
       <div className="flex items-center justify-between gap-3 pb-1 border-b border-white/10 touch-none select-none">
         <HoverHint hint="Arrastar" className="min-w-0 flex-1">
@@ -141,7 +142,7 @@ export default function StatsPanel({
             onPointerCancel={onDragEnd}
             className="flex items-center min-h-[28px] cursor-grab active:cursor-grabbing"
           >
-            <span className="text-[10px] uppercase tracking-wider text-primary font-bold">Estatísticas</span>
+            <span className="text-micro uppercase tracking-wider text-primary font-bold">Estatísticas</span>
           </div>
         </HoverHint>
         <div className="flex items-center gap-1 shrink-0">
@@ -149,7 +150,7 @@ export default function StatsPanel({
           <ToggleButton active={view === 'technical'} onClick={() => setView('technical')}>Técnico</ToggleButton>
           <HoverHint hint="Fechar">
             <button type="button" className="text-white/60 hover:text-white cursor-pointer ml-1" onClick={onClose} aria-label="Fechar">
-              <span className="material-symbols-outlined text-[14px]">close</span>
+              <Icon name="close" size={14} />
             </button>
           </HoverHint>
         </div>
@@ -157,7 +158,7 @@ export default function StatsPanel({
 
       {connections && connections.length > 1 && onSelectConnection && (
         <select
-          className="bg-black/40 border border-white/10 rounded-md px-1.5 py-1 text-[11px]"
+          className="bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-caption"
           value={selectedConnectionId ?? ''}
           onChange={(event) => onSelectConnection(event.target.value)}
         >
@@ -417,7 +418,7 @@ function Sparkline({ points }: { points: ChartPoint[] }) {
           />
         ))}
       </svg>
-      <div className="flex gap-2 text-[10px] text-white/60">
+      <div className="flex gap-2 text-micro text-white/60">
         {series.map((item) => (
           <span key={item.key} style={{ color: item.color }}>{item.label}</span>
         ))}
@@ -549,7 +550,7 @@ function AudioLayers({
 function Layer({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-0.5">
-      <h4 className="text-[10px] uppercase tracking-wider text-primary font-bold pt-1">{title}</h4>
+      <h4 className="text-micro uppercase tracking-wider text-primary font-bold pt-1">{title}</h4>
       {children}
     </section>
   );
@@ -577,7 +578,7 @@ function ToggleButton({ active, onClick, children }: { active: boolean; onClick:
   return (
     <button
       onClick={onClick}
-      className={`px-1.5 py-0.5 rounded cursor-pointer ${active ? 'text-primary bg-white/10' : 'text-white/50 hover:text-white'}`}
+      className={`px-2 py-0.5 rounded cursor-pointer ${active ? 'text-primary bg-white/10' : 'text-white/50 hover:text-white'}`}
     >
       {children}
     </button>

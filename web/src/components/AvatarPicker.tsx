@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { colorFromString, encodeAvatarFromFile, getInitials } from '../lib/profile';
 import { HoverHint } from './HoverHint';
 
+import Icon from './ui/Icon';
 interface AvatarPickerProps {
   nickname: string;
   avatarUrl: string | null;
@@ -56,20 +57,20 @@ export default function AvatarPicker({
           type="button"
           onClick={pickFile}
           disabled={busy}
-          className={`${sizeClass} rounded-full overflow-hidden ring-2 ring-white/10 shadow-lg relative group cursor-pointer disabled:opacity-60`}
+          className={`${sizeClass} rounded-full overflow-hidden ring-2 ring-white/10 shadow-float relative group cursor-pointer disabled:opacity-60`}
         >
         {avatarUrl ? (
           <img src={avatarUrl} alt="" className="w-full h-full object-cover" draggable={false} />
         ) : (
           <div
-            className="w-full h-full flex items-center justify-center text-lg font-bold"
+            className="w-full h-full flex items-center justify-center text-title font-bold"
             style={{ backgroundColor: `${color}33`, color }}
           >
             {initials}
           </div>
         )}
         <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-          <span className="material-symbols-outlined text-white text-[22px]">photo_camera</span>
+          <Icon name="photo_camera" size={22} className="text-white" />
         </span>
         </button>
       </HoverHint>
@@ -80,12 +81,12 @@ export default function AvatarPicker({
         <button
           type="button"
           onClick={remove}
-          className="text-[11px] text-on-surface-variant hover:text-error cursor-pointer"
+          className="text-caption text-on-surface-variant hover:text-error cursor-pointer"
         >
           Remover foto
         </button>
       ) : (
-        <span className="text-[11px] text-on-surface-variant">Toque para escolher uma foto</span>
+        <span className="text-caption text-on-surface-variant">Toque para escolher uma foto</span>
       )}
     </div>
   );

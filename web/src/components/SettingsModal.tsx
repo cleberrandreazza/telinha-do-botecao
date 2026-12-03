@@ -9,6 +9,9 @@ import { nativeStreamEnabled, nativeStreamToStore } from '../lib/nativeStreamSet
 import { resolveEventSounds, setSoundsEnabled } from '../lib/sounds';
 import { NATIVE_BETA_RESOLUTIONS, normalizeSettingsForSave } from '../lib/settingsModalEnv';
 import { isTauriDesktop } from '../lib/utils';
+import Icon from './ui/Icon';
+import IconButton from './ui/IconButton';
+import Button from './ui/Button';
 const STORAGE_KEY = 'botecao-settings';
 
 export interface BotecaoSettings {
@@ -202,34 +205,28 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
   };
 
   const switchClass = (on: boolean) =>
-    `shrink-0 w-11 h-6 rounded-full transition-colors relative cursor-pointer ${
-      on ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
-    }`;
+    `shrink-0 w-11 h-6 rounded-full transition-colors duration-fast ease-out relative cursor-pointer ${
+ on ? 'bg-primary' : 'bg-surface-container-high border border-outline-variant/40'
+ }`;
 
   const switchKnob = (on: boolean) =>
-    `absolute top-0.5 w-5 h-5 rounded-full transition-all ${on ? 'left-[22px] bg-on-primary' : 'left-0.5 bg-outline'}`;
+    `absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-[transform,background-color] duration-fast ease-out ${on ? 'translate-x-5 bg-on-primary' : 'translate-x-0 bg-outline'}`;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-container-lowest/80 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-container-lowest/80 backdrop-blur-md animate-fade-in"
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
-      <div className="relative w-full max-w-lg max-h-[90vh] rounded-2xl bg-[#18191c] border border-surface-container-highest shadow-2xl flex flex-col overflow-hidden">
-        <div className="shrink-0 flex items-center justify-between p-6 pb-2">
+      <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="relative w-full max-w-lg max-h-[90vh] rounded-2xl bg-surface-container-low border border-line shadow-modal flex flex-col overflow-hidden animate-pop-in">
+        <div className="shrink-0 h-panel-head flex items-center justify-between px-6">
           <div className="flex items-center gap-2 text-on-surface">
-            <span className="material-symbols-outlined text-primary text-[22px]">tune</span>
-            <h2 className="font-headline-md text-headline-md font-semibold tracking-tight text-white">Configurações</h2>
+            <Icon name="tune" size={20} className="text-primary" />
+            <h2 id="settings-title" className="font-headline-md text-title font-semibold tracking-tight text-on-surface">Configurações</h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[20px]">close</span>
-          </button>
+          <IconButton icon="close" label="Fechar configurações" onClick={onClose} size="md" />
         </div>
 
-        <div className="shrink-0 flex gap-2 px-6 pb-3">
+        <div className="shrink-0 flex gap-2 px-6 pb-4">
           {(['general', 'voice'] as const).map((tab) => {
             const active = settingsTab === tab;
             const label = tab === 'general' ? 'Geral & Live' : 'Voz & Áudio';
@@ -238,11 +235,11 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                 key={tab}
                 type="button"
                 onClick={() => setSettingsTab(tab)}
-                className={`flex-1 py-2 rounded-lg text-sm font-semibold cursor-pointer transition-colors ${
-                  active
-                    ? 'bg-primary/15 text-primary border border-primary/40'
-                    : 'bg-surface-container text-on-surface-variant border border-transparent hover:border-outline-variant/40'
-                }`}
+                className={`flex-1 h-9 rounded-lg text-body font-semibold cursor-pointer transition-colors duration-quick ease-out ${
+ active
+ ? 'bg-primary/15 text-primary border border-primary/40'
+ : 'bg-surface-container text-on-surface-variant border border-transparent hover:border-outline-variant/40'
+ }`}
               >
                 {label}
               </button>
@@ -250,24 +247,24 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
           })}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 pt-2 pb-2 scroll-pt-3">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 pt-1 pb-6 scroll-pt-3">
           {settingsTab === 'voice' ? (
             <VoiceSettingsTab settings={voiceSettings} onChange={setVoiceSettings} />
           ) : (
           <div className="flex flex-col gap-4 pr-0.5">
             <div className="flex items-center gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30 text-on-surface-variant">
-              <span className="material-symbols-outlined text-[20px] text-primary shrink-0">security</span>
-              <span className="font-body-sm text-[12px] leading-relaxed text-on-surface-variant">
+              <Icon name="security" size={20} className="text-primary shrink-0" />
+              <span className="font-body-sm text-label leading-relaxed text-on-surface-variant">
                 Todas as suas informações e preferências são salvas localmente no navegador, sem armazenamento em servidores.
               </span>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <label className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">NOME DE EXIBIÇÃO</label>
+            <div className="flex flex-col gap-2">
+              <label className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">NOME DE EXIBIÇÃO</label>
               <div className="relative flex items-center">
-                <span className="material-symbols-outlined absolute left-3.5 text-outline text-[18px] pointer-events-none">badge</span>
+                <Icon name="badge" size={18} className="absolute left-3.5 text-outline pointer-events-none" />
                 <input
-                  className="w-full bg-surface-container border border-surface-container-high focus:border-primary rounded-xl pl-10 pr-3.5 py-2.5 text-on-surface font-body-md text-body-md placeholder:text-outline focus:outline-none transition-colors shadow-inner"
+                  className="w-full bg-surface-container border border-surface-container-high focus:border-primary rounded-xl pl-10 pr-3 py-3 text-on-surface font-body-md text-body placeholder:text-outline focus:outline-none transition-colors shadow-inner"
                   maxLength={30}
                   placeholder={nickname}
                   value={settings.displayName}
@@ -277,8 +274,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
               </div>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">FOTO DE PERFIL</span>
+            <div className="flex flex-col gap-2">
+              <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">FOTO DE PERFIL</span>
               <div className="flex justify-center p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                 <AvatarPicker
                   nickname={settings.displayName || nickname}
@@ -292,8 +289,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
             {desktop && (
               <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                 <div className="flex flex-col gap-0.5 pr-3">
-                  <span className="font-body-md text-body-md text-on-surface font-medium leading-none">Transmissão nativa (beta)</span>
-                  <span className="text-[11px] pt-0.5 text-on-surface-variant">Ligada, o seletor transmite pela captura deste app. Desligada, continua o modo atual.</span>
+                  <span className="font-body-md text-body text-on-surface font-medium leading-none">Transmissão nativa (beta)</span>
+                  <span className="text-caption pt-0.5 text-on-surface-variant">Ligada, o seletor transmite pela captura deste app. Desligada, continua o modo atual.</span>
                 </div>
                 <button
                   type="button"
@@ -309,8 +306,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
             )}
 
             <div className="flex flex-col gap-2">
-              <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">RESOLUÇÃO</span>
-              <div className={`grid gap-2.5 ${nativeOn ? 'grid-cols-2' : 'grid-cols-2'}`}>
+              <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">RESOLUÇÃO</span>
+              <div className={`grid gap-3 ${nativeOn ? 'grid-cols-2' : 'grid-cols-2'}`}>
                 {resOptions.map((opt) => {
                   const active = settings.resolution === opt.key;
                   return (
@@ -318,21 +315,21 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                       key={opt.key}
                       type="button"
                       onClick={() => update('resolution', opt.key)}
-                      className={`flex flex-col items-start px-3.5 py-2.5 rounded-xl text-left transition-all cursor-pointer ${
-                        active
-                          ? 'bg-primary/10 border-2 border-primary shadow-sm'
-                          : 'bg-surface-container border border-transparent hover:border-outline-variant'
-                      }`}
+                      className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition cursor-pointer ${
+ active
+ ? 'bg-primary/10 border-2 border-primary '
+ : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ }`}
                     >
                       <div className="flex items-center justify-between w-full">
-                        <span className={`font-headline-sm text-body-lg font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
+                        <span className={`font-headline-sm text-callout font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
                           {opt.label}
                         </span>
-                        <span className={`text-[11px] font-label-mono ${active ? 'text-primary font-semibold' : 'text-on-surface-variant'}`}>
+                        <span className={`text-caption font-label-mono ${active ? 'text-primary font-semibold' : 'text-on-surface-variant'}`}>
                           {opt.badge}
                         </span>
                       </div>
-                      <span className={`text-body-sm pt-0.5 ${active ? 'text-on-surface font-medium' : 'text-on-surface-variant'}`}>
+                      <span className={`text-label pt-0.5 ${active ? 'text-on-surface font-medium' : 'text-on-surface-variant'}`}>
                         {opt.desc}
                       </span>
                     </button>
@@ -342,14 +339,14 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
             </div>
 
             <div className="flex flex-col gap-2">
-              <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">TAXA DE QUADROS</span>
+              <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">TAXA DE QUADROS</span>
               {nativeOn ? (
-                <div className="px-3.5 py-2.5 rounded-xl bg-primary/10 border-2 border-primary text-center">
+                <div className="px-3 py-3 rounded-xl bg-primary/10 border-2 border-primary text-center">
                   <span className="font-headline-sm text-primary font-semibold">30 FPS</span>
-                  <span className="block text-[11px] pt-0.5 text-on-surface-variant">Fixo em 30 FPS na beta</span>
+                  <span className="block text-caption pt-0.5 text-on-surface-variant">Fixo em 30 FPS na beta</span>
                 </div>
               ) : (
-                <div className={`grid gap-2.5 ${desktop ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'}`}>
+                <div className={`grid gap-3 ${desktop ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'}`}>
                   {fpsOptions.map((opt) => {
                     const active = settings.fps === opt.key;
                     return (
@@ -357,16 +354,16 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                         key={opt.key}
                         type="button"
                         onClick={() => update('fps', opt.key)}
-                        className={`flex flex-col items-center justify-center py-2.5 px-3 rounded-xl text-center transition-all cursor-pointer ${
-                          active
-                            ? 'bg-primary/10 border-2 border-primary shadow-sm'
-                            : 'bg-surface-container border border-transparent hover:border-outline-variant'
-                        }`}
+                        className={`flex flex-col items-center justify-center py-3 px-3 rounded-xl text-center transition cursor-pointer ${
+ active
+ ? 'bg-primary/10 border-2 border-primary '
+ : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ }`}
                       >
-                        <span className={`font-headline-sm text-body-lg font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
+                        <span className={`font-headline-sm text-callout font-medium ${active ? 'text-primary font-semibold' : 'text-on-surface'}`}>
                           {opt.label}
                         </span>
-                        <span className={`text-[11px] pt-0.5 ${active ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
+                        <span className={`text-caption pt-0.5 ${active ? 'text-primary font-medium' : 'text-on-surface-variant'}`}>
                           {opt.desc}
                         </span>
                       </button>
@@ -378,7 +375,7 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
 
             {desktop && (
               <div className="flex flex-col gap-2">
-                <span className="font-label-md text-[11px] font-bold uppercase tracking-wider text-outline">ÁUDIO</span>
+                <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">ÁUDIO</span>
                 <div className="grid grid-cols-1 gap-2">
                   {audioModes.map((opt) => {
                     const active = settings.audioMode === opt.key;
@@ -387,19 +384,19 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
                         key={opt.key}
                         type="button"
                         onClick={() => update('audioMode', opt.key)}
-                        className={`flex flex-col items-start px-3 py-2.5 rounded-xl text-left transition-all cursor-pointer ${
-                          active
-                            ? 'bg-primary/10 border-2 border-primary shadow-sm'
-                            : 'bg-surface-container border border-transparent hover:border-outline-variant'
-                        }`}
+                        className={`flex flex-col items-start px-3 py-3 rounded-xl text-left transition cursor-pointer ${
+ active
+ ? 'bg-primary/10 border-2 border-primary '
+ : 'bg-surface-container border border-transparent hover:border-outline-variant'
+ }`}
                       >
-                        <span className={`font-body-md text-body-md font-medium ${active ? 'text-primary' : 'text-on-surface'}`}>{opt.label}</span>
-                        <span className="text-[11px] pt-0.5 text-on-surface-variant">{opt.desc}</span>
+                        <span className={`font-body-md text-body font-medium ${active ? 'text-primary' : 'text-on-surface'}`}>{opt.label}</span>
+                        <span className="text-caption pt-0.5 text-on-surface-variant">{opt.desc}</span>
                       </button>
                     );
                   })}
                 </div>
-                <span className="font-body-sm text-body-sm text-on-surface-variant">
+                <span className="font-body-sm text-label text-on-surface-variant">
                   Não captura microfone. Uma janela só leva o som de todo o Windows no modo separado.
                 </span>
               </div>
@@ -407,8 +404,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
 
             <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
               <div className="flex flex-col gap-0.5 pr-3">
-                <span className="font-body-md text-body-md text-on-surface font-medium leading-none">Sons de eventos</span>
-                <span className="text-[11px] pt-0.5 text-on-surface-variant">Bipes curtos quando alguém entra, sai, começa a transmitir ou manda mensagem.</span>
+                <span className="font-body-md text-body text-on-surface font-medium leading-none">Sons de eventos</span>
+                <span className="text-caption pt-0.5 text-on-surface-variant">Bipes curtos quando alguém entra, sai, começa a transmitir ou manda mensagem.</span>
               </div>
               <button
                 type="button"
@@ -426,8 +423,8 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
             {desktop && showDiscordHide && (
               <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                 <div className="flex flex-col gap-0.5 pr-3">
-                  <span className="font-body-md text-body-md text-on-surface font-medium leading-none">Ocultar atividade no Discord</span>
-                  <span className="text-[11px] pt-0.5 text-on-surface-variant">O status não mostra o código nem o botão de entrada. Sala com senha já fica oculta.</span>
+                  <span className="font-body-md text-body text-on-surface font-medium leading-none">Ocultar atividade no Discord</span>
+                  <span className="text-caption pt-0.5 text-on-surface-variant">O status não mostra o código nem o botão de entrada. Sala com senha já fica oculta.</span>
                 </div>
                 <button
                   type="button"
@@ -443,7 +440,7 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
             )}
 
             {!desktop && (
-              <p className="text-[11px] leading-snug text-on-surface-variant pb-1">
+              <p className="text-caption leading-snug text-on-surface-variant pb-1">
                 No navegador, o áudio da transmissão vem do seletor de compartilhamento de tela do próprio browser.
               </p>
             )}
@@ -451,22 +448,11 @@ export default function SettingsModal({ nickname, onClose, onSave, showDiscordHi
           )}
         </div>
 
-        <div className="shrink-0 flex items-center justify-end gap-3 p-6 pt-3 border-t border-outline-variant/30">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg text-on-surface-variant hover:text-white font-label-lg text-label-lg transition-colors cursor-pointer"
-          >
-            Cancelar
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            className="px-5 py-2 rounded-lg bg-primary-container hover:bg-secondary-container text-on-primary-container font-label-lg text-label-lg font-semibold shadow-md transition-colors flex items-center gap-1.5 cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[18px]">check</span>
-            <span>Salvar</span>
-          </button>
+        {/* Rodapé fixo: o degradê indica que há mais conteúdo rolando por baixo. */}
+        <div className="relative shrink-0 flex items-center justify-end gap-2 px-6 py-4 border-t border-line-soft bg-surface-container-low">
+          <div aria-hidden className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-surface-container-low to-transparent" />
+          <Button variant="ghost" onClick={onClose}>Cancelar</Button>
+          <Button variant="primary" icon="check" onClick={handleSave}>Salvar</Button>
         </div>
       </div>
     </div>
