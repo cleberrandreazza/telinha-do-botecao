@@ -11,12 +11,26 @@ on:
         type: string
         default: ''
   pull_request:
+    # Só roda quando o PR mexe no app nativo, no relay, na sala ou no WebRTC.
+    # Mudanças só de interface, docs ou release não gastam o runner Windows.
+    # Para forçar a validação em qualquer branch use "Run workflow" (workflow_dispatch).
     paths:
-      - 'src-tauri/src/native_stream/**'
-      - 'src-tauri/src/ai_router.rs'
-      - 'src-tauri/src/lib.rs'
+      - 'src-tauri/**'
       - 'web/src/lib/webrtc.ts'
+      - 'web/src/lib/signaling.ts'
+      - 'web/src/lib/relay*.ts'
+      - 'web/src/lib/receiver*.ts'
+      - 'web/src/lib/icePolicy.ts'
+      - 'web/src/lib/h264Offer.ts'
+      - 'web/src/lib/native*.ts'
+      - 'web/src/lib/room*.ts'
+      - 'web/src/lib/session.ts'
+      - 'web/src/components/Room.tsx'
+      - 'web/src/components/StreamViewer.tsx'
+      - 'server/index.mjs'
+      - 'server/native-host.mjs'
       - 'scripts/viewer-bot/relay-bot.mjs'
+      - 'scripts/viewer-bot/package*.json'
       - '.github/workflows/relay-validation.yml'
 
 permissions:
