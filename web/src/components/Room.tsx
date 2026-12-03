@@ -33,6 +33,10 @@ import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
 import Icon from './ui/Icon';
+import StageModeSwitch from './StageModeSwitch';
+import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
+import type { PartySnapshot } from '../lib/party/partyTypes';
+import { loadStageMode, saveStageMode, type StageMode } from '../lib/stageMode';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 const STAGE_VIEWPORT =
   'absolute inset-x-0 top-0 bottom-20 min-h-0 p-0 rounded-none flex flex-col items-center justify-center';
@@ -121,6 +125,8 @@ interface RoomProps {
   onToggleCommsCam?: () => void;
   onCommsAppAudioMuted?: (muted: boolean) => void;
   onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
+  /** Watch party da sala (estado e ações). Ausente: o modo Watch party some do palco. */
+  party?: { snapshot: PartySnapshot; actions: WatchPartyActions };
 }
 
 export default function Room({
@@ -185,7 +191,15 @@ export default function Room({
   onToggleCommsCam,
   onCommsAppAudioMuted,
   onPeerVoiceVolumeChange,
+  party,
 }: RoomProps) {
+  const [stageMode, setStageModeState] = useState<StageMode>(() => loadStageMode());
+  const [inviteDismissedFor, setInviteDismissedFor] = useState<string | null>(null);
+  const changeStageMode = useCallback((mode: StageMode) => {
+    setStageModeState(mode);
+    saveStageMode(mode);
+  }, []);
+  const partyInvite = party?.snapshot.party && !party.snapshot.joined ? party.snapshot.party : null;
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
   const [showSenderStats, setShowSenderStats] = useState(false);
   const [senderSnapshots, setSenderSnapshots] = useState<DiagnosticsSnapshot[]>([]);
@@ -583,7 +597,16 @@ export default function Room({
           )}
 
           <div className="relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden">
-            {showSoloPreview && previewPeer ? (
+            {party && stageMode === 'party' ? (
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
+                <WatchPartyStage
+                  snapshot={party.snapshot}
+                  actions={party.actions}
+                  myPeerId={myPeerId}
+                  forceMuted={appAudioMuted}
+                />
+              </div>
+            ) : showSoloPreview && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
                 <StreamPreviewStage
                   peer={previewPeer}
@@ -655,6 +678,42 @@ export default function Room({
               </div>
             )}
           </div>
+
+          {party && (
+            <StageModeSwitch
+              mode={stageMode}
+              onChange={changeStageMode}
+              attention={partyInvite ? 'party' : null}
+              hidden={mouseInactive && stageMode === 'party' && Boolean(party.snapshot.joined)}
+            />
+          )}
+
+          {party && partyInvite && stageMode !== 'party' && inviteDismissedFor !== partyInvite.partyId && (
+            <div
+              role="status"
+              className="absolute left-1/2 top-14 z-20 flex max-w-[min(92%,34rem)] -translate-x-1/2 items-center gap-3 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 shadow-modal backdrop-blur-xl"
+            >
+              <Icon name="theaters" size={16} className="shrink-0 text-primary" />
+              <span className="min-w-0 truncate text-label text-on-surface">
+                {partyInvite.byName} abriu uma watch party: {partyInvite.source.title}
+              </span>
+              <button
+                type="button"
+                className="shrink-0 rounded-lg bg-primary-container px-3 py-1 text-label font-semibold text-on-primary hover:bg-primary-container-hover"
+                onClick={() => changeStageMode('party')}
+              >
+                Ver
+              </button>
+              <button
+                type="button"
+                aria-label="Dispensar convite"
+                className="shrink-0 text-on-surface-variant hover:text-on-surface"
+                onClick={() => setInviteDismissedFor(partyInvite.partyId)}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+          )}
 
           {roomComms && (
             <WebcamStrip

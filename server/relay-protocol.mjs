@@ -133,7 +133,7 @@ export function relayLinkRole(value) {
 }
 
 export function relayPurpose(value) {
-  if (value === 'relay-fanout' || value === 'chat-file' || value === 'room-comms' || value === 'native-relay') {
+  if (value === 'relay-fanout' || value === 'chat-file' || value === 'room-comms' || value === 'native-relay' || value === 'party-swarm') {
     return value;
   }
   return null;

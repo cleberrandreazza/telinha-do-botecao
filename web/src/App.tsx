@@ -1,6 +1,9 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { SignalingClient } from './lib/signaling';
 import { ensureIceServers } from './lib/icePolicy';
+import { PartyController } from './lib/party/partyController';
+import { EMPTY_PARTY_SNAPSHOT, type PartySnapshot } from './lib/party/partyTypes';
+import type { WatchPartyActions } from './components/WatchPartyStage';
 import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
 import type { RoomCommsSnapshot } from './lib/roomComms';
 import { invoke } from '@tauri-apps/api/core';
@@ -364,6 +367,23 @@ export default function App() {
   const discordSessionRef = useRef<string>('');
   const discordExchangeRef = useRef<Map<string, Promise<string>>>(new Map());
   const rtcRef = useRef<WebRTCManager | null>(null);
+  const partyRef = useRef<PartyController | null>(null);
+  const [partySnapshot, setPartySnapshot] = useState<PartySnapshot>(EMPTY_PARTY_SNAPSHOT);
+  const partyActions = useMemo<WatchPartyActions>(() => ({
+    startFile: (file) => void partyRef.current?.startFile(file),
+    startUrl: (url, title) => partyRef.current?.startUrl(url, title),
+    join: () => partyRef.current?.join(),
+    leave: () => partyRef.current?.leave(),
+    end: () => partyRef.current?.end(),
+    control: (playing, position) => partyRef.current?.control(playing, position),
+    dismissError: () => partyRef.current?.dismissError(),
+    serverNow: () => partyRef.current?.serverNow() ?? Date.now(),
+  }), []);
+  const destroyParty = useCallback(() => {
+    partyRef.current?.destroy();
+    partyRef.current = null;
+    setPartySnapshot(EMPTY_PARTY_SNAPSHOT);
+  }, []);
   /**
    * Conexão em andamento. Duas chamadas concorrentes (o StrictMode monta o
    * efeito duas vezes) compartilham a MESMA promessa: sem isso a aba abre
@@ -922,6 +942,8 @@ export default function App() {
       const rtc = new WebRTCManager(signal, handleNewStream, handleStreamEnd);
       void ensureIceServers();
       rtc.startListening();
+      const party = new PartyController(signal, () => myPeerIdRef.current);
+      party.subscribe(() => setPartySnapshot(party.getSnapshot()));
 
       // Listen to signaling messages for room management
       signal.onMessage(handleSignalMessage);
@@ -932,12 +954,14 @@ export default function App() {
       // nesse caso ela não vale mais.
       if (epoch !== signalEpochRef.current || !signal.connected) {
         rtc.destroy();
+        party.destroy();
         signal.disconnect();
         throw new Error('conexão encerrada antes de ficar pronta');
       }
 
       signalRef.current = signal;
       rtcRef.current = rtc;
+      partyRef.current = party;
 
       return signal;
     })();
@@ -1233,6 +1257,7 @@ export default function App() {
     // A sessão salva é apagada: sair da sala encerra a reconexão automática
     clearRoomSession();
     rtcRef.current?.destroy();
+    destroyParty();
     resetRoom();
   };
 
@@ -1802,6 +1827,7 @@ export default function App() {
     // Cleanup. A época invalida um socket que ainda estava abrindo.
     signalEpochRef.current += 1;
     rtcRef.current?.destroy();
+    destroyParty();
     signalRef.current?.disconnect();
     signalRef.current = null;
     rtcRef.current = null;
@@ -1820,6 +1846,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       rtcRef.current?.destroy();
+      partyRef.current?.destroy();
       signalRef.current?.disconnect();
     };
   }, []);
@@ -2437,6 +2464,7 @@ export default function App() {
           subscribeSenderDiagnostics={subscribeSenderDiagnostics}
           getSenderSnapshots={getSenderSnapshots}
           exportSenderDiagnostics={exportSenderDiagnostics}
+          party={{ snapshot: partySnapshot, actions: partyActions }}
           chatMessages={chatMessages}
           myClientId={myClientId}
           onSendChat={handleSendChat}

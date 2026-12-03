@@ -1,0 +1,66 @@
+/** Fonte do vídeo da watch party. Sempre algo que alguém da sala trouxe: não há catálogo. */
+export type PartySource =
+  | { kind: 'url'; title: string; url: string }
+  | {
+      kind: 'file';
+      title: string;
+      size: number;
+      pieceSize: number;
+      mimeType: string;
+      /** SHA-256 do manifesto (tamanho, tamanho do pedaço e hash de cada pedaço). */
+      manifestHash: string;
+    };
+
+/** Estado da party, guardado e repetido pelo servidor de sinalização. */
+export interface PartyState {
+  partyId: string;
+  /** Sobe a cada play, pause ou seek. Quem chega com número menor perdeu a corrida. */
+  seq: number;
+  source: PartySource;
+  playing: boolean;
+  /** Posição (segundos) no instante `serverTs`. */
+  position: number;
+  /** Relógio do servidor (ms) em que `position` valia. */
+  serverTs: number;
+  byId: string;
+  byName: string;
+  hostId: string;
+  participants: string[];
+}
+
+export type PartyMediaStatus = 'idle' | 'preparing' | 'downloading' | 'ready' | 'error';
+
+export interface PartyMedia {
+  status: PartyMediaStatus;
+  /** 0 a 100. */
+  progress: number;
+  /** URL que o <video> toca quando `status` é `ready`. */
+  src: string | null;
+  error: string | null;
+  /** Pedaços que este cliente já entregou a outros (só arquivo local). */
+  uploadedPieces: number;
+  /** Quantos pares estão ligados no swarm agora. */
+  links: number;
+}
+
+export interface PartySnapshot {
+  party: PartyState | null;
+  /** Esta pessoa entrou na party (baixa e toca). */
+  joined: boolean;
+  media: PartyMedia;
+}
+
+export const EMPTY_PARTY_MEDIA: PartyMedia = {
+  status: 'idle',
+  progress: 0,
+  src: null,
+  error: null,
+  uploadedPieces: 0,
+  links: 0,
+};
+
+export const EMPTY_PARTY_SNAPSHOT: PartySnapshot = {
+  party: null,
+  joined: false,
+  media: EMPTY_PARTY_MEDIA,
+};

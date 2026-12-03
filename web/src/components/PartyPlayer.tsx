@@ -1,0 +1,322 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { expectedPosition, formatClock, planCorrection } from '../lib/party/partyClock';
+import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
+import Button from './ui/Button';
+import Icon from './ui/Icon';
+import IconButton from './ui/IconButton';
+
+const VOLUME_KEY = 'botecao-party-volume';
+const SYNC_INTERVAL_MS = 500;
+
+function loadVolume(): number {
+  try {
+    const raw = Number(localStorage.getItem(VOLUME_KEY));
+    return Number.isFinite(raw) && raw >= 0 && raw <= 1 && localStorage.getItem(VOLUME_KEY) !== null ? raw : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function saveVolume(volume: number) {
+  try {
+    localStorage.setItem(VOLUME_KEY, String(volume));
+  } catch {
+    // sem armazenamento: o volume vale só agora
+  }
+}
+
+interface PartyPlayerProps {
+  party: PartyState;
+  src: string;
+  media: PartyMedia;
+  myPeerId: string;
+  serverNow: () => number;
+  forceMuted?: boolean;
+  onControl: (playing: boolean, position: number) => void;
+  onLeave: () => void;
+  onEnd: () => void;
+}
+
+/** <video> sem controles nativos: tudo que muda play, pausa ou posição passa pela sala. */
+export default function PartyPlayer({
+  party,
+  src,
+  media,
+  myPeerId,
+  serverNow,
+  forceMuted = false,
+  onControl,
+  onLeave,
+  onEnd,
+}: PartyPlayerProps) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const partyRef = useRef(party);
+  const prevPartyRef = useRef<PartyState | null>(null);
+  const endedSentRef = useRef(false);
+  const [duration, setDuration] = useState(0);
+  const [current, setCurrent] = useState(0);
+  const [scrub, setScrub] = useState<number | null>(null);
+  const [volume, setVolume] = useState(loadVolume);
+  const [muted, setMuted] = useState(false);
+  const [needsGesture, setNeedsGesture] = useState(false);
+  const [playError, setPlayError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  partyRef.current = party;
+
+  const tryPlay = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.play().then(() => setNeedsGesture(false)).catch(() => setNeedsGesture(true));
+  }, []);
+
+  // Aplica o estado da sala ao vídeo (play, pause e salto).
+  const applyState = useCallback(() => {
+    const video = videoRef.current;
+    const state = partyRef.current;
+    if (!video || video.readyState < 1) return;
+    const expected = expectedPosition(state, serverNow(), video.duration);
+    if (Math.abs(video.currentTime - expected) > 0.25) video.currentTime = expected;
+    if (state.playing) tryPlay();
+    else {
+      video.pause();
+      video.playbackRate = 1;
+    }
+  }, [serverNow, tryPlay]);
+
+  useEffect(() => {
+    applyState();
+  }, [party.seq, party.partyId, src, applyState]);
+
+  // Aviso de quem mexeu.
+  useEffect(() => {
+    const prev = prevPartyRef.current;
+    prevPartyRef.current = party;
+    if (!prev || prev.partyId !== party.partyId || prev.seq === party.seq || party.byId === myPeerId) return;
+    const who = party.byName || 'Alguém';
+    if (prev.playing !== party.playing) setToast(`${who} ${party.playing ? 'retomou' : 'pausou'}`);
+    else setToast(`${who} pulou para ${formatClock(party.position)}`);
+    const timer = window.setTimeout(() => setToast(null), 3_000);
+    return () => window.clearTimeout(timer);
+  }, [party, myPeerId]);
+
+  // Corrige deriva: velocidade de leve para atraso pequeno, salto para o grande.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const video = videoRef.current;
+      const state = partyRef.current;
+      if (!video || video.readyState < 1) return;
+      if (!state.playing) {
+        if (!video.paused) video.pause();
+        if (video.playbackRate !== 1) video.playbackRate = 1;
+        return;
+      }
+      if (video.paused) {
+        if (!video.ended && !needsGesture) tryPlay();
+        return;
+      }
+      const expected = expectedPosition(state, serverNow(), video.duration);
+      const correction = planCorrection(video.currentTime - expected, true, expected, video.playbackRate);
+      if (correction.action === 'seek') video.currentTime = correction.to;
+      else if (correction.action === 'rate') video.playbackRate = correction.rate;
+    }, SYNC_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [needsGesture, serverNow, tryPlay]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) {
+      video.volume = volume;
+      video.muted = muted || forceMuted;
+    }
+  }, [volume, muted, forceMuted, src]);
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  const togglePlay = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const next = !partyRef.current.playing;
+    if (next) tryPlay();
+    else video.pause();
+    onControl(next, video.currentTime);
+  }, [onControl, tryPlay]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      event.preventDefault();
+      togglePlay();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [togglePlay]);
+
+  const commitSeek = (value: number) => {
+    const video = videoRef.current;
+    setScrub(null);
+    if (!video) return;
+    video.currentTime = value;
+    onControl(partyRef.current.playing, value);
+  };
+
+  const shown = scrub ?? current;
+  const effectiveMuted = muted || forceMuted;
+
+  return (
+    <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
+      <div className="relative min-h-0 flex-1">
+        <video
+          ref={videoRef}
+          src={src}
+          playsInline
+          className="h-full w-full cursor-pointer bg-black object-contain"
+          onClick={togglePlay}
+          onLoadedMetadata={(event) => {
+            setDuration(event.currentTarget.duration);
+            setPlayError(null);
+            applyState();
+          }}
+          onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
+          onPlaying={() => setNeedsGesture(false)}
+          onEnded={(event) => {
+            if (endedSentRef.current) return;
+            endedSentRef.current = true;
+            onControl(false, event.currentTarget.duration);
+          }}
+          onSeeked={() => {
+            endedSentRef.current = false;
+          }}
+          onError={(event) => {
+            const code = event.currentTarget.error?.code;
+            setPlayError(
+              code === 4
+                ? 'Este formato não toca aqui. Prefira MP4 (H.264/AAC) ou WebM.'
+                : 'Não consegui carregar o vídeo.',
+            );
+          }}
+        />
+
+        {needsGesture && !playError && (
+          <button
+            type="button"
+            onClick={() => {
+              applyState();
+              tryPlay();
+            }}
+            className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/60 text-on-surface"
+          >
+            <Icon name="play_arrow" size={48} />
+            <span className="text-body font-semibold">Toque para entrar na sincronia</span>
+          </button>
+        )}
+
+        {playError && (
+          <div role="alert" className="absolute inset-x-4 top-16 z-20 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-center text-body text-amber-100 shadow-modal">
+            {playError}
+          </div>
+        )}
+
+        <div className="pointer-events-none absolute left-3 top-14 z-10 max-w-[60%] rounded-lg border border-outline-variant/30 bg-surface/80 px-3 py-1 backdrop-blur-md">
+          <p className="truncate text-label font-semibold text-on-surface" title={party.source.title}>{party.source.title}</p>
+          <p className="text-caption text-on-surface-variant">
+            {party.participants.length} assistindo
+            {party.source.kind === 'file' && media.links > 0
+              ? ` · ${media.links} ${media.links === 1 ? 'par' : 'pares'} P2P`
+              : ''}
+          </p>
+        </div>
+
+        {toast && (
+          <div role="status" className="absolute left-1/2 top-14 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal backdrop-blur-xl">
+            {toast}
+          </div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-3 border-t border-line bg-surface/95 px-3 py-2">
+        <IconButton
+          icon={party.playing ? 'pause' : 'play_arrow'}
+          label={party.playing ? 'Pausar para todos' : 'Tocar para todos'}
+          variant="surface"
+          onClick={togglePlay}
+        />
+        <span className="w-24 shrink-0 text-center text-label tabular-nums text-on-surface-variant">
+          {formatClock(shown)} / {formatClock(duration)}
+        </span>
+        <input
+          type="range"
+          aria-label="Posição do vídeo"
+          min={0}
+          max={duration || 0}
+          step={0.1}
+          value={Math.min(shown, duration || 0)}
+          disabled={!duration}
+          onChange={(event) => setScrub(Number(event.target.value))}
+          onPointerUp={(event) => commitSeek(Number((event.target as HTMLInputElement).value))}
+          onKeyUp={(event) => {
+            if (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End') {
+              commitSeek(Number((event.target as HTMLInputElement).value));
+            }
+          }}
+          className="min-w-0 flex-1 accent-primary"
+        />
+        <IconButton
+          icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
+          label={effectiveMuted ? 'Ligar o som (só para você)' : 'Silenciar (só para você)'}
+          variant="ghost"
+          onClick={() => setMuted((value) => !value)}
+        />
+        <input
+          type="range"
+          aria-label="Volume (só para você)"
+          min={0}
+          max={1}
+          step={0.02}
+          value={effectiveMuted ? 0 : volume}
+          onChange={(event) => {
+            const next = Number(event.target.value);
+            setVolume(next);
+            setMuted(false);
+            saveVolume(next);
+          }}
+          className="w-24 shrink-0 accent-primary"
+        />
+        <IconButton
+          icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
+          label={fullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+          variant="ghost"
+          onClick={() => {
+            if (document.fullscreenElement) void document.exitFullscreen();
+            else void wrapRef.current?.requestFullscreen();
+          }}
+        />
+        <Button variant="ghost" size="sm" onClick={onLeave}>Sair</Button>
+        {confirmEnd ? (
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => {
+              setConfirmEnd(false);
+              onEnd();
+            }}
+            onBlur={() => setConfirmEnd(false)}
+            autoFocus
+          >
+            Encerrar para todos?
+          </Button>
+        ) : (
+          <Button variant="ghost" size="sm" onClick={() => setConfirmEnd(true)}>Encerrar</Button>
+        )}
+      </div>
+    </div>
+  );
+}

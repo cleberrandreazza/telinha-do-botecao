@@ -47,6 +47,14 @@ import { restoreVoiceRoom } from './discord-rooms.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
+import {
+  PARTY_MIN_CONTROL_GAP_MS,
+  applyControl,
+  createParty,
+  publicParty,
+  sanitizePartySource,
+  withParticipant,
+} from './party.mjs';
 
 // ── Config ──────────────────────────────────────────────
 const PORT = parseInt(process.env.PORT || '4000', 10);
@@ -224,6 +232,16 @@ function broadcast(room, msg, excludeId = null) {
   }
 }
 
+let nextPartyId = 1;
+
+/** Envia o estado atual da watch party (ou null) a toda a sala, ou só a `only`. */
+function sendPartyState(room, only = null) {
+  const live = new Set(room.peers.keys());
+  const payload = { type: 'party-state', state: publicParty(room.party ?? null, live), serverNow: Date.now() };
+  if (only) send(only.ws, payload);
+  else broadcast(room, payload);
+}
+
 function roomPrivateFlag(room) {
   return Boolean(room.password || room.discordPrivate);
 }
@@ -330,6 +348,10 @@ function removeFromRoom(peer) {
   const from = peer.id;
   const clientId = peer.clientId || null;
   room.peers.delete(peer.id);
+  if (!peer.encoder && room.party && room.party.participants.includes(peer.id)) {
+    room.party = withParticipant(room.party, peer.id, false);
+    sendPartyState(room);
+  }
   if (peer.encoder) {
     const host = peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
     if (host?.isSharing) {
@@ -585,6 +607,8 @@ wss.on('connection', (ws) => {
           messages: room.history.slice(),
         });
 
+        if (room.party && !peer.encoder) sendPartyState(room, peer);
+
         if (room.streamPreviews?.size) {
           for (const [fromId, preview] of room.streamPreviews) {
             const sharer = room.peers.get(fromId);
@@ -791,9 +815,10 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const target = room.peers.get(msg.to);
         if (!target) return;
-        const dest = encoderFor(room.peers, target.id) || target;
+        // O swarm da watch party fala com o app em si, nunca com o processo de encode.
+        const dest = msg.purpose === 'party-swarm' ? target : (encoderFor(room.peers, target.id) || target);
 
-        const relay = { type: msg.type, from: relaySpeaker(peer) };
+        const relay = { type: msg.type, from: msg.purpose === 'party-swarm' ? peer.id : relaySpeaker(peer) };
         if (msg.sdp) relay.sdp = msg.sdp;
         if (msg.candidate) relay.candidate = msg.candidate;
         // Papel da conexão: 'sender' ou 'receiver' valem; qualquer outro valor
@@ -806,6 +831,65 @@ wss.on('connection', (ws) => {
         const sharerId = relaySharerId(msg.sharerId);
         if (sharerId) relay.sharerId = sharerId;
         send(dest.ws, relay);
+        break;
+      }
+
+      // ── Watch party ──
+      case 'party-start': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const source = sanitizePartySource(msg.source);
+        if (!source) {
+          send(ws, { type: 'error', message: 'Fonte de vídeo inválida.', code: 'party-source' });
+          return;
+        }
+        room.party = createParty({
+          partyId: `pt${nextPartyId++}`,
+          source,
+          byId: peer.id,
+          byName: peer.nickname || 'Anônimo',
+          now: Date.now(),
+        });
+        peer.lastPartyAt = Date.now();
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-control': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room?.party) return;
+        const now = Date.now();
+        if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
+        const next = applyControl(room.party, msg, { byId: peer.id, byName: peer.nickname || 'Anônimo', now });
+        if (!next) {
+          // comando de uma party que já acabou ou foi trocada: devolve o estado vigente
+          sendPartyState(room, peer);
+          return;
+        }
+        peer.lastPartyAt = now;
+        room.party = next;
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-join':
+      case 'party-leave': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room?.party || room.party.partyId !== msg.partyId) return;
+        room.party = withParticipant(room.party, peer.id, msg.type === 'party-join');
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-end': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room?.party || room.party.partyId !== msg.partyId) return;
+        room.party = null;
+        sendPartyState(room);
         break;
       }
 
