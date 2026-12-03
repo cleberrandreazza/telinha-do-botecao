@@ -253,7 +253,8 @@ export type InstalledPlugin =
   | { kind: 'remote'; url: string; manifest: PluginManifest };
 
 export const INSTALLED_PLUGINS_KEY = 'botecao-party-plugins-v2';
-export const DEFAULT_INSTALLED: InstalledPlugin[] = [{ kind: 'builtin', id: 'archive-org' }];
+export const DEFAULT_INSTALLED: InstalledPlugin[] = [];
+export const ARCHIVE_INSTALLED: InstalledPlugin = { kind: 'builtin', id: 'archive-org' };
 
 export function normalizeInstalled(raw: unknown): InstalledPlugin[] {
   if (!Array.isArray(raw)) return [...DEFAULT_INSTALLED];

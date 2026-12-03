@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  DEFAULT_INSTALLED,
+  ARCHIVE_INSTALLED,
   fetchManifest,
   loadInstalledPlugins,
   pluginKey,
@@ -63,8 +63,8 @@ export default function PartyPluginsSection() {
       </ul>
       {!installed.some((p) => p.kind === 'builtin') && (
         <div>
-          <Button variant="secondary" size="sm" onClick={() => persist([...DEFAULT_INSTALLED, ...installed])}>
-            Reinstalar Internet Archive
+          <Button variant="secondary" size="sm" onClick={() => persist([ARCHIVE_INSTALLED, ...installed])}>
+            Instalar Internet Archive (filmes de domínio público)
           </Button>
         </div>
       )}

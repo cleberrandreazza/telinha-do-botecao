@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ARCHIVE_PLUGIN,
+  ARCHIVE_INSTALLED,
   DEFAULT_INSTALLED,
   archiveQuery,
   archiveSearchUrl,
@@ -105,14 +106,16 @@ test('instalar por URL valida o manifest', async () => {
   );
 });
 
-test('plugins instalados: padrão traz o Archive, guarda e recarrega', () => {
+test('plugins instalados: começa vazio, guarda e recarrega', () => {
   assert.deepEqual(loadInstalledPlugins({ getItem: () => null }), DEFAULT_INSTALLED);
   assert.deepEqual(loadInstalledPlugins({ getItem: () => '{lixo' }), DEFAULT_INSTALLED);
   const remote = { kind: 'remote' as const, url: 'https://x.test/m.json', manifest: parseManifest(manifest)! };
   const data = new Map<string, string>();
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
-  saveInstalledPlugins([...DEFAULT_INSTALLED, remote, remote], storage);
+  saveInstalledPlugins([ARCHIVE_INSTALLED, remote, remote], storage);
   const back = loadInstalledPlugins(storage);
   assert.equal(back.length, 2);
+  saveInstalledPlugins([], storage);
+  assert.equal(loadInstalledPlugins(storage).length, 0);
   assert.equal(normalizeInstalled([{ kind: 'remote', url: 'magnet:x', manifest }]).length, 0);
 });
