@@ -369,7 +369,7 @@ async function joinExistingRoom(page, nickname, roomCode) {
 
 async function watchActiveLive(page) {
   await dismissPrompts(page);
-  const watch = page.getByRole('button', { name: 'Assistir live' }).first();
+  const watch = page.getByRole('button', { name: /Assistir( a)? live/ }).first();
   await watch.waitFor({ state: 'visible', timeout: 60_000 });
   await watch.click();
 }
@@ -409,19 +409,25 @@ async function hasAiRelayIndicator(page) {
 }
 
 async function revealStats(page) {
-  const exportButton = page.getByRole('button', { name: 'Exportar JSON' });
+  const exportButton = page.getByRole('button', { name: /Exportar (JSON|relatório)/ });
   if (await exportButton.isVisible()) return;
   const stats = page.getByRole('button', { name: /Estatísticas da transmissão/ });
   if (await stats.count()) {
     await stats.first().click({ timeout: 8000 });
     await exportButton.waitFor({ state: 'visible', timeout: 8000 });
+    return;
   }
+  // As estatísticas ficam no menu da setinha do botão de transmissão (dock).
+  const menu = page.getByRole('button', { name: 'Opções da transmissão' });
+  await menu.first().click({ timeout: 8000 });
+  await page.getByRole('menuitem', { name: /Estatísticas da transmissão|Diagnóstico/ }).first().click({ timeout: 8000 });
+  await exportButton.waitFor({ state: 'visible', timeout: 8000 });
 }
 
 async function exportJson(page, destPath, saved) {
   await dismissPrompts(page);
   await revealStats(page);
-  const exportButton = page.getByRole('button', { name: 'Exportar JSON' });
+  const exportButton = page.getByRole('button', { name: /Exportar (JSON|relatório)/ });
   await exportButton.waitFor({ state: 'visible', timeout: 20_000 });
   const exportHandle = await exportButton.elementHandle();
   if (exportHandle) {
