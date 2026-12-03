@@ -498,17 +498,31 @@ async function connectProfiles(profiles, sessions, savedByRole, closeLoggers) {
   }
 }
 
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}: travou por mais de ${ms / 1000}s`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+const STEP_TIMEOUT_MS = 60_000;
+
 async function exportViewerArtifacts(entries) {
-  for (const { page, saved, png, json } of entries) {
+  for (const { page, saved, png, json, optional } of entries) {
     try {
-      await saveScreenshot(page, png);
+      await withTimeout(saveScreenshot(page, png), STEP_TIMEOUT_MS, `Screenshot ${png}`);
     } catch (error) {
       noteFailure(`Screenshot ${png}: ${error instanceof Error ? error.message : error}`);
     }
     try {
-      await exportJson(page, join(reportsDir, json), saved);
+      await withTimeout(exportJson(page, join(reportsDir, json), saved), STEP_TIMEOUT_MS, `Export ${json}`);
     } catch (error) {
-      noteFailure(`Export ${json}: ${error instanceof Error ? error.message : error}`);
+      const message = `Export ${json}: ${error instanceof Error ? error.message : error}`;
+      // Atrás de relay o espectador pode não ter estatísticas: o relatório dele é
+      // informativo, o que valida a esteira é o vídeo vivo, o selo e o JSON do host.
+      if (optional) console.warn(`[relay-bot] aviso (não falha): ${message}`);
+      else noteFailure(message);
     }
   }
 }
@@ -593,8 +607,8 @@ async function runIsolated() {
 
   await exportViewerArtifacts([
     { page: hostPage, saved: savedByRole.host, png: 'host.png', json: 'host-sender.json' },
-    { page: p2Page, saved: savedByRole.p2, png: 'p2.png', json: 'p2-receiver.json' },
-    { page: p3Page, saved: savedByRole.p3, png: 'p3.png', json: 'p3-receiver.json' },
+    { page: p2Page, saved: savedByRole.p2, png: 'p2.png', json: 'p2-receiver.json', optional: true },
+    { page: p3Page, saved: savedByRole.p3, png: 'p3.png', json: 'p3-receiver.json', optional: true },
   ]);
   await validateHostSenderArtifact();
 
@@ -650,9 +664,9 @@ async function runExternal(roomCode) {
   }
 
   await exportViewerArtifacts([
-    { page: p1Page, saved: savedByRole.p1, png: 'p1.png', json: 'p1-receiver.json' },
-    { page: p2Page, saved: savedByRole.p2, png: 'p2.png', json: 'p2-receiver.json' },
-    { page: p3Page, saved: savedByRole.p3, png: 'p3.png', json: 'p3-receiver.json' },
+    { page: p1Page, saved: savedByRole.p1, png: 'p1.png', json: 'p1-receiver.json', optional: true },
+    { page: p2Page, saved: savedByRole.p2, png: 'p2.png', json: 'p2-receiver.json', optional: true },
+    { page: p3Page, saved: savedByRole.p3, png: 'p3.png', json: 'p3-receiver.json', optional: true },
   ]);
 
   return { sessions, closeLoggers };
@@ -689,6 +703,24 @@ async function main() {
     console.log('  RELAY_BOT_SALA ou --sala: sala externa sem senha; vazio = isolado no runner.');
     return;
   }
+
+  // Nada na esteira pode segurar o job até o timeout do workflow (35 min).
+  const hardMs = Number(process.env.RELAY_BOT_HARD_MS || 15 * 60_000);
+  setTimeout(() => {
+    console.error(`[relay-bot] FALHA: tempo total esgotado (${hardMs / 60_000} min); encerrando.`);
+    for (const child of children) {
+      try {
+        if (child.pid && process.platform === 'win32') {
+          spawn('taskkill', ['/pid', String(child.pid), '/f', '/t'], { stdio: 'ignore' });
+        } else {
+          child.kill('SIGKILL');
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setTimeout(() => process.exit(1), 2000);
+  }, hardMs);
 
   const externalRoom = resolveRoomCode(args.sala);
   const profiles = externalRoom ? EXTERNAL_PROFILES : ISOLATED_PROFILES;

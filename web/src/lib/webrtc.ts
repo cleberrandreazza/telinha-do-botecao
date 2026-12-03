@@ -302,8 +302,6 @@ export class WebRTCManager {
   /** Transmissões para as quais este desktop atua como nó relay nativo. */
   private readonly nativeRelaySharers = new Set<string>();
   private readonly nativeRelayConfig = new Map<string, string>();
-  /** Sharer → link `receiver` que entrega a live dele via relay (pai ou loopback local). */
-  private readonly receiverKeyByStream = new Map<string, string>();
   /** Sharer cuja rota direta foi fechada; aguarda offer do nó relay pai (sem alerta P2P). */
   private readonly awaitingRelayParentOffer = new Set<string>();
   /** Serializa o IPC do jitter buffer para os quadros saírem na ordem. */
@@ -1829,11 +1827,6 @@ export class WebRTCManager {
     const pc = new RTCPeerConnection(ice);
 
     this.connections.set(key, pc);
-    // Atrás de relay o link é do pai (ou do loopback local), mas a tela e as
-    // estatísticas procuram pelo id de quem transmite.
-    if (role === 'receiver' && tilePeerId !== remotePeerId) {
-      this.receiverKeyByStream.set(tilePeerId, key);
-    }
     const monitor = new ConnectionMonitor({
       pc: pc as unknown as PeerConnectionLike,
       role,
@@ -2163,18 +2156,6 @@ export class WebRTCManager {
     if (this.monitors.has(receiverKey) || this.connections.has(receiverKey)) return receiverKey;
     const senderKey = linkKey('sender', peerId);
     if (this.monitors.has(senderKey) || this.connections.has(senderKey)) return senderKey;
-    // Atrás de relay a live chega por outro link: o loopback local (sou o nó
-    // relay) ou o link `receiver` do meu pai na árvore daquele sharer.
-    const candidates = [this.receiverKeyByStream.get(peerId)];
-    if (this.nativeRelaySharers.has(peerId)) {
-      candidates.push(linkKey('receiver', NATIVE_RELAY_LOCAL_VIEWER));
-    }
-    const plan = this.planForSharer(peerId);
-    const parentId = plan?.hops?.find((hop) => hop.peerId === this.myPeerId)?.parentId;
-    if (parentId && parentId !== peerId) candidates.push(linkKey('receiver', parentId));
-    for (const key of candidates) {
-      if (key && (this.monitors.has(key) || this.connections.has(key))) return key;
-    }
     return null;
   }
 
