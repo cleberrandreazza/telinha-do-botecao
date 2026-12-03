@@ -199,7 +199,10 @@ async function runClient(id, roomCode) {
     await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
     result.joined = true;
 
-    const watch = page.getByRole('button', { name: 'Assistir live' }).first();
+    // A sala abre na lista de opções do palco; as lives ficam atrás do cartão "Lives".
+    const lives = page.getByRole('button', { name: /^Lives/ });
+    if (await lives.isVisible({ timeout: 3000 }).catch(() => false)) await lives.click();
+    const watch = page.getByRole('button', { name: /Assistir( a)? live/ }).first();
     await watch.waitFor({ state: 'visible', timeout: 60_000 });
     await watch.click();
     const deadline = Date.now() + LIVE_WAIT_MS;
