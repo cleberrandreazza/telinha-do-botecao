@@ -803,6 +803,11 @@ impl CaptureApp {
     /// (textura staging nova, `CopyResource`, `Map`), confere o BGRA8, copia para o
     /// buffer único na caixa 16:9 e solta o mapeamento ao sair. O resultado é descartado.
     fn note_capture_preview_from_frame(frame: &mut Frame) {
+        // Antes de `frame.buffer()` (leitura da GPU para a CPU): com o cursor a captura
+        // entrega centenas de quadros por segundo e cada leitura completa derrubava o FPS.
+        if !super::preview::wants_frame() {
+            return;
+        }
         let Ok(mut buffer) = frame.buffer() else {
             return;
         };
@@ -827,12 +832,14 @@ impl CaptureApp {
         let src_width = buffer.width();
         let src_height = buffer.height();
         let row_pitch = buffer.row_pitch();
-        super::preview::note_bgra_frame(
-            buffer.as_raw_buffer(),
-            src_width,
-            src_height,
-            row_pitch as usize,
-        );
+        if super::preview::wants_frame() {
+            super::preview::note_bgra_frame(
+                buffer.as_raw_buffer(),
+                src_width,
+                src_height,
+                row_pitch as usize,
+            );
+        }
         let (width, height) = pack_like_app(
             buffer.as_raw_buffer(),
             src_width,
