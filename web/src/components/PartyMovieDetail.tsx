@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
-import { Poster } from './PartyNewSession';
 
 interface PartyMovieDetailProps {
   plugin: PartyPlugin;
@@ -38,18 +37,18 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: Part
   return (
     <div className="relative flex h-full w-full flex-col overflow-auto md:flex-row">
       {item.poster && (
-        <img src={item.poster} alt="" referrerPolicy="no-referrer" aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-30 blur-2xl" />
+        <img src={item.poster} alt="" referrerPolicy="no-referrer" aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 h-full w-full object-cover object-top opacity-50 md:w-3/4" />
       )}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-background via-background/70 to-background/30" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-background via-background/85 to-transparent" />
       <div className="relative flex min-w-0 flex-1 flex-col gap-4 px-6 pb-6 pt-8 md:px-10">
         <button type="button" onClick={onBack} className="self-start text-label text-on-surface-variant hover:text-on-surface">
           ← Voltar
         </button>
-        <div className="flex gap-5">
-          <Poster item={item} className="hidden aspect-[2/3] w-44 shrink-0 sm:block" />
+        <div className="flex gap-5 pt-10">
+          
           <div className="min-w-0">
-            <h1 className="break-words text-title font-semibold text-on-surface">{item.title}</h1>
-            <p className="mt-2 flex flex-wrap gap-x-5 text-body font-semibold text-on-surface">
+            <h1 className="break-words text-hero font-bold text-on-surface">{item.title}</h1>
+            <p className="mt-3 flex flex-wrap gap-x-5 text-callout font-semibold text-on-surface">
               {item.runtime ? <span>{item.runtime} min</span> : null}
               {item.year ? <span>{item.year}</span> : null}
               <span className="font-normal text-on-surface-variant">via {plugin.name}</span>
@@ -67,7 +66,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: Part
             {item.description ? (
               <>
                 <p className="mt-4 text-caption uppercase tracking-wide text-subtle">Resumo</p>
-                <p className="mt-1 max-w-xl text-body leading-relaxed text-on-surface-variant">{item.description}</p>
+                <p className="mt-1 max-w-xl text-callout leading-relaxed text-on-surface-variant">{item.description}</p>
               </>
             ) : null}
           </div>

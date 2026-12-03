@@ -19,10 +19,10 @@ import {
 const manifest = { schema: 1, id: 'meu-acervo', name: 'Meu acervo', description: 'x', catalog: 'https://x.test/c.json?q={query}' };
 
 test('consulta do Archive fica na coleção livre e limpa operadores', () => {
-  assert.equal(archiveQuery(''), 'collection:feature_films AND mediatype:movies');
+  assert.equal(archiveQuery(''), 'collection:feature_films AND mediatype:movies AND (format:"h.264" OR format:MPEG4 OR format:WebM)');
   assert.equal(
     archiveQuery('Nosferatu "1922" OR (x)'),
-    'collection:feature_films AND mediatype:movies AND title:(Nosferatu AND 1922 AND x)',
+    'collection:feature_films AND mediatype:movies AND (format:"h.264" OR format:MPEG4 OR format:WebM) AND title:(Nosferatu AND 1922 AND x)',
   );
   assert.ok(archiveSearchUrl('').includes('sort%5B%5D=downloads+desc'));
   assert.ok(!archiveSearchUrl('abc').includes('sort'));

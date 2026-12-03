@@ -159,7 +159,7 @@ export function archiveQuery(text: string): string {
     .split(/\s+/)
     .filter((word) => word && !/^(AND|OR|NOT|TO)$/.test(word))
     .slice(0, 8);
-  const base = 'collection:feature_films AND mediatype:movies';
+  const base = 'collection:feature_films AND mediatype:movies AND (format:"h.264" OR format:MPEG4 OR format:WebM)';
   if (words.length === 0) return base;
   return `${base} AND title:(${words.join(' AND ')})`;
 }

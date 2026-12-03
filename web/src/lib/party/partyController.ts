@@ -33,6 +33,7 @@ export class PartyController {
   private currentId: string | null = null;
   /** Abri uma sessão agora e entro nela assim que o servidor a confirmar. */
   private awaitingOwnStart = false;
+  private startToken = 0;
   private offsetMs = 0;
   private pendingHost: PendingHost | null = null;
   private objectUrl: string | null = null;
@@ -84,6 +85,7 @@ export class PartyController {
       this.pendingHost = { file, manifest, source };
       this.awaitingOwnStart = true;
       this.signal.send({ type: 'party-start', source });
+      this.armStartTimeout();
     } catch (error) {
       this.setMedia({
         ...EMPTY_PARTY_MEDIA,
@@ -107,6 +109,22 @@ export class PartyController {
       type: 'party-start',
       source: { kind: 'url', title: (title?.trim() || fallback).slice(0, 120), url: parsed.toString() },
     });
+    this.armStartTimeout();
+  }
+
+  /** Sem resposta da sala em 8 s: avisa em vez de ficar parado (ex.: servidor sem a versão nova). */
+  private armStartTimeout() {
+    const token = ++this.startToken;
+    setTimeout(() => {
+      if (token !== this.startToken || !this.awaitingOwnStart || this.snapshot.joined) return;
+      this.awaitingOwnStart = false;
+      this.pendingHost = null;
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'error',
+        error: 'A sala não respondeu ao abrir a sessão. O servidor pode estar sem a versão do Watch party; tente de novo em instantes.',
+      });
+    }, 8000);
   }
 
   join(partyId?: string): void {
