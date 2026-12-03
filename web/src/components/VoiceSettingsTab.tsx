@@ -7,6 +7,8 @@ import {
   videoConstraintsForDevice,
   voicePercentToGain,
 } from '../lib/voiceSettings';
+import { globalShortcutForPttCode } from '../lib/globalPtt';
+import { isTauriDesktop } from '../lib/utils';
 import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
 
 interface VoiceSettingsTabProps {
@@ -469,6 +471,12 @@ export default function VoiceSettingsTab({ settings, onChange }: VoiceSettingsTa
         >
           {recordingKey ? 'Pressione uma tecla ou botão do mouse…' : `Atalho: ${formatPttKeybind(settings.pttKeybind)}`}
         </button>
+        {isTauriDesktop() && globalShortcutForPttCode(settings.pttKeybind) ? (
+          <p className="text-[11px] text-outline leading-snug">
+            No app desktop o atalho também funciona com a janela fora de foco (jogando). Nesse caso o
+            Windows reserva a tecla e ela não chega ao jogo; prefira uma tecla que você não usa, como F8.
+          </p>
+        ) : null}
         <PercentSlider
           label="Atraso ao Soltar"
           value={settings.pttReleaseDelayMs}

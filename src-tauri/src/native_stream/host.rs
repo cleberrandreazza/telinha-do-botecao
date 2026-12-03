@@ -14,6 +14,9 @@ use super::webrtc;
 static HOST: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 const BOOT_WAIT: Duration = Duration::from_secs(25);
+/// Quanto `stop` espera a thread da sessão sair. Passado disso o app segue e a thread
+/// termina sozinha; travar aqui congelaria o botão de parar.
+const STOP_WAIT: Duration = Duration::from_secs(8);
 
 fn synthetic_qa_share(share: RoomShare) -> RoomShare {
     let mut share = share;
@@ -74,11 +77,28 @@ pub fn stop() {
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     let handle = HOST.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(handle) = handle {
-        let _ = handle.join();
+        join_with_timeout(handle, STOP_WAIT);
     }
     super::signal::disarm_host_to_rtc();
     super::signal::emit_stream_running(false);
     super::stats::clear();
+}
+
+/// Espera a thread por `wait`. Se estourar, desiste e deixa a thread terminar sozinha.
+fn join_with_timeout(handle: JoinHandle<()>, wait: Duration) {
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let waiter = thread::Builder::new().name("native-stream-stop".into()).spawn(move || {
+        let _ = handle.join();
+        let _ = done_tx.send(());
+    });
+    match waiter {
+        Ok(_) => {
+            if done_rx.recv_timeout(wait).is_err() {
+                eprintln!("[encode-poc] stop: a thread da sessão não saiu em {wait:?}; seguindo sem esperar");
+            }
+        }
+        Err(err) => eprintln!("[encode-poc] stop: thread de espera: {err}"),
+    }
 }
 
 /// Transmissão nativa do host (thread str0m) ainda ativa neste processo.

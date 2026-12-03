@@ -80,6 +80,8 @@ pub struct AudioCounters {
     /// Amostras de blocos que não couberam na fila (~100 ms) entre o loopback e a thread
     /// de áudio. É o único descarte: a latência não cresce, e o corte é contado.
     pub queue_dropped: AtomicU64,
+    /// Vezes que o Opus falhou num quadro e o encoder foi reaberto.
+    pub encoder_restarts: AtomicU64,
     /// Silêncio inserido porque o loopback não entregou bloco (nada tocando).
     pub silence_no_source: AtomicU64,
     /// Silêncio inserido porque havia áudio e os dados atrasaram.
@@ -826,7 +828,7 @@ pub fn start_source(
         let stop = Arc::clone(&stop);
         thread::Builder::new()
             .name("encode-poc-audio".into())
-            .spawn(move || run(clock, encoder, rx, units, counters, active, stop))
+            .spawn(move || run(clock, encoder, bitrate_bps, rx, units, counters, active, stop))
             .map_err(|err| format!("thread de áudio: {err}"))?
     };
     Ok(AudioHandle {
@@ -840,9 +842,27 @@ pub fn start_source(
     })
 }
 
+const ENCODER_REOPEN_TRIES: u32 = 5;
+
+/// Reabre o Opus, esperando um pouco entre as tentativas (100 ms, 200 ms, ...).
+fn reopen_encoder(bitrate_bps: i64, stop: &AtomicBool) -> Option<OpusEncoder> {
+    for attempt in 1..=ENCODER_REOPEN_TRIES {
+        match OpusEncoder::open(bitrate_bps) {
+            Ok(encoder) => return Some(encoder),
+            Err(err) => eprintln!("[encode-poc] áudio: reabrir o Opus ({attempt}/{ENCODER_REOPEN_TRIES}): {err}"),
+        }
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(100 * u64::from(attempt)));
+    }
+    None
+}
+
 fn run(
     clock: MediaClock,
     mut encoder: OpusEncoder,
+    bitrate_bps: i64,
     chunks: mpsc::Receiver<PcmChunk>,
     units: Sender<AudioUnit>,
     counters: Arc<AudioCounters>,
@@ -905,8 +925,20 @@ fn run(
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    eprintln!("[encode-poc] áudio parou: {err}");
-                    return;
+                    // Um quadro ruim não pode calar a transmissão até o fim: reabre o
+                    // encoder e segue. Só desiste se a reabertura falhar de vez.
+                    eprintln!("[encode-poc] áudio: erro no Opus ({err}); reiniciando o encoder");
+                    match reopen_encoder(bitrate_bps, &stop) {
+                        Some(fresh) => {
+                            encoder = fresh;
+                            counters.encoder_restarts.fetch_add(1, Ordering::Relaxed);
+                        }
+                        None => {
+                            eprintln!("[encode-poc] áudio parou: o encoder não reabriu");
+                            return;
+                        }
+                    }
+                    break;
                 }
             }
         }
@@ -926,6 +958,23 @@ fn run(
 mod tests {
     use super::*;
     use crate::native_stream::clock::frames_to_span;
+
+    #[test]
+    fn reopen_encoder_returns_a_working_encoder() {
+        let stop = AtomicBool::new(false);
+        let mut encoder = reopen_encoder(crate::native_stream::opus::DEFAULT_BITRATE_BPS, &stop)
+            .expect("bitrate válido reabre");
+        let silence = vec![0f32; FRAME_SAMPLES * CHANNELS];
+        assert!(encoder.encode(&silence).is_ok());
+    }
+
+    #[test]
+    fn reopen_encoder_gives_up_when_stopped() {
+        let stop = AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        assert!(reopen_encoder(1, &stop).is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
     const ORIGIN: i64 = 1_000_000_000;
     /// 5 s depois da origem.
