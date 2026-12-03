@@ -1,5 +1,7 @@
 import type { SignalingClient } from './signaling';
 import type { ServerMessage } from './types';
+import { startGlobalPtt } from './globalPtt';
+import { isTauriDesktop } from './utils';
 import { ensureIceServers, peerRtcConfiguration } from './icePolicy';
 import {
   attenuationStrengthToFactor,
@@ -117,6 +119,7 @@ export class RoomCommsManager {
   private micPipelineLoading: Promise<void> | null = null;
   private readonly disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  private stopGlobalPtt: () => void = () => {};
   private boundKeyDown = (event: KeyboardEvent) => this.onPttKeyDown(event);
   private boundKeyUp = (event: KeyboardEvent) => this.onPttKeyUp(event);
   private boundMouseDown = (event: MouseEvent) => this.onPttMouseDown(event);
@@ -839,9 +842,17 @@ export class RoomCommsManager {
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('mousedown', this.boundMouseDown);
     window.addEventListener('mouseup', this.boundMouseUp);
+    // Janela fora de foco (jogando): atalho global do desktop.
+    this.stopGlobalPtt = startGlobalPtt(
+      this.settings.pttKeybind,
+      { onPress: () => this.activatePtt(), onRelease: () => this.schedulePttRelease() },
+      isTauriDesktop,
+    );
   }
 
   private detachPttListeners() {
+    this.stopGlobalPtt();
+    this.stopGlobalPtt = () => {};
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('mousedown', this.boundMouseDown);

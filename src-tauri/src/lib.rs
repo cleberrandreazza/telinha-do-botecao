@@ -31,6 +31,8 @@ pub fn run() {
             }));
         }
         builder = builder.plugin(tauri_plugin_deep_link::init());
+        // Push-to-talk global: só vale com a janela fora de foco (ver `web/src/lib/globalPtt.ts`).
+        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     }
 
     builder
