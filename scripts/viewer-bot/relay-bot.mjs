@@ -318,16 +318,19 @@ async function dismissStartupModals(page) {
   await dismissPrompts(page);
 }
 
+// Na primeira visita a Home pergunta "Como te chamam?"; com apelido salvo o rótulo é "Seu apelido".
+const NICKNAME_LABEL = /Seu apelido|Como te chamam/;
+
 async function fillNickname(page, nickname) {
   await dismissStartupModals(page);
-  const field = page.getByLabel('Seu apelido');
+  const field = page.getByLabel(NICKNAME_LABEL);
   await field.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   await field.fill(nickname);
 }
 
 async function createRoom(page) {
   await fillNickname(page, 'qa-host');
-  await page.getByRole('button', { name: /Criar Sala Agora/ }).click();
+  await page.getByRole('button', { name: /Criar Sala (Agora|Nova)/i }).click();
   await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
 }
 
@@ -353,14 +356,14 @@ async function startNativeShare(page) {
 
 async function joinExistingRoom(page, nickname, roomCode) {
   await dismissStartupModals(page);
-  const nicknameField = page.getByLabel('Seu apelido');
+  const nicknameField = page.getByLabel(NICKNAME_LABEL);
   await nicknameField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   await nicknameField.fill(nickname);
-  const codeField = page.getByLabel('Código da sala').or(page.getByPlaceholder('ABC-DEF'));
+  const codeField = page.getByLabel('Código da sala').or(page.getByLabel('Entrar numa sala')).or(page.getByPlaceholder('ABC-DEF'));
   await codeField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   const normalized = roomCode.replace(/[-\s]/g, '').toUpperCase();
   await codeField.fill(normalized);
-  await page.getByRole('button', { name: 'Entrar na Sala' }).click();
+  await page.getByRole('button', { name: /^Entrar( na Sala)?$/i }).click();
   await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
 }
 
