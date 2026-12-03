@@ -54,6 +54,9 @@ jobs:
           echo "Versão alinhada: ${TAG}"
 
       - name: Compilar o executável portátil
+        env:
+          # Embutida no frontend durante o build (prefixo VITE_). Sem ela o GIF só funciona com arquivo local.
+          VITE_GIPHY_API_KEY: ${{ secrets.VITE_GIPHY_API_KEY }}
         run: npm run tauri:build
 
       - name: Publicar na Release
