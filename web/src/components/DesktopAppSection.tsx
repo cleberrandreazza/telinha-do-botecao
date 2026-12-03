@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { readDesktopPrefs, writeDesktopPrefs, type DesktopPrefs, type DesktopPrefsPatch } from '../lib/desktopPrefs';
+import { peekDesktopPrefs, readDesktopPrefs, writeDesktopPrefs, type DesktopPrefs, type DesktopPrefsPatch } from '../lib/desktopPrefs';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 
 function PrefRow({
@@ -41,7 +41,7 @@ function PrefRow({
 
 /** "Iniciar com o Windows" e "Minimizar para a bandeja ao fechar". Aplicam na hora (são do Windows, não do Salvar). */
 export default function DesktopAppSection() {
-  const [prefs, setPrefs] = useState<DesktopPrefs | null>(null);
+  const [prefs, setPrefs] = useState<DesktopPrefs | null>(() => peekDesktopPrefs());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

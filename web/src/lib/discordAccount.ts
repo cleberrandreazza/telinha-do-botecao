@@ -19,7 +19,17 @@ export function readDiscordSessionToken(): string {
   }
 }
 
+/** Último perfil lido, para a tela abrir já com a conta em vez de piscar "Verificando…" a cada visita. */
+let cachedProfile: { token: string; profile: DiscordProfile } | null = null;
+
+/** Perfil já conhecido desta sessão (sem rede), ou `null`. */
+export function peekDiscordProfile(): DiscordProfile | null {
+  const token = readDiscordSessionToken();
+  return token && cachedProfile?.token === token ? cachedProfile.profile : null;
+}
+
 function storeToken(token: string | null) {
+  cachedProfile = null;
   try {
     if (token) {
       window.localStorage.setItem(DISCORD_SESSION_KEY, token);
@@ -50,10 +60,13 @@ export async function fetchDiscordProfile(): Promise<DiscordProfile | null> {
       storeToken(null);
       return null;
     }
-    if (!response.ok) return null;
-    return await response.json() as DiscordProfile;
+    // Servidor fora do ar (ex.: acordando): mantém o perfil já conhecido em vez de mostrar "Conectar".
+    if (!response.ok) return peekDiscordProfile();
+    const profile = await response.json() as DiscordProfile;
+    cachedProfile = { token, profile };
+    return profile;
   } catch {
-    return null;
+    return peekDiscordProfile();
   }
 }
 
