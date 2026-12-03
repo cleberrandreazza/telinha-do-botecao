@@ -1016,6 +1016,7 @@ export class WebRTCManager {
         this.syncRoomPeers(msg.peers.map((peer) => peer.id));
         for (const peer of msg.peers) this.noteDesktopPeer(peer.id, peer.isDesktop === true);
         const remoteIds = msg.peers.map((peer) => peer.id).filter((id) => id && id !== this.myPeerId);
+        this.roomComms.seedPeerStates(msg.peers);
         void this.roomComms.onRoomJoined(remoteIds);
         if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
@@ -1024,6 +1025,7 @@ export class WebRTCManager {
         this.departedPeers.delete(msg.peer.id);
         this.roomPeerIds.add(msg.peer.id);
         this.noteDesktopPeer(msg.peer.id, msg.peer.isDesktop === true);
+        this.roomComms.seedPeerStates([msg.peer]);
         this.roomComms.onPeerJoined(msg.peer.id);
         if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;

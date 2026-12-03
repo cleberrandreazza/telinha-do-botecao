@@ -28,6 +28,8 @@ export interface RoomCommsSnapshot {
   remoteCommsState: Record<string, RemoteCommsState>;
   peerVoiceVolumes: Record<string, number>;
   attenuationFactor: number;
+  /** Último erro de microfone/câmera (permissão negada, dispositivo ausente), para a UI avisar. */
+  lastError?: string | null;
 }
 
 const DEFAULT_PEER_VOICE_PERCENT = 100;
@@ -37,6 +39,7 @@ function clampPeerVoicePercent(value: number): number {
   return Math.min(200, Math.max(0, Math.round(value)));
 }
 
+const CAM_MAX_BITRATE_BPS = 500_000;
 const VAD_INTERVAL_MS = 48;
 const VAD_SPEAKING_THRESHOLD = 0.018;
 
@@ -58,6 +61,14 @@ function isTextInputTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   return target.isContentEditable;
+}
+
+function describeMediaError(err: unknown, what: string): string {
+  const name = (err as DOMException | undefined)?.name;
+  if (name === 'NotAllowedError' || name === 'SecurityError') return `Sem permissão para usar o ${what}. Libere o acesso nas configurações do sistema ou do navegador.`;
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return `Nenhum ${what} encontrado.`;
+  if (name === 'NotReadableError') return `O ${what} está em uso por outro programa.`;
+  return `Não foi possível abrir o ${what}.`;
 }
 
 function emptyRemoteState(): Record<string, RemoteCommsState> {
@@ -100,6 +111,11 @@ export class RoomCommsManager {
 
   private readonly listeners = new Set<() => void>();
   private destroyed = false;
+  private lastError: string | null = null;
+  /** Pares com conexão em criação (evita duas PCs para o mesmo par). */
+  private readonly connecting = new Set<string>();
+  private micPipelineLoading: Promise<void> | null = null;
+  private readonly disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private boundKeyDown = (event: KeyboardEvent) => this.onPttKeyDown(event);
   private boundKeyUp = (event: KeyboardEvent) => this.onPttKeyUp(event);
@@ -135,6 +151,7 @@ export class RoomCommsManager {
       remoteCommsState: remoteState,
       peerVoiceVolumes: voiceVolumes,
       attenuationFactor: this.computeAttenuationFactor(),
+      lastError: this.lastError,
     };
   }
 
@@ -168,6 +185,13 @@ export class RoomCommsManager {
       || prev.inputProfile !== this.settings.inputProfile
     ) {
       if (this.rawMicStream) this.stopMicPipeline();
+    }
+
+    if (prev.videoDeviceId !== this.settings.videoDeviceId && this.camOn) {
+      void this.restartCam();
+    }
+    if (prev.outputDeviceId !== this.settings.outputDeviceId) {
+      for (const entry of this.pcs.values()) void this.applySink(entry);
     }
 
     if (!prev.pttEnabled && this.pttEnabled) {
@@ -234,21 +258,40 @@ export class RoomCommsManager {
   }
 
   onPeerCommsState(msg: Extract<ServerMessage, { type: 'peer-comms-state' }>) {
-    this.remoteCommsState.set(msg.peerId, {
+    this.applyRemoteState(msg.peerId, {
       micMuted: msg.micMuted,
       camOn: msg.camOn,
       speaking: msg.speaking,
     });
-    if (!msg.camOn) {
-      this.remoteCamStreams.delete(msg.peerId);
-    } else {
-      const entry = this.pcs.get(msg.peerId);
-      const stream = entry?.remoteVideoStream;
-      if (stream) {
-        this.remoteCamStreams.set(msg.peerId, stream);
-      }
-    }
     this.emit();
+  }
+
+  /**
+   * Estado que o servidor já conhece de quem estava na sala antes de nós
+   * (`room-joined` / `peer-joined`). Sem isso, a câmera já ligada não aparece.
+   */
+  seedPeerStates(peers: { id: string; micMuted?: boolean; camOn?: boolean; speaking?: boolean }[]) {
+    let changed = false;
+    for (const peer of peers) {
+      if (!peer.id || peer.id === this.myPeerId) continue;
+      this.applyRemoteState(peer.id, {
+        micMuted: peer.micMuted !== false,
+        camOn: peer.camOn === true,
+        speaking: peer.speaking === true,
+      });
+      changed = true;
+    }
+    if (changed) this.emit();
+  }
+
+  private applyRemoteState(peerId: string, state: RemoteCommsState) {
+    this.remoteCommsState.set(peerId, state);
+    if (!state.camOn) {
+      this.remoteCamStreams.delete(peerId);
+    } else {
+      const stream = this.pcs.get(peerId)?.remoteVideoStream;
+      if (stream) this.remoteCamStreams.set(peerId, stream);
+    }
   }
 
   async acceptOffer(fromId: string, sdp: RTCSessionDescriptionInit) {
@@ -258,13 +301,20 @@ export class RoomCommsManager {
     const entry = this.bindPc(fromId, pc);
     this.pcs.set(fromId, entry);
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    // Transceivers criados por uma offer remota nascem `recvonly`: sem isto o
+    // lado que responde nunca enviaria microfone nem câmera.
+    for (const transceiver of pc.getTransceivers()) {
+      try {
+        transceiver.direction = 'sendrecv';
+      } catch { /* transceiver parado */ }
+    }
+    await this.attachLocalTracks(fromId);
     await this.flushIce(fromId);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     if (pc.localDescription) {
       this.signal.send({ type: 'answer', to: fromId, sdp: pc.localDescription, purpose: 'room-comms' });
     }
-    await this.attachLocalTracks(fromId);
   }
 
   async acceptAnswer(fromId: string, sdp: RTCSessionDescriptionInit) {
@@ -294,6 +344,8 @@ export class RoomCommsManager {
     this.destroyed = true;
     this.stopVad();
     this.detachPttListeners();
+    for (const timer of this.disconnectTimers.values()) clearTimeout(timer);
+    this.disconnectTimers.clear();
     for (const id of [...this.pcs.keys()]) this.closePeer(id);
     this.roomPeerIds.clear();
     this.stopLocalCam();
@@ -350,20 +402,26 @@ export class RoomCommsManager {
 
   private async connectPeer(peerId: string) {
     if (this.destroyed || !peerId || peerId === this.myPeerId) return;
-    if (this.pcs.has(peerId)) return;
+    if (this.pcs.has(peerId) || this.connecting.has(peerId)) return;
     if (!this.shouldInitiate(peerId)) return;
 
-    const ice = await this.iceConfig();
-    const pc = new RTCPeerConnection(ice);
-    const entry = this.bindPc(peerId, pc);
-    this.pcs.set(peerId, entry);
-    pc.addTransceiver('audio', { direction: 'sendrecv' });
-    pc.addTransceiver('video', { direction: 'sendrecv' });
-    await this.attachLocalTracks(peerId);
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    if (pc.localDescription) {
-      this.signal.send({ type: 'offer', to: peerId, sdp: pc.localDescription, purpose: 'room-comms' });
+    this.connecting.add(peerId);
+    try {
+      const ice = await this.iceConfig();
+      if (this.destroyed || !this.roomPeerIds.has(peerId) || this.pcs.has(peerId)) return;
+      const pc = new RTCPeerConnection(ice);
+      const entry = this.bindPc(peerId, pc);
+      this.pcs.set(peerId, entry);
+      pc.addTransceiver('audio', { direction: 'sendrecv' });
+      pc.addTransceiver('video', { direction: 'sendrecv' });
+      await this.attachLocalTracks(peerId);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (pc.localDescription) {
+        this.signal.send({ type: 'offer', to: peerId, sdp: pc.localDescription, purpose: 'room-comms' });
+      }
+    } finally {
+      this.connecting.delete(peerId);
     }
   }
 
@@ -398,7 +456,7 @@ export class RoomCommsManager {
       if (event.track.kind === 'video' && event.track.readyState !== 'ended') {
         entry.remoteVideoStream = stream;
         const camOn = this.remoteCommsState.get(peerId)?.camOn === true;
-        if (camOn || (event.track.readyState === 'live' && camOn)) {
+        if (camOn) {
           this.remoteCamStreams.set(peerId, stream);
           this.emit();
         }
@@ -412,17 +470,39 @@ export class RoomCommsManager {
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      if (this.pcs.get(peerId)?.pc !== pc) return;
+      const clearTimer = () => {
+        const timer = this.disconnectTimers.get(peerId);
+        if (timer) clearTimeout(timer);
+        this.disconnectTimers.delete(peerId);
+      };
+      if (pc.connectionState === 'connected') {
+        clearTimer();
+      } else if (pc.connectionState === 'disconnected') {
+        // Queda curta costuma se resolver sozinha; depois de 5 s refaz a conexão.
+        clearTimer();
+        this.disconnectTimers.set(peerId, setTimeout(() => {
+          this.disconnectTimers.delete(peerId);
+          if (this.pcs.get(peerId)?.pc === pc && pc.connectionState !== 'connected') this.reconnectPeer(peerId);
+        }, 5000));
+      } else if (pc.connectionState === 'failed') {
+        clearTimer();
+        this.reconnectPeer(peerId);
+      } else if (pc.connectionState === 'closed') {
+        clearTimer();
         this.closePeer(peerId);
       }
     };
 
-    for (const sender of pc.getSenders()) {
-      if (sender.track?.kind === 'audio') entry.audioSender = sender;
-      if (sender.track?.kind === 'video') entry.videoSender = sender;
-    }
-
     return entry;
+  }
+
+  /** Fecha a conexão com problema e, se este lado é o iniciador, abre outra. */
+  private reconnectPeer(peerId: string) {
+    this.closePeer(peerId);
+    this.emit();
+    if (this.destroyed || !this.roomPeerIds.has(peerId)) return;
+    void this.connectPeer(peerId).catch(() => undefined);
   }
 
   private async attachLocalTracks(peerId: string) {
@@ -458,14 +538,27 @@ export class RoomCommsManager {
       entry.videoSender = sender;
     }
     await sender.replaceTrack(track);
+    if (track) await this.capVideoBitrate(sender);
+  }
+
+  /** A câmera vai para cada par da malha: limita o envio para o upload não crescer sem teto. */
+  private async capVideoBitrate(sender: RTCRtpSender) {
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings?.length) params.encodings = [{}];
+      params.encodings[0].maxBitrate = CAM_MAX_BITRATE_BPS;
+      (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+      await sender.setParameters(params);
+    } catch {
+      // navegador sem suporte
+    }
   }
 
   private async syncMicTrackToPeers() {
     const tasks: Promise<void>[] = [];
-    for (const [peerId, entry] of this.pcs) {
+    for (const entry of this.pcs.values()) {
       const track = this.processedMicTrack && this.micShouldGoOut() ? this.processedMicTrack : null;
-      tasks.push(this.replaceAudio(entry, track).then(() => undefined));
-      void peerId;
+      tasks.push(this.replaceAudio(entry, track));
     }
     await Promise.all(tasks);
   }
@@ -484,6 +577,11 @@ export class RoomCommsManager {
       await this.ensureMicPipeline();
     }
     await this.syncMicTrackToPeers();
+    if (!this.micShouldGoOut() && !this.pttEnabled && this.rawMicStream) {
+      // Mudo sem PTT: solta o microfone (indicador do sistema apaga). Com PTT
+      // ele fica aberto para não atrasar o início da fala.
+      this.stopMicPipeline();
+    }
     if (!this.micShouldGoOut() && !this.camOn) {
       this.stopVad();
     } else {
@@ -492,17 +590,15 @@ export class RoomCommsManager {
   }
 
   private async ensureMicPipeline() {
-    if (!this.rawMicStream) {
-      try {
-        const constraints: MediaStreamConstraints = {
-          audio: mediaConstraintsForProfile(this.settings, this.settings.inputDeviceId),
-          video: false,
-        };
-        this.rawMicStream = await navigator.mediaDevices.getUserMedia(constraints);
-      } catch {
-        return;
-      }
+    if (this.micPipelineLoading) {
+      await this.micPipelineLoading;
+    } else if (!this.rawMicStream) {
+      this.micPipelineLoading = this.openMic().finally(() => {
+        this.micPipelineLoading = null;
+      });
+      await this.micPipelineLoading;
     }
+    if (!this.rawMicStream) return;
     if (!this.audioContext) {
       this.audioContext = new AudioContext();
       this.micSource = this.audioContext.createMediaStreamSource(this.rawMicStream);
@@ -525,6 +621,30 @@ export class RoomCommsManager {
     const [track] = dest.stream.getAudioTracks();
     this.processedMicTrack = track ?? null;
     this.startVad();
+  }
+
+  private async openMic() {
+    const open = (deviceId: string) => navigator.mediaDevices.getUserMedia({
+      audio: mediaConstraintsForProfile(this.settings, deviceId),
+      video: false,
+    });
+    try {
+      try {
+        this.rawMicStream = await open(this.settings.inputDeviceId);
+      } catch (err) {
+        const name = (err as DOMException | undefined)?.name;
+        if (this.settings.inputDeviceId === 'default' || (name !== 'OverconstrainedError' && name !== 'NotFoundError')) throw err;
+        this.rawMicStream = await open('default');
+      }
+      this.lastError = null;
+    } catch (err) {
+      this.rawMicStream = null;
+      this.micMuted = true;
+      this.pttActive = false;
+      this.lastError = describeMediaError(err, 'microfone');
+      this.publishCommsState();
+      this.emit();
+    }
   }
 
   private applyMicGain() {
@@ -569,12 +689,26 @@ export class RoomCommsManager {
   private async setCamOn(next: boolean) {
     if (next === this.camOn) return;
     if (next) {
+      const open = (deviceId: string) => navigator.mediaDevices.getUserMedia({
+        video: videoConstraintsForDevice(deviceId),
+        audio: false,
+      });
       try {
-        this.localCamStream = await navigator.mediaDevices.getUserMedia({
-          video: videoConstraintsForDevice(this.settings.videoDeviceId),
-          audio: false,
-        });
-      } catch {
+        try {
+          this.localCamStream = await open(this.settings.videoDeviceId);
+        } catch (err) {
+          const name = (err as DOMException | undefined)?.name;
+          if (this.settings.videoDeviceId === 'default' || (name !== 'OverconstrainedError' && name !== 'NotFoundError')) throw err;
+          this.localCamStream = await open('default');
+        }
+        this.lastError = null;
+      } catch (err) {
+        this.lastError = describeMediaError(err, 'câmera');
+        this.emit();
+        return;
+      }
+      if (this.destroyed) {
+        this.stopLocalCam();
         return;
       }
       this.camOn = true;
@@ -590,6 +724,12 @@ export class RoomCommsManager {
     await Promise.all(tasks);
     this.publishCommsState();
     this.emit();
+  }
+
+  private async restartCam() {
+    this.stopLocalCam();
+    this.camOn = false;
+    await this.setCamOn(true);
   }
 
   private stopLocalCam() {
@@ -654,16 +794,22 @@ export class RoomCommsManager {
     audio.srcObject = dest.stream;
     entry.remoteAudio = audio;
 
-    const sink = this.settings.outputDeviceId;
-    if (sink && sink !== 'default' && 'setSinkId' in audio) {
-      try {
-        await (audio as HTMLAudioElement & { setSinkId: (id: string) => Promise<void> }).setSinkId(sink);
-      } catch {
-        // dispositivo indisponível
-      }
-    }
+    await this.applySink(entry);
+    // Criado fora de gesto do usuário, o contexto pode nascer suspenso.
+    void ctx.resume().catch(() => undefined);
     void audio.play().catch(() => undefined);
     this.applyPeerVoiceGain(peerId, entry);
+  }
+
+  private async applySink(entry: PeerRtc) {
+    const audio = entry.remoteAudio;
+    if (!audio || !('setSinkId' in audio)) return;
+    const sink = this.settings.outputDeviceId || 'default';
+    try {
+      await (audio as HTMLAudioElement & { setSinkId: (id: string) => Promise<void> }).setSinkId(sink === 'default' ? '' : sink);
+    } catch {
+      // dispositivo indisponível
+    }
   }
 
   private applyPeerVoiceGain(peerId: string, entry: PeerRtc) {
@@ -764,6 +910,9 @@ export class RoomCommsManager {
   }
 
   private closePeer(peerId: string) {
+    const timer = this.disconnectTimers.get(peerId);
+    if (timer) clearTimeout(timer);
+    this.disconnectTimers.delete(peerId);
     const entry = this.pcs.get(peerId);
     if (!entry) return;
     entry.remoteAudio?.pause();

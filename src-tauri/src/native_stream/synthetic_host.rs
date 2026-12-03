@@ -63,30 +63,25 @@ fn annex_access_units(data: &[u8]) -> Vec<Vec<u8>> {
     if starts.is_empty() {
         return Vec::new();
     }
+    // Um access unit começa no primeiro NAL depois de um VCL (AUD, SPS, PPS ou SEI
+    // antes do IDR ficam junto do IDR, não no fim do quadro anterior).
     let mut units = Vec::new();
     let mut current = starts[0];
     let mut has_vcl = false;
-    for pair in starts.windows(2) {
-        let kind = nal_kind(data, pair[1]);
+    for &start in &starts {
+        let kind = nal_kind(data, start);
         let vcl = kind == 1 || kind == 5;
-        if vcl && has_vcl {
-            units.push(data[current..pair[1]].to_vec());
-            current = pair[1];
-            has_vcl = true;
-        } else if vcl {
+        if has_vcl && start > current {
+            units.push(data[current..start].to_vec());
+            current = start;
+            has_vcl = false;
+        }
+        if vcl {
             has_vcl = true;
         }
     }
-    if has_vcl {
-        let stop = starts.last().copied().unwrap_or(current);
-        let next = starts
-            .windows(2)
-            .map(|pair| pair[1])
-            .find(|start| *start > stop)
-            .unwrap_or(end);
-        if next > current {
-            units.push(data[current..next].to_vec());
-        }
+    if has_vcl && end > current {
+        units.push(data[current..end].to_vec());
     }
     units
 }
@@ -105,5 +100,16 @@ mod tests {
             units.iter().any(|(unit, key)| *key && annexb_has_nal_type(unit, 7)),
             "sem IDR com SPS"
         );
+    }
+
+    #[test]
+    fn qa_stream_every_idr_carries_parameter_sets() {
+        let units = video_access_units();
+        let keys: Vec<_> = units.iter().filter(|(_, key)| *key).collect();
+        assert!(keys.len() >= 2, "a fixture precisa de mais de um IDR");
+        for (unit, _) in keys {
+            assert!(annexb_has_nal_type(unit, 7), "IDR sem SPS");
+            assert!(annexb_has_nal_type(unit, 8), "IDR sem PPS");
+        }
     }
 }

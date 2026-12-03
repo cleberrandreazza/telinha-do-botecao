@@ -48,7 +48,7 @@ pub fn start(share: RoomShare) -> Result<(), String> {
             }
         })
         .map_err(|err| format!("thread da transmissão nativa: {err}"))?;
-    *HOST.lock().expect("host") = Some(handle);
+    *HOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     match rx.recv_timeout(BOOT_WAIT) {
         Ok(Ok(())) => {
             super::signal::emit_stream_running(true);
@@ -72,7 +72,7 @@ pub fn start(share: RoomShare) -> Result<(), String> {
 
 pub fn stop() {
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
-    let handle = HOST.lock().expect("host").take();
+    let handle = HOST.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(handle) = handle {
         let _ = handle.join();
     }
@@ -83,7 +83,7 @@ pub fn stop() {
 
 /// Transmissão nativa do host (thread str0m) ainda ativa neste processo.
 pub fn has_active_host() -> bool {
-    HOST.lock().expect("host").is_some() && !STOP.load(std::sync::atomic::Ordering::Relaxed)
+    HOST.lock().unwrap_or_else(|e| e.into_inner()).is_some() && !STOP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[tauri::command]

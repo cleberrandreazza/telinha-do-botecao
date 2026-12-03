@@ -124,12 +124,16 @@ export function formatPttKeybind(code: string): string {
   return code;
 }
 
+/**
+ * Botão do mouse (`MouseEvent.button`) → código salvo. Esquerdo (0) e direito (2)
+ * não são atribuíveis (clique normal e menu de contexto); o do meio (1) mantém o
+ * código `Mouse2` já salvo por quem usa; voltar (3) e avançar (4) viram
+ * `Mouse3` e `Mouse4`.
+ */
 export function mouseButtonToPttCode(button: number): string | null {
   if (button === 1) return 'Mouse2';
   if (button === 3) return 'Mouse3';
   if (button === 4) return 'Mouse4';
-  if (button === 5) return 'Mouse5';
-  if (button >= 1) return `Mouse${button}`;
   return null;
 }
 
