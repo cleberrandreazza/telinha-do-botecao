@@ -6084,12 +6084,36 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         }
         state.governor.pin_applied(12_000_000);
 
+        // Sem espera no socket: o que o teste mede é a fila, não a granularidade do timer.
+        // No runner (Windows Server 2025) um recv com timeout de 1 ms leva ~12 ms mesmo
+        // depois do timeBeginPeriod, e o laço de 3 navegadores + host andava a ~55 ms por volta.
+        state.socket.set_nonblocking(true).expect("socket do host sem espera");
+        for browser in &browsers {
+            browser.socket.set_nonblocking(true).expect("socket do navegador sem espera");
+        }
+        // Diagnóstico: quanto custa de verdade um recv com timeout de 1 ms neste Windows.
+        {
+            let probe = UdpSocket::bind(SocketAddr::new(LOOPBACK, 0)).expect("UDP de calibração");
+            probe
+                .set_read_timeout(Some(Duration::from_millis(1)))
+                .expect("timeout de calibração");
+            let mut scratch = [0u8; 16];
+            let begun = Instant::now();
+            for _ in 0..20 {
+                let _ = probe.recv_from(&mut scratch);
+            }
+            eprintln!("[diag] 20 recv com timeout de 1 ms: {:?}", begun.elapsed());
+        }
+        let mut pump_time = Duration::ZERO;
+        let mut step_time = Duration::ZERO;
+        let mut laps = 0u32;
         let started = Instant::now();
         let frame_every = Duration::from_nanos(1_000_000_000 / 30);
         let mut next_frame = started;
         let mut ticks = 0u64;
         let mut marked: Option<(Instant, Vec<u64>)> = None;
         while started.elapsed() < Duration::from_secs(2) {
+            laps += 1;
             if Instant::now() >= next_frame {
                 let key = ticks == 0 || viewers.iter().any(|viewer| viewer.awaiting_key);
                 state.write(
@@ -6100,10 +6124,14 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
                 next_frame += frame_every;
                 ticks += 1;
             }
+            let lap_start = Instant::now();
             for browser in &mut browsers {
                 browser.pump();
             }
+            pump_time += lap_start.elapsed();
+            let step_start = Instant::now();
             state.step(&mut viewers);
+            step_time += step_start.elapsed();
             state.request_keyframe(Instant::now());
             if marked.is_none() && started.elapsed() >= Duration::from_secs(1) {
                 marked = Some((
@@ -6131,6 +6159,7 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             .unwrap_or(0);
         let target = state.governor.applied_bps();
         let estimates: Vec<_> = viewers.iter().map(|viewer| viewer.estimate_bps).collect();
+        eprintln!("[diag] voltas {laps}, pump {pump_time:?}, step {step_time:?}, quadros {ticks}");
         assert!(ticks >= 50, "o encoder falso entregou {ticks} quadros");
         assert!(
             rates.iter().all(|rate| *rate >= 9_000_000),
