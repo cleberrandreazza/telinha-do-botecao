@@ -24,6 +24,7 @@ pub(crate) mod relay_node;
 mod rate;
 mod schedule;
 mod session;
+mod sinal_trace;
 mod synthetic_host;
 mod signal;
 mod stats;
@@ -36,3 +37,7 @@ mod webrtc;
 pub(crate) use session::{
     latest, mbps, mbps_i, print_wait_summary, sim, Session, FIRST_FRAME_WAIT, STOP,
 };
+
+pub fn bind_signal_app(app: tauri::AppHandle) {
+    signal::bind_app(app);
+}

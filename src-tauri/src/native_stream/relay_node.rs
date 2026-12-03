@@ -32,24 +32,22 @@ static ACTIVE_STREAMS: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_CHILDREN: AtomicU8 = AtomicU8::new(0);
 static HUB: LazyLock<Mutex<RelayHub>> = LazyLock::new(|| Mutex::new(RelayHub {
     sessions: HashMap::new(),
-    early: Vec::new(),
+    pending: HashMap::new(),
 }));
-
-/// Sinais que chegam antes do `sync_relay_node` (a offer do pai pode vir antes do
-/// `relay-plan`) ficam guardados esse tempo e entram na sessão quando ela abre.
-const EARLY_SIGNAL_TTL: Duration = Duration::from_secs(10);
-const EARLY_SIGNAL_MAX: usize = 64;
 
 struct RelayHub {
     sessions: HashMap<String, SessionCtrl>,
-    early: Vec<EarlySignal>,
+    /// Sinais que chegaram antes da sessão existir (corrida com `sync_relay_node`).
+    pending: HashMap<String, Vec<QueuedSignal>>,
 }
 
-struct EarlySignal {
-    at: Instant,
-    sharer: String,
+struct QueuedSignal {
     message: String,
+    at: Instant,
 }
+
+const SIGNAL_QUEUE_TTL: Duration = Duration::from_secs(15);
+const EARLY_SIGNAL_MAX: usize = 64;
 
 struct SessionCtrl {
     tx: Sender<String>,
@@ -134,30 +132,14 @@ pub fn sync_relay_node(
         .map_err(|err| format!("thread do relay nativo: {err}"))?;
     let mut hub = HUB.lock().expect("relay hub");
     let log_sharer = sharer_id.clone();
-    let now = Instant::now();
-    let early: Vec<EarlySignal> = std::mem::take(&mut hub.early);
-    let mut replayed = 0usize;
-    for item in early {
-        if now.saturating_duration_since(item.at) > EARLY_SIGNAL_TTL {
-            continue;
-        }
-        if item.sharer.is_empty() || item.sharer == sharer_id {
-            let _ = tx.send(item.message);
-            replayed += 1;
-        } else {
-            hub.early.push(item);
-        }
-    }
-    if replayed > 0 {
-        eprintln!("[native-relay] {replayed} sinal(is) recebido(s) antes da sessão entraram agora");
-    }
     hub.sessions.insert(
-        sharer_id,
+        sharer_id.clone(),
         SessionCtrl {
             tx,
             _handle: handle,
         },
     );
+    flush_pending_signals(&mut hub, &sharer_id);
     ACTIVE_STREAMS.fetch_add(1, Ordering::Relaxed);
     ACTIVE_CHILDREN.store(children.len().min(MAX_RELAY_CHILDREN as usize) as u8, Ordering::Relaxed);
     eprintln!(
@@ -191,36 +173,69 @@ fn recount_children(hub: &RelayHub) {
     ACTIVE_CHILDREN.store(active.saturating_mul(MAX_RELAY_CHILDREN), Ordering::Relaxed);
 }
 
+fn signal_sharer_id(value: &Value) -> String {
+    value
+        .get("sharerId")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("sharer_id").and_then(Value::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn prune_pending(hub: &mut RelayHub) {
+    let now = Instant::now();
+    hub.pending.retain(|_, queue| {
+        queue.retain(|item| now.saturating_duration_since(item.at) <= SIGNAL_QUEUE_TTL);
+        !queue.is_empty()
+    });
+}
+
+fn flush_pending_signals(hub: &mut RelayHub, sharer: &str) {
+    let Some(queue) = hub.pending.remove(sharer) else {
+        return;
+    };
+    let Some(ctrl) = hub.sessions.get(sharer) else {
+        hub.pending.insert(sharer.to_string(), queue);
+        return;
+    };
+    let count = queue.len();
+    for item in queue {
+        let _ = ctrl.tx.send(item.message);
+    }
+    if count > 0 {
+        eprintln!("[native-relay] {count} sinal(is) drenados da fila sharer={sharer}");
+    }
+}
+
 pub fn push_signal(message: String) {
     let Ok(value) = serde_json::from_str::<Value>(&message) else {
         return;
     };
-    let sharer = value
-        .get("sharerId")
-        .and_then(Value::as_str)
-        .or_else(|| value.get("sharer_id").and_then(Value::as_str))
-        .unwrap_or("");
+    let sharer = signal_sharer_id(&value);
     let mut hub = HUB.lock().expect("relay hub");
-    let Some(ctrl) = hub.sessions.get(sharer) else {
-        // Sem sharerId: envia para todas as sessões (ICE/answer genéricos).
-        if hub.sessions.len() == 1 {
-            if let Some(ctrl) = hub.sessions.values().next() {
-                let _ = ctrl.tx.send(message);
-            }
-            return;
-        }
-        // Sessão ainda não existe: guarda até o `sync_relay_node`.
-        let now = Instant::now();
-        hub.early
-            .retain(|item| now.saturating_duration_since(item.at) <= EARLY_SIGNAL_TTL);
-        if hub.early.len() >= EARLY_SIGNAL_MAX {
-            hub.early.remove(0);
-        }
-        let sharer = sharer.to_string();
-        hub.early.push(EarlySignal { at: now, sharer, message });
+    prune_pending(&mut hub);
+    if let Some(ctrl) = hub.sessions.get(&sharer) {
+        let _ = ctrl.tx.send(message);
         return;
-    };
-    let _ = ctrl.tx.send(message);
+    }
+    if sharer.is_empty() && hub.sessions.len() == 1 {
+        if let Some(ctrl) = hub.sessions.values().next() {
+            let _ = ctrl.tx.send(message);
+        }
+        return;
+    }
+    if !sharer.is_empty() {
+        let queue = hub.pending.entry(sharer.clone()).or_default();
+        if queue.len() >= EARLY_SIGNAL_MAX {
+            queue.remove(0);
+        }
+        queue.push(QueuedSignal {
+            message,
+            at: Instant::now(),
+        });
+        eprintln!("[native-relay] sinal enfileirado sharer={sharer}");
+    }
 }
 
 fn run_session(
@@ -296,6 +311,7 @@ fn run_session(
 
 fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
     let value: Value = serde_json::from_str(text).map_err(|err| format!("json: {err}"))?;
+    let sinal = crate::native_stream::sinal_trace::peek(&value);
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     let from = value
         .get("from")
@@ -303,6 +319,11 @@ fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_string);
+    crate::native_stream::sinal_trace::log(
+        "relay_node",
+        sinal,
+        &format!("ingest kind={kind} from={}", from.as_deref().unwrap_or("-")),
+    );
     match kind {
         "offer" => {
             let Some(from) = from else {
@@ -312,7 +333,14 @@ fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
                 return Ok(());
             };
             if from == session.parent_id {
-                accept_parent(session, &from, &sdp)?;
+                if let Err(err) = accept_parent(session, &from, &sdp, sinal) {
+                    crate::native_stream::sinal_trace::log(
+                        "relay_node",
+                        sinal,
+                        &format!("accept_parent erro={err}"),
+                    );
+                    return Err(err);
+                }
             }
         }
         "answer" => {
@@ -338,7 +366,7 @@ fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn accept_parent(session: &mut RelaySession, peer: &str, sdp: &str) -> Result<(), String> {
+fn accept_parent(session: &mut RelaySession, peer: &str, sdp: &str, sinal: u64) -> Result<(), String> {
     let now = Instant::now();
     let offer = SdpOffer::from_sdp_string(sdp).map_err(|err| format!("offer inválida: {err}"))?;
     let mut link = build_link(peer, false, now)?;
@@ -375,8 +403,14 @@ fn accept_parent(session: &mut RelaySession, peer: &str, sdp: &str) -> Result<()
             obj.insert("from".into(), json!(session.local_peer_id));
         }
     }
+    if sinal > 0 {
+        if let Some(obj) = answer_msg.as_object_mut() {
+            obj.insert("sinal".into(), json!(sinal));
+        }
+    }
     eprintln!("[native-relay] answer para o pai {peer}");
     emit_signal(answer_msg);
+    crate::native_stream::sinal_trace::log("relay_node", sinal, "answer emitida ao host");
     for line in ice_lines {
         emit_ice_candidate(session, peer, &line, "0", 0, false);
     }
@@ -856,13 +890,19 @@ fn emit_ice_candidate(
     emit_signal(value);
 }
 
-fn emit_signal(value: Value) {
+fn emit_signal(mut value: Value) {
+    let sinal = crate::native_stream::sinal_trace::stamp(&mut value);
+    let payload = value.to_string();
     let app = signal::app_handle();
-    match app {
-        Some(app) => {
-            let _ = app.emit(APP_SIGNAL_EVENT, value.to_string());
-        }
-        None => eprintln!("[native-relay] sem app para emitir sinal; descartado"),
+    if let Some(app) = app {
+        let _ = app.emit(APP_SIGNAL_EVENT, payload);
+        crate::native_stream::sinal_trace::log("relay_node", sinal, "APP_SIGNAL_EVENT emitido");
+    } else {
+        crate::native_stream::sinal_trace::log(
+            "relay_node",
+            sinal,
+            "APP_SIGNAL_EVENT perdido (sem AppHandle)",
+        );
     }
 }
 

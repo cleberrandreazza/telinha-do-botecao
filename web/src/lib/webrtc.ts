@@ -9,6 +9,7 @@ import {
 } from './icePolicy';
 import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIceStall';
 import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
+import { logSinal, readSinal, stampSinal } from './sinalTrace';
 import { SignalingClient } from './signaling';
 import { isTauriDesktop } from './utils';
 import {
@@ -18,6 +19,7 @@ import {
   shouldRefreshUplinkCap,
   allowedDirectPeersFromHops,
   directSenderIds,
+  hopForPeer,
   gamingModeForFrameRate,
   packetizeEncodedFrame,
   relayTargetIds,
@@ -304,6 +306,8 @@ export class WebRTCManager {
   private readonly nativeRelayConfig = new Map<string, string>();
   /** Sharer cuja rota direta foi fechada; aguarda offer do nó relay pai (sem alerta P2P). */
   private readonly awaitingRelayParentOffer = new Set<string>();
+  /** Folha atrás do relay que já avisou o host para cortar o direto (make-before-break). */
+  private readonly relayPathReadyAnnounced = new Set<string>();
   /** Serializa o IPC do jitter buffer para os quadros saírem na ordem. */
   private relayIpc: Promise<void> = Promise.resolve();
   private rtcIce: RTCConfiguration | null = null;
@@ -1051,6 +1055,11 @@ export class WebRTCManager {
           break;
         }
         if (nativeRelayEnabled() && !msg.purpose && this.nativeRelaySharers.has(msg.from)) {
+          logSinal(
+            'webrtc-js',
+            readSinal(msg as { sinal?: number }),
+            `offer do host → relay_node sharer=${msg.from}`,
+          );
           await this.forwardNativeRelaySignal({
             ...msg,
             purpose: 'native-relay',
@@ -1499,7 +1508,23 @@ export class WebRTCManager {
     console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
     this.onStream({ peerId, nickname: '', stream });
     this.emitReceiverStreamListeners(peerId);
+    this.maybeAnnounceRelayPathReady();
     if (pc) this.armReceiverStallGuard(key, pc, track);
+  }
+
+  private maybeAnnounceRelayPathReady() {
+    if (this.nativeHost || !nativeRelayEnabled()) return;
+    const plan = this.relayPlan;
+    const sharerId = plan?.sharerId;
+    if (!plan || !sharerId) return;
+    const hop = hopForPeer(plan, this.myPeerId);
+    if (!hop || hop.parentId === sharerId) return;
+    const token = `${sharerId}:${this.myPeerId}`;
+    if (this.relayPathReadyAnnounced.has(token)) return;
+    this.relayPathReadyAnnounced.add(token);
+    void this.tauriInvoke('push_native_signal', {
+      message: JSON.stringify({ type: 'relay-path-ready', peerId: this.myPeerId }),
+    });
   }
 
   private clearReceiverStallGuard(key: string) {
@@ -3064,11 +3089,18 @@ export class WebRTCManager {
 
   /** Offer/answer/ICE da live nativa entram no str0m do host, sem PeerConnection no WebView. */
   private async pushNativeHostSignal(msg: ServerMessage) {
-    await this.tauriInvoke('push_native_signal', { message: JSON.stringify(msg) });
+    const sinal = readSinal(msg as { sinal?: number });
+    logSinal('webrtc-js', sinal, `→ push_native_signal type=${msg.type}${'purpose' in msg ? ` purpose=${String(msg.purpose)}` : ''}`);
+    await this.tauriInvoke('push_native_signal', { message: JSON.stringify(stampSinal(msg as Record<string, unknown>)) });
   }
 
   private async forwardNativeRelaySignal(msg: ServerMessage & { type: string }) {
-    const payload = { ...msg, sharerId: ('sharerId' in msg && msg.sharerId) || undefined };
+    const sinal = readSinal(msg as { sinal?: number });
+    const payload = stampSinal({
+      ...msg,
+      sharerId: ('sharerId' in msg && msg.sharerId) || undefined,
+    } as Record<string, unknown>);
+    logSinal('webrtc-js', sinal || readSinal(payload), `→ push_native_relay_signal type=${msg.type}`);
     await this.tauriInvoke('push_native_relay_signal', { message: JSON.stringify(payload) });
   }
 
@@ -3112,6 +3144,7 @@ export class WebRTCManager {
         this.closeLink('receiver', sharerId);
         this.nativeRelaySharers.add(sharerId);
         this.nativeRelayConfig.set(sharerId, sig);
+        logSinal('webrtc-js', 0, `sync_native_relay_node sharer=${sharerId} pai=${parentId}`);
         await this.tauriInvoke('sync_native_relay_node', {
           sharerId,
           parentId,
@@ -3166,10 +3199,16 @@ export class WebRTCManager {
   private async applyNativeHostRelayTree(plan: RelayPlan) {
     const allowed = allowedDirectPeersFromHops(plan, this.myPeerId);
     const hasTree = !!plan.primaryRelayId;
+    const pendingDisconnects = hasTree
+      ? (plan.hops ?? [])
+          .filter((hop) => hop.parentId !== this.myPeerId && hop.peerId.length > 0)
+          .map((hop) => ({ peerId: hop.peerId, relayParentId: hop.parentId }))
+      : [];
     await this.tauriInvoke('push_native_signal', {
       message: JSON.stringify({
         type: 'update-relay-tree',
         allowedDirectPeers: hasTree ? allowed : null,
+        pendingDisconnects,
       }),
     });
     if (plan.primaryRelayId) setRelayTopology(plan, true);

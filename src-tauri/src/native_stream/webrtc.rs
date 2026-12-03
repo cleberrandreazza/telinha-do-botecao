@@ -72,6 +72,11 @@ const OFFER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Offer do host sem answer nesse tempo foi perdida no caminho (ex.: chegou ao
 /// nó relay antes do `relay-plan`); o host desiste dela e reoferece.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(6);
+/// Reenvia offer ao nó relay pai quando a negociação passa de 5 s (até 3 vezes).
+const RELAY_NEGOTIATION_RETRY: Duration = Duration::from_secs(5);
+const RELAY_NEGOTIATION_RETRY_MAX: u32 = 3;
+/// Mantém o espectador direto no host até o relay entregar vídeo ou estourar este limite.
+const RELAY_MIGRATION_TIMEOUT: Duration = Duration::from_secs(45);
 /// Espectador aceito que não conecta nesse tempo sai e libera a vaga.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1184,6 +1189,16 @@ struct RtcLoop {
     fps: FpsController,
     session: Arc<Session>,
     allowed_direct: Option<HashSet<String>>,
+    /// Espectador que vai para trás do relay, mas ainda recebe direto (make-before-break).
+    pending_relay_disconnects: HashMap<String, PendingRelayDisconnect>,
+    /// Tentativas de reoffer para peers da perna relay em negociando.
+    relay_negotiation_retries: HashMap<String, u32>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingRelayDisconnect {
+    relay_parent: String,
+    since: Instant,
 }
 
 impl RtcLoop {
@@ -1236,7 +1251,33 @@ impl RtcLoop {
             fps: FpsController::new(fps_mode),
             session,
             allowed_direct: None,
+            pending_relay_disconnects: HashMap::new(),
+            relay_negotiation_retries: HashMap::new(),
         })
+    }
+
+    fn peer_allowed_direct(&self, peer: &str) -> bool {
+        if self.pending_relay_disconnects.contains_key(peer) {
+            return true;
+        }
+        match self.allowed_direct.as_ref() {
+            None => true,
+            Some(allow) => allow.contains(peer),
+        }
+    }
+
+    fn reoriginate_peer(
+        &mut self,
+        viewers: &mut Vec<Viewer>,
+        peer: &str,
+        now: Instant,
+        why: &str,
+    ) -> Result<(), String> {
+        if let Some(index) = viewer_index_for_peer(viewers, peer) {
+            let old = viewers.remove(index);
+            self.close(old, now, why);
+        }
+        self.originate(viewers, peer, now)
     }
 
     /// Monta o `Rtc` de um espectador novo para a offer. `room` é quantos já estão na
@@ -1527,6 +1568,8 @@ impl RtcLoop {
         let candidates = self.local_candidate_lines(&mut viewer)?;
         viewer.timeout = self.drain(&mut viewer, now)?;
         self.next_id = id;
+        let sinal = crate::native_stream::sinal_trace::next();
+        crate::native_stream::sinal_trace::log("host", sinal, &format!("offer originada peer={peer}"));
         eprintln!(
             "[encode-poc] offer para {peer} espectador={} na_sala={} mid={mid}",
             viewer.name(),
@@ -1599,7 +1642,7 @@ impl RtcLoop {
         Ok(order_ice(lines))
     }
 
-    fn accept_remote_answer(&mut self, viewers: &mut [Viewer], peer: &str, sdp: &str) {
+    fn accept_remote_answer(&mut self, viewers: &mut [Viewer], peer: &str, sdp: &str, sinal: u64) {
         let Some(viewer) = viewers.iter_mut().find(|viewer| {
             viewer.gone.is_none() && viewer.key.as_deref() == Some(peer)
         }) else {
@@ -1632,6 +1675,7 @@ impl RtcLoop {
         if self.audio.enabled {
             negotiated_audio(viewer);
         }
+        crate::native_stream::sinal_trace::log("host", sinal, &format!("answer aplicada peer={peer}"));
         let early = std::mem::take(&mut viewer.early_ice);
         for line in &early {
             push_remote_ice(viewer, line);
@@ -3271,6 +3315,9 @@ fn remove_viewer_for_peer(
         return;
     };
     let viewer = viewers.remove(index);
+    if why.starts_with("relay-tree") || why.starts_with("relay-") {
+        eprintln!("[encode-poc] troca de rota peer={peer} motivo={why}");
+    }
     state.close(viewer, now, why);
     if !may_reoffer || !recoverable_disconnect(why) {
         return;
@@ -3418,11 +3465,7 @@ fn rtc_loop(
         while let Ok(message) = signal.try_recv() {
             match message {
                 ToRtc::Watch { peer } => {
-                    if state
-                        .allowed_direct
-                        .as_ref()
-                        .is_some_and(|allow| !allow.contains(&peer))
-                    {
+                    if !state.peer_allowed_direct(&peer) {
                         eprintln!("[encode-poc] {peer} atrás de relay; o host não abre conexão direta");
                         continue;
                     }
@@ -3450,10 +3493,20 @@ fn rtc_loop(
                         }
                     }
                 }
-                ToRtc::Answer { peer, sdp } => {
-                    state.accept_remote_answer(&mut viewers, &peer, &sdp);
+                ToRtc::Answer {
+                    peer,
+                    sdp,
+                    sinal,
+                } => {
+                    crate::native_stream::sinal_trace::log(
+                        "host",
+                        sinal,
+                        &format!("answer recebida peer={peer}"),
+                    );
+                    state.accept_remote_answer(&mut viewers, &peer, &sdp, sinal);
                     reoffer_attempts.remove(&peer);
                     reoffers.retain(|item| item.peer != peer);
+                    state.relay_negotiation_retries.remove(&peer);
                 }
                 ToRtc::Ice { peer, candidate } => {
                     state.add_remote_ice(&mut viewers, &peer, &candidate)
@@ -3472,27 +3525,36 @@ fn rtc_loop(
                 }
                 ToRtc::UpdateRelayTree {
                     allowed_direct_peers,
+                    pending_disconnects,
                 } => {
-                    state.allowed_direct = allowed_direct_peers.map(|peers| peers.into_iter().collect());
-                    let allowed = state.allowed_direct.as_ref();
-                    let mut drop: Vec<String> = Vec::new();
-                    for viewer in &viewers {
-                        let Some(peer) = viewer.key.as_deref() else {
+                    state.allowed_direct =
+                        allowed_direct_peers.map(|peers| peers.into_iter().collect());
+                    for (peer, relay_parent) in pending_disconnects {
+                        if viewer_index_for_peer(&viewers, &peer).is_none() {
                             continue;
-                        };
-                        if let Some(allow) = allowed {
-                            if !allow.contains(peer) {
-                                drop.push(peer.to_string());
-                            }
                         }
+                        state
+                            .pending_relay_disconnects
+                            .entry(peer.clone())
+                            .or_insert_with(|| {
+                                eprintln!(
+                                    "[encode-poc] troca de rota peer={peer} motivo=relay-tree pendente pai={relay_parent}"
+                                );
+                                PendingRelayDisconnect {
+                                    relay_parent,
+                                    since: now,
+                                }
+                            });
                     }
-                    for peer in drop {
+                }
+                ToRtc::RelayPathReady { peer } => {
+                    if state.pending_relay_disconnects.remove(&peer).is_some() {
                         remove_viewer_for_peer(
                             &mut state,
                             &mut viewers,
                             &peer,
                             now,
-                            "relay-tree",
+                            "relay-tree-ready",
                             &mut reoffer_attempts,
                             &mut reoffers,
                             false,
@@ -3542,6 +3604,57 @@ fn rtc_loop(
                 }
             } else if age >= CONNECT_TIMEOUT {
                 viewer.gone = Some("sem_conexao".to_string());
+            }
+        }
+        if state.allowed_direct.is_some() {
+            let timed_out: Vec<String> = state
+                .pending_relay_disconnects
+                .iter()
+                .filter(|(_, pending)| {
+                    now.saturating_duration_since(pending.since) >= RELAY_MIGRATION_TIMEOUT
+                })
+                .map(|(peer, _)| peer.clone())
+                .collect();
+            for peer in timed_out {
+                state.pending_relay_disconnects.remove(&peer);
+                eprintln!(
+                    "[encode-poc] troca de rota peer={peer} motivo=relay-tree-timeout mantém-direto"
+                );
+            }
+        }
+        if state.allowed_direct.is_some() {
+            let mut retry_peers: Vec<(String, u32)> = Vec::new();
+            for viewer in viewers.iter() {
+                let Some(peer) = viewer.key.as_deref() else {
+                    continue;
+                };
+                if viewer.connected_at.is_some() || viewer.gone.is_some() {
+                    continue;
+                }
+                if viewer.pending_offer.is_none() {
+                    continue;
+                }
+                let Some(allow) = state.allowed_direct.as_ref() else {
+                    continue;
+                };
+                if !allow.contains(peer) {
+                    continue;
+                }
+                let attempts = state.relay_negotiation_retries.get(peer).copied().unwrap_or(0);
+                if attempts >= RELAY_NEGOTIATION_RETRY_MAX {
+                    continue;
+                }
+                let due = viewer.created_at + RELAY_NEGOTIATION_RETRY * (attempts + 1);
+                if now >= due {
+                    retry_peers.push((peer.to_string(), attempts + 1));
+                }
+            }
+            for (peer, attempt) in retry_peers {
+                state.relay_negotiation_retries.insert(peer.clone(), attempt);
+                eprintln!("[encode-poc] relay reoffer para {peer} tentativa={attempt}");
+                if let Err(err) = state.reoriginate_peer(&mut viewers, &peer, now, "relay-reoffer") {
+                    eprintln!("[encode-poc] relay reoffer recusada para {peer}: {err}");
+                }
             }
         }
         purge_failed_viewers(
@@ -3861,6 +3974,7 @@ fn synthetic_encode_frames(
     let mut index = 0usize;
     let mut rtp_ticks = 0u64;
     let mut next_frame = Instant::now();
+    let mut parameter_sets = ParameterSets::default();
     loop {
         if STOP.load(Ordering::SeqCst) {
             break;
@@ -3893,8 +4007,13 @@ fn synthetic_encode_frames(
         next_frame += frame_period;
         let (data, key) = &access_units[index % access_units.len()];
         index += 1;
+        let mut payload = data.clone();
+        parameter_sets.observe(&payload);
+        if *key {
+            let _ = supply_idr_parameter_sets(&mut payload, &parameter_sets);
+        }
         let unit = Unit {
-            data: data.clone(),
+            data: payload,
             rtp_ticks,
             wallclock: Instant::now(),
             key: *key,
@@ -6472,7 +6591,7 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             applied_ice += take_remote_ice(&mut state, &mut viewers, &dir.join("remote-ice.txt"), &viewer, applied_ice);
             if let Ok(answer) = std::fs::read_to_string(dir.join("answer.sdp")) {
                 if !answer.trim().is_empty() {
-                    state.accept_remote_answer(&mut viewers, &viewer, &answer);
+                    state.accept_remote_answer(&mut viewers, &viewer, &answer, 0);
                     answered = true;
                 }
             }

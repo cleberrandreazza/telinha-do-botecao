@@ -92,6 +92,7 @@ pub fn run() {
                 #[cfg(all(not(debug_assertions), windows))]
                 disable_release_webview_menus(window);
             }
+            native_stream::bind_signal_app(app.handle().clone());
             updater::spawn_startup(app.handle().clone());
             #[cfg(windows)]
             {

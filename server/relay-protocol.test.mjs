@@ -5,6 +5,7 @@ import {
   publicPeer,
   relayLinkRole,
   relayPurpose,
+  relaySharerId,
   summarizePlan,
   summarizeTelemetry,
 } from './relay-protocol.mjs';
@@ -107,4 +108,11 @@ test('plano de rota só liga a divisão par/ímpar com dois nós', () => {
     }).hops,
     [{ peerId: 'p3', parentId: 'p2', hop: 2 }],
   );
+});
+
+test('sharerId segue o mesmo limite de peer id', () => {
+  assert.equal(relaySharerId(' host01 '), 'host01');
+  assert.equal(relaySharerId(''), null);
+  assert.equal(relaySharerId('x'.repeat(65)), null);
+  assert.equal(relaySharerId(null), null);
 });
