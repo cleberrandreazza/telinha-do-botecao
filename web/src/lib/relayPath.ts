@@ -54,9 +54,10 @@ export function directBitrateCeiling(
   const floor = Math.floor(baseBitrate * MIN_DIRECT_BITRATE_RATIO);
   const divided = Math.max(shared, floor);
   if (measuredBitrate == null || !Number.isFinite(measuredBitrate) || measuredBitrate <= 0) return divided;
-  // A cota da banda medida é o piso da divisão. O teto da resolução continua valendo.
-  const allowed = Math.floor(measuredBitrate / count);
-  return Math.min(base, Math.max(divided, allowed));
+  // `measuredBitrate` é a estimativa da própria conexão, que já reflete a fatia dela
+  // do uplink. Dividir de novo por `count` prendia o ABR em 960x540 com 3 espectadores.
+  // O teto da resolução continua valendo.
+  return Math.min(base, Math.max(divided, Math.floor(measuredBitrate)));
 }
 
 const UPLINK_CAP_MIN_DELTA = 0.2;

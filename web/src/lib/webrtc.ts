@@ -2816,15 +2816,11 @@ export class WebRTCManager {
     return BITRATE_MAP[this.currentConfig.resolution] || 8_000_000;
   }
 
-  /** Maior `availableOutgoingBitrate` das conexões de quem transmite. null se nenhuma mediu. */
-  private measuredOutgoingBitrate(): number | null {
-    let best: number | null = null;
-    for (const peerId of this.senderPeerIds()) {
-      const value = this.monitors.get(linkKey('sender', peerId))?.getSnapshot()?.sample.network.availableOutgoingBitrate;
-      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) continue;
-      best = best === null ? value : Math.max(best, value);
-    }
-    return best;
+  /** `availableOutgoingBitrate` da conexão com esse espectador. null se ainda não mediu. */
+  private measuredOutgoingBitrate(peerId: string): number | null {
+    const value = this.monitors.get(linkKey('sender', peerId))?.getSnapshot()?.sample.network.availableOutgoingBitrate;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+    return value;
   }
 
   /** Desktop divide o teto entre as conexões diretas. Web e Safari ficam no teto da resolução. */
@@ -2833,7 +2829,7 @@ export class WebRTCManager {
     if (!isTauriDesktop()) return base;
     if (relayTargetIds(this.relayPlan).includes(peerId)) return base;
     const directs = directSenderIds(this.senderPeerIds(), this.relayPlan);
-    return directBitrateCeiling(base, Math.max(1, directs.length), this.measuredOutgoingBitrate());
+    return directBitrateCeiling(base, Math.max(1, directs.length), this.measuredOutgoingBitrate(peerId));
   }
 
   private applyUplinkCaps() {
