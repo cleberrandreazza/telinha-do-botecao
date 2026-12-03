@@ -51,7 +51,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   eventSounds: true,
   soundVolumes: DEFAULT_SOUND_VOLUMES,
   hideDiscordActivity: false,
-  discordAutoJoin: false,
+  discordAutoJoin: true,
   discordClipboard: false,
   nativeStream: false,
 };
@@ -120,7 +120,7 @@ export function loadSettings(): BotecaoSettings {
         eventSounds: resolveEventSounds(parsed.eventSounds),
         soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
         hideDiscordActivity: parsed.hideDiscordActivity === true,
-        discordAutoJoin: parsed.discordAutoJoin === true,
+        discordAutoJoin: parsed.discordAutoJoin !== false,
         discordClipboard: parsed.discordClipboard === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
@@ -599,7 +599,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
                       <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                         <div className="flex flex-col gap-0.5 pr-3">
                           <span className="font-body-md text-body text-on-surface font-medium leading-none">Entrar sozinho na sala do Discord</span>
-                          <span className="text-caption pt-0.5 text-on-surface-variant">Com o app aberto e o Discord conectado, o /telinha no seu canal de voz abre a sala para você. Um aviso de 5 segundos deixa cancelar. Salas com senha ou privadas não puxam ninguém.</span>
+                          <span className="text-caption pt-0.5 text-on-surface-variant">Com o app aberto e o Discord conectado, o /telinha no seu canal de voz abre a sala para você. Um aviso de 5 segundos deixa cancelar. Só vale com o Discord conectado. Salas com senha ou privadas não puxam ninguém.</span>
                         </div>
                         <button
                           type="button"
