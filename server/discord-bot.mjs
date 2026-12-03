@@ -1,9 +1,6 @@
-import { formatInviteKey } from './discord-invites.mjs';
-import { discordEntryUrls, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRoom } from './discord-rooms.mjs';
+import { discordEntryUrls, discordPasteUrl, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRoom } from './discord-rooms.mjs';
 
-const KEY_BUTTON_PREFIX = 'telinha-key:';
-
-export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMembership, invites }) {
+export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMembership }) {
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
   const clientId = process.env.DISCORD_CLIENT_ID?.trim();
   if (!token || !clientId) {
@@ -49,28 +46,6 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
     updateMember(memberId, guildId, newState.channelId);
   });
 
-  // "Copiar chave": o Discord não escreve na área de transferência; a chave vai num bloco de código
-  // (com botão de copiar) só para quem está mesmo no canal de voz da sala.
-  client.on('interactionCreate', async (interaction) => {
-    if (!interaction.isButton?.() || !interaction.customId.startsWith(KEY_BUTTON_PREFIX)) return;
-    try {
-      const roomCode = interaction.customId.slice(KEY_BUTTON_PREFIX.length);
-      const room = rooms.get(roomCode);
-      const membership = voiceMembers.get(interaction.user.id);
-      if (!room || !invites || !membership || membership.guildId !== room.guildId || membership.channelId !== room.voiceChannelId) {
-        await interaction.reply({ content: 'Entre no canal de voz desta sala para pegar a chave.', ephemeral: true });
-        return;
-      }
-      const key = formatInviteKey(invites.create(room.code));
-      await interaction.reply({
-        content: `Copie a chave abaixo (vale 30 min) e abra o Telinha: ele reconhece a chave e pergunta se você quer entrar.\n\`\`\`\n${key}\n\`\`\``,
-        ephemeral: true,
-      });
-    } catch (error) {
-      console.error('[discord] botão de chave falhou:', error.message);
-    }
-  });
-
   client.on('interactionCreate', async (interaction) => {
     if (!interaction.isChatInputCommand() || interaction.commandName !== 'telinha') return;
     try {
@@ -95,10 +70,9 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setLabel('Entrar pelo navegador').setStyle(ButtonStyle.Link).setURL(browserUrl),
         new ButtonBuilder().setLabel('Abrir aplicativo').setStyle(ButtonStyle.Link).setURL(desktopUrl),
-        ...(invites ? [new ButtonBuilder().setLabel('Copiar chave').setStyle(ButtonStyle.Secondary).setCustomId(`${KEY_BUTTON_PREFIX}${room.code}`)] : []),
       );
       await interaction.reply({
-        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Quem tem o app com o modo "Seguir o Discord" ligado entra sozinho; os demais usam os botões. Cada pessoa autoriza o Discord uma vez; a entrada só funciona enquanto estiver neste canal. ${created ? '' : 'Reutilizando a sala existente.'}`,
+        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Quem usa o modo "Seguir o Discord" entra sozinho. Para os demais, cole este link no campo "Código ou link da sala" do app ou do site, ou abra no navegador:\n${discordPasteUrl({ origin: process.env.PUBLIC_WEB_URL, code: room.code })}\nSe a sala tiver senha, ela é pedida antes de entrar. A entrada só funciona enquanto você estiver neste canal de voz. ${created ? '' : 'Reutilizando a sala existente.'}`,
         components: [row],
       });
     } catch (error) {

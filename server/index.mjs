@@ -44,7 +44,6 @@ import { startDiscordBot } from './discord-bot.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { restoreVoiceRoom } from './discord-rooms.mjs';
-import { createInviteStore } from './discord-invites.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
@@ -124,7 +123,6 @@ const rooms = new Map();
 let discordStore = null;
 let discordOAuth = null;
 let discordBot = null;
-const discordInvites = createInviteStore();
 
 /** @type {Map<WebSocket, PeerInfo>} */
 const peers = new Map();
@@ -967,7 +965,6 @@ async function initializeDiscordIntegration() {
       rooms,
       store: discordStore,
       holdEmptyRoom: holdEmptyDiscordRoom,
-      invites: discordInvites,
       onVoiceMembership: (discordUserId, membership) => {
         const kicked = new Set();
         for (const peer of peers.values()) {
@@ -995,7 +992,6 @@ async function initializeDiscordIntegration() {
     if (discordBot) {
       discordOAuth = createDiscordOAuth({
         store: discordStore,
-        invites: discordInvites,
         webOrigin: process.env.PUBLIC_WEB_URL,
         getVoiceMembership: (userId, roomCode) => discordBot.getVoiceMembership(userId, roomCode),
       });

@@ -100,7 +100,7 @@ async function discordRequest(path, options) {
   return body;
 }
 
-export function createDiscordOAuth({ store, webOrigin, getVoiceMembership, invites }) {
+export function createDiscordOAuth({ store, webOrigin, getVoiceMembership }) {
   const frontendOrigin = normalizeWebOrigin(webOrigin);
   const clientId = process.env.DISCORD_CLIENT_ID?.trim();
   const clientSecret = process.env.DISCORD_CLIENT_SECRET?.trim();
@@ -336,18 +336,6 @@ export function createDiscordOAuth({ store, webOrigin, getVoiceMembership, invit
         return true;
       }
       await begin(roomCode, client, res, cookie ? [clearSessionCookie(secure)] : []);
-      return true;
-    }
-    if (url.pathname === '/discord/invite/resolve') {
-      const requestOrigin = allowExchangeOrigin(req, res);
-      if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }
-      if (req.method !== 'POST' || !allowedExchangeOrigins.has(requestOrigin)) return sendText(res, 403, 'Origem não autorizada.');
-      const payload = await readJson(req, res);
-      if (!payload) return true;
-      const roomCode = invites?.resolve(typeof payload.token === 'string' ? payload.token : '');
-      if (!roomCode) return sendText(res, 410, 'Link expirado.');
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ code: roomCode }));
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/discord/login') {

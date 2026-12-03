@@ -30,8 +30,6 @@ import { triggerBlobDownload } from './lib/chatFileProtocol';
 import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled } from './lib/sounds';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
-import DiscordInviteNotice from './components/DiscordInviteNotice';
-import { clipboardInviteAction, extractInviteToken } from './lib/discordInvite';
 import { discordFollowSubscription, shouldFollowJoin } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
@@ -270,9 +268,7 @@ export default function App() {
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
   const [discordFollow, setDiscordFollow] = useState(() => loadSettings().discordFollow);
-  const lastClipboardTokenRef = useRef('');
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
-  const [discordInvite, setDiscordInvite] = useState<{ code: string } | null>(null);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
   const [nativeStream, setNativeStreamOn] = useState(() => loadSettings().nativeStream);
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({
@@ -281,6 +277,9 @@ export default function App() {
     isElevated: false,
   });
   const [linkedCode, setLinkedCode] = useState<string | null>(null);
+  /** Sala que pediu senha numa entrada por link ou pelo modo Seguir: o Home mostra o campo de senha. */
+  const [passwordCode, setPasswordCode] = useState<string | null>(null);
+  const autoJoinCodeRef = useRef<string | null>(null);
   const [myPeerId, setMyPeerId] = useState('');
   const [commsRevision, setCommsRevision] = useState(0);
   const [nickname, setNickname] = useState('');
@@ -921,6 +920,11 @@ export default function App() {
         if (joinedCodeRef.current) {
           endRoomRef.current(msg.message);
           break;
+        }
+        if (/senha/i.test(msg.message) && autoJoinCodeRef.current) {
+          // O link nunca pula a senha: o Home passa a pedi-la para esta sala.
+          setLinkedCode(autoJoinCodeRef.current);
+          setPasswordCode(autoJoinCodeRef.current);
         }
         setError(msg.message);
         setConnecting(false);
@@ -2144,39 +2148,6 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [discordFollow, discordFollowRev, screen]);
 
-  // Chave do /telinha copiada: ao abrir ou focar o app, pergunta se quer entrar (nunca entra sozinho).
-  useEffect(() => {
-    let busy = false;
-    const check = async () => {
-      // Sem Discord conectado a chave não leva a lugar nenhum: nem lê a área de transferência.
-      if (busy || document.visibilityState !== 'visible' || !readDiscordSessionToken()) return;
-      busy = true;
-      try {
-        const text = await navigator.clipboard.readText();
-        const token = extractInviteToken(text);
-        if (!token || token === lastClipboardTokenRef.current) return;
-        lastClipboardTokenRef.current = token;
-        const api = new URL(getSignalingUrl());
-        api.protocol = api.protocol === 'wss:' ? 'https:' : 'http:';
-        const response = await fetch(new URL('/discord/invite/resolve', api.origin), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token }),
-        });
-        if (!response.ok) return;
-        const data = await response.json() as { code?: string };
-        const code = typeof data.code === 'string' ? data.code : '';
-        const action = clipboardInviteAction({ inRoom: screenRef.current === 'room', currentCode: roomCodeRef.current, inviteCode: code });
-        if (action !== 'ignore') setDiscordInvite({ code });
-      } catch { /* clipboard negado ou indisponível: só não detecta */ } finally {
-        busy = false;
-      }
-    };
-    void check();
-    window.addEventListener('focus', check);
-    return () => window.removeEventListener('focus', check);
-  }, []);
-
   const joinLinkRef = useRef<(code: string, ticket?: string | null, discordCode?: string | null) => void>(() => {});
   const lastDesktopJoin = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   joinLinkRef.current = (code: string, ticket?: string | null, discordCode?: string | null) => {
@@ -2222,6 +2193,7 @@ export default function App() {
           return;
         }
       }
+      autoJoinCodeRef.current = code;
       void handleJoinRoom(code, nick, undefined, ticket);
     };
     void join();
@@ -2500,6 +2472,7 @@ export default function App() {
           error={error}
           connecting={connecting}
           initialCode={linkedCode ?? undefined}
+          passwordCode={passwordCode ?? undefined}
           onlineNow={onlineNow}
         />
       )}
@@ -2619,17 +2592,6 @@ export default function App() {
           onSave={handleProfileSettingsSave}
           showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
-        />
-      )}
-      {discordInvite && (
-        <DiscordInviteNotice
-            onCancel={() => setDiscordInvite(null)}
-          onJoin={() => {
-            const code = discordInvite.code;
-            setDiscordInvite(null);
-            discordSessionRef.current = readDiscordSessionToken();
-            joinLinkRef.current(code, null, null);
-          }}
         />
       )}
       {showDesktopPicker && (

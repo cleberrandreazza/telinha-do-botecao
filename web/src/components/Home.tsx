@@ -11,6 +11,8 @@ const DISCORD_BOT_INVITE_URL =
 interface HomeProps {
   onCreateRoom: (nickname: string, password?: string) => void;
   onJoinRoom: (code: string, nickname: string, password?: string) => void;
+  /** Sala que acabou de recusar uma entrada por link sem senha: o campo de senha aparece para ela. */
+  passwordCode?: string;
   error: string | null;
   connecting: boolean;
   /** Código vindo de um link, já preenchido em Entrar. */
@@ -61,7 +63,7 @@ function codeFromTyping(raw: string): string {
   return cleanCode(raw.replace(/[^A-Za-z0-9-\s]/g, ''));
 }
 
-export default function Home({ onCreateRoom, onJoinRoom, error, connecting, initialCode = '', onlineNow = null }: HomeProps) {
+export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, connecting, initialCode = '', onlineNow = null }: HomeProps) {
   const [nickname, setNickname] = useState('');
   /** Apelido que veio salvo: com ele a tela mostra o chip em vez do campo. */
   const [savedNickname, setSavedNickname] = useState('');
@@ -81,7 +83,7 @@ export default function Home({ onCreateRoom, onJoinRoom, error, connecting, init
 
   /** Código da última tentativa: trocar o código esconde o pedido de senha da sala anterior. */
   const [lastJoinCode, setLastJoinCode] = useState('');
-  const needsPassword = Boolean(error && isPasswordError(error) && lastJoinCode === code);
+  const needsPassword = Boolean(error && isPasswordError(error) && (lastJoinCode === code || (Boolean(passwordCode) && cleanCode(code) === passwordCode)));
 
   useEffect(() => {
     if (!initialCode) return;
