@@ -99,6 +99,8 @@ jobs:
         timeout-minutes: 14
         env:
           RELAY_BOT_HARD_MS: '600000'
+          # Runner Windows sem GPU: vídeo sintético a 10 fps em vez de 30 (a topologia testada é a mesma).
+          TELINHA_SYNTHETIC_FPS: '10'
           RELAY_BOT_EXE: src-tauri/target/debug/Telinha do Botecão.exe
           RELAY_BOT_SIGNAL_PORT: '3001'
           RELAY_BOT_CONVERGE_MS: '25000'
