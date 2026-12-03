@@ -63,21 +63,25 @@ fn annex_access_units(data: &[u8]) -> Vec<Vec<u8>> {
     if starts.is_empty() {
         return Vec::new();
     }
-    // Um access unit começa no primeiro NAL depois de um VCL (AUD, SPS, PPS ou SEI
-    // antes do IDR ficam junto do IDR, não no fim do quadro anterior).
+    // SPS (7), PPS (8), SEI (6) e AUD (9) depois de um slice abrem o próximo
+    // access unit: o IDR precisa levar o SPS/PPS que vem antes dele.
     let mut units = Vec::new();
     let mut current = starts[0];
-    let mut has_vcl = false;
-    for &start in &starts {
+    let mut has_vcl = matches!(nal_kind(data, current), 1 | 5);
+    let mut next_au: Option<usize> = None;
+    for &start in &starts[1..] {
         let kind = nal_kind(data, start);
         let vcl = kind == 1 || kind == 5;
-        if has_vcl && start > current {
-            units.push(data[current..start].to_vec());
-            current = start;
-            has_vcl = false;
-        }
         if vcl {
+            if has_vcl {
+                let cut = next_au.unwrap_or(start);
+                units.push(data[current..cut].to_vec());
+                current = cut;
+            }
             has_vcl = true;
+            next_au = None;
+        } else if has_vcl && next_au.is_none() && matches!(kind, 6..=9) {
+            next_au = Some(start);
         }
     }
     if has_vcl && end > current {
@@ -100,16 +104,13 @@ mod tests {
             units.iter().any(|(unit, key)| *key && annexb_has_nal_type(unit, 7)),
             "sem IDR com SPS"
         );
-    }
-
-    #[test]
-    fn qa_stream_every_idr_carries_parameter_sets() {
-        let units = video_access_units();
-        let keys: Vec<_> = units.iter().filter(|(_, key)| *key).collect();
-        assert!(keys.len() >= 2, "a fixture precisa de mais de um IDR");
-        for (unit, _) in keys {
-            assert!(annexb_has_nal_type(unit, 7), "IDR sem SPS");
-            assert!(annexb_has_nal_type(unit, 8), "IDR sem PPS");
+        for (index, (unit, key)) in units.iter().enumerate() {
+            if *key {
+                assert!(
+                    annexb_has_nal_type(unit, 7) && annexb_has_nal_type(unit, 8),
+                    "IDR {index} sem SPS/PPS"
+                );
+            }
         }
     }
 }

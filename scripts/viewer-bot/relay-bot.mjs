@@ -350,7 +350,11 @@ async function videoIsLive(page) {
 }
 
 async function hasAiRelayIndicator(page) {
-  const domText = await page.evaluate(() => document.body?.innerText?.includes('Via Nó Relay IA') ?? false);
+  // O selo usa `uppercase`: o innerText devolve "VIA NÓ RELAY IA". textContent não
+  // aplica o text-transform.
+  const domText = await page.evaluate(
+    () => document.body?.textContent?.toLowerCase().includes('via nó relay ia') ?? false,
+  );
   if (domText) return true;
   return page.evaluate(() => {
     try {
@@ -381,10 +385,22 @@ async function exportJson(page, destPath, saved) {
   if (exportHandle) {
     await page.waitForFunction((btn) => !btn.disabled, exportHandle, { timeout: 20_000 });
   }
+  const qaExports = () => page.evaluate(() => window.__telinhaRelayQa?.exports?.length ?? 0);
+  const qaBefore = await qaExports();
   const before = saved.length;
   await exportButton.click();
   const deadline = Date.now() + 20_000;
+  // No app desktop o JSON não vira download (o app abriria o diálogo nativo);
+  // com `__telinhaRelayQa` ele fica em `exports` para a esteira ler.
   while (saved.length === before && Date.now() < deadline) {
+    if ((await qaExports()) > qaBefore) {
+      const json = await page.evaluate(() => {
+        const list = window.__telinhaRelayQa?.exports ?? [];
+        return list[list.length - 1]?.json ?? '';
+      });
+      await writeFile(destPath, json);
+      return;
+    }
     await Promise.all(saved.pending);
     await sleep(200);
   }
