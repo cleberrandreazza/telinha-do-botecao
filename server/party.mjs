@@ -96,17 +96,13 @@ export function withParticipant(party, peerId, present) {
   return { ...party, participants };
 }
 
-/** Estado enviado aos clientes: participantes que já saíram da sala não contam. */
-export function publicParty(party, livePeerIds) {
-  if (!party) return null;
-  return { ...party, participants: party.participants.filter((id) => livePeerIds.has(id)) };
-}
+export const MAX_PARTIES_PER_ROOM = 6;
 
-/** Plugins de fonte conhecidos pelo servidor. Só o id circula pela sala; o código fica no app. */
-export const PARTY_PLUGIN_IDS = ['archive-org'];
-
-export function addRoomPlugin(current, pluginId) {
-  if (typeof pluginId !== 'string' || !PARTY_PLUGIN_IDS.includes(pluginId)) return null;
-  const list = Array.isArray(current) ? current : [];
-  return list.includes(pluginId) ? list : [...list, pluginId];
+/** Sessões enviadas aos clientes: participantes que já saíram da sala não contam. */
+export function publicParties(parties, livePeerIds) {
+  if (!parties) return [];
+  return [...parties.values()].map((party) => ({
+    ...party,
+    participants: party.participants.filter((id) => livePeerIds.has(id)),
+  }));
 }

@@ -44,12 +44,13 @@ export interface PartyMedia {
 }
 
 export interface PartySnapshot {
+  /** Todas as sessões abertas na sala. */
+  parties: PartyState[];
+  /** Sessão em que esta pessoa está (a que ela assiste), ou null. */
   party: PartyState | null;
-  /** Esta pessoa entrou na party (baixa e toca). */
+  /** Esta pessoa entrou numa sessão (baixa e toca). */
   joined: boolean;
   media: PartyMedia;
-  /** Plugins de fonte que a sala ativou (ids). Cada pessoa os guarda no próprio PC. */
-  sharedPlugins: string[];
 }
 
 export const EMPTY_PARTY_MEDIA: PartyMedia = {
@@ -62,8 +63,8 @@ export const EMPTY_PARTY_MEDIA: PartyMedia = {
 };
 
 export const EMPTY_PARTY_SNAPSHOT: PartySnapshot = {
+  parties: [],
   party: null,
   joined: false,
   media: EMPTY_PARTY_MEDIA,
-  sharedPlugins: [],
 };

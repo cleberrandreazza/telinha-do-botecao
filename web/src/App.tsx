@@ -372,12 +372,11 @@ export default function App() {
   const partyActions = useMemo<WatchPartyActions>(() => ({
     startFile: (file) => void partyRef.current?.startFile(file),
     startUrl: (url, title) => partyRef.current?.startUrl(url, title),
-    join: () => partyRef.current?.join(),
+    join: (partyId) => partyRef.current?.join(partyId),
     leave: () => partyRef.current?.leave(),
     end: () => partyRef.current?.end(),
     control: (playing, position) => partyRef.current?.control(playing, position),
     dismissError: () => partyRef.current?.dismissError(),
-    sharePlugin: (id) => partyRef.current?.sharePlugin(id),
     serverNow: () => partyRef.current?.serverNow() ?? Date.now(),
   }), []);
   const destroyParty = useCallback(() => {

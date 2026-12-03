@@ -29,6 +29,10 @@ export class PartyController {
   private readonly listeners = new Set<() => void>();
   private readonly unsub: () => void;
   private snapshot: PartySnapshot = EMPTY_PARTY_SNAPSHOT;
+  /** Sessão em que estou. */
+  private currentId: string | null = null;
+  /** Abri uma sessão agora e entro nela assim que o servidor a confirmar. */
+  private awaitingOwnStart = false;
   private offsetMs = 0;
   private pendingHost: PendingHost | null = null;
   private objectUrl: string | null = null;
@@ -78,6 +82,7 @@ export class PartyController {
         manifestHash: await manifestDigest(manifest),
       };
       this.pendingHost = { file, manifest, source };
+      this.awaitingOwnStart = true;
       this.signal.send({ type: 'party-start', source });
     } catch (error) {
       this.setMedia({
@@ -96,6 +101,7 @@ export class PartyController {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: 'Esse link não parece válido.' });
       return;
     }
+    this.awaitingOwnStart = true;
     const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
     this.signal.send({
       type: 'party-start',
@@ -103,11 +109,14 @@ export class PartyController {
     });
   }
 
-  join(): void {
-    const party = this.snapshot.party;
-    if (!party || this.snapshot.joined) return;
+  join(partyId?: string): void {
+    const party = this.snapshot.parties.find((item) => item.partyId === (partyId ?? this.currentId));
+    if (!party) return;
+    if (this.currentId === party.partyId && this.snapshot.joined) return;
+    if (this.currentId) this.leave();
+    this.currentId = party.partyId;
     this.signal.send({ type: 'party-join', partyId: party.partyId });
-    this.update({ joined: true });
+    this.update({ joined: true, party });
     if (party.source.kind === 'url') {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: party.source.url });
       return;
@@ -148,14 +157,9 @@ export class PartyController {
     this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position });
   }
 
-  /** Ativa um plugin de fonte para toda a sala. */
-  sharePlugin(pluginId: string): void {
-    this.signal.send({ type: 'room-plugin', pluginId });
-  }
-
   /** Limpa o erro da tela de escolha. */
   dismissError(): void {
-    if (this.snapshot.media.status === 'error' && !this.snapshot.party) this.setMedia(EMPTY_PARTY_MEDIA);
+    if (this.snapshot.media.status === 'error' && !this.snapshot.joined) this.setMedia(EMPTY_PARTY_MEDIA);
   }
 
   // ── Servidor ───────────────────────────────────────────
@@ -166,43 +170,39 @@ export class PartyController {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: msg.message });
       return;
     }
-    if (msg.type === 'room-plugins') {
-      this.update({ sharedPlugins: msg.plugins });
-      return;
-    }
-    if (msg.type !== 'party-state') return;
+    if (msg.type !== 'parties-state') return;
     this.offsetMs = estimateServerOffset(msg.serverNow, Date.now(), this.signal.latencyMs);
-    this.onState(msg.state);
+    this.onParties(msg.parties);
   }
 
-  private onState(next: PartyState | null) {
-    const prev = this.snapshot.party;
-    if (!next) {
-      if (prev) this.resetLocal();
-      this.update({ party: null });
-      return;
-    }
-    if (prev && prev.partyId !== next.partyId) this.resetLocal();
-    this.update({ party: next });
-
+  private onParties(parties: PartyState[]) {
     const me = this.getMyPeerId();
-    const host = this.pendingHost;
-    if (
-      host
-      && next.byId === me
-      && next.seq === 1
-      && next.source.kind === 'file'
-      && next.source.manifestHash === host.source.manifestHash
-      && !this.snapshot.joined
-    ) {
-      this.attachHost(next, host);
+    const current = this.currentId ? parties.find((item) => item.partyId === this.currentId) ?? null : null;
+    if (this.currentId && !current) {
+      // a sessão em que eu estava foi encerrada
+      this.resetLocal();
+      this.update({ parties, party: null });
       return;
     }
-    if (next.byId === me && next.seq === 1 && next.source.kind === 'url' && !this.snapshot.joined) {
-      this.join();
-      return;
+    this.update({ parties, party: current });
+
+    if (this.awaitingOwnStart && !this.snapshot.joined) {
+      const mine = parties.find((item) => item.byId === me && item.seq === 1 && item.participants.includes(me));
+      const host = this.pendingHost;
+      if (mine && host && mine.source.kind === 'file' && mine.source.manifestHash === host.source.manifestHash) {
+        this.awaitingOwnStart = false;
+        this.currentId = mine.partyId;
+        this.update({ party: mine });
+        this.attachHost(mine, host);
+        return;
+      }
+      if (mine && !host && mine.source.kind === 'url') {
+        this.awaitingOwnStart = false;
+        this.join(mine.partyId);
+        return;
+      }
     }
-    if (this.snapshot.joined) this.swarm.setParticipants(next.participants);
+    if (current && this.snapshot.joined) this.swarm.setParticipants(current.participants);
   }
 
   private attachHost(party: PartyState, host: PendingHost) {
@@ -226,9 +226,11 @@ export class PartyController {
   private resetLocal() {
     this.preparing += 1;
     this.pendingHost = null;
+    this.currentId = null;
+    this.awaitingOwnStart = false;
     this.swarm.stop();
     this.revokeUrl();
-    this.update({ joined: false, media: EMPTY_PARTY_MEDIA });
+    this.update({ joined: false, party: null, media: EMPTY_PARTY_MEDIA });
   }
 
   private revokeUrl() {

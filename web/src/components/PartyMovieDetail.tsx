@@ -1,0 +1,103 @@
+import { useEffect, useState } from 'react';
+import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
+import Button from './ui/Button';
+import { Poster } from './PartyNewSession';
+
+interface PartyMovieDetailProps {
+  plugin: PartyPlugin;
+  item: PluginItem;
+  onBack: () => void;
+  onWatch: (source: PluginSource, title: string) => void;
+}
+
+/** Detalhe do filme: dados à esquerda, fontes que tocam aqui à direita. */
+export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: PartyMovieDetailProps) {
+  const [sources, setSources] = useState<PluginSource[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSources(null);
+    setError(null);
+    plugin
+      .sources(item)
+      .then((found) => {
+        if (!cancelled) setSources(found);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Não consegui abrir esse filme.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [plugin, item]);
+
+  const title = item.year ? `${item.title} (${item.year})` : item.title;
+  const chosen = sources?.[selected];
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-auto md:flex-row">
+      <div className="flex min-w-0 flex-1 flex-col gap-4 px-6 pb-6 pt-8 md:px-10">
+        <button type="button" onClick={onBack} className="self-start text-label text-on-surface-variant hover:text-on-surface">
+          ← Voltar
+        </button>
+        <div className="flex gap-5">
+          <Poster item={item} className="hidden aspect-[2/3] w-40 shrink-0 sm:block" />
+          <div className="min-w-0">
+            <h1 className="break-words text-title font-semibold text-on-surface">{item.title}</h1>
+            <p className="mt-2 flex flex-wrap gap-x-5 text-body font-semibold text-on-surface">
+              {item.runtime ? <span>{item.runtime} min</span> : null}
+              {item.year ? <span>{item.year}</span> : null}
+              <span className="font-normal text-on-surface-variant">via {plugin.name}</span>
+            </p>
+            {item.genres?.length ? (
+              <>
+                <p className="mt-4 text-caption uppercase tracking-wide text-subtle">Gêneros</p>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {item.genres.map((genre) => (
+                    <span key={genre} className="rounded-full bg-surface-container-highest px-3 py-1 text-label text-on-surface-variant">{genre}</span>
+                  ))}
+                </div>
+              </>
+            ) : null}
+            {item.description ? (
+              <>
+                <p className="mt-4 text-caption uppercase tracking-wide text-subtle">Resumo</p>
+                <p className="mt-1 max-w-xl text-body leading-relaxed text-on-surface-variant">{item.description}</p>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="primary" disabled={!chosen} onClick={() => chosen && onWatch(chosen, title)}>
+            ▶ Assistir com a sala
+          </Button>
+        </div>
+      </div>
+
+      <aside className="w-full shrink-0 border-t border-line bg-surface p-5 md:w-96 md:border-l md:border-t-0">
+        <h2 className="text-caption font-bold uppercase tracking-wide text-on-surface-variant">Fontes</h2>
+        {error && <p role="alert" className="mt-3 text-label text-red-200">{error}</p>}
+        {!sources && !error && <p className="mt-3 text-label text-on-surface-variant">Procurando fontes…</p>}
+        <ul className="mt-3 flex flex-col gap-2">
+          {sources?.map((source, index) => (
+            <li key={source.url}>
+              <button
+                type="button"
+                onClick={() => setSelected(index)}
+                className={`w-full rounded-xl border px-3 py-2 text-left ${
+                  index === selected ? 'border-primary/50 bg-surface-container-high' : 'border-line bg-surface-container hover:border-line-strong'
+                }`}
+              >
+                <span className="block text-body font-semibold text-on-surface">{plugin.name}</span>
+                <span className="block text-label text-on-surface-variant">{source.label}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 text-caption text-subtle">Só aparecem fontes que tocam aqui (MP4 ou WebM).</p>
+      </aside>
+    </div>
+  );
+}

@@ -1,32 +1,156 @@
 /**
- * Plugins de fonte da watch party: catálogos de onde a sala escolhe o vídeo.
- * O código de cada plugin vem no app; só o id circula pela sala. Cada pessoa
- * guarda no próprio PC quais plugins tem ativos.
+ * Plugins de fonte da watch party: catálogos de onde a pessoa escolhe o vídeo.
+ * Ficam só no computador de quem instalou (não circulam pela sala).
+ *
+ * Formato próprio, simples e sem torrent: um manifest e um catálogo JSON cujas
+ * fontes são links diretos de vídeo (MP4 ou WebM).
+ *
+ *   manifest: { "schema": 1, "id": "meu-acervo", "name": "Meu acervo", "description": "…",
+ *               "catalog": "https://host/catalogo.json?q={query}" }
+ *   catálogo: { "items": [ { "id", "title", "year?", "poster?", "description?", "genres?": [],
+ *               "runtime?": minutos, "sources": [ { "label", "url", "type": "mp4" | "webm" } ] } ] }
  */
+
+export interface PluginSource {
+  label: string;
+  url: string;
+  type: 'mp4' | 'webm';
+}
 
 export interface PluginItem {
   id: string;
   title: string;
   year?: number;
+  poster?: string;
+  description?: string;
+  genres?: string[];
+  runtime?: number;
+  /** Ausente quando o plugin só sabe as fontes ao abrir o detalhe (`sources`). */
+  sources?: PluginSource[];
 }
 
-export interface ResolvedSource {
-  url: string;
-  title: string;
+export interface FetchResult {
+  ok: boolean;
+  json(): Promise<unknown>;
 }
-
-type FetchLike = (url: string) => Promise<{ ok: boolean; json(): Promise<unknown> }>;
+export type FetchLike = (url: string) => Promise<FetchResult>;
 
 export interface PartyPlugin {
   id: string;
   name: string;
   description: string;
   search(query: string, fetchFn?: FetchLike): Promise<PluginItem[]>;
-  resolve(item: PluginItem, fetchFn?: FetchLike): Promise<ResolvedSource>;
+  sources(item: PluginItem, fetchFn?: FetchLike): Promise<PluginSource[]>;
 }
 
-const ARCHIVE = 'https://archive.org';
 const defaultFetch: FetchLike = (url) => fetch(url);
+
+// ── Validação do formato próprio ─────────────────────────
+
+function cleanString(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
+}
+
+/** Só http(s), nunca magnet, torrent, javascript: ou file:. */
+export function safeHttpUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  description: string;
+  catalog: string;
+}
+
+export function parseManifest(raw: unknown): PluginManifest | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  if (m.schema !== 1) return null;
+  const id = cleanString(m.id, 40);
+  const name = cleanString(m.name, 60);
+  const catalog = safeHttpUrl(typeof m.catalog === 'string' ? m.catalog.replace('{query}', 'x') : '');
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id) || !name || !catalog || typeof m.catalog !== 'string') return null;
+  return { id, name, description: cleanString(m.description, 200), catalog: m.catalog.trim() };
+}
+
+export function parseSources(raw: unknown): PluginSource[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PluginSource[] = [];
+  for (const entry of raw.slice(0, 12)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    const url = safeHttpUrl(e.url);
+    if (!url || (e.type !== 'mp4' && e.type !== 'webm')) continue;
+    out.push({ label: cleanString(e.label, 80) || e.type.toUpperCase(), url, type: e.type });
+  }
+  return out;
+}
+
+export function parseCatalog(raw: unknown): PluginItem[] {
+  const items = raw && typeof raw === 'object' ? (raw as { items?: unknown }).items : null;
+  if (!Array.isArray(items)) return [];
+  const out: PluginItem[] = [];
+  for (const entry of items.slice(0, 200)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    const id = cleanString(e.id, 120);
+    const title = cleanString(e.title, 160);
+    const sources = parseSources(e.sources);
+    if (!id || !title || sources.length === 0) continue;
+    const year = Number(e.year);
+    const runtime = Number(e.runtime);
+    const poster = safeHttpUrl(e.poster);
+    const description = cleanString(e.description, 600);
+    const genres = Array.isArray(e.genres)
+      ? e.genres.map((g) => cleanString(g, 30)).filter(Boolean).slice(0, 6)
+      : [];
+    out.push({
+      id,
+      title,
+      sources,
+      ...(Number.isInteger(year) && year > 1800 ? { year } : {}),
+      ...(Number.isFinite(runtime) && runtime > 0 ? { runtime: Math.round(runtime) } : {}),
+      ...(poster ? { poster } : {}),
+      ...(description ? { description } : {}),
+      ...(genres.length ? { genres } : {}),
+    });
+  }
+  return out;
+}
+
+export function remoteCatalogUrl(template: string, query: string): string {
+  if (template.includes('{query}')) return template.replace('{query}', encodeURIComponent(query));
+  const url = new URL(template);
+  if (query) url.searchParams.set('q', query);
+  return url.toString();
+}
+
+export function createRemotePlugin(manifest: PluginManifest): PartyPlugin {
+  return {
+    id: manifest.id,
+    name: manifest.name,
+    description: manifest.description,
+    async search(query, fetchFn = defaultFetch) {
+      const response = await fetchFn(remoteCatalogUrl(manifest.catalog, query.trim()));
+      if (!response.ok) throw new Error(`${manifest.name} não respondeu.`);
+      return parseCatalog(await response.json());
+    },
+    async sources(item) {
+      return item.sources ?? [];
+    },
+  };
+}
+
+// ── Internet Archive (incluso) ───────────────────────────
+
+const ARCHIVE = 'https://archive.org';
 
 /** Tira aspas e operadores da busca livre para montar uma consulta segura do Archive. */
 export function archiveQuery(text: string): string {
@@ -43,7 +167,7 @@ export function archiveQuery(text: string): string {
 export function archiveSearchUrl(text: string, rows = 24): string {
   const params = new URLSearchParams();
   params.set('q', archiveQuery(text));
-  for (const field of ['identifier', 'title', 'year']) params.append('fl[]', field);
+  for (const field of ['identifier', 'title', 'year', 'description', 'subject', 'runtime']) params.append('fl[]', field);
   params.set('rows', String(rows));
   params.set('output', 'json');
   if (!text.trim()) params.append('sort[]', 'downloads desc');
@@ -56,18 +180,34 @@ interface ArchiveFile {
   size?: string;
 }
 
-/** Escolhe o arquivo que o WebView2 toca: H.264 em MP4 primeiro, depois WebM. */
-export function pickArchiveFile(files: ArchiveFile[]): ArchiveFile | null {
-  const size = (file: ArchiveFile) => Number(file.size) || 0;
-  const largest = (list: ArchiveFile[]) => list.sort((a, b) => size(b) - size(a))[0] ?? null;
-  const named = files.filter((file) => typeof file.name === 'string');
-  const mp4 = named.filter((file) => /\.(mp4|m4v)$/i.test(file.name!) && /^(h\.264|mpeg4)$/i.test(file.format ?? ''));
-  const h264 = mp4.filter((file) => /^h\.264$/i.test(file.format ?? ''));
-  return largest(h264) ?? largest(mp4) ?? largest(named.filter((file) => /\.webm$/i.test(file.name!))) ?? null;
+function mb(bytes: number): string {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
 export function archiveDownloadUrl(identifier: string, fileName: string): string {
   return `${ARCHIVE}/download/${encodeURIComponent(identifier)}/${fileName.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+/** Fontes que o WebView2 toca: H.264 em MP4 primeiro, depois outros MP4 e WebM. */
+export function archiveSources(identifier: string, files: ArchiveFile[]): PluginSource[] {
+  const size = (file: ArchiveFile) => Number(file.size) || 0;
+  const named = files.filter((file) => typeof file.name === 'string');
+  const pick = (test: (file: ArchiveFile) => boolean) => named.filter(test).sort((a, b) => size(b) - size(a))[0];
+  const out: PluginSource[] = [];
+  const add = (file: ArchiveFile | undefined, label: string, type: 'mp4' | 'webm') => {
+    if (!file?.name) return;
+    const url = archiveDownloadUrl(identifier, file.name);
+    if (out.some((source) => source.url === url)) return;
+    out.push({ label: size(file) ? `${label} · ${mb(size(file))}` : label, url, type });
+  };
+  add(pick((f) => /\.(mp4|m4v)$/i.test(f.name!) && /^h\.264$/i.test(f.format ?? '')), 'MP4 · H.264', 'mp4');
+  add(pick((f) => /\.(mp4|m4v)$/i.test(f.name!) && /^mpeg4$/i.test(f.format ?? '')), 'MP4', 'mp4');
+  add(pick((f) => /\.webm$/i.test(f.name!)), 'WebM', 'webm');
+  return out;
+}
+
+function first(value: unknown): unknown {
+  return Array.isArray(value) ? value[0] : value;
 }
 
 export const ARCHIVE_PLUGIN: PartyPlugin = {
@@ -78,56 +218,91 @@ export const ARCHIVE_PLUGIN: PartyPlugin = {
     const response = await fetchFn(archiveSearchUrl(query));
     if (!response.ok) throw new Error('O Internet Archive não respondeu.');
     const body = (await response.json()) as { response?: { docs?: Array<Record<string, unknown>> } };
-    const docs = body.response?.docs ?? [];
-    return docs
+    return (body.response?.docs ?? [])
       .filter((doc) => typeof doc.identifier === 'string')
-      .map((doc) => {
-        const rawTitle = Array.isArray(doc.title) ? doc.title[0] : doc.title;
-        const year = Number(Array.isArray(doc.year) ? doc.year[0] : doc.year);
+      .map((doc): PluginItem => {
+        const id = doc.identifier as string;
+        const rawTitle = first(doc.title);
+        const year = Number(first(doc.year));
+        const description = cleanString(first(doc.description), 600).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        const genres = Array.isArray(doc.subject) ? (doc.subject as unknown[]).map((g) => cleanString(g, 30)).filter(Boolean).slice(0, 4) : [];
         return {
-          id: doc.identifier as string,
-          title: typeof rawTitle === 'string' && rawTitle ? rawTitle : (doc.identifier as string),
+          id,
+          title: typeof rawTitle === 'string' && rawTitle ? rawTitle : id,
+          poster: `${ARCHIVE}/services/img/${encodeURIComponent(id)}`,
           ...(Number.isInteger(year) && year > 1800 ? { year } : {}),
+          ...(description ? { description } : {}),
+          ...(genres.length ? { genres } : {}),
         };
       });
   },
-  async resolve(item, fetchFn = defaultFetch) {
+  async sources(item, fetchFn = defaultFetch) {
     const response = await fetchFn(`${ARCHIVE}/metadata/${encodeURIComponent(item.id)}`);
     if (!response.ok) throw new Error('Não consegui ler os dados do filme.');
     const body = (await response.json()) as { files?: ArchiveFile[] };
-    const file = pickArchiveFile(body.files ?? []);
-    if (!file?.name) throw new Error('Esse filme não tem um arquivo que toque aqui (MP4 ou WebM).');
-    return { url: archiveDownloadUrl(item.id, file.name), title: item.year ? `${item.title} (${item.year})` : item.title };
+    const sources = archiveSources(item.id, body.files ?? []);
+    if (sources.length === 0) throw new Error('Esse filme não tem um arquivo que toque aqui (MP4 ou WebM).');
+    return sources;
   },
 };
 
-export const PARTY_PLUGINS: readonly PartyPlugin[] = [ARCHIVE_PLUGIN];
+// ── Plugins instalados neste PC ──────────────────────────
 
-export function findPlugin(id: string): PartyPlugin | null {
-  return PARTY_PLUGINS.find((plugin) => plugin.id === id) ?? null;
+export type InstalledPlugin =
+  | { kind: 'builtin'; id: string }
+  | { kind: 'remote'; url: string; manifest: PluginManifest };
+
+export const INSTALLED_PLUGINS_KEY = 'botecao-party-plugins-v2';
+export const DEFAULT_INSTALLED: InstalledPlugin[] = [{ kind: 'builtin', id: 'archive-org' }];
+
+export function normalizeInstalled(raw: unknown): InstalledPlugin[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_INSTALLED];
+  const out: InstalledPlugin[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    if (e.kind === 'builtin' && e.id === ARCHIVE_PLUGIN.id) out.push({ kind: 'builtin', id: ARCHIVE_PLUGIN.id });
+    if (e.kind === 'remote') {
+      const url = safeHttpUrl(e.url);
+      const manifest = parseManifest({ schema: 1, ...(e.manifest as object) });
+      if (url && manifest) out.push({ kind: 'remote', url, manifest });
+    }
+  }
+  const unique = out.filter((p, i) => out.findIndex((q) => pluginKey(q) === pluginKey(p)) === i);
+  return unique;
 }
 
-// ── Plugins ativos neste PC ──────────────────────────────
-
-export const INSTALLED_PLUGINS_KEY = 'botecao-party-plugins';
-
-export function normalizeInstalled(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  return [...new Set(raw.filter((id): id is string => typeof id === 'string' && findPlugin(id) !== null))];
+export function pluginKey(plugin: InstalledPlugin): string {
+  return plugin.kind === 'builtin' ? `builtin:${plugin.id}` : `remote:${plugin.manifest.id}`;
 }
 
-export function loadInstalledPlugins(storage: Pick<Storage, 'getItem'> | null = safeStorage()): string[] {
+export function toPlugin(installed: InstalledPlugin): PartyPlugin {
+  return installed.kind === 'builtin' ? ARCHIVE_PLUGIN : createRemotePlugin(installed.manifest);
+}
+
+/** Baixa e valida o manifest de um plugin. */
+export async function fetchManifest(url: string, fetchFn: FetchLike = defaultFetch): Promise<InstalledPlugin> {
+  const safe = safeHttpUrl(url);
+  if (!safe) throw new Error('Esse endereço não parece válido.');
+  const response = await fetchFn(safe);
+  if (!response.ok) throw new Error('Não consegui abrir o manifest.');
+  const manifest = parseManifest(await response.json().catch(() => null));
+  if (!manifest) throw new Error('Esse manifest não segue o formato do Telinha (schema 1).');
+  return { kind: 'remote', url: safe, manifest };
+}
+
+export function loadInstalledPlugins(storage: Pick<Storage, 'getItem'> | null = safeStorage()): InstalledPlugin[] {
   try {
     const raw = storage?.getItem(INSTALLED_PLUGINS_KEY);
-    return raw ? normalizeInstalled(JSON.parse(raw)) : [];
+    return raw ? normalizeInstalled(JSON.parse(raw)) : [...DEFAULT_INSTALLED];
   } catch {
-    return [];
+    return [...DEFAULT_INSTALLED];
   }
 }
 
-export function saveInstalledPlugins(ids: string[], storage: Pick<Storage, 'setItem'> | null = safeStorage()) {
+export function saveInstalledPlugins(list: InstalledPlugin[], storage: Pick<Storage, 'setItem'> | null = safeStorage()) {
   try {
-    storage?.setItem(INSTALLED_PLUGINS_KEY, JSON.stringify(normalizeInstalled(ids)));
+    storage?.setItem(INSTALLED_PLUGINS_KEY, JSON.stringify(normalizeInstalled(list)));
   } catch {
     // sem armazenamento: vale só nesta sessão
   }

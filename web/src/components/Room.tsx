@@ -33,10 +33,10 @@ import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
 import Icon from './ui/Icon';
-import StageModeSwitch from './StageModeSwitch';
+import StageHome from './StageHome';
 import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
 import type { PartySnapshot } from '../lib/party/partyTypes';
-import { loadStageMode, saveStageMode, type StageMode } from '../lib/stageMode';
+import { DEFAULT_STAGE_VIEW, type StageView } from '../lib/stageMode';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 const STAGE_VIEWPORT =
   'absolute inset-x-0 top-0 bottom-20 min-h-0 p-0 rounded-none flex flex-col items-center justify-center';
@@ -193,13 +193,9 @@ export default function Room({
   onPeerVoiceVolumeChange,
   party,
 }: RoomProps) {
-  const [stageMode, setStageModeState] = useState<StageMode>(() => loadStageMode());
-  const [inviteDismissedFor, setInviteDismissedFor] = useState<string | null>(null);
-  const changeStageMode = useCallback((mode: StageMode) => {
-    setStageModeState(mode);
-    saveStageMode(mode);
-  }, []);
-  const partyInvite = party?.snapshot.party && !party.snapshot.joined ? party.snapshot.party : null;
+  const [stageView, setStageView] = useState<StageView>(DEFAULT_STAGE_VIEW);
+  const partyCount = party?.snapshot.parties.length ?? 0;
+  const prevWatchedCount = useRef(0);
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
   const [showSenderStats, setShowSenderStats] = useState(false);
   const [senderSnapshots, setSenderSnapshots] = useState<DiagnosticsSnapshot[]>([]);
@@ -266,6 +262,12 @@ export default function Room({
     [streams, myPeerId],
   );
   const stageSlotCount = watchedPeerIds.length;
+
+  // Abrir uma live pela lista "Na sala" leva o palco para as lives.
+  useEffect(() => {
+    if (watchedPeerIds.length > prevWatchedCount.current) setStageView('lives');
+    prevWatchedCount.current = watchedPeerIds.length;
+  }, [watchedPeerIds.length]);
 
   const myStreamAudience = useMemo(
     () => collectStreamViewers(peers, myPeerId, myPeerId, watchedPeerIds),
@@ -597,13 +599,24 @@ export default function Room({
           )}
 
           <div className="relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden">
-            {party && stageMode === 'party' ? (
+            {stageView === 'home' ? (
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
+                <StageHome
+                  liveCount={otherSharers}
+                  parties={party?.snapshot.parties ?? []}
+                  inParty={Boolean(party?.snapshot.joined)}
+                  hasParty={partyCount > 0}
+                  onOpen={setStageView}
+                />
+              </div>
+            ) : party && stageView === 'party' ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
                 <WatchPartyStage
                   snapshot={party.snapshot}
                   actions={party.actions}
                   myPeerId={myPeerId}
                   forceMuted={appAudioMuted}
+                  onBack={() => setStageView('home')}
                 />
               </div>
             ) : showSoloPreview && previewPeer ? (
@@ -679,40 +692,14 @@ export default function Room({
             )}
           </div>
 
-          {party && (
-            <StageModeSwitch
-              mode={stageMode}
-              onChange={changeStageMode}
-              attention={partyInvite ? 'party' : null}
-              hidden={mouseInactive && stageMode === 'party' && Boolean(party.snapshot.joined)}
-            />
-          )}
-
-          {party && partyInvite && stageMode !== 'party' && inviteDismissedFor !== partyInvite.partyId && (
-            <div
-              role="status"
-              className="absolute left-1/2 top-14 z-20 flex max-w-[min(92%,34rem)] -translate-x-1/2 items-center gap-3 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 shadow-modal backdrop-blur-xl"
+          {stageView === 'lives' && (
+            <button
+              type="button"
+              onClick={() => setStageView('home')}
+              className="absolute left-3 top-3 z-20 rounded-lg border border-line bg-surface/90 px-3 py-1 text-label text-on-surface-variant backdrop-blur-md hover:text-on-surface"
             >
-              <Icon name="theaters" size={16} className="shrink-0 text-primary" />
-              <span className="min-w-0 truncate text-label text-on-surface">
-                {partyInvite.byName} abriu uma watch party: {partyInvite.source.title}
-              </span>
-              <button
-                type="button"
-                className="shrink-0 rounded-lg bg-primary-container px-3 py-1 text-label font-semibold text-on-primary hover:bg-primary-container-hover"
-                onClick={() => changeStageMode('party')}
-              >
-                Ver
-              </button>
-              <button
-                type="button"
-                aria-label="Dispensar convite"
-                className="shrink-0 text-on-surface-variant hover:text-on-surface"
-                onClick={() => setInviteDismissedFor(partyInvite.partyId)}
-              >
-                <Icon name="close" size={14} />
-              </button>
-            </div>
+              ← Palco
+            </button>
           )}
 
           {roomComms && (

@@ -1,17 +1,20 @@
+import { useState } from 'react';
 import type { PartySnapshot } from '../lib/party/partyTypes';
+import type { PartyPlugin, PluginItem } from '../lib/party/plugins';
 import Button from './ui/Button';
+import PartyMovieDetail from './PartyMovieDetail';
+import PartyNewSession from './PartyNewSession';
 import PartyPlayer from './PartyPlayer';
-import PartySourcePicker from './PartySourcePicker';
+import PartySessions from './PartySessions';
 
 export interface WatchPartyActions {
   startFile: (file: File) => void;
   startUrl: (url: string, title?: string) => void;
-  join: () => void;
+  join: (partyId: string) => void;
   leave: () => void;
   end: () => void;
   control: (playing: boolean, position: number) => void;
   dismissError: () => void;
-  sharePlugin: (pluginId: string) => void;
   serverNow: () => number;
 }
 
@@ -20,119 +23,126 @@ interface WatchPartyStageProps {
   actions: WatchPartyActions;
   myPeerId: string;
   forceMuted?: boolean;
+  /** Volta para a lista de opções do palco. */
+  onBack: () => void;
 }
 
+type View = { name: 'list' } | { name: 'new' } | { name: 'detail'; plugin: PartyPlugin; item: PluginItem };
+
 function Panel({ children }: { children: React.ReactNode }) {
+  return <div className="flex h-full w-full items-center justify-center overflow-auto bg-background p-4">{children}</div>;
+}
+
+function Card({ children }: { children: React.ReactNode }) {
+  return <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 text-center shadow-modal">{children}</div>;
+}
+
+function ProgressBar({ value }: { value: number }) {
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-auto bg-background p-4 pt-16">
-      {children}
+    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-container-highest">
+      <div className="h-full bg-primary-container transition-[width] duration-quick" style={{ width: `${value}%` }} />
     </div>
   );
 }
 
-function Card({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 text-center shadow-modal">{children}</div>
-  );
-}
+/** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
+export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack }: WatchPartyStageProps) {
+  const { party, joined, media, parties } = snapshot;
+  const [view, setView] = useState<View>({ name: 'list' });
 
-/** O palco do modo Watch party: escolher o vídeo, entrar, baixar e assistir em sincronia. */
-export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false }: WatchPartyStageProps) {
-  const { party, joined, media } = snapshot;
-
-  if (!party) {
-    if (media.status === 'preparing') {
+  // Dentro de uma sessão: baixar, assistir ou ver o erro.
+  if (joined && party) {
+    if (media.status === 'error') {
       return (
         <Panel>
           <Card>
-            <p className="text-body font-semibold text-on-surface">Preparando o arquivo…</p>
+            <p role="alert" className="text-body text-red-200">{media.error ?? 'Não consegui carregar o vídeo.'}</p>
+            <div className="mt-4 flex justify-center">
+              <Button variant="secondary" onClick={actions.leave}>Sair da sessão</Button>
+            </div>
+          </Card>
+        </Panel>
+      );
+    }
+    if (media.status !== 'ready' || !media.src) {
+      const searching = media.links === 0 && media.progress === 0;
+      return (
+        <Panel>
+          <Card>
+            <p className="break-words text-body font-semibold text-on-surface">{party.source.title}</p>
             <p className="mt-1 text-label text-on-surface-variant">
-              Conferindo o vídeo para repartir com a sala ({media.progress}%).
+              {searching
+                ? 'Procurando quem tem o arquivo…'
+                : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
             </p>
-            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-container-highest">
-              <div className="h-full bg-primary-container transition-[width] duration-quick" style={{ width: `${media.progress}%` }} />
+            <ProgressBar value={media.progress} />
+            <div className="mt-4 flex justify-center">
+              <Button variant="ghost" onClick={actions.leave}>Sair</Button>
             </div>
           </Card>
         </Panel>
       );
     }
     return (
-      <Panel>
-        <PartySourcePicker
-          onPickFile={actions.startFile}
-          onPickUrl={actions.startUrl}
-          error={media.status === 'error' ? media.error : null}
-          sharedPlugins={snapshot.sharedPlugins}
-          onSharePlugin={actions.sharePlugin}
-        />
-      </Panel>
+      <PartyPlayer
+        party={party}
+        src={media.src}
+        media={media}
+        myPeerId={myPeerId}
+        serverNow={actions.serverNow}
+        forceMuted={forceMuted}
+        onControl={actions.control}
+        onLeave={actions.leave}
+        onEnd={actions.end}
+      />
     );
   }
 
-  if (!joined) {
+  if (media.status === 'preparing') {
     return (
       <Panel>
         <Card>
-          <p className="text-caption uppercase tracking-wide text-subtle">Watch party aberta</p>
-          <p className="mt-1 break-words text-callout font-semibold text-on-surface">{party.source.title}</p>
-          <p className="mt-1 text-label text-on-surface-variant">
-            {party.byName} começou. Você entra no ponto em que a sala está agora.
-          </p>
-          <div className="mt-4 flex justify-center gap-2">
-            <Button variant="primary" onClick={actions.join}>Entrar</Button>
-            <Button variant="ghost" onClick={actions.end}>Encerrar para todos</Button>
-          </div>
+          <p className="text-body font-semibold text-on-surface">Preparando o arquivo…</p>
+          <p className="mt-1 text-label text-on-surface-variant">Conferindo o vídeo para repartir com a sala ({media.progress}%).</p>
+          <ProgressBar value={media.progress} />
         </Card>
       </Panel>
     );
   }
 
-  if (media.status === 'error') {
+  if (view.name === 'detail') {
     return (
-      <Panel>
-        <Card>
-          <p role="alert" className="text-body text-red-200">{media.error ?? 'Não consegui carregar o vídeo.'}</p>
-          <div className="mt-4 flex justify-center">
-            <Button variant="secondary" onClick={actions.leave}>Sair da watch party</Button>
-          </div>
-        </Card>
-      </Panel>
+      <PartyMovieDetail
+        plugin={view.plugin}
+        item={view.item}
+        onBack={() => setView({ name: 'new' })}
+        onWatch={(source, title) => actions.startUrl(source.url, title)}
+      />
     );
   }
 
-  if (media.status !== 'ready' || !media.src) {
-    const searching = media.links === 0 && media.progress === 0;
+  if (view.name === 'new') {
     return (
-      <Panel>
-        <Card>
-          <p className="break-words text-body font-semibold text-on-surface">{party.source.title}</p>
-          <p className="mt-1 text-label text-on-surface-variant">
-            {searching
-              ? 'Procurando quem tem o arquivo…'
-              : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
-          </p>
-          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-container-highest">
-            <div className="h-full bg-primary-container transition-[width] duration-quick" style={{ width: `${media.progress}%` }} />
-          </div>
-          <div className="mt-4 flex justify-center">
-            <Button variant="ghost" onClick={actions.leave}>Sair</Button>
-          </div>
-        </Card>
-      </Panel>
+      <PartyNewSession
+        onBack={() => {
+          actions.dismissError();
+          setView({ name: 'list' });
+        }}
+        onPickFile={actions.startFile}
+        onPickUrl={actions.startUrl}
+        onOpenItem={(plugin, item) => setView({ name: 'detail', plugin, item })}
+        error={media.status === 'error' ? media.error : null}
+      />
     );
   }
 
   return (
-    <PartyPlayer
-      party={party}
-      src={media.src}
-      media={media}
-      myPeerId={myPeerId}
+    <PartySessions
+      parties={parties}
       serverNow={actions.serverNow}
-      forceMuted={forceMuted}
-      onControl={actions.control}
-      onLeave={actions.leave}
-      onEnd={actions.end}
+      onBack={onBack}
+      onCreate={() => setView({ name: 'new' })}
+      onJoin={actions.join}
     />
   );
 }

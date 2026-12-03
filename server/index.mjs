@@ -49,10 +49,10 @@ import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
 import {
   PARTY_MIN_CONTROL_GAP_MS,
-  addRoomPlugin,
   applyControl,
   createParty,
-  publicParty,
+  MAX_PARTIES_PER_ROOM,
+  publicParties,
   sanitizePartySource,
   withParticipant,
 } from './party.mjs';
@@ -235,10 +235,14 @@ function broadcast(room, msg, excludeId = null) {
 
 let nextPartyId = 1;
 
-/** Envia o estado atual da watch party (ou null) a toda a sala, ou só a `only`. */
+/** Envia as sessões de watch party da sala a todos, ou só a `only`. */
 function sendPartyState(room, only = null) {
   const live = new Set(room.peers.keys());
-  const payload = { type: 'party-state', state: publicParty(room.party ?? null, live), serverNow: Date.now() };
+  const payload = {
+    type: 'parties-state',
+    parties: publicParties(room.parties, live),
+    serverNow: Date.now(),
+  };
   if (only) send(only.ws, payload);
   else broadcast(room, payload);
 }
@@ -349,9 +353,16 @@ function removeFromRoom(peer) {
   const from = peer.id;
   const clientId = peer.clientId || null;
   room.peers.delete(peer.id);
-  if (!peer.encoder && room.party && room.party.participants.includes(peer.id)) {
-    room.party = withParticipant(room.party, peer.id, false);
-    sendPartyState(room);
+  if (!peer.encoder && room.parties?.size) {
+    let changed = false;
+    for (const [id, party] of room.parties) {
+      if (!party.participants.includes(peer.id)) continue;
+      changed = true;
+      const next = withParticipant(party, peer.id, false);
+      if (next.participants.length === 0) room.parties.delete(id);
+      else room.parties.set(id, next);
+    }
+    if (changed) sendPartyState(room);
   }
   if (peer.encoder) {
     const host = peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
@@ -608,8 +619,7 @@ wss.on('connection', (ws) => {
           messages: room.history.slice(),
         });
 
-        if (room.party && !peer.encoder) sendPartyState(room, peer);
-        if (room.plugins?.length && !peer.encoder) send(ws, { type: 'room-plugins', plugins: room.plugins });
+        if (room.parties?.size && !peer.encoder) sendPartyState(room, peer);
 
         if (room.streamPreviews?.size) {
           for (const [fromId, preview] of room.streamPreviews) {
@@ -836,7 +846,7 @@ wss.on('connection', (ws) => {
         break;
       }
 
-      // ── Watch party ──
+      // ── Watch party (várias sessões por sala) ──
       case 'party-start': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
@@ -846,13 +856,19 @@ wss.on('connection', (ws) => {
           send(ws, { type: 'error', message: 'Fonte de vídeo inválida.', code: 'party-source' });
           return;
         }
-        room.party = createParty({
+        if (!room.parties) room.parties = new Map();
+        if (room.parties.size >= MAX_PARTIES_PER_ROOM) {
+          send(ws, { type: 'error', message: 'A sala já tem sessões demais abertas.', code: 'party-source' });
+          return;
+        }
+        const party = createParty({
           partyId: `pt${nextPartyId++}`,
           source,
           byId: peer.id,
           byName: peer.nickname || 'Anônimo',
           now: Date.now(),
         });
+        room.parties.set(party.partyId, party);
         peer.lastPartyAt = Date.now();
         sendPartyState(room);
         break;
@@ -861,29 +877,15 @@ wss.on('connection', (ws) => {
       case 'party-control': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
-        if (!room?.party) return;
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party) return;
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
-        const next = applyControl(room.party, msg, { byId: peer.id, byName: peer.nickname || 'Anônimo', now });
-        if (!next) {
-          // comando de uma party que já acabou ou foi trocada: devolve o estado vigente
-          sendPartyState(room, peer);
-          return;
-        }
-        peer.lastPartyAt = now;
-        room.party = next;
-        sendPartyState(room);
-        break;
-      }
-
-      case 'room-plugin': {
-        if (!peer.roomCode || peer.encoder) return;
-        const room = rooms.get(peer.roomCode);
-        if (!room) return;
-        const next = addRoomPlugin(room.plugins, msg.pluginId);
+        const next = applyControl(party, msg, { byId: peer.id, byName: peer.nickname || 'Anônimo', now });
         if (!next) return;
-        room.plugins = next;
-        broadcast(room, { type: 'room-plugins', plugins: next });
+        peer.lastPartyAt = now;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
         break;
       }
 
@@ -891,8 +893,11 @@ wss.on('connection', (ws) => {
       case 'party-leave': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
-        if (!room?.party || room.party.partyId !== msg.partyId) return;
-        room.party = withParticipant(room.party, peer.id, msg.type === 'party-join');
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party) return;
+        const next = withParticipant(party, peer.id, msg.type === 'party-join');
+        if (next.participants.length === 0) room.parties.delete(party.partyId);
+        else room.parties.set(party.partyId, next);
         sendPartyState(room);
         break;
       }
@@ -900,8 +905,7 @@ wss.on('connection', (ws) => {
       case 'party-end': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
-        if (!room?.party || room.party.partyId !== msg.partyId) return;
-        room.party = null;
+        if (!room?.parties?.delete(msg.partyId)) return;
         sendPartyState(room);
         break;
       }
