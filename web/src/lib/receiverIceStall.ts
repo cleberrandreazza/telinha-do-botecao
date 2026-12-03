@@ -6,6 +6,12 @@ export const P2P_ROUTE_BLOCKED_MESSAGE =
   + '"WebRTC IP handling" para permitir interfaces locais, ou use Chrome/Edge. '
   + 'Atualize a página ou use Reconectar para tentar de novo.';
 
+/** No app desktop o WebView2 não tem Shields do Brave: o aviso não pode mandar o usuário para lá. */
+export const P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE =
+  'Nenhuma imagem chegou em 15 s e a conexão direta não foi confirmada. Pode ser rota P2P/TURN bloqueada '
+  + 'ou o transmissor não estar enviando vídeo (veja o aviso de "Transmissão nativa" no app dele). '
+  + 'Use Reconectar para tentar de novo.';
+
 export function receiverPathStalled(
   probe: {
     trackMuted: boolean;
