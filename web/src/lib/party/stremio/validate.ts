@@ -146,7 +146,7 @@ export function parseStremioManifest(raw: unknown): StremioManifest | null {
   const catalogs = parseCatalogs(record.catalogs);
   const config = parseConfig(record.config);
   if (!id || !version || !name || !resources || !types.length || !catalogs || !config) return null;
-  if (!resources.some((resource) => resource.name === 'catalog' || resource.name === 'meta' || resource.name === 'stream')) {
+  if (!resources.some((resource) => resource.name === 'catalog' || resource.name === 'meta' || resource.name === 'stream' || resource.name === 'subtitles')) {
     return null;
   }
   const logo = text(record.logo, 500);
