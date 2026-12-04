@@ -68,7 +68,7 @@ interface CatalogRow {
 }
 
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
-export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
+export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
   const [installed, setInstalled] = useState(() => loadInstalledPlugins());
   const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
   const catalogs = useMemo(
@@ -87,6 +87,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
   const [catalogBoot, setCatalogBoot] = useState(false);
   const bootToken = useRef(0);
   const [picked, setPicked] = useState<File | null>(null);
+  const [choice, setChoice] = useState<'file' | 'link' | null>(null);
   const [showLink, setShowLink] = useState(queueMode);
   const [url, setUrl] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -176,6 +177,14 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
       }
       return next;
     });
+  }
+
+  const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && /^https?:\/\/\S+/i.test(url.trim()));
+
+  function confirmChoice() {
+    if (!ready) return;
+    if (choice === 'file' && picked) onPickFile(picked);
+    else if (choice === 'link') onPickUrl(url.trim());
   }
 
   function openCatalogItem(plugin: PartyPlugin, item: PluginItem) {
@@ -273,7 +282,10 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
           className="hidden"
           onChange={(event) => {
             const file = event.target.files?.[0];
-            if (file) setPicked(file);
+            if (file) {
+              setPicked(file);
+              setChoice('file');
+            }
             event.target.value = '';
           }}
         />}
@@ -308,7 +320,81 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
         </p>
       )}
 
-      {screen === 'home' && (
+      {screen === 'home' && !queueMode && (
+        <div className="flex flex-1 items-center justify-center py-10">
+          <form
+            className="flex w-full max-w-3xl flex-col gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              confirmChoice();
+            }}
+          >
+            <div role="radiogroup" aria-label="De onde vem o vídeo" className="grid w-full grid-cols-1 gap-4 sm:grid-cols-3">
+              <Choice
+                icon="upload_file"
+                label="Arquivo do computador"
+                hint={picked ? picked.name : 'MP4, MKV ou WebM'}
+                selected={choice === 'file'}
+                onClick={() => {
+                  setChoice('file');
+                  inputRef.current?.click();
+                }}
+              />
+              <Choice
+                icon="link"
+                label="Colar link"
+                hint="Link direto de MP4 ou WebM"
+                selected={choice === 'link'}
+                onClick={() => setChoice('link')}
+              />
+              <Choice
+                icon="theaters"
+                label="Filmes"
+                hint={catalogs.length > 0 ? 'Catálogo dos addons' : 'Instale um addon para ver filmes'}
+                selected={false}
+                onClick={() => {
+                  if (catalogs.length > 0) openCatalog();
+                  else onOpenSettings?.();
+                }}
+              />
+            </div>
+            {choice === 'file' && picked && (
+              <div className="animate-fade-in rounded-xl border border-line bg-surface-container p-4">
+                <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
+                <p className="mt-1 text-caption text-subtle">
+                  O arquivo fica no seu computador e é repartido entre quem entrar, então o seu upload não cresce com o tamanho da sala.
+                </p>
+                {warning && (
+                  <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
+                    {warning}
+                  </p>
+                )}
+              </div>
+            )}
+            {choice === 'link' && (
+              <input
+                autoFocus
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder="https://…/filme.mp4"
+                aria-label="Link direto do vídeo"
+                className="h-11 animate-fade-in rounded-xl border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
+              />
+            )}
+            {error && (
+              <p role="alert" className="rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
+                {error}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-3">
+              {!ready && <span className="text-label text-subtle">{choice === 'link' ? 'Cole o link para continuar' : choice === 'file' ? 'Escolha o arquivo para continuar' : 'Escolha de onde vem o vídeo'}</span>}
+              <Button type="submit" variant="primary" size="lg" icon="check" disabled={!ready}>Confirmar</Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {screen === 'home' && queueMode && (
         <div className="flex flex-1 items-center justify-center py-10">
           <div className="flex w-full max-w-3xl flex-col gap-4">
             {!queueMode && picked && (
@@ -601,17 +687,22 @@ function PosterRail({ label, count, children }: { label: string; count: number; 
   );
 }
 
-function Choice({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
+function Choice({ icon, label, hint, selected = false, onClick }: { icon: string; label: string; hint?: string; selected?: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
+      role="radio"
+      aria-checked={selected}
       onClick={onClick}
-      className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface-container px-4 py-8 text-on-surface transition-colors hover:bg-surface-container-high"
+      className={`flex min-w-0 flex-col items-center gap-3 rounded-2xl border px-4 py-8 text-on-surface transition-colors duration-quick ${
+        selected ? 'border-primary bg-primary/10' : 'border-line bg-surface-container hover:bg-surface-container-high'
+      }`}
     >
-      <span className="grid h-14 w-14 place-items-center rounded-full bg-surface-container-highest">
+      <span className={`grid h-14 w-14 place-items-center rounded-full ${selected ? 'bg-primary-container text-on-primary' : 'bg-surface-container-highest'}`}>
         <Icon name={icon} size={26} />
       </span>
       <span className="text-body font-semibold">{label}</span>
+      {hint && <span className="w-full truncate text-center text-caption text-on-surface-variant" title={hint}>{hint}</span>}
     </button>
   );
 }
