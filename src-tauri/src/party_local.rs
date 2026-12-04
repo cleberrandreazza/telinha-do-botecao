@@ -735,12 +735,28 @@ pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, req
             .ok_or_else(|| "o motor BitTorrent não retornou um torrent ativo".to_string())?;
         handle.wait_until_initialized().await
             .map_err(|err| format!("aguardar metadados do torrent: {err}"))?;
+        let mime = handle.with_metadata(|metadata| {
+            let extension = metadata.file_infos.get(file_idx as usize)
+                .and_then(|file| file.relative_filename.extension())
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            match extension.as_str() {
+                "mp4" | "m4v" => "video/mp4",
+                "webm" => "video/webm",
+                "mkv" => "video/x-matroska",
+                "mov" => "video/quicktime",
+                "avi" => "video/x-msvideo",
+                "ogv" => "video/ogg",
+                _ => "application/octet-stream",
+            }
+        }).map_err(|err| format!("identificar arquivo do torrent: {err}"))?.to_string();
         Some(Arc::new(TorrentPlayback {
             _session: torrent_session,
             handle,
             runtime,
             file_idx: file_idx as usize,
-            mime: "video/mp4".into(),
+            mime,
         }))
     } else { None };
     let (port, shared, session_token) = {
