@@ -5,7 +5,7 @@ import {
   type FetchLike,
   type InstalledPlugin,
 } from './plugins.ts';
-import { resolveStremioLookupIds } from './stremio/partyPlugin.ts';
+import { fetchStremioSubtitles, resolveStremioLookupIds } from './stremio/partyPlugin.ts';
 
 export interface DiscoveredPlaybackSource {
   source: PluginSource;
@@ -115,6 +115,33 @@ export async function discoverPlaybackSources(
         if (!existing.providers.includes(result.provider)) existing.providers.push(result.provider);
       } else {
         sources.set(key, { source, providers: [result.provider] });
+      }
+    }
+  }
+
+  // Addons de legendas são independentes: podem não declarar catálogo, meta ou stream.
+  if (item.stremio && sources.size > 0) {
+    for (const addon of subtitleAddons) {
+      let subtitles: NonNullable<PluginSource['subtitles']> = [];
+      let lastError: string | null = null;
+      for (const id of lookupIds) {
+        try {
+          subtitles = await fetchStremioSubtitles(addon, item.stremio.type, id, fetchFn);
+          if (subtitles.length) break;
+        } catch (reason) {
+          lastError = reason instanceof Error ? reason.message : 'Falha ao consultar legendas deste addon.';
+        }
+      }
+      if (lastError && subtitles.length === 0) addError(addon.manifest.name, lastError);
+      if (!subtitles.length) continue;
+      for (const discovered of sources.values()) {
+        const existing = discovered.source.subtitles ?? [];
+        const merged = [...existing];
+        for (const subtitle of subtitles) {
+          if (!merged.some((entry) => entry.url === subtitle.url)) merged.push(subtitle);
+        }
+        discovered.source = { ...discovered.source, subtitles: merged.slice(0, 8) };
+        if (!discovered.providers.includes(addon.manifest.name)) discovered.providers.push(addon.manifest.name);
       }
     }
   }
