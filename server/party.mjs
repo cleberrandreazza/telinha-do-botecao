@@ -96,7 +96,10 @@ function sanitizeSubtitles(raw) {
     } catch {
       continue;
     }
-    if (!pathname.endsWith('.vtt')) continue;
+    // Addons Stremio podem servir SRT ou VTT; alguns CDNs usam URLs sem extensão.
+    // Rejeita extensões conhecidas de outros formatos, mas deixa o player validar o conteúdo.
+    const extension = pathname.match(/\.([a-z0-9]+)$/)?.[1];
+    if (extension && extension !== 'vtt' && extension !== 'srt') continue;
     const lang = cleanText(item.lang, 16) || 'und';
     out.push({ lang, label: cleanText(item.label, 40) || lang, url });
     if (out.length >= MAX_SUBTITLES) break;
