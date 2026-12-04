@@ -67,6 +67,20 @@ struct Session {
     torrent: Option<Arc<TorrentPlayback>>,
 }
 
+async fn stop_torrent_playback(torrent: Arc<TorrentPlayback>) -> PathBuf {
+    let directory = torrent.directory.clone();
+    let _ = torrent._session.stop().await;
+    // librqbit owns Tokio resources. Its final Drop can block while shutting them down,
+    // so never release the last Session Arc on a Tokio worker thread.
+    let _ = tokio::task::spawn_blocking(move || drop(torrent)).await;
+    directory
+}
+
+async fn stop_and_drop_torrent_session(session: Arc<TorrentSession>) {
+    let _ = session.stop().await;
+    let _ = tokio::task::spawn_blocking(move || drop(session)).await;
+}
+
 struct TorrentPlayback {
     _session: Arc<TorrentSession>,
     handle: Arc<ManagedTorrent>,
@@ -775,11 +789,11 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         .await;
         let handle = match added {
             Err(_) => {
-                torrent_session.stop().await;
+                stop_and_drop_torrent_session(torrent_session).await;
                 return Err("tempo esgotado ao adicionar o torrent ao motor BitTorrent.".into());
             }
             Ok(Err(err)) => {
-                torrent_session.stop().await;
+                stop_and_drop_torrent_session(torrent_session).await;
                 return Err(format!("adicionar torrent: {err}"));
             }
             Ok(Ok(response)) => response.into_handle()
@@ -848,9 +862,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         (port, shared, previous_torrent)
     };
     if let Some(previous) = previous_torrent {
-        previous._session.stop().await;
-        let previous_dir = previous.directory.clone();
-        drop(previous);
+        let previous_dir = stop_torrent_playback(previous).await;
         let _ = fs::remove_dir_all(previous_dir);
     }
     let mut subtitles = Vec::new();
@@ -911,9 +923,7 @@ pub async fn party_local_stop(gateway: State<'_, PartyGateway>) -> Result<(), St
         let torrent = session.torrent.clone();
         drop(session);
         if let Some(torrent) = torrent {
-            torrent._session.stop().await;
-            let torrent_dir = torrent.directory.clone();
-            drop(torrent);
+            let torrent_dir = stop_torrent_playback(torrent).await;
             let _ = fs::remove_dir_all(torrent_dir);
         }
     }
