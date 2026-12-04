@@ -675,7 +675,7 @@ function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
     let url = '';
     try {
       const parsed = new URL(item.url);
-      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && /\.(vtt|srt)$/i.test(parsed.pathname)) {
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
         url = parsed.toString();
       }
     } catch {
