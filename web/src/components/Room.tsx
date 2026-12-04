@@ -13,7 +13,7 @@ import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import { SHARE_SLOTS_FULL_NOTICE, areShareSlotsFull } from '../lib/grid';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from '../lib/diagnostics/index';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
-import { loadRoomPanels, saveRoomPanels } from '../lib/roomPanels';
+import { chatIsVisible, loadRoomPanels, saveRoomPanels, WIDE_ROOM_QUERY } from '../lib/roomPanels';
 import RoomParticipantsSidebar, {
   comparePeersByNameAndId,
   type PeerStreamMeta,
@@ -229,9 +229,26 @@ export default function Room({
   const sidebarCollapsed = theaterMode || leftCollapsed;
   const chatRailCollapsed = theaterMode || chatCollapsed;
 
+  const [wideRoom, setWideRoom] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(WIDE_ROOM_QUERY).matches
+      : false,
+  );
   useEffect(() => {
-    onChatOpenChange?.(chatOpen);
-  }, [chatOpen, onChatOpenChange]);
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(WIDE_ROOM_QUERY);
+    const sync = () => setWideRoom(query.matches);
+    sync();
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  }, []);
+
+  // No computador o chat fica na coluna lateral; no celular, no painel por cima.
+  // Os dois contam como "aberto" para zerar e não somar não lidas.
+  const chatVisible = chatIsVisible(wideRoom, chatRailCollapsed, chatOpen);
+  useEffect(() => {
+    onChatOpenChange?.(chatVisible);
+  }, [chatVisible, onChatOpenChange]);
 
   useEffect(() => {
     onCommsAppAudioMuted?.(appAudioMuted);

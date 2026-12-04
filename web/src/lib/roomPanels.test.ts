@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_ROOM_PANELS, ROOM_PANELS_KEY, loadRoomPanels, normalizeRoomPanels, saveRoomPanels } from './roomPanels.ts';
+import { DEFAULT_ROOM_PANELS, ROOM_PANELS_KEY, chatIsVisible, loadRoomPanels, normalizeRoomPanels, saveRoomPanels } from './roomPanels.ts';
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = { ...initial };
@@ -34,4 +34,16 @@ test('armazenamento que lança erro não derruba a sala', () => {
   const broken = { getItem() { throw new Error('bloqueado'); }, setItem() { throw new Error('cheio'); } };
   assert.deepEqual(loadRoomPanels(broken), DEFAULT_ROOM_PANELS);
   saveRoomPanels({ leftCollapsed: true, chatCollapsed: true }, broken); // não pode lançar
+});
+
+test('no computador o chat lateral aberto conta como chat visível', () => {
+  assert.equal(chatIsVisible(true, false, false), true);
+  assert.equal(chatIsVisible(true, true, false), false);
+  // O painel do celular não existe na tela larga.
+  assert.equal(chatIsVisible(true, true, true), false);
+});
+
+test('no celular só o painel por cima conta', () => {
+  assert.equal(chatIsVisible(false, false, false), false);
+  assert.equal(chatIsVisible(false, false, true), true);
 });

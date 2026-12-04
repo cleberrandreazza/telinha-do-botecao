@@ -42,3 +42,15 @@ function safeStorage(): Storage | null {
     return null;
   }
 }
+
+/** Mesmo corte do `lg:` do Tailwind: daqui para cima o chat fica fixo na lateral. */
+export const WIDE_ROOM_QUERY = '(min-width: 1024px)';
+
+/**
+ * O chat está na frente da pessoa? Na tela larga é a coluna lateral aberta (nem recolhida,
+ * nem escondida pelo modo teatro); na estreita, o painel por cima. Mensagem que chega com o
+ * chat visível não conta como não lida, e o contador zera quando ele aparece.
+ */
+export function chatIsVisible(wide: boolean, railCollapsed: boolean, overlayOpen: boolean): boolean {
+  return wide ? !railCollapsed : overlayOpen;
+}
