@@ -33,13 +33,18 @@ export async function discoverPlaybackSources(
   const candidates: Array<{ plugin: PartyPlugin; item: PluginItem; lookupIds?: string[] }> = [
     { plugin: primaryPlugin, item },
   ];
+  let lookupIds = item.stremio ? [item.stremio.id] : [];
+  const subtitleAddons = item.stremio
+    ? installed.filter((entry): entry is Extract<InstalledPlugin, { kind: 'stremio' }> =>
+        entry.kind === 'stremio' && entry.manifest.resources.some((resource) => resource.name === 'subtitles'),
+      )
+    : [];
 
   if (item.stremio) {
     const catalogAddon = installed.find(
       (entry): entry is Extract<InstalledPlugin, { kind: 'stremio' }> =>
         entry.kind === 'stremio' && entry.manifest.id === primaryPlugin.id,
     );
-    let lookupIds = [item.stremio.id];
     if (catalogAddon) {
       lookupIds = await resolveStremioLookupIds(catalogAddon, item.stremio.type, item.stremio.id, fetchFn);
     }
