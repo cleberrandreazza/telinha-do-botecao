@@ -82,6 +82,9 @@ export interface StremioStream {
   behaviorHints?: {
     bingeGroup?: string;
     notWebReady?: boolean;
+    videoHash?: string;
+    videoSize?: number;
+    filename?: string;
   };
 }
 
