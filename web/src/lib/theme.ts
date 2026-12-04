@@ -267,6 +267,20 @@ export const THEMES: ThemeDef[] = [
       extra: {
         // Rosa de destaque mais claro: o fundo vinho é mais claro que o dos outros temas escuros.
         'primary': hsl(335, 96, 80), 'primary-fixed-dim': hsl(335, 96, 80), 'surface-tint': hsl(335, 96, 80),
+        // Contraste com o vinho: cards, caixas e campos em roxo quase preto (como os cards
+        // da referência), e bordas em rosa-acinzentado claro o bastante para os dois tons.
+        'surface-container-lowest': hsl(290, 34, 8),
+        'surface-container-low': hsl(290, 32, 12),
+        'surface-container': hsl(290, 30, 15),
+        'surface-container-high': hsl(292, 28, 20),
+        'surface-container-highest': hsl(294, 28, 25),
+        'surface-variant': hsl(294, 28, 25),
+        'surface-bright': hsl(296, 26, 31),
+        'line': hsl(320, 38, 36),
+        'line-soft': hsl(320, 36, 29),
+        'line-strong': hsl(320, 40, 48),
+        'surface-border': hsl(320, 36, 33),
+        'outline-variant': hsl(320, 32, 44),
         'surface-card': hsl(282, 26, 12),
         'surface-card-hover': hsl(282, 26, 16),
         'surface-input': hsl(282, 30, 10),
