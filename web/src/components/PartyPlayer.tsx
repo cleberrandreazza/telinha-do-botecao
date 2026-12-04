@@ -341,19 +341,19 @@ export default function PartyPlayer({
         const response = await fetch(track.url);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const body = await response.text();
-        if (/^\\uFEFF?\\s*WEBVTT(?:\\s|$)/i.test(body)) return track;
-        if (!body.includes('-->') || !body.match(/\\d{2}:\\d{2}:\\d{2}[,.]\\d{3}/)) {
-          return /\\.srt(?:$|[?#])/i.test(track.url) ? null : track;
+        if (/^\uFEFF?\s*WEBVTT(?:\s|$)/i.test(body)) return track;
+        if (!body.includes('-->') || !body.match(/\d{2}:\d{2}:\d{2}[,.]\d{3}/)) {
+          return /\.srt(?:$|[?#])/i.test(track.url) ? null : track;
         }
-        const cues = body.replace(/^\\uFEFF/, '').split(/\\r?\\n/).map((line) =>
-          line.includes('-->') ? line.replace(/(\\d{2}:\\d{2}:\\d{2}),(\\d{3})/g, '$1.$2') : line,
-        ).join('\\n');
-        const blob = new Blob([`WEBVTT\\n\\n${cues}\\n`], { type: 'text/vtt;charset=utf-8' });
+        const cues = body.replace(/^\uFEFF/, '').split(/\r?\n/).map((line) =>
+          line.includes('-->') ? line.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2') : line,
+        ).join('\n');
+        const blob = new Blob([`WEBVTT\n\n${cues}\n`], { type: 'text/vtt;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         objectUrls.push(url);
         return { ...track, url };
       } catch {
-        return /\\.srt(?:$|[?#])/i.test(track.url) ? null : track;
+        return /\.srt(?:$|[?#])/i.test(track.url) ? null : track;
       }
     })).then((tracks) => {
       if (!cancelled) setRenderedSubtitles(tracks.filter((track): track is NonNullable<typeof track> => track !== null));
