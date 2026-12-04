@@ -262,9 +262,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
         <PartyHeader
           backTo={screen === 'category' || screen === 'search' ? 'Filmes' : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}
           trail={screen === 'category' || screen === 'search'
-            ? ['Watch party', queueMode ? 'Adicionar à fila' : 'Nova sessão', 'Filmes']
-            : screen === 'catalog' ? ['Watch party', queueMode ? 'Adicionar à fila' : 'Nova sessão'] : ['Watch party']}
-          title={screen === 'category' ? (category?.name ?? 'Catálogo') : screen === 'search' ? 'Buscar' : screen === 'catalog' ? 'Filmes' : queueMode ? 'Adicionar à fila' : 'Nova sessão'}
+            ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão', 'Filmes']
+            : screen === 'catalog' ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão'] : ['Watch party']}
+          title={screen === 'category' ? (category?.name ?? 'Catálogo') : screen === 'search' ? 'Buscar' : screen === 'catalog' ? 'Filmes' : queueMode ? 'Adicionar conteúdo' : 'Nova sessão'}
           onBack={() => {
             if (screen === 'search') {
               setQuery('');
