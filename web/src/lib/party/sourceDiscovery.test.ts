@@ -169,3 +169,66 @@ test('aceita addon exclusivo de legendas e anexa VTT às fontes de outros proved
   assert.deepEqual(result.sources[0]?.providers, ['Streamer', 'OpenSubtitles']);
   assert.equal(result.errors.length, 0);
 });
+
+test('consulta legendas de série usando o defaultVideoId do episódio', async () => {
+  const catalogAddon = addon('catalog-addon', 'Nuvio Catalog Addon', [
+    { name: 'catalog' },
+    { name: 'meta', types: ['series'], idPrefixes: ['tmdb:'] },
+  ]);
+  const streamAddon = addon('torrentio', 'Torrentio', [
+    { name: 'stream', types: ['series'] },
+  ]);
+  const subtitlesAddon = addon('opensubtitles', 'OpenSubtitles', [
+    { name: 'subtitles', types: ['series'], idPrefixes: ['tt'] },
+  ]);
+  const catalogPlugin: PartyPlugin = {
+    id: 'catalog-addon',
+    name: 'Nuvio Catalog Addon',
+    description: '',
+    async search() { return []; },
+    async sources() { return []; },
+  };
+  const seriesItem = {
+    id: 'series:tmdb:123',
+    title: 'The Wire',
+    stremio: { type: 'series', id: 'tmdb:123' },
+  };
+  const requested: string[] = [];
+  const result = await discoverPlaybackSources(
+    catalogPlugin,
+    seriesItem,
+    [catalogAddon, streamAddon, subtitlesAddon],
+    async (url) => {
+      requested.push(url);
+      if (url.includes('/meta/')) {
+        return {
+          ok: true,
+          json: async () => ({
+            meta: {
+              id: 'tmdb:123',
+              type: 'series',
+              name: 'The Wire',
+              behaviorHints: { defaultVideoId: 'tt1234567:1:2' },
+            },
+          }),
+        };
+      }
+      if (url.includes('/stream/')) {
+        return { ok: true, json: async () => ({ streams: [{ infoHash: 'ab'.repeat(20), title: 'S01E02' }] }) };
+      }
+      if (url.includes('/subtitles/tt1234567:1:2')) {
+        return {
+          ok: true,
+          json: async () => ({ subtitles: [{ url: 'https://subs.test/the-wire.pt.srt', lang: 'pt' }] }),
+        };
+      }
+      return { ok: true, json: async () => ({ subtitles: [] }) };
+    },
+  );
+
+  assert.equal(result.sources.length, 1);
+  assert.deepEqual(result.sources[0]?.source.subtitles, [
+    { url: 'https://subs.test/the-wire.pt.srt', lang: 'pt', label: 'pt' },
+  ]);
+  assert.ok(requested.some((url) => url.includes('/subtitles/tt1234567:1:2')));
+});
