@@ -34,7 +34,7 @@ import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled } from
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
 import { discordFollowSubscription, shouldFollowJoin } from './lib/discordFollow';
-import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
+import SettingsModal, { loadSettings, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
 import { startLocalStreamPreview } from './lib/streamPreview';
 import {
@@ -53,10 +53,10 @@ import Room from './components/Room';
 import Reconnecting from './components/Reconnecting';
 import StreamSettings from './components/StreamSettings';
 import DesktopSourcePicker from './components/DesktopSourcePicker';
-import { openNativeCapture, streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
+import { streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
 import { clearNativePipelineError, noteNativePipelineError, readNativePipelineError } from './lib/nativePipeline';
 import {
-  COMPATIBLE_SHARE_LABEL,
+  BROWSER_SHARE_LABEL,
   isCompatibleFallback,
   isNativeHostSignal,
   NATIVE_SHARE_LABEL,
@@ -74,7 +74,7 @@ import { desktopRoomUrl, DISCORD_SESSION_KEY, readStoredDiscordSession, roomCode
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
 import { describeCapture, readTrackSettings } from './lib/diagnostics/index';
-import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from './lib/diagnostics/index';
+import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample, ShareMode } from './lib/diagnostics/index';
 import {
   isMockMode,
   isMockSharing,
@@ -273,7 +273,6 @@ export default function App() {
   const [discordFollow, setDiscordFollow] = useState(() => loadSettings().discordFollow);
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
-  const [nativeStream, setNativeStreamOn] = useState(() => loadSettings().nativeStream);
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({
     connected: false,
     adminRequired: false,
@@ -423,6 +422,8 @@ export default function App() {
   const pendingSecretRef = useRef(false);
   const roomSecretRef = useRef('');
   const nativeActiveRef = useRef(false);
+  /** O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador. */
+  const nativeUnavailableRef = useRef(false);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [shareReason, setShareReason] = useState<string | null>(null);
   const [nativeStats, setNativeStats] = useState<NativeStreamReport | null>(null);
@@ -1100,8 +1101,7 @@ export default function App() {
   };
 
   const handleOpenSettings = () => {
-    if (isTauriDesktop()) {
-      syncNativeStreamPreference();
+    if (isTauriDesktop() && !nativeUnavailableRef.current) {
       setError(null);
       setDesktopPickerMode('start');
       setShowDesktopPicker(true);
@@ -1114,7 +1114,8 @@ export default function App() {
     }
     setError(null);
     if (webShareNeedsDesktopPrompt({
-      isDesktopApp: false,
+      // No app, só chega aqui quando o encoder de hardware não abriu: nada de sugerir o app.
+      isDesktopApp: isTauriDesktop(),
       peers: peersRef.current,
       myPeerId: myPeerIdRef.current,
     })) {
@@ -1124,10 +1125,6 @@ export default function App() {
     setShowSettings(true);
   };
 
-  const syncNativeStreamPreference = useCallback(() => {
-    setNativeStreamOn(loadSettings().nativeStream);
-  }, []);
-
   const handleProfileSettingsSave = useCallback((settings: BotecaoSettings) => {
     const nick = (settings.displayName || nickname).trim();
     const avatarUrl =
@@ -1135,7 +1132,6 @@ export default function App() {
     saveProfile(nick, avatarUrl);
     nickRef.current = nick;
     setNickname(nick);
-    setNativeStreamOn(settings.nativeStream);
     setDiscordFollow(settings.discordFollow);
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
@@ -1455,7 +1451,7 @@ export default function App() {
       setStreamerBusy(false);
       setMeasuredFrameRate(readMeasuredFrameRate(localStream));
     }
-  }, [localStream, nativeStream]);
+  }, [localStream]);
 
   useEffect(() => {
     if (isTauriDesktop()) {
@@ -1494,8 +1490,7 @@ export default function App() {
    * faixa âmbar da barra.
    */
   const handleSwitchSource = useCallback(async (source: DisplaySource) => {
-    if (isTauriDesktop()) {
-      syncNativeStreamPreference();
+    if (isTauriDesktop() && !nativeUnavailableRef.current) {
       setDesktopPickerMode('switch');
       setShowDesktopPicker(true);
       return;
@@ -1531,18 +1526,17 @@ export default function App() {
       setMeasuredResolution(readMeasuredResolution(localStream));
       setMeasuredFrameRate(readMeasuredFrameRate(localStream));
     }
-  }, [localStream, syncNativeStreamPreference]);
+  }, [localStream]);
 
   const handleSwitchCapture = useCallback(() => {
     if (streamerBusyRef.current) return;
-    if (isTauriDesktop()) {
-      syncNativeStreamPreference();
+    if (isTauriDesktop() && !nativeUnavailableRef.current) {
       setDesktopPickerMode('switch');
       setShowDesktopPicker(true);
       return;
     }
     void handleSwitchSource('browser');
-  }, [handleSwitchSource, syncNativeStreamPreference]);
+  }, [handleSwitchSource]);
 
   const handleNativeSwitch = async (request: NativeShareRequest) => {
     setShowDesktopPicker(false);
@@ -1592,14 +1586,17 @@ export default function App() {
         setStreamerNotice(notice);
         throw cause;
       }
+      // Sem encoder H.264 de hardware: a sessão segue pela captura do navegador (getDisplayMedia),
+      // o mesmo caminho da versão web. Se o navegador recusar por falta de clique recente,
+      // o próximo clique em Compartilhar já vem direto para cá.
       nativeActiveRef.current = false;
+      nativeUnavailableRef.current = true;
       rtcRef.current?.setNativeHost(false);
-      const stream = await openNativeCapture(request);
-      setShareNotice(COMPATIBLE_SHARE_LABEL);
+      setShareNotice(BROWSER_SHARE_LABEL);
       setShareReason(message.replace(/^modo-compativel:\s*/i, ''));
-      setStreamerNotice(`${notice} Modo compatível (VP9) em uso.`);
+      setStreamerNotice(`${notice} Usando a captura do navegador.`);
       setShowDesktopPicker(false);
-      void handleStartSharing(streamConfigForShare(request), stream);
+      void handleStartSharing(streamConfigForShare(request));
       return;
     }
     // Ok do Rust: fecha o seletor na hora, mesmo com banner antigo de list_capture_sources.
@@ -1648,51 +1645,6 @@ export default function App() {
     } catch (cause) {
       console.warn('[native] transmissão iniciada; falha ao avisar a sala:', cause);
     }
-  };
-
-  const handleDesktopConfirm = (stream: MediaStream, config: StreamConfig) => {
-    setShowDesktopPicker(false);
-    if (desktopPickerMode !== 'switch') {
-      void handleStartSharing(config, stream);
-      return;
-    }
-    if (streamerBusyRef.current) {
-      stream.getTracks().forEach((track) => track.stop());
-      return;
-    }
-    streamerBusyRef.current = true;
-    setStreamerBusy(true);
-    setStreamerNotice(null);
-    void (async () => {
-      try {
-        const rtc = rtcRef.current;
-        if (!rtc) {
-          stream.getTracks().forEach((track) => track.stop());
-          setStreamerNotice('A troca de fonte precisa de uma transmissão real.');
-          return;
-        }
-        const result = await rtc.switchScreenShare(stream, config);
-        if (result.ok && result.stream) {
-          setLocalStream(result.stream);
-          setStreamResolution(config.resolution);
-          setStreamFrameRate(config.frameRate);
-          setStreamerNotice(result.reason);
-          setAudioNotice(rtc.getAudioNotice());
-          attachLocalTrackHandlers(result.stream);
-          setMeasuredSurface(result.surface);
-        } else {
-          setStreamerNotice(result.reason ?? 'Não foi possível trocar a fonte. A fonte atual continua valendo.');
-        }
-      } catch (err) {
-        stream.getTracks().forEach((track) => track.stop());
-        setStreamerNotice(describeSwitchError(err));
-      } finally {
-        streamerBusyRef.current = false;
-        setStreamerBusy(false);
-        setMeasuredResolution(readMeasuredResolution(localStream));
-        setMeasuredFrameRate(readMeasuredFrameRate(localStream));
-      }
-    })();
   };
 
   // ── Chat da sala ──
@@ -2327,13 +2279,10 @@ export default function App() {
         if (!message) return;
         noteNativePipelineError(message);
         const detail = message.replace(/^modo-compativel:\s*/i, '');
-        if (isCompatibleFallback(message)) {
-          setShareNotice(COMPATIBLE_SHARE_LABEL);
-          setShareReason(detail);
-        }
+        if (isCompatibleFallback(message)) nativeUnavailableRef.current = true;
         setStreamerNotice(
           isCompatibleFallback(message)
-            ? `Transmissão nativa falhou: ${detail}. Modo compatível (VP9) em uso.`
+            ? `Transmissão nativa falhou: ${detail}. Compartilhe de novo para usar a captura do navegador.`
             : `Transmissão nativa: ${detail}`,
         );
       }));
@@ -2482,7 +2431,15 @@ export default function App() {
           // sem erro persistido no Rust
         }
       }
-      rtcRef.current?.downloadSenderDiagnostics(nativeStream, nativePipelineError);
+      const shareMode: ShareMode | null = nativeActiveRef.current
+        ? 'native'
+        : !isSharingRef.current
+          ? null
+          : isTauriDesktop() ? 'browser-fallback' : 'browser';
+      rtcRef.current?.downloadSenderDiagnostics(nativeStream, nativePipelineError, {
+        mode: shareMode,
+        reason: shareMode === 'browser-fallback' ? nativePipelineError : null,
+      });
     })();
   }, []);
 
@@ -2585,11 +2542,6 @@ export default function App() {
             setHideDiscordActivity(hidden);
             setHideDiscord(hidden);
           }}
-          nativeStream={nativeStream}
-          onNativeStream={(enabled) => {
-            setNativeStream(enabled);
-            setNativeStreamOn(enabled);
-          }}
           onOpenProfileSettings={(tab) => { setSettingsInitialTab(tab ?? 'profile'); setShowProfileSettings(true); }}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
           latencyMs={signalLatency}
@@ -2635,7 +2587,6 @@ export default function App() {
       )}
       {showDesktopPicker && (
         <DesktopSourcePicker
-          nativeBeta={isTauriDesktop() && loadSettings().nativeStream}
           onNativeStart={async (request) => {
             if (desktopPickerMode === 'switch' && nativeActiveRef.current) {
               await handleNativeSwitch(request);
@@ -2646,7 +2597,6 @@ export default function App() {
           onCancel={() => {
             setShowDesktopPicker(false);
           }}
-          onConfirm={handleDesktopConfirm}
         />
       )}
     </>

@@ -41,7 +41,6 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 const TARGET_RATE: u32 = 48_000;
 const TARGET_CHANNELS: u16 = 2;
 const FLUSH_FRAMES: usize = 960;
-pub const PCM_QUEUE: usize = 3;
 const SILENT: u32 = 2;
 const RPC_E_CHANGED_MODE: HRESULT = HRESULT(0x8001_0106u32 as i32);
 const E_FAIL: HRESULT = HRESULT(0x8000_4005u32 as i32);
@@ -113,7 +112,6 @@ enum PumpKind {
 }
 
 enum PcmSink {
-    Samples(SyncSender<Vec<f32>>),
     Timed(SyncSender<TimedPcm>),
 }
 
@@ -162,46 +160,7 @@ impl BlockStamp {
     }
 }
 
-pub fn start(
-    kind: &str,
-    window_id: u32,
-    tx: SyncSender<Vec<f32>>,
-    stop: Arc<AtomicBool>,
-) -> Result<AudioPump, String> {
-    if let Some(choice) = process_capture(kind, windows_build()) {
-        let pid = match choice {
-            ProcessCapture::ExcludeOwnTree => Ok(std::process::id()),
-            ProcessCapture::IncludeWindow => process_id(window_id),
-        };
-        let started = match pid {
-            Ok(pid) => spawn_process_loopback(
-                pid,
-                loopback_mode(choice),
-                PcmSink::Samples(tx.clone()),
-                Arc::clone(&stop),
-            ),
-            Err(err) => Err(err),
-        };
-        match started {
-            Ok(pump) => return Ok(AudioPump { kind: pump }),
-            // ACCESS_DENIED do anti-cheat, PID ilegível ou ativação recusada
-            // não deixam a transmissão muda: segue o áudio de todo o dispositivo.
-            Err(err) => {
-                let what = match choice {
-                    ProcessCapture::ExcludeOwnTree => "exclusão do próprio processo",
-                    ProcessCapture::IncludeWindow => "loopback do processo",
-                };
-                eprintln!("[captura] {what} falhou ({err}). Seguindo com o loopback do dispositivo de saída.");
-            }
-        }
-    }
-    let stream = start_device_loopback(tx, stop)?;
-    Ok(AudioPump {
-        kind: PumpKind::Device(stream),
-    })
-}
-
-/// Igual a `start`, mas cada bloco do loopback por processo carrega o QPC do `GetBuffer`.
+/// Cada bloco do loopback por processo carrega o QPC do `GetBuffer`.
 /// O fallback do cpal deixa `qpc_100ns` vazio: o cpal não entrega `pu64QPCPosition`.
 pub fn start_timed(
     kind: &str,
@@ -570,14 +529,8 @@ fn flush_stamped(pending: &mut Vec<f32>, stamp: &mut BlockStamp, tx: &PcmSink) {
     }
     let samples = std::mem::take(pending);
     let qpc_100ns = stamp.take();
-    match tx {
-        PcmSink::Samples(tx) => {
-            let _ = tx.try_send(samples);
-        }
-        PcmSink::Timed(tx) => {
-            let _ = tx.try_send(TimedPcm { samples, qpc_100ns });
-        }
-    }
+    let PcmSink::Timed(tx) = tx;
+    let _ = tx.try_send(TimedPcm { samples, qpc_100ns });
 }
 
 #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]

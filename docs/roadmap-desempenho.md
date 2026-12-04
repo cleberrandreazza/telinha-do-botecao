@@ -727,6 +727,7 @@ A prova de conceito (`tools/encode-poc`) provou todos os objetivos da fase 3 (ve
 
 1. [x] **Mover o código** da prova de conceito para `src-tauri` como módulo `native_stream` (captura, conversão, encoders, `str0m`, áudio, sinalização da sala).
 2. [x] **Opção "Transmissão nativa (beta)"** nas configurações, desligada por padrão, só no desktop (`isTauriDesktop()`); a web não muda.
+   - Dez 2026: a opção saiu. No app a transmissão nativa é o único modo; quando o encoder de hardware não abre, a reserva é a captura do navegador (`getDisplayMedia`). O Modo compatível (captura crua desenhada num canvas) foi removido: o transporte de ~6 MB por quadro pelo WebSocket local do WebView2 (~23 MB/s) limitava a captura a ~4 quadros reais por segundo, e o canvas repetia o último quadro até 30, escondendo o travamento das métricas.
 3. [x] **Seletor de tela e janela** com a captura nativa e áudio por janela (o `loopback.rs` já faz o loopback por processo).
 4. [x] **Encoder escolhido sozinho, sem opção para o usuário:** NVENC direto se a GPU da captura for NVIDIA e a `nvEncodeAPI64.dll` abrir; Media Foundation (MFT de hardware do mesmo adaptador) para AMD e Intel; se nada servir, **volta sozinho para o pipeline atual** (WebView2/VP9) e avisa no diagnóstico.
 5. [x] **Taxa de quadros travada em 30 FPS** na transmissão nativa até a fase 4 (substituída pelo seletor **Auto (60) | 30 | 60**).

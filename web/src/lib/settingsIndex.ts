@@ -39,7 +39,6 @@ export interface SettingItem {
 export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'display-name', section: 'profile', title: 'Nome de exibição', keywords: 'apelido nome nickname' },
   { anchor: 'avatar', section: 'profile', title: 'Foto de perfil', keywords: 'avatar imagem foto' },
-  { anchor: 'native-stream', section: 'stream', title: 'Transmissão nativa (beta)', keywords: 'captura nativa beta app desktop', desktopOnly: true },
   { anchor: 'resolution', section: 'stream', title: 'Resolução da transmissão', keywords: '720p 1080p 1440p qualidade tela' },
   { anchor: 'fps', section: 'stream', title: 'Taxa de quadros da transmissão', keywords: 'fps 30 60 quadros por segundo' },
   { anchor: 'audio-mode', section: 'stream', title: 'Áudio da transmissão', keywords: 'som do jogo sistema janela separado', desktopOnly: true },

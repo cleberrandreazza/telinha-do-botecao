@@ -1,38 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   listCaptureSources,
-  openNativeCapture,
-  streamConfigForShare,
-  type CaptureQuality,
   type CaptureSource,
   type NativeShareRequest,
 } from '../lib/nativeCapture';
 import { frameRateForNative, type NativeFpsMode } from '../lib/nativeSharePath';
-import type { StreamConfig } from '../lib/webrtc';
 
 interface DesktopSourcePickerProps {
   onCancel: () => void;
-  onConfirm: (stream: MediaStream, config: StreamConfig) => void;
-  /** Transmissão nativa (beta): a janela ou tela vai para o módulo em Rust. */
-  nativeBeta?: boolean;
-  onNativeStart?: (request: NativeShareRequest) => Promise<void>;
+  /** A janela ou tela vai para a transmissão nativa (Rust + encoder H.264 de hardware). */
+  onNativeStart: (request: NativeShareRequest) => Promise<void>;
 }
 
-const QUALITIES: { value: CaptureQuality; label: string }[] = [
-  { value: '720', label: '720p' },
-  { value: '1080', label: '1080p' },
-  { value: 'native', label: 'Nativa' },
-];
-
-export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = false, onNativeStart }: DesktopSourcePickerProps) {
+export default function DesktopSourcePicker({ onCancel, onNativeStart }: DesktopSourcePickerProps) {
   const [tab, setTab] = useState<'window' | 'monitor'>('window');
   const [sources, setSources] = useState<CaptureSource[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [quality, setQuality] = useState<CaptureQuality>('1080');
-  const [fps, setFps] = useState<30 | 60>(30);
   const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
   const [captureAudio, setCaptureAudio] = useState(true);
 
@@ -64,19 +50,14 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
     const request = {
       sourceId: selected.id,
       kind: selected.kind,
-      quality,
-      fps: frameRateForNative(nativeBeta, nativeBeta ? fpsMode : fps),
-      fpsMode: nativeBeta ? fpsMode : undefined,
+      quality: '1080' as const,
+      fps: frameRateForNative(true, fpsMode),
+      fpsMode,
       captureAudio,
     };
     try {
-      if (nativeBeta && onNativeStart) {
-        await onNativeStart(request);
-        setError(null);
-        return;
-      }
-      const stream = await openNativeCapture(request);
-      onConfirm(stream, streamConfigForShare(request));
+      await onNativeStart(request);
+      setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível iniciar a captura.');
       setStarting(false);
@@ -97,9 +78,7 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
               Compartilhar tela
             </h2>
             <p className="font-body text-label text-overlay/50">
-              {nativeBeta
-                ? 'Transmissão nativa. Uma janela leva só o som daquele programa; uma tela leva o som do Windows.'
-                : 'Escolha uma janela ou uma tela do computador'}
+              Uma janela leva só o som daquele programa; uma tela leva o som do Windows.
             </p>
           </div>
           <button
@@ -182,33 +161,16 @@ export default function DesktopSourcePicker({ onCancel, onConfirm, nativeBeta = 
         </div>
 
         <div className="flex flex-wrap items-center gap-3 border-t border-overlay/10 bg-background px-4 py-3">
-          {nativeBeta ? (
-            <Segmented
-              label="FPS"
-              value={fpsMode}
-              options={[
-                { value: 'auto', label: 'Auto (60)' },
-                { value: '30', label: '30' },
-                { value: '60', label: '60' },
-              ]}
-              onChange={setFpsMode}
-            />
-          ) : (
-            <>
-              <Segmented
-                label="Qualidade"
-                value={quality}
-                options={QUALITIES}
-                onChange={setQuality}
-              />
-              <Segmented
-                label="FPS"
-                value={String(fps)}
-                options={[{ value: '30', label: '30' }, { value: '60', label: '60' }]}
-                onChange={(value) => setFps(value === '60' ? 60 : 30)}
-              />
-            </>
-          )}
+          <Segmented
+            label="FPS"
+            value={fpsMode}
+            options={[
+              { value: 'auto', label: 'Auto (60)' },
+              { value: '30', label: '30' },
+              { value: '60', label: '60' },
+            ]}
+            onChange={setFpsMode}
+          />
           <label className="flex items-center gap-2 text-body text-overlay/80">
             <input
               type="checkbox"

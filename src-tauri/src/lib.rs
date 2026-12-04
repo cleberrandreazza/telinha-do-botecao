@@ -12,7 +12,6 @@ mod packet_buffer;
 mod party_guard;
 mod party_local;
 mod updater;
-mod ws_local;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -42,7 +41,6 @@ pub fn run() {
 
     builder
         .on_window_event(desktop_prefs::on_window_event)
-        .manage(capture::CaptureHost::default())
         .manage(ai_router::RouterState::default())
         .manage(packet_buffer::PacketHub::default())
         .manage(deep_link::PendingJoin::default())
@@ -61,10 +59,6 @@ pub fn run() {
             native_stream::host::native_pipeline_error,
             native_stream::host::set_native_broadcast_preview,
             capture::list_capture_sources,
-            capture::start_native_capture,
-            capture::stop_native_capture,
-            capture::native_capture_stats,
-            capture::set_native_capture_viewers,
             ai_router::update_peer_telemetry,
             ai_router::forget_routing_peer,
             ai_router::compute_routing_plan,

@@ -1,6 +1,4 @@
 import {
-  readNativePipeline,
-  readNativePipelineDelta,
   readNativePipelineError,
   type NativePipelineDelta,
   type NativePipelineStats,
@@ -156,8 +154,18 @@ export function reportAppVersion(): string | null {
   return value || null;
 }
 
+/**
+ * Por onde a transmissão saiu. `native`: Rust + encoder H.264 de hardware (app).
+ * `browser`: getDisplayMedia no site. `browser-fallback`: getDisplayMedia no app porque o encoder não abriu.
+ */
+export type ShareMode = 'native' | 'browser' | 'browser-fallback';
+
 export interface HostDiagnosticsEnvelope {
   schemaVersion: number;
+  /** Modo da transmissão no momento da exportação. null sem transmissão ativa. */
+  shareMode: ShareMode | null;
+  /** Por que não é `native` no app (erro do encoder). null quando não se aplica. */
+  shareModeReason: string | null;
   role: 'sender';
   platform: 'desktop' | 'web';
   appVersion: string | null;
@@ -359,7 +367,8 @@ export function buildReport(input: {
     audioDiagnosis: latest?.audio ? classifyAudio(latest.audio, latest.timestamp) : null,
     capture: input.capture ?? null,
     encoder: input.encoder ?? null,
-    nativePipeline: readNativePipeline(),
+    // O Modo compatível (canvas) saiu do app: o campo fica null para o formato não mudar.
+    nativePipeline: null,
     nativePipelineError: readNativePipelineError(),
     resolution: resolutionFacts(input.capture ?? null, latest),
     ice: latest ? {
@@ -395,16 +404,20 @@ export function buildHostEnvelope(input: {
   nativePipelineError?: string | null;
   nativePipelineDelta?: NativePipelineDelta[] | null;
   nativeStream?: NativeStreamReport | null;
+  shareMode?: ShareMode | null;
+  shareModeReason?: string | null;
 }): HostDiagnosticsEnvelope {
   const envelope: HostDiagnosticsEnvelope = {
     schemaVersion: DIAGNOSTICS_SCHEMA_VERSION,
+    shareMode: input.shareMode ?? null,
+    shareModeReason: input.shareModeReason ?? null,
     role: 'sender',
     platform: input.platform ?? reportPlatform(),
     appVersion: input.appVersion === undefined ? reportAppVersion() : input.appVersion,
     sessionId: input.sessionId,
-    nativePipeline: input.nativePipeline === undefined ? readNativePipeline() : input.nativePipeline,
+    nativePipeline: input.nativePipeline ?? null,
     nativePipelineError: input.nativePipelineError === undefined ? readNativePipelineError() : input.nativePipelineError,
-    nativePipelineDelta: input.nativePipelineDelta === undefined ? readNativePipelineDelta() : input.nativePipelineDelta,
+    nativePipelineDelta: input.nativePipelineDelta ?? null,
     connections: input.connections,
     closedConnections: input.closedConnections ?? [],
     nativeStream: input.nativeStream ?? null,

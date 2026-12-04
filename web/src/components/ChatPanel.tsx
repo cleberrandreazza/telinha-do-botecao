@@ -61,9 +61,6 @@ interface ChatPanelProps {
   /** Oculta código e botão no Rich Presence. */
   hideDiscordActivity?: boolean;
   onHideDiscordActivity?: (hidden: boolean) => void;
-  /** Transmissão nativa (beta). Só o app desktop passa o callback. */
-  nativeStream?: boolean;
-  onNativeStream?: (enabled: boolean) => void;
   /** Discord elevado: oferece reiniciar o app pelo UAC. */
   discordAdminRestart?: boolean;
   /** Coluna fixa no layout da sala (desktop). */
@@ -115,8 +112,6 @@ export default function ChatPanel({
   onDismissDesktopHint,
   hideDiscordActivity = false,
   onHideDiscordActivity,
-  nativeStream = false,
-  onNativeStream,
   discordAdminRestart = false,
   column = false,
   collapsed = false,
@@ -360,21 +355,6 @@ export default function ChatPanel({
       {!dockChrome && discordAdminRestart && (
         <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <DiscordAdminNotice />
-        </div>
-      )}
-      {!dockChrome && onNativeStream && (
-        <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-line-soft shrink-0">
-          <span className="text-caption leading-snug text-on-surface-variant">Transmissão nativa (beta)</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={nativeStream}
-            aria-label="Transmissão nativa (beta)"
-            onClick={() => onNativeStream(!nativeStream)}
-            className={switchTrackClass(nativeStream, 'sm')}
-          >
-            <span className={switchKnobClass(nativeStream, 'sm')} />
-          </button>
         </div>
       )}
       {!dockChrome && onHideDiscordActivity && (

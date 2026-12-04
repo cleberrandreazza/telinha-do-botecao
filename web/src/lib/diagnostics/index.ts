@@ -39,6 +39,7 @@ export {
   effectiveResolution,
   buildChart,
 } from './format.ts';
+export type { ShareMode } from './export.ts';
 export { CLOSED_SENDER_LIMIT, DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, retainClosedSender, triggerJsonDownload, reportFilename, statsExportFilename, sanitize, parseBrowser, reportPlatform, reportAppVersion } from './export.ts';
 export type { ClosedSenderConnection, DiagnosticReport, HostDiagnosticsEnvelope, SenderCloseReason } from './export.ts';
 export {

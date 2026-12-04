@@ -1,6 +1,6 @@
 export type NativeFpsMode = 'auto' | '30' | '60';
 
-/** Transmissão nativa: automático e 60 exibem 60; travado em 30 fica em 30. Modo compatível usa o FPS pedido. */
+/** Transmissão nativa: automático e 60 exibem 60; travado em 30 fica em 30. A captura do navegador usa o FPS pedido. */
 export function frameRateForNative(
   native: boolean,
   requested: NativeFpsMode | 30 | 60,
@@ -14,9 +14,10 @@ export function frameRateForNative(
 
 /** O que a pessoa vê. O nome do encoder fica no diagnóstico, não neste rótulo. */
 export const NATIVE_SHARE_LABEL = 'Transmissão nativa ativa';
-export const COMPATIBLE_SHARE_LABEL = 'Modo compatível';
+/** Reserva quando o encoder de hardware não abre: a captura do navegador (getDisplayMedia). */
+export const BROWSER_SHARE_LABEL = 'Captura do navegador';
 
-/** O Rust manda este prefixo quando NVENC e Media Foundation não abrem. */
+/** O Rust manda este prefixo quando NVENC e Media Foundation não abrem. O app então usa a captura do navegador. */
 const COMPATIBLE_PREFIX = 'modo-compativel';
 
 export function isCompatibleFallback(message: string): boolean {

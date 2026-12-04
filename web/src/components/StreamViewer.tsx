@@ -716,7 +716,7 @@ export default function StreamViewer({
 
       {pictureWarn && (
         <div className="absolute left-3 right-3 top-3 z-30 rounded-xl border border-amber-400/40 bg-black/80 px-3 py-2 text-body text-amber-100">
-          A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Desligue “Transmissão nativa (beta)” para voltar ao modo compatível.
+          A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Peça para quem transmite parar e compartilhar de novo.
         </div>
       )}
 

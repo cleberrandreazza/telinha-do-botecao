@@ -112,8 +112,6 @@ interface RoomProps {
   discordConnected?: boolean;
   discordAdminRestart?: boolean;
   onHideDiscordActivity?: (hidden: boolean) => void;
-  nativeStream?: boolean;
-  onNativeStream?: (enabled: boolean) => void;
   onOpenProfileSettings?: (tab?: SectionId) => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
@@ -178,8 +176,6 @@ export default function Room({
   discordConnected = false,
   discordAdminRestart = false,
   onHideDiscordActivity,
-  nativeStream = false,
-  onNativeStream,
   onOpenProfileSettings,
   onVoiceSettingsChanged,
   captureLabel = null,
@@ -849,8 +845,6 @@ export default function Room({
               onDismissDesktopHint={() => setDesktopHintDismissed(true)}
               hideDiscordActivity={hideDiscordActivity}
               onHideDiscordActivity={discordConnected ? onHideDiscordActivity : undefined}
-              nativeStream={nativeStream}
-              onNativeStream={desktopCapture ? onNativeStream : undefined}
               discordAdminRestart={discordAdminRestart}
               chatUnread={chatUnread}
             />

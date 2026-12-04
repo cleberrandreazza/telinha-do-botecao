@@ -161,13 +161,6 @@ export function setHideDiscordActivity(hidden: boolean): void {
   saveSettings(next);
 }
 
-/** Grava na hora o interruptor da transmissão nativa. No site não faz nada. */
-export function setNativeStream(enabled: boolean): void {
-  if (!isTauriDesktop()) return;
-  const next = normalizeSettingsForSave({ ...loadSettings(), nativeStream: enabled }, true);
-  saveSettings(next);
-}
-
 interface SettingsModalProps {
   nickname: string;
   initialTab?: SectionId;
@@ -402,26 +395,6 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
 
                 {section === 'stream' && (
                   <>
-            <div data-setting="native-stream" className="empty:hidden rounded-xl">
-            {desktop && (
-              <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
-                <div className="flex flex-col gap-0.5 pr-3">
-                  <span className="font-body-md text-body text-on-surface font-medium leading-none">Transmissão nativa (beta)</span>
-                  <span className="text-caption pt-0.5 text-on-surface-variant">Ligada, o seletor transmite pela captura deste app. Desligada, continua o modo atual.</span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.nativeStream}
-                  aria-label="Transmissão nativa (beta)"
-                  onClick={() => update('nativeStream', !settings.nativeStream)}
-                  className={switchClass(settings.nativeStream)}
-                >
-                  <span className={switchKnob(settings.nativeStream)} />
-                </button>
-              </div>
-            )}
-            </div>
             <div data-setting="resolution" className="empty:hidden">
             <div className="flex flex-col gap-2">
               <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">RESOLUÇÃO</span>
@@ -461,8 +434,8 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
               <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">TAXA DE QUADROS</span>
               {nativeOn ? (
                 <div className="px-3 py-3 rounded-xl bg-primary/10 border-2 border-primary text-center">
-                  <span className="font-headline-sm text-primary font-semibold">30 FPS</span>
-                  <span className="block text-caption pt-0.5 text-on-surface-variant">Fixo em 30 FPS na beta</span>
+                  <span className="font-headline-sm text-primary font-semibold">No seletor</span>
+                  <span className="block text-caption pt-0.5 text-on-surface-variant">Auto (60), 30 ou 60 FPS ao escolher a janela ou a tela</span>
                 </div>
               ) : (
                 <div className={`grid gap-3 ${desktop ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'}`}>

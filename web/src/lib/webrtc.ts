@@ -41,7 +41,6 @@ import {
   type StreamPreviewControls,
 } from './streamPreview';
 import { describeSwitchError, errorNameOf, replaceTrackOnSenders, type DisplaySource, type TrackSenderLike } from './sourceSwitch';
-import { noteNativeViewers, repeatNativeFrame } from './nativePipeline';
 import { nativeHostIsBroadcasting } from './nativeSharePath';
 import { resolutionScaleDownBy, scalesWithCanvas, SurfaceFramePump } from './windowUpscale';
 import type { ServerMessage, StreamInfo } from './types';
@@ -68,6 +67,7 @@ import {
   triggerJsonDownload,
   SessionTimeline,
   type AudioLinkContext,
+  type ShareMode,
   type AudioMode,
   type AudioPlaybackReport,
   type DiagnosticsSnapshot,
@@ -476,7 +476,6 @@ export class WebRTCManager {
       startSharing: () => {
         this.signal.send({ type: 'start-sharing' });
         this.timeline.transmissionStarted();
-        this.syncNativePace();
       },
     });
     this.restartPreviewCapture();
@@ -842,7 +841,6 @@ export class WebRTCManager {
     this.notePreparedAudio(prepared, mode, preparedAudio);
     this.bindCaptureTrack(sendVideo, surface === 'unknown' ? null : surface);
     await this.reconfigureActiveSenders();
-    this.syncNativePace();
     return {
       ok: true,
       reason: preparedAudio.message,
@@ -1302,8 +1300,6 @@ export class WebRTCManager {
       });
       return;
     }
-
-    repeatNativeFrame();
 
     const ice = await this.readyIceConfig();
     const pc = this.createPeerConnection(viewerId, 'sender', ice);
@@ -1936,7 +1932,6 @@ export class WebRTCManager {
     });
     monitor.start();
     this.timeline.setViewerCount(this.activeViewerCount());
-    if (role === 'sender') this.syncNativePace();
     this.timeline.peerConnectionCreated(monitor.connectionId);
     if (replaced) {
       this.timeline.reconnected(monitor.connectionId);
@@ -2179,6 +2174,7 @@ export class WebRTCManager {
   downloadSenderDiagnostics(
     nativeStream: NativeStreamReport | null = null,
     nativePipelineError: string | null = null,
+    share: { mode: ShareMode | null; reason: string | null } = { mode: null, reason: null },
   ) {
     const connections = [];
     for (const monitor of this.monitors.values()) {
@@ -2191,6 +2187,8 @@ export class WebRTCManager {
       closedConnections: this.closedSenders,
       nativeStream,
       nativePipelineError,
+      shareMode: share.mode,
+      shareModeReason: share.reason,
     });
     triggerJsonDownload(reportFilename('sender', 'sessao'), envelope);
   }
@@ -2215,10 +2213,6 @@ export class WebRTCManager {
     const senderKey = linkKey('sender', peerId);
     if (this.monitors.has(senderKey) || this.connections.has(senderKey)) return senderKey;
     return null;
-  }
-
-  private syncNativePace() {
-    noteNativeViewers(this.localStream ? this.activeViewerCount() : 0);
   }
 
   private activeViewerCount(): number {
@@ -2267,7 +2261,6 @@ export class WebRTCManager {
     this.bindCaptureTrack(videoTrack, prepared.surface === 'unknown' ? null : prepared.surface);
     this.signal.send({ type: 'start-sharing' });
     this.timeline.transmissionStarted();
-    this.syncNativePace();
     this.restartPreviewCapture();
     return stream;
   }
@@ -2581,7 +2574,6 @@ export class WebRTCManager {
         this.timeline.setViewerCount(this.activeViewerCount());
         if (parsed?.role === 'sender') {
           this.previewWatchingPeers.delete(parsed.peerId);
-          this.syncNativePace();
         }
       }
       this.timeline.connectionClosed(monitor.connectionId);
