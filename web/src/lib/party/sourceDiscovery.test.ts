@@ -90,3 +90,42 @@ test('mostra falha isolada de um addon sem impedir fontes dos demais', async () 
   assert.equal(result.sources[0]?.providers[0], 'Working');
   assert.ok(result.errors.some((entry) => entry.provider === 'Offline'));
 });
+
+test('converte ID TMDB em IMDb usando os links do addon de catálogo', async () => {
+  const catalogAddon = addon('catalog-addon', 'Catalog addon', [
+    { name: 'catalog' },
+    { name: 'meta', types: ['movie'], idPrefixes: ['tmdb:'] },
+  ]);
+  const imdbOnlyStream = addon('imdb-stream', 'IMDb stream', [
+    { name: 'stream', types: ['movie'], idPrefixes: ['tt'] },
+  ]);
+  const catalogPlugin: PartyPlugin = {
+    id: 'catalog-addon',
+    name: 'Catalog addon',
+    description: '',
+    async search() { return []; },
+    async sources() { return []; },
+  };
+  const tmdbItem = {
+    id: 'movie:tmdb:123',
+    title: 'Example movie',
+    stremio: { type: 'movie', id: 'tmdb:123' },
+  };
+  const result = await discoverPlaybackSources(catalogPlugin, tmdbItem, [catalogAddon, imdbOnlyStream], async (url) => ({
+    ok: true,
+    json: async () => url.includes('/meta/')
+      ? {
+          meta: {
+            id: 'tmdb:123',
+            type: 'movie',
+            name: 'Example movie',
+            links: [{ name: 'IMDb', category: 'imdb', url: 'https://www.imdb.com/title/tt1234567/' }],
+          },
+        }
+      : { streams: [{ url: 'https://cdn.test/movie.mp4', title: '1080p' }] },
+  }));
+
+  assert.equal(result.sources.length, 1);
+  assert.equal(result.sources[0]?.providers[0], 'IMDb stream');
+  assert.equal(result.sources[0]?.source.url, 'https://cdn.test/movie.mp4');
+});
