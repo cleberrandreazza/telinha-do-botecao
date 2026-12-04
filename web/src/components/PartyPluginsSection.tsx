@@ -70,7 +70,7 @@ export default function PartyPluginsSection() {
   return (
     <div data-setting="party-plugins" className="flex flex-col gap-3 rounded-xl">
       <p className="text-label text-on-surface-variant">
-        Os plugins alimentam o catálogo de &ldquo;Nova sessão&rdquo;. Ficam salvos só neste computador e não são compartilhados com a sala.
+        Os plugins alimentam o catálogo e podem fornecer fontes de reprodução. Ao abrir um título, o Telinha consulta os addons instalados compatíveis. As instalações ficam só neste computador e não são compartilhadas com a sala.
       </p>
       <ul className="flex flex-col gap-2">
         {installed.map((item) => {
