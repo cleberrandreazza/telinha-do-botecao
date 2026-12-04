@@ -67,15 +67,17 @@ test('deduplica a mesma URL retornada por addons diferentes e preserva os proved
   assert.deepEqual(result.sources[0]?.providers, ['Streamer A', 'Streamer B']);
 });
 
-test('não anuncia torrent infoHash-only como fonte reproduzível', async () => {
+test('mantém torrent infoHash-only como fonte reproduzível no desktop', async () => {
   const streamAddon = addon('torrent-only', 'Torrent only', [{ name: 'stream' }]);
   const result = await discoverPlaybackSources(primary, item, [streamAddon], async () => ({
     ok: true,
     json: async () => ({ streams: [{ infoHash: 'ab'.repeat(20), title: 'Torrent' }] }),
   }));
 
-  assert.equal(result.sources.length, 0);
-  assert.ok(result.errors.some((entry) => /infoHash/.test(entry.message)));
+  assert.equal(result.sources.length, 1);
+  assert.equal(result.sources[0]?.source.infoHash, 'ab'.repeat(20));
+  assert.equal(result.sources[0]?.source.url, '');
+  assert.equal(result.errors.length, 0);
 });
 
 test('mostra falha isolada de um addon sem impedir fontes dos demais', async () => {
@@ -130,18 +132,18 @@ test('converte ID TMDB em IMDb usando os links do addon de catálogo', async () 
   assert.equal(result.sources[0]?.source.url, 'https://cdn.test/movie.mp4');
 });
 
-test('agrupa diagnósticos repetidos do mesmo provedor', async () => {
+test('deduplica o mesmo torrent infoHash retornado por addons diferentes', async () => {
   const addons = [
-    addon('torrent-a', 'Torrentio', [{ name: 'stream' }]),
-    addon('torrent-b', 'Torrentio', [{ name: 'stream' }]),
-    addon('torrent-c', 'Torrentio', [{ name: 'stream' }]),
+    addon('torrent-a', 'Torrent A', [{ name: 'stream' }]),
+    addon('torrent-b', 'Torrent B', [{ name: 'stream' }]),
+    addon('torrent-c', 'Torrent C', [{ name: 'stream' }]),
   ];
   const result = await discoverPlaybackSources(primary, item, addons, async () => ({
     ok: true,
     json: async () => ({ streams: [{ infoHash: 'ab'.repeat(20), title: 'Torrent' }] }),
   }));
 
-  assert.equal(result.errors.length, 1);
-  assert.equal(result.errors[0]?.provider, 'Torrentio');
-  assert.equal(result.errors[0]?.count, 3);
+  assert.equal(result.sources.length, 1);
+  assert.deepEqual(result.sources[0]?.providers, ['Torrent A', 'Torrent B', 'Torrent C']);
+  assert.equal(result.errors.length, 0);
 });
