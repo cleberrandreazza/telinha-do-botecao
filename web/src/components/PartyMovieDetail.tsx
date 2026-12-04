@@ -14,7 +14,7 @@ interface PartyMovieDetailProps {
 /** Detalhe do filme: dados à esquerda, fontes encontradas nos addons instalados à direita. */
 export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
   const [sources, setSources] = useState<DiscoveredPlaybackSource[] | null>(null);
-  const [errors, setErrors] = useState<Array<{ provider: string; message: string }>>([]);
+  const [errors, setErrors] = useState<Array<{ provider: string; message: string; count: number }>>([]);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
 
