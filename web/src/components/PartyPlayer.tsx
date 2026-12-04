@@ -129,6 +129,21 @@ export default function PartyPlayer({
   const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
   const [fitIndex, setFitIndex] = useState(0);
   const [pictureReady, setPictureReady] = useState(false);
+  // Controles por cima do vídeo, como no player das lives: somem parados e voltam ao mexer o mouse.
+  const [chromeIdle, setChromeIdle] = useState(false);
+  const [chromeHeld, setChromeHeld] = useState(false);
+  const idleTimer = useRef<number | null>(null);
+  const armChrome = useCallback(() => {
+    setChromeIdle(false);
+    if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
+    idleTimer.current = window.setTimeout(() => setChromeIdle(true), 2500);
+  }, []);
+  useEffect(() => {
+    armChrome();
+    return () => {
+      if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
+    };
+  }, [armChrome]);
   const [bufferReady, setBufferReady] = useState(false);
   partyRef.current = party;
   const fit = VIDEO_FITS[fitIndex] ?? VIDEO_FITS[0];
@@ -571,6 +586,7 @@ export default function PartyPlayer({
   const watchCopy = splitWatchTitle(party.source.title);
   const showOpening = Boolean(openingLabel);
   const showPausedInfo = !party.playing && !showOpening && !needsGesture;
+  const showChrome = !chromeIdle || chromeHeld || !party.playing || settingsOpen || speedOpen || audioOpen || subtitlesOpen || confirmEnd || Boolean(playError);
   const playbackRate = party.playbackRate ?? 1;
   const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
   const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
@@ -613,8 +629,16 @@ export default function PartyPlayer({
   };
 
   return (
-    <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
-      <div className="relative min-h-0 flex-1">
+    <div
+      ref={wrapRef}
+      onMouseMove={armChrome}
+      onMouseLeave={() => {
+        setChromeHeld(false);
+        setChromeIdle(true);
+      }}
+      className={`relative h-full w-full overflow-hidden bg-black ${showChrome ? '' : 'cursor-none'}`}
+    >
+      <div className="absolute inset-0">
         {cinema?.background && !pictureReady && (
           <img src={cinema.background} alt="" referrerPolicy="no-referrer" className="pointer-events-none absolute inset-0 h-full w-full object-cover" />
         )}
@@ -661,7 +685,7 @@ export default function PartyPlayer({
         )}
 
         {showPausedInfo && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-6">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-6 pb-28 pt-6">
             <p className="text-caption text-white/80">Você está assistindo</p>
             {cinema?.logo ? (
               <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="mt-2 max-h-16 max-w-xs object-contain object-left" />
@@ -692,7 +716,7 @@ export default function PartyPlayer({
           </div>
         )}
 
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-4 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-5 pb-10 pt-4">
+        <div className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-4 bg-gradient-to-b from-black/70 via-black/30 to-transparent px-5 pb-12 pt-4 transition-opacity duration-medium ${showChrome ? 'opacity-100' : 'opacity-0'}`}>
           <div className="min-w-0">
             <p className="truncate text-lg font-semibold text-white drop-shadow" title={partyEventTitle(party)}>{partyEventTitle(party)}</p>
             <p className="mt-1 text-xs text-white/70">
@@ -753,7 +777,18 @@ export default function PartyPlayer({
         )}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-white/10 bg-black/95 px-4 py-3 text-white">
+      <div
+        data-player-controls
+        onMouseEnter={() => setChromeHeld(true)}
+        onMouseLeave={() => setChromeHeld(false)}
+        onFocus={() => setChromeHeld(true)}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
+        }}
+        className={`player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-center gap-3 px-4 pb-3 pt-6 text-white transition-opacity duration-medium ${
+          showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
         {playbackReady ? (
           <IconButton
             icon={party.playing ? 'pause' : 'play_arrow'}
