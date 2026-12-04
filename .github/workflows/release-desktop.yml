@@ -59,6 +59,10 @@ jobs:
           VITE_GIPHY_API_KEY: ${{ secrets.VITE_GIPHY_API_KEY }}
         run: npm run tauri:build
 
+      - name: Conferir que o exe só usa DLLs do Windows
+        shell: pwsh
+        run: ./scripts/check-exe-dlls.ps1
+
       - name: Publicar na Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
