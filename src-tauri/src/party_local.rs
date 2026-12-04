@@ -335,7 +335,7 @@ fn subtitle_as_vtt(body: &[u8]) -> Option<Vec<u8>> {
     if !trimmed.contains("-->") || !trimmed.contains(',') {
         return None;
     }
-    let mut out = String::from("WEBVTT\\n\\n");
+    let mut out = String::from("WEBVTT\n\n");
     for line in text.lines() {
         let line = if line.contains("-->") {
             line.replace(',', ".")
@@ -343,7 +343,7 @@ fn subtitle_as_vtt(body: &[u8]) -> Option<Vec<u8>> {
             line.to_string()
         };
         out.push_str(&line);
-        out.push('\\n');
+        out.push('\n');
     }
     Some(out.into_bytes())
 }
@@ -937,17 +937,17 @@ mod subtitle_format_tests {
 
     #[test]
     fn converts_srt_subtitles_to_webvtt() {
-        let srt = b"1\\r\\n00:00:01,200 --> 00:00:03,400\\r\\nHello\\r\\n";
+        let srt = b"1\r\n00:00:01,200 --> 00:00:03,400\r\nHello\r\n";
         let converted = subtitle_as_vtt(srt).expect("valid SRT");
         let converted = String::from_utf8(converted).expect("UTF-8");
-        assert!(converted.starts_with("WEBVTT\\n\\n"));
+        assert!(converted.starts_with("WEBVTT\n\n"));
         assert!(converted.contains("00:00:01.200 --> 00:00:03.400"));
         assert!(converted.contains("Hello"));
     }
 
     #[test]
     fn keeps_webvtt_subtitles_unchanged() {
-        let vtt = b"WEBVTT\\n\\n00:00:01.000 --> 00:00:03.000\\nHello\\n";
+        let vtt = b"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n";
         assert_eq!(subtitle_as_vtt(vtt).as_deref(), Some(vtt.as_slice()));
     }
 
