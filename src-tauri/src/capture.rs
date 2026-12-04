@@ -17,8 +17,9 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible,
+    EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WINDOWPLACEMENT, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
 
 const THUMB_WIDTH: u32 = 320;
@@ -34,6 +35,8 @@ pub struct CaptureSourceDto {
     pub width: u32,
     pub height: u32,
     pub thumbnail: String,
+    /// Janela minimizada: entra na lista, e a imagem chega quando ela é restaurada.
+    pub minimized: bool,
 }
 
 /// O mesmo número que o `native_stream` usa para achar a janela pelo `HWND`.
@@ -41,7 +44,8 @@ fn handle_id(handle: *mut std::ffi::c_void) -> u32 {
     handle as usize as u32
 }
 
-pub fn list_sources() -> Result<Vec<CaptureSourceDto>, String> {
+/// `show_all` desliga os filtros de overlay, janela de ferramenta e sistema (opção do seletor).
+pub fn list_sources(show_all: bool) -> Result<Vec<CaptureSourceDto>, String> {
     let mut sources = Vec::new();
     let own_pid = std::process::id();
 
@@ -68,10 +72,11 @@ pub fn list_sources() -> Result<Vec<CaptureSourceDto>, String> {
             width,
             height,
             thumbnail,
+            minimized: false,
         });
     }
 
-    sources.extend(list_window_sources(own_pid)?);
+    sources.extend(list_window_sources(own_pid, show_all)?);
     Ok(sources)
 }
 
@@ -80,12 +85,12 @@ pub fn list_sources() -> Result<Vec<CaptureSourceDto>, String> {
 /// O `id` é o `HWND` truncado do mesmo jeito que o `native_stream` compara na
 /// captura ao vivo. Nome de executável negado pelo anti-cheat vira string
 /// vazia. Miniatura GDI que falha vira um JPEG escuro, e a janela fica.
-fn list_window_sources(own_pid: u32) -> Result<Vec<CaptureSourceDto>, String> {
+fn list_window_sources(own_pid: u32, show_all: bool) -> Result<Vec<CaptureSourceDto>, String> {
     let hwnds = enum_hwnds()?;
     let captured = xcap::Window::all().unwrap_or_default();
     let mut sources = Vec::new();
     for hwnd in hwnds {
-        if let Some(source) = window_source(hwnd, own_pid, &captured) {
+        if let Some(source) = window_source(hwnd, own_pid, &captured, show_all) {
             sources.push(source);
         }
     }
@@ -108,23 +113,40 @@ unsafe extern "system" fn push_hwnd(hwnd: HWND, lparam: LPARAM) -> windows::core
     TRUE
 }
 
-fn window_source(hwnd: HWND, own_pid: u32, captured: &[xcap::Window]) -> Option<CaptureSourceDto> {
-    if unsafe { !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
+fn window_source(
+    hwnd: HWND,
+    own_pid: u32,
+    captured: &[xcap::Window],
+    show_all: bool,
+) -> Option<CaptureSourceDto> {
+    if unsafe { !IsWindowVisible(hwnd).as_bool() } {
         return None;
     }
-    if is_cloaked(hwnd) || is_shell_class(&window_class(hwnd)) {
-        return None;
-    }
+    // Jogo em tela cheia costuma se minimizar no Alt+Tab. Ele continua na lista;
+    // o Windows Graphics Capture recebe quadros quando a janela volta.
+    let minimized = unsafe { IsIconic(hwnd).as_bool() };
     let pid = window_pid(hwnd);
     if pid == own_pid {
         return None;
     }
-    let title = window_title(hwnd);
+    let mut title = window_title(hwnd);
     let app_name = executable_name(pid);
-    if skip_window(&title, &app_name) {
-        return None;
+    if show_all {
+        if title.trim().is_empty() {
+            title = if app_name.is_empty() { window_class(hwnd) } else { app_name.clone() };
+        }
+        if title.trim().is_empty() || is_own_app(&app_name) {
+            return None;
+        }
+    } else {
+        if is_cloaked(hwnd) || is_shell_class(&window_class(hwnd)) || is_tool_window(hwnd) {
+            return None;
+        }
+        if skip_window(&title, &app_name) {
+            return None;
+        }
     }
-    let (width, height) = window_size(hwnd)?;
+    let (width, height) = if minimized { restored_size(hwnd)? } else { window_size(hwnd)? };
     let id = handle_id(hwnd.0);
     if id == 0 {
         return None;
@@ -136,8 +158,41 @@ fn window_source(hwnd: HWND, own_pid: u32, captured: &[xcap::Window]) -> Option<
         app_name,
         width,
         height,
-        thumbnail: window_thumbnail(id, captured),
+        thumbnail: if minimized { dark_thumbnail() } else { window_thumbnail(id, captured) },
+        minimized,
     })
+}
+
+/// Barras flutuantes e overlays (NVIDIA, Steam, Discord) usam WS_EX_TOOLWINDOW.
+/// É a mesma regra do Alt+Tab: janela de ferramenta só entra se também for APPWINDOW.
+fn is_tool_window(hwnd: HWND) -> bool {
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    tool_window_style(ex)
+}
+
+fn tool_window_style(ex_style: u32) -> bool {
+    ex_style & WS_EX_TOOLWINDOW.0 != 0 && ex_style & WS_EX_APPWINDOW.0 == 0
+}
+
+/// Tamanho da janela restaurada; minimizada, o retângulo atual é o ícone fora da tela.
+fn restored_size(hwnd: HWND) -> Option<(u32, u32)> {
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowPlacement(hwnd, &mut placement) }.ok()?;
+    let rect = placement.rcNormalPosition;
+    let width = rect.right.saturating_sub(rect.left);
+    let height = rect.bottom.saturating_sub(rect.top);
+    if width < 16 || height < 16 {
+        return None;
+    }
+    Some((width as u32, height as u32))
+}
+
+fn is_own_app(app_name: &str) -> bool {
+    let app_l = app_name.trim().to_lowercase();
+    app_l.contains("telinha-do-botecao") || app_l.contains("telinha do botecao")
 }
 
 fn is_cloaked(hwnd: HWND) -> bool {
@@ -249,7 +304,15 @@ fn skip_window(title: &str, app_name: &str) -> bool {
     let app_l = app_name.trim().to_lowercase();
     // Só o processo do app sai da lista. O título da página fica: o Brave com a
     // aba do Telinha aberta se chama "Telinha do Botecao - Brave".
-    if app_l.contains("telinha-do-botecao") || app_l.contains("telinha do botecao") {
+    if is_own_app(app_name) {
+        return true;
+    }
+    // Overlays da NVIDIA (GeForce Experience e NVIDIA App) ficam sobre o jogo e não são fonte.
+    const OVERLAY_APPS: &[&str] = &["nvidia overlay.exe", "nvidia share.exe"];
+    if OVERLAY_APPS.contains(&app_l.as_str())
+        || title_l.starts_with("nvidia geforce overlay")
+        || title_l == "nvidia overlay"
+    {
         return true;
     }
     const EXACT: &[&str] = &[
@@ -311,8 +374,9 @@ fn encode_jpeg(image: RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
-pub async fn list_capture_sources() -> Result<Vec<CaptureSourceDto>, String> {
-    tauri::async_runtime::spawn_blocking(list_sources)
+pub async fn list_capture_sources(show_all: Option<bool>) -> Result<Vec<CaptureSourceDto>, String> {
+    let show_all = show_all.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || list_sources(show_all))
         .await
         .map_err(|err| err.to_string())?
 }
@@ -340,6 +404,23 @@ mod tests {
         assert_eq!(&bytes[..3], &[0xFF, 0xD8, 0xFF]);
         let image = image::load_from_memory(&bytes).expect("jpeg");
         assert_eq!((image.width(), image.height()), (16, 9));
+    }
+
+    #[test]
+    fn nvidia_overlay_is_not_a_source() {
+        assert!(skip_window("NVIDIA GeForce Overlay", "nvcontainer.exe"));
+        assert!(skip_window("NVIDIA GeForce Overlay DT", ""));
+        assert!(skip_window("NVIDIA Overlay", "NVIDIA Overlay.exe"));
+        assert!(skip_window("qualquer", "NVIDIA Share.exe"));
+        assert!(!skip_window("Delta Force", "DeltaForceClient-Win64-Shipping.exe"));
+        assert!(!skip_window("Delta Force", ""));
+    }
+
+    #[test]
+    fn tool_windows_leave_the_list_unless_marked_as_app() {
+        assert!(tool_window_style(WS_EX_TOOLWINDOW.0));
+        assert!(!tool_window_style(WS_EX_TOOLWINDOW.0 | WS_EX_APPWINDOW.0));
+        assert!(!tool_window_style(0));
     }
 
     #[test]

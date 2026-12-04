@@ -21,12 +21,13 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
   const [error, setError] = useState<string | null>(null);
   const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
   const [captureAudio, setCaptureAudio] = useState(true);
+  const [showAll, setShowAll] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const next = await listCaptureSources();
+      const next = await listCaptureSources(showAll);
       setSources(next);
       setSelectedId((current) => (current && next.some((source) => source.id === current && source.kind === tab) ? current : null));
     } catch (cause) {
@@ -34,7 +35,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
     } finally {
       setLoading(false);
     }
-  }, [tab]);
+  }, [tab, showAll]);
 
   useEffect(() => {
     void refresh();
@@ -108,6 +109,17 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
             {loading ? 'Atualizando…' : 'Atualizar'}
           </button>
         </div>
+        {tab === 'window' && (
+          <label className="flex items-center gap-2 border-b border-overlay/10 bg-background px-4 pb-3 text-label text-overlay/70">
+            <input
+              type="checkbox"
+              checked={showAll}
+              onChange={(event) => setShowAll(event.target.checked)}
+              className="accent-primary-container"
+            />
+            Mostrar todas as janelas (use se o jogo não aparecer na lista)
+          </label>
+        )}
 
         <div className="min-h-0 flex-1 overflow-y-auto bg-surface-container-low p-4">
           {error && (
@@ -149,6 +161,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
                     <div className="bg-background px-3 py-2">
                       <div className="truncate text-body font-medium text-white">{label}</div>
                       <div className="truncate text-caption text-overlay/45">
+                        {source.minimized ? 'Minimizada · ' : ''}
                         {source.title !== label ? `${source.title} · ` : ''}
                         {source.width}x{source.height}
                       </div>
@@ -160,6 +173,11 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
           )}
         </div>
 
+        {selected?.minimized && (
+          <p className="border-t border-overlay/10 bg-amber-500/10 px-4 py-2 text-label text-amber-100" role="status">
+            Essa janela está minimizada. Depois de clicar em Transmitir, volte para ela em até 15 segundos para a imagem começar.
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-3 border-t border-overlay/10 bg-background px-4 py-3">
           <Segmented
             label="FPS"

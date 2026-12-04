@@ -9,6 +9,8 @@ export interface CaptureSource {
   width: number;
   height: number;
   thumbnail: string;
+  /** Janela minimizada. A imagem só chega depois que ela volta para a tela. */
+  minimized?: boolean;
 }
 
 export type CaptureQuality = '720' | '1080' | 'native';
@@ -35,8 +37,9 @@ export function streamConfigForShare(request: NativeShareRequest): StreamConfig 
   };
 }
 
-export async function listCaptureSources(): Promise<CaptureSource[]> {
-  const sources = await invoke<CaptureSource[]>('list_capture_sources');
+/** `showAll` desliga os filtros de overlay e de janela de ferramenta (opção "Mostrar todas as janelas"). */
+export async function listCaptureSources(showAll = false): Promise<CaptureSource[]> {
+  const sources = await invoke<CaptureSource[]>('list_capture_sources', { showAll });
   return sources.filter((source) => source.kind === 'window' || source.kind === 'monitor');
 }
 
