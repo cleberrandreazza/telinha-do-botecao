@@ -160,6 +160,7 @@ test('tocar em seguida insere no início sem alterar a ordem dos outros itens', 
 test('avanço da fila troca a fonte uma vez e rejeita eventos repetidos', () => {
   const source = { kind: 'url', title: 'atual', url: 'https://x.test/a.mp4' };
   let party = createParty({ partyId: 'pt1', source, byId: 'p1', byName: 'Ana', now: 1000 });
+  party = withParticipant(party, 'p2', true);
   party = addPartyQueueItem(party, {
     id: 'q1',
     source: { kind: 'youtube', title: 'próximo', videoId: 'dQw4w9WgXcQ' },
