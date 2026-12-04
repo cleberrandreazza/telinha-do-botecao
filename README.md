@@ -176,7 +176,8 @@ telinha-do-botecao/
 ├── docs/
 │   ├── diagnostics.md     # Métricas, painel, exportação e testes
 │   ├── audio.md           # Captura, reprodução e diagnóstico de áudio
-│   └── rooms.md           # Salas, chat, grade e reconexão
+│   ├── rooms.md           # Salas, chat, grade e reconexão
+│   └── media-engine.md    # Watch party: gateway, HLS VOD e limites da fase 2A
 ├── render.yaml            # Config de deploy no Render
 └── package.json           # Scripts de dev e build
 ```
