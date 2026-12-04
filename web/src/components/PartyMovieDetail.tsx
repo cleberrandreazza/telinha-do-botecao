@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useEnterAnimation } from '../lib/motion';
+import { pluginSourceDesktopOnly } from '../lib/party/browserSupport';
+import { isTauriDesktop } from '../lib/utils';
 import {
   dropPlaybackSources,
   playbackSourceKey,
@@ -229,8 +231,10 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   }
 
   function pickSource(index: number) {
-    setSelected(index);
     const source = visibleSources?.[index]?.source;
+    // Fonte só-torrent não abre no navegador (o cartão já aparece travado).
+    if (source && !isTauriDesktop() && pluginSourceDesktopOnly(source)) return;
+    setSelected(index);
     if (source && !queueMode) startWatch(source);
   }
 

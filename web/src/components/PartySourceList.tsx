@@ -2,6 +2,8 @@ import { useMemo, useState, type ReactNode } from 'react';
 import type { DiscoveredPlaybackSource } from '../lib/party/sourceDiscovery';
 import { SOURCE_RESOLUTIONS, sourceCard, sourceResolution, sourceSeeders, type SourceResolution } from '../lib/party/sourceCard';
 import Icon from './ui/Icon';
+import { pluginSourceDesktopOnly } from '../lib/party/browserSupport';
+import { isTauriDesktop } from '../lib/utils';
 
 interface PartySourceListProps {
   sources: DiscoveredPlaybackSource[];
@@ -22,6 +24,8 @@ const LANGUAGE_LIMIT = 6;
 
 /** Fontes agrupadas por addon, com chips de filtro fixos no topo. */
 export default function PartySourceList({ sources, selected, onSelect, onRefresh, refreshing = false, opening = false }: PartySourceListProps) {
+  // No navegador, fonte só-torrent não abre: o cartão aparece travado, com o motivo.
+  const desktop = isTauriDesktop();
   const [filter, setFilter] = useState('all');
   const [quality, setQuality] = useState<SourceResolution | 'all'>('all');
   const providers = useMemo(() => {
@@ -94,7 +98,7 @@ export default function PartySourceList({ sources, selected, onSelect, onRefresh
             <ul className="mt-2 flex flex-col gap-2">
               {items.map(({ entry, index }) => (
                 <li key={`${provider}:${entry.source.url || entry.source.infoHash || entry.source.ytId || index}:${index}`}>
-                  <SourceCard entry={entry} provider={provider} picked={index === selected} opening={opening && index === selected} onPick={() => onSelect(index)} />
+                  <SourceCard entry={entry} provider={provider} picked={index === selected} opening={opening && index === selected} desktopOnly={!desktop && pluginSourceDesktopOnly(entry.source)} onPick={() => onSelect(index)} />
                 </li>
               ))}
             </ul>
@@ -105,7 +109,7 @@ export default function PartySourceList({ sources, selected, onSelect, onRefresh
   );
 }
 
-function SourceCard({ entry, provider, picked, opening, onPick }: { entry: DiscoveredPlaybackSource; provider: string; picked: boolean; opening: boolean; onPick: () => void }) {
+function SourceCard({ entry, provider, picked, opening, desktopOnly = false, onPick }: { entry: DiscoveredPlaybackSource; provider: string; picked: boolean; opening: boolean; desktopOnly?: boolean; onPick: () => void }) {
   const card = sourceCard(entry.source, provider);
   const languages = card.languages ?? [];
   const extraLanguages = languages.length - LANGUAGE_LIMIT;
@@ -114,15 +118,25 @@ function SourceCard({ entry, provider, picked, opening, onPick }: { entry: Disco
       type="button"
       aria-pressed={picked}
       aria-busy={opening || undefined}
-      onClick={onPick}
+      aria-disabled={desktopOnly || undefined}
+      title={desktopOnly ? 'Fonte torrent: só abre no app desktop' : undefined}
+      onClick={desktopOnly ? undefined : onPick}
       className={`relative w-full rounded-2xl border p-3 text-left transition-colors duration-quick ${
-        picked
+        desktopOnly
+          ? 'cursor-not-allowed border-line-soft bg-surface-container opacity-55'
+          : picked
           ? 'border-primary bg-primary/10'
           : 'border-line-soft bg-surface-container hover:border-line hover:bg-surface-container-high'
       }`}
     >
       <span className="flex items-start justify-between gap-3">
         <span className="min-w-0 text-callout font-bold leading-tight text-on-surface">{card.quality}</span>
+        {desktopOnly ? (
+          <span className="flex shrink-0 items-center gap-1 rounded-full bg-surface-container-highest px-2 py-0.5 text-caption font-semibold text-on-surface-variant">
+            <Icon name="lock" size={12} />
+            Só no app desktop
+          </span>
+        ) : (
         <span
           aria-hidden
           className={`grid h-5 w-5 shrink-0 place-items-center rounded-full transition-colors duration-quick ${
@@ -131,6 +145,7 @@ function SourceCard({ entry, provider, picked, opening, onPick }: { entry: Disco
         >
           <Icon name={opening ? 'sync' : 'check'} size={12} className={opening ? 'animate-spin' : ''} />
         </span>
+        )}
       </span>
       {card.lines.map((line, lineIndex) => (
         <span key={lineIndex} className="mt-1 line-clamp-2 block text-label leading-snug text-on-surface-variant [overflow-wrap:anywhere]">{line}</span>

@@ -1,6 +1,7 @@
 import type { SignalingClient } from '../signaling';
 import type { ServerMessage } from '../types';
 import { isTauriDesktop } from '../utils';
+import { partyBlockedHere } from './browserSupport';
 import { estimateServerOffset } from './partyClock';
 import { partyLocalClear, partyLocalStart, partyLocalStop } from './partyLocal';
 import { presentSubtitles } from './subtitleLabels';
@@ -444,6 +445,8 @@ export class PartyController {
   join(partyId?: string): void {
     const party = this.snapshot.parties.find((item) => item.partyId === (partyId ?? this.currentId));
     if (!party) return;
+    // O navegador não toca torrent: nem entra na sessão (a tela já mostra o aviso e o download).
+    if (partyBlockedHere(party.source, isTauriDesktop())) return;
     if (this.currentId === party.partyId && this.snapshot.joined) return;
     if (this.currentId) this.leave();
     this.currentId = party.partyId;

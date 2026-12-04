@@ -27,6 +27,7 @@ import { collectStreamViewers, viewerCanWatchStream } from '../lib/streamAudienc
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import StreamPreviewStage from './StreamPreviewStage';
 import LiveLobby from './LiveLobby';
+import { DESKTOP_ONLY_PARTY_MESSAGE, partyBlockedHere } from '../lib/party/browserSupport';
 import { useEnterAnimation, type EnterDirection } from '../lib/motion';
 import type { SectionId } from '../lib/settingsIndex';
 import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
@@ -314,6 +315,7 @@ export default function Room({
       title: partyEventTitle(linkedParty),
       partyId: linkedPartyId,
       art: sessionArt(linkedParty, 'card'),
+      blocked: partyBlockedHere(linkedParty.source, isTauriDesktop()),
     }
     : null;
   useEffect(() => {
@@ -884,9 +886,14 @@ export default function Room({
                 icon="theaters"
                 media={partyInvite.art.length ? <PartyThumb sources={partyInvite.art} className="absolute inset-0 h-full w-full object-cover" /> : undefined}
                 title={partyInvite.title}
-                message="Quer se juntar a esta sessão?"
-                actionLabel="Entrar"
+                message={partyInvite.blocked ? DESKTOP_ONLY_PARTY_MESSAGE : 'Quer se juntar a esta sessão?'}
+                actionLabel={partyInvite.blocked ? 'Baixar o app' : 'Entrar'}
                 onAction={() => {
+                  if (partyInvite.blocked) {
+                    window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener');
+                    setDismissedInviteKey(partyInvite.key);
+                    return;
+                  }
                   if (partyInvite.partyId) party?.actions.join(partyInvite.partyId);
                   setStageView('party');
                   setDismissedInviteKey(partyInvite.key);

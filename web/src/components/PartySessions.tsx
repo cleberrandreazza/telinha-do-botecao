@@ -1,10 +1,14 @@
 import { useRef, useState } from 'react';
 import { useEnterAnimation, type EnterDirection } from '../lib/motion';
 import { partyEventTitle } from '../lib/party/partyPoster';
+import { DESKTOP_ONLY_PARTY_MESSAGE, partyBlockedHere } from '../lib/party/browserSupport';
+import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
+import { isTauriDesktop } from '../lib/utils';
 import { youtubeThumbSources } from '../lib/party/youtube';
 import type { PartyState } from '../lib/party/partyTypes';
 import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
+import Icon from './ui/Icon';
 
 export function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
   const videoId = party.source.kind === 'youtube' ? party.source.videoId : undefined;
@@ -43,10 +47,12 @@ interface PartySessionsProps {
   onJoin: (partyId: string) => void;
   /** De onde a tela entra: voltando da nova sessão, ela vem pela esquerda. */
   enter?: EnterDirection;
+  /** App desktop? No navegador, sessões de torrent ficam bloqueadas. */
+  desktop?: boolean;
 }
 
 /** Sessões abertas na sala: entrar numa ou criar outra. */
-export default function PartySessions({ parties, onBack, onCreate, onJoin, enter = 'up' }: PartySessionsProps) {
+export default function PartySessions({ parties, onBack, onCreate, onJoin, enter = 'up', desktop = isTauriDesktop() }: PartySessionsProps) {
   const root = useRef<HTMLDivElement>(null);
   useEnterAnimation(root, [], true, enter);
   // A mais assistida vai para o destaque e não se repete na lista de baixo.
@@ -72,9 +78,21 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, enter
               <p className="mt-2 text-label text-on-surface-variant">
                 {featured.byName} abriu · {featured.participants.length} assistindo
               </p>
-              <Button variant="primary" size="lg" icon="play_arrow" className="mt-6 rounded-full px-8" onClick={() => onJoin(featured.partyId)}>
-                Entrar na sessão
-              </Button>
+              {partyBlockedHere(featured.source, desktop) ? (
+                <div className="mt-6">
+                  <p className="flex items-center gap-2 text-label font-semibold text-on-surface">
+                    <Icon name="lock" size={16} />
+                    {DESKTOP_ONLY_PARTY_MESSAGE}
+                  </p>
+                  <Button variant="primary" size="lg" icon="download" className="mt-3 rounded-full px-8" onClick={() => window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener')}>
+                    Baixar o app desktop
+                  </Button>
+                </div>
+              ) : (
+                <Button variant="primary" size="lg" icon="play_arrow" className="mt-6 rounded-full px-8" onClick={() => onJoin(featured.partyId)}>
+                  Entrar na sessão
+                </Button>
+              )}
             </div>
           </section>
         );
@@ -100,19 +118,27 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, enter
         <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
           {others.map((party) => {
             const portrait = party.source.kind !== 'youtube' && Boolean(party.poster);
+            const blocked = partyBlockedHere(party.source, desktop);
             return (
             <li key={party.partyId} className={portrait ? 'w-36 shrink-0' : 'w-64 shrink-0'}>
               <button
                 type="button"
-                onClick={() => onJoin(party.partyId)}
-                title={partyEventTitle(party)}
-                className={`relative block w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-transform duration-quick hover:scale-[1.04] ${portrait ? 'aspect-[2/3]' : 'aspect-video'}`}
+                aria-disabled={blocked || undefined}
+                onClick={() => { if (!blocked) onJoin(party.partyId); }}
+                title={blocked ? `${partyEventTitle(party)} — ${DESKTOP_ONLY_PARTY_MESSAGE}` : partyEventTitle(party)}
+                className={`relative block w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-transform duration-quick ${blocked ? 'cursor-not-allowed' : 'hover:scale-[1.04]'} ${portrait ? 'aspect-[2/3]' : 'aspect-video'}`}
               >
                 <PartyThumb
                   key={`${party.partyId}:card`}
                   sources={sessionArt(party, 'card')}
-                  className="absolute inset-0 h-full w-full object-cover"
+                  className={`absolute inset-0 h-full w-full object-cover ${blocked ? 'opacity-40 grayscale' : ''}`}
                 />
+                {blocked && (
+                  <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-caption font-semibold text-white">
+                    <Icon name="lock" size={12} />
+                    Só no app desktop
+                  </span>
+                )}
                 <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent p-2 pt-6">
                   <span className="line-clamp-2 block text-label font-semibold text-white">{partyEventTitle(party)}</span>
                   <span className="block text-caption text-white/70">{party.participants.length} assistindo</span>
