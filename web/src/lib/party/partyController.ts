@@ -278,8 +278,8 @@ export class PartyController {
     } catch {
       url = '';
     }
-    if (!url) {
-      this.update({ queueError: 'A fonte do addon precisa ter uma URL HTTP(S) pública. Torrent sem link ainda não é suportado.' });
+    if (!url && !infoHash) {
+      this.update({ queueError: 'A fonte do addon precisa ter uma URL HTTP(S) ou um infoHash torrent válido.' });
       return;
     }
     if (url) {
