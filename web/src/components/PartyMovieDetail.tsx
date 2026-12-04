@@ -147,7 +147,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
             </ul>
           </details>
         )}
-        <p className="mt-3 text-caption text-subtle">São exibidas fontes HTTP(S), HLS e YouTube compatíveis com o player. Fontes que retornam somente infoHash são omitidas porque o download torrent ainda não está disponível nesta versão.</p>
+        <p className="mt-3 text-caption text-subtle">São exibidas fontes HTTP(S), HLS, YouTube e torrents. Fontes torrent sem link direto precisam do aplicativo desktop; o app resolve o infoHash e faz streaming local.</p>
       </aside>
     </div>
   );
