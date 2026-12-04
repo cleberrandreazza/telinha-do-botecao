@@ -254,8 +254,15 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           />
         </div>
         {queueBrowseOpen && (
-          <div className="absolute inset-3 z-40 overflow-hidden rounded-2xl border border-line bg-background shadow-modal">
-            <div className="relative h-full w-full">
+          <div
+            className="absolute inset-0 z-40 flex animate-fade-in items-stretch justify-center bg-black/70 p-4 md:p-8"
+            onClick={() => {
+              setResumeCatalog(false);
+              setQueueBrowseOpen(false);
+              setView({ name: 'list' });
+            }}
+          >
+            <div role="dialog" aria-modal="true" aria-label="Selecionar conteúdo para a fila" onClick={(event) => event.stopPropagation()} className="relative h-full w-full max-w-6xl animate-pop-in overflow-hidden rounded-3xl border border-line bg-background shadow-modal">
               <div className={view.name === 'detail' ? 'pointer-events-none invisible absolute inset-0 overflow-hidden' : 'h-full'} aria-hidden={view.name === 'detail'}>
                 <PartyNewSession
                   key={browseEpoch}
@@ -273,10 +280,12 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                     setQueueBrowseOpen(false);
                     setView({ name: 'list' });
                   }}
-                  onPickUrls={(urls) => {
-                    // O servidor ignora comandos mais próximos que 60 ms: um por vez, na ordem.
-                    urls.forEach((url, index) => {
-                      startQueueTimers.current.push(window.setTimeout(() => actions.addQueueUrl(url, 'end'), index * 150));
+                  onPickUrls={(urls, position = 'end') => {
+                    // O servidor ignora comandos mais próximos que 60 ms: um por vez.
+                    // "Tocar em seguida" entra de trás para a frente para a ordem da lista se manter na frente da fila.
+                    const ordered = position === 'next' ? [...urls].reverse() : urls;
+                    ordered.forEach((url, index) => {
+                      startQueueTimers.current.push(window.setTimeout(() => actions.addQueueUrl(url, position), index * 150));
                     });
                     setQueueBrowseOpen(false);
                     setView({ name: 'list' });

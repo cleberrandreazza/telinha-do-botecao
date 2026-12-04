@@ -17,7 +17,7 @@ interface PartyNewSessionProps {
   onPickFile: (file: File, options?: PartyStartOptions) => void;
   onPickUrl: (url: string, options?: PartyStartOptions) => void;
   /** Vários links: o primeiro abre a sessão, os outros entram na fila da sala, na ordem. */
-  onPickUrls?: (urls: string[]) => void;
+  onPickUrls?: (urls: string[], position?: 'next' | 'end') => void;
   onOpenItem: (plugin: PartyPlugin, item: PluginItem, options?: PartyStartOptions) => void;
   /** Abre Configurações > Watch party (plugins). */
   onOpenSettings?: () => void;
@@ -401,7 +401,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
             {choice === 'link' && links.length > 0 && (
               <div className="animate-fade-in rounded-2xl border border-line bg-surface-container p-3">
                 <p className="px-1 pb-2 text-label font-semibold text-on-surface">
-                  Ordem da sessão <span className="font-normal text-subtle">{queueMode ? '· entram no fim da fila da sala, nesta ordem' : '· o primeiro abre a sessão, os outros entram na fila da sala'}</span>
+                  Ordem da sessão <span className="font-normal text-subtle">{queueMode ? '· entram na fila da sala, nesta ordem' : '· o primeiro abre a sessão, os outros entram na fila da sala'}</span>
                 </p>
                 <ol className="flex flex-col gap-1.5">
                   {links.map((link, index) => (
@@ -435,6 +435,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
             )}
             <div className="flex items-center justify-end gap-3">
               {!ready && <span className="text-label text-subtle">{choice === 'link' ? 'Cole o link para continuar' : choice === 'file' ? 'Escolha o arquivo para continuar' : 'Escolha de onde vem o vídeo'}</span>}
+              {queueMode && choice === 'link' && (
+                <Button variant="secondary" size="lg" icon="skip_next" disabled={!ready} onClick={() => onPickUrls?.(allLinks, 'next')}>Tocar em seguida</Button>
+              )}
               <Button type="submit" variant="primary" size="lg" icon={queueMode ? 'add' : 'check'} disabled={!ready}>{queueMode ? 'Adicionar à fila' : 'Confirmar'}</Button>
             </div>
           </form>
