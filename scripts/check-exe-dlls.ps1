@@ -22,7 +22,7 @@ $system = @(
   'msimg32.dll','imm32.dll','gdiplus.dll','windowscodecs.dll','dcomp.dll','ncrypt.dll','rpcrt4.dll',
   'mswsock.dll','dnsapi.dll','wininet.dll','winhttp.dll','urlmon.dll','ucrtbase.dll','combase.dll',
   'avrt.dll','mmdevapi.dll','ksuser.dll','cfgmgr32.dll','wtsapi32.dll','normaliz.dll','api-ms-win-core-synch-l1-2-0.dll',
-  'msvcrt.dll','hid.dll','wintrust.dll','credui.dll','mpr.dll','winspool.drv','oleacc.dll','d2d1.dll','dwrite.dll'
+  'msvcrt.dll','hid.dll','bcryptprimitives.dll','coremessaging.dll','wintrust.dll','credui.dll','mpr.dll','winspool.drv','oleacc.dll','d2d1.dll','dwrite.dll'
 )
 $extra = $dlls | Where-Object { $_ -notlike 'api-ms-win-*' -and $_ -notlike 'ext-ms-win-*' -and $system -notcontains $_ }
 if ($extra) {
