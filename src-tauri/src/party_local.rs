@@ -848,16 +848,15 @@ pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, req
 
 #[tauri::command]
 pub async fn party_local_stop(gateway: State<'_, PartyGateway>) -> Result<(), String> {
-    let (removed, dir) = {
+    let removed = {
         let mut inner = gateway.inner.lock();
-        let removed = inner.token.take().and_then(|token| {
+        inner.token.take().and_then(|token| {
             inner.shared.as_ref().and_then(|shared| {
                 let mut sessions = shared.sessions.lock();
                 sessions.iter().position(|session| session.token == token)
                     .map(|index| sessions.remove(index))
             })
-        });
-        (removed, inner.dir.clone())
+        })
     };
     if let Some(session) = removed {
         delete_session_files(&session);
@@ -870,7 +869,6 @@ pub async fn party_local_stop(gateway: State<'_, PartyGateway>) -> Result<(), St
             let _ = fs::remove_dir_all(torrent_dir);
         }
     }
-    let _ = dir;
     Ok(())
 }
 
@@ -904,7 +902,7 @@ pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), S
                 let path = item.path();
                 if path.is_file() {
                     let _ = fs::remove_file(path);
-                } else if path.is_dir() && path.file_name().is_some_and(|name| name == "torrents") {
+                } else if path.is_dir() && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name == "torrents" || name.starts_with("torrent-")) {
                     let _ = fs::remove_dir_all(path);
                 }
             }
