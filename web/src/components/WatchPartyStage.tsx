@@ -16,7 +16,7 @@ export interface WatchPartyActions {
   join: (partyId: string) => void;
   leave: () => void;
   end: () => void;
-  control: (playing: boolean, position: number) => void;
+  control: (playing: boolean, position: number, playbackRate?: number) => void;
   addQueueUrl: (url: string, position?: 'next' | 'end') => void;
   addPlaybackToQueue: (source: PluginSource, title: string, position?: 'next' | 'end') => void;
   removeQueueItem: (itemId: string) => void;
