@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { PartyPlugin } from './plugins.ts';
+import { discoverPlaybackSources } from './sourceDiscovery.ts';
+import type { StremioInstalled } from './stremio/types.ts';
+
+function addon(id: string, name: string, resources: StremioInstalled['manifest']['resources']): StremioInstalled {
+  return {
+    kind: 'stremio',
+    url: `https://${id}.test/manifest.json`,
+    config: {},
+    manifest: {
+      id,
+      version: '1.0.0',
+      name,
+      description: '',
+      resources,
+      types: ['movie'],
+      catalogs: [],
+      config: [],
+      behaviorHints: {},
+    },
+  };
+}
+
+const item = {
+  id: 'movie:tt123',
+  title: 'Example movie',
+  stremio: { type: 'movie', id: 'tt123' },
+};
+
+const primary: PartyPlugin = {
+  id: 'catalog-only',
+  name: 'Catalog only',
+  description: '',
+  async search() { return []; },
+  async sources() { return []; },
+};
+
+test('descobre fontes em outros addons e ignora addons apenas de catálogo', async () => {
+  const streamAddon = addon('streamer', 'Streamer', ['stream']);
+  const catalogOnly = addon('catalog', 'Catalog', ['catalog']);
+  const result = await discoverPlaybackSources(primary, item, [streamAddon, catalogOnly], async (url) => ({
+    ok: true,
+    json: async () => url.includes('/stream/')
+      ? { streams: [{ url: 'https://cdn.test/movie.mp4', title: '1080p' }] }
+      : {},
+  }));
+
+  assert.equal(result.sources.length, 1);
+  assert.equal(result.sources[0]?.source.url, 'https://cdn.test/movie.mp4');
+  assert.deepEqual(result.sources[0]?.providers, ['Streamer']);
+  assert.equal(result.errors.length, 0);
+});
+
+test('deduplica a mesma URL retornada por addons diferentes e preserva os provedores', async () => {
+  const addons = [
+    addon('streamer-a', 'Streamer A', ['stream']),
+    addon('streamer-b', 'Streamer B', ['stream']),
+  ];
+  const result = await discoverPlaybackSources(primary, item, addons, async () => ({
+    ok: true,
+    json: async () => ({ streams: [{ url: 'https://cdn.test/movie.mp4', title: '1080p' }] }),
+  }));
+
+  assert.equal(result.sources.length, 1);
+  assert.deepEqual(result.sources[0]?.providers, ['Streamer A', 'Streamer B']);
+});
+
+test('não anuncia torrent infoHash-only como fonte reproduzível', async () => {
+  const streamAddon = addon('torrent-only', 'Torrent only', ['stream']);
+  const result = await discoverPlaybackSources(primary, item, [streamAddon], async () => ({
+    ok: true,
+    json: async () => ({ streams: [{ infoHash: 'ab'.repeat(20), title: 'Torrent' }] }),
+  }));
+
+  assert.equal(result.sources.length, 0);
+  assert.ok(result.errors.some((entry) => /infoHash/.test(entry.message)));
+});
+
+test('mostra falha isolada de um addon sem impedir fontes dos demais', async () => {
+  const failing = addon('offline', 'Offline', ['stream']);
+  const working = addon('working', 'Working', ['stream']);
+  const result = await discoverPlaybackSources(primary, item, [failing, working], async (url) => ({
+    ok: !url.includes('offline.test'),
+    json: async () => ({ streams: [{ url: 'https://cdn.test/movie.mp4', title: '1080p' }] }),
+  }));
+
+  assert.equal(result.sources.length, 1);
+  assert.equal(result.sources[0]?.providers[0], 'Working');
+  assert.ok(result.errors.some((entry) => entry.provider === 'Offline'));
+});
