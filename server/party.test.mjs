@@ -6,6 +6,7 @@ import {
   applyControl,
   clearPartyQueue,
   clampPosition,
+  clampPlaybackRate,
   createParty,
   movePartyQueueItem,
   playPartyQueueItem,
@@ -72,6 +73,16 @@ test('play, pause e seek incrementam a sequência e guardam quem mexeu', () => {
   assert.equal(paused.byName, 'Bia');
   assert.equal(applyControl(party, { partyId: 'outra', playing: true, position: 1 }, { byId: 'p2', byName: 'Bia', now: 1 }), null);
   assert.equal(applyControl(party, { partyId: 'pt1', position: 1 }, { byId: 'p2', byName: 'Bia', now: 1 }), null);
+});
+
+test('velocidade da reprodução é compartilhada e limitada a valores suportados', () => {
+  const party = createParty({ partyId: 'rate', source: { kind: 'url', title: 't', url: 'https://x.test/' }, byId: 'p1', byName: 'Ana', now: 1000 });
+  assert.equal(party.playbackRate, 1);
+  const faster = applyControl(party, { partyId: 'rate', playing: true, position: 10, playbackRate: 1.5 }, { byId: 'p1', byName: 'Ana', now: 2000 });
+  assert.equal(faster.playbackRate, 1.5);
+  assert.equal(applyControl(faster, { partyId: 'rate', playing: true, position: 10, playbackRate: 9 }, { byId: 'p1', byName: 'Ana', now: 3000 }).playbackRate, 1);
+  assert.equal(clampPlaybackRate(0.75), 0.75);
+  assert.equal(clampPlaybackRate('invalid'), 1);
 });
 
 test('posição é limitada', () => {
