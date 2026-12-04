@@ -2751,8 +2751,10 @@ export default function App() {
             : `Transmissão nativa: ${detail}`,
         );
       }));
-      stops.push(await listen('native-share-ended', () => {
+      stops.push(await listen<string | boolean>('native-share-ended', (event) => {
         if (!nativeActiveRef.current) return;
+        // Texto no payload: a live caiu por erro (encoder, GPU). true: a janela compartilhada fechou.
+        const failure = typeof event.payload === 'string' ? event.payload.trim() : '';
         nativeActiveRef.current = false;
         isSharingRef.current = false;
         rtcRef.current?.setNativeHost(false);
@@ -2769,7 +2771,11 @@ export default function App() {
         if (code) {
           saveRoomSession({ code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
         }
-        setStreamerNotice('A janela compartilhada fechou e a transmissão parou.');
+        setStreamerNotice(
+          failure
+            ? `Sua live caiu: ${failure.replace(/^modo-compativel:\s*/i, '')}. Compartilhe de novo para voltar.`
+            : 'A janela compartilhada fechou e a transmissão parou.',
+        );
       }));
       if (cancelled) {
         stopAll();

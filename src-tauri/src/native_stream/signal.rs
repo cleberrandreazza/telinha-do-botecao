@@ -55,6 +55,16 @@ pub fn emit_share_ended() {
     }
 }
 
+/// A transmissão caiu por erro (encoder, GPU) sem a pessoa parar. Sem este aviso o app
+/// continuava "ao vivo" e quem entrava ficava esperando uma imagem que nunca chegava.
+/// O payload é o motivo, para o app não dizer que a janela fechou.
+pub fn emit_share_failed(reason: &str) {
+    let app = APP.lock().expect("app").clone();
+    if let Some(app) = app {
+        let _ = app.emit(SHARE_ENDED_EVENT, reason);
+    }
+}
+
 pub fn emit_stream_error(message: &str) {
     let app = APP.lock().expect("app").clone();
     if let Some(app) = app {
