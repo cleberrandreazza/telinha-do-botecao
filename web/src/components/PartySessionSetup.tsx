@@ -11,6 +11,8 @@ export interface PendingSessionStart {
   kind: 'catalog' | 'file' | 'link';
   /** Imagem do que vai tocar, quando há. */
   art?: string;
+  /** Linha extra embaixo do título, como os links que vão para a fila. */
+  note?: string;
   /** Aviso sobre o formato do arquivo, quando há. */
   warning?: string | null;
   start: (options: PartyStartOptions) => void;
@@ -67,6 +69,7 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
           <div className="min-w-0 flex-1">
             <p className="text-caption text-subtle">{KIND_LABEL[pending.kind]}</p>
             <h2 id="party-setup-title" className="line-clamp-2 break-words text-title font-semibold text-on-surface">{pending.title}</h2>
+            {pending.note && <p className="mt-0.5 text-label text-on-surface-variant">{pending.note}</p>}
           </div>
           <IconButton icon="close" label="Cancelar" size="sm" onClick={onCancel} />
         </div>

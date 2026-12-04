@@ -75,6 +75,14 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   const [view, setView] = useState<View>({ name: 'list' });
   // Último passo de todos os fluxos: confirmar nome, capa e canal antes de abrir a sessão.
   const [pendingStart, setPendingStart] = useState<PendingSessionStart | null>(null);
+  // Links extras da nova sessão: entram na fila da sala assim que a sessão abre.
+  const startQueueRef = useRef<string[]>([]);
+  useEffect(() => {
+    if (!joined || !party || startQueueRef.current.length === 0) return;
+    const extra = startQueueRef.current;
+    startQueueRef.current = [];
+    for (const url of extra) actions.addQueueUrl(url, 'end');
+  }, [joined, party, actions]);
   const [browseEpoch, setBrowseEpoch] = useState(0);
   const [queueBrowseOpen, setQueueBrowseOpen] = useState(false);
   const [resumeCatalog, setResumeCatalog] = useState(false);
@@ -327,6 +335,20 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
               kind: 'link',
               start: (options) => actions.startUrl(url, options),
             })}
+            onPickUrls={(urls) => {
+              const [first, ...rest] = urls;
+              if (!first) return;
+              const name = decodeURIComponent(first.split(/[?#]/)[0]?.split('/').pop() || first);
+              setPendingStart({
+                title: name,
+                ...(rest.length ? { note: `+ ${rest.length} ${rest.length === 1 ? 'link entra' : 'links entram'} na fila da sala, nesta ordem` } : {}),
+                kind: 'link',
+                start: (options) => {
+                  startQueueRef.current = rest;
+                  actions.startUrl(first, options);
+                },
+              });
+            }}
             onOpenSettings={onOpenSettings}
             onOpenItem={(plugin, item) => {
               setResumeCatalog(true);

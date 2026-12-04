@@ -10,11 +10,14 @@ import { useEnterAnimation } from '../lib/motion';
 import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
+import IconButton from './ui/IconButton';
 
 interface PartyNewSessionProps {
   onBack: () => void;
   onPickFile: (file: File, options?: PartyStartOptions) => void;
   onPickUrl: (url: string, options?: PartyStartOptions) => void;
+  /** Vários links: o primeiro abre a sessão, os outros entram na fila da sala, na ordem. */
+  onPickUrls?: (urls: string[]) => void;
   onOpenItem: (plugin: PartyPlugin, item: PluginItem, options?: PartyStartOptions) => void;
   /** Abre Configurações > Watch party (plugins). */
   onOpenSettings?: () => void;
@@ -68,7 +71,7 @@ interface CatalogRow {
 }
 
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
-export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
+export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickUrls, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
   const [installed, setInstalled] = useState(() => loadInstalledPlugins());
   const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
   const catalogs = useMemo(
@@ -88,6 +91,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
   const bootToken = useRef(0);
   const [picked, setPicked] = useState<File | null>(null);
   const [choice, setChoice] = useState<'file' | 'link' | null>(null);
+  const [links, setLinks] = useState<string[]>([]);
   const [showLink, setShowLink] = useState(queueMode);
   const [url, setUrl] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -180,12 +184,34 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
   }
 
   const linkName = /^https?:\/\/\S+/i.test(url.trim()) ? linkFileName(url.trim()) : '';
-  const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && /^https?:\/\/\S+/i.test(url.trim()));
+  const urlValid = /^https?:\/\/\S+/i.test(url.trim());
+  const allLinks = urlValid && !links.includes(url.trim()) ? [...links, url.trim()] : links;
+  const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && allLinks.length > 0);
+
+  function addLink() {
+    if (!urlValid) return;
+    const next = url.trim();
+    setLinks((prev) => (prev.includes(next) ? prev : [...prev, next]));
+    setUrl('');
+  }
+
+  function moveLink(index: number, delta: number) {
+    setLinks((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[index], next[target]] = [next[target]!, next[index]!];
+      return next;
+    });
+  }
 
   function confirmChoice() {
     if (!ready) return;
     if (choice === 'file' && picked) onPickFile(picked);
-    else if (choice === 'link') onPickUrl(url.trim());
+    else if (choice === 'link') {
+      if (onPickUrls) onPickUrls(allLinks);
+      else if (allLinks[0]) onPickUrl(allLinks[0]);
+    }
   }
 
   function openCatalogItem(plugin: PartyPlugin, item: PluginItem) {
@@ -347,15 +373,26 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                     <Icon name="link" size={26} />
                   </span>
                   <span className="text-body font-semibold">Colar link</span>
-                  <input
-                    autoFocus
-                    value={url}
-                    onChange={(event) => setUrl(event.target.value)}
-                    placeholder="https://…/filme.mp4"
-                    aria-label="Link direto do vídeo"
-                    className="h-9 w-full min-w-0 rounded-lg border border-line bg-surface px-3 text-label text-on-surface placeholder:text-subtle"
-                  />
-                  {linkName && <span className="w-full truncate text-center text-caption text-on-surface-variant" title={linkName}>{linkName}</span>}
+                  <div className="flex w-full min-w-0 gap-1.5">
+                    <input
+                      autoFocus
+                      value={url}
+                      onChange={(event) => setUrl(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && urlValid) {
+                          event.preventDefault();
+                          addLink();
+                        }
+                      }}
+                      placeholder="https://…/filme.mp4"
+                      aria-label="Link direto do vídeo"
+                      className="h-9 w-full min-w-0 rounded-lg border border-line bg-surface px-3 text-label text-on-surface placeholder:text-subtle"
+                    />
+                    <IconButton icon="add" label="Adicionar outro link" size="sm" variant="surface" className="!h-9 !w-9" disabled={!urlValid} onClick={addLink} />
+                  </div>
+                  <span className="w-full truncate text-center text-caption text-on-surface-variant" title={linkName}>
+                    {linkName || (links.length ? `${links.length} ${links.length === 1 ? 'link na lista' : 'links na lista'}` : 'Enter ou + para somar mais links')}
+                  </span>
                 </div>
               ) : (
                 <Choice
@@ -377,6 +414,27 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                 }}
               />
             </div>
+            {choice === 'link' && links.length > 0 && (
+              <div className="animate-fade-in rounded-2xl border border-line bg-surface-container p-3">
+                <p className="px-1 pb-2 text-label font-semibold text-on-surface">
+                  Ordem da sessão <span className="font-normal text-subtle">· o primeiro abre a sessão, os outros entram na fila da sala</span>
+                </p>
+                <ol className="flex flex-col gap-1.5">
+                  {links.map((link, index) => (
+                    <li key={link} className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2">
+                      <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-caption font-bold ${index === 0 ? 'bg-primary-container text-on-primary' : 'bg-surface-container-highest text-on-surface-variant'}`}>{index + 1}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-label font-semibold text-on-surface">{linkFileName(link)}</span>
+                        <span className="block truncate text-caption text-subtle">{index === 0 ? 'Toca primeiro' : 'Na fila'} · {link}</span>
+                      </span>
+                      <IconButton icon="expand_less" label="Subir" size="sm" disabled={index === 0} onClick={() => moveLink(index, -1)} />
+                      <IconButton icon="expand_more" label="Descer" size="sm" disabled={index === links.length - 1} onClick={() => moveLink(index, 1)} />
+                      <IconButton icon="close" label="Tirar da lista" size="sm" onClick={() => setLinks((prev) => prev.filter((item) => item !== link))} />
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
             {choice === 'file' && warning && (
               <p role="status" className="animate-fade-in rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
                 {warning}
