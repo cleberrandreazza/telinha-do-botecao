@@ -416,16 +416,34 @@ export default function PartyPlayer({
           </div>
         )}
 
-        <div className="pointer-events-none absolute left-3 top-14 z-10 max-w-[60%] rounded-lg border border-outline-variant/30 bg-surface/80 px-3 py-1 backdrop-blur-md">
-          <p className="truncate text-label font-semibold text-on-surface" title={party.source.title}>{party.source.title}</p>
-          <p className="text-caption text-on-surface-variant">
-            {party.participants.length} assistindo
-            {party.source.kind === 'stream' ? ' · neste computador' : ''}
-            {party.source.kind === 'file' && media.links > 0
-              ? ` · ${media.links} ${media.links === 1 ? 'par' : 'pares'} P2P`
-              : ''}
-          </p>
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-4 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-5 pb-10 pt-4">
+          <div className="min-w-0">
+            <p className="truncate text-lg font-semibold text-white drop-shadow" title={party.source.title}>{party.source.title}</p>
+            <p className="mt-1 text-xs text-white/70">
+              {party.participants.length} assistindo
+              {party.source.kind === 'youtube' ? ' · YouTube' : ''}
+              {party.source.kind === 'stream' ? ' · Stream' : ''}
+              {party.source.kind === 'url' ? ' · Link direto' : ''}
+              {party.source.kind === 'file' && media.links > 0
+                ? ` · ${media.links} ${media.links === 1 ? 'par P2P' : 'pares P2P'}`
+                : ''}
+            </p>
+          </div>
+          <span className="shrink-0 rounded-full border border-white/20 bg-black/40 px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-white/80">
+            {party.source.kind === 'youtube' ? 'YouTube' : party.source.kind === 'stream' ? 'Streaming' : party.source.kind === 'file' ? 'P2P' : 'Vídeo'}
+          </span>
         </div>
+
+        {!party.playing && !needsGesture && !playError && (
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label="Retomar reprodução para todos"
+            className="absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/65 text-white shadow-xl backdrop-blur transition hover:scale-105 hover:bg-black/80"
+          >
+            <Icon name="play_arrow" size={34} />
+          </button>
+        )}
 
         {toast && (
           <div role="status" className="absolute left-1/2 top-14 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal backdrop-blur-xl">
@@ -434,14 +452,14 @@ export default function PartyPlayer({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-3 border-t border-line bg-surface/95 px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-white/10 bg-black/95 px-4 py-3 text-white">
         <IconButton
           icon={party.playing ? 'pause' : 'play_arrow'}
           label={party.playing ? 'Pausar para todos' : 'Tocar para todos'}
           variant="surface"
           onClick={togglePlay}
         />
-        <span className="w-24 shrink-0 text-center text-label tabular-nums text-on-surface-variant">
+        <span className="w-24 shrink-0 text-center text-xs tabular-nums text-white/70">
           {formatClock(shown)} / {formatClock(duration)}
         </span>
         <input
@@ -459,7 +477,7 @@ export default function PartyPlayer({
               commitSeek(Number((event.target as HTMLInputElement).value));
             }
           }}
-          className="min-w-0 flex-1 accent-primary"
+          className="min-w-0 flex-1 accent-emerald-400"
         />
         {(audioTracks.length > 1 || qualityLevels.length > 1 || media.subtitles.length > 0) && (
           <div className="relative shrink-0">
