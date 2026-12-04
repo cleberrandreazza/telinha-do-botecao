@@ -8,10 +8,18 @@ export interface DesktopPrefs {
 
 export type DesktopPrefsPatch = Partial<Pick<DesktopPrefs, 'autostart' | 'closeToTray'>>;
 
+let cachedPrefs: DesktopPrefs | null = null;
+
+/** Últimas preferências lidas (sem esperar o app), para a tela não abrir com as chaves apagadas. */
+export function peekDesktopPrefs(): DesktopPrefs | null {
+  return cachedPrefs;
+}
+
 export async function readDesktopPrefs(): Promise<DesktopPrefs | null> {
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<DesktopPrefs>('desktop_prefs_get');
+    cachedPrefs = await invoke<DesktopPrefs>('desktop_prefs_get');
+    return cachedPrefs;
   } catch {
     return null;
   }
@@ -21,7 +29,8 @@ export async function readDesktopPrefs(): Promise<DesktopPrefs | null> {
 export async function writeDesktopPrefs(patch: DesktopPrefsPatch): Promise<DesktopPrefs> {
   const { invoke } = await import('@tauri-apps/api/core');
   try {
-    return await invoke<DesktopPrefs>('desktop_prefs_set', patch);
+    cachedPrefs = await invoke<DesktopPrefs>('desktop_prefs_set', patch);
+    return cachedPrefs;
   } catch (cause) {
     throw new Error(typeof cause === 'string' ? cause : 'Não foi possível salvar esta opção.');
   }

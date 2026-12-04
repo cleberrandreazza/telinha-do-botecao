@@ -3,6 +3,7 @@ import {
   DISCORD_ACCOUNT_EVENT,
   disconnectDiscord,
   fetchDiscordProfile,
+  peekDiscordProfile,
   readDiscordSessionToken,
   startDiscordLogin,
   type DiscordProfile,
@@ -15,8 +16,8 @@ type State = 'loading' | 'out' | 'in';
 
 /** Conectar e desconectar a conta do Discord (a mesma sessão usada pelos links de sala do Discord). */
 export default function DiscordAccountSection() {
-  const [state, setState] = useState<State>(() => (readDiscordSessionToken() ? 'loading' : 'out'));
-  const [profile, setProfile] = useState<DiscordProfile | null>(null);
+  const [state, setState] = useState<State>(() => (peekDiscordProfile() ? 'in' : readDiscordSessionToken() ? 'loading' : 'out'));
+  const [profile, setProfile] = useState<DiscordProfile | null>(() => peekDiscordProfile());
   const [waiting, setWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
