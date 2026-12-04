@@ -948,9 +948,7 @@ pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), S
         let torrent = session.torrent.clone();
         drop(session);
         if let Some(torrent) = torrent {
-            torrent._session.stop().await;
-            let torrent_dir = torrent.directory.clone();
-            drop(torrent);
+            let torrent_dir = stop_torrent_playback(torrent).await;
             let _ = fs::remove_dir_all(torrent_dir);
         }
     }
