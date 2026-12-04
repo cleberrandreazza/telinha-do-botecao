@@ -147,3 +147,24 @@ test('deduplica o mesmo torrent infoHash retornado por addons diferentes', async
   assert.deepEqual(result.sources[0]?.providers, ['Torrent A', 'Torrent B', 'Torrent C']);
   assert.equal(result.errors.length, 0);
 });
+
+test('aceita addon exclusivo de legendas e anexa VTT às fontes de outros provedores', async () => {
+  const streamAddon = addon('streamer', 'Streamer', [{ name: 'stream' }]);
+  const subtitlesAddon = addon('opensubtitles', 'OpenSubtitles', [{ name: 'subtitles', types: ['movie'], idPrefixes: ['tt'] }]);
+  const result = await discoverPlaybackSources(primary, item, [streamAddon, subtitlesAddon], async (url) => ({
+    ok: true,
+    json: async () => url.includes('/subtitles/')
+      ? { subtitles: [
+          { url: 'https://subs.test/movie.pt-BR.vtt', lang: 'pt-BR' },
+          { url: 'https://subs.test/movie.srt', lang: 'pt' },
+        ] }
+      : { streams: [{ url: 'https://cdn.test/movie.mp4', title: '1080p' }] },
+  }));
+
+  assert.equal(result.sources.length, 1);
+  assert.deepEqual(result.sources[0]?.source.subtitles, [
+    { url: 'https://subs.test/movie.pt-BR.vtt', lang: 'pt-BR', label: 'pt-BR' },
+  ]);
+  assert.deepEqual(result.sources[0]?.providers, ['Streamer', 'OpenSubtitles']);
+  assert.equal(result.errors.length, 0);
+});
