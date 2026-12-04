@@ -3,6 +3,7 @@ import type { ServerMessage } from '../types';
 import { isTauriDesktop } from '../utils';
 import { estimateServerOffset } from './partyClock';
 import { partyLocalClear, partyLocalStart, partyLocalStop } from './partyLocal';
+import { presentSubtitles } from './subtitleLabels';
 import { isConsciousLocalUrl, planStreamOpen, vetPlaybackUrl } from './playbackSource';
 import type { PluginSource } from './plugins';
 import {
@@ -550,7 +551,7 @@ export class PartyController {
             status: 'ready',
             progress: 100,
             src: started.playbackUrl,
-            subtitles: started.subtitles,
+            subtitles: source.subtitles,
           });
         })
         .catch((error: unknown) => {
@@ -611,7 +612,7 @@ export class PartyController {
           status: 'ready',
           progress: 100,
           src: started.playbackUrl,
-          subtitles: started.subtitles,
+          subtitles: source.subtitles,
         });
       })
       .catch((error: unknown) => {
@@ -684,7 +685,7 @@ function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
     if (!url) continue;
     const lang = (item.lang || 'und').slice(0, 16);
     out.push({ lang, label: (item.label || lang).slice(0, 40), url });
-    if (out.length >= 12) break;
+    if (out.length >= 200) break;
   }
-  return out;
+  return presentSubtitles(out);
 }

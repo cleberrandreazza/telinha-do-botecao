@@ -1,7 +1,9 @@
 import type { FetchLike, PartyCatalog, PartyCatalogQuery, PartyPlugin, PluginItem, PluginSource } from '../plugins.ts';
+import { presentSubtitles } from '../subtitleLabels.ts';
 import { fetchAddonCatalog, fetchAddonMeta, fetchAddonStreams, fetchAddonSubtitles, stremioTransportBase } from './client.ts';
 import type { StremioInstalled, StremioMeta, StremioStream, StremioSubtitle } from './types.ts';
 import { addonResource, idMatchesPrefixes } from './validate.ts';
+import { isEpisodeId, shapeFromMeta } from '../titleShape.ts';
 
 function yearOf(releaseInfo?: string): number | undefined {
   const match = /^(\d{4})/.exec(releaseInfo ?? '');
@@ -22,6 +24,8 @@ export function metaToPluginItem(meta: StremioMeta): PluginItem {
     id: `${meta.type}:${meta.id}`,
     title: meta.name,
     ...(meta.poster ? { poster: meta.poster } : {}),
+    ...(meta.background ? { background: meta.background } : {}),
+    ...(meta.logo ? { logo: meta.logo } : {}),
     ...(meta.description ? { description: meta.description } : {}),
     ...(meta.genres?.length ? { genres: meta.genres } : {}),
     ...(year ? { year } : {}),
@@ -45,16 +49,11 @@ function vttSubtitles(list: StremioSubtitle[] | undefined): NonNullable<PluginSo
   for (const item of list ?? []) {
     const url = httpUrl(item.url);
     if (!url) continue;
-    try {
-      
-    } catch {
-      continue;
-    }
     const lang = item.lang || 'und';
     out.push({ url, lang, label: lang });
-    if (out.length >= 8) break;
+    if (out.length >= 200) break;
   }
-  return out;
+  return presentSubtitles(out);
 }
 
 function playableSource(stream: StremioStream, subtitleVideoId?: string): PluginSource | null {
@@ -70,6 +69,7 @@ function playableSource(stream: StremioStream, subtitleVideoId?: string): Plugin
   const hints = stream.behaviorHints;
   return {
     label: stream.title || stream.name || (ytId ? 'YouTube' : infoHash ? 'Torrent' : type.toUpperCase()),
+    ...(stream.name ? { name: stream.name } : {}),
     url: (direct || hls) && rawUrl ? rawUrl : '',
     type,
     ...(infoHash ? { infoHash, fileIdx } : {}),
@@ -103,6 +103,7 @@ export async function resolveStremioLookupIds(
   id: string,
   fetchFn: FetchLike = fetch,
 ): Promise<string[]> {
+  if (isEpisodeId(id)) return [id];
   const ids = new Set<string>([id]);
   const resource = addonResource(installed.manifest, 'meta');
   if (!resource) return [...ids];
@@ -188,14 +189,32 @@ export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlug
       const chunks = await Promise.all(picked.map((catalog) => catalog.load({ query }, fetchFn)));
       return chunks.flat().slice(0, 40);
     },
+    async title(item, fetchFn = fetch) {
+      const ref = item.stremio;
+      if (!ref || !addonResource(installed.manifest, 'meta')) return null;
+      assertResourceId(installed, 'meta', ref.type, ref.id);
+      const meta = (await fetchAddonMeta(base(), ref.type, ref.id, fetchFn)).meta;
+      return shapeFromMeta(meta);
+    },
     async sources(item, fetchFn = fetch) {
       const ref = item.stremio;
       if (!ref) return item.sources ?? [];
+      const episodeRequest = isEpisodeId(ref.id);
       const metaResource = addonResource(installed.manifest, 'meta');
-      if (metaResource) assertResourceId(installed, 'meta', ref.type, ref.id);
-      const meta = metaResource ? (await fetchAddonMeta(base(), ref.type, ref.id, fetchFn)).meta : null;
-      const videoId = meta?.behaviorHints?.defaultVideoId || ref.id;
-      const embedded = (meta?.videos ?? []).flatMap((video) => (video.streams ?? []).map((stream) => playableSource(stream, video.id))).filter((source): source is PluginSource => source !== null);
+      let meta: StremioMeta | null = null;
+      if (metaResource) {
+        try {
+          assertResourceId(installed, 'meta', ref.type, ref.id);
+          meta = (await fetchAddonMeta(base(), ref.type, ref.id, fetchFn)).meta;
+        } catch (error) {
+          if (!episodeRequest) throw error;
+        }
+      }
+      const videoId = episodeRequest ? ref.id : (meta?.behaviorHints?.defaultVideoId || ref.id);
+      const videos = meta?.videos ?? [];
+      const chosen = videos.filter((video) => video.id === videoId);
+      const pool = chosen.length ? chosen : (episodeRequest ? [] : videos);
+      const embedded = pool.flatMap((video) => (video.streams ?? []).map((stream) => playableSource(stream, video.id))).filter((source): source is PluginSource => source !== null);
       if (embedded.length) return withAddonSubtitles(ref.type, videoId, embedded, fetchFn);
       if (!addonResource(installed.manifest, 'stream')) {
         throw new Error('Esse addon só traz catálogo e ficha. Para assistir, use um arquivo, um link ou um addon com stream.');
@@ -219,7 +238,7 @@ export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlug
         });
         const extra = vttSubtitles(body.subtitles);
         if (!extra.length) return source;
-        return { ...source, subtitles: [...(source.subtitles ?? []), ...extra].slice(0, 8) };
+        return { ...source, subtitles: presentSubtitles([...(source.subtitles ?? []), ...extra]) };
       } catch {
         return source;
       }

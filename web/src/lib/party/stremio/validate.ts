@@ -208,7 +208,7 @@ function parseSubtitleList(value: unknown): StremioSubtitle[] {
     const url = text(item.url, 2048);
     if (!url) continue;
     out.push({ url, lang: text(item.lang, 16) || 'und' });
-    if (out.length >= 12) break;
+    if (out.length >= 200) break;
   }
   return out;
 }
@@ -227,8 +227,8 @@ function parseStream(value: unknown): StremioStream | null {
     ...(text(record.ytId, 40) ? { ytId: text(record.ytId, 40) } : {}),
     ...(text(record.infoHash, 80) ? { infoHash: text(record.infoHash, 80) } : {}),
     ...(text(record.externalUrl, 2048) ? { externalUrl: text(record.externalUrl, 2048) } : {}),
-    ...(text(record.name, 80) ? { name: text(record.name, 80) } : {}),
-    ...(text(record.title, 200) ? { title: text(record.title, 200) } : {}),
+    ...(text(record.name, 160) ? { name: text(record.name, 160) } : {}),
+    ...(text(record.title, 800) ? { title: text(record.title, 800) } : {}),
     ...(text(record.description, 400) ? { description: text(record.description, 400) } : {}),
     ...(subtitles.length ? { subtitles } : {}),
     ...(fileIdx !== undefined ? { fileIdx } : {}),
@@ -246,6 +246,17 @@ function parseStream(value: unknown): StremioStream | null {
   };
 }
 
+function metricText(value: unknown, max: number): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value).slice(0, max);
+  return text(value, max);
+}
+
+function wholeNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < 10000) return value;
+  if (typeof value === 'string' && /^\d{1,4}$/.test(value)) return Number(value);
+  return undefined;
+}
+
 function parseVideo(value: unknown): StremioVideo | null {
   if (!value || typeof value !== 'object') return null;
   const record = value as Record<string, unknown>;
@@ -258,9 +269,12 @@ function parseVideo(value: unknown): StremioVideo | null {
     id,
     ...(text(record.title, 160) ? { title: text(record.title, 160) } : {}),
     ...(text(record.released, 40) ? { released: text(record.released, 40) } : {}),
-    ...(text(record.thumbnail, 500) ? { thumbnail: text(record.thumbnail, 500) } : {}),
-    ...(typeof record.season === 'number' ? { season: record.season } : {}),
-    ...(typeof record.episode === 'number' ? { episode: record.episode } : {}),
+    ...(text(record.thumbnail, 2000) || text(record.thumb, 2000) ? { thumbnail: text(record.thumbnail, 2000) || text(record.thumb, 2000) } : {}),
+    ...(text(record.seasonPoster, 2000) ? { seasonPoster: text(record.seasonPoster, 2000) } : {}),
+    ...(wholeNumber(record.season) !== undefined ? { season: wholeNumber(record.season) } : {}),
+    ...(wholeNumber(record.episode) !== undefined ? { episode: wholeNumber(record.episode) } : {}),
+    ...(metricText(record.imdbRating ?? record.rating, 8) ? { rating: metricText(record.imdbRating ?? record.rating, 8) } : {}),
+    ...(metricText(record.runtime, 20) ? { runtime: metricText(record.runtime, 20) } : {}),
     ...(text(record.overview, 600) ? { overview: text(record.overview, 600) } : {}),
     ...(streams.length ? { streams } : {}),
   };
@@ -277,7 +291,7 @@ export function parseStremioMeta(value: unknown): StremioMeta | null {
   const hints = record.behaviorHints;
   const hintRecord = hints && typeof hints === 'object' ? (hints as Record<string, unknown>) : null;
   const videos = Array.isArray(record.videos)
-    ? record.videos.map(parseVideo).filter((video): video is StremioVideo => video !== null).slice(0, 80)
+    ? record.videos.map(parseVideo).filter((video): video is StremioVideo => video !== null).slice(0, 600)
     : [];
   const trailers = Array.isArray(record.trailers)
     ? record.trailers.slice(0, 12).flatMap((entry) => {
@@ -302,10 +316,10 @@ export function parseStremioMeta(value: unknown): StremioMeta | null {
     id,
     type,
     name,
-    ...(text(record.poster, 500) ? { poster: text(record.poster, 500) } : {}),
+    ...(text(record.poster, 2000) ? { poster: text(record.poster, 2000) } : {}),
     ...(posterShape === 'poster' || posterShape === 'square' || posterShape === 'landscape' ? { posterShape } : {}),
-    ...(text(record.background, 500) ? { background: text(record.background, 500) } : {}),
-    ...(text(record.logo, 500) ? { logo: text(record.logo, 500) } : {}),
+    ...(text(record.background, 2000) ? { background: text(record.background, 2000) } : {}),
+    ...(text(record.logo, 2000) ? { logo: text(record.logo, 2000) } : {}),
     ...(text(record.description, 600) ? { description: text(record.description, 600) } : {}),
     ...(text(record.releaseInfo, 40) ? { releaseInfo: text(record.releaseInfo, 40) } : {}),
     ...(text(record.released, 40) ? { released: text(record.released, 40) } : {}),

@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { sourceCard } from './sourceCard.ts';
+
+test('card de torrent separa qualidade, arquivo e tamanho', () => {
+  const card = sourceCard({
+    name: 'Torrentio\n4k HDR',
+    label: 'The Odyssey 2026 2160p UHD BDRip HEVC HDR DTS-HD.MA.5.1 MUSHROOM\n👤 1920 💾 29.65 GB 📁 EXT',
+    url: '',
+    type: 'mp4',
+    infoHash: 'a'.repeat(40),
+  }, 'Torrentio');
+  assert.equal(card.provider, 'Torrentio');
+  assert.equal(card.quality, '4k HDR');
+  assert.deepEqual(card.lines, ['The Odyssey 2026 2160p UHD BDRip HEVC HDR DTS-HD.MA.5.1 MUSHROOM']);
+  assert.equal(card.peers, '1920');
+  assert.equal(card.size, '29.65 GB');
+  assert.equal(card.tag, 'EXT');
+});
+
+test('link direto não inventa seeds', () => {
+  const card = sourceCard({
+    label: '1080p',
+    url: 'https://cdn.test/filme.mp4',
+    type: 'mp4',
+  }, 'Arquivo');
+  assert.equal(card.quality, '1080p');
+  assert.equal(card.peers, undefined);
+  assert.equal(card.tag, 'MP4');
+});

@@ -1,6 +1,10 @@
 import Hls from 'hls.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { expectedPosition, formatClock, planCorrection } from '../lib/party/partyClock';
+import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, type FileAudioTrack } from '../lib/party/audioTracks';
+import { partyLocalAudioFlags, partyLocalSubtitle } from '../lib/party/partyLocal';
+import { presentSubtitles, subtitleLanguageName } from '../lib/party/subtitleLabels';
+import { isTauriDesktop } from '../lib/utils';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
 import {
   describeHlsFailure,
@@ -16,6 +20,8 @@ import {
 import Button from './ui/Button';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
+import PartyAudioMenu from './PartyAudioMenu';
+import PartySubtitleMenu from './PartySubtitleMenu';
 
 const VOLUME_KEY = 'botecao-party-volume';
 const SYNC_INTERVAL_MS = 500;
@@ -79,6 +85,7 @@ export default function PartyPlayer({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [subtitleIndex, setSubtitleIndex] = useState(-1);
+  const subtitleOptions = useMemo(() => presentSubtitles(media.subtitles), [media.subtitles]);
   const [renderedSubtitles, setRenderedSubtitles] = useState<PartyMedia['subtitles']>(media.subtitles);
   const [hlsSubtitleTracks, setHlsSubtitleTracks] = useState<Array<{ index: number; label: string }>>([]);
   const [hlsSubtitleIndex, setHlsSubtitleIndex] = useState(-1);
@@ -88,6 +95,12 @@ export default function PartyPlayer({
   const [qualityIndex, setQualityIndex] = useState(-1);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [subtitlesOpen, setSubtitlesOpen] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [fileTracks, setFileTracks] = useState<FileAudioTrack[]>([]);
+  const [filePick, setFilePick] = useState<number | null>(null);
+  const [hlsAudioTracks, setHlsAudioTracks] = useState<FileAudioTrack[]>([]);
+  const [hlsAudioIndex, setHlsAudioIndex] = useState(-1);
   const hlsRef = useRef<Hls | null>(null);
   partyRef.current = party;
 
@@ -161,6 +174,9 @@ export default function PartyPlayer({
 
   useEffect(() => {
     setSubtitleIndex(-1);
+    setSubtitlesOpen(false);
+    setAudioOpen(false);
+    setFilePick(null);
     setAudioTrackIndex(-1);
     setAudioTracks([]);
     setQualityLevels([]);
@@ -234,6 +250,14 @@ export default function PartyPlayer({
         setHlsSubtitleTracks(tracks);
         setHlsSubtitleIndex(instance.subtitleTrack);
       });
+      instance.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event, data) => {
+        if (stopped) return;
+        setHlsAudioTracks(data.audioTracks.map((track) => listedAudio(track.lang || 'und', track.name || '')));
+        setHlsAudioIndex(instance.audioTrack);
+      });
+      instance.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_event, data) => {
+        if (!stopped) setHlsAudioIndex(data.id);
+      });
       instance.on(Hls.Events.MANIFEST_PARSED, () => {
         if (stopped) return;
         setQualityLevels(instance.levels.map((level, index) => ({
@@ -303,9 +327,21 @@ export default function PartyPlayer({
       setQualityIndex(-1);
       setHlsSubtitleTracks([]);
       setHlsSubtitleIndex(-1);
+      setHlsAudioTracks([]);
+      setHlsAudioIndex(-1);
       video.removeAttribute('src');
       video.load();
     };
+  }, [src]);
+
+  useEffect(() => {
+    setFileTracks([]);
+    if (!src || isHlsUrl(src) || !canScanAudio(src)) return;
+    let cancelled = false;
+    void loadFileAudioTracks(src).then((tracks) => {
+      if (!cancelled) setFileTracks(tracks);
+    });
+    return () => { cancelled = true; };
   }, [src]);
 
   useEffect(() => {
@@ -331,38 +367,55 @@ export default function PartyPlayer({
     };
   }, [src]);
 
-  // Addons Stremio podem devolver SRT ou URLs sem extensão. O <track> do browser exige WebVTT.
   useEffect(() => {
+    setSubtitleIndex(-1);
+  }, [src]);
+
+  // Só a legenda escolhida é baixada. A lista inteira fica no menu, com o nome da língua.
+  useEffect(() => {
+    const track = subtitleIndex >= 0 ? subtitleOptions[subtitleIndex] : undefined;
+    if (!track) {
+      setRenderedSubtitles([]);
+      return;
+    }
     let cancelled = false;
     const objectUrls: string[] = [];
-    setRenderedSubtitles([]);
-    void Promise.all(media.subtitles.map(async (track) => {
+    void (async () => {
       try {
-        const response = await fetch(track.url);
+        let sourceUrl = track.url;
+        if (isTauriDesktop() && !sourceUrl.startsWith('http://127.0.0.1:')) {
+          const local = await partyLocalSubtitle(track);
+          sourceUrl = local.url;
+        }
+        const response = await fetch(sourceUrl);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const body = await response.text();
-        if (/^\uFEFF?\s*WEBVTT(?:\s|$)/i.test(body)) return track;
-        if (!body.includes('-->') || !body.match(/\d{2}:\d{2}:\d{2}[,.]\d{3}/)) {
-          return /\.srt(?:$|[?#])/i.test(track.url) ? null : track;
+        let playUrl = sourceUrl;
+        if (!/^\uFEFF?\s*WEBVTT(?:\s|$)/i.test(body)) {
+          if (!body.includes('-->') || !/\d{2}:\d{2}:\d{2}[,.]\d{3}/.test(body)) {
+            if (/\.srt(?:$|[?#])/i.test(sourceUrl)) {
+              if (!cancelled) setRenderedSubtitles([]);
+              return;
+            }
+          } else {
+            const cues = body.replace(/^\uFEFF/, '').split(/\r?\n/).map((line) =>
+              line.includes('-->') ? line.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2') : line,
+            ).join('\n');
+            const blob = new Blob([`WEBVTT\n\n${cues}\n`], { type: 'text/vtt;charset=utf-8' });
+            playUrl = URL.createObjectURL(blob);
+            objectUrls.push(playUrl);
+          }
         }
-        const cues = body.replace(/^\uFEFF/, '').split(/\r?\n/).map((line) =>
-          line.includes('-->') ? line.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2') : line,
-        ).join('\n');
-        const blob = new Blob([`WEBVTT\n\n${cues}\n`], { type: 'text/vtt;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        objectUrls.push(url);
-        return { ...track, url };
+        if (!cancelled) setRenderedSubtitles([{ ...track, url: playUrl }]);
       } catch {
-        return /\.srt(?:$|[?#])/i.test(track.url) ? null : track;
+        if (!cancelled) setRenderedSubtitles([]);
       }
-    })).then((tracks) => {
-      if (!cancelled) setRenderedSubtitles(tracks.filter((track): track is NonNullable<typeof track> => track !== null));
-    });
+    })();
     return () => {
       cancelled = true;
       for (const url of objectUrls) URL.revokeObjectURL(url);
     };
-  }, [media.subtitles]);
+  }, [subtitleIndex, subtitleOptions]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -371,7 +424,7 @@ export default function PartyPlayer({
       const tracks = video.textTracks;
       for (let index = 0; index < tracks.length; index += 1) {
         const track = tracks[index];
-        if (track) track.mode = index === subtitleIndex ? 'showing' : 'disabled';
+        if (track) track.mode = subtitleIndex >= 0 && index === 0 ? 'showing' : 'disabled';
       }
     };
     apply();
@@ -396,15 +449,20 @@ export default function PartyPlayer({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && (subtitlesOpen || audioOpen)) {
+        setSubtitlesOpen(false);
+        setAudioOpen(false);
+        return;
+      }
       if (event.code !== 'Space') return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable || target.closest('[role="dialog"]'))) return;
       event.preventDefault();
       togglePlay();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay]);
+  }, [togglePlay, subtitlesOpen, audioOpen]);
 
   const commitSeek = (value: number) => {
     const video = videoRef.current;
@@ -417,6 +475,45 @@ export default function PartyPlayer({
   const shown = scrub ?? current;
   const effectiveMuted = muted || forceMuted;
   const playbackRate = party.playbackRate ?? 1;
+  const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
+  const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
+  const audioIndex = fileTracks.length
+    ? (filePick ?? Math.max(0, fileTracks.findIndex((track) => track.isDefault)))
+    : hlsAudioTracks.length
+      ? Math.max(0, hlsAudioIndex)
+      : Math.max(0, audioTrackIndex);
+  const audioLabel = shownAudio.length ? audioTrackLines(shownAudio[Math.min(audioIndex, shownAudio.length - 1)]!).title : 'Áudio';
+
+  const chooseAudio = (index: number) => {
+    if (index === audioIndex) return;
+    if (fileTracks.length) {
+      const flags = audioSwitchFlags(fileTracks, index);
+      if (!flags) return;
+      const video = videoRef.current;
+      void partyLocalAudioFlags(flags).then(() => {
+        setFilePick(index);
+        if (!video) return;
+        const time = video.currentTime;
+        const resume = () => {
+          if (Number.isFinite(time) && time > 0) video.currentTime = time;
+          if (partyRef.current.playing) tryPlay();
+        };
+        video.addEventListener('loadedmetadata', resume, { once: true });
+        video.src = `${src.split('?')[0]}?a=${index}`;
+      }).catch(() => undefined);
+      return;
+    }
+    if (hlsAudioTracks.length) {
+      const hls = hlsRef.current;
+      if (hls) hls.audioTrack = index;
+      setHlsAudioIndex(index);
+      return;
+    }
+    const tracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
+    if (!tracks) return;
+    for (let trackIndex = 0; trackIndex < tracks.length; trackIndex += 1) tracks[trackIndex]!.enabled = trackIndex === index;
+    setAudioTrackIndex(index);
+  };
 
   return (
     <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
@@ -497,6 +594,42 @@ export default function PartyPlayer({
           </button>
         )}
 
+        {audioOpen && shownAudio.length > 0 && (
+          <div className="absolute inset-0 z-30 flex items-end justify-center p-3" onClick={() => setAudioOpen(false)}>
+            <div
+              role="dialog"
+              aria-label="Áudio"
+              onClick={(event) => event.stopPropagation()}
+              className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal backdrop-blur-xl"
+            >
+              <PartyAudioMenu
+                tracks={shownAudio}
+                selectedIndex={audioIndex}
+                onSelect={chooseAudio}
+                onClose={() => setAudioOpen(false)}
+              />
+            </div>
+          </div>
+        )}
+
+        {subtitlesOpen && subtitleOptions.length > 0 && (
+          <div className="absolute inset-0 z-30 flex items-end justify-center p-3" onClick={() => setSubtitlesOpen(false)}>
+            <div
+              role="dialog"
+              aria-label="Legendas"
+              onClick={(event) => event.stopPropagation()}
+              className="h-[min(24rem,70%)] w-full max-w-3xl overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal backdrop-blur-xl"
+            >
+              <PartySubtitleMenu
+                tracks={subtitleOptions}
+                selectedIndex={subtitleIndex}
+                onSelect={setSubtitleIndex}
+                onClose={() => setSubtitlesOpen(false)}
+              />
+            </div>
+          </div>
+        )}
+
         {toast && (
           <div role="status" className="absolute left-1/2 top-14 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal backdrop-blur-xl">
             {toast}
@@ -531,13 +664,49 @@ export default function PartyPlayer({
           }}
           className="min-w-0 flex-1 accent-emerald-400"
         />
+        {subtitleOptions.length > 0 && (
+          <Button
+            variant={subtitlesOpen ? 'primary' : 'secondary'}
+            size="sm"
+            iconRight="expand_more"
+            aria-expanded={subtitlesOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setAudioOpen(false);
+              setSettingsOpen(false);
+              setSpeedOpen(false);
+              setSubtitlesOpen((open) => !open);
+            }}
+          >
+            <span className="block max-w-[9.5rem] truncate">
+              {subtitleIndex >= 0 ? subtitleLanguageName(subtitleOptions[subtitleIndex]?.lang ?? '') : 'Legendas'}
+            </span>
+          </Button>
+        )}
+        {shownAudio.length > 0 && (
+          <Button
+            variant={audioOpen ? 'primary' : 'secondary'}
+            size="sm"
+            iconRight="expand_more"
+            aria-expanded={audioOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setSubtitlesOpen(false);
+              setSettingsOpen(false);
+              setSpeedOpen(false);
+              setAudioOpen((open) => !open);
+            }}
+          >
+            <span className="block max-w-[9.5rem] truncate">{audioLabel}</span>
+          </Button>
+        )}
         {true && (
           <div className="relative shrink-0">
-            <IconButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => setSettingsOpen((open) => !open)} />
+            <IconButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => { setSubtitlesOpen(false); setAudioOpen(false); setSettingsOpen((open) => !open); }} />
             {settingsOpen && (
               <div className="absolute bottom-12 right-0 z-30 grid min-w-56 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
-                {renderedSubtitles.length === 0 && hlsSubtitleTracks.length === 0 && audioTracks.length <= 1 && qualityLevels.length <= 1 && (
-                  <p className="text-caption text-on-surface-variant">Esta fonte não disponibilizou legendas, faixas de áudio ou opções adicionais de qualidade.</p>
+                {hlsSubtitleTracks.length === 0 && qualityLevels.length <= 1 && (
+                  <p className="text-caption text-on-surface-variant">Esta fonte não disponibilizou opções adicionais de qualidade.</p>
                 )}
                 {hlsSubtitleTracks.length > 0 && (
                   <label className="grid gap-1 text-caption text-on-surface-variant">Legendas da transmissão
@@ -552,26 +721,6 @@ export default function PartyPlayer({
                     }} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
                       <option value="-1">Desativadas</option>
                       {hlsSubtitleTracks.map((track) => <option key={track.index} value={String(track.index)}>{track.label}</option>)}
-                    </select>
-                  </label>
-                )}
-                {renderedSubtitles.length > 0 && (
-                  <label className="grid gap-1 text-caption text-on-surface-variant">Legendas
-                    <select value={String(subtitleIndex)} onChange={(event) => setSubtitleIndex(Number(event.target.value))} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
-                      <option value="-1">Desativadas</option>
-                      {media.subtitles.map((track, index) => <option key={`${track.url}:${index}`} value={String(index)}>{track.label || track.lang}</option>)}
-                    </select>
-                  </label>
-                )}
-                {audioTracks.length > 1 && (
-                  <label className="grid gap-1 text-caption text-on-surface-variant">Áudio
-                    <select value={String(audioTrackIndex)} onChange={(event) => {
-                      const next = Number(event.target.value);
-                      const tracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
-                      if (tracks) for (let index = 0; index < tracks.length; index += 1) tracks[index]!.enabled = index === next;
-                      setAudioTrackIndex(next);
-                    }} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
-                      {audioTracks.map((track) => <option key={track.id} value={String(track.id)}>{track.label}</option>)}
                     </select>
                   </label>
                 )}
@@ -652,6 +801,20 @@ export default function PartyPlayer({
       </div>
     </div>
   );
+}
+
+function canScanAudio(url: string): boolean {
+  if (!url || url.startsWith('blob:')) return false;
+  try {
+    const parsed = new URL(url, window.location.href);
+    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function listedAudio(lang: string, name: string): FileAudioTrack {
+  return { lang: lang || 'und', name, codec: '', channels: 0, isDefault: false, enabledAt: null, defaultAt: null };
 }
 
 function trackLang(lang: string): string {

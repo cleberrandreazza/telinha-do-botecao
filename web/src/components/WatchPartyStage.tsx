@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { rememberContinueWatching } from '../lib/party/continueWatching';
 import type { PartySnapshot } from '../lib/party/partyTypes';
 import { PARTY_PLUGINS_CHANGED_EVENT, type PartyPlugin, type PluginItem, type PluginSource } from '../lib/party/plugins';
 import Button from './ui/Button';
@@ -163,6 +164,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           <div className="absolute inset-3 z-40 overflow-hidden rounded-2xl border border-line bg-background shadow-modal">
             {view.name === 'detail' ? (
               <PartyMovieDetail
+                key={`${view.plugin.id}:${view.item.id}`}
                 plugin={view.plugin}
                 item={view.item}
                 queueMode
@@ -214,10 +216,14 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   if (view.name === 'detail') {
     return (
       <PartyMovieDetail
+        key={`${view.plugin.id}:${view.item.id}`}
         plugin={view.plugin}
         item={view.item}
         onBack={() => setView({ name: 'new' })}
-        onWatch={(source, title) => actions.startPlayback(source, title)}
+        onWatch={(source, title) => {
+          if (view.name === 'detail') rememberContinueWatching(view.plugin, view.item, title);
+          actions.startPlayback(source, title);
+        }}
       />
     );
   }

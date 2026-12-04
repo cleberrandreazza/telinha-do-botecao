@@ -93,9 +93,12 @@ export interface StremioVideo {
   title?: string;
   released?: string;
   thumbnail?: string;
+  seasonPoster?: string;
   season?: number;
   episode?: number;
   overview?: string;
+  rating?: string;
+  runtime?: string;
   streams?: StremioStream[];
 }
 

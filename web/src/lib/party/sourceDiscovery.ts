@@ -5,6 +5,7 @@ import {
   type FetchLike,
   type InstalledPlugin,
 } from './plugins.ts';
+import { presentSubtitles } from './subtitleLabels.ts';
 import { fetchStremioSubtitles, resolveStremioLookupIds } from './stremio/partyPlugin.ts';
 
 export interface DiscoveredPlaybackSource {
@@ -129,7 +130,8 @@ export async function discoverPlaybackSources(
     for (const addon of subtitleAddons) {
       for (const discovered of sources.values()) {
         const source = discovered.source;
-        const ids = [...new Set([source.subtitleVideoId, ...lookupIds].filter((id): id is string => Boolean(id)))];
+        const ids = [...new Set([source.subtitleVideoId, ...lookupIds].filter((id): id is string => Boolean(id)))]
+          .sort((a, b) => subtitleQueryRank(a) - subtitleQueryRank(b));
         let subtitles: NonNullable<PluginSource['subtitles']> = [];
         let lastError: string | null = null;
         for (const id of ids) {
@@ -150,11 +152,18 @@ export async function discoverPlaybackSources(
         for (const subtitle of subtitles) {
           if (!merged.some((entry) => entry.url === subtitle.url)) merged.push(subtitle);
         }
-        discovered.source = { ...source, subtitles: merged.slice(0, 8) };
+        discovered.source = { ...source, subtitles: presentSubtitles(merged) };
         if (!discovered.providers.includes(addon.manifest.name)) discovered.providers.push(addon.manifest.name);
       }
     }
   }
 
   return { sources: [...sources.values()].slice(0, 60), errors: [...errorCounts.values()] };
+}
+
+/** Episódio (`tt…:1:2`) antes do id da série. A série devolve outra lista. */
+function subtitleQueryRank(id: string): number {
+  if (/^tt\d+:\d+:\d+/.test(id)) return 0;
+  if (/^tt\d+$/.test(id)) return 1;
+  return 2;
 }

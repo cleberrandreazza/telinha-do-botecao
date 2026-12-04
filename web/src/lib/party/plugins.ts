@@ -15,6 +15,7 @@
  */
 
 import { createStremioPartyPlugin } from './stremio/partyPlugin.ts';
+import type { TitleShape } from './titleShape.ts';
 import type { StremioInstalled, StremioManifest } from './stremio/types.ts';
 import { splitAddonManifestUrl } from './stremio/transport.ts';
 import { configFromFields, defaultAddonConfig, looksLikeStremioManifest, parseStremioManifest } from './stremio/validate.ts';
@@ -27,6 +28,8 @@ export interface PluginSubtitle {
 
 export interface PluginSource {
   label: string;
+  /** Nome curto do addon, em geral a qualidade na segunda linha (`Torrentio\\n4k HDR`). */
+  name?: string;
   url: string;
   type: 'mp4' | 'webm' | 'hls';
   /** BTIH de 40 hex, quando o addon devolve um stream torrent. */
@@ -48,6 +51,9 @@ export interface PluginItem {
   title: string;
   year?: number;
   poster?: string;
+  /** Imagem larga da ficha, quando o catálogo já a envia. */
+  background?: string;
+  logo?: string;
   description?: string;
   genres?: string[];
   runtime?: number;
@@ -87,6 +93,8 @@ export interface PartyPlugin {
   catalogs?: PartyCatalog[];
   search(query: string, fetchFn?: FetchLike): Promise<PluginItem[]>;
   sources(item: PluginItem, fetchFn?: FetchLike): Promise<PluginSource[]>;
+  /** Ficha completa. Série traz os episódios; filme não. */
+  title?(item: PluginItem, fetchFn?: FetchLike): Promise<TitleShape | null>;
 }
 
 const defaultFetch: FetchLike = (url) => fetch(url);

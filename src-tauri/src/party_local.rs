@@ -26,7 +26,7 @@ use crate::party_guard::{self, PinnedUrl};
 pub const CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const RANGE_CHUNK: u64 = 1024 * 1024;
 const SUBTITLE_LIMIT: usize = 512 * 1024;
-const MAX_SUBTITLES: usize = 8;
+const MAX_SUBTITLES: usize = 32;
 
 pub struct PartyGateway {
     inner: Mutex<GatewayInner>,
@@ -65,6 +65,8 @@ struct Session {
     /// Quem abriu a fonte pediu um endereço local de propósito.
     allow_local: bool,
     torrent: Option<Arc<TorrentPlayback>>,
+    /// Bytes 0/1 do cabeçalho MKV que escolhem a faixa de áudio.
+    audio_flags: Vec<(u64, u8)>,
 }
 
 fn drop_on_plain_thread<T: Send + 'static>(value: T) {
@@ -86,6 +88,20 @@ async fn stop_torrent_playback(torrent: Arc<TorrentPlayback>) -> PathBuf {
 async fn stop_and_drop_torrent_session(session: Arc<TorrentSession>) {
     let _ = session.stop().await;
     let _ = tokio::task::spawn_blocking(move || drop_on_plain_thread(session)).await;
+}
+
+/// `reqwest::blocking` sobe e derruba um runtime Tokio. No build de debug isso
+/// panica dentro de `tokio-rt-worker` — e `spawn_blocking` continua com esse
+/// contexto. A thread nova não entra nele.
+async fn run_without_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    thread::Builder::new()
+        .name("party-http-fetch".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|err| format!("thread da fonte: {err}"))?;
+    rx.await.map_err(|_| "a busca da fonte foi interrompida".to_string())
 }
 
 struct TorrentPlayback {
@@ -131,6 +147,25 @@ pub struct PartyLocalSubtitleOut {
     pub url: String,
     pub lang: String,
     pub label: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyAudioFlagIn {
+    pub offset: u64,
+    pub value: u8,
+}
+
+fn apply_audio_flags(bytes: &mut [u8], start: u64, flags: &[(u64, u8)]) {
+    for (offset, value) in flags {
+        if *value > 1 || *offset < start {
+            continue;
+        }
+        let index = (*offset - start) as usize;
+        if index < bytes.len() {
+            bytes[index] = *value;
+        }
+    }
 }
 
 /// Range sem saber o tamanho ainda: `bytes=START-END` ou `bytes=START-`.
@@ -533,15 +568,16 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
                 session.spans.clone(),
                 session.allow_local,
                 session.torrent.clone(),
+                session.audio_flags.clone(),
             )
         })
     };
-    let Some((upstream, mut total, mime, path, spans, allow_local, torrent)) = snapshot else {
+    let Some((upstream, mut total, mime, path, spans, allow_local, torrent, audio_flags)) = snapshot else {
         let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
         return Ok(());
     };
     if let Some(torrent) = torrent.as_ref() {
-        return write_torrent_media(socket, torrent, range, head);
+        return write_torrent_media(socket, torrent, range, head, &audio_flags);
     }
     if total == 0 {
         if let Some(url) = upstream.as_deref() {
@@ -595,6 +631,8 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
         let _ = socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
         return Ok(());
     }
+    let mut bytes = bytes;
+    apply_audio_flags(&mut bytes, start, &audio_flags);
     if total == 0 {
         total = start + bytes.len() as u64;
     }
@@ -619,6 +657,7 @@ fn write_torrent_media(
     torrent: &TorrentPlayback,
     range: Option<&str>,
     head: bool,
+    audio_flags: &[(u64, u8)],
 ) -> std::io::Result<()> {
     let result = torrent.runtime.block_on(async {
         let mut stream = torrent.handle.clone().stream(torrent.file_idx)
@@ -645,7 +684,7 @@ fn write_torrent_media(
             .map_err(|err| format!("aguardar pedaços do torrent: {err}"))?;
         Ok((total, start, end, bytes))
     });
-    let (total, start, end, bytes) = match result {
+    let (total, start, end, mut bytes) = match result {
         Ok(value) => value,
         Err(error) => {
             let body = error.as_bytes();
@@ -658,6 +697,7 @@ fn write_torrent_media(
             return Ok(());
         }
     };
+    apply_audio_flags(&mut bytes, start, audio_flags);
     let length = end - start + 1;
     let header = cors_headers(
         206,
@@ -884,6 +924,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
             subtitles: Vec::new(),
             allow_local,
             torrent: torrent.clone(),
+            audio_flags: Vec::new(),
         });
         inner.token = Some(session_token.clone());
         (port, shared, previous_torrent)
@@ -892,38 +933,26 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         let previous_dir = stop_torrent_playback(previous).await;
         let _ = fs::remove_dir_all(previous_dir);
     }
-    let mut subtitles = Vec::new();
-    let mut published = Vec::new();
-    for (index, subtitle) in request.subtitles.unwrap_or_default().into_iter().take(MAX_SUBTITLES).enumerate() {
-        let Some(subtitle_url) = http_url(&subtitle.url) else { continue };
-        let Some(path) = save_subtitle(&dir, &session_token, index, &subtitle_url, allow_local) else { continue };
+    let published = request.subtitles.unwrap_or_default().into_iter().filter_map(|subtitle| {
+        let url = http_url(&subtitle.url)?;
         let lang = subtitle.lang.unwrap_or_else(|| "und".into()).chars().take(16).collect::<String>();
         let label = subtitle.label.unwrap_or_else(|| lang.clone()).chars().take(40).collect::<String>();
-        published.push(PartyLocalSubtitleOut {
-            url: format!("http://127.0.0.1:{port}/t/{session_token}/{index}.vtt"),
-            lang,
-            label,
-        });
-        subtitles.push(path);
-    }
-    let total = url.as_deref().map(|value| probe_length(value, allow_local)).unwrap_or(0);
+        Some(PartyLocalSubtitleOut { url, lang, label })
+    }).collect();
+    let total = match url.clone() {
+        Some(value) => run_without_runtime(move || probe_length(&value, allow_local)).await?,
+        None => 0,
+    };
     let inner = gateway.inner.lock();
     if inner.token.as_deref() != Some(session_token.as_str()) {
-        for path in &subtitles {
-            let _ = fs::remove_file(path);
-        }
         return Err("a sessão local foi encerrada antes de abrir".into());
     }
     {
         let mut sessions = shared.sessions.lock();
         let Some(session) = sessions.iter_mut().find(|session| session.token == session_token) else {
-            for path in &subtitles {
-                let _ = fs::remove_file(path);
-            }
             return Err("a sessão local foi encerrada antes de abrir".into());
         };
         session.total = total;
-        session.subtitles = subtitles;
     }
     Ok(PartyLocalStarted {
         playback_url: format!("http://127.0.0.1:{port}/m/{session_token}"),
@@ -931,6 +960,78 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         file_idx,
         subtitles: published,
     })
+}
+
+/// Baixa uma legenda da lista quando a pessoa escolhe. Não baixa a lista inteira na abertura.
+#[tauri::command]
+pub async fn party_local_subtitle(gateway: State<'_, PartyGateway>, request: PartyLocalSubtitleIn) -> Result<PartyLocalSubtitleOut, String> {
+    let subtitle_url = http_url(&request.url).ok_or_else(|| "legenda sem URL http(s)".to_string())?;
+    let (dir, token, allow_local, index, port) = {
+        let inner = gateway.inner.lock();
+        let token = inner.token.clone().ok_or_else(|| "nenhuma sessão local aberta".to_string())?;
+        let shared = inner.shared.clone().ok_or_else(|| "servidor local não subiu".to_string())?;
+        let dir = inner.dir.clone().ok_or_else(|| "pasta de cache ausente".to_string())?;
+        let port = inner.port;
+        let sessions = shared.sessions.lock();
+        let session = sessions.iter().find(|session| session.token == token).ok_or_else(|| "sessão local não encontrada".to_string())?;
+        if session.subtitles.len() >= MAX_SUBTITLES {
+            return Err("limite de legendas desta sessão".into());
+        }
+        (dir, token, session.allow_local, session.subtitles.len(), port)
+    };
+    let saved = run_without_runtime({
+        let dir = dir.clone();
+        let token = token.clone();
+        let subtitle_url = subtitle_url.clone();
+        move || save_subtitle(&dir, &token, index, &subtitle_url, allow_local)
+    }).await?;
+    let Some(path) = saved else {
+        return Err("não consegui baixar essa legenda".into());
+    };
+    let lang = request.lang.unwrap_or_else(|| "und".into()).chars().take(16).collect::<String>();
+    let label = request.label.unwrap_or_else(|| lang.clone()).chars().take(40).collect::<String>();
+    let inner = gateway.inner.lock();
+    if inner.token.as_deref() != Some(token.as_str()) {
+        let _ = fs::remove_file(&path);
+        return Err("a sessão local foi encerrada".into());
+    }
+    let shared = inner.shared.clone().ok_or_else(|| "servidor local não subiu".to_string())?;
+    let mut sessions = shared.sessions.lock();
+    let Some(session) = sessions.iter_mut().find(|session| session.token == token) else {
+        let _ = fs::remove_file(&path);
+        return Err("a sessão local foi encerrada".into());
+    };
+    if session.subtitles.len() != index {
+        let _ = fs::remove_file(&path);
+        return Err("outra legenda foi pedida ao mesmo tempo".into());
+    }
+    session.subtitles.push(path);
+    Ok(PartyLocalSubtitleOut {
+        url: format!("http://127.0.0.1:{port}/t/{token}/{index}.vtt"),
+        lang,
+        label,
+    })
+}
+
+/// Guarda quais bytes do cabeçalho escolhem a faixa de áudio. Vale só nesta sessão local.
+#[tauri::command]
+pub async fn party_local_audio_flags(gateway: State<'_, PartyGateway>, flags: Vec<PartyAudioFlagIn>) -> Result<(), String> {
+    if flags.len() > 64 {
+        return Err("faixas de áudio demais".into());
+    }
+    let stored = flags.into_iter().map(|flag| {
+        if flag.offset > 8 * 1024 * 1024 || flag.value > 1 {
+            return Err("faixa de áudio inválida".to_string());
+        }
+        Ok((flag.offset, flag.value))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let inner = gateway.inner.lock();
+    let token = inner.token.clone().ok_or_else(|| "nenhuma sessão local aberta".to_string())?;
+    let shared = inner.shared.clone().ok_or_else(|| "servidor local não subiu".to_string())?;
+    let mut sessions = shared.sessions.lock();
+    let session = sessions.iter_mut().find(|session| session.token == token).ok_or_else(|| "sessão local não encontrada".to_string())?;
+    session.audio_flags = stored;
+    Ok(())
 }
 
 #[tauri::command]
@@ -996,7 +1097,14 @@ pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), S
 
 #[cfg(test)]
 mod subtitle_format_tests {
-    use super::subtitle_as_vtt;
+    use super::{apply_audio_flags, subtitle_as_vtt};
+
+    #[test]
+    fn aplica_o_byte_da_faixa_de_audio_no_trecho_certo() {
+        let mut bytes = vec![0, 1, 0, 9];
+        apply_audio_flags(&mut bytes, 100, &[(101, 0), (99, 1), (103, 0), (200, 1)]);
+        assert_eq!(bytes, vec![0, 0, 0, 0]);
+    }
 
     #[test]
     fn converts_srt_subtitles_to_webvtt() {
@@ -1069,6 +1177,19 @@ mod tests {
         assert!(eviction_plan(&entries, 300, 10, &[]).is_empty());
     }
 
+    #[tokio::test]
+    async fn cliente_bloqueante_nao_panica_no_worker() {
+        let built = run_without_runtime(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(1))
+                .build()
+                .is_ok()
+        })
+        .await
+        .expect("thread da fonte");
+        assert!(built);
+    }
+
     #[test]
     fn servidor_responde_206_no_trecho_pedido() {
         let dir = std::env::temp_dir().join(format!("telinha-party-test-{}", std::process::id()));
@@ -1089,6 +1210,7 @@ mod tests {
                 subtitles: Vec::new(),
                 allow_local: false,
                 torrent: None,
+                audio_flags: Vec::new(),
             }]),
             stop: AtomicBool::new(false),
         });

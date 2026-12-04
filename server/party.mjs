@@ -16,7 +16,7 @@ export const PARTY_MIN_CONTROL_GAP_MS = 60;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX40 = /^[0-9a-f]{40}$/;
-const MAX_SUBTITLES = 12;
+const MAX_SUBTITLES = 80;
 
 function cleanText(value, max) {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';

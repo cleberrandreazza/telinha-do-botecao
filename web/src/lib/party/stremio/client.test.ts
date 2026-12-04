@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { fetchManifest, INSTALLED_PLUGINS_KEY, normalizeInstalled, saveInstalledPlugins, withStremioConfig } from '../plugins.ts';
 import { createStremioPartyPlugin } from './partyPlugin.ts';
 import { addonTransportBase, catalogRequestUrl, decodeAddonConfig, encodeAddonConfig, metaRequestUrl, splitAddonManifestUrl, streamRequestUrl, subtitlesRequestUrl } from './transport.ts';
-import { idMatchesPrefixes, parseCatalogResponse, parseStremioManifest } from './validate.ts';
+import { idMatchesPrefixes, parseCatalogResponse, parseStremioManifest, parseStremioMeta } from './validate.ts';
 
 const manifest = {
   id: 'com.nuvio.tmdb.catalogs',
@@ -139,13 +139,15 @@ test('instalar pela URL preenche language e region e o catálogo devolve metas',
     return {
       ok: true,
       json: async () => ({
-        metas: [{ id: 'tt1877830', type: 'movie', name: 'The Batman', releaseInfo: '2022', poster: 'https://img.test/p.jpg', genres: ['Crime'], description: 'Gotham.' }],
+        metas: [{ id: 'tt1877830', type: 'movie', name: 'The Batman', releaseInfo: '2022', poster: 'https://img.test/p.jpg', background: 'https://img.test/wide.jpg', genres: ['Crime'], description: 'Gotham.' }],
         cacheMaxAge: 3600,
       }),
     };
   });
   assert.ok(/\/catalog\/movie\/popular-movies\/search=batman&genre=Action&skip=20\.json$/.test(urls[0] ?? ''));
   assert.equal(items[0]?.title, 'The Batman');
+  assert.equal(items[0]?.poster, 'https://img.test/p.jpg');
+  assert.equal(items[0]?.background, 'https://img.test/wide.jpg');
   assert.equal(items[0]?.year, 2022);
   assert.deepEqual(items[0]?.stremio, { type: 'movie', id: 'tt1877830' });
 
@@ -244,9 +246,9 @@ test('infoHash de 40 hex e legenda vtt entram na fonte', async () => {
   assert.equal(sources[0]?.infoHash, hash);
   assert.equal(sources[0]?.fileIdx, 2);
   assert.deepEqual(sources[0]?.subtitles, [
-    { url: 'https://cdn.test/a.vtt', lang: 'pt-BR', label: 'pt-BR' },
-    { url: 'https://cdn.test/extra.vtt', lang: 'es', label: 'es' },
-    { url: 'https://cdn.test/a.srt', lang: 'en', label: 'en' },
+    { url: 'https://cdn.test/a.vtt', lang: 'pt-BR', label: 'Português (Brasil)' },
+    { url: 'https://cdn.test/a.srt', lang: 'en', label: 'Inglês' },
+    { url: 'https://cdn.test/extra.vtt', lang: 'es', label: 'Espanhol' },
   ]);
 });
 
@@ -275,4 +277,75 @@ test('falha ao buscar legendas não derruba o stream', async () => {
     },
   );
   assert.deepEqual(sources.map((source) => source.url), ['https://cdn.test/a.mp4']);
+});
+
+test('episódio pedido não é trocado pelo episódio padrão da série', async () => {
+  const withStream = parseStremioManifest({
+    ...manifest,
+    resources: [...manifest.resources, 'stream'],
+  });
+  if (!withStream) throw new Error('manifest');
+  const plugin = createStremioPartyPlugin({
+    kind: 'stremio',
+    url: 'https://stream.test/manifest.json',
+    manifest: withStream,
+    config: { language: 'en-US', region: 'US' },
+  });
+  const requested: string[] = [];
+  const sources = await plugin.sources(
+    { id: 'series:tt1:1:2', title: 'Série', stremio: { type: 'series', id: 'tt1:1:2' } },
+    async (url) => {
+      requested.push(url);
+      return {
+        ok: true,
+        json: async () => url.includes('/stream/')
+          ? { streams: [{ url: 'https://cdn.test/e2.mp4', title: '720p' }] }
+          : { meta: { id: 'tt1', type: 'series', name: 'Série', behaviorHints: { defaultVideoId: 'tt1:1:1' }, videos: [{ id: 'tt1:1:1', title: 'Um', season: 1, episode: 1 }, { id: 'tt1:1:2', title: 'Dois', season: 1, episode: 2 }] } },
+      };
+    },
+  );
+  assert.deepEqual(sources.map((source) => source.url), ['https://cdn.test/e2.mp4']);
+  assert.ok(requested.some((url) => url.includes('/stream/series/tt1%3A1%3A2.json')));
+  assert.equal(requested.some((url) => url.includes('tt1%3A1%3A1')), false);
+});
+
+test('a ficha da série traz as temporadas', async () => {
+  const parsed = parseStremioManifest(manifest);
+  if (!parsed) throw new Error('manifest');
+  const plugin = createStremioPartyPlugin({
+    kind: 'stremio',
+    url: 'https://stream.test/manifest.json',
+    manifest: parsed,
+    config: { language: 'en-US', region: 'US' },
+  });
+  const shape = await plugin.title?.(
+    { id: 'series:tt9', title: 'Série', stremio: { type: 'series', id: 'tt9' } },
+    async () => ({
+      ok: true,
+      json: async () => ({
+        meta: {
+          id: 'tt9',
+          type: 'series',
+          name: 'Série',
+          videos: [
+            { id: 'tt9:1:1', title: 'Piloto', season: 1, episode: 1 },
+            { id: 'tt9:2:1', title: 'Volta', season: 2, episode: 1 },
+          ],
+        },
+      }),
+    }),
+  );
+  assert.equal(shape?.kind, 'series');
+  assert.deepEqual(shape?.episodes.map((episode) => episode.season), [1, 2]);
+});
+
+test('vídeo do addon guarda nota numérica e duração', () => {
+  const meta = parseStremioMeta({
+    id: 'tt9',
+    type: 'series',
+    name: 'Série',
+    videos: [{ id: 'tt9:1:1', title: 'Piloto', season: 1, episode: 1, rating: 8.2, runtime: 63 }],
+  });
+  assert.equal(meta?.videos?.[0]?.rating, '8.2');
+  assert.equal(meta?.videos?.[0]?.runtime, '63');
 });
