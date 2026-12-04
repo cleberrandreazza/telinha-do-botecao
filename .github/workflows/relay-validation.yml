@@ -10,28 +10,8 @@ on:
         required: false
         type: string
         default: ''
-  pull_request:
-    # Só roda quando o PR mexe no app nativo, no relay, na sala ou no WebRTC.
-    # Mudanças só de interface, docs ou release não gastam o runner Windows.
-    # Para forçar a validação em qualquer branch use "Run workflow" (workflow_dispatch).
-    paths:
-      - 'src-tauri/**'
-      - 'web/src/lib/webrtc.ts'
-      - 'web/src/lib/signaling.ts'
-      - 'web/src/lib/relay*.ts'
-      - 'web/src/lib/receiver*.ts'
-      - 'web/src/lib/icePolicy.ts'
-      - 'web/src/lib/h264Offer.ts'
-      - 'web/src/lib/native*.ts'
-      - 'web/src/lib/room*.ts'
-      - 'web/src/lib/session.ts'
-      - 'web/src/components/Room.tsx'
-      - 'web/src/components/StreamViewer.tsx'
-      - 'server/index.mjs'
-      - 'server/native-host.mjs'
-      - 'scripts/viewer-bot/relay-bot.mjs'
-      - 'scripts/viewer-bot/package*.json'
-      - '.github/workflows/relay-validation.yml'
+  # Fora dos PRs de propósito: no runner Windows sem GPU o job congela (3 apps + 3 WebView2) mesmo com o vídeo
+  # sintético a 10 fps, e segura o PR por mais de 30 min. Rode manualmente ("Run workflow") quando mexer no relay.
 
 permissions:
   contents: read
@@ -40,7 +20,7 @@ jobs:
   relay-validation:
     name: Host + p2 + p3 (WebView2 CDP)
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -95,16 +75,30 @@ jobs:
         run: node -e "const c=process.env.RELAY_BOT_SALA;if(c)console.log('::add-mask::'+c)"
 
       - name: Validação relay Fase 3b
-        timeout-minutes: 15
+        # O bot se encerra sozinho em RELAY_BOT_HARD_MS (10 min); o limite do passo é só a rede de segurança.
+        timeout-minutes: 14
         env:
+          RELAY_BOT_HARD_MS: '600000'
+          # Runner Windows sem GPU: vídeo sintético a 10 fps em vez de 30 (a topologia testada é a mesma).
+          TELINHA_SYNTHETIC_FPS: '10'
           RELAY_BOT_EXE: src-tauri/target/debug/Telinha do Botecão.exe
           RELAY_BOT_SIGNAL_PORT: '3001'
           RELAY_BOT_CONVERGE_MS: '25000'
           RELAY_BOT_SALA: ${{ github.event.inputs.sala || '' }}
         run: node scripts/viewer-bot/relay-bot.mjs
 
+      # Processos órfãos (app de teste e WebView2) seguravam o job por minutos depois da falha.
+      - name: Encerrar processos de teste
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($name in 'Telinha do Botecão', 'msedgewebview2') {
+            Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID } | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Relatórios relay-validation
         if: always()
+        timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
           name: relay-validation-reports

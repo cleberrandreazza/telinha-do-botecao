@@ -3962,14 +3962,20 @@ fn synthetic_encode_frames(
     units: &VideoUnitQueue,
     counters: &Counters,
 ) -> Result<(), String> {
-    const FRAME_TICKS: u64 = 3_000;
+    // QA em runner fraco: `TELINHA_SYNTHETIC_FPS` (5 a 30) reduz a cadência do vídeo sintético.
+    let fps: u64 = std::env::var("TELINHA_SYNTHETIC_FPS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|value| value.clamp(5, 30))
+        .unwrap_or(30);
+    let frame_ticks: u64 = 90_000 / fps;
     let access_units = crate::native_stream::synthetic_host::video_access_units();
     if access_units.is_empty() {
         return Err("fluxo H.264 sintético vazio".into());
     }
     crate::native_stream::stats::set_encoder("synthetic-qa");
     report_boot(Ok(()));
-    let frame_period = Duration::from_nanos(1_000_000_000 / 30);
+    let frame_period = Duration::from_nanos(1_000_000_000 / fps);
     let mut viewer = false;
     let mut index = 0usize;
     let mut rtp_ticks = 0u64;
@@ -4019,7 +4025,7 @@ fn synthetic_encode_frames(
             key: *key,
             bitrate_changed: false,
         };
-        rtp_ticks = rtp_ticks.saturating_add(FRAME_TICKS);
+        rtp_ticks = rtp_ticks.saturating_add(frame_ticks);
         units.push(unit);
         counters.frames.fetch_add(1, Ordering::Relaxed);
         counters.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
