@@ -497,11 +497,14 @@ export default function PartyPlayer({
           }}
           className="min-w-0 flex-1 accent-emerald-400"
         />
-        {(audioTracks.length > 1 || qualityLevels.length > 1 || media.subtitles.length > 0 || hlsSubtitleTracks.length > 0) && (
+        {true && (
           <div className="relative shrink-0">
             <IconButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => setSettingsOpen((open) => !open)} />
             {settingsOpen && (
               <div className="absolute bottom-12 right-0 z-30 grid min-w-56 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
+                {media.subtitles.length === 0 && hlsSubtitleTracks.length === 0 && audioTracks.length <= 1 && qualityLevels.length <= 1 && (
+                  <p className="text-caption text-on-surface-variant">Esta fonte não disponibilizou legendas, faixas de áudio ou opções adicionais de qualidade.</p>
+                )}
                 {hlsSubtitleTracks.length > 0 && (
                   <label className="grid gap-1 text-caption text-on-surface-variant">Legendas da transmissão
                     <select value={String(hlsSubtitleIndex)} onChange={(event) => {
