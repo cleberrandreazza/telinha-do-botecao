@@ -524,11 +524,50 @@ export class PartyController {
     const gen = ++this.playbackGen;
     const allowLocal = this.localOptIn;
     this.localOptIn = false;
+    const torrentOnly = !source.url && /^[0-9a-f]{40}$/i.test(source.infoHash ?? '');
+    if (torrentOnly) {
+      if (!isTauriDesktop()) {
+        this.setMedia({
+          ...EMPTY_PARTY_MEDIA,
+          status: 'error',
+          error: 'Esta fonte torrent precisa do aplicativo Telinha instalado. Abra o título no app desktop para reproduzir.',
+        });
+        return;
+      }
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
+      void partyLocalStart({
+        infoHash: source.infoHash,
+        fileIdx: source.fileIdx,
+        subtitles: source.subtitles,
+      })
+        .then((started) => {
+          if (gen !== this.playbackGen) {
+            void partyLocalStop();
+            return;
+          }
+          this.setMedia({
+            ...EMPTY_PARTY_MEDIA,
+            status: 'ready',
+            progress: 100,
+            src: started.playbackUrl,
+            subtitles: started.subtitles,
+          });
+        })
+        .catch((error: unknown) => {
+          if (gen !== this.playbackGen) return;
+          this.setMedia({
+            ...EMPTY_PARTY_MEDIA,
+            status: 'error',
+            error: error instanceof Error ? error.message : 'Não consegui iniciar o torrent neste computador.',
+          });
+        });
+      return;
+    }
     if (!source.url) {
       this.setMedia({
         ...EMPTY_PARTY_MEDIA,
         status: 'error',
-        error: 'Esse título só traz o infoHash, sem um link direto. Esta versão ainda não baixa o torrent.',
+        error: 'A fonte não trouxe um link HTTP(S), um torrent válido ou um ID de vídeo do YouTube.',
       });
       return;
     }
