@@ -14,6 +14,7 @@ mod d3d11_device;
 mod encode;
 mod encode_mf;
 mod encode_nvenc;
+mod encoder_recovery;
 mod fps_controller;
 pub(crate) mod host;
 mod loopback;
