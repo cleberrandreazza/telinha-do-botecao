@@ -39,6 +39,11 @@ export function sanitizePartySource(raw) {
     if (parsed.username || parsed.password) return null;
     return { kind: 'url', title, url: parsed.toString() };
   }
+  if (raw.kind === 'youtube') {
+    const videoId = typeof raw.videoId === 'string' ? raw.videoId.trim() : '';
+    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+    return { kind: 'youtube', title, videoId };
+  }
   if (raw.kind === 'file') {
     const size = Number(raw.size);
     const pieceSize = Number(raw.pieceSize);
@@ -117,6 +122,9 @@ export function createParty({ partyId, source, byId, byName, now }) {
     byName,
     hostId: byId,
     participants: [byId],
+    queue: [],
+    queueSeq: 0,
+    currentQueueItemId: null,
   };
 }
 
@@ -142,7 +150,10 @@ export function withParticipant(party, peerId, present) {
   const participants = present
     ? [...party.participants, peerId]
     : party.participants.filter((id) => id !== peerId);
-  return { ...party, participants };
+  const hostId = !present && party.hostId === peerId
+    ? (participants[0] ?? '')
+    : party.hostId;
+  return { ...party, participants, hostId };
 }
 
 export const MAX_PARTIES_PER_ROOM = 6;
@@ -154,4 +165,79 @@ export function publicParties(parties, livePeerIds) {
     ...party,
     participants: party.participants.filter((id) => livePeerIds.has(id)),
   }));
+}
+
+export const PARTY_QUEUE_LIMIT = 50;
+
+export function addPartyQueueItem(party, item, position = 'end') {
+  const queue = Array.isArray(party?.queue) ? party.queue : [];
+  if (!party || queue.length >= PARTY_QUEUE_LIMIT || !item?.id || queue.some((entry) => entry.id === item.id)) return null;
+  const nextQueue = position === 'next' ? [item, ...queue] : [...queue, item];
+  return { ...party, queue: nextQueue, queueSeq: (party.queueSeq ?? 0) + 1 };
+}
+
+export function removePartyQueueItem(party, itemId) {
+  const queue = Array.isArray(party?.queue) ? party.queue : [];
+  if (!party || !queue.some((item) => item.id === itemId)) return null;
+  return { ...party, queue: queue.filter((item) => item.id !== itemId), queueSeq: (party.queueSeq ?? 0) + 1 };
+}
+
+export function movePartyQueueItem(party, itemId, toIndex) {
+  const queue = Array.isArray(party?.queue) ? [...party.queue] : [];
+  if (!party || !Number.isInteger(toIndex) || toIndex < 0 || toIndex >= queue.length) return null;
+  const fromIndex = queue.findIndex((item) => item.id === itemId);
+  if (fromIndex < 0 || fromIndex === toIndex) return null;
+  const [item] = queue.splice(fromIndex, 1);
+  queue.splice(toIndex, 0, item);
+  return { ...party, queue, queueSeq: (party.queueSeq ?? 0) + 1 };
+}
+
+export function clearPartyQueue(party) {
+  const queue = Array.isArray(party?.queue) ? party.queue : [];
+  if (!party || queue.length === 0) return null;
+  return { ...party, queue: [], queueSeq: (party.queueSeq ?? 0) + 1 };
+}
+
+/** Avança uma única vez por sequência; vários clientes podem reportar o mesmo fim. */
+export function advancePartyQueue(party, msg, { byId, byName, now }) {
+  if (!party || !Number.isInteger(msg.expectedSeq) || msg.expectedSeq !== party.seq) return null;
+  if (!party.participants.includes(byId)) return null;
+  const queue = Array.isArray(party.queue) ? party.queue : [];
+  const [next, ...remaining] = queue;
+  return {
+    ...party,
+    seq: party.seq + 1,
+    source: next ? next.source : party.source,
+    playing: Boolean(next),
+    position: next ? 0 : clampPosition(msg.position),
+    serverTs: now,
+    byId,
+    byName,
+    queue: remaining,
+    queueSeq: next ? (party.queueSeq ?? 0) + 1 : (party.queueSeq ?? 0),
+    currentQueueItemId: next?.id ?? null,
+  };
+}
+
+/** Toca imediatamente um item escolhido pelo anfitrião e o remove da fila. */
+export function playPartyQueueItem(party, msg, { byId, byName, now }) {
+  if (!party || !Number.isInteger(msg.expectedSeq) || msg.expectedSeq !== party.seq) return null;
+  if (party.hostId !== byId || !party.participants.includes(byId)) return null;
+  const queue = Array.isArray(party.queue) ? [...party.queue] : [];
+  const index = queue.findIndex((item) => item.id === msg.itemId);
+  if (index < 0) return null;
+  const [item] = queue.splice(index, 1);
+  return {
+    ...party,
+    seq: party.seq + 1,
+    source: item.source,
+    playing: true,
+    position: 0,
+    serverTs: now,
+    byId,
+    byName,
+    queue,
+    queueSeq: (party.queueSeq ?? 0) + 1,
+    currentQueueItemId: item.id,
+  };
 }

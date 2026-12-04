@@ -49,10 +49,16 @@ import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
 import {
   PARTY_MIN_CONTROL_GAP_MS,
+  addPartyQueueItem,
+  advancePartyQueue,
   applyControl,
+  clearPartyQueue,
   createParty,
   MAX_PARTIES_PER_ROOM,
+  movePartyQueueItem,
+  playPartyQueueItem,
   publicParties,
+  removePartyQueueItem,
   sanitizePartySource,
   withParticipant,
 } from './party.mjs';
@@ -234,6 +240,7 @@ function broadcast(room, msg, excludeId = null) {
 }
 
 let nextPartyId = 1;
+let nextPartyQueueItemId = 1;
 
 /** Envia as sessões de watch party da sala a todos, ou só a `only`. */
 function sendPartyState(room, only = null) {
@@ -898,6 +905,98 @@ wss.on('connection', (ws) => {
         const next = withParticipant(party, peer.id, msg.type === 'party-join');
         if (next.participants.length === 0) room.parties.delete(party.partyId);
         else room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-queue-add': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party || !party.participants.includes(peer.id)) return;
+        const now = Date.now();
+        if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
+        const source = sanitizePartySource(msg.source);
+        if (!source || source.kind === 'file' || source.kind === 'url' || (source.kind === 'stream' && !source.url)) {
+          send(ws, { type: 'error', message: 'Essa fonte não pode entrar na fila.', code: 'party-queue' });
+          return;
+        }
+        const item = {
+          id: `q${nextPartyQueueItemId++}`,
+          source,
+          addedById: peer.id,
+          addedByName: peer.nickname || 'Anônimo',
+          addedAt: now,
+        };
+        const next = addPartyQueueItem(party, item, msg.position === 'next' ? 'next' : 'end');
+        if (!next) {
+          send(ws, { type: 'error', message: 'A fila atingiu o limite de 50 itens.', code: 'party-queue' });
+          return;
+        }
+        peer.lastPartyAt = now;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-queue-remove':
+      case 'party-queue-move':
+      case 'party-queue-clear': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party || !party.participants.includes(peer.id) || party.hostId !== peer.id) return;
+        const now = Date.now();
+        if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
+        let next = null;
+        if (msg.type === 'party-queue-remove') next = removePartyQueueItem(party, msg.itemId);
+        if (msg.type === 'party-queue-move') next = movePartyQueueItem(party, msg.itemId, Number(msg.toIndex));
+        if (msg.type === 'party-queue-clear') next = clearPartyQueue(party);
+        if (!next) return;
+        peer.lastPartyAt = now;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-queue-play': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party || party.hostId !== peer.id || !party.participants.includes(peer.id)) return;
+        const now = Date.now();
+        if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
+        const next = playPartyQueueItem(
+          party,
+          { itemId: msg.itemId, expectedSeq: msg.expectedSeq },
+          { byId: peer.id, byName: peer.nickname || 'Anônimo', now },
+        );
+        if (!next) return;
+        peer.lastPartyAt = now;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-queue-next':
+      case 'party-queue-ended': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party || !party.participants.includes(peer.id)) return;
+        if (msg.type === 'party-queue-next' && party.hostId !== peer.id) return;
+        const now = Date.now();
+        // O avanço automático é protegido por expectedSeq; vários clientes podem
+        // reportar o mesmo fim e somente o primeiro comando será aplicado.
+        if (msg.type === 'party-queue-next' && now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
+        const next = advancePartyQueue(
+          party,
+          { expectedSeq: msg.expectedSeq, position: msg.position },
+          { byId: peer.id, byName: peer.nickname || 'Anônimo', now },
+        );
+        if (!next) return;
+        if (msg.type === 'party-queue-next') peer.lastPartyAt = now;
+        room.parties.set(party.partyId, next);
         sendPartyState(room);
         break;
       }

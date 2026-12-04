@@ -7,6 +7,7 @@ export interface PartySubtitle {
 /** Fonte do vídeo da watch party. Sempre algo que alguém da sala trouxe: não há catálogo. */
 export type PartySource =
   | { kind: 'url'; title: string; url: string }
+  | { kind: 'youtube'; title: string; videoId: string }
   | {
       kind: 'file';
       title: string;
@@ -27,6 +28,15 @@ export type PartySource =
       subtitles: PartySubtitle[];
     };
 
+/** Item futuro da fila. Arquivos locais P2P ainda não entram na fila nesta fase. */
+export interface PartyQueueItem {
+  id: string;
+  source: Exclude<PartySource, { kind: 'file' | 'url' }>;
+  addedById: string;
+  addedByName: string;
+  addedAt: number;
+}
+
 /** Estado da party, guardado e repetido pelo servidor de sinalização. */
 export interface PartyState {
   partyId: string;
@@ -42,6 +52,11 @@ export interface PartyState {
   byName: string;
   hostId: string;
   participants: string[];
+  /** Próximas fontes; o item atual continua em source. */
+  queue?: PartyQueueItem[];
+  /** Muda quando a fila muda, sem forçar seek no player atual. */
+  queueSeq?: number;
+  currentQueueItemId?: string | null;
 }
 
 export type PartyMediaStatus = 'idle' | 'preparing' | 'downloading' | 'ready' | 'error';
@@ -69,6 +84,7 @@ export interface PartySnapshot {
   /** Esta pessoa entrou numa sessão (baixa e toca). */
   joined: boolean;
   media: PartyMedia;
+  queueError?: string | null;
 }
 
 export const EMPTY_PARTY_MEDIA: PartyMedia = {
@@ -86,4 +102,5 @@ export const EMPTY_PARTY_SNAPSHOT: PartySnapshot = {
   party: null,
   joined: false,
   media: EMPTY_PARTY_MEDIA,
+  queueError: null,
 };

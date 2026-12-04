@@ -11,6 +11,7 @@ interface PartyNewSessionProps {
   /** Abre Configurações > Watch party (plugins). */
   onOpenSettings?: () => void;
   error?: string | null;
+  queueMode?: boolean;
 }
 
 const ACCEPT = 'video/*,.mkv,.mp4,.webm,.mov,.m4v';
@@ -50,7 +51,7 @@ interface CatalogRow {
 const CATALOGS_ON_SCREEN = 8;
 
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
-export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, onOpenSettings, error = null }: PartyNewSessionProps) {
+export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, onOpenSettings, error = null, queueMode = false }: PartyNewSessionProps) {
   const [installed, setInstalled] = useState(() => loadInstalledPlugins());
   const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
   const catalogs = useMemo(() => plugins.flatMap(({ key, plugin }) => catalogRows(key, plugin)), [plugins]);
@@ -59,7 +60,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
   const [genres, setGenres] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<Record<string, { items: PluginItem[]; loading: boolean; error: string | null; exhausted: boolean }>>({});
   const [picked, setPicked] = useState<File | null>(null);
-  const [showLink, setShowLink] = useState(false);
+  const [showLink, setShowLink] = useState(queueMode);
   const [url, setUrl] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const visible = catalogs.filter((catalog) => (query.trim() ? catalog.supportsSearch : true));
@@ -103,13 +104,13 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" onClick={onBack} className="text-label text-on-surface-variant hover:text-on-surface">
-          ← Início
+          {queueMode ? '← Fila' : '← Início'}
         </button>
-        <h1 className="text-title font-semibold text-on-surface">Nova sessão</h1>
+        <h1 className="text-title font-semibold text-on-surface">{queueMode ? 'Adicionar à fila' : 'Nova sessão'}</h1>
         <div className="flex-1" />
-        <Button variant="secondary" onClick={() => inputRef.current?.click()}>Arquivo do computador</Button>
+        {!queueMode && <Button variant="secondary" onClick={() => inputRef.current?.click()}>Arquivo do computador</Button>}
         <Button variant="secondary" onClick={() => setShowLink((value) => !value)}>Colar link</Button>
-        <input
+        {!queueMode && <input
           ref={inputRef}
           type="file"
           accept={ACCEPT}
@@ -119,10 +120,10 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
             if (file) setPicked(file);
             event.target.value = '';
           }}
-        />
+        />}
       </div>
 
-      {picked && (
+      {!queueMode && picked && (
         <div className="mt-4 rounded-xl border border-line bg-surface-container p-4">
           <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
           <p className="mt-1 text-caption text-subtle">
@@ -151,11 +152,11 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
           <input
             value={url}
             onChange={(event) => setUrl(event.target.value)}
-            placeholder="https://…/filme.mp4 (link direto de MP4 ou WebM)"
+            placeholder={queueMode ? 'https://youtu.be/... ou link direto de vídeo' : 'https://…/filme.mp4 (link direto de MP4 ou WebM)'}
             aria-label="Link direto do vídeo"
             className={`${input} min-w-0 flex-1`}
           />
-          <Button type="submit" variant="primary" disabled={!url.trim()}>Começar sessão</Button>
+          <Button type="submit" variant="primary" disabled={!url.trim()}>{queueMode ? 'Adicionar à fila' : 'Começar sessão'}</Button>
         </form>
       )}
 

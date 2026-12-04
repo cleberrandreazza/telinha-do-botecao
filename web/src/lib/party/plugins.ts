@@ -32,6 +32,8 @@ export interface PluginSource {
   /** BTIH de 40 hex, quando o addon devolve um stream torrent. */
   infoHash?: string;
   fileIdx?: number;
+  /** ID de vídeo do YouTube vindo de addons Stremio. */
+  ytId?: string;
   subtitles?: PluginSubtitle[];
 }
 

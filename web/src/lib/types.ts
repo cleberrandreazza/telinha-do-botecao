@@ -125,6 +125,13 @@ export type ClientMessage =
   | { type: 'party-join'; partyId: string }
   | { type: 'party-leave'; partyId: string }
   | { type: 'party-end'; partyId: string }
+  | { type: 'party-queue-add'; partyId: string; source: PartySource; position?: 'next' | 'end' }
+  | { type: 'party-queue-remove'; partyId: string; itemId: string }
+  | { type: 'party-queue-move'; partyId: string; itemId: string; toIndex: number }
+  | { type: 'party-queue-clear'; partyId: string }
+  | { type: 'party-queue-next'; partyId: string; expectedSeq: number; position: number }
+  | { type: 'party-queue-play'; partyId: string; itemId: string; expectedSeq: number }
+  | { type: 'party-queue-ended'; partyId: string; expectedSeq: number; position: number }
   | { type: 'heartbeat' }
   | ({ type: 'peer-telemetry' } & PeerTelemetryReport)
   | ({ type: 'relay-plan' } & RelayPlanReport);

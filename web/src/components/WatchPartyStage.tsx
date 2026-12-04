@@ -5,6 +5,8 @@ import Button from './ui/Button';
 import PartyMovieDetail from './PartyMovieDetail';
 import PartyNewSession from './PartyNewSession';
 import PartyPlayer from './PartyPlayer';
+import PartyYouTubePlayer from './PartyYouTubePlayer';
+import PartyQueuePanel from './PartyQueuePanel';
 import PartySessions from './PartySessions';
 
 export interface WatchPartyActions {
@@ -15,6 +17,15 @@ export interface WatchPartyActions {
   leave: () => void;
   end: () => void;
   control: (playing: boolean, position: number) => void;
+  addQueueUrl: (url: string, position?: 'next' | 'end') => void;
+  addPlaybackToQueue: (source: PluginSource, title: string, position?: 'next' | 'end') => void;
+  removeQueueItem: (itemId: string) => void;
+  moveQueueItem: (itemId: string, toIndex: number) => void;
+  clearQueue: () => void;
+  nextQueue: () => void;
+  playQueueItem: (itemId: string) => void;
+  queueEnded: (expectedSeq: number, position: number) => void;
+  clearQueueError: () => void;
   dismissError: () => void;
   serverNow: () => number;
 }
@@ -53,6 +64,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   const { party, joined, media, parties } = snapshot;
   const [view, setView] = useState<View>({ name: 'list' });
   const [browseEpoch, setBrowseEpoch] = useState(0);
+  const [queueBrowseOpen, setQueueBrowseOpen] = useState(false);
 
   // Instalar ou remover um plugin recarrega o catálogo sem sair da sala nem reiniciar o app.
   useEffect(() => {
@@ -79,7 +91,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
         </Panel>
       );
     }
-    if (media.status !== 'ready' || !media.src) {
+    if (media.status !== 'ready' || (party.source.kind !== 'youtube' && !media.src)) {
       const searching = media.links === 0 && media.progress === 0;
       return (
         <Panel>
@@ -101,17 +113,89 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
       );
     }
     return (
-      <PartyPlayer
-        party={party}
-        src={media.src}
-        media={media}
-        myPeerId={myPeerId}
-        serverNow={actions.serverNow}
-        forceMuted={forceMuted}
-        onControl={actions.control}
-        onLeave={actions.leave}
-        onEnd={actions.end}
-      />
+      <div className="relative h-full w-full">
+        <div className="flex h-full w-full flex-col bg-background">
+          <div className="min-h-0 flex-1">
+            {party.source.kind === 'youtube' ? (
+              <PartyYouTubePlayer
+                key={party.source.videoId}
+                party={party}
+                serverNow={actions.serverNow}
+                forceMuted={forceMuted}
+                onControl={actions.control}
+                onQueueEnded={actions.queueEnded}
+                onLeave={actions.leave}
+                onEnd={actions.end}
+              />
+            ) : (
+              <PartyPlayer
+                party={party}
+                src={media.src ?? ''}
+                media={media}
+                myPeerId={myPeerId}
+                serverNow={actions.serverNow}
+                forceMuted={forceMuted}
+                onControl={actions.control}
+                onQueueEnded={actions.queueEnded}
+                onLeave={actions.leave}
+                onEnd={actions.end}
+              />
+            )}
+          </div>
+          <PartyQueuePanel
+            party={party}
+            myPeerId={myPeerId}
+            error={snapshot.queueError}
+            onAddUrl={actions.addQueueUrl}
+            onRemove={actions.removeQueueItem}
+            onMove={actions.moveQueueItem}
+            onClear={actions.clearQueue}
+            onNext={actions.nextQueue}
+            onPlayNow={actions.playQueueItem}
+            onClearError={actions.clearQueueError}
+            onBrowseAddons={() => {
+              setView({ name: 'new' });
+              setQueueBrowseOpen(true);
+            }}
+          />
+        </div>
+        {queueBrowseOpen && (
+          <div className="absolute inset-3 z-40 overflow-hidden rounded-2xl border border-line bg-background shadow-modal">
+            {view.name === 'detail' ? (
+              <PartyMovieDetail
+                plugin={view.plugin}
+                item={view.item}
+                queueMode
+                onBack={() => setView({ name: 'new' })}
+                onWatch={() => undefined}
+                onQueue={(source, title, position) => {
+                  actions.addPlaybackToQueue(source, title, position);
+                  setQueueBrowseOpen(false);
+                  setView({ name: 'list' });
+                }}
+              />
+            ) : (
+              <PartyNewSession
+                key={browseEpoch}
+                queueMode
+                onBack={() => {
+                  setQueueBrowseOpen(false);
+                  setView({ name: 'list' });
+                }}
+                onPickFile={() => undefined}
+                onPickUrl={(url) => {
+                  actions.addQueueUrl(url, 'end');
+                  setQueueBrowseOpen(false);
+                  setView({ name: 'list' });
+                }}
+                onOpenSettings={onOpenSettings}
+                onOpenItem={(plugin, item) => setView({ name: 'detail', plugin, item })}
+                error={snapshot.queueError}
+              />
+            )}
+          </div>
+        )}
+      </div>
     );
   }
 

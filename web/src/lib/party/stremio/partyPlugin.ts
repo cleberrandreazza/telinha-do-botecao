@@ -62,15 +62,17 @@ function playableSource(stream: StremioStream): PluginSource | null {
   const hls = Boolean(rawUrl && new URL(rawUrl).pathname.toLowerCase().endsWith('.m3u8'));
   const direct = Boolean(rawUrl && /\.(mp4|m4v|webm)$/i.test(new URL(rawUrl).pathname));
   const infoHash = stream.infoHash && /^[0-9a-f]{40}$/i.test(stream.infoHash) ? stream.infoHash.toLowerCase() : '';
-  if (!direct && !hls && !infoHash) return null;
+  const ytId = typeof stream.ytId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(stream.ytId.trim()) ? stream.ytId.trim() : '';
+  if (!direct && !hls && !infoHash && !ytId) return null;
   const type = hls ? 'hls' : rawUrl && /\.webm$/i.test(new URL(rawUrl).pathname) ? 'webm' : 'mp4';
   const fileIdx = typeof stream.fileIdx === 'number' && Number.isInteger(stream.fileIdx) && stream.fileIdx >= 0 ? stream.fileIdx : 0;
   const subtitles = vttSubtitles(stream.subtitles);
   return {
-    label: stream.title || stream.name || (infoHash ? 'Torrent' : type.toUpperCase()),
+    label: stream.title || stream.name || (ytId ? 'YouTube' : infoHash ? 'Torrent' : type.toUpperCase()),
     url: (direct || hls) && rawUrl ? rawUrl : '',
     type,
     ...(infoHash ? { infoHash, fileIdx } : {}),
+    ...(ytId ? { ytId } : {}),
     ...(subtitles.length ? { subtitles } : {}),
   };
 }

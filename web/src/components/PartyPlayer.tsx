@@ -45,6 +45,7 @@ interface PartyPlayerProps {
   serverNow: () => number;
   forceMuted?: boolean;
   onControl: (playing: boolean, position: number) => void;
+  onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   onEnd: () => void;
 }
@@ -58,6 +59,7 @@ export default function PartyPlayer({
   serverNow,
   forceMuted = false,
   onControl,
+  onQueueEnded,
   onLeave,
   onEnd,
 }: PartyPlayerProps) {
@@ -337,7 +339,7 @@ export default function PartyPlayer({
           onEnded={(event) => {
             if (endedSentRef.current) return;
             endedSentRef.current = true;
-            onControl(false, event.currentTarget.duration);
+            onQueueEnded(partyRef.current.seq, event.currentTarget.duration);
           }}
           onSeeked={() => {
             endedSentRef.current = false;

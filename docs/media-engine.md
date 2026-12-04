@@ -46,3 +46,33 @@ A sala não guarda usuário/senha de URL nem a configuração do addon (isso fic
 | `node --test server/party.test.mjs` | 6 passed, 0 failed |
 
 Os testes novos cobrem a classificação de IP, o opt-in local, redirecionamento, recusa de credencial, a decisão “HLS direto / MP4 pelo gateway”, a mensagem de CORS, rede e codec, e uma única tentativa de recuperação do `hls.js`.
+
+
+## Fase 2B — YouTube e fila compartilhada
+
+### YouTube
+
+- A fonte de sala usa `kind: "youtube"` e guarda somente o ID de vídeo validado (11 caracteres). Links aceitos: `youtube.com/watch?v=`, `youtu.be/`, `/shorts/`, `/embed/` e `/live/`. Link de playlist sem vídeo não é fonte de reprodução nesta etapa.
+- Cada participante cria seu próprio player pela **YouTube IFrame Player API**. O anfitrião e o servidor de sinalização não recebem nem retransmitem bytes do vídeo; o estado compartilhado contém o ID, o relógio e os comandos da sala.
+- O player do YouTube é um adaptador separado. Não usa `party_local_start`, o gateway Rust nem `hls.js`. MP4, WebM, VTT, HLS VOD e arquivo local continuam no caminho existente.
+- Os controles oficiais do YouTube permanecem visíveis. Play/pause e busca da interface do Telinha são comandos globais; eventos de play/pause e saltos identificados na barra do player oficial também são refletidos na sala. Volume continua local.
+- O autoplay pode ser bloqueado individualmente pelo navegador. Vídeos privados, removidos, com restrição regional/etária ou com incorporação desativada podem falhar para alguns participantes. Anúncios são servidos independentemente pelo YouTube e podem provocar diferenças temporárias de posição.
+
+### Fila
+
+- A fila pertence ao estado da Watch Party, não ao player. Cada item contém uma fonte validada, ID gerado pelo servidor e os dados públicos de quem adicionou.
+- Todos os participantes da sessão podem adicionar links YouTube, links HTTP(S) de mídia e fontes de addons, escolhendo **Tocar em seguida** (inserir no começo) ou **Adicionar ao final**. O atalho **Explorar addons** mantém a reprodução atual ativa e permite adicionar uma fonte resolvida do catálogo.
+- Somente o anfitrião pode reordenar, remover, limpar, pular manualmente ou usar **Tocar agora** em um item específico (o escolhido sai da fila e os demais preservam a ordem). Se o anfitrião sair da sessão, o servidor transfere essa função ao próximo participante.
+- O limite atual é 50 itens. Arquivos locais P2P não entram na fila nesta fase: enfileirá-los exige definir quem mantém o arquivo disponível e como o swarm é reanexado quando a reprodução avança.
+- Quando um vídeo termina, os participantes podem notificar o servidor. O servidor compara `expectedSeq` com a sequência atual para que eventos de fim concorrentes avancem a fila uma única vez. A próxima fonte começa em zero usando o mesmo relógio da sala.
+- Itens de fila precisam de uma URL HTTP(S) pública ou de um ID YouTube. Torrent sem link direto e destinos locais/privados são recusados pela interface e revalidados pelo caminho de reprodução de cada cliente.
+
+### Validação pendente antes de considerar a fase concluída
+
+Executar no ambiente local:
+
+- `node --test server/party.test.mjs`
+- `npm test` dentro de `web/`
+- `npm run build` dentro de `web/`
+- Teste manual com dois clientes: YouTube play/pause/seek, autoplay bloqueado em um dos clientes, adicionar URL e addon, reordenar, remover, tocar agora, próximo manual e avanço automático.
+- Teste manual com dois clientes HLS VOD após o estado já documentado na Fase 2A. O teste de dois clientes da Fase 2A não foi realizado e continua sendo uma pendência separada.

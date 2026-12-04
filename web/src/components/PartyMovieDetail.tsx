@@ -6,10 +6,12 @@ interface PartyMovieDetailProps {
   item: PluginItem;
   onBack: () => void;
   onWatch: (source: PluginSource, title: string) => void;
+  queueMode?: boolean;
+  onQueue?: (source: PluginSource, title: string, position: 'next' | 'end') => void;
 }
 
 /** Detalhe do filme: dados à esquerda, fontes que tocam aqui à direita. */
-export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: PartyMovieDetailProps) {
+export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
   const [sources, setSources] = useState<PluginSource[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
@@ -71,15 +73,36 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: Part
             ) : null}
           </div>
         </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            disabled={!chosen}
-            onClick={() => chosen && onWatch(chosen, title)}
-            className="rounded-full bg-white px-8 py-3 text-body font-bold text-black transition-transform duration-quick hover:scale-[1.03] disabled:opacity-40"
-          >
-            ▶ Assistir com a sala
-          </button>
+        <div className="flex flex-wrap gap-2">
+          {queueMode ? (
+            <>
+              <button
+                type="button"
+                disabled={!chosen}
+                onClick={() => chosen && onQueue?.(chosen, title, 'next')}
+                className="rounded-full bg-white px-6 py-3 text-body font-bold text-black transition-transform duration-quick hover:scale-[1.03] disabled:opacity-40"
+              >
+                ▶ Tocar em seguida
+              </button>
+              <button
+                type="button"
+                disabled={!chosen}
+                onClick={() => chosen && onQueue?.(chosen, title, 'end')}
+                className="rounded-full border border-line bg-surface px-6 py-3 text-body font-semibold text-on-surface transition-colors hover:bg-surface-container disabled:opacity-40"
+              >
+                + Adicionar ao final
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={!chosen}
+              onClick={() => chosen && onWatch(chosen, title)}
+              className="rounded-full bg-white px-8 py-3 text-body font-bold text-black transition-transform duration-quick hover:scale-[1.03] disabled:opacity-40"
+            >
+              ▶ Assistir com a sala
+            </button>
+          )}
         </div>
       </div>
 
