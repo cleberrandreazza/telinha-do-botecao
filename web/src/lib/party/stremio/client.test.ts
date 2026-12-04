@@ -45,6 +45,28 @@ test('manifest Stremio: resources, catálogos, config e idPrefixes', () => {
   assert.equal(idMatchesPrefixes(['tt', 'tmdb:'], 'kitsu:1'), false);
 });
 
+test('instala addon Stremio que oferece somente legendas', async () => {
+  const subtitlesOnlyManifest = {
+    id: 'community.opensubtitles',
+    version: '1.0.0',
+    name: 'OpenSubtitles V3',
+    description: 'Legendas de filmes e séries.',
+    resources: ['subtitles'],
+    types: ['movie', 'series'],
+    catalogs: [],
+    config: [],
+  };
+  const installed = await fetchManifest('https://opensubtitles.test/manifest.json', async () => ({
+    ok: true,
+    json: async () => subtitlesOnlyManifest,
+  }));
+  assert.equal(installed.kind, 'stremio');
+  if (installed.kind !== 'stremio') return;
+  assert.equal(installed.manifest.resources[0]?.name, 'subtitles');
+  assert.deepEqual(installed.manifest.catalogs, []);
+  assert.equal(createStremioPartyPlugin(installed).catalogs?.length, 0);
+});
+
 test('config entra na URL antes de manifest.json e as rotas de catálogo e meta', () => {
   const config = { language: 'pt-BR', region: 'BR' };
   const segment = encodeAddonConfig(config);
