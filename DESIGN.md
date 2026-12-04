@@ -216,3 +216,11 @@ Identidade mantida (verde esmeralda, escuro); CRT removido. Base: `web/tailwind.
 | 2026-12-04 | Escolha de fonte em painel arredondado à direita: chips por addon e por qualidade, card com qualidade, arquivo, seeders · tamanho · origem e idiomas (bandeiras viram códigos); tocar no card começa para a sala | Referência do usuário + fluxo da feature/canais |
 | 2026-12-04 | Busca de fontes sem overlay que trava a tela: esqueletos no painel, aviso de lentidão após 4 s, falhas por addon numa linha no rodapé | craft-states |
 | 2026-12-04 | Projeto de telas da watch party: canvas "Watch party — projeto de telas" | Pedido do usuário |
+| 2026-12-04 | Cabeçalho único nas telas da watch party: voltar redondo, caminho discreto e título (`PartyHeader`) | Usuário: breadcrumb antigo ruim |
+| 2026-12-04 | Destaque (sessões e lives): o item com mais gente fica no topo com zoom lento de 40 s; não se repete na lista de baixo | Pedido do usuário |
+| 2026-12-04 | Nenhuma troca de tela seca: entrada com fade + 10 px (280 ms), painel de fontes desliza, modais com escala; só opacity/transform | Pedido do usuário |
+| 2026-12-04 | Player da watch party no padrão das lives: vídeo ocupa a área, controles por cima com degradê, somem parados; botões da barra reaproveitam os das lives (`PlayerButton`) | Pedido do usuário |
+| 2026-12-04 | "Sair da sessão" na barra (todos); "Encerrar para todos" no topo, só para quem criou, com confirmação | Os dois juntos confundiam |
+| 2026-12-04 | Nova sessão: sempre 3 caixas sem descrição (arquivo, link, filmes) + botão Confirmar; arquivo e links aparecem embaixo com editar/remover; vários links com ordem (o primeiro abre, os outros vão para a fila) | Pedido do usuário |
+| 2026-12-04 | Todos os caminhos terminam na mesma confirmação (nome, capa, canal de voz, quem vê) com Cancelar e Abrir sessão | Pedido do usuário |
+| 2026-12-04 | Fila da sala: um único botão "Selecionar conteúdo" que abre em modal a mesma escolha da nova sessão (sem arquivo), com "Tocar em seguida" ou "Adicionar à fila" | Pedido do usuário; a fonte pode ser link ou addon |
