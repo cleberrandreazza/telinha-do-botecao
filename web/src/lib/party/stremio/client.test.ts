@@ -158,7 +158,7 @@ test('resposta de catálogo exige metas e aceita o objeto meta', () => {
   assert.equal(parsed.metas[0]?.id, 'tmdb:1');
 });
 
-test('addon com stream só oferece MP4 ou WebM', async () => {
+test('addon com stream oferece MP4, WebM e HLS, e descarta infoHash curto', async () => {
   const withStream = parseStremioManifest({
     ...manifest,
     resources: [...manifest.resources, 'stream'],
@@ -179,7 +179,8 @@ test('addon com stream só oferece MP4 ou WebM', async () => {
         : { meta: { id: 'tt1', type: 'movie', name: 'A', behaviorHints: { defaultVideoId: 'tt1' } } },
     }),
   );
-  assert.deepEqual(sources.map((source) => source.url), ['https://cdn.test/a.mp4']);
+  assert.deepEqual(sources.map((source) => source.url), ['https://cdn.test/a.mp4', 'https://cdn.test/a.m3u8']);
+  assert.deepEqual(sources.map((source) => source.type), ['mp4', 'hls']);
 });
 
 test('infoHash de 40 hex e legenda vtt entram na fonte', async () => {

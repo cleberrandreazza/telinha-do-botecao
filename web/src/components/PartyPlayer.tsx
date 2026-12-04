@@ -1,6 +1,18 @@
+import Hls from 'hls.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { expectedPosition, formatClock, planCorrection } from '../lib/party/partyClock';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
+import {
+  describeHlsFailure,
+  filePlaybackError,
+  HLS_LIVE_MESSAGE,
+  HLS_UNSUPPORTED_MESSAGE,
+  hlsRecovery,
+  isConsciousLocalUrl,
+  isHlsUrl,
+  vetPlaybackUrl,
+  type HlsFailure,
+} from '../lib/party/playbackSource';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
@@ -138,6 +150,121 @@ export default function PartyPlayer({
     setSubtitleIndex(-1);
   }, [src]);
 
+  // HLS entra no mesmo <video>. Play, pausa e seek continuam nos efeitos da sala.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !src) return;
+    let hls: Hls | null = null;
+    let stopped = false;
+    let recoveries = 0;
+    let triedNative = false;
+    let triedHls = false;
+    let mode: 'file' | 'native-hls' | 'hlsjs' = 'file';
+    const allowLocal = isConsciousLocalUrl(src);
+    const blocked = { message: '' };
+
+    const destroyHls = () => {
+      if (!hls) return;
+      hls.destroy();
+      hls = null;
+    };
+    const fail = (message: string) => {
+      if (!stopped) setPlayError(message);
+    };
+    const failureOf = (type: string): HlsFailure => {
+      if (type === Hls.ErrorTypes.NETWORK_ERROR) return 'network';
+      if (type === Hls.ErrorTypes.MEDIA_ERROR) return 'media';
+      if (type === Hls.ErrorTypes.MUX_ERROR) return 'mux';
+      return 'other';
+    };
+    const playFile = (nativeHls: boolean) => {
+      destroyHls();
+      mode = nativeHls ? 'native-hls' : 'file';
+      if (nativeHls) triedNative = true;
+      video.src = src;
+    };
+    const playHlsJs = () => {
+      destroyHls();
+      if (!Hls.isSupported()) {
+        if (video.canPlayType('application/vnd.apple.mpegurl')) playFile(true);
+        else fail(HLS_UNSUPPORTED_MESSAGE);
+        return;
+      }
+      mode = 'hlsjs';
+      triedHls = true;
+      video.removeAttribute('src');
+      const instance = new Hls({
+        enableWorker: false,
+        lowLatencyMode: false,
+        xhrSetup: (xhr, requestUrl) => {
+          xhr.withCredentials = false;
+          const verdict = vetPlaybackUrl(requestUrl, allowLocal);
+          if (!verdict.ok) {
+            blocked.message = verdict.message;
+            throw new Error(verdict.message);
+          }
+        },
+      });
+      hls = instance;
+      instance.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal || stopped) return;
+        if (blocked.message) {
+          destroyHls();
+          fail(blocked.message);
+          return;
+        }
+        const failure = failureOf(data.type);
+        const step = hlsRecovery(failure, recoveries);
+        if (step === 'retry-network') {
+          recoveries += 1;
+          instance.startLoad();
+          return;
+        }
+        if (step === 'retry-media') {
+          recoveries += 1;
+          instance.recoverMediaError();
+          return;
+        }
+        destroyHls();
+        if (!triedNative && video.canPlayType('application/vnd.apple.mpegurl')) {
+          playFile(true);
+          return;
+        }
+        fail(describeHlsFailure(failure, data.response?.code));
+      });
+      instance.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
+        if (!data.details.live || stopped) return;
+        destroyHls();
+        fail(HLS_LIVE_MESSAGE);
+      });
+      instance.attachMedia(video);
+      instance.loadSource(src);
+    };
+    const onVideoError = () => {
+      if (stopped) return;
+      if (mode === 'native-hls' && !triedHls && Hls.isSupported()) {
+        playHlsJs();
+        return;
+      }
+      if (mode === 'hlsjs') return;
+      fail(filePlaybackError(video.error?.code));
+    };
+
+    setPlayError(null);
+    endedSentRef.current = false;
+    video.addEventListener('error', onVideoError);
+    if (!isHlsUrl(src)) playFile(false);
+    else playHlsJs();
+
+    return () => {
+      stopped = true;
+      video.removeEventListener('error', onVideoError);
+      destroyHls();
+      video.removeAttribute('src');
+      video.load();
+    };
+  }, [src]);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -196,8 +323,7 @@ export default function PartyPlayer({
       <div className="relative min-h-0 flex-1">
         <video
           ref={videoRef}
-          src={src}
-          crossOrigin={src.startsWith('http://127.0.0.1:') ? 'anonymous' : undefined}
+          crossOrigin={isHlsUrl(src) || src.startsWith('http://127.0.0.1:') ? 'anonymous' : undefined}
           playsInline
           className="h-full w-full cursor-pointer bg-black object-contain"
           onClick={togglePlay}
@@ -215,14 +341,6 @@ export default function PartyPlayer({
           }}
           onSeeked={() => {
             endedSentRef.current = false;
-          }}
-          onError={(event) => {
-            const code = event.currentTarget.error?.code;
-            setPlayError(
-              code === 4
-                ? 'Este formato não toca aqui. Prefira MP4 (H.264/AAC) ou WebM.'
-                : 'Não consegui carregar o vídeo.',
-            );
           }}
         >
           {media.subtitles.map((track, index) => (

@@ -3,6 +3,7 @@ import type { ServerMessage } from '../types';
 import { isTauriDesktop } from '../utils';
 import { estimateServerOffset } from './partyClock';
 import { partyLocalClear, partyLocalStart, partyLocalStop } from './partyLocal';
+import { isConsciousLocalUrl, planStreamOpen, vetPlaybackUrl } from './playbackSource';
 import type { PluginSource } from './plugins';
 import {
   EMPTY_PARTY_MEDIA,
@@ -45,6 +46,8 @@ export class PartyController {
   private preparing = 0;
   /** Invalida um openStream que ainda não voltou (sair do player ou da sala). */
   private playbackGen = 0;
+  /** A pessoa que apertou play escolheu um IP local de propósito. Convidados ficam em false. */
+  private localOptIn = false;
 
   constructor(signal: SignalingClient, getMyPeerId: () => string) {
     this.signal = signal;
@@ -76,6 +79,7 @@ export class PartyController {
 
   /** O anfitrião escolheu um arquivo: calcula o manifesto, passa a servir e abre a party. */
   async startFile(file: File): Promise<void> {
+    this.localOptIn = false;
     const token = ++this.preparing;
     this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'preparing' });
     try {
@@ -112,6 +116,12 @@ export class PartyController {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: 'Esse link não parece válido.' });
       return;
     }
+    const pasted = vetPlaybackUrl(parsed.toString(), true);
+    if (!pasted.ok) {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: pasted.message });
+      return;
+    }
+    this.localOptIn = false;
     this.awaitingOwnStart = true;
     const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
     this.signal.send({
@@ -143,10 +153,21 @@ export class PartyController {
         url = '';
       }
     }
+    if (url) {
+      const preview = planStreamOpen(url, isTauriDesktop(), isConsciousLocalUrl(url));
+      if (preview.action === 'error') {
+        if (!infoHash) {
+          this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: preview.message });
+          return;
+        }
+        url = '';
+      }
+    }
     if (!url && !infoHash) {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: 'Esse link não parece válido.' });
       return;
     }
+    this.localOptIn = isConsciousLocalUrl(url);
     this.awaitingOwnStart = true;
     const stream: StreamSource = {
       kind: 'stream',
@@ -278,6 +299,8 @@ export class PartyController {
   /** Cada desktop abre o próprio servidor local. A web toca o link direto, se houver. */
   private openStream(source: StreamSource) {
     const gen = ++this.playbackGen;
+    const allowLocal = this.localOptIn;
+    this.localOptIn = false;
     if (!source.url) {
       this.setMedia({
         ...EMPTY_PARTY_MEDIA,
@@ -286,12 +309,17 @@ export class PartyController {
       });
       return;
     }
-    if (!isTauriDesktop()) {
+    const plan = planStreamOpen(source.url, isTauriDesktop(), allowLocal);
+    if (plan.action === 'error') {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: plan.message });
+      return;
+    }
+    if (plan.action === 'direct') {
       this.setMedia({
         ...EMPTY_PARTY_MEDIA,
         status: 'ready',
         progress: 100,
-        src: source.url,
+        src: plan.src,
         subtitles: source.subtitles,
       });
       return;
@@ -302,6 +330,7 @@ export class PartyController {
       infoHash: source.infoHash,
       fileIdx: source.fileIdx,
       subtitles: source.subtitles,
+      allowLocal: plan.allowLocal,
     })
       .then((started) => {
         if (gen !== this.playbackGen) {

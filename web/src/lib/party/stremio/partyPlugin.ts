@@ -59,15 +59,16 @@ function vttSubtitles(list: StremioSubtitle[] | undefined): NonNullable<PluginSo
 
 function playableSource(stream: StremioStream): PluginSource | null {
   const rawUrl = stream.url ? httpUrl(stream.url) : null;
+  const hls = Boolean(rawUrl && new URL(rawUrl).pathname.toLowerCase().endsWith('.m3u8'));
   const direct = Boolean(rawUrl && /\.(mp4|m4v|webm)$/i.test(new URL(rawUrl).pathname));
   const infoHash = stream.infoHash && /^[0-9a-f]{40}$/i.test(stream.infoHash) ? stream.infoHash.toLowerCase() : '';
-  if (!direct && !infoHash) return null;
-  const type = rawUrl && /\.webm$/i.test(new URL(rawUrl).pathname) ? 'webm' : 'mp4';
+  if (!direct && !hls && !infoHash) return null;
+  const type = hls ? 'hls' : rawUrl && /\.webm$/i.test(new URL(rawUrl).pathname) ? 'webm' : 'mp4';
   const fileIdx = typeof stream.fileIdx === 'number' && Number.isInteger(stream.fileIdx) && stream.fileIdx >= 0 ? stream.fileIdx : 0;
   const subtitles = vttSubtitles(stream.subtitles);
   return {
     label: stream.title || stream.name || (infoHash ? 'Torrent' : type.toUpperCase()),
-    url: direct && rawUrl ? rawUrl : '',
+    url: (direct || hls) && rawUrl ? rawUrl : '',
     type,
     ...(infoHash ? { infoHash, fileIdx } : {}),
     ...(subtitles.length ? { subtitles } : {}),
@@ -133,7 +134,7 @@ export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlug
       }
       const streams = await fetchAddonStreams(base(), ref.type, videoId, fetchFn);
       const playable = streams.streams.map(playableSource).filter((source): source is PluginSource => source !== null);
-      if (!playable.length) throw new Error('Nenhuma fonte em MP4, WebM ou infoHash nesse addon.');
+      if (!playable.length) throw new Error('Nenhuma fonte em MP4, WebM, HLS ou infoHash nesse addon.');
       return withAddonSubtitles(ref.type, videoId, playable, fetchFn);
     },
   };

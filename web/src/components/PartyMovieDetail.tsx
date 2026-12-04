@@ -103,7 +103,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch }: Part
             </li>
           ))}
         </ul>
-        <p className="mt-3 text-caption text-subtle">MP4, WebM ou infoHash, com legenda .vtt quando o addon manda. No app desktop o vídeo toca neste computador.</p>
+        <p className="mt-3 text-caption text-subtle">MP4, WebM, HLS ou infoHash, com legenda .vtt quando o addon manda. No app desktop o arquivo único toca neste computador; HLS abre direto no player.</p>
       </aside>
     </div>
   );

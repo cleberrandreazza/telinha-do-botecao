@@ -7,6 +7,8 @@ export interface PartyLocalStartRequest {
   infoHash?: string;
   fileIdx?: number;
   subtitles?: PartySubtitle[];
+  /** IP de loopback ou rede privada escolhido por quem abriu a fonte. */
+  allowLocal?: boolean;
 }
 
 export interface PartyLocalStarted {

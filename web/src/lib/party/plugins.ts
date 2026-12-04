@@ -28,7 +28,7 @@ export interface PluginSubtitle {
 export interface PluginSource {
   label: string;
   url: string;
-  type: 'mp4' | 'webm';
+  type: 'mp4' | 'webm' | 'hls';
   /** BTIH de 40 hex, quando o addon devolve um stream torrent. */
   infoHash?: string;
   fileIdx?: number;
