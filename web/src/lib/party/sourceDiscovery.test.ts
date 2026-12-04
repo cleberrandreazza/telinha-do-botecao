@@ -38,8 +38,8 @@ const primary: PartyPlugin = {
 };
 
 test('descobre fontes em outros addons e ignora addons apenas de catálogo', async () => {
-  const streamAddon = addon('streamer', 'Streamer', ['stream']);
-  const catalogOnly = addon('catalog', 'Catalog', ['catalog']);
+  const streamAddon = addon('streamer', 'Streamer', [{ name: 'stream' }]);
+  const catalogOnly = addon('catalog', 'Catalog', [{ name: 'catalog' }]);
   const result = await discoverPlaybackSources(primary, item, [streamAddon, catalogOnly], async (url) => ({
     ok: true,
     json: async () => url.includes('/stream/')
@@ -55,8 +55,8 @@ test('descobre fontes em outros addons e ignora addons apenas de catálogo', asy
 
 test('deduplica a mesma URL retornada por addons diferentes e preserva os provedores', async () => {
   const addons = [
-    addon('streamer-a', 'Streamer A', ['stream']),
-    addon('streamer-b', 'Streamer B', ['stream']),
+    addon('streamer-a', 'Streamer A', [{ name: 'stream' }]),
+    addon('streamer-b', 'Streamer B', [{ name: 'stream' }]),
   ];
   const result = await discoverPlaybackSources(primary, item, addons, async () => ({
     ok: true,
@@ -68,7 +68,7 @@ test('deduplica a mesma URL retornada por addons diferentes e preserva os proved
 });
 
 test('não anuncia torrent infoHash-only como fonte reproduzível', async () => {
-  const streamAddon = addon('torrent-only', 'Torrent only', ['stream']);
+  const streamAddon = addon('torrent-only', 'Torrent only', [{ name: 'stream' }]);
   const result = await discoverPlaybackSources(primary, item, [streamAddon], async () => ({
     ok: true,
     json: async () => ({ streams: [{ infoHash: 'ab'.repeat(20), title: 'Torrent' }] }),
@@ -79,8 +79,8 @@ test('não anuncia torrent infoHash-only como fonte reproduzível', async () => 
 });
 
 test('mostra falha isolada de um addon sem impedir fontes dos demais', async () => {
-  const failing = addon('offline', 'Offline', ['stream']);
-  const working = addon('working', 'Working', ['stream']);
+  const failing = addon('offline', 'Offline', [{ name: 'stream' }]);
+  const working = addon('working', 'Working', [{ name: 'stream' }]);
   const result = await discoverPlaybackSources(primary, item, [failing, working], async (url) => ({
     ok: !url.includes('offline.test'),
     json: async () => ({ streams: [{ url: 'https://cdn.test/movie.mp4', title: '1080p' }] }),
