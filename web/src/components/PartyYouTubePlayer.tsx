@@ -20,7 +20,7 @@ import {
 import Button from './ui/Button';
 import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
 import Icon from './ui/Icon';
-import IconButton from './ui/IconButton';
+import { PlayerButton } from './StreamControls';
 
 interface YouTubePlayerApi {
   playVideo(): void;
@@ -741,10 +741,10 @@ export default function PartyYouTubePlayer({
       </div>
 
       <div className="flex shrink-0 items-center gap-3 border-t border-line bg-surface/95 px-3 py-2">
-        <IconButton
+        <PlayerButton
           icon={party.playing ? 'pause' : 'play_arrow'}
           label={party.playing ? 'Pausar para todos' : 'Tocar para todos'}
-          variant="surface"
+          large
           onClick={togglePlay}
         />
         {live && !liveSynced && (
@@ -795,7 +795,7 @@ export default function PartyYouTubePlayer({
             )}
           </div>
         )}
-        <IconButton
+        <PlayerButton
           icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
           label={forceMuted ? 'O som da sala está desligado' : effectiveMuted ? 'Ligar o som' : 'Silenciar'}
           variant="ghost"
@@ -819,7 +819,7 @@ export default function PartyYouTubePlayer({
           className="w-20 shrink-0 accent-primary"
         />
         <div className="relative shrink-0">
-          <IconButton
+          <PlayerButton
             icon="tune"
             label="Ajustes do vídeo"
             variant={settingsOpen ? 'surface' : 'ghost'}
@@ -923,7 +923,7 @@ export default function PartyYouTubePlayer({
             </div>
           )}
         </div>
-        <IconButton
+        <PlayerButton
           icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
           label={fullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
           variant="ghost"

@@ -416,3 +416,30 @@ function ControlButton({
     </HoverHint>
   );
 }
+
+/**
+ * Botão da barra do player no padrão das lives (redondo, branco, sem fundo).
+ * Aceita as mesmas props do IconButton para trocar um pelo outro sem mexer na chamada.
+ */
+export function PlayerButton({ icon, label, variant, onClick, disabled, large, className: _className }: {
+  icon: string;
+  label: string;
+  variant?: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  large?: boolean;
+  size?: string;
+  className?: string;
+}) {
+  return (
+    <ControlButton
+      icon={icon}
+      title={label}
+      ariaLabel={label}
+      onClick={() => onClick?.()}
+      active={variant === 'active'}
+      disabled={disabled}
+      large={large}
+    />
+  );
+}

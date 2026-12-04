@@ -24,7 +24,7 @@ import {
 import Button from './ui/Button';
 import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
 import Icon from './ui/Icon';
-import IconButton from './ui/IconButton';
+import { PlayerButton } from './StreamControls';
 import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
 
@@ -791,10 +791,10 @@ export default function PartyPlayer({
         }`}
       >
         {playbackReady ? (
-          <IconButton
+          <PlayerButton
             icon={party.playing ? 'pause' : 'play_arrow'}
             label={party.playing ? 'Pausar para todos' : 'Tocar para todos'}
-            variant="surface"
+            large
             onClick={togglePlay}
           />
         ) : (
@@ -802,9 +802,9 @@ export default function PartyPlayer({
             type="button"
             disabled
             aria-label="Carregando o vídeo"
-            className="inline-flex h-9 w-9 shrink-0 cursor-not-allowed items-center justify-center rounded-lg bg-surface-container-high text-on-surface"
+            className="inline-flex h-10 w-10 shrink-0 cursor-not-allowed items-center justify-center rounded-full text-white/90"
           >
-            <Icon name="progress_activity" size={18} className="animate-spin" />
+            <Icon name="progress_activity" size={22} className="animate-spin" />
           </button>
         )}
         <span className="w-24 shrink-0 text-center text-xs tabular-nums text-white/70">
@@ -865,7 +865,7 @@ export default function PartyPlayer({
         )}
         {true && (
           <div className="relative shrink-0">
-            <IconButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => { setSubtitlesOpen(false); setAudioOpen(false); setSettingsOpen((open) => !open); }} />
+            <PlayerButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => { setSubtitlesOpen(false); setAudioOpen(false); setSettingsOpen((open) => !open); }} />
             {settingsOpen && (
               <div className="absolute bottom-12 right-0 z-30 grid min-w-56 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
                 {hlsSubtitleTracks.length === 0 && qualityLevels.length <= 1 && (
@@ -915,21 +915,21 @@ export default function PartyPlayer({
           )}
         </div>
         {onOpenEpisodes && (
-          <IconButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />
+          <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />
         )}
         {onOpenSources && (
-          <IconButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />
+          <PlayerButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />
         )}
         {onNext && (
-          <IconButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />
+          <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />
         )}
-        <IconButton
+        <PlayerButton
           icon={fit.icon}
           label={`Enquadramento: ${fit.label}`}
           variant="ghost"
           onClick={() => setFitIndex((index) => (index + 1) % VIDEO_FITS.length)}
         />
-        <IconButton
+        <PlayerButton
           icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
           label={effectiveMuted ? 'Ligar o som (só para você)' : 'Silenciar (só para você)'}
           variant="ghost"
@@ -951,7 +951,7 @@ export default function PartyPlayer({
           style={{ background: volumeSliderTrackStyle(effectiveMuted ? 0 : volume, STREAM_VIEWER_GAIN_MAX) }}
           className="h-1 w-24 shrink-0 cursor-pointer appearance-none rounded-full"
         />
-        <IconButton
+        <PlayerButton
           icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
           label={fullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
           variant="ghost"
