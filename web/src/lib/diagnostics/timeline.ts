@@ -32,7 +32,9 @@ export class SessionTimeline {
   readonly sessionStartedAt: number;
   private sequence = 0;
   private viewerCount = 0;
-  private readonly events: TimelineEvent[] = [];
+  private events: TimelineEvent[] = [];
+  /** Sem painel de diagnóstico aberto, nenhum evento é guardado. */
+  private recording = false;
   private readonly onceKeys = new Set<string>();
   private readonly now: () => number;
 
@@ -47,6 +49,17 @@ export class SessionTimeline {
 
   snapshot(): TimelineEvent[] {
     return this.events.slice();
+  }
+
+  /** Liga ou desliga a gravação. Nos dois sentidos o que havia é apagado. */
+  setRecording(recording: boolean) {
+    this.recording = recording;
+    this.events = [];
+  }
+
+  /** Atualiza a contagem sem registrar evento (ponto de partida de uma gravação nova). */
+  setViewerCountSilently(count: number) {
+    this.viewerCount = count;
   }
 
   setViewerCount(count: number) {
@@ -112,6 +125,7 @@ export class SessionTimeline {
 
   private push(type: TimelineEventType, connectionId: string | null) {
     this.sequence += 1;
+    if (!this.recording) return;
     this.events.push({
       timestamp: this.now(),
       sequence: this.sequence,

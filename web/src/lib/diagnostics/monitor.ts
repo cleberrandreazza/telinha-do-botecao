@@ -63,9 +63,14 @@ function newId(): string {
   return `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** Amostras que ficam sempre em memória: o classificador e o gráfico do painel usam só esta janela. */
+export const LIVE_WINDOW = CHART_LIMIT;
+
 /**
  * Uma coleta de getStats por conexão e por ciclo.
  * O painel e o ABR leem o resultado; não disparam outra consulta.
+ * Sem gravação, só a janela curta (`LIVE_WINDOW`) fica em memória. O histórico de exportação
+ * (amostras, reprodução, eventos e diagnósticos) existe só entre `startRecording` e `stopRecording`.
  */
 export class ConnectionMonitor {
   readonly connectionId: string;
@@ -78,6 +83,10 @@ export class ConnectionMonitor {
   private inFlight = false;
   private stopped = false;
   private generation = 0;
+  private live: MetricSample[] = [];
+  private livePlayback: PlaybackSample[] = [];
+  private recording = false;
+  private recordingStartedAt: number | null = null;
   private history: MetricSample[] = [];
   private playbackHistory: PlaybackSample[] = [];
   private events: DiagEvent[] = [];
@@ -136,6 +145,10 @@ export class ConnectionMonitor {
     this.listeners.clear();
     this.anyListeners.clear();
     this.onSample = undefined;
+    this.recording = false;
+    this.recordingStartedAt = null;
+    this.live = [];
+    this.livePlayback = [];
     this.history = [];
     this.playbackHistory = [];
     this.events = [];
@@ -150,6 +163,32 @@ export class ConnectionMonitor {
 
   get isStopped() {
     return this.stopped;
+  }
+
+  get isRecording() {
+    return this.recording;
+  }
+
+  /** Começa um histórico novo para exportação. O que havia antes não existe mais. */
+  startRecording() {
+    if (this.stopped) return;
+    this.clearRecording();
+    this.recording = true;
+    this.recordingStartedAt = this.now();
+  }
+
+  /** Para a gravação e apaga o histórico. A janela curta continua para o ABR e o painel. */
+  stopRecording() {
+    this.recording = false;
+    this.recordingStartedAt = null;
+    this.clearRecording();
+  }
+
+  private clearRecording() {
+    this.history = [];
+    this.playbackHistory = [];
+    this.events = [];
+    this.diagnoses = [];
   }
 
   markConnected() {
@@ -179,9 +218,13 @@ export class ConnectionMonitor {
   pushPlayback(sample: PlaybackSample): boolean {
     if (this.stopped) return false;
     this.lastPlayback = sample;
-    this.playbackHistory.push(sample);
-    if (this.playbackHistory.length > HISTORY_LIMIT) this.playbackHistory.shift();
-    const latest = this.history[this.history.length - 1];
+    this.livePlayback.push(sample);
+    if (this.livePlayback.length > LIVE_WINDOW) this.livePlayback.shift();
+    if (this.recording) {
+      this.playbackHistory.push(sample);
+      if (this.playbackHistory.length > HISTORY_LIMIT) this.playbackHistory.shift();
+    }
+    const latest = this.live[this.live.length - 1];
     if (latest && Math.abs(latest.timestamp - sample.timestamp) <= 2000) {
       latest.playback = sample;
       this.reclassify();
@@ -192,9 +235,9 @@ export class ConnectionMonitor {
 
   pushAudioPlayback(report: AudioPlaybackReport): boolean {
     if (this.stopped) return false;
-    const previous = this.history[this.history.length - 1]?.audio ?? null;
+    const previous = this.live[this.live.length - 1]?.audio ?? null;
     this.playbackAudio = report;
-    const latest = this.history[this.history.length - 1];
+    const latest = this.live[this.live.length - 1];
     if (latest?.audio) {
       latest.audio = {
         ...latest.audio,
@@ -224,14 +267,20 @@ export class ConnectionMonitor {
     this.emit();
   }
 
+  /** Histórico gravado (vazio sem painel de diagnóstico aberto). */
   getHistory(): MetricSample[] {
     return this.history.slice();
   }
 
+  /** Janela curta sempre em memória, no máximo `LIVE_WINDOW` amostras. */
+  getLiveWindow(): MetricSample[] {
+    return this.live.slice();
+  }
+
   getSnapshot(): DiagnosticsSnapshot | null {
-    const sample = this.history[this.history.length - 1];
+    const sample = this.live[this.live.length - 1];
     if (!sample && !this.lastPlayback) return null;
-    const diagnosis = this.lastDiagnosis ?? (sample ? classifyDiagnosis(this.history) : {
+    const diagnosis = this.lastDiagnosis ?? (sample ? classifyDiagnosis(this.live) : {
       category: 'NENHUMA' as const,
       state: 'INDETERMINADO' as const,
       confidence: 'baixo' as const,
@@ -273,13 +322,13 @@ export class ConnectionMonitor {
     };
     return {
       sessionId: this.sessionId,
-      collectedFrom: this.monitorStartedAt ?? this.constructedAt,
+      collectedFrom: this.recordingStartedAt ?? this.monitorStartedAt ?? this.constructedAt,
       streamConfig: this.streamConfig,
       adaptiveState: this.adaptiveState,
       sample: { ...baseSample, playback: baseSample.playback ?? this.lastPlayback },
       diagnosis,
       audioDiagnosis: this.lastAudio,
-      chart: buildChart(this.history.slice(-CHART_LIMIT), this.playbackHistory.slice(-CHART_LIMIT)),
+      chart: buildChart(this.live.slice(-CHART_LIMIT), this.livePlayback.slice(-CHART_LIMIT)),
       recentEvents: this.events.slice(-8).reverse(),
     };
   }
@@ -293,7 +342,7 @@ export class ConnectionMonitor {
       : timeline.filter((event) => event.connectionId === null || event.connectionId === this.connectionId);
     return buildReport({
       sessionId: this.sessionId,
-      collectedFrom: this.monitorStartedAt ?? this.constructedAt,
+      collectedFrom: this.recordingStartedAt ?? this.monitorStartedAt ?? this.constructedAt,
       sessionStartedAt: session?.sessionStartedAt ?? null,
       connectionCreatedAt: this.connectionCreatedAt,
       monitorStartedAt: this.monitorStartedAt,
@@ -336,7 +385,7 @@ export class ConnectionMonitor {
         playback: this.lastPlayback,
       });
       if (this.stopped || generation !== this.generation) return;
-      const previousAudio = this.history[this.history.length - 1]?.audio ?? null;
+      const previousAudio = this.live[this.live.length - 1]?.audio ?? null;
       built.sample.audio = attachAudio({
         role: this.role,
         rtp: built.sample.audioRtp,
@@ -351,9 +400,13 @@ export class ConnectionMonitor {
         this.firstSampleAt = built.sample.timestamp;
         this.onFirstSample?.(this.connectionId);
       }
-      const previous = this.history[this.history.length - 1] ?? null;
-      this.history.push(built.sample);
-      if (this.history.length > HISTORY_LIMIT) this.history.shift();
+      const previous = this.live[this.live.length - 1] ?? null;
+      this.live.push(built.sample);
+      if (this.live.length > LIVE_WINDOW) this.live.shift();
+      if (this.recording) {
+        this.history.push(built.sample);
+        if (this.history.length > HISTORY_LIMIT) this.history.shift();
+      }
       this.consumeEvents(previous, built.sample);
       this.reclassify();
       this.emit();
@@ -385,15 +438,18 @@ export class ConnectionMonitor {
   }
 
   private reclassify() {
-    if (!this.history.length) return;
-    const diagnosis = classifyDiagnosis(this.history);
+    if (!this.live.length) return;
+    const diagnosis = classifyDiagnosis(this.live);
     const changed = !this.lastDiagnosis
       || this.lastDiagnosis.state !== diagnosis.state
       || this.lastDiagnosis.category !== diagnosis.category;
     this.lastDiagnosis = diagnosis;
-    this.diagnoses.push(diagnosis);
-    if (this.diagnoses.length > DIAGNOSIS_LIMIT) this.diagnoses.shift();
-    if (changed && this.history.length >= 3) {
+    // Só a mudança entra no histórico: um diagnóstico por segundo repetia o mesmo estado.
+    if (this.recording && (changed || !this.diagnoses.length)) {
+      this.diagnoses.push(diagnosis);
+      if (this.diagnoses.length > DIAGNOSIS_LIMIT) this.diagnoses.shift();
+    }
+    if (changed && this.live.length >= 3) {
       this.pushEvent({
         timestamp: diagnosis.timestamp,
         connectionId: this.connectionId,
@@ -416,6 +472,7 @@ export class ConnectionMonitor {
   }
 
   private pushEvent(event: DiagEvent) {
+    if (!this.recording) return;
     this.events.push(event);
     if (this.events.length > EVENT_LIMIT) this.events.shift();
   }

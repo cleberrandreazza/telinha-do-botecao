@@ -8,6 +8,7 @@ import {
   uniqueIceCandidates,
 } from './icePolicy';
 import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIceStall';
+import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './diagnostics/recording';
 import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
 import { logSinal, readSinal, stampSinal } from './sinalTrace';
 import { SignalingClient } from './signaling';
@@ -271,8 +272,12 @@ export class WebRTCManager {
   private abrControllers = new Map<string, AdaptiveBitrateController>();
   /** Monitores de diagnóstico por `papel:peerId`. */
   private monitors = new Map<string, ConnectionMonitor>();
-  /** Relatório final das conexões de envio que já fecharam. Até 10, da mais antiga à mais nova. */
+  /**
+   * Relatório final das conexões de envio que fecharam com o diagnóstico aberto.
+   * Até 10, da mais antiga à mais nova. Fechar o diagnóstico apaga a lista.
+   */
   private closedSenders: ClosedSenderConnection[] = [];
+  private stopRecordingListener: (() => void) | null = null;
   private readonly sessionId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `s_${Date.now().toString(36)}`;
@@ -327,6 +332,8 @@ export class WebRTCManager {
     this.onStream = onStream;
     this.onStreamEnd = onStreamEnd;
     this.timeline = new SessionTimeline(now);
+    this.applyDiagnosticsRecording(isDiagnosticsRecording());
+    this.stopRecordingListener = onDiagnosticsRecordingChange((recording) => this.applyDiagnosticsRecording(recording));
     this.chatFileBridge = new ChatFileBridge(signal);
     this.roomComms = new RoomCommsManager(signal);
   }
@@ -1001,8 +1008,25 @@ export class WebRTCManager {
       this.closePeer(peerId);
     }
     this.diagnosticsListeners.clear();
+    this.stopRecordingListener?.();
+    this.stopRecordingListener = null;
+    this.applyDiagnosticsRecording(false);
     this.chatFileBridge.destroy();
     this.roomComms.destroy();
+  }
+
+  /**
+   * Abrir o painel de diagnóstico começa um histórico novo; fechar apaga tudo o que foi gravado.
+   * A coleta leve dos monitores (ABR, imagem travada) continua nos dois casos.
+   */
+  private applyDiagnosticsRecording(recording: boolean) {
+    this.closedSenders = [];
+    this.timeline.setRecording(recording);
+    if (recording) this.timeline.setViewerCountSilently(this.activeViewerCount());
+    for (const monitor of this.monitors.values()) {
+      if (recording) monitor.startRecording();
+      else monitor.stopRecording();
+    }
   }
 
   // ── Handlers de sinalização ──
@@ -1900,6 +1924,7 @@ export class WebRTCManager {
         })(),
       }),
     });
+    if (isDiagnosticsRecording()) monitor.startRecording();
     if (role === 'sender') {
       for (const event of this.pendingAudioEvents) {
         monitor.recordEvent({ category: 'ÁUDIO', severity: event.severity, message: event.message, data: event.data });
@@ -2546,7 +2571,7 @@ export class WebRTCManager {
     const pc = this.connections.get(key);
     this.connections.delete(key);
     if (monitor) {
-      const archived = monitor.role === 'sender' ? monitor.exportReport() : null;
+      const archived = monitor.role === 'sender' && monitor.isRecording ? monitor.exportReport() : null;
       const closedAt = archived ? this.timeline.clock() : null;
       this.encoderProbes.delete(monitor.connectionId);
       monitor.stop();

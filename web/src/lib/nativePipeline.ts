@@ -1,5 +1,6 @@
 import { diffCounter, perSecond } from './diagnostics/math.ts';
 import { HISTORY_LIMIT } from './diagnostics/types.ts';
+import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './diagnostics/recording.ts';
 
 /** Contadores da captura do app. Fora do desktop, ou antes da sessão, fica null. */
 
@@ -78,6 +79,11 @@ let sessionOpen = false;
 /** Um único snapshot anterior da sessão. Não há cópia por conexão. */
 let previousRead: (NativeCaptureRead & { repeatedFrames: number | null }) | null = null;
 let series: NativePipelineDelta[] = [];
+
+// A série só é guardada com o painel de diagnóstico aberto; abrir ou fechar apaga o que havia.
+onDiagnosticsRecordingChange(() => {
+  series = [];
+});
 
 /**
  * Com espectador, só repete depois de 2 períodos: um atraso normal de chegada
@@ -174,8 +180,10 @@ export function recordNativeCaptureStats(stats: NativeCaptureRead): void {
     ackWaitMs: finiteNumber(stats.ackWaitMs),
     drawMs: finiteNumber(current.drawMs),
   };
-  series.push(point);
-  if (series.length > HISTORY_LIMIT) series.shift();
+  if (isDiagnosticsRecording()) {
+    series.push(point);
+    if (series.length > HISTORY_LIMIT) series.shift();
+  }
   if (readAtMs !== null) {
     previousRead = {
       readAtMs,

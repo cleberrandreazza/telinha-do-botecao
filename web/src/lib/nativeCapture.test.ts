@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { frameAckBytes, readRgbaFrame, streamConfigForShare, targetHeightForQuality } from './nativeCapture.ts';
 import { HISTORY_LIMIT } from './diagnostics/types.ts';
+import { acquireDiagnosticsRecording } from './diagnostics/recording.ts';
 import {
   bindNativeRepeat,
   closeNativePipeline,
@@ -97,6 +98,7 @@ function captureRead(partial: Partial<NativeCaptureRead> = {}): NativeCaptureRea
 
 test('a série da sessão normaliza pelo horário da leitura no Rust', () => {
   assert.equal(readNativePipelineDelta(), null);
+  const release = acquireDiagnosticsRecording();
   openNativePipeline(7);
   try {
   assert.deepEqual(readNativePipelineDelta(), []);
@@ -139,6 +141,7 @@ test('a série da sessão normaliza pelo horário da leitura no Rust', () => {
   }
   assert.equal(readNativePipelineDelta()?.length, HISTORY_LIMIT);
   } finally {
+    release();
     closeNativePipeline(7);
   }
   assert.equal(readNativePipelineDelta(), null);
@@ -182,4 +185,21 @@ test('a captura nativa entra no preset de vídeo e no áudio do sistema', () => 
     audio: true,
     audioMode: 'system',
   });
+});
+
+test('a série da captura só é guardada com o diagnóstico aberto e some ao fechar', () => {
+  openNativePipeline(42);
+  try {
+    recordNativeCaptureStats(captureRead({ readAtMs: 1_000, sent: 10, arrived: 12 }));
+    recordNativeCaptureStats(captureRead({ readAtMs: 2_000, sent: 40, arrived: 42 }));
+    assert.deepEqual(readNativePipelineDelta(), []);
+    const release = acquireDiagnosticsRecording();
+    recordNativeCaptureStats(captureRead({ readAtMs: 3_000, sent: 70, arrived: 72 }));
+    assert.equal(readNativePipelineDelta()?.length, 1);
+    assert.equal(readNativePipelineDelta()?.[0].perSecond.sent, 30);
+    release();
+    assert.deepEqual(readNativePipelineDelta(), []);
+  } finally {
+    closeNativePipeline(42);
+  }
 });

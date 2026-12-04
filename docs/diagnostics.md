@@ -2,19 +2,22 @@
 
 O monitoramento mede a transmissão **na extremidade em que o navegador está**. Quem assiste não recebe as estatísticas outbound de quem compartilha, e o contrário também não. Os dois relatórios JSON é que permitem comparar os lados.
 
-Não há banco, serviço externo nem tráfego novo no servidor de sinalização. Tudo fica em memória. O histórico ao vivo some quando a conexão fecha. No host, o relatório final de cada conexão de envio permanece até a página sair, no máximo as 10 mais recentes.
+Não há banco, serviço externo nem tráfego novo no servidor de sinalização. Nada é gravado em disco, só o arquivo que a pessoa exporta. O histórico do diagnóstico só existe **enquanto algum painel de diagnóstico está aberto**: abrir o painel começa um histórico novo e fechar o último painel apaga tudo da memória (amostras, reprodução, eventos, diagnósticos, linha do tempo, série da captura nativa e conexões fechadas). O arquivo exportado continua onde foi salvo.
 
 ## Arquitetura
 
-`WebRTCManager` cria um `ConnectionMonitor` para cada `RTCPeerConnection`, assim que a conexão nasce — com o painel fechado ou aberto.
+`WebRTCManager` cria um `ConnectionMonitor` para cada `RTCPeerConnection`, assim que a conexão nasce. A coleta tem dois níveis:
+
+- **Coleta leve, sempre ligada:** o `getStats()` de 1 s continua, porque o ABR e o detector de imagem travada do player dependem dele. Fica em memória só uma janela curta de **60** amostras (`LIVE_WINDOW`), usada pelo classificador e pelo gráfico do painel. Eventos e diagnósticos não são acumulados.
+- **Gravação, só com o painel aberto:** `StatsPanel` segura uma referência em `diagnostics/recording.ts`. Com pelo menos um painel montado, os monitores guardam o histórico de exportação; quando o último painel desmonta, `stopRecording()` apaga tudo. A conexão que nasce com o painel aberto já começa gravando. `collectedFrom` do relatório é o instante em que a gravação começou.
 
 - A coleta usa um único `getStats()` por conexão a cada ciclo (1 segundo).
 - Se a coleta anterior ainda não terminou, o ciclo é ignorado. Não há duas consultas empilhadas.
-- O histórico guarda as últimas **600** amostras de métrica e de playback (10 minutos a 1 Hz) e até **600** eventos e diagnósticos por conexão. O gráfico do painel continua com 60 pontos.
+- Durante a gravação, o histórico guarda as últimas **600** amostras de métrica e de playback (10 minutos a 1 Hz) e até **600** eventos por conexão. `diagnoses` registra só as mudanças de estado (o primeiro diagnóstico e cada troca de estado ou categoria), até 600. O classificador usa a janela de 60 amostras. O gráfico do painel continua com 60 pontos.
 - Há uma linha do tempo da sessão, no `WebRTCManager`, com o mesmo relógio (`Date.now`) dos monitores daquele navegador. Ela não é compartilhada entre máquinas.
 - O painel e o controle adaptativo de bitrate (ABR) leem essa amostra. Nenhum dos dois chama `getStats()` por conta própria.
 - O papel fica separado: `sender` (quem compartilha) usa `outbound-rtp` e `media-source`; `receiver` (quem assiste) usa `inbound-rtp`.
-- Ao fechar a conexão, o timer para, os ouvintes são removidos e o histórico ao vivo daquela conexão é descartado. Se o papel era `sender`, o `WebRTCManager` guarda o `exportReport()` daquele instante, com `closedAt` e o motivo (`leave`, `failed` ou `replaced`), até 10 conexões; a mais antiga sai quando entra a 11ª. Conexão de quem assiste não entra nessa lista. A linha do tempo da sessão permanece até a página sair, com teto de 600 eventos.
+- Ao fechar a conexão, o timer para, os ouvintes são removidos e o histórico ao vivo daquela conexão é descartado. Se o papel era `sender` e a gravação está ligada, o `WebRTCManager` guarda o `exportReport()` daquele instante, com `closedAt` e o motivo (`leave`, `failed` ou `replaced`), até 10 conexões; a mais antiga sai quando entra a 11ª. Conexão de quem assiste não entra nessa lista. A linha do tempo da sessão só registra eventos durante a gravação, com teto de 600, e é apagada quando o painel fecha.
 - Um `disconnected` ou `failed` ainda encerra a conexão. O handler antigo não encerra a conexão que já a substituiu: o mapa é limpo antes do `close()`, e o evento só vale se aquele `RTCPeerConnection` ainda for o atual.
 
 A reprodução é medida no `StreamViewer`, no elemento `<video>`:
@@ -122,7 +125,7 @@ O mesmo painel de antes, no botão de informações do player:
 
 - **Resumo:** diagnóstico, FPS solicitado, de origem, codificado, recebido, decodificado e callbacks do compositor, resolução, bitrate da direção local, codec, RTT, jitter, perda, tipo de conexão, estado do áudio e o teto do ABR quando existe. O estado do áudio não usa só a existência de um relatório RTP. A camada técnica também mostra o modo pedido (`off`, `source` ou `system`), a superfície, a política, as tracks devolvidas, as autorizadas e o motivo de descarte. O detalhe está em [`audio.md`](audio.md).
 - **Técnico:** as quatro camadas, um gráfico SVG dos últimos 60 segundos (codificado, recebido, decodificado, callbacks do compositor) e os eventos recentes. A camada de reprodução também mostra visibilidade, foco, total considerado, estimativa sem descarte e a situação (`stall`).
-- **Exportar JSON:** no navegador, baixa o relatório sem backend. No app desktop, o WebView2 não aceita esse download, então o botão abre o seletor nativo de salvar (`save_json_file`) com o nome `telinha-stats-<horário>.json`.
+- **Exportar JSON:** no navegador, baixa o relatório sem backend. O JSON é salvo sem indentação. No app desktop, o WebView2 não aceita esse download, então o botão abre o seletor nativo de salvar (`save_json_file`) com o nome `telinha-stats-<horário>.json`.
 
 Quem compartilha abre o mesmo painel pelo botão **Diagnóstico** na sala. Sem espectador conectado ainda não existe `PeerConnection`, então não há FPS codificado para medir — a captura pedida ao sistema não é o FPS real.
 

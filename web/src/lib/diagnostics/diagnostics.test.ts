@@ -7,7 +7,7 @@ import { CLOSED_SENDER_LIMIT, DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, bui
 import { formatMeasuredFps, pipelineFps } from './format.ts';
 import { selectNetwork } from './ice.ts';
 import { avgMsPerFrame, bitrateFromBytes, diffCounter, lossPercent, perSecond, rmsFromEnergy } from './math.ts';
-import { ConnectionMonitor } from './monitor.ts';
+import { ConnectionMonitor, LIVE_WINDOW } from './monitor.ts';
 import { buildSample, emptyCounters } from './parse.ts';
 import { PlaybackMonitor, type PlaybackVideo, type VideoFrameMetadataLike } from './playback.ts';
 import type { InboundMetrics, MetricSample, OutboundMetrics, PlaybackSample, StatsReportLike } from './types.ts';
@@ -651,7 +651,7 @@ test('ABR usa FPS outbound, trata zero e ignora métrica ausente', () => {
   equal(applied.length, 1);
 });
 
-test('monitor coleta sem painel, evita sobreposição, limita e limpa o histórico', async () => {
+test('monitor coleta leve sem painel, grava só com o painel, evita sobreposição e limpa o histórico', async () => {
   let release: () => void = () => {};
   let calls = 0;
   const pending = new Promise<void>((resolve) => { release = resolve; });
@@ -678,8 +678,9 @@ test('monitor coleta sem painel, evita sobreposição, limita e limpa o históri
   await first;
   await second;
   equal(calls, 1);
-  equal(overlapping.getHistory().length, 1);
-  equal(overlapping.getHistory()[0].outbound?.reportedFps, 0);
+  equal(overlapping.getHistory().length, 0);
+  equal(overlapping.getLiveWindow().length, 1);
+  equal(overlapping.getLiveWindow()[0].outbound?.reportedFps, 0);
 
   let fastCalls = 0;
   const fast = {
@@ -700,19 +701,37 @@ test('monitor coleta sem painel, evita sobreposição, limita e limpa o históri
   });
   monitor.start();
   await delay(130);
-  ok(monitor.getHistory().length >= 1);
+  ok(monitor.getLiveWindow().length >= 1);
   const subscribed: number[] = [];
   monitor.subscribe(() => subscribed.push(1));
   ok(subscribed.length >= 1);
   for (let i = 0; i < 140; i += 1) await monitor.tick();
-  ok(monitor.getHistory().length > 120);
+  // Painel fechado: só a janela curta, sem histórico de exportação.
+  equal(monitor.getHistory().length, 0);
+  equal(monitor.getLiveWindow().length, LIVE_WINDOW);
+  equal(monitor.exportReport().history.length, 0);
+  monitor.startRecording();
+  for (let i = 0; i < 140; i += 1) await monitor.tick();
+  ok(monitor.getHistory().length >= 140);
   ok(monitor.getHistory().length <= 600);
+  monitor.recordEvent({ category: 'SISTEMA', severity: 'info', message: 'marco', data: {} });
+  ok(monitor.exportReport().events.length >= 1);
+  monitor.stopRecording();
+  equal(monitor.getHistory().length, 0);
+  equal(monitor.exportReport().events.length, 0);
+  equal(monitor.exportReport().diagnoses.length, 0);
+  equal(monitor.getLiveWindow().length, LIVE_WINDOW);
+  ok(monitor.getSnapshot() !== null);
+  monitor.startRecording();
+  await monitor.tick();
+  equal(monitor.getHistory().length, 1);
   const beforeStop = fastCalls;
   monitor.stop();
   await monitor.tick();
   equal(fastCalls, beforeStop);
   equal(monitor.getHistory().length, 0);
-  equal(overlapping.getHistory().length, 1);
+  equal(monitor.getLiveWindow().length, 0);
+  equal(overlapping.getLiveWindow().length, 1);
 
   const other = new ConnectionMonitor({
     pc: {
@@ -728,9 +747,9 @@ test('monitor coleta sem painel, evita sobreposição, limita e limpa o históri
     getContext: () => ({ viewerCount: null, configuredFps: null, streamConfig: null, adaptiveState: null }),
   });
   await other.tick();
-  equal(other.getHistory()[0].role, 'receiver');
-  equal(other.getHistory()[0].inbound?.reportedFps, 12);
-  equal(other.getHistory()[0].outbound, null);
+  equal(other.getLiveWindow()[0].role, 'receiver');
+  equal(other.getLiveWindow()[0].inbound?.reportedFps, 12);
+  equal(other.getLiveWindow()[0].outbound, null);
   equal(monitor.getHistory().length, 0);
   other.stop();
 });

@@ -1,6 +1,7 @@
-import { useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useRelayTopology } from '../lib/relayStatus';
 import { nativeStreamRows, type NativeStreamReport } from '../lib/diagnostics/export';
+import { acquireDiagnosticsRecording } from '../lib/diagnostics/recording';
 import {
   diagnosisSummary,
   effectiveResolution,
@@ -60,6 +61,8 @@ export default function StatsPanel({
   captureReason = null,
   nativeStream = null,
 }: StatsPanelProps) {
+  // O histórico do diagnóstico só existe com o painel aberto. Desmontar apaga o que foi gravado.
+  useEffect(() => acquireDiagnosticsRecording(), []);
   const panelRef = useRef<HTMLDivElement>(null);
   const offsetRef = useRef({ x: 0, y: 0 });
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);

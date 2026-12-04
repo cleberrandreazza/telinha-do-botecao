@@ -430,7 +430,8 @@ function captureForQa(filename: string, json: string): boolean {
 }
 
 export function triggerJsonDownload(filename: string, data: unknown) {
-  const json = JSON.stringify(sanitize(data), null, 2);
+  // Sem indentação: a indentação deixava o arquivo cerca de 1,6× maior.
+  const json = JSON.stringify(sanitize(data));
   if (captureForQa(filename, json)) return json;
   if (isTauriDesktop()) {
     const defaultFilename = statsExportFilename();

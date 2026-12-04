@@ -31,6 +31,7 @@ function playback(timestamp: number): PlaybackSample {
 test('sessão iniciada, primeiro espectador, 60 segundos, segundo espectador e dois ativos', () => {
   let now = 1_700_000_000_000;
   const timeline = new SessionTimeline(() => now);
+  timeline.setRecording(true);
   equal(timeline.sessionStartedAt, now);
 
   now += 1_000;
@@ -79,6 +80,7 @@ test('sessão iniciada, primeiro espectador, 60 segundos, segundo espectador e d
 test('reconexão substitui a conexão e a saída reduz os espectadores', () => {
   let now = 5_000;
   const timeline = new SessionTimeline(() => now);
+  timeline.setRecording(true);
   timeline.setViewerCount(2);
   timeline.peerConnectionCreated('conn-1');
   timeline.peerConnectionCreated('conn-2');
@@ -108,6 +110,7 @@ test('reconexão substitui a conexão e a saída reduz os espectadores', () => {
 test('dois monitores nascem em horários diferentes e o remetente exporta a mesma linha do tempo', async () => {
   let now = 20_000;
   const timeline = new SessionTimeline(() => now);
+  timeline.setRecording(true);
   const sessionTimeline = () => ({
     sessionStartedAt: timeline.sessionStartedAt,
     events: timeline.snapshot(),
@@ -130,6 +133,7 @@ test('dois monitores nascem em horários diferentes e o remetente exporta a mesm
     sessionTimeline,
     getContext: () => context,
   });
+  first.startRecording();
   first.start();
   timeline.peerConnectionCreated('conn-1');
   await first.tick();
@@ -150,6 +154,7 @@ test('dois monitores nascem em horários diferentes e o remetente exporta a mesm
     sessionTimeline,
     getContext: () => ({ ...context, viewerCount: 2 }),
   });
+  second.startRecording();
   second.start();
   timeline.peerConnectionCreated('conn-2');
   await second.tick();
@@ -204,6 +209,7 @@ test('histórico passa de 120 amostras e para em 600, sem perder o primeiro inst
     now: () => now,
     getContext: () => ({ viewerCount: 1, configuredFps: 30, streamConfig: null, adaptiveState: null }),
   });
+  monitor.startRecording();
   monitor.start();
   await monitor.tick();
   const opened = monitor.exportReport();
@@ -223,7 +229,8 @@ test('histórico passa de 120 amostras e para em 600, sem perder o primeiro inst
   }
   const report = monitor.exportReport();
   equal(report.history.length, HISTORY_LIMIT);
-  equal(report.diagnoses.length, HISTORY_LIMIT);
+  // Só as mudanças de estado entram: com o mesmo estado o tempo todo, fica um registro.
+  ok(report.diagnoses.length >= 1 && report.diagnoses.length < HISTORY_LIMIT);
   equal(report.firstSampleAt, opened.firstSampleAt);
   ok(report.history[0].timestamp !== report.firstSampleAt);
   equal(report.collectedTo, report.history[report.history.length - 1].timestamp);
@@ -275,4 +282,20 @@ test('horário ausente permanece null e a linha do tempo não leva dado pessoal'
   ok(!('nickname' in clean.timeline[0]));
   ok(!('peerId' in clean.timeline[0]));
   ok(!('address' in clean.timeline[0]));
+});
+
+test('linha do tempo só guarda eventos com o diagnóstico aberto e apaga ao fechar', () => {
+  let now = 1_000;
+  const timeline = new SessionTimeline(() => now);
+  timeline.transmissionStarted();
+  timeline.setViewerCount(1);
+  equal(timeline.snapshot().length, 0);
+  timeline.setRecording(true);
+  now += 1_000;
+  timeline.setViewerCount(2);
+  equal(timeline.snapshot().length, 1);
+  timeline.setRecording(false);
+  equal(timeline.snapshot().length, 0);
+  timeline.setViewerCount(3);
+  equal(timeline.snapshot().length, 0);
 });
