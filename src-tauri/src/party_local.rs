@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::runtime::Handle as TokioHandle;
-use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session as TorrentSession};
+use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session as TorrentSession, SessionOptions};
 
 use parking_lot::Mutex;
 use reqwest::header::{LOCATION, RANGE};
@@ -749,8 +749,19 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
     let torrent_dir = dir.join(format!("torrent-{}", session_token));
     let torrent = if url.is_none() {
         let runtime = TokioHandle::current();
-        let torrent_session = TorrentSession::new(torrent_dir.clone()).await
-            .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
+        // Cada reprodução cria uma sessão librqbit isolada. A persistência DHT padrão
+        // reutiliza o endpoint UDP salvo globalmente e pode falhar ao iniciar sessões
+        // sucessivas/concorrentes no Windows. Mantemos DHT ativo, mas sem persistir
+        // seu socket/estado entre sessões efêmeras de playback.
+        let torrent_session = TorrentSession::new_with_opts(
+            torrent_dir.clone(),
+            SessionOptions {
+                disable_dht_persistence: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
         let magnet = format!("magnet:?xt=urn:btih:{}", hash);
         let options = AddTorrentOptions { only_files: Some(vec![file_idx as usize]), ..Default::default() };
         let handle = torrent_session.add_torrent(AddTorrent::from_url(magnet), Some(options)).await
