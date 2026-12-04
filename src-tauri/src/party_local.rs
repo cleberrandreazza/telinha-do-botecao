@@ -1,6 +1,7 @@
 //! Servidor HTTP só em 127.0.0.1 para o player da watch party.
-//! Entrega o arquivo com Range (seek) e guarda no máximo 5 GB em disco.
-//! O vídeo não passa pelo encoder: cada desktop baixa a própria cópia.
+//! Entrega um arquivo único com Range (seek) e guarda no máximo 5 GB em disco.
+//! Playlist HLS não entra aqui: o player abre o .m3u8 direto.
+//! A URL de origem passa por `party_guard` antes de cada conexão.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -12,8 +13,12 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
+use reqwest::header::{LOCATION, RANGE};
+use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
+
+use crate::party_guard::{self, PinnedUrl};
 
 pub const CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const RANGE_CHUNK: u64 = 1024 * 1024;
@@ -54,6 +59,8 @@ struct Session {
     /// Intervalos já gravados, `[início, fim)`.
     spans: Vec<(u64, u64)>,
     subtitles: Vec<PathBuf>,
+    /// Quem abriu a fonte pediu um endereço local de propósito.
+    allow_local: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,6 +70,8 @@ pub struct PartyLocalStart {
     pub info_hash: Option<String>,
     pub file_idx: Option<u32>,
     pub subtitles: Option<Vec<PartyLocalSubtitleIn>>,
+    /// Só a pessoa que escolheu um IP local (loopback ou rede privada) manda true.
+    pub allow_local: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,26 +232,64 @@ fn token() -> String {
     out
 }
 
-fn blocking_client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(25))
-        .build()
-        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+enum FetchMethod {
+    Head,
+    Get,
 }
 
-fn probe_length(url: &str) -> u64 {
-    let Ok(response) = blocking_client().head(url).send() else {
+fn pinned_client(target: &PinnedUrl) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .redirect(Policy::none())
+        .resolve(&target.host, target.addr)
+        .timeout(Duration::from_secs(25))
+        .build()
+        .map_err(|err| format!("cliente http: {err}"))
+}
+
+/// Busca a URL fixando o IP já conferido. Cada redirecionamento é conferido de novo.
+fn send_checked(url: &str, allow_local: bool, method: FetchMethod, range: Option<(u64, u64)>) -> Result<reqwest::blocking::Response, String> {
+    let mut current = url.to_string();
+    let mut method = method;
+    for _ in 0..party_guard::MAX_REDIRECTS {
+        let target = party_guard::pin_upstream(&current, allow_local)?;
+        let client = pinned_client(&target)?;
+        let builder = match method {
+            FetchMethod::Head => client.head(&target.url),
+            FetchMethod::Get => client.get(&target.url),
+        };
+        let builder = if let Some((start, end)) = range {
+            builder.header(RANGE, format!("bytes={start}-{end}"))
+        } else {
+            builder
+        };
+        let response = builder.send().map_err(|err| format!("fonte do vídeo: {err}"))?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "redirecionamento sem destino".to_string())?;
+            current = party_guard::next_url(&target.url, location)?;
+            if matches!(status, 301 | 302 | 303) {
+                method = FetchMethod::Get;
+            }
+            continue;
+        }
+        return Ok(response);
+    }
+    Err("muitos redirecionamentos".into())
+}
+
+fn probe_length(url: &str, allow_local: bool) -> u64 {
+    let Ok(response) = send_checked(url, allow_local, FetchMethod::Head, None) else {
         return 0;
     };
     response.content_length().unwrap_or(0)
 }
 
-fn fetch_range(url: &str, start: u64, end: u64) -> Result<(Vec<u8>, Option<u64>), String> {
-    let response = blocking_client()
-        .get(url)
-        .header("Range", format!("bytes={start}-{end}"))
-        .send()
-        .map_err(|err| format!("fonte do vídeo: {err}"))?;
+fn fetch_range(url: &str, allow_local: bool, start: u64, end: u64) -> Result<(Vec<u8>, Option<u64>), String> {
+    let response = send_checked(url, allow_local, FetchMethod::Get, Some((start, end)))?;
     let from_range = response
         .headers()
         .get("content-range")
@@ -265,8 +312,8 @@ fn fetch_range(url: &str, start: u64, end: u64) -> Result<(Vec<u8>, Option<u64>)
     Ok((body, total))
 }
 
-fn save_subtitle(dir: &Path, token: &str, index: usize, url: &str) -> Option<PathBuf> {
-    let response = blocking_client().get(url).send().ok()?;
+fn save_subtitle(dir: &Path, token: &str, index: usize, url: &str, allow_local: bool) -> Option<PathBuf> {
+    let response = send_checked(url, allow_local, FetchMethod::Get, None).ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -424,16 +471,23 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
     let snapshot = {
         let sessions = shared.sessions.lock();
         sessions.iter().find(|session| session.token == token).map(|session| {
-            (session.upstream.clone(), session.total, session.mime.clone(), session.media_path.clone(), session.spans.clone())
+            (
+                session.upstream.clone(),
+                session.total,
+                session.mime.clone(),
+                session.media_path.clone(),
+                session.spans.clone(),
+                session.allow_local,
+            )
         })
     };
-    let Some((upstream, mut total, mime, path, spans)) = snapshot else {
+    let Some((upstream, mut total, mime, path, spans, allow_local)) = snapshot else {
         let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
         return Ok(());
     };
     if total == 0 {
         if let Some(url) = upstream.as_deref() {
-            total = probe_length(url);
+            total = probe_length(url, allow_local);
             if total > 0 {
                 store_total(shared, token, total);
             }
@@ -460,7 +514,7 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
     let bytes = if range_covered(&spans, start, end + 1) {
         read_at(&path, start, len).unwrap_or_default()
     } else if let Some(url) = upstream.as_deref() {
-        match fetch_range(url, start, end) {
+        match fetch_range(url, allow_local, start, end) {
             Ok((body, discovered)) => {
                 if let Some(discovered) = discovered.filter(|value| *value > 0) {
                     if total == 0 {
@@ -579,7 +633,17 @@ fn delete_session_files(session: &Session) {
 
 #[tauri::command]
 pub fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
-    let url = request.url.as_deref().and_then(http_url);
+    let allow_local = request.allow_local.unwrap_or(false);
+    let url = match request.url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => {
+            if party_guard::is_hls_playlist(raw) {
+                return Err("HLS abre direto no player, sem o servidor local de arquivo.".into());
+            }
+            let pinned = party_guard::pin_upstream(raw, allow_local)?;
+            Some(pinned.url)
+        }
+        None => None,
+    };
     let hash = request.info_hash.as_deref().and_then(info_hash).unwrap_or_default();
     let file_idx = request.file_idx.unwrap_or(0);
     if url.is_none() {
@@ -613,6 +677,7 @@ pub fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: 
             media_path: media_path.clone(),
             spans: Vec::new(),
             subtitles: Vec::new(),
+            allow_local,
         });
         inner.token = Some(session_token.clone());
         (port, shared, session_token)
@@ -621,7 +686,7 @@ pub fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: 
     let mut published = Vec::new();
     for (index, subtitle) in request.subtitles.unwrap_or_default().into_iter().take(MAX_SUBTITLES).enumerate() {
         let Some(subtitle_url) = http_url(&subtitle.url) else { continue };
-        let Some(path) = save_subtitle(&dir, &session_token, index, &subtitle_url) else { continue };
+        let Some(path) = save_subtitle(&dir, &session_token, index, &subtitle_url, allow_local) else { continue };
         let lang = subtitle.lang.unwrap_or_else(|| "und".into()).chars().take(16).collect::<String>();
         let label = subtitle.label.unwrap_or_else(|| lang.clone()).chars().take(40).collect::<String>();
         published.push(PartyLocalSubtitleOut {
@@ -631,7 +696,7 @@ pub fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: 
         });
         subtitles.push(path);
     }
-    let total = url.as_deref().map(probe_length).unwrap_or(0);
+    let total = url.as_deref().map(|value| probe_length(value, allow_local)).unwrap_or(0);
     let inner = gateway.inner.lock();
     if inner.token.as_deref() != Some(session_token.as_str()) {
         for path in &subtitles {
@@ -758,6 +823,7 @@ mod tests {
                 media_path: media,
                 spans: vec![(0, 26)],
                 subtitles: Vec::new(),
+                allow_local: false,
             }]),
             stop: AtomicBool::new(false),
         });

@@ -9,6 +9,7 @@ mod external_url;
 mod json_export;
 mod loopback;
 mod packet_buffer;
+mod party_guard;
 mod party_local;
 mod updater;
 mod ws_local;
