@@ -22,6 +22,7 @@ import {
   type HlsFailure,
 } from '../lib/party/playbackSource';
 import Button from './ui/Button';
+import Select from './ui/Select';
 import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
@@ -873,31 +874,25 @@ export default function PartyPlayer({
                 )}
                 {hlsSubtitleTracks.length > 0 && (
                   <label className="grid gap-1 text-caption text-on-surface-variant">Legendas da transmissão
-                    <select value={String(hlsSubtitleIndex)} onChange={(event) => {
-                      const next = Number(event.target.value);
+                    <Select size="sm" placement="top" value={String(hlsSubtitleIndex)} options={[{ value: '-1', label: 'Desativadas' }, ...hlsSubtitleTracks.map((track) => ({ value: String(track.index), label: track.label }))]} onChange={(value) => {
+                      const next = Number(value);
                       const hls = hlsRef.current;
                       if (hls) {
                         hls.subtitleTrack = next;
                         hls.subtitleDisplay = next >= 0;
                       }
                       setHlsSubtitleIndex(next);
-                    }} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
-                      <option value="-1">Desativadas</option>
-                      {hlsSubtitleTracks.map((track) => <option key={track.index} value={String(track.index)}>{track.label}</option>)}
-                    </select>
+                    }} />
                   </label>
                 )}
                 {qualityLevels.length > 1 && (
                   <label className="grid gap-1 text-caption text-on-surface-variant">Qualidade
-                    <select value={String(qualityIndex)} onChange={(event) => {
-                      const next = Number(event.target.value);
+                    <Select size="sm" placement="top" value={String(qualityIndex)} options={[{ value: '-1', label: 'Automática' }, ...qualityLevels.map((level) => ({ value: String(level.index), label: level.label }))]} onChange={(value) => {
+                      const next = Number(value);
                       const instance = hlsRef.current;
                       if (instance) instance.currentLevel = next;
                       setQualityIndex(next);
-                    }} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
-                      <option value="-1">Automática</option>
-                      {qualityLevels.map((level) => <option key={level.index} value={String(level.index)}>{level.label}</option>)}
-                    </select>
+                    }} />
                   </label>
                 )}
               </div>

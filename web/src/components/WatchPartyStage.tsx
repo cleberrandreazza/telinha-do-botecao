@@ -182,7 +182,9 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
     const canManage = party.createdById === myPeerId || party.hostId === myPeerId;
     const hasEpisodes = catalog?.shape?.kind === 'series' && catalog.shape.episodes.length > 0;
     return (
-      <div className="relative h-full w-full animate-fade-in">
+      // Sem fade no YouTube: o iframe mede a própria visibilidade e, com opacidade animada por cima,
+      // pode se achar coberto e mostrar a interface dele (título, "Mais vídeos").
+      <div className={`relative h-full w-full ${party.source.kind === 'youtube' ? '' : 'animate-fade-in'}`}>
         <div className="flex h-full w-full flex-col bg-background">
           <div className="relative min-h-0 flex-1">
             {party.source.kind === 'youtube' ? (

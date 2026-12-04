@@ -18,6 +18,7 @@ import {
   type CaptionVisualChoice,
 } from '../lib/party/youtubeControls';
 import Button from './ui/Button';
+import Select from './ui/Select';
 import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
@@ -826,13 +827,16 @@ export default function PartyYouTubePlayer({
             onClick={() => setSettingsOpen((open) => !open)}
           />
           {settingsOpen && (
-            <div className="absolute bottom-12 right-0 z-30 grid max-h-80 w-72 gap-3 overflow-auto rounded-xl border border-line bg-surface p-3 shadow-modal">
+            <div className="absolute bottom-12 right-0 z-30 grid w-72 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
               <label className="grid gap-1 text-caption text-on-surface-variant">
                 Idioma das legendas
-                <select
+                <Select
+                  size="sm"
+                  placement="top"
                   value={captionTracks.some((track) => track.languageCode === captionLang) ? captionLang : ''}
-                  onChange={(event) => {
-                    const next = event.target.value;
+                  options={[{ value: '', label: 'Desativadas' }, ...captionTracks.map((track) => ({ value: track.languageCode, label: track.label }))]}
+                  onChange={(value) => {
+                    const next = value;
                     setCaptionLang(next);
                     writeStored(CAPTION_LANG_KEY, next);
                     const target = playerRef.current;
@@ -840,34 +844,33 @@ export default function PartyYouTubePlayer({
                     target?.setOption?.('captions', 'fontSize', captionSize);
                     target?.setOption?.('captions', 'track', next ? { languageCode: next } : {});
                   }}
-                  className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface"
-                >
-                  <option value="">Desativadas</option>
-                  {captionTracks.map((track) => <option key={track.languageCode} value={track.languageCode}>{track.label}</option>)}
-                </select>
+                />
                 {captionTracks.length === 0 && choicesSettled && <span>Nenhum idioma disponível neste vídeo.</span>}
               </label>
               <label className="grid gap-1 text-caption text-on-surface-variant">
                 Tamanho das legendas
-                <select
+                <Select
+                  size="sm"
+                  placement="top"
                   value={String(captionSize)}
-                  onChange={(event) => {
-                    const next = Number(event.target.value);
+                  options={CAPTION_SIZES.map((size) => ({ value: String(size.value), label: size.label }))}
+                  onChange={(value) => {
+                    const next = Number(value);
                     setCaptionSize(next);
                     writeStored(CAPTION_SIZE_KEY, String(next));
                     playerRef.current?.setOption?.('captions', 'fontSize', next);
                   }}
-                  className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface"
-                >
-                  {CAPTION_SIZES.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}
-                </select>
+                />
               </label>
               <label className="grid gap-1 text-caption text-on-surface-variant">
                 Qualidade do vídeo
-                <select
+                <Select
+                  size="sm"
+                  placement="top"
                   value={qualities.includes(quality) || quality === 'default' ? quality : 'default'}
-                  onChange={(event) => {
-                    const next = event.target.value;
+                  options={[{ value: 'default', label: 'Automática' }, ...qualities.filter((level) => level !== 'auto' && level !== 'default').map((level) => ({ value: level, label: qualityLabel(level) }))]}
+                  onChange={(value) => {
+                    const next = value;
                     setQuality(next);
                     writeStored(QUALITY_KEY, next);
                     const target = playerRef.current;
@@ -879,11 +882,7 @@ export default function PartyYouTubePlayer({
                     target.setPlaybackQuality?.(next);
                     target.setPlaybackQualityRange?.(next, next);
                   }}
-                  className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface"
-                >
-                  <option value="default">Automática</option>
-                  {qualities.filter((level) => level !== 'auto' && level !== 'default').map((level) => <option key={level} value={level}>{qualityLabel(level)}</option>)}
-                </select>
+                />
               </label>
               {visualOptions.length > 0 && (
                 <div className="grid gap-2">

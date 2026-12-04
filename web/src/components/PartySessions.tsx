@@ -5,7 +5,7 @@ import type { PartyState } from '../lib/party/partyTypes';
 import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
 
-function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
+export function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
   const videoId = party.source.kind === 'youtube' ? party.source.videoId : undefined;
   const listed = youtubeThumbSources(party.poster, videoId, slot);
   if (slot === 'hero' && party.background) {
@@ -15,10 +15,11 @@ function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
   return party.background ? [party.background] : [];
 }
 
-function PartyThumb({ sources, className }: { sources: string[]; className: string }) {
+export function PartyThumb({ sources, className }: { sources: string[]; className: string }) {
   const [index, setIndex] = useState(0);
   const src = sources[index];
   if (!src) return null;
+  // Todas as opções falharam: some, em vez de mostrar a imagem quebrada.
   return (
     <img
       src={src}
@@ -29,7 +30,7 @@ function PartyThumb({ sources, className }: { sources: string[]; className: stri
         const width = event.currentTarget.naturalWidth;
         if (width > 0 && width < 320 && index + 1 < sources.length) setIndex((current) => current + 1);
       }}
-      onError={() => setIndex((current) => (current + 1 < sources.length ? current + 1 : current))}
+      onError={() => setIndex((current) => current + 1)}
     />
   );
 }

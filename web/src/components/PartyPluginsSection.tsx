@@ -14,6 +14,7 @@ import { loadPartyTorrentSettings, savePartyTorrentSettings, type PartyTorrentSe
 import type { StremioInstalled } from '../lib/party/stremio/types';
 import { isTauriDesktop } from '../lib/utils';
 import Button from './ui/Button';
+import Select from './ui/Select';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 
 function isStremio(plugin: InstalledPlugin): plugin is StremioInstalled {
@@ -253,16 +254,11 @@ export default function PartyPluginsSection() {
                   onChange={(event) => setConfigValues((prev) => ({ ...prev, [field.key]: event.target.checked ? 'true' : 'false' }))}
                 />
               ) : field.options?.length ? (
-                <select
+                <Select
                   value={configValues[field.key] ?? ''}
-                  onChange={(event) => setConfigValues((prev) => ({ ...prev, [field.key]: event.target.value }))}
-                  className="h-9 rounded-lg border border-surface-container-high bg-surface-container px-3 text-body text-on-surface"
-                >
-                  <option value="">Escolher</option>
-                  {field.options.map((option) => (
-                    <option key={option} value={option}>{option}</option>
-                  ))}
-                </select>
+                  options={[{ value: '', label: 'Escolher' }, ...field.options.map((option) => ({ value: option, label: option }))]}
+                  onChange={(value) => setConfigValues((prev) => ({ ...prev, [field.key]: value }))}
+                />
               ) : (
                 <input
                   type={field.type === 'password' ? 'password' : 'text'}

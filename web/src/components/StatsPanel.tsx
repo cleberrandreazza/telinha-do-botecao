@@ -23,6 +23,7 @@ import {
 import { HoverHint } from './HoverHint';
 
 import Icon from './ui/Icon';
+import Select from './ui/Select';
 interface StatsPanelProps {
   snapshot: DiagnosticsSnapshot | null;
   /** FPS de track.getSettings(), só como valor solicitado. Nunca substitui o medido. */
@@ -163,15 +164,14 @@ export default function StatsPanel({
       </div>
 
       {connections && connections.length > 1 && onSelectConnection && (
-        <select
-          className="bg-black/40 border border-overlay/10 rounded-lg px-2 py-1 text-caption"
+        <Select
+          size="sm"
+          ariaLabel="Conexão"
+          className="min-w-40"
           value={selectedConnectionId ?? ''}
-          onChange={(event) => onSelectConnection(event.target.value)}
-        >
-          {connections.map((connection) => (
-            <option key={connection.connectionId} value={connection.connectionId}>{connection.label}</option>
-          ))}
-        </select>
+          options={connections.map((connection) => ({ value: connection.connectionId, label: connection.label }))}
+          onChange={onSelectConnection}
+        />
       )}
 
       {captureLabel && (

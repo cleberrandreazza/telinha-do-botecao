@@ -39,6 +39,7 @@ import WebcamStrip from './WebcamStrip';
 
 import Icon from './ui/Icon';
 import InviteNotice from './InviteNotice';
+import { PartyThumb, sessionArt } from './PartySessions';
 import StageHome from './StageHome';
 import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
 import type { PartySnapshot } from '../lib/party/partyTypes';
@@ -307,6 +308,7 @@ export default function Room({
       key: partyInviteKey,
       title: partyEventTitle(linkedParty),
       partyId: linkedPartyId,
+      art: sessionArt(linkedParty, 'card'),
     }
     : null;
   useEffect(() => {
@@ -851,9 +853,10 @@ export default function Room({
           )}
 
           {partyInvite && (
-            <div className="absolute left-1/2 top-3 z-30 w-[min(92%,28rem)] -translate-x-1/2">
+            <div key={partyInvite.key} className="absolute right-4 top-4 z-30 w-[min(92%,26rem)]">
               <InviteNotice
                 icon="theaters"
+                media={partyInvite.art.length ? <PartyThumb sources={partyInvite.art} className="absolute inset-0 h-full w-full object-cover" /> : undefined}
                 title={partyInvite.title}
                 message="Quer se juntar a esta sessão?"
                 actionLabel="Entrar"
@@ -863,6 +866,7 @@ export default function Room({
                   setDismissedInviteKey(partyInvite.key);
                 }}
                 onDismiss={() => setDismissedInviteKey(partyInvite.key)}
+                timeoutMs={20_000}
               />
             </div>
           )}

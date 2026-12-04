@@ -87,7 +87,7 @@
    cores) e fades continuam, senão a interface "pula" de um estado para o outro.
    O loader (.animate-spin) fica de fora: ele precisa girar para mostrar que a busca segue. */
 @media (prefers-reduced-motion: reduce) {
-  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-slide-in-right):not(.animate-spin),
+  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-slide-in-right):not(.animate-spin):not(.invite-timer),
   *::before,
   *::after {
     animation-duration: 1ms !important;
@@ -244,6 +244,13 @@ body.fullscreen-ui.mouse-inactive *::after {
 /* ═══════════════════════════════════════════
    Pulse dot (live indicator)
    ═══════════════════════════════════════════ */
+/* Tempo para aceitar um convite: a barra esvazia. É um prazo, não decoração,
+   por isso fica fora do "menos movimento" (senão o convite sumiria na hora). */
+@keyframes invite-drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
