@@ -46,7 +46,7 @@ export function planCorrection(
   }
   if (abs > SEEK_THRESHOLD_S) return { action: 'seek', to: expected };
   if (abs > NUDGE_THRESHOLD_S) {
-    const rate = baseRate * (drift > 0 ? 1 - NUDGE_RATE : 1 + NUDGE_RATE);
+    const rate = Number((baseRate * (drift > 0 ? 1 - NUDGE_RATE : 1 + NUDGE_RATE)).toFixed(2));
     return rate === currentRate ? { action: 'none' } : { action: 'rate', rate };
   }
   if (abs < SETTLED_THRESHOLD_S && currentRate !== baseRate) return { action: 'rate', rate: baseRate };
