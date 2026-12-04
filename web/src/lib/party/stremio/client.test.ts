@@ -245,6 +245,7 @@ test('infoHash de 40 hex e legenda vtt entram na fonte', async () => {
   assert.deepEqual(sources[0]?.subtitles, [
     { url: 'https://cdn.test/a.vtt', lang: 'pt-BR', label: 'pt-BR' },
     { url: 'https://cdn.test/extra.vtt', lang: 'es', label: 'es' },
+    { url: 'https://cdn.test/a.srt', lang: 'en', label: 'en' },
   ]);
 });
 
