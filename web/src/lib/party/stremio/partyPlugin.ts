@@ -112,6 +112,10 @@ export async function resolveStremioLookupIds(
     )).meta;
 
     if (/^tt\d{5,}$/i.test(meta.id)) ids.add(meta.id);
+    // Em séries, addons de catálogo podem indicar o episódio selecionado/default.
+    // O recurso subtitles precisa do videoId (ex.: tt...:1:2), não só do ID da série.
+    const defaultVideoId = meta.behaviorHints?.defaultVideoId;
+    if (defaultVideoId && defaultVideoId.length <= 120) ids.add(defaultVideoId);
     for (const link of meta.links ?? []) {
       const category = `${link.category} ${link.name}`.toLowerCase();
       if (!category.includes('imdb')) continue;
