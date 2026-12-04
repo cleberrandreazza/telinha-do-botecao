@@ -881,6 +881,13 @@ mod tests {
     use std::net::TcpStream;
 
     #[test]
+    fn info_hash_bitTorrent_valida_e_normaliza() {
+        assert_eq!(info_hash(&"AB".repeat(20)), Some("ab".repeat(20)));
+        assert_eq!(info_hash("0123456789abcdef"), None);
+        assert_eq!(info_hash(&"g0".repeat(20)), None);
+    }
+
+    #[test]
     fn range_e_corte_de_um_megabyte() {
         assert_eq!(parse_byte_range("bytes=0-3", 26), Some((0, 3)));
         assert_eq!(parse_byte_range("bytes=20-", 26), Some((20, 25)));
