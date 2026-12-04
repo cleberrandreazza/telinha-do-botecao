@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::runtime::Handle as TokioHandle;
+use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session as TorrentSession};
 
 use parking_lot::Mutex;
 use reqwest::header::{LOCATION, RANGE};
@@ -61,6 +64,15 @@ struct Session {
     subtitles: Vec<PathBuf>,
     /// Quem abriu a fonte pediu um endereço local de propósito.
     allow_local: bool,
+    torrent: Option<Arc<TorrentPlayback>>,
+}
+
+struct TorrentPlayback {
+    _session: Arc<TorrentSession>,
+    handle: Arc<ManagedTorrent>,
+    runtime: TokioHandle,
+    file_idx: usize,
+    mime: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -478,13 +490,17 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
                 session.media_path.clone(),
                 session.spans.clone(),
                 session.allow_local,
+                session.torrent.clone(),
             )
         })
     };
-    let Some((upstream, mut total, mime, path, spans, allow_local)) = snapshot else {
+    let Some((upstream, mut total, mime, path, spans, allow_local, torrent)) = snapshot else {
         let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
         return Ok(());
     };
+    if let Some(torrent) = torrent.as_ref() {
+        return write_torrent_media(socket, torrent, range, head);
+    }
     if total == 0 {
         if let Some(url) = upstream.as_deref() {
             total = probe_length(url, allow_local);
@@ -553,6 +569,63 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
     if !head {
         socket.write_all(&bytes)?;
     }
+    Ok(())
+}
+
+fn write_torrent_media(
+    socket: &mut TcpStream,
+    torrent: &TorrentPlayback,
+    range: Option<&str>,
+    head: bool,
+) -> std::io::Result<()> {
+    let result = torrent.runtime.block_on(async {
+        let mut stream = torrent.handle.clone().stream(torrent.file_idx)
+            .map_err(|err| format!("abrir arquivo do torrent: {err}"))?;
+        let total = stream.len();
+        if total == 0 {
+            return Err("o arquivo selecionado no torrent está vazio".to_string());
+        }
+        let (start, requested_end) = match range {
+            Some(value) => parse_byte_range(value, total)
+                .ok_or_else(|| "intervalo HTTP fora do arquivo torrent".to_string())?,
+            None => (0, total - 1),
+        };
+        let (start, end) = clamp_range(start, requested_end);
+        if head {
+            return Ok((total, start, end, Vec::new()));
+        }
+        stream.seek(SeekFrom::Start(start)).await
+            .map_err(|err| format!("posicionar stream torrent: {err}"))?;
+        let length = (end - start + 1) as usize;
+        let mut bytes = vec![0u8; length];
+        stream.read_exact(&mut bytes).await
+            .map_err(|err| format!("aguardar pedaços do torrent: {err}"))?;
+        Ok((total, start, end, bytes))
+    });
+    let (total, start, end, bytes) = match result {
+        Ok(value) => value,
+        Err(error) => {
+            let body = error.as_bytes();
+            let header = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(header.as_bytes())?;
+            if !head { socket.write_all(body)?; }
+            return Ok(());
+        }
+    };
+    let length = end - start + 1;
+    let header = cors_headers(
+        206,
+        &torrent.mime,
+        &[
+            ("Content-Range", format!("bytes {start}-{end}/{total}")),
+            ("Content-Length", length.to_string()),
+        ],
+    );
+    socket.write_all(header.as_bytes())?;
+    if !head { socket.write_all(&bytes)?; }
     Ok(())
 }
 
@@ -632,7 +705,7 @@ fn delete_session_files(session: &Session) {
 }
 
 #[tauri::command]
-pub fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
+pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
     let allow_local = request.allow_local.unwrap_or(false);
     let url = match request.url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         Some(raw) => {
@@ -646,10 +719,30 @@ pub fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: 
     };
     let hash = request.info_hash.as_deref().and_then(info_hash).unwrap_or_default();
     let file_idx = request.file_idx.unwrap_or(0);
-    if url.is_none() {
-        return Err("Esse título só traz o infoHash, sem um link direto. Esta versão ainda não baixa o torrent.".into());
+    if url.is_none() && hash.is_empty() {
+        return Err("A fonte não trouxe URL HTTP(S) nem um infoHash BitTorrent válido.".into());
     }
     let dir = cache_dir(&app)?;
+    let torrent = if url.is_none() {
+        let runtime = TokioHandle::current();
+        let torrent_session = TorrentSession::new(dir.join("torrents")).await
+            .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
+        let magnet = format!("magnet:?xt=urn:btih:{}", hash);
+        let options = AddTorrentOptions { only_files: Some(vec![file_idx as usize]), ..Default::default() };
+        let handle = torrent_session.add_torrent(AddTorrent::from_url(magnet), Some(options)).await
+            .map_err(|err| format!("adicionar torrent: {err}"))?
+            .into_handle()
+            .ok_or_else(|| "o motor BitTorrent não retornou um torrent ativo".to_string())?;
+        handle.wait_until_initialized().await
+            .map_err(|err| format!("aguardar metadados do torrent: {err}"))?;
+        Some(Arc::new(TorrentPlayback {
+            _session: torrent_session,
+            handle,
+            runtime,
+            file_idx: file_idx as usize,
+            mime: "video/mp4".into(),
+        }))
+    } else { None };
     let (port, shared, session_token) = {
         let mut inner = gateway.inner.lock();
         if let Some(shared) = &inner.shared {
@@ -678,6 +771,7 @@ pub fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: 
             spans: Vec::new(),
             subtitles: Vec::new(),
             allow_local,
+            torrent: torrent.clone(),
         });
         inner.token = Some(session_token.clone());
         (port, shared, session_token)
@@ -824,6 +918,7 @@ mod tests {
                 spans: vec![(0, 26)],
                 subtitles: Vec::new(),
                 allow_local: false,
+                torrent: None,
             }]),
             stop: AtomicBool::new(false),
         });
