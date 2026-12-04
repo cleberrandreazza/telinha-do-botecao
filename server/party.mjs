@@ -217,6 +217,7 @@ export function advancePartyQueue(party, msg, { byId, byName, now }) {
     seq: party.seq + 1,
     source: next ? next.source : party.source,
     playing: Boolean(next),
+    playbackRate: 1,
     position: next ? 0 : clampPosition(msg.position),
     serverTs: now,
     byId,
