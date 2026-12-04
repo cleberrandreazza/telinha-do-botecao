@@ -51,14 +51,20 @@ test('aceita stream com infoHash, fileIdx e legenda vtt', () => {
     subtitles: [
       { lang: 'pt-BR', label: 'Português', url: 'https://cdn.test/a.vtt' },
       { lang: 'en', url: 'https://cdn.test/a.srt' },
-      { lang: 'es', url: 'javascript:alert(1)' },
+      { lang: 'es', label: 'Español', url: 'https://cdn.test/subtitle?id=123' },
+      { lang: 'fr', url: 'https://cdn.test/a.ass' },
+      { lang: 'de', url: 'javascript:alert(1)' },
     ],
   });
   assert.equal(source?.kind, 'stream');
   assert.equal(source.infoHash, hash);
   assert.equal(source.fileIdx, 2);
   assert.equal(source.url, 'https://cdn.test/a.mp4');
-  assert.deepEqual(source.subtitles, [{ lang: 'pt-BR', label: 'Português', url: 'https://cdn.test/a.vtt' }]);
+  assert.deepEqual(source.subtitles, [
+    { lang: 'pt-BR', label: 'Português', url: 'https://cdn.test/a.vtt' },
+    { lang: 'en', label: 'en', url: 'https://cdn.test/a.srt' },
+    { lang: 'es', label: 'Español', url: 'https://cdn.test/subtitle?id=123' },
+  ]);
   assert.equal(sanitizePartySource({ kind: 'stream', title: 'x' }), null);
   assert.equal(sanitizePartySource({ kind: 'stream', title: 'x', infoHash: 'abc', url: 'https://cdn.test/a.mp4' }), null);
   assert.equal(sanitizePartySource({ kind: 'stream', title: 'x', infoHash: hash, fileIdx: -1 }), null);
