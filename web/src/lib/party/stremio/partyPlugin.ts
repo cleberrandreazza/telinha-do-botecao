@@ -88,6 +88,43 @@ function assertResourceId(installed: StremioInstalled, resourceName: 'meta' | 's
   }
 }
 
+/**
+ * Resolve IDs alternativos conhecidos pelo addon de catálogo (por exemplo,
+ * TMDB -> IMDb) para consultar addons de stream que aceitam apenas tt IDs.
+ */
+export async function resolveStremioLookupIds(
+  installed: StremioInstalled,
+  type: string,
+  id: string,
+  fetchFn: FetchLike = fetch,
+): Promise<string[]> {
+  const ids = new Set<string>([id]);
+  const resource = addonResource(installed.manifest, 'meta');
+  if (!resource) return [...ids];
+
+  try {
+    assertResourceId(installed, 'meta', type, id);
+    const meta = (await fetchAddonMeta(
+      stremioTransportBase(installed.manifest, installed.url, installed.config),
+      type,
+      id,
+      fetchFn,
+    )).meta;
+
+    if (/^tt\d{5,}$/i.test(meta.id)) ids.add(meta.id);
+    for (const link of meta.links ?? []) {
+      const category = `${link.category} ${link.name}`.toLowerCase();
+      if (!category.includes('imdb')) continue;
+      const match = /tt\d{5,}/i.exec(`${link.url} ${link.name}`);
+      if (match) ids.add(match[0]);
+    }
+  } catch {
+    // A falha ao enriquecer IDs não deve impedir a consulta pelo ID original.
+  }
+
+  return [...ids];
+}
+
 export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlugin {
   const base = () => stremioTransportBase(installed.manifest, installed.url, installed.config);
   const catalogs: PartyCatalog[] = installed.manifest.catalogs.map((catalog) => {
