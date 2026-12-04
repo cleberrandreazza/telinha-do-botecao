@@ -400,11 +400,19 @@ html.theme-fade *::after {
     color 320ms var(--ease-out), fill 320ms var(--ease-out), stroke 320ms var(--ease-out) !important;
 }
 
+/* Tema Doomed: o fundo grande leva o degradê vinho -> roxo da referência.
+   Fica preso à janela (fixed) para atravessar os painéis sem emenda. */
+html[data-theme='doomed'] body,
+html[data-theme='doomed'] .bg-background {
+  background-image: linear-gradient(180deg, #7c0245 0%, #650a44 30%, #540453 65%, #4b055e 100%);
+  background-attachment: fixed;
+}
+
 /* Tema Claro: os tons -300/-400 de texto (feitos para fundo escuro) escurecem para manter contraste. */
-html:is([data-theme='light'], [data-theme='doomed']) :is(.text-red-300, .text-red-400, .text-rose-400, .text-error, .text-red-300\/90) { color: #b42318; }
-html:is([data-theme='light'], [data-theme='doomed']) :is(.text-emerald-300, .text-emerald-400, .text-green-400) { color: #0b7a55; }
-html:is([data-theme='light'], [data-theme='doomed']) :is(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400, .text-amber-200\/90, .text-yellow-400) { color: #8a4b00; }
-html:is([data-theme='light'], [data-theme='doomed']) :is(.text-violet-100, .text-violet-300, .text-violet-100\/90) { color: #5b32b4; }
+html[data-theme='light'] :is(.text-red-300, .text-red-400, .text-rose-400, .text-error, .text-red-300\/90) { color: #b42318; }
+html[data-theme='light'] :is(.text-emerald-300, .text-emerald-400, .text-green-400) { color: #0b7a55; }
+html[data-theme='light'] :is(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400, .text-amber-200\/90, .text-yellow-400) { color: #8a4b00; }
+html[data-theme='light'] :is(.text-violet-100, .text-violet-300, .text-violet-100\/90) { color: #5b32b4; }
 
 /* Destaque da opção aberta pela pesquisa das Configurações. */
 @keyframes setting-flash {

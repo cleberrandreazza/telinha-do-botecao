@@ -219,77 +219,14 @@ function lightTokens(): Record<string, string> {
   return { ...tokens, ...accentTokens(160, 84, 'light') };
 }
 
-function doomedTokens(): Record<string, string> {
-  const h = 340;
-  return {
-    'surface-container-lowest': hsl(h, 30, 100),
-    'background': hsl(h, 100, 91),
-    'surface': hsl(h, 45, 99),
-    'surface-dim': hsl(h, 70, 88),
-    'surface-container-low': hsl(h, 40, 98),
-    'surface-container': hsl(h, 55, 96),
-    'surface-container-high': hsl(h, 70, 93),
-    'surface-container-highest': hsl(h, 80, 90),
-    'surface-variant': hsl(h, 80, 90),
-    'surface-bright': hsl(h, 30, 100),
-    'on-surface': hsl(h, 25, 8),
-    'on-background': hsl(h, 25, 8),
-    'inverse-surface': hsl(h, 25, 14),
-    'inverse-on-surface': hsl(h, 40, 96),
-    'on-surface-variant': hsl(h, 16, 22),
-    'outline': hsl(h, 12, 34),
-    'outline-variant': hsl(h, 40, 70),
-    'line': hsl(h, 38, 76),
-    'line-soft': hsl(h, 45, 84),
-    'line-strong': hsl(h, 20, 30),
-    'subtle': hsl(h, 14, 30),
-    'placeholder': hsl(h, 10, 40),
-    'surface-base': hsl(h, 100, 91),
-    'surface-lowest': hsl(h, 30, 100),
-    'surface-card': hsl(h, 30, 100),
-    'surface-card-hover': hsl(h, 60, 98),
-    'surface-input': hsl(h, 30, 100),
-    'surface-border': hsl(h, 38, 76),
-    'overlay': '0 0 0',
-    // Rosa médio nos botões (texto branco, 4.5:1); links usam um rosa um pouco mais fundo.
-    'primary': hsl(h, 78, 36),
-    'primary-fixed': hsl(h, 95, 86),
-    'primary-fixed-dim': hsl(h, 80, 70),
-    'primary-container': hsl(h, 84, 45),
-    'primary-container-hover': hsl(h, 84, 39),
-    'on-primary': '255 255 255',
-    'on-primary-container': '255 255 255',
-    'on-primary-fixed': hsl(h, 45, 8),
-    'on-primary-fixed-variant': hsl(h, 60, 22),
-    'inverse-primary': hsl(h, 90, 72),
-    'surface-tint': hsl(h, 78, 36),
-    // Vermelho do laço.
-    'secondary': hsl(350, 80, 38),
-    'secondary-fixed': hsl(350, 85, 90),
-    'secondary-fixed-dim': hsl(350, 80, 60),
-    'secondary-container': hsl(350, 82, 46),
-    'on-secondary': '255 255 255',
-    'on-secondary-container': '255 255 255',
-    'on-secondary-fixed': hsl(350, 80, 14),
-    'on-secondary-fixed-variant': hsl(350, 80, 28),
-    // Toque de amarelo.
-    'tertiary': hsl(38, 95, 26),
-    'tertiary-fixed': hsl(46, 100, 80),
-    'tertiary-fixed-dim': hsl(46, 100, 66),
-    'tertiary-container': hsl(46, 100, 60),
-    'on-tertiary': '255 255 255',
-    'on-tertiary-container': hsl(40, 100, 9),
-    'on-tertiary-fixed': hsl(40, 100, 9),
-    'on-tertiary-fixed-variant': hsl(40, 100, 20),
-  };
-}
-
 const LEVELS = {
   darker: [2, 3, 5, 7, 9, 12, 16, 19],
   black: [0, 0, 2, 4, 6, 10, 14, 17],
   tint: [4.5, 6, 8, 10.5, 12.5, 16, 20, 23],
   graphite: [3, 5, 8, 11, 14, 18, 22, 26],
   berry: [7, 9, 11.5, 14, 16.5, 20.5, 25, 29],
+  // Doomed: vinho-magenta da referência (fundo do chat ~17-22%, lateral ~20-25%).
+  wine: [10, 15, 17, 19, 21.5, 25, 29, 33],
 } satisfies Record<string, DarkSpec['levels']>;
 
 export const THEMES: ThemeDef[] = [
@@ -322,9 +259,24 @@ export const THEMES: ThemeDef[] = [
         'on-secondary-fixed-variant': hsl(24, 20, 20),
       },
     }) },
-  // Doomed: tema CLARO. Rosa-pastel de fundo, superfícies brancas, rosa médio de destaque,
-  // contornos e texto quase pretos, vermelho do laço e um toque de amarelo. Só a paleta.
-  { id: 'doomed', label: 'Doomed', group: 'color', scheme: 'light', tokens: doomedTokens() },
+  // Doomed: escuro e saturado, vinho-magenta descendo para roxo (o degradê fica no index.css),
+  // texto branco-rosado e rosa vivo de destaque. Cards e campos puxam para o roxo quase preto.
+  { id: 'doomed', label: 'Doomed', group: 'color', scheme: 'dark',
+    tokens: darkTokens({
+      h: 322, s: 82, levels: LEVELS.wine, accentH: 335, accentS: 92,
+      extra: {
+        // Rosa de destaque mais claro: o fundo vinho é mais claro que o dos outros temas escuros.
+        'primary': hsl(335, 96, 80), 'primary-fixed-dim': hsl(335, 96, 80), 'surface-tint': hsl(335, 96, 80),
+        'surface-card': hsl(282, 26, 12),
+        'surface-card-hover': hsl(282, 26, 16),
+        'surface-input': hsl(282, 30, 10),
+        'surface-lowest': hsl(300, 60, 8),
+        'secondary': hsl(256, 85, 80), 'secondary-fixed': hsl(256, 85, 86), 'secondary-fixed-dim': hsl(256, 85, 80),
+        'secondary-container': hsl(256, 70, 62), 'on-secondary': hsl(256, 60, 12),
+        'on-secondary-container': hsl(256, 60, 10), 'on-secondary-fixed': hsl(256, 60, 8),
+        'on-secondary-fixed-variant': hsl(256, 60, 20),
+      },
+    }) },
 ];
 
 export function getTheme(id: string): ThemeDef {
