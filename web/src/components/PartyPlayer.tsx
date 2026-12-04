@@ -30,9 +30,9 @@ import PartySubtitleMenu from './PartySubtitleMenu';
 const VOLUME_KEY = 'botecao-party-volume';
 const SYNC_INTERVAL_MS = 500;
 const VIDEO_FITS = [
-  { label: 'Fit', icon: 'fit_screen', className: 'object-contain' },
-  { label: 'Zoom', icon: 'crop', className: 'object-cover' },
-  { label: 'Stretch', icon: 'aspect_ratio', className: 'object-fill' },
+  { label: 'Ajustar', icon: 'fit_screen', className: 'object-contain' },
+  { label: 'Preencher', icon: 'crop', className: 'object-cover' },
+  { label: 'Esticar', icon: 'aspect_ratio', className: 'object-fill' },
 ] as const;
 
 function loadVolume(): number {
@@ -922,16 +922,12 @@ export default function PartyPlayer({
         {onNext && (
           <IconButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />
         )}
-        <button
-          type="button"
-          aria-label={`Enquadramento: ${fit.label}`}
-          title={fit.label}
+        <IconButton
+          icon={fit.icon}
+          label={`Enquadramento: ${fit.label}`}
+          variant="ghost"
           onClick={() => setFitIndex((index) => (index + 1) % VIDEO_FITS.length)}
-          className="grid h-9 w-12 shrink-0 place-items-center rounded-lg text-on-surface hover:bg-overlay/[0.06]"
-        >
-          <Icon name={fit.icon} size={18} />
-          <span className="text-micro leading-none">{fit.label}</span>
-        </button>
+        />
         <IconButton
           icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
           label={effectiveMuted ? 'Ligar o som (só para você)' : 'Silenciar (só para você)'}
