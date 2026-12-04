@@ -4344,6 +4344,9 @@ fn encode_frames(
     let mut log_sps = false;
     let mut sets = ParameterSets::default();
     let mut encoder_ready = false;
+    // Falha do encoder no meio da live: reabre (ou troca NVENC <-> MF) em vez de derrubar.
+    let mut open_kind = encoder_kind;
+    let mut recovery = crate::native_stream::encoder_recovery::EncoderRecovery::new();
 
     loop {
         if STOP.load(Ordering::SeqCst) {
@@ -4420,7 +4423,7 @@ fn encode_frames(
         }
         if encoder.is_none() {
             let opened = match open_hardware_encoder(
-                encoder_kind,
+                open_kind,
                 gpu,
                 published.width,
                 published.height,
@@ -4463,7 +4466,7 @@ fn encode_frames(
                 report_boot(Ok(()));
             }
         }
-        let encoder = encoder.as_mut().expect("o encoder acabou de abrir");
+        let active = encoder.as_mut().expect("o encoder acabou de abrir");
 
         let fresh = published.seq != last_seq;
         if !viewer {
@@ -4508,7 +4511,39 @@ fn encode_frames(
             None => arrived,
         };
         let rtp_ticks = clock.ticks(capture_100ns);
-        let mut encoded = encoder.encode_frame(gpu, published.slot, action)?;
+        let mut encoded = match active.encode_frame(gpu, published.slot, action) {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                use crate::native_stream::encoder_recovery::{kind_from_name, RecoveryStep};
+                let failed = kind_from_name(active.encoder_name()).unwrap_or(open_kind);
+                match recovery.on_failure(failed, Instant::now()) {
+                    RecoveryStep::Reopen(next) => {
+                        eprintln!(
+                            "[encode-poc] encoder {} falhou no meio da transmissão ({err}); reabrindo com {}",
+                            failed.name(),
+                            next.name()
+                        );
+                        open_kind = next;
+                        encoder = None;
+                        sets = ParameterSets::default();
+                        // O próximo quadro sai do encoder novo: IDR com sps/pps para quem assiste.
+                        if viewer {
+                            pending_key = Some(IdrReason::Connection);
+                        }
+                        // O pedido de bitrate se perdeu com o encoder antigo; o novo abre no inicial.
+                        applied = start_bps;
+                        counters.target_bps.store(applied, Ordering::SeqCst);
+                        continue;
+                    }
+                    RecoveryStep::GiveUp => {
+                        return Err(format!(
+                            "o encoder de vídeo falhou várias vezes seguidas ({err}). Outro programa pode estar usando o encoder da placa de vídeo (OBS, Discord, gravação do jogo)"
+                        ));
+                    }
+                }
+            }
+        };
+        let encoder = active;
         counters
             .encode_us_sum
             .fetch_add((encoded.encode_ms * 1000.0) as u64, Ordering::Relaxed);
