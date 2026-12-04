@@ -92,7 +92,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   const [picked, setPicked] = useState<File | null>(null);
   const [choice, setChoice] = useState<'file' | 'link' | null>(null);
   const [links, setLinks] = useState<string[]>([]);
-  const [showLink, setShowLink] = useState(queueMode);
   const [url, setUrl] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const catalogScroll = useRef<HTMLDivElement>(null);
@@ -231,7 +230,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   }, [suspended]);
 
   const warning = picked ? formatWarning(picked.name) : null;
-  const input = 'h-9 rounded-lg border border-line bg-surface-container px-3 text-body text-on-surface placeholder:text-subtle';
   const trendingMovies = catalogs.find((catalog) => catalog.kind === 'movie' && isTrendingMoviesName(catalog.name)) ?? null;
   const trendingSeries = catalogs.find((catalog) => catalog.kind === 'series' && isTrendingSeriesName(catalog.name)) ?? null;
   const featuredPicks = useMemo(() => {
@@ -257,7 +255,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
     const hidden = new Set(featuredPicks.filter((pick) => pick.catalog.key === catalog.key).map((pick) => pick.item.id));
     return withoutHeroItems(items, hidden);
   }
-  const choiceCount = (queueMode ? 0 : 1) + 1 + (catalogs.length > 0 ? 1 : 0);
 
   return (
     <div ref={screenRoot} className="relative flex h-full w-full flex-col overflow-hidden">
@@ -321,32 +318,13 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
       <div className="relative min-h-0 flex-1">
       <div ref={catalogScroll} data-catalog-scroll className="flex h-full flex-col overflow-auto px-6 pb-6 md:px-10">
 
-      {screen !== 'home' && showLink && (
-        <form
-          className="mt-4 flex flex-wrap gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (url.trim()) onPickUrl(url.trim());
-          }}
-        >
-          <input
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder={queueMode ? 'https://youtu.be/... ou link direto de vídeo' : 'https://…/filme.mp4 (link direto de MP4 ou WebM)'}
-            aria-label="Link direto do vídeo"
-            className={`${input} min-w-0 flex-1`}
-          />
-          <Button type="submit" variant="primary" iconRight={queueMode ? undefined : 'chevron_right'} disabled={!url.trim()}>{queueMode ? 'Adicionar à fila' : 'Continuar'}</Button>
-        </form>
-      )}
-
       {screen !== 'home' && error && (
         <p role="alert" className="mt-3 rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
           {error}
         </p>
       )}
 
-      {screen === 'home' && !queueMode && (
+      {screen === 'home' && (
         <div className="flex flex-1 items-center justify-center py-10">
           <form
             className="flex w-full max-w-3xl flex-col gap-4"
@@ -355,8 +333,8 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
               confirmChoice();
             }}
           >
-            <div role="radiogroup" aria-label="De onde vem o vídeo" className="grid w-full grid-cols-1 gap-4 sm:grid-cols-3">
-              <Choice
+            <div role="radiogroup" aria-label="De onde vem o vídeo" className={`grid w-full grid-cols-1 gap-4 ${queueMode ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+              {!queueMode && <Choice
                 icon="upload_file"
                 label="Arquivo do computador"
                 selected={choice === 'file'}
@@ -364,7 +342,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                   setChoice('file');
                   inputRef.current?.click();
                 }}
-              />
+              />}
               <Choice
                 icon="link"
                 label="Colar link"
@@ -413,7 +391,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                       addLink();
                     }
                   }}
-                  placeholder="https://…/filme.mp4 (link direto de MP4 ou WebM)"
+                  placeholder={queueMode ? 'https://youtu.be/… ou link direto de vídeo' : 'https://…/filme.mp4 (link direto de MP4 ou WebM)'}
                   aria-label="Link direto do vídeo"
                   className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
                 />
@@ -423,15 +401,15 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
             {choice === 'link' && links.length > 0 && (
               <div className="animate-fade-in rounded-2xl border border-line bg-surface-container p-3">
                 <p className="px-1 pb-2 text-label font-semibold text-on-surface">
-                  Ordem da sessão <span className="font-normal text-subtle">· o primeiro abre a sessão, os outros entram na fila da sala</span>
+                  Ordem da sessão <span className="font-normal text-subtle">{queueMode ? '· entram no fim da fila da sala, nesta ordem' : '· o primeiro abre a sessão, os outros entram na fila da sala'}</span>
                 </p>
                 <ol className="flex flex-col gap-1.5">
                   {links.map((link, index) => (
                     <li key={link} className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2">
-                      <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-caption font-bold ${index === 0 ? 'bg-primary-container text-on-primary' : 'bg-surface-container-highest text-on-surface-variant'}`}>{index + 1}</span>
+                      <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-caption font-bold ${index === 0 && !queueMode ? 'bg-primary-container text-on-primary' : 'bg-surface-container-highest text-on-surface-variant'}`}>{index + 1}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-label font-semibold text-on-surface">{linkFileName(link)}</span>
-                        <span className="block truncate text-caption text-subtle">{index === 0 ? 'Toca primeiro' : 'Na fila'} · {link}</span>
+                        <span className="block truncate text-caption text-subtle">{index === 0 && !queueMode ? 'Toca primeiro' : 'Na fila'} · {link}</span>
                       </span>
                       <IconButton icon="expand_less" label="Subir" size="sm" disabled={index === 0} onClick={() => moveLink(index, -1)} />
                       <IconButton icon="expand_more" label="Descer" size="sm" disabled={index === links.length - 1} onClick={() => moveLink(index, 1)} />
@@ -457,65 +435,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
             )}
             <div className="flex items-center justify-end gap-3">
               {!ready && <span className="text-label text-subtle">{choice === 'link' ? 'Cole o link para continuar' : choice === 'file' ? 'Escolha o arquivo para continuar' : 'Escolha de onde vem o vídeo'}</span>}
-              <Button type="submit" variant="primary" size="lg" icon="check" disabled={!ready}>Confirmar</Button>
+              <Button type="submit" variant="primary" size="lg" icon={queueMode ? 'add' : 'check'} disabled={!ready}>{queueMode ? 'Adicionar à fila' : 'Confirmar'}</Button>
             </div>
           </form>
-        </div>
-      )}
-
-      {screen === 'home' && queueMode && (
-        <div className="flex flex-1 items-center justify-center py-10">
-          <div className="flex w-full max-w-3xl flex-col gap-4">
-            {!queueMode && picked && (
-              <div className="rounded-xl border border-line bg-surface-container p-4">
-                <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
-                <p className="mt-1 text-caption text-subtle">
-                  O arquivo fica no seu computador e é repartido entre quem entrar, então o seu upload não cresce com o tamanho da sala.
-                </p>
-                {warning && (
-                  <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
-                    {warning}
-                  </p>
-                )}
-                <div className="mt-3 flex gap-2">
-                  <Button variant="primary" iconRight="chevron_right" onClick={() => onPickFile(picked)}>Continuar</Button>
-                  <Button variant="ghost" onClick={() => setPicked(null)}>Cancelar</Button>
-                </div>
-              </div>
-            )}
-            {showLink && (
-              <form
-                className="flex flex-wrap gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (url.trim()) onPickUrl(url.trim());
-                }}
-              >
-                <input
-                  value={url}
-                  onChange={(event) => setUrl(event.target.value)}
-                  placeholder={queueMode ? 'https://youtu.be/... ou link direto de vídeo' : 'https://…/filme.mp4 (link direto de MP4 ou WebM)'}
-                  aria-label="Link direto do vídeo"
-                  className={`${input} min-w-0 flex-1`}
-                />
-                <Button type="submit" variant="primary" iconRight={queueMode ? undefined : 'chevron_right'} disabled={!url.trim()}>{queueMode ? 'Adicionar à fila' : 'Continuar'}</Button>
-              </form>
-            )}
-            {error && (
-              <p role="alert" className="rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
-                {error}
-              </p>
-            )}
-          <div className={`grid w-full grid-cols-1 gap-4 ${choiceCount > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
-            {!queueMode && (
-              <Choice icon="upload_file" label="Arquivo do computador" onClick={() => inputRef.current?.click()} />
-            )}
-            <Choice icon="link" label="Colar link" onClick={() => setShowLink((value) => !value)} />
-            {catalogs.length > 0 && (
-              <Choice icon="theaters" label="Filmes" onClick={openCatalog} />
-            )}
-          </div>
-          </div>
         </div>
       )}
 

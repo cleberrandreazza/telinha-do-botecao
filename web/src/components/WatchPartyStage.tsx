@@ -77,12 +77,17 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   const [pendingStart, setPendingStart] = useState<PendingSessionStart | null>(null);
   // Links extras da nova sessão: entram na fila da sala assim que a sessão abre.
   const startQueueRef = useRef<string[]>([]);
+  const startQueueTimers = useRef<number[]>([]);
   useEffect(() => {
     if (!joined || !party || startQueueRef.current.length === 0) return;
     const extra = startQueueRef.current;
     startQueueRef.current = [];
-    for (const url of extra) actions.addQueueUrl(url, 'end');
+    // O servidor ignora comandos da sessão mais próximos que 60 ms: um por vez, na ordem.
+    extra.forEach((url, index) => {
+      startQueueTimers.current.push(window.setTimeout(() => actions.addQueueUrl(url, 'end'), 300 + index * 150));
+    });
   }, [joined, party, actions]);
+  useEffect(() => () => startQueueTimers.current.forEach((timer) => window.clearTimeout(timer)), []);
   const [browseEpoch, setBrowseEpoch] = useState(0);
   const [queueBrowseOpen, setQueueBrowseOpen] = useState(false);
   const [resumeCatalog, setResumeCatalog] = useState(false);
@@ -265,6 +270,14 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                   onPickFile={() => undefined}
                   onPickUrl={(url) => {
                     actions.addQueueUrl(url, 'end');
+                    setQueueBrowseOpen(false);
+                    setView({ name: 'list' });
+                  }}
+                  onPickUrls={(urls) => {
+                    // O servidor ignora comandos mais próximos que 60 ms: um por vez, na ordem.
+                    urls.forEach((url, index) => {
+                      startQueueTimers.current.push(window.setTimeout(() => actions.addQueueUrl(url, 'end'), index * 150));
+                    });
                     setQueueBrowseOpen(false);
                     setView({ name: 'list' });
                   }}
