@@ -297,6 +297,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showProfileSettings, setShowProfileSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SectionId>('profile');
+  const [settingsInitialAnchor, setSettingsInitialAnchor] = useState<string | null>(null);
   const [showDesktopPrompt, setShowDesktopPrompt] = useState(false);
   const [webQualityLimited, setWebQualityLimited] = useState(false);
   const webQualityLimitedRef = useRef(false);
@@ -2595,7 +2596,7 @@ export default function App() {
             setHideDiscordActivity(hidden);
             setHideDiscord(hidden);
           }}
-          onOpenProfileSettings={(tab) => { setSettingsInitialTab(tab ?? 'profile'); setShowProfileSettings(true); }}
+          onOpenProfileSettings={(tab, anchor) => { setSettingsInitialTab(tab ?? 'profile'); setSettingsInitialAnchor(anchor ?? null); setShowProfileSettings(true); }}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
           latencyMs={signalLatency}
           roomComms={roomCommsSnapshot}
@@ -2632,7 +2633,8 @@ export default function App() {
         <SettingsModal
           nickname={nickname}
           initialTab={settingsInitialTab}
-          onClose={() => { setShowProfileSettings(false); setSettingsInitialTab('profile'); }}
+          initialAnchor={settingsInitialAnchor}
+          onClose={() => { setShowProfileSettings(false); setSettingsInitialTab('profile'); setSettingsInitialAnchor(null); }}
           onSave={handleProfileSettingsSave}
           showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}

@@ -112,7 +112,7 @@ interface RoomProps {
   discordConnected?: boolean;
   discordAdminRestart?: boolean;
   onHideDiscordActivity?: (hidden: boolean) => void;
-  onOpenProfileSettings?: (tab?: SectionId) => void;
+  onOpenProfileSettings?: (tab?: SectionId, anchor?: string) => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
   captureReason?: string | null;

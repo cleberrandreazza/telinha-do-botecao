@@ -235,7 +235,7 @@ function QuickPopover({
                 onClick={onOpenVoiceSettings}
                 className="w-full flex items-center gap-2 h-9 px-3 rounded-lg text-body text-on-surface hover:bg-overlay/[0.06] cursor-pointer transition-colors duration-quick ease-out"
               >
-                <span className="flex-1 text-left">Configurações de voz</span>
+                <span className="flex-1 text-left">{input ? 'Configurações de voz' : 'Configurações de áudio'}</span>
                 <Icon name="settings" size={16} className="text-on-surface-variant" />
               </button>
             </>

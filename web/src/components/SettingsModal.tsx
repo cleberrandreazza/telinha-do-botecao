@@ -164,6 +164,8 @@ export function setHideDiscordActivity(hidden: boolean): void {
 interface SettingsModalProps {
   nickname: string;
   initialTab?: SectionId;
+  /** Opção da seção para rolar e destacar ao abrir (o `data-setting` dela). */
+  initialAnchor?: string | null;
   onClose: () => void;
   onSave: (settings: BotecaoSettings) => void;
   /** Some quando o Discord não está no pipe local. */
@@ -172,13 +174,13 @@ interface SettingsModalProps {
   discordAdminRestart?: boolean;
 }
 
-export default function SettingsModal({ nickname, initialTab = 'profile', onClose, onSave, showDiscordHide = false, discordAdminRestart = false }: SettingsModalProps) {
+export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, showDiscordHide = false, discordAdminRestart = false }: SettingsModalProps) {
   const desktop = isTauriDesktop();
   const [section, setSection] = useState<SectionId>(initialTab);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pendingAnchor = useRef<string | null>(null);
+  const pendingAnchor = useRef<string | null>(initialAnchor);
   const visibleSections = SECTIONS.filter((sec) => !sec.desktopOnly || desktop);
   const currentSection = visibleSections.find((sec) => sec.id === section) ?? visibleSections[0];
   const searching = query.trim().length > 0;

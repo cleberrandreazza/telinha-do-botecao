@@ -27,7 +27,8 @@ interface RoomMeetDockProps {
   appAudioMuted: boolean;
   onToggleAppAudioMute: () => void;
   onLeaveRoom: () => void;
-  onOpenSettings?: (tab?: SectionId) => void;
+  /** `anchor` rola até uma opção da seção (o `data-setting` dela). */
+  onOpenSettings?: (tab?: SectionId, anchor?: string) => void;
   /** Preferência de voz mudou pelo atalho rápido: a sala reaplica ao vivo. */
   onVoiceSettingsChanged?: () => void;
   micMuted?: boolean;
@@ -390,7 +391,7 @@ export default function RoomMeetDock({
             />
           </VoiceSplitButton>
         )}
-        <VoiceSplitButton kind="output" tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
+        <VoiceSplitButton kind="output" tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice', 'volumes') : undefined}>
           <PanelButton
             icon={appAudioMuted ? 'headset_off' : 'headset'}
             label={appAudioMuted ? 'Desmutar áudio da sala' : 'Mutar áudio da sala'}

@@ -232,6 +232,9 @@ export class RoomCommsManager {
     if (prev.outputDeviceId !== this.settings.outputDeviceId) {
       for (const entry of this.pcs.values()) void this.applySink(entry);
     }
+    if (prev.outputVolume !== this.settings.outputVolume) {
+      for (const [peerId, entry] of this.pcs) this.applyPeerVoiceGain(peerId, entry);
+    }
 
     if (!prev.pttEnabled && this.pttEnabled) {
       this.pttActive = false;
