@@ -12,6 +12,9 @@ interface YouTubePlayerApi {
   getCurrentTime(): number;
   getDuration(): number;
   getPlayerState(): number;
+  getPlaybackRate(): number;
+  getAvailablePlaybackRates(): number[];
+  setPlaybackRate(rate: number): void;
   mute(): void;
   unMute(): void;
   destroy(): void;
@@ -101,7 +104,7 @@ interface PartyYouTubePlayerProps {
   party: PartyState;
   serverNow: () => number;
   forceMuted?: boolean;
-  onControl: (playing: boolean, position: number) => void;
+  onControl: (playing: boolean, position: number, playbackRate?: number) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   onEnd: () => void;
@@ -131,6 +134,8 @@ export default function PartyYouTubePlayer({
   const [needsGesture, setNeedsGesture] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const [availableRates, setAvailableRates] = useState<number[]>([1]);
   const [confirmEnd, setConfirmEnd] = useState(false);
   partyRef.current = party;
 
@@ -141,6 +146,8 @@ export default function PartyYouTubePlayer({
     const length = player.getDuration();
     const expected = expectedPosition(partyRef.current, serverNow(), length);
     const currentTime = player.getCurrentTime();
+    const targetRate = partyRef.current.playbackRate ?? 1;
+    if (Math.abs(player.getPlaybackRate() - targetRate) > 0.001) player.setPlaybackRate(targetRate);
     if (Math.abs(currentTime - expected) > SEEK_THRESHOLD_S) {
       player.seekTo(expected, true);
       lastObservedRef.current = expected;
@@ -180,6 +187,7 @@ export default function PartyYouTubePlayer({
               playerRef.current = player;
               setReady(true);
               setDuration(player.getDuration() || 0);
+              setAvailableRates(player.getAvailablePlaybackRates?.() ?? [1]);
               if (forceMuted) player.mute();
               applyState();
             },
@@ -287,6 +295,7 @@ export default function PartyYouTubePlayer({
   };
 
   const shown = scrub ?? current;
+  const playbackRate = party.playbackRate ?? 1;
 
   return (
     <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
@@ -344,6 +353,18 @@ export default function PartyYouTubePlayer({
           }}
           className="min-w-0 flex-1 accent-primary"
         />
+        {availableRates.length > 1 && (
+          <div className="relative shrink-0">
+            <Button variant={speedOpen ? 'secondary' : 'ghost'} size="sm" onClick={() => setSpeedOpen((open) => !open)}>{playbackRate}x</Button>
+            {speedOpen && (
+              <div className="absolute bottom-12 right-0 z-30 grid min-w-28 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
+                {availableRates.map((rate) => (
+                  <button key={rate} type="button" onClick={() => { setSpeedOpen(false); onControl(partyRef.current.playing, playerRef.current?.getCurrentTime() ?? current, rate); }} className={`rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${playbackRate === rate ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>{rate}x{playbackRate === rate ? ' · atual' : ''}</button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <IconButton
           icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
           label={fullscreen ? 'Sair da tela cheia' : 'Tela cheia'}

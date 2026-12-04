@@ -44,6 +44,8 @@ export interface PartyState {
   seq: number;
   source: PartySource;
   playing: boolean;
+  /** Velocidade compartilhada (0.25x a 2x). */
+  playbackRate?: number;
   /** Posição (segundos) no instante `serverTs`. */
   position: number;
   /** Relógio do servidor (ms) em que `position` valia. */

@@ -81,6 +81,8 @@ pub fn run() {
             desktop_prefs::desktop_prefs_get,
             desktop_prefs::desktop_prefs_set,
             party_local::party_local_start,
+            party_local::party_local_subtitle,
+            party_local::party_local_audio_flags,
             party_local::party_local_stop,
             party_local::party_local_clear,
         ])

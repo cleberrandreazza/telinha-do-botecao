@@ -3,6 +3,7 @@ import type { ServerMessage } from '../types';
 import { isTauriDesktop } from '../utils';
 import { estimateServerOffset } from './partyClock';
 import { partyLocalClear, partyLocalStart, partyLocalStop } from './partyLocal';
+import { presentSubtitles } from './subtitleLabels';
 import { isConsciousLocalUrl, planStreamOpen, vetPlaybackUrl } from './playbackSource';
 import type { PluginSource } from './plugins';
 import {
@@ -419,10 +420,10 @@ export class PartyController {
     if (party) this.signal.send({ type: 'party-end', partyId: party.partyId });
   }
 
-  control(playing: boolean, position: number): void {
+  control(playing: boolean, position: number, playbackRate?: number): void {
     const party = this.snapshot.party;
     if (!party) return;
-    this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position });
+    this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position, playbackRate: playbackRate ?? party.playbackRate ?? 1 });
   }
 
   /** Limpa o erro da tela de escolha. */
@@ -550,7 +551,7 @@ export class PartyController {
             status: 'ready',
             progress: 100,
             src: started.playbackUrl,
-            subtitles: started.subtitles,
+            subtitles: source.subtitles,
           });
         })
         .catch((error: unknown) => {
@@ -611,7 +612,7 @@ export class PartyController {
           status: 'ready',
           progress: 100,
           src: started.playbackUrl,
-          subtitles: started.subtitles,
+          subtitles: source.subtitles,
         });
       })
       .catch((error: unknown) => {
@@ -675,7 +676,7 @@ function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
     let url = '';
     try {
       const parsed = new URL(item.url);
-      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.pathname.toLowerCase().endsWith('.vtt')) {
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
         url = parsed.toString();
       }
     } catch {
@@ -684,7 +685,7 @@ function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
     if (!url) continue;
     const lang = (item.lang || 'und').slice(0, 16);
     out.push({ lang, label: (item.label || lang).slice(0, 40), url });
-    if (out.length >= 12) break;
+    if (out.length >= 200) break;
   }
-  return out;
+  return presentSubtitles(out);
 }

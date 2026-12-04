@@ -152,6 +152,6 @@ export function streamRequestUrl(base: string, type: string, id: string): string
   return joinResource(base, 'stream', type, id);
 }
 
-export function subtitlesRequestUrl(base: string, type: string, id: string): string {
-  return joinResource(base, 'subtitles', type, id);
+export function subtitlesRequestUrl(base: string, type: string, id: string, extra?: Record<string, string | number | undefined>): string {
+  return joinResource(base, 'subtitles', type, id, extra ? catalogExtraPath(extra) : '');
 }

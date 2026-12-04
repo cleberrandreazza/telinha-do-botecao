@@ -2,11 +2,11 @@ import type { PartyState } from './partyTypes';
 
 /** Posição esperada agora, dado o relógio do servidor. */
 export function expectedPosition(
-  state: Pick<PartyState, 'playing' | 'position' | 'serverTs'>,
+  state: Pick<PartyState, 'playing' | 'position' | 'serverTs' | 'playbackRate'>,
   serverNowMs: number,
   duration?: number,
 ): number {
-  const elapsed = state.playing ? Math.max(0, (serverNowMs - state.serverTs) / 1000) : 0;
+  const elapsed = state.playing ? Math.max(0, (serverNowMs - state.serverTs) / 1000) * (state.playbackRate ?? 1) : 0;
   const position = state.position + elapsed;
   if (duration && Number.isFinite(duration) && duration > 0) return Math.min(position, duration);
   return position;
@@ -37,18 +37,19 @@ export function planCorrection(
   playing: boolean,
   expected: number,
   currentRate: number,
+  baseRate = 1,
 ): PartyCorrection {
   const abs = Math.abs(drift);
   if (!playing) {
     if (abs > 0.25) return { action: 'seek', to: expected };
-    return currentRate === 1 ? { action: 'none' } : { action: 'rate', rate: 1 };
+    return currentRate === baseRate ? { action: 'none' } : { action: 'rate', rate: baseRate };
   }
   if (abs > SEEK_THRESHOLD_S) return { action: 'seek', to: expected };
   if (abs > NUDGE_THRESHOLD_S) {
-    const rate = drift > 0 ? 1 - NUDGE_RATE : 1 + NUDGE_RATE;
+    const rate = Number((baseRate * (drift > 0 ? 1 - NUDGE_RATE : 1 + NUDGE_RATE)).toFixed(3));
     return rate === currentRate ? { action: 'none' } : { action: 'rate', rate };
   }
-  if (abs < SETTLED_THRESHOLD_S && currentRate !== 1) return { action: 'rate', rate: 1 };
+  if (abs < SETTLED_THRESHOLD_S && currentRate !== baseRate) return { action: 'rate', rate: baseRate };
   return { action: 'none' };
 }
 
