@@ -79,6 +79,8 @@ export default function PartyPlayer({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [subtitleIndex, setSubtitleIndex] = useState(-1);
+  const [hlsSubtitleTracks, setHlsSubtitleTracks] = useState<Array<{ index: number; label: string }>>([]);
+  const [hlsSubtitleIndex, setHlsSubtitleIndex] = useState(-1);
   const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string; language: string }>>([]);
   const [audioTrackIndex, setAudioTrackIndex] = useState(-1);
   const [qualityLevels, setQualityLevels] = useState<Array<{ index: number; label: string }>>([]);
@@ -222,6 +224,15 @@ export default function PartyPlayer({
       });
       hls = instance;
       hlsRef.current = instance;
+      instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_event, data) => {
+        if (stopped) return;
+        const tracks = data.subtitleTracks.map((track, index) => ({
+          index,
+          label: track.name || track.lang || `Legenda ${index + 1}`,
+        }));
+        setHlsSubtitleTracks(tracks);
+        setHlsSubtitleIndex(instance.subtitleTrack);
+      });
       instance.on(Hls.Events.MANIFEST_PARSED, () => {
         if (stopped) return;
         setQualityLevels(instance.levels.map((level, index) => ({
@@ -275,6 +286,8 @@ export default function PartyPlayer({
     };
 
     setPlayError(null);
+    setHlsSubtitleTracks([]);
+    setHlsSubtitleIndex(-1);
     endedSentRef.current = false;
     video.addEventListener('error', onVideoError);
     if (!isHlsUrl(src)) playFile(false);
@@ -287,6 +300,8 @@ export default function PartyPlayer({
       hlsRef.current = null;
       setQualityLevels([]);
       setQualityIndex(-1);
+      setHlsSubtitleTracks([]);
+      setHlsSubtitleIndex(-1);
       video.removeAttribute('src');
       video.load();
     };
@@ -482,11 +497,27 @@ export default function PartyPlayer({
           }}
           className="min-w-0 flex-1 accent-emerald-400"
         />
-        {(audioTracks.length > 1 || qualityLevels.length > 1 || media.subtitles.length > 0) && (
+        {(audioTracks.length > 1 || qualityLevels.length > 1 || media.subtitles.length > 0 || hlsSubtitleTracks.length > 0) && (
           <div className="relative shrink-0">
             <IconButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => setSettingsOpen((open) => !open)} />
             {settingsOpen && (
               <div className="absolute bottom-12 right-0 z-30 grid min-w-56 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
+                {hlsSubtitleTracks.length > 0 && (
+                  <label className="grid gap-1 text-caption text-on-surface-variant">Legendas da transmissão
+                    <select value={String(hlsSubtitleIndex)} onChange={(event) => {
+                      const next = Number(event.target.value);
+                      const hls = hlsRef.current;
+                      if (hls) {
+                        hls.subtitleTrack = next;
+                        hls.subtitleDisplay = next >= 0;
+                      }
+                      setHlsSubtitleIndex(next);
+                    }} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
+                      <option value="-1">Desativadas</option>
+                      {hlsSubtitleTracks.map((track) => <option key={track.index} value={String(track.index)}>{track.label}</option>)}
+                    </select>
+                  </label>
+                )}
                 {media.subtitles.length > 0 && (
                   <label className="grid gap-1 text-caption text-on-surface-variant">Legendas
                     <select value={String(subtitleIndex)} onChange={(event) => setSubtitleIndex(Number(event.target.value))} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
