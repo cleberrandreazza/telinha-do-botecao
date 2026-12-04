@@ -433,7 +433,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   return (
     <PartySessions
       parties={parties}
-      enter={enteredFrom === 'list' ? 'up' : 'back'}
+      enter={enteredFrom === 'list' ? 'forward' : 'back'}
       onBack={onBack}
       onCreate={() => {
         setResumeCatalog(false);

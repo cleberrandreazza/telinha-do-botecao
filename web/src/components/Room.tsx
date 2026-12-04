@@ -27,6 +27,7 @@ import { collectStreamViewers, viewerCanWatchStream } from '../lib/streamAudienc
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import StreamPreviewStage from './StreamPreviewStage';
 import LiveLobby from './LiveLobby';
+import { useEnterAnimation, type EnterDirection } from '../lib/motion';
 import type { SectionId } from '../lib/settingsIndex';
 import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
 import { isTauriDesktop } from '../lib/utils';
@@ -45,6 +46,10 @@ import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
 import type { PartySnapshot } from '../lib/party/partyTypes';
 import { DEFAULT_STAGE_VIEW, type StageView } from '../lib/stageMode';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
+/** Profundidade de cada tela do palco: ir mais fundo entra pela direita, voltar entra pela esquerda. */
+const STAGE_DEPTH = { home: 0, party: 1, lobby: 1, empty: 1, preview: 2, watch: 2 } as const;
+type StageScreen = keyof typeof STAGE_DEPTH;
+
 const STAGE_VIEWPORT =
   'absolute inset-x-0 top-0 bottom-20 min-h-0 p-0 rounded-none flex flex-col items-center justify-center';
 
@@ -595,6 +600,25 @@ export default function Room({
     && previewPeer != null
     && viewerCanWatchStream(previewPeer, myVoiceChannelId);
 
+  // Trocas de tela do palco com direção, no mesmo padrão da watch party. A watch party cuida das
+  // próprias entradas (e o YouTube não pode ter animação por cima do iframe), então fica de fora.
+  const stageScreen: StageScreen =
+    stageView === 'home' ? 'home'
+      : party && stageView === 'party' ? 'party'
+        : stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length > 0 ? 'lobby'
+          : showSoloPreview && previewPeer ? 'preview'
+            : watchedPeerIds.length > 0 ? 'watch'
+              : 'empty';
+  const stageScreenRef = useRef<HTMLDivElement>(null);
+  const lastStageDepth = useRef<number | null>(null);
+  useEnterAnimation(stageScreenRef, [stageScreen], stageScreen !== 'party', (): EnterDirection => {
+    const depth = STAGE_DEPTH[stageScreen];
+    const previous = lastStageDepth.current;
+    lastStageDepth.current = depth;
+    if (previous === null) return 'up';
+    return depth < previous ? 'back' : 'forward';
+  });
+
   const selectedSender =
     senderSnapshots.find((item) => item.sample.connectionId === senderConnectionId) ??
     senderSnapshots[0] ??
@@ -731,6 +755,7 @@ export default function Room({
           )}
 
           <div className="relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden">
+            <div ref={stageScreenRef} className="absolute inset-0">
             {stageView === 'home' ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
                 <StageHome
@@ -828,6 +853,7 @@ export default function Room({
                 <p className="text-body text-subtle">Nenhuma transmissão aberta</p>
               </div>
             )}
+            </div>
           </div>
 
           {stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length === 0 && (
