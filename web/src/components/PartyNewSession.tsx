@@ -179,6 +179,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
     });
   }
 
+  const linkName = /^https?:\/\/\S+/i.test(url.trim()) ? linkFileName(url.trim()) : '';
   const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && /^https?:\/\/\S+/i.test(url.trim()));
 
   function confirmChoice() {
@@ -340,13 +341,31 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                   inputRef.current?.click();
                 }}
               />
-              <Choice
-                icon="link"
-                label="Colar link"
-                hint="Link direto de MP4 ou WebM"
-                selected={choice === 'link'}
-                onClick={() => setChoice('link')}
-              />
+              {choice === 'link' ? (
+                <div role="radio" aria-checked="true" aria-label="Colar link" className="flex min-w-0 flex-col items-center gap-3 rounded-2xl border border-primary bg-primary/10 px-4 py-8 text-on-surface">
+                  <span className="grid h-14 w-14 place-items-center rounded-full bg-primary-container text-on-primary">
+                    <Icon name="link" size={26} />
+                  </span>
+                  <span className="text-body font-semibold">Colar link</span>
+                  <input
+                    autoFocus
+                    value={url}
+                    onChange={(event) => setUrl(event.target.value)}
+                    placeholder="https://…/filme.mp4"
+                    aria-label="Link direto do vídeo"
+                    className="h-9 w-full min-w-0 rounded-lg border border-line bg-surface px-3 text-label text-on-surface placeholder:text-subtle"
+                  />
+                  {linkName && <span className="w-full truncate text-center text-caption text-on-surface-variant" title={linkName}>{linkName}</span>}
+                </div>
+              ) : (
+                <Choice
+                  icon="link"
+                  label="Colar link"
+                  hint={linkName || 'Link direto de MP4 ou WebM'}
+                  selected={false}
+                  onClick={() => setChoice('link')}
+                />
+              )}
               <Choice
                 icon="theaters"
                 label="Filmes"
@@ -358,28 +377,10 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                 }}
               />
             </div>
-            {choice === 'file' && picked && (
-              <div className="animate-fade-in rounded-xl border border-line bg-surface-container p-4">
-                <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
-                <p className="mt-1 text-caption text-subtle">
-                  O arquivo fica no seu computador e é repartido entre quem entrar, então o seu upload não cresce com o tamanho da sala.
-                </p>
-                {warning && (
-                  <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
-                    {warning}
-                  </p>
-                )}
-              </div>
-            )}
-            {choice === 'link' && (
-              <input
-                autoFocus
-                value={url}
-                onChange={(event) => setUrl(event.target.value)}
-                placeholder="https://…/filme.mp4"
-                aria-label="Link direto do vídeo"
-                className="h-11 animate-fade-in rounded-xl border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
-              />
+            {choice === 'file' && warning && (
+              <p role="status" className="animate-fade-in rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
+                {warning}
+              </p>
             )}
             {error && (
               <p role="alert" className="rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
@@ -687,6 +688,16 @@ function PosterRail({ label, count, children }: { label: string; count: number; 
   );
 }
 
+/** Nome do arquivo no fim do link, como `filme-1080p.mp4`. */
+function linkFileName(url: string): string {
+  try {
+    const last = new URL(url).pathname.split('/').filter(Boolean).pop() ?? '';
+    return decodeURIComponent(last) || new URL(url).hostname;
+  } catch {
+    return url;
+  }
+}
+
 function Choice({ icon, label, hint, selected = false, onClick }: { icon: string; label: string; hint?: string; selected?: boolean; onClick: () => void }) {
   return (
     <button
@@ -702,7 +713,7 @@ function Choice({ icon, label, hint, selected = false, onClick }: { icon: string
         <Icon name={icon} size={26} />
       </span>
       <span className="text-body font-semibold">{label}</span>
-      {hint && <span className="w-full truncate text-center text-caption text-on-surface-variant" title={hint}>{hint}</span>}
+      {hint && <span className="line-clamp-2 w-full text-center text-caption text-on-surface-variant [overflow-wrap:anywhere]" title={hint}>{hint}</span>}
     </button>
   );
 }
