@@ -88,10 +88,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin }: Par
       {parties.length === 0 ? (
         <div className="mt-4 rounded-3xl border border-dashed border-line-strong px-6 py-14 text-center">
           <p className="text-callout font-semibold text-on-surface">Nenhuma sessão aberta.</p>
-          <p className="mt-1 text-label text-on-surface-variant">Crie a primeira e a sala entra junto.</p>
-          <div className="mt-5 flex justify-center">
-            <button type="button" onClick={onCreate} className="rounded-full bg-white px-6 py-2.5 text-body font-bold text-black">＋ Criar nova sessão</button>
-          </div>
+          <p className="mt-1 text-label text-on-surface-variant">Use “Criar nova sessão” no topo; quem estiver na sala pode entrar junto.</p>
         </div>
       ) : others.length > 0 && (
         <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
@@ -120,9 +117,6 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin }: Par
           })}
         </ul>
       )}
-      <p className="mt-auto pt-6 text-caption text-subtle">
-        Quem entra depois numa sessão em andamento só assiste, no ponto em que ela está.
-      </p>
     </div>
   );
 }
