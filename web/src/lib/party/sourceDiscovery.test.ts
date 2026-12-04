@@ -129,3 +129,19 @@ test('converte ID TMDB em IMDb usando os links do addon de catálogo', async () 
   assert.equal(result.sources[0]?.providers[0], 'IMDb stream');
   assert.equal(result.sources[0]?.source.url, 'https://cdn.test/movie.mp4');
 });
+
+test('agrupa diagnósticos repetidos do mesmo provedor', async () => {
+  const addons = [
+    addon('torrent-a', 'Torrentio', [{ name: 'stream' }]),
+    addon('torrent-b', 'Torrentio', [{ name: 'stream' }]),
+    addon('torrent-c', 'Torrentio', [{ name: 'stream' }]),
+  ];
+  const result = await discoverPlaybackSources(primary, item, addons, async () => ({
+    ok: true,
+    json: async () => ({ streams: [{ infoHash: 'ab'.repeat(20), title: 'Torrent' }] }),
+  }));
+
+  assert.equal(result.errors.length, 1);
+  assert.equal(result.errors[0]?.provider, 'Torrentio');
+  assert.equal(result.errors[0]?.count, 3);
+});
