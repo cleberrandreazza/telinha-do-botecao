@@ -3,7 +3,7 @@ import type { PeerInfo } from '../lib/types';
 import AvatarFace from './AvatarFace';
 import { HoverHint } from './HoverHint';
 import Icon from './ui/Icon';
-import PingMeter from './PingMeter';
+import PingMeter, { type PeerPingRow } from './PingMeter';
 import VoiceSplitButton, { CameraQuickPanel } from './VoiceQuickMenu';
 import type { SectionId } from '../lib/settingsIndex';
 
@@ -52,6 +52,8 @@ interface RoomMeetDockProps {
   selfPreview?: ReactNode;
   /** Latência (ms) até o servidor da sala, para o medidor de ping. */
   latencyMs?: number | null;
+  /** Ping até cada pessoa conectada (só RTT e nome). */
+  peerPings?: PeerPingRow[];
 }
 
 type PanelVariant = 'default' | 'active' | 'off' | 'danger' | 'plain';
@@ -282,6 +284,7 @@ export default function RoomMeetDock({
   avatarUrl,
   sidebarCollapsed = false,
   latencyMs = null,
+  peerPings = [],
   selfPreview,
 }: RoomMeetDockProps) {
   const micLabel = pttEnabled
@@ -325,9 +328,11 @@ export default function RoomMeetDock({
           {isSharing ? (
             <DockStreamAudience viewers={streamAudienceViewers ?? []} sharerName={streamSharerNickname} />
           ) : (
-            <PingMeter latencyMs={latencyMs} />
+            <PingMeter latencyMs={latencyMs} peerPings={peerPings} />
           )}
         </div>
+        {/* O medidor continua visível durante a live, só com as barras. */}
+        {isSharing && <PingMeter compact latencyMs={latencyMs} peerPings={peerPings} />}
         <PanelButton icon="phone_off" label="Sair da sala" onClick={onLeaveRoom} variant="danger" />
       </div>
 

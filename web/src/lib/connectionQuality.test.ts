@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classifyPing, formatPing, smoothPing } from './connectionQuality.ts';
+import { averagePeerPing, classifyPing, formatPing, smoothPing } from './connectionQuality.ts';
 
 test('classifica a latência em barras e tom', () => {
   assert.deepEqual(classifyPing(20), { level: 4, tone: 'good', label: 'Conectado' });
@@ -27,4 +27,11 @@ test('a mediana ignora um pico isolado e valores inválidos', () => {
 test('formata o valor em ms', () => {
   assert.equal(formatPing(41.6), '42 ms');
   assert.equal(formatPing(null), '— ms');
+});
+
+test('média do RTT entre as pessoas, só por id', () => {
+  const out = averagePeerPing({ a: 40, b: 100, c: Number.NaN, d: -1 });
+  assert.equal(out.avgMs, 70);
+  assert.deepEqual(out.peers, [{ id: 'b', ms: 100 }, { id: 'a', ms: 40 }]);
+  assert.deepEqual(averagePeerPing({}), { avgMs: null, peers: [] });
 });

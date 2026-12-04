@@ -3932,8 +3932,8 @@ fn run_synthetic_session(
     session.target_fps.store(30, Ordering::SeqCst);
     state.turn = turn;
     eprintln!(
-        "[encode-poc] candidato UDP em {}; vídeo sintético 1280x720 @ 30 fps (SMPTE)",
-        state.local
+        "[encode-poc] candidato UDP na porta {} (endereço omitido); vídeo sintético 1280x720 @ 30 fps (SMPTE)",
+        state.local.port()
     );
     let rtc_done = Arc::clone(&done);
     let units_rx = Arc::clone(&video_units);
@@ -4168,13 +4168,13 @@ fn run_session(
     state.turn = turn;
     match config.fixed_bitrate_bps {
         Some(fixed) => eprintln!(
-            "[encode-poc] candidato UDP em {}; até {MAX_VIEWERS} espectadores com um encode de vídeo e um de áudio; bitrate fixo {} Mbps (adaptação desligada)",
-            state.local,
+            "[encode-poc] candidato UDP na porta {} (endereço omitido); até {MAX_VIEWERS} espectadores com um encode de vídeo e um de áudio; bitrate fixo {} Mbps (adaptação desligada)",
+            state.local.port(),
             mbps_i(fixed)
         ),
         None => eprintln!(
-            "[encode-poc] candidato UDP em {}; até {MAX_VIEWERS} espectadores com um encode de vídeo e um de áudio; bitrate {}-{} Mbps, início {} Mbps, subida a cada {} s",
-            state.local,
+            "[encode-poc] candidato UDP na porta {} (endereço omitido); até {MAX_VIEWERS} espectadores com um encode de vídeo e um de áudio; bitrate {}-{} Mbps, início {} Mbps, subida a cada {} s",
+            state.local.port(),
             mbps_i(rate::MIN_BPS),
             mbps_i(rate::MAX_BPS),
             mbps_i(rate::START_BPS),

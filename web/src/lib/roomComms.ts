@@ -2,6 +2,7 @@ import type { SignalingClient } from './signaling';
 import type { ServerMessage } from './types';
 import { startGlobalPtt } from './globalPtt';
 import { isTauriDesktop } from './utils';
+import { selectedPairRttMs } from './peerRtt';
 import { autoGateThreshold, levelFromRms, nextNoiseFloor, thresholdToLevel } from './micLevel';
 import { ensureIceServers, peerRtcConfiguration } from './icePolicy';
 import {
@@ -34,9 +35,14 @@ export interface RoomCommsSnapshot {
   remoteCommsState: Record<string, RemoteCommsState>;
   peerVoiceVolumes: Record<string, number>;
   attenuationFactor: number;
+  /** RTT (ms) até cada pessoa conectada, por id. Só o número: nunca endereço de rede. */
+  peerRtt: Record<string, number>;
   /** Último erro de microfone/câmera (permissão negada, dispositivo ausente), para a UI avisar. */
   lastError?: string | null;
 }
+
+/** Cadência da medição de RTT por conexão. */
+const RTT_INTERVAL_MS = 3000;
 
 const DEFAULT_PEER_VOICE_PERCENT = 100;
 
@@ -119,6 +125,9 @@ export class RoomCommsManager {
   private readonly remoteCommsState = new Map<string, RemoteCommsState>();
   private readonly peerVoiceVolumes = new Map<string, number>();
 
+  private readonly peerRtt = new Map<string, number>();
+  private rttTimer: ReturnType<typeof setInterval> | null = null;
+
   private vadTimer: ReturnType<typeof setInterval> | null = null;
   private pttReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -166,6 +175,7 @@ export class RoomCommsManager {
       remoteCommsState: remoteState,
       peerVoiceVolumes: voiceVolumes,
       attenuationFactor: this.computeAttenuationFactor(),
+      peerRtt: Object.fromEntries(this.peerRtt),
       lastError: this.lastError,
     };
   }
@@ -366,6 +376,7 @@ export class RoomCommsManager {
     if (this.destroyed) return;
     this.destroyed = true;
     this.stopVad();
+    this.stopRttSampling();
     this.detachPttListeners();
     for (const timer of this.disconnectTimers.values()) clearTimeout(timer);
     this.disconnectTimers.clear();
@@ -450,6 +461,7 @@ export class RoomCommsManager {
   }
 
   private bindPc(peerId: string, pc: RTCPeerConnection): PeerRtc {
+    this.startRttSampling();
     const entry: PeerRtc = {
       pc,
       audioSender: null,
@@ -982,7 +994,35 @@ export class RoomCommsManager {
     }, delay);
   }
 
+  private startRttSampling() {
+    if (this.rttTimer || this.destroyed) return;
+    this.rttTimer = setInterval(() => void this.sampleRtt(), RTT_INTERVAL_MS);
+  }
+
+  private stopRttSampling() {
+    if (this.rttTimer) clearInterval(this.rttTimer);
+    this.rttTimer = null;
+    this.peerRtt.clear();
+  }
+
+  /** Lê o RTT de cada conexão. Guarda só `id -> ms`; os stats brutos (com endereços) não saem daqui. */
+  private async sampleRtt() {
+    let changed = false;
+    await Promise.all([...this.pcs].map(async ([peerId, entry]) => {
+      try {
+        const ms = selectedPairRttMs(await entry.pc.getStats());
+        if (ms == null) return;
+        if (this.peerRtt.get(peerId) !== ms) {
+          this.peerRtt.set(peerId, ms);
+          changed = true;
+        }
+      } catch { /* conexão fechando */ }
+    }));
+    if (changed && !this.destroyed) this.emit();
+  }
+
   private closePeer(peerId: string) {
+    this.peerRtt.delete(peerId);
     const timer = this.disconnectTimers.get(peerId);
     if (timer) clearTimeout(timer);
     this.disconnectTimers.delete(peerId);
