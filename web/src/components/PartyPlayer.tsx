@@ -79,6 +79,12 @@ export default function PartyPlayer({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [subtitleIndex, setSubtitleIndex] = useState(-1);
+  const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string; language: string }>>([]);
+  const [audioTrackIndex, setAudioTrackIndex] = useState(-1);
+  const [qualityLevels, setQualityLevels] = useState<Array<{ index: number; label: string }>>([]);
+  const [qualityIndex, setQualityIndex] = useState(-1);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const hlsRef = useRef<Hls | null>(null);
   partyRef.current = party;
 
   const tryPlay = useCallback(() => {
@@ -150,6 +156,11 @@ export default function PartyPlayer({
 
   useEffect(() => {
     setSubtitleIndex(-1);
+    setAudioTrackIndex(-1);
+    setAudioTracks([]);
+    setQualityLevels([]);
+    setQualityIndex(-1);
+    setSettingsOpen(false);
   }, [src]);
 
   // HLS entra no mesmo <video>. Play, pausa e seek continuam nos efeitos da sala.
@@ -208,6 +219,15 @@ export default function PartyPlayer({
         },
       });
       hls = instance;
+      hlsRef.current = instance;
+      instance.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (stopped) return;
+        setQualityLevels(instance.levels.map((level, index) => ({
+          index,
+          label: level.height ? `${level.height}p` : `${Math.round(level.bitrate / 1000)} kbps`,
+        })));
+        setQualityIndex(-1);
+      });
       instance.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal || stopped) return;
         if (blocked.message) {
@@ -262,8 +282,34 @@ export default function PartyPlayer({
       stopped = true;
       video.removeEventListener('error', onVideoError);
       destroyHls();
+      hlsRef.current = null;
+      setQualityLevels([]);
+      setQualityIndex(-1);
       video.removeAttribute('src');
       video.load();
+    };
+  }, [src]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const refreshAudioTracks = () => {
+      const tracks = (video as HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { id?: string; label?: string; language?: string; enabled: boolean } } }).audioTracks;
+      if (!tracks) { setAudioTracks([]); return; }
+      const next = Array.from({ length: tracks.length }, (_, index) => {
+        const track = tracks[index];
+        return { id: index, label: track?.label || track?.language || `Faixa ${index + 1}`, language: track?.language || '' };
+      });
+      setAudioTracks(next);
+      const active = Array.from({ length: tracks.length }, (_, index) => tracks[index]?.enabled ? index : -1).find((index) => index >= 0) ?? -1;
+      setAudioTrackIndex(active);
+    };
+    refreshAudioTracks();
+    video.addEventListener('loadedmetadata', refreshAudioTracks);
+    video.addEventListener('loadeddata', refreshAudioTracks);
+    return () => {
+      video.removeEventListener('loadedmetadata', refreshAudioTracks);
+      video.removeEventListener('loadeddata', refreshAudioTracks);
     };
   }, [src]);
 
@@ -427,6 +473,48 @@ export default function PartyPlayer({
               <option key={`${track.url}:${index}`} value={String(index)}>{track.label || track.lang}</option>
             ))}
           </select>
+        )}
+        {(audioTracks.length > 1 || qualityLevels.length > 1 || media.subtitles.length > 0) && (
+          <div className="relative shrink-0">
+            <IconButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => setSettingsOpen((open) => !open)} />
+            {settingsOpen && (
+              <div className="absolute bottom-12 right-0 z-30 grid min-w-56 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
+                {media.subtitles.length > 0 && (
+                  <label className="grid gap-1 text-caption text-on-surface-variant">Legendas
+                    <select value={String(subtitleIndex)} onChange={(event) => setSubtitleIndex(Number(event.target.value))} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
+                      <option value="-1">Desativadas</option>
+                      {media.subtitles.map((track, index) => <option key={`${track.url}:${index}`} value={String(index)}>{track.label || track.lang}</option>)}
+                    </select>
+                  </label>
+                )}
+                {audioTracks.length > 1 && (
+                  <label className="grid gap-1 text-caption text-on-surface-variant">Áudio
+                    <select value={String(audioTrackIndex)} onChange={(event) => {
+                      const next = Number(event.target.value);
+                      const tracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
+                      if (tracks) for (let index = 0; index < tracks.length; index += 1) tracks[index]!.enabled = index === next;
+                      setAudioTrackIndex(next);
+                    }} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
+                      {audioTracks.map((track) => <option key={track.id} value={String(track.id)}>{track.label}</option>)}
+                    </select>
+                  </label>
+                )}
+                {qualityLevels.length > 1 && (
+                  <label className="grid gap-1 text-caption text-on-surface-variant">Qualidade
+                    <select value={String(qualityIndex)} onChange={(event) => {
+                      const next = Number(event.target.value);
+                      const instance = hlsRef.current;
+                      if (instance) instance.currentLevel = next;
+                      setQualityIndex(next);
+                    }} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
+                      <option value="-1">Automática</option>
+                      {qualityLevels.map((level) => <option key={level.index} value={String(level.index)}>{level.label}</option>)}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
         )}
         <IconButton
           icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
