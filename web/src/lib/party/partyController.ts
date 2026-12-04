@@ -555,10 +555,17 @@ export class PartyController {
         })
         .catch((error: unknown) => {
           if (gen !== this.playbackGen) return;
+          const message = error instanceof Error
+            ? error.message
+            : typeof error === 'string'
+              ? error
+              : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+                ? error.message
+                : 'Falha desconhecida ao iniciar o motor BitTorrent.';
           this.setMedia({
             ...EMPTY_PARTY_MEDIA,
             status: 'error',
-            error: error instanceof Error ? error.message : 'Não consegui iniciar o torrent neste computador.',
+            error: message,
           });
         });
       return;
