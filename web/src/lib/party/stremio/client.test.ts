@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fetchManifest, INSTALLED_PLUGINS_KEY, normalizeInstalled, saveInstalledPlugins, withStremioConfig } from '../plugins.ts';
 import { createStremioPartyPlugin } from './partyPlugin.ts';
-import { addonTransportBase, catalogRequestUrl, decodeAddonConfig, encodeAddonConfig, metaRequestUrl, splitAddonManifestUrl, streamRequestUrl } from './transport.ts';
+import { addonTransportBase, catalogRequestUrl, decodeAddonConfig, encodeAddonConfig, metaRequestUrl, splitAddonManifestUrl, streamRequestUrl, subtitlesRequestUrl } from './transport.ts';
 import { idMatchesPrefixes, parseCatalogResponse, parseStremioManifest } from './validate.ts';
 
 const manifest = {
@@ -88,6 +88,7 @@ test('config entra na URL antes de manifest.json e as rotas de catálogo e meta'
   assert.equal(metaRequestUrl(base, 'movie', 'tt1877830'), `https://catalog.nuvio.tv/${segment}/meta/movie/tt1877830.json`);
   assert.equal(metaRequestUrl(base, 'movie', 'tmdb:485942'), `https://catalog.nuvio.tv/${segment}/meta/movie/tmdb%3A485942.json`);
   assert.equal(streamRequestUrl(base, 'movie', 'tt1877830'), `https://catalog.nuvio.tv/${segment}/stream/movie/tt1877830.json`);
+  assert.equal(subtitlesRequestUrl(base, 'series', 'tt1877830:1:2', { videoHash: '0123456789abcdef', videoSize: 921910000, filename: 'The Wire S01E02.mkv' }), `https://catalog.nuvio.tv/${segment}/subtitles/series/tt1877830%3A1%3A2/videoHash=0123456789abcdef&videoSize=921910000&filename=The%20Wire%20S01E02.mkv.json`);
 });
 
 test('link com JSON percent-encoded não duplica o segmento e recupera o idioma do link', async () => {
