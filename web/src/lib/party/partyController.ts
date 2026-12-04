@@ -419,10 +419,10 @@ export class PartyController {
     if (party) this.signal.send({ type: 'party-end', partyId: party.partyId });
   }
 
-  control(playing: boolean, position: number): void {
+  control(playing: boolean, position: number, playbackRate?: number): void {
     const party = this.snapshot.party;
     if (!party) return;
-    this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position });
+    this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position, playbackRate: playbackRate ?? party.playbackRate ?? 1 });
   }
 
   /** Limpa o erro da tela de escolha. */
