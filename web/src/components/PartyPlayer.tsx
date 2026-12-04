@@ -461,19 +461,6 @@ export default function PartyPlayer({
           }}
           className="min-w-0 flex-1 accent-primary"
         />
-        {media.subtitles.length > 0 && (
-          <select
-            aria-label="Legendas"
-            value={String(subtitleIndex)}
-            onChange={(event) => setSubtitleIndex(Number(event.target.value))}
-            className="max-w-36 shrink-0 rounded-lg border border-line bg-surface px-2 py-1 text-label text-on-surface"
-          >
-            <option value="-1">Sem legenda</option>
-            {media.subtitles.map((track, index) => (
-              <option key={`${track.url}:${index}`} value={String(index)}>{track.label || track.lang}</option>
-            ))}
-          </select>
-        )}
         {(audioTracks.length > 1 || qualityLevels.length > 1 || media.subtitles.length > 0) && (
           <div className="relative shrink-0">
             <IconButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => setSettingsOpen((open) => !open)} />
