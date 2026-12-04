@@ -18,6 +18,7 @@ import {
   type CaptionVisualChoice,
 } from '../lib/party/youtubeControls';
 import Button from './ui/Button';
+import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
 
@@ -647,6 +648,7 @@ export default function PartyYouTubePlayer({
     <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
       <div ref={frameRef} className="relative min-h-0 flex-1">
         <div ref={mountRef} className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-black" />
+        {canEnd && <EndSessionControl onEnd={onEnd} onOpenChange={setConfirmEnd} />}
         {!coverYouTube && !error && (
           <button
             type="button"
@@ -930,14 +932,7 @@ export default function PartyYouTubePlayer({
             else void wrapRef.current?.requestFullscreen();
           }}
         />
-        <Button variant="ghost" size="sm" onClick={onLeave}>Sair</Button>
-        {canEnd && (confirmEnd ? (
-          <Button variant="danger" size="sm" onClick={() => { setConfirmEnd(false); onEnd(); }} onBlur={() => setConfirmEnd(false)} autoFocus>
-            Encerrar para todos?
-          </Button>
-        ) : (
-          <Button variant="ghost" size="sm" onClick={() => setConfirmEnd(true)}>Encerrar</Button>
-        ))}
+        <LeaveSessionButton onLeave={onLeave} />
       </div>
     </div>
   );

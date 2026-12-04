@@ -22,6 +22,7 @@ import {
   type HlsFailure,
 } from '../lib/party/playbackSource';
 import Button from './ui/Button';
+import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
 import PartyAudioMenu from './PartyAudioMenu';
@@ -729,10 +730,10 @@ export default function PartyPlayer({
                 : ''}
             </p>
           </div>
-          <span className="shrink-0 rounded-full border border-white/20 bg-black/40 px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-white/80">
-            {party.source.kind === 'youtube' ? 'YouTube' : party.source.kind === 'stream' ? 'Streaming' : party.source.kind === 'file' ? 'P2P' : 'Vídeo'}
-          </span>
+
         </div>
+
+        {canEnd && (showChrome || confirmEnd) && <EndSessionControl onEnd={onEnd} onOpenChange={setConfirmEnd} />}
 
         {audioOpen && shownAudio.length > 0 && (
           <div className="absolute inset-0 z-30 flex items-end justify-center p-3" onClick={() => setAudioOpen(false)}>
@@ -959,23 +960,7 @@ export default function PartyPlayer({
             else void wrapRef.current?.requestFullscreen();
           }}
         />
-        <Button variant="ghost" size="sm" onClick={onLeave}>Sair</Button>
-        {canEnd && (confirmEnd ? (
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={() => {
-              setConfirmEnd(false);
-              onEnd();
-            }}
-            onBlur={() => setConfirmEnd(false)}
-            autoFocus
-          >
-            Encerrar para todos?
-          </Button>
-        ) : (
-          <Button variant="ghost" size="sm" onClick={() => setConfirmEnd(true)}>Encerrar</Button>
-        ))}
+        <LeaveSessionButton onLeave={onLeave} />
       </div>
     </div>
   );
