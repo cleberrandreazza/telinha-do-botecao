@@ -7,6 +7,7 @@ O player da watch party continua um `<video>`. Quem manda play, pausa e seek é 
 - **Arquivo único (MP4, M4V, WebM).** No desktop, o gateway em `127.0.0.1` continua servindo Range e o cache de até 5 GB. Na web, o `<video>` busca o link direto. Arquivo local da sala segue em P2P, sem passar pelo gateway.
 - **HLS VOD (`.m3u8`).** O `hls.js` (1.7) liga no mesmo `<video>`. Não há proxy de playlist no gateway: cada cliente baixa a playlist e os segmentos da origem. Se o `hls.js` não couber no navegador, ou se ele falhar de vez e o navegador anunciar `application/vnd.apple.mpegurl`, o player usa o suporte nativo. HLS ao vivo é recusado: a sala não sincroniza live.
 - **Legenda `.vtt`.** Continua em `<track>` no mesmo elemento. O gateway ainda pode gravar a legenda de um arquivo único; o HLS não reescreve a playlist por causa dela.
+- **BitTorrent (infoHash BTIH v1).** No desktop, `librqbit` resolve o magnet via DHT, seleciona `fileIdx` e o `FileStream` entrega os bytes progressivamente pelo gateway local. O gateway aceita `Range` e seek sem esperar o download integral. A web não executa o motor torrent; ela informa que a fonte exige o aplicativo desktop.
 - **Troca de fonte e saída.** Trocar o `src` destrói a instância do `hls.js` e esvazia o elemento. Sair da sessão ou da sala incrementa a geração do playback e chama `party_local_stop` / `party_local_clear`, como antes.
 
 ## Gateway
@@ -29,7 +30,7 @@ A sala não guarda usuário/senha de URL nem a configuração do addon (isso fic
 
 ## Limitações
 
-- Sem torrent, sem DASH e sem libmpv.
+- Sem DASH e sem libmpv. Torrent v1 por `infoHash` está implementado no app desktop; magnet v2 e fontes torrent sem `fileIdx` confiável ainda precisam de validação.
 - HLS ao vivo não toca nesta fase.
 - O filtro de segmento do `hls.js` recusa IP literal proibido ou local (salvo opt-in) e nome de metadata. Um segmento com nome de domínio é pedido pelo `hls.js`; o gateway não vê esse pedido.
 - No caminho do `<video>` (web, ou HLS no desktop), o navegador resolve o DNS. O pin de IP vale para o gateway de arquivo único.
@@ -61,11 +62,11 @@ Os testes novos cobrem a classificação de IP, o opt-in local, redirecionamento
 ### Fila
 
 - A fila pertence ao estado da Watch Party, não ao player. Cada item contém uma fonte validada, ID gerado pelo servidor e os dados públicos de quem adicionou.
-- Todos os participantes da sessão podem adicionar links YouTube, links HTTP(S) de mídia e fontes de addons, escolhendo **Tocar em seguida** (inserir no começo) ou **Adicionar ao final**. O atalho **Explorar addons** mantém a reprodução atual ativa e permite adicionar uma fonte resolvida do catálogo.
+- Todos os participantes da sessão podem adicionar links YouTube, links HTTP(S) de mídia e fontes de addons (incluindo torrent por `infoHash`), escolhendo **Tocar em seguida** (inserir no começo) ou **Adicionar ao final**. O atalho **Explorar addons** mantém a reprodução atual ativa e permite adicionar uma fonte resolvida do catálogo.
 - Somente o anfitrião pode reordenar, remover, limpar, pular manualmente ou usar **Tocar agora** em um item específico (o escolhido sai da fila e os demais preservam a ordem). Se o anfitrião sair da sessão, o servidor transfere essa função ao próximo participante.
 - O limite atual é 50 itens. Arquivos locais P2P não entram na fila nesta fase: enfileirá-los exige definir quem mantém o arquivo disponível e como o swarm é reanexado quando a reprodução avança.
 - Quando um vídeo termina, os participantes podem notificar o servidor. O servidor compara `expectedSeq` com a sequência atual para que eventos de fim concorrentes avancem a fila uma única vez. A próxima fonte começa em zero usando o mesmo relógio da sala.
-- Itens de fila precisam de uma URL HTTP(S) pública ou de um ID YouTube. Torrent sem link direto e destinos locais/privados são recusados pela interface e revalidados pelo caminho de reprodução de cada cliente.
+- Itens de fila aceitam URL HTTP(S), ID YouTube ou `infoHash` torrent. Torrent sem link direto é reproduzido individualmente pelo motor local em cada app desktop; no navegador, a reprodução é recusada com orientação para abrir o app. Destinos locais/privados continuam revalidados pelo caminho de reprodução de cada cliente.
 
 ### Validação pendente antes de considerar a fase concluída
 
@@ -76,3 +77,23 @@ Executar no ambiente local:
 - `npm run build` dentro de `web/`
 - Teste manual com dois clientes: YouTube play/pause/seek, autoplay bloqueado em um dos clientes, adicionar URL e addon, reordenar, remover, tocar agora, próximo manual e avanço automático.
 - Teste manual com dois clientes HLS VOD após o estado já documentado na Fase 2A. O teste de dois clientes da Fase 2A não foi realizado e continua sendo uma pendência separada.
+
+
+## Fase 2C — BitTorrent no desktop
+
+- Dependência: `librqbit 8.1.1` (Rust 2021, TLS via rustls, DHT habilitada).
+- A fonte `infoHash` de 40 caracteres hex é convertida em magnet BTIH. `fileIdx` é aplicado em `AddTorrentOptions.only_files` para evitar baixar arquivos desnecessários.
+- O app mantém a sessão rqbit viva enquanto o gateway serve a fonte. Cada requisição HTTP abre um `FileStream`, faz seek para o intervalo solicitado e aguarda os pedaços necessários; não monta um arquivo completo antes de iniciar.
+- O gateway permanece limitado a `127.0.0.1`. O fluxo torrent não abre uma porta HTTP para a rede local.
+- MIME é inferido pela extensão do arquivo selecionado no metadado torrent. Extensões não reconhecidas usam `application/octet-stream`.
+- A sessão torrent é descartada quando a sessão local é substituída ou encerrada.
+
+### Validação pendente da fase 2C
+
+A implementação foi publicada na branch, mas ainda precisa de compilação/testes no Windows antes de ser considerada concluída. Validar:
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib --locked`
+- `npm test --prefix web`
+- `npm run build --prefix web`
+- Reprodução de `infoHash` Torrentio com `fileIdx` explícito, incluindo início rápido, seek para frente/para trás e saída/limpeza da sessão.
+- Teste com dois desktops na mesma Watch Party: cada cliente deve resolver o torrent localmente e permanecer sincronizado pelo relógio da sala.
+- Confirmar codecs suportados pelo WebView2 para MP4, WebM e MKV; MIME correto não garante que o codec seja decodificável.
