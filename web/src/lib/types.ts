@@ -121,7 +121,7 @@ export type ClientMessage =
   | { type: 'comms-state'; micMuted?: boolean; deafened?: boolean; camOn?: boolean; speaking?: boolean }
   | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'party-start'; source: PartySource }
-  | { type: 'party-control'; partyId: string; playing: boolean; position: number }
+  | { type: 'party-control'; partyId: string; playing: boolean; position: number; playbackRate?: number }
   | { type: 'party-join'; partyId: string }
   | { type: 'party-leave'; partyId: string }
   | { type: 'party-end'; partyId: string }
