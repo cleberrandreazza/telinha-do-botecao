@@ -1,5 +1,26 @@
 import type { PluginSource } from './plugins.ts';
 
+export const SOURCE_RESOLUTIONS = ['8K', '4K', '1440p', '1080p', '720p', '480p', '360p'] as const;
+export type SourceResolution = (typeof SOURCE_RESOLUTIONS)[number];
+
+const RESOLUTION_RULES: Array<{ id: SourceResolution; pattern: RegExp }> = [
+  { id: '8K', pattern: /\b(?:4320p|8k)\b/i },
+  { id: '4K', pattern: /\b(?:2160p|4k)\b/i },
+  { id: '1440p', pattern: /\b1440p\b/i },
+  { id: '1080p', pattern: /\b1080p\b/i },
+  { id: '720p', pattern: /\b720p\b/i },
+  { id: '480p', pattern: /\b(?:480p|576p)\b/i },
+  { id: '360p', pattern: /\b360p\b/i },
+];
+
+/** Resolução do anúncio, da mais alta para a mais baixa. Sem número, fica de fora do filtro. */
+export function sourceResolution(text: string): SourceResolution | null {
+  for (const rule of RESOLUTION_RULES) {
+    if (rule.pattern.test(text)) return rule.id;
+  }
+  return null;
+}
+
 export interface SourceCardView {
   provider: string;
   quality: string;
@@ -76,6 +97,13 @@ function parseStats(text: string): { peers?: string; size?: string; tag?: string
     ...(size ? { size } : {}),
     ...(tag ? { tag } : {}),
   };
+}
+
+/** Quantidade de seeders anunciada na fonte. Sem número, fica no fim da lista. */
+export function sourceSeeders(source: PluginSource): number {
+  const match = /👤\s*([\d.]+)/.exec(`${source.name ?? ''}\n${source.label}`);
+  const value = match ? Number(match[1]) : 0;
+  return Number.isFinite(value) ? value : 0;
 }
 
 /** Separa qualidade, nome do arquivo e a linha de seeds/tamanho. */

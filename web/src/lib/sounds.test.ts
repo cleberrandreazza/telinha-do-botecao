@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  DEFAULT_SOUND_VOLUMES, areSoundsEnabled, normalizeSoundVolumes, playSound, resolveEventSounds, setSoundsEnabled, soundForEvent, soundGainFor,
+  DEFAULT_SOUND_VOLUMES, areSoundsEnabled, normalizeSoundVolumes, playSound, resolveEventSounds, setSoundsEnabled, soundForEvent, soundGainFor, voicePresenceSounds,
 } from './sounds.ts';
 
-test('entrar na sala toca o som de entrada', () => {
-  assert.equal(soundForEvent({ type: 'peer-joined' }), 'peer-joined');
+test('entrar no canal de voz toca o som de entrada', () => {
+  assert.deepEqual(voicePresenceSounds(null, 'vc1'), ['peer-joined']);
+  assert.deepEqual(voicePresenceSounds('vc1', 'vc2'), ['peer-joined']);
+  assert.deepEqual(voicePresenceSounds('away', 'vc1', new Set(['away'])), ['peer-joined']);
 });
 
-test('sair da sala toca o som de saída', () => {
-  assert.equal(soundForEvent({ type: 'peer-left' }), 'peer-left');
+test('sair do canal de voz toca o som de saída', () => {
+  assert.deepEqual(voicePresenceSounds('vc1', null), ['peer-left']);
+  assert.deepEqual(voicePresenceSounds('vc1', 'away', new Set(['away'])), ['peer-left']);
+  assert.deepEqual(voicePresenceSounds(null, 'away', new Set(['away'])), []);
+  assert.deepEqual(voicePresenceSounds('vc1', 'vc1'), []);
 });
 
 test('começar a transmitir toca o som de nova stream', () => {
@@ -35,6 +40,47 @@ test('histórico do chat não toca som', () => {
     soundForEvent({ type: 'chat-message', own: false, history: true }),
     null,
   );
+});
+
+test('contexto suspenso toca o som depois de liberar', async () => {
+  const started: string[] = [];
+  const fake = {
+    state: 'suspended' as AudioContextState,
+    currentTime: 0,
+    destination: {},
+    resume() {
+      this.state = 'running';
+      return Promise.resolve();
+    },
+    createOscillator() {
+      return {
+        type: 'sine' as OscillatorType,
+        frequency: { setValueAtTime() {} },
+        connect() {},
+        start() { started.push('start'); },
+        stop() {},
+      };
+    },
+    createGain() {
+      return {
+        gain: { setValueAtTime() {}, linearRampToValueAtTime() {} },
+        connect() {},
+      };
+    },
+  };
+  const previous = globalThis.window;
+  Object.assign(globalThis, {
+    window: { AudioContext: function AudioContext() { return fake; } },
+  });
+  playSound('peer-joined');
+  assert.deepEqual(started, []);
+  await Promise.resolve();
+  assert.deepEqual(started, ['start', 'start']);
+  if (previous === undefined) {
+    delete (globalThis as { window?: unknown }).window;
+  } else {
+    Object.assign(globalThis, { window: previous });
+  }
 });
 
 test('tocar som sem browser não quebra nada', () => {

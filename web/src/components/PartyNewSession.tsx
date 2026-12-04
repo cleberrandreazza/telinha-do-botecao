@@ -1,30 +1,35 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { loadContinueWatching, type ContinueWatchingEntry } from '../lib/party/continueWatching';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CONTINUE_WATCHING_EVENT, loadContinueWatching, type ContinueWatchingEntry } from '../lib/party/continueWatching';
 import { formatWarning } from '../lib/party/partyFormats';
+import { imageFileToPoster } from '../lib/party/partyPoster';
+import type { PartyStartOptions } from '../lib/party/partyTypes';
 import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin, type PartyCatalogQuery, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
 import { isSeriesType } from '../lib/party/titleShape';
+import { isTrendingMoviesName, isTrendingSeriesName, trendingHero, withoutHeroItems } from '../lib/party/trendingHero';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
 
 interface PartyNewSessionProps {
   onBack: () => void;
-  onPickFile: (file: File) => void;
-  onPickUrl: (url: string, title?: string) => void;
-  onOpenItem: (plugin: PartyPlugin, item: PluginItem) => void;
+  onPickFile: (file: File, options?: PartyStartOptions) => void;
+  onPickUrl: (url: string, options?: PartyStartOptions) => void;
+  onOpenItem: (plugin: PartyPlugin, item: PluginItem, options?: PartyStartOptions) => void;
   /** Abre Configurações > Watch party (plugins). */
   onOpenSettings?: () => void;
   error?: string | null;
   queueMode?: boolean;
+  /** Reabre direto na lista de filmes, depois de sair da ficha. */
+  initialScreen?: 'home' | 'catalog';
+  /** A ficha cobriu a lista. O scroll fica guardado para a volta. */
+  suspended?: boolean;
 }
 
 const ACCEPT = 'video/*,.mkv,.mp4,.webm,.mov,.m4v';
 
 export function Poster({ item, className = '' }: { item: PluginItem; className?: string }) {
   const [broken, setBroken] = useState(false);
-  const kind = isSeriesType(item.stremio?.type) ? 'Série' : item.stremio?.type === 'movie' ? 'Filme' : null;
   return (
-    <div className={`relative overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest ${className}`}>
-      {kind ? <span className="absolute left-2 top-2 z-10 rounded bg-black/70 px-1.5 py-0.5 text-micro font-semibold text-white">{kind}</span> : null}
+    <div className={`relative overflow-hidden rounded-xl bg-surface-container ${className}`}>
       {item.poster && !broken && (
         <img
           src={item.poster}
@@ -35,10 +40,6 @@ export function Poster({ item, className = '' }: { item: PluginItem; className?:
           className="absolute inset-0 h-full w-full object-cover"
         />
       )}
-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent p-2 pt-8">
-        <p className="line-clamp-2 text-label font-semibold text-white">{item.title}</p>
-        {item.year ? <p className="text-caption text-white/70">{item.year}</p> : null}
-      </div>
     </div>
   );
 }
@@ -48,33 +49,49 @@ interface CatalogRow {
   /** Nome do catálogo, sem o addon. */
   name: string;
   title: string;
+  kind: 'movie' | 'series' | 'other';
   plugin: PartyPlugin;
   supportsSearch: boolean;
   supportsSkip: boolean;
+  genres: string[];
   load: (input?: PartyCatalogQuery) => Promise<PluginItem[]>;
 }
 
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
-export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, onOpenSettings, error = null, queueMode = false }: PartyNewSessionProps) {
+export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenItem, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
   const [installed, setInstalled] = useState(() => loadInstalledPlugins());
   const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
   const catalogs = useMemo(
     () => plugins.flatMap(({ key, plugin }) => (plugin.catalogs?.length ? catalogRows(key, plugin) : [])),
     [plugins],
   );
-  const [screen, setScreen] = useState<'home' | 'catalog' | 'category'>('home');
+  const [screen, setScreen] = useState<'home' | 'catalog' | 'category' | 'search'>(initialScreen);
   const [categoryKey, setCategoryKey] = useState<string | null>(null);
   const [continueItems, setContinueItems] = useState<ContinueWatchingEntry[]>(() => loadContinueWatching());
   const [featuredIndex, setFeaturedIndex] = useState(0);
   const [query, setQuery] = useState('');
+  const [searchKind, setSearchKind] = useState<'movie' | 'series'>('movie');
+  const [searchCatalogKey, setSearchCatalogKey] = useState<string | null>(null);
+  const [searchGenre, setSearchGenre] = useState('');
   const [rows, setRows] = useState<Record<string, { items: PluginItem[]; loading: boolean; error: string | null; exhausted: boolean }>>({});
   const [catalogBoot, setCatalogBoot] = useState(false);
   const bootToken = useRef(0);
   const [picked, setPicked] = useState<File | null>(null);
   const [showLink, setShowLink] = useState(queueMode);
   const [url, setUrl] = useState('');
+  const [eventName, setEventName] = useState('');
+  const [poster, setPoster] = useState('');
+  const [createVoiceChannel, setCreateVoiceChannel] = useState(true);
+  const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const inputRef = useRef<HTMLInputElement>(null);
-  const visible = catalogs.filter((catalog) => (query.trim() ? catalog.supportsSearch : true));
+  const catalogScroll = useRef<HTMLDivElement>(null);
+  const savedScroll = useRef(0);
+  const movieCatalogs = catalogs.filter((catalog) => catalog.kind === 'movie');
+  const seriesCatalogs = catalogs.filter((catalog) => catalog.kind === 'series');
+  const otherCatalogs = catalogs.filter((catalog) => catalog.kind === 'other');
+  const searchPool = [...(searchKind === 'series' ? seriesCatalogs : movieCatalogs), ...otherCatalogs];
+  const searchCatalog = searchPool.find((catalog) => catalog.key === searchCatalogKey) ?? searchPool[0] ?? null;
+  const visible = screen === 'search' ? (searchCatalog ? [searchCatalog] : []) : catalogs;
   const shown = screen === 'home' ? [] : visible;
   const category = catalogs.find((catalog) => catalog.key === categoryKey) ?? null;
   const shownKey = shown.map((catalog) => catalog.key).join('\n');
@@ -85,9 +102,11 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
       setContinueItems(loadContinueWatching());
     };
     window.addEventListener(PARTY_PLUGINS_CHANGED_EVENT, refresh);
+    window.addEventListener(CONTINUE_WATCHING_EVENT, refresh);
     window.addEventListener('focus', refresh);
     return () => {
       window.removeEventListener(PARTY_PLUGINS_CHANGED_EVENT, refresh);
+      window.removeEventListener(CONTINUE_WATCHING_EVENT, refresh);
       window.removeEventListener('focus', refresh);
     };
   }, []);
@@ -98,7 +117,10 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
     const timer = window.setTimeout(() => {
       for (const catalog of shown) {
         catalog
-          .load({ query })
+          .load({
+            ...(screen === 'search' && query.trim() ? { query } : {}),
+            ...(screen === 'search' && searchGenre ? { genre: searchGenre } : {}),
+          })
           .then((items) => !cancelled && setRows((prev) => ({ ...prev, [catalog.key]: { items, loading: false, error: null, exhausted: false } })))
           .catch((reason: unknown) => {
             if (cancelled) return;
@@ -113,7 +135,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
     };
     // shown entra por shownKey para não refazer a busca a cada render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shownKey, query]);
+  }, [shownKey, query, searchGenre, screen]);
 
   useEffect(() => {
     if (!catalogBoot || screen !== 'catalog') return;
@@ -148,10 +170,70 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
     });
   }
 
+  function draft(): PartyStartOptions {
+    const name = eventName.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120);
+    return {
+      ...(name ? { name } : {}),
+      ...(poster ? { poster } : {}),
+      voiceChannel: createVoiceChannel || audience === 'channel',
+      audience,
+    };
+  }
+
+  function chooseAudience(next: 'room' | 'channel') {
+    setAudience(next);
+    if (next === 'channel') setCreateVoiceChannel(true);
+  }
+
+  function chooseVoice(next: boolean) {
+    setCreateVoiceChannel(next);
+    if (!next) setAudience('room');
+  }
+
+  function openCatalogItem(plugin: PartyPlugin, item: PluginItem) {
+    savedScroll.current = catalogScroll.current?.scrollTop ?? 0;
+    onOpenItem(plugin, item, queueMode ? undefined : draft());
+  }
+
+  useLayoutEffect(() => {
+    if (suspended) return undefined;
+    const node = catalogScroll.current;
+    if (!node) return undefined;
+    const top = savedScroll.current;
+    node.scrollTop = top;
+    const frame = requestAnimationFrame(() => {
+      if (catalogScroll.current) catalogScroll.current.scrollTop = top;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [suspended]);
+
   const warning = picked ? formatWarning(picked.name) : null;
   const input = 'h-9 rounded-lg border border-line bg-surface-container px-3 text-body text-on-surface placeholder:text-subtle';
-  const featuredItems = (shown[0] ? rows[shown[0].key]?.items ?? [] : []).slice(0, 8);
-  const featured = featuredItems[Math.min(featuredIndex, Math.max(featuredItems.length - 1, 0))];
+  const trendingMovies = catalogs.find((catalog) => catalog.kind === 'movie' && isTrendingMoviesName(catalog.name)) ?? null;
+  const trendingSeries = catalogs.find((catalog) => catalog.kind === 'series' && isTrendingSeriesName(catalog.name)) ?? null;
+  const featuredPicks = useMemo(() => {
+    const movies = trendingMovies ? rows[trendingMovies.key]?.items ?? [] : [];
+    const series = trendingSeries ? rows[trendingSeries.key]?.items ?? [] : [];
+    return trendingHero(movies, series).flatMap((entry) => {
+      const catalog = entry.lane === 'movie' ? trendingMovies : trendingSeries;
+      return catalog ? [{ catalog, item: entry.item }] : [];
+    });
+  }, [rows, trendingMovies, trendingSeries]);
+  const featured = featuredPicks[Math.min(featuredIndex, Math.max(featuredPicks.length - 1, 0))];
+
+  useEffect(() => {
+    if (screen !== 'catalog' || featuredPicks.length < 2) return undefined;
+    const timer = window.setInterval(() => {
+      setFeaturedIndex((index) => (index + 1) % featuredPicks.length);
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [screen, featuredPicks.length]);
+
+  function homeRailItems(catalog: CatalogRow, items: PluginItem[]): PluginItem[] {
+    if (catalog.key !== trendingMovies?.key && catalog.key !== trendingSeries?.key) return items;
+    const hidden = new Set(featuredPicks.filter((pick) => pick.catalog.key === catalog.key).map((pick) => pick.item.id));
+    return withoutHeroItems(items, hidden);
+  }
   const choiceCount = (queueMode ? 0 : 1) + 1 + (catalogs.length > 0 ? 1 : 0);
 
   return (
@@ -160,6 +242,11 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
         <button
           type="button"
           onClick={() => {
+            if (screen === 'search') {
+              setQuery('');
+              setScreen('catalog');
+              return;
+            }
             if (screen === 'category') {
               setScreen('catalog');
               setCategoryKey(null);
@@ -175,14 +262,27 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
           }}
           className="text-label text-on-surface-variant hover:text-on-surface"
         >
-          {screen === 'category' ? '← Filmes' : screen === 'catalog' ? '← Nova sessão' : queueMode ? '← Fila' : '← Início'}
+          {screen === 'category' || screen === 'search' ? '← Filmes' : screen === 'catalog' ? '← Nova sessão' : queueMode ? '← Fila' : '← Início'}
         </button>
         {screen !== 'category' && (
         <h1 className="text-title font-semibold text-on-surface">
-          {screen === 'catalog' ? 'Filmes' : queueMode ? 'Adicionar à fila' : 'Nova sessão'}
+          {screen === 'search' ? 'Buscar' : screen === 'catalog' ? 'Filmes' : queueMode ? 'Adicionar à fila' : 'Nova sessão'}
         </h1>
         )}
         <div className="flex-1" />
+        {screen === 'catalog' && catalogs.length > 0 && (
+          <button
+            type="button"
+            aria-label="Buscar"
+            onClick={() => {
+              setQuery('');
+              setScreen('search');
+            }}
+            className="grid h-10 w-10 place-items-center rounded-full border border-line bg-surface-container text-on-surface hover:bg-surface-container-high"
+          >
+            <Icon name="search" size={18} />
+          </button>
+        )}
         {!queueMode && <input
           ref={inputRef}
           type="file"
@@ -197,32 +297,14 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
       </div>
 
       <div className="relative min-h-0 flex-1">
-      <div data-catalog-scroll className="flex h-full flex-col overflow-auto px-6 pb-6 md:px-10">
+      <div ref={catalogScroll} data-catalog-scroll className="flex h-full flex-col overflow-auto px-6 pb-6 md:px-10">
 
-      {!queueMode && picked && (
-        <div className="mt-4 rounded-xl border border-line bg-surface-container p-4">
-          <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
-          <p className="mt-1 text-caption text-subtle">
-            O arquivo fica no seu computador e é repartido entre quem entrar, então o seu upload não cresce com o tamanho da sala.
-          </p>
-          {warning && (
-            <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
-              {warning}
-            </p>
-          )}
-          <div className="mt-3 flex gap-2">
-            <Button variant="primary" onClick={() => onPickFile(picked)}>Começar sessão</Button>
-            <Button variant="ghost" onClick={() => setPicked(null)}>Cancelar</Button>
-          </div>
-        </div>
-      )}
-
-      {showLink && (
+      {screen !== 'home' && showLink && (
         <form
           className="mt-4 flex flex-wrap gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (url.trim()) onPickUrl(url.trim());
+            if (url.trim()) onPickUrl(url.trim(), queueMode ? undefined : draft());
           }}
         >
           <input
@@ -236,7 +318,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
         </form>
       )}
 
-      {error && (
+      {screen !== 'home' && error && (
         <p role="alert" className="mt-3 rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
           {error}
         </p>
@@ -244,7 +326,60 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
 
       {screen === 'home' && (
         <div className="flex flex-1 items-center justify-center py-10">
-          <div className={`grid w-full max-w-3xl grid-cols-1 gap-4 ${choiceCount > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+          <div className="flex w-full max-w-3xl flex-col gap-4">
+            {!queueMode && (
+              <SessionFields
+                name={eventName}
+                poster={poster}
+                voiceChannel={createVoiceChannel}
+                audience={audience}
+                onName={setEventName}
+                onPoster={setPoster}
+                onVoice={chooseVoice}
+                onAudience={chooseAudience}
+              />
+            )}
+            {!queueMode && picked && (
+              <div className="rounded-xl border border-line bg-surface-container p-4">
+                <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
+                <p className="mt-1 text-caption text-subtle">
+                  O arquivo fica no seu computador e é repartido entre quem entrar, então o seu upload não cresce com o tamanho da sala.
+                </p>
+                {warning && (
+                  <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
+                    {warning}
+                  </p>
+                )}
+                <div className="mt-3 flex gap-2">
+                  <Button variant="primary" onClick={() => onPickFile(picked, draft())}>Começar sessão</Button>
+                  <Button variant="ghost" onClick={() => setPicked(null)}>Cancelar</Button>
+                </div>
+              </div>
+            )}
+            {showLink && (
+              <form
+                className="flex flex-wrap gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (url.trim()) onPickUrl(url.trim(), queueMode ? undefined : draft());
+                }}
+              >
+                <input
+                  value={url}
+                  onChange={(event) => setUrl(event.target.value)}
+                  placeholder={queueMode ? 'https://youtu.be/... ou link direto de vídeo' : 'https://…/filme.mp4 (link direto de MP4 ou WebM)'}
+                  aria-label="Link direto do vídeo"
+                  className={`${input} min-w-0 flex-1`}
+                />
+                <Button type="submit" variant="primary" disabled={!url.trim()}>{queueMode ? 'Adicionar à fila' : 'Começar sessão'}</Button>
+              </form>
+            )}
+            {error && (
+              <p role="alert" className="rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
+                {error}
+              </p>
+            )}
+          <div className={`grid w-full grid-cols-1 gap-4 ${choiceCount > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
             {!queueMode && (
               <Choice icon="upload_file" label="Arquivo do computador" onClick={() => inputRef.current?.click()} />
             )}
@@ -253,6 +388,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
               <Choice icon="theaters" label="Filmes" onClick={openCatalog} />
             )}
           </div>
+          </div>
         </div>
       )}
 
@@ -260,7 +396,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
         <CategoryGrid
           catalog={category}
           row={rows[category.key]}
-          onOpenItem={onOpenItem}
+          onOpenItem={openCatalogItem}
           onMore={() => {
             const row = rows[category.key];
             if (!row || row.loading) return Promise.resolve();
@@ -279,46 +415,69 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
         />
       )}
 
-      {screen === 'catalog' && (
+      {(screen === 'catalog' || screen === 'search') && (
       <>
-      <div className="mt-5 flex flex-wrap items-center gap-3">
-        <div className="relative w-full max-w-md">
+      {screen === 'search' && (
+        <form className="mt-5" onSubmit={(event) => event.preventDefault()}>
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Buscar filmes"
-            aria-label="Buscar filmes"
-            className="h-10 w-full rounded-full border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
+            placeholder={searchKind === 'series' ? 'Buscar séries' : 'Buscar filmes'}
+            aria-label="Buscar"
+            autoFocus
+            className="h-11 w-full rounded-full border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
           />
+        </form>
+      )}
+      {screen === 'search' && catalogs.length > 0 && (
+        <div className="mt-4 flex flex-col gap-2">
+          <p className="text-label font-semibold text-on-surface-variant">Categorias</p>
+          {movieCatalogs.length > 0 && seriesCatalogs.length > 0 && (
+            <div className="flex gap-2">
+              <CategoryChip pressed={searchKind === 'movie'} onClick={() => { setSearchKind('movie'); setSearchCatalogKey(null); setSearchGenre(''); }}>Filmes</CategoryChip>
+              <CategoryChip pressed={searchKind === 'series'} onClick={() => { setSearchKind('series'); setSearchCatalogKey(null); setSearchGenre(''); }}>Séries</CategoryChip>
+            </div>
+          )}
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {searchPool.map((catalog) => (
+              <CategoryChip
+                key={catalog.key}
+                pressed={catalog.key === searchCatalog?.key}
+                onClick={() => { setSearchCatalogKey(catalog.key); setSearchGenre(''); }}
+              >
+                {catalog.name}
+              </CategoryChip>
+            ))}
+          </div>
+          {searchCatalog && searchCatalog.genres.length > 0 && (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              <CategoryChip pressed={!searchGenre} onClick={() => setSearchGenre('')}>Todos</CategoryChip>
+              {searchCatalog.genres.map((genre) => (
+                <CategoryChip key={genre} pressed={searchGenre === genre} onClick={() => setSearchGenre(searchGenre === genre ? '' : genre)}>
+                  {genre}
+                </CategoryChip>
+              ))}
+            </div>
+          )}
         </div>
-        <div className="flex-1" />
-        {onOpenSettings && (
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="rounded-full border border-line bg-surface-container-high px-3 py-1.5 text-label text-on-surface-variant hover:text-on-surface"
-          >
-            ⚙ Gerenciar plugins
-          </button>
-        )}
-      </div>
+      )}
 
-      {plugins.length === 0 && screen === 'catalog' && (
+      {plugins.length === 0 && (
         <p className="mt-6 text-body text-on-surface-variant">Nenhum plugin instalado. Instale um nas configurações, ou use um arquivo ou link.</p>
       )}
-      {query.trim() && visible.length === 0 && plugins.length > 0 && (
+      {screen === 'search' && query.trim() && visible.length === 0 && plugins.length > 0 && (
         <p className="mt-6 text-body text-on-surface-variant">Nenhum catálogo instalado aceita busca. Tente outro termo ou escolha um catálogo sem filtro.</p>
       )}
-      {!query.trim() && featured && shown[0] && (
+      {screen === 'catalog' && featured && (
         <FeaturedSlide
-          item={featured}
-          count={featuredItems.length}
-          index={Math.min(featuredIndex, featuredItems.length - 1)}
+          item={featured.item}
+          count={featuredPicks.length}
+          index={Math.min(featuredIndex, featuredPicks.length - 1)}
           onPick={(index) => setFeaturedIndex(index)}
-          onOpen={() => onOpenItem(shown[0].plugin, featured)}
+          onOpen={() => openCatalogItem(featured.catalog.plugin, featured.item)}
         />
       )}
-      {!query.trim() && continueItems.length > 0 && (
+      {screen === 'catalog' && continueItems.length > 0 && (
         <section className="mt-6">
           <h2 className="text-callout font-semibold text-on-surface">Continuar assistindo</h2>
           <PosterRail label="Continuar assistindo" count={continueItems.length}>
@@ -326,18 +485,11 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
               const plugin = plugins.find(({ plugin: candidate }) => candidate.id === entry.pluginId)?.plugin;
               if (!plugin) return null;
               return (
-                <li key={`${entry.pluginId}:${entry.item.id}`} className="w-64 shrink-0">
-                  <button type="button" onClick={() => onOpenItem(plugin, entry.item)} className="block w-full text-left">
-                    <span className="relative block overflow-hidden rounded-xl">
-                      {entry.item.poster || entry.item.background ? (
-                        <img src={entry.item.background || entry.item.poster} alt="" referrerPolicy="no-referrer" className="aspect-video w-full object-cover" />
-                      ) : (
-                        <span className="block aspect-video bg-surface-container" />
-                      )}
-                      <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black to-transparent px-3 pb-2 pt-8">
-                        <span className="line-clamp-2 block text-label font-semibold text-white">{entry.label}</span>
-                      </span>
-                    </span>
+                <li key={`${entry.pluginId}:${entry.item.id}`} className="w-36 shrink-0">
+                  <button type="button" onClick={() => openCatalogItem(plugin, entry.item)} className="block w-full text-left">
+                    <Poster item={entry.item} className="aspect-[2/3] w-full" />
+                    <span className="mt-2 block truncate text-label font-semibold text-on-surface">{entry.item.title}</span>
+                    {entry.item.year ? <span className="block text-caption text-on-surface-variant">{entry.item.year}</span> : null}
                   </button>
                 </li>
               );
@@ -345,8 +497,31 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
           </PosterRail>
         </section>
       )}
-      {shown.map((catalog) => {
+      {screen === 'search' && searchCatalog && (
+        <ul className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-3 gap-y-5">
+          {(rows[searchCatalog.key]?.items ?? []).map((item) => (
+            <li key={`${searchCatalog.key}:${item.id}`}>
+              <button type="button" onClick={() => openCatalogItem(searchCatalog.plugin, item)} className="block w-full text-left" title={item.title}>
+                <Poster item={item} className="aspect-[2/3] w-full" />
+                <span className="mt-2 block truncate text-label font-semibold text-on-surface">{item.title}</span>
+                {item.year ? <span className="block text-caption text-on-surface-variant">{item.year}</span> : null}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {screen === 'search' && searchCatalog && rows[searchCatalog.key] && !rows[searchCatalog.key]?.loading && !rows[searchCatalog.key]?.error && rows[searchCatalog.key]?.items.length === 0 && (
+        <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
+      )}
+      {screen === 'search' && searchCatalog && rows[searchCatalog.key]?.loading && (
+        <p className="mt-3 text-label text-on-surface-variant">Buscando…</p>
+      )}
+      {screen === 'search' && searchCatalog && rows[searchCatalog.key]?.error && (
+        <p role="alert" className="mt-3 text-label text-red-200">{rows[searchCatalog.key]?.error}</p>
+      )}
+      {screen === 'catalog' && shown.map((catalog) => {
         const row = rows[catalog.key];
+        const railItems = homeRailItems(catalog, row?.items ?? []);
         return (
           <section key={catalog.key} className="mt-6">
             <div className="flex items-center gap-3">
@@ -370,16 +545,18 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
             {row && !row.loading && !row.error && row.items.length === 0 && (
               <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
             )}
-            <PosterRail label={catalog.name} count={row?.items.length ?? 0}>
-              {row?.items.map((item) => (
+            <PosterRail label={catalog.name} count={railItems.length}>
+              {railItems.map((item) => (
                 <li key={`${catalog.key}:${item.id}`} className="w-36 shrink-0">
                   <button
                     type="button"
-                    onClick={() => onOpenItem(catalog.plugin, item)}
-                    className="block w-full text-left transition-transform duration-quick hover:scale-[1.04]"
+                    onClick={() => openCatalogItem(catalog.plugin, item)}
+                    className="block w-full text-left"
                     title={item.title}
                   >
                     <Poster item={item} className="aspect-[2/3] w-full" />
+                    <span className="mt-2 block truncate text-label font-semibold text-on-surface">{item.title}</span>
+                    {item.year ? <span className="block text-caption text-on-surface-variant">{item.year}</span> : null}
                   </button>
                 </li>
               ))}
@@ -450,6 +627,95 @@ function PosterRail({ label, count, children }: { label: string; count: number; 
   );
 }
 
+function SessionFields({ name, poster, voiceChannel, audience, onName, onPoster, onVoice, onAudience }: {
+  name: string;
+  poster: string;
+  voiceChannel: boolean;
+  audience: 'room' | 'channel';
+  onName: (value: string) => void;
+  onPoster: (value: string) => void;
+  onVoice: (value: boolean) => void;
+  onAudience: (value: 'room' | 'channel') => void;
+}) {
+  const thumbRef = useRef<HTMLInputElement>(null);
+  return (
+    <div className="grid gap-3 rounded-2xl border border-line bg-surface-container p-4">
+      <label className="grid gap-1.5">
+        <span className="text-label text-on-surface-variant">Nome do evento (opcional)</span>
+        <input
+          value={name}
+          maxLength={120}
+          onChange={(event) => onName(event.target.value)}
+          placeholder="Como a sala vai ver esta sessão"
+          className="h-9 rounded-lg border border-line bg-surface px-3 text-body text-on-surface placeholder:text-subtle"
+        />
+      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={() => thumbRef.current?.click()}
+          className="h-9 rounded-lg border border-line bg-surface px-3 text-label text-on-surface hover:bg-surface-container-high"
+        >
+          {poster ? 'Trocar thumb' : 'Thumb (opcional)'}
+        </button>
+        <input
+          ref={thumbRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/gif"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (!file) return;
+            void imageFileToPoster(file).then((next) => {
+              if (next) onPoster(next);
+            });
+          }}
+        />
+        {poster ? (
+          <>
+            <img src={poster} alt="" className="h-14 w-24 rounded-lg border border-line object-cover" />
+            <button type="button" onClick={() => onPoster('')} className="text-label text-on-surface-variant hover:text-on-surface">
+              Remover
+            </button>
+          </>
+        ) : (
+          <p className="min-w-0 flex-1 text-caption text-subtle">Se ficar vazio, usamos a thumb do YouTube ou um frame do vídeo.</p>
+        )}
+      </div>
+      <label className="flex items-center gap-2 text-body text-on-surface">
+        <input
+          type="checkbox"
+          checked={voiceChannel || audience === 'channel'}
+          onChange={(event) => onVoice(event.target.checked)}
+          className="h-4 w-4"
+        />
+        Criar canal de voz
+      </label>
+      <div className="grid grid-cols-2 gap-2">
+        {([
+          ['room', 'Público'],
+          ['channel', 'Apenas para o canal'],
+        ] as const).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={audience === value}
+            onClick={() => onAudience(value)}
+            className={`rounded-xl border px-3 py-2.5 text-left text-label font-medium ${
+              audience === value
+                ? 'border-primary bg-primary/10 text-on-surface'
+                : 'border-line bg-surface text-on-surface-variant hover:bg-surface-container-high'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Choice({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
   return (
     <button
@@ -468,11 +734,15 @@ function Choice({ icon, label, onClick }: { icon: string; label: string; onClick
 function FeaturedSlide({ item, count, index, onPick, onOpen }: { item: PluginItem; count: number; index: number; onPick: (index: number) => void; onOpen: () => void }) {
   const image = item.background || item.poster;
   return (
-    <section className="relative mt-5 overflow-hidden rounded-2xl">
-      {image ? <img src={image} alt="" referrerPolicy="no-referrer" className="aspect-[2.2/1] max-h-[420px] w-full object-cover" /> : <div className="aspect-[2.2/1] max-h-[420px] bg-surface-container" />}
-      <div className="absolute inset-0 bg-gradient-to-r from-black via-black/70 to-transparent" />
+    <section className="relative -mx-6 mt-4 min-h-64 shrink-0 overflow-hidden md:-mx-10">
+      {image ? <img src={image} alt="" referrerPolicy="no-referrer" className="aspect-[2.2/1] max-h-[460px] min-h-64 w-full object-cover" /> : <div className="aspect-[2.2/1] max-h-[460px] min-h-64 bg-surface-container" />}
+      <div className="absolute inset-0 bg-gradient-to-r from-black via-black/55 to-black/10" />
       <div className="absolute inset-0 flex flex-col justify-end p-6 md:justify-center md:p-10">
-        <h2 className="max-w-xl text-hero font-bold text-white">{item.title}</h2>
+        {item.logo ? (
+          <img src={item.logo} alt={item.title} referrerPolicy="no-referrer" className="max-h-28 max-w-md object-contain object-left" />
+        ) : (
+          <h2 className="max-w-xl text-hero font-bold text-white">{item.title}</h2>
+        )}
         <p className="mt-3 flex flex-wrap gap-x-3 text-label font-semibold text-white/85">
           {item.year ? <span>{item.year}</span> : null}
           {isSeriesType(item.stremio?.type) ? <span>Série</span> : item.stremio?.type === 'movie' ? <span>Filme</span> : null}
@@ -482,21 +752,21 @@ function FeaturedSlide({ item, count, index, onPick, onOpen }: { item: PluginIte
         <button type="button" onClick={onOpen} className="mt-5 w-fit rounded-full bg-white px-5 py-2.5 text-body font-bold text-black">
           Ver detalhes
         </button>
-        {count > 1 && (
-          <div className="mt-4 flex gap-1.5">
-            {Array.from({ length: count }, (_, dot) => (
-              <button
-                key={dot}
-                type="button"
-                aria-label={`Destaque ${dot + 1}`}
-                aria-pressed={dot === index}
-                onClick={() => onPick(dot)}
-                className={`h-1.5 rounded-full ${dot === index ? 'w-6 bg-white' : 'w-1.5 bg-white/45'}`}
-              />
-            ))}
-          </div>
-        )}
       </div>
+      {count > 1 && (
+        <div className="absolute bottom-4 right-6 flex gap-1.5 md:right-10">
+          {Array.from({ length: count }, (_, dot) => (
+            <button
+              key={dot}
+              type="button"
+              aria-label={`Destaque ${dot + 1}`}
+              aria-pressed={dot === index}
+              onClick={() => onPick(dot)}
+              className={`h-1.5 rounded-full ${dot === index ? 'w-6 bg-white' : 'w-1.5 bg-white/45'}`}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -537,9 +807,6 @@ function CategoryGrid({ catalog, row, onOpenItem, onMore }: {
   return (
     <section className="mt-6">
       <h1 className="text-hero font-bold text-on-surface">{catalog.name}</h1>
-      {catalog.plugin.name !== catalog.name && (
-        <p className="mt-1 text-body text-on-surface-variant">{catalog.plugin.name}</p>
-      )}
       {row?.error && <p role="alert" className="mt-4 text-label text-red-200">{row.error}</p>}
       {row?.loading && <p className="mt-4 text-label text-on-surface-variant">Buscando…</p>}
       {row && !row.loading && !row.error && row.items.length === 0 && (
@@ -571,15 +838,36 @@ function CategoryGrid({ catalog, row, onOpenItem, onMore }: {
   );
 }
 
+function catalogKind(key: string): CatalogRow['kind'] {
+  if (key.startsWith('movie/') || key.includes('/movie/')) return 'movie';
+  if (key.startsWith('series/') || key.includes('/series/')) return 'series';
+  return 'other';
+}
+
+function CategoryChip({ pressed, onClick, children }: { pressed: boolean; onClick: () => void; children: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={`shrink-0 rounded-full px-3 py-1 text-label font-semibold ${pressed ? 'bg-white text-black' : 'bg-surface-container text-on-surface hover:bg-surface-container-high'}`}
+    >
+      {children}
+    </button>
+  );
+}
+
 function catalogRows(key: string, plugin: PartyPlugin): CatalogRow[] {
   if (plugin.catalogs?.length) {
     return plugin.catalogs.map((catalog) => ({
       key: `${key}/${catalog.key}`,
       name: catalog.name,
-      title: `${catalog.name} · ${plugin.name}`,
+      title: catalog.name,
+      kind: catalogKind(catalog.key),
       plugin,
       supportsSearch: catalog.supportsSearch,
       supportsSkip: catalog.supportsSkip,
+      genres: catalog.genres,
       load: (input) => catalog.load(input),
     }));
   }
@@ -587,9 +875,11 @@ function catalogRows(key: string, plugin: PartyPlugin): CatalogRow[] {
     key,
     name: plugin.name,
     title: plugin.name,
+    kind: 'other',
     plugin,
     supportsSearch: true,
     supportsSkip: false,
+    genres: [],
     load: (input) => plugin.search(input?.query ?? ''),
   }];
 }

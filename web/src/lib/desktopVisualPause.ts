@@ -118,7 +118,10 @@ export function startDesktopVisualPause(): () => void {
     if (stopped) return;
     win = getCurrentWindow();
     try {
-      const [focused, minimized] = await Promise.all([win.isFocused(), win.isMinimized()]);
+      const [tauriFocused, minimized] = await Promise.all([win.isFocused(), win.isMinimized()]);
+      // A janela nasce oculta e só depois aparece. O Tauri ainda responde "sem foco"
+      // nesse instante, e o evento de focus já pode ter passado. O documento sabe.
+      const focused = tauriFocused || document.hasFocus();
       if (!stopped) applyFlags({ focused, minimized });
     } catch { /* a leitura inicial falhou: o próximo evento corrige */ }
     if (stopped) return;

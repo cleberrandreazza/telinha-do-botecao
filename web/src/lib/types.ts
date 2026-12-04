@@ -10,6 +10,10 @@ export interface PeerInfo {
   avatarUrl?: string;
   /** Live que este peer está assistindo (espectador), quando conhecida. */
   watchingSharerId?: string | null;
+  /** Canal de voz da sala. Nulo: entrou e ainda não escolheu canal. */
+  voiceChannelId?: string | null;
+  /** Quem pode pedir a transmissão. Ausente vale como a sala inteira. */
+  streamAudience?: 'room' | 'channel';
   micMuted?: boolean;
   /** Áudio da sala desligado (fone mutado): ele não está ouvindo ninguém. */
   deafened?: boolean;
@@ -44,6 +48,15 @@ export interface RelayPlanReport {
   splitEvenOdd: boolean;
   canLocalNodeRelay: boolean;
   hops?: RelayHopReport[];
+}
+
+export interface VoiceChannelInfo {
+  id: string;
+  name: string;
+  kind: 'voice' | 'party' | 'away';
+  partyId?: string;
+  /** Quem criou o canal. Só essa pessoa vê a engrenagem de renomear. */
+  ownerId?: string;
 }
 
 export interface RoomState {
@@ -110,7 +123,7 @@ export type ClientMessage =
   | { type: 'discord-follow'; enabled: boolean; discordSession?: string }
   | { type: 'update-profile'; nickname?: string; avatarUrl?: string | null }
   | { type: 'leave-room' }
-  | { type: 'start-sharing' }
+  | { type: 'start-sharing'; audience?: 'room' | 'channel' }
   | { type: 'stop-sharing' }
   | { type: 'request-stream'; sharerId: string }
   | { type: 'stop-watching'; sharerId: string }
@@ -121,7 +134,12 @@ export type ClientMessage =
   | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
   | { type: 'comms-state'; micMuted?: boolean; deafened?: boolean; camOn?: boolean; speaking?: boolean }
   | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
-  | { type: 'party-start'; source: PartySource }
+  | { type: 'voice-channel-create'; name: string }
+  | { type: 'voice-channel-join'; channelId: string | null }
+  | { type: 'voice-channel-rename'; channelId: string; name: string }
+  | { type: 'voice-away' }
+  | { type: 'party-start'; source: PartySource; name?: string; poster?: string; background?: string; logo?: string; overview?: string; voiceChannel?: boolean; audience?: 'room' | 'channel' }
+  | { type: 'party-replace-source'; partyId: string; source: PartySource; overview?: string }
   | { type: 'party-control'; partyId: string; playing: boolean; position: number; playbackRate?: number }
   | { type: 'party-join'; partyId: string }
   | { type: 'party-leave'; partyId: string }
@@ -139,18 +157,20 @@ export type ClientMessage =
 
 // ── Signaling messages (server → client) ───────────────
 export type ServerMessage =
-  | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean }
-  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string }
+  | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean; roomOwner?: boolean }
+  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean }
   | { type: 'discord-follow-room'; code: string | null }
   | { type: 'left-room' }
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }
-  | { type: 'sharing-started'; peerId: string; nickname: string }
+  | { type: 'sharing-started'; peerId: string; nickname: string; audience?: 'room' | 'channel' }
   | { type: 'sharing-stopped'; peerId: string }
   | { type: 'stream-preview'; from: string; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'stream-requested'; from: string; nickname: string }
   | { type: 'stream-web-limit'; sharerId: string; limit: number; message: string }
+  | { type: 'stream-channel-blocked'; sharerId: string; message: string }
+  | { type: 'voice-channels'; channels: VoiceChannelInfo[] }
   | { type: 'stop-watching'; from: string }
   | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
   | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }

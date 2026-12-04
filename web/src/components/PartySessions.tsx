@@ -1,17 +1,47 @@
-import { formatClock, expectedPosition } from '../lib/party/partyClock';
+import { useState } from 'react';
+import { partyEventTitle } from '../lib/party/partyPoster';
+import { youtubeThumbSources } from '../lib/party/youtube';
 import type { PartyState } from '../lib/party/partyTypes';
 import Button from './ui/Button';
 
+function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
+  const videoId = party.source.kind === 'youtube' ? party.source.videoId : undefined;
+  const listed = youtubeThumbSources(party.poster, videoId, slot);
+  if (slot === 'hero' && party.background) {
+    return [party.background, ...listed.filter((url) => url !== party.background)];
+  }
+  if (listed.length) return listed;
+  return party.background ? [party.background] : [];
+}
+
+function PartyThumb({ sources, className }: { sources: string[]; className: string }) {
+  const [index, setIndex] = useState(0);
+  const src = sources[index];
+  if (!src) return null;
+  return (
+    <img
+      src={src}
+      alt=""
+      referrerPolicy="no-referrer"
+      className={className}
+      onLoad={(event) => {
+        const width = event.currentTarget.naturalWidth;
+        if (width > 0 && width < 320 && index + 1 < sources.length) setIndex((current) => current + 1);
+      }}
+      onError={() => setIndex((current) => (current + 1 < sources.length ? current + 1 : current))}
+    />
+  );
+}
+
 interface PartySessionsProps {
   parties: PartyState[];
-  serverNow: () => number;
   onBack: () => void;
   onCreate: () => void;
   onJoin: (partyId: string) => void;
 }
 
 /** Sessões abertas na sala: entrar numa ou criar outra. */
-export default function PartySessions({ parties, serverNow, onBack, onCreate, onJoin }: PartySessionsProps) {
+export default function PartySessions({ parties, onBack, onCreate, onJoin }: PartySessionsProps) {
   return (
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <div className="flex items-center gap-4">
@@ -25,15 +55,19 @@ export default function PartySessions({ parties, serverNow, onBack, onCreate, on
 
       {parties.length > 0 && (() => {
         const featured = [...parties].sort((x, y) => y.participants.length - x.participants.length)[0];
-        const position = expectedPosition(featured, serverNow());
         return (
-          <section className="relative mt-5 overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/80 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
-            <div className="absolute inset-0 bg-gradient-to-r from-background/80 via-background/30 to-transparent" />
+          <section className="relative mt-5 aspect-video overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/80 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
+            <PartyThumb
+              key={`${featured.partyId}:hero`}
+              sources={sessionArt(featured, 'hero')}
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-background/90 via-background/70 to-background/25" />
             <div className="relative max-w-xl">
               <p className="text-caption font-semibold uppercase tracking-wide text-on-surface-variant">Em destaque na sala</p>
-              <h2 className="mt-2 break-words text-hero font-bold text-on-surface">{featured.source.title}</h2>
+              <h2 className="mt-2 break-words text-hero font-bold text-on-surface">{partyEventTitle(featured)}</h2>
               <p className="mt-2 text-label text-on-surface-variant">
-                {featured.byName} abriu · {featured.participants.length} assistindo · {featured.playing ? 'tocando' : 'pausado'} em {formatClock(position)}
+                {featured.byName} abriu · {featured.participants.length} assistindo
               </p>
               <button
                 type="button"
@@ -66,30 +100,29 @@ export default function PartySessions({ parties, serverNow, onBack, onCreate, on
         </div>
       ) : (
         <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
-          {parties.map((party) => (
-            <li key={party.partyId} className="w-44 shrink-0">
+          {parties.map((party) => {
+            const portrait = party.source.kind !== 'youtube' && Boolean(party.poster);
+            return (
+            <li key={party.partyId} className={portrait ? 'w-36 shrink-0' : 'w-64 shrink-0'}>
               <button
                 type="button"
                 onClick={() => onJoin(party.partyId)}
-                title={party.source.title}
-                className="relative block aspect-[2/3] w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-transform duration-quick hover:scale-[1.04]"
+                title={partyEventTitle(party)}
+                className={`relative block w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-transform duration-quick hover:scale-[1.04] ${portrait ? 'aspect-[2/3]' : 'aspect-video'}`}
               >
-                <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent p-3 pt-10">
-                  <span className="line-clamp-2 block text-label font-semibold text-white">{party.source.title}</span>
+                <PartyThumb
+                  key={`${party.partyId}:card`}
+                  sources={sessionArt(party, 'card')}
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+                <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent p-2 pt-6">
+                  <span className="line-clamp-2 block text-label font-semibold text-white">{partyEventTitle(party)}</span>
                   <span className="block text-caption text-white/70">{party.participants.length} assistindo</span>
                 </span>
               </button>
             </li>
-          ))}
-          <li className="w-44 shrink-0">
-            <button
-              type="button"
-              onClick={onCreate}
-              className="grid aspect-[2/3] w-full place-items-center rounded-xl border-2 border-dashed border-line-strong text-label font-semibold text-on-surface-variant hover:text-on-surface"
-            >
-              ＋ Criar nova sessão
-            </button>
-          </li>
+            );
+          })}
         </ul>
       )}
       <p className="mt-auto pt-6 text-caption text-subtle">

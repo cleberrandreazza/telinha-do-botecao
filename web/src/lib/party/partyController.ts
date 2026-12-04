@@ -6,19 +6,21 @@ import { partyLocalClear, partyLocalStart, partyLocalStop } from './partyLocal';
 import { presentSubtitles } from './subtitleLabels';
 import { isConsciousLocalUrl, planStreamOpen, vetPlaybackUrl } from './playbackSource';
 import type { PluginSource } from './plugins';
+import { captureVideoPoster, partyPosterForSource } from './partyPoster';
 import {
   EMPTY_PARTY_MEDIA,
   EMPTY_PARTY_SNAPSHOT,
   type PartyMedia,
   type PartySnapshot,
   type PartySource,
+  type PartyStartOptions,
   type PartyState,
   type PartySubtitle,
 } from './partyTypes';
 import { PartySwarm } from './partySwarm';
 import { buildManifest, manifestDigest, type PartyManifest } from './manifest';
 import { PARTY_PIECE_BYTES } from './swarmProtocol';
-import { isYouTubeUrl, parseYouTubeVideoId, youtubePartySource } from './youtube';
+import { isYouTubeUrl, loadYouTubeTitle, parseYouTubeVideoId, titleNeedsYouTubeLookup, youtubePartySource } from './youtube';
 
 type FileSource = Extract<PartySource, { kind: 'file' }>;
 type StreamSource = Extract<PartySource, { kind: 'stream' }>;
@@ -42,6 +44,8 @@ export class PartyController {
   /** Abri uma sessão agora e entro nela assim que o servidor a confirmar. */
   private awaitingOwnStart = false;
   private startToken = 0;
+  /** Invalida a geração de thumb de uma abertura que já foi substituída. */
+  private posterToken = 0;
   private offsetMs = 0;
   private pendingHost: PendingHost | null = null;
   private objectUrl: string | null = null;
@@ -70,6 +74,7 @@ export class PartyController {
 
   destroy() {
     this.playbackGen += 1;
+    this.posterToken += 1;
     this.unsub();
     this.swarm.destroy();
     this.revokeUrl();
@@ -80,7 +85,7 @@ export class PartyController {
   // ── Ações ──────────────────────────────────────────────
 
   /** O anfitrião escolheu um arquivo: calcula o manifesto, passa a servir e abre a party. */
-  async startFile(file: File): Promise<void> {
+  async startFile(file: File, options?: PartyStartOptions): Promise<void> {
     this.localOptIn = false;
     const token = ++this.preparing;
     this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'preparing' });
@@ -98,9 +103,7 @@ export class PartyController {
         manifestHash: await manifestDigest(manifest),
       };
       this.pendingHost = { file, manifest, source };
-      this.awaitingOwnStart = true;
-      this.signal.send({ type: 'party-start', source });
-      this.armStartTimeout();
+      await this.openParty(source, options, file);
     } catch (error) {
       this.setMedia({
         ...EMPTY_PARTY_MEDIA,
@@ -110,7 +113,8 @@ export class PartyController {
     }
   }
 
-  startUrl(url: string, title?: string): void {
+  startUrl(url: string, title?: string, options?: PartyStartOptions): void {
+    this.localOptIn = false;
     let parsed: URL;
     try {
       parsed = new URL(url.trim());
@@ -120,7 +124,7 @@ export class PartyController {
     }
     const youtube = youtubePartySource(parsed.toString(), title);
     if (youtube) {
-      this.beginParty(youtube);
+      void this.openParty(youtube, options);
       return;
     }
     if (isYouTubeUrl(parsed.toString())) {
@@ -133,24 +137,25 @@ export class PartyController {
       return;
     }
     const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
-    this.beginParty({
+    void this.openParty({
       kind: 'url',
       title: (title?.trim() || fallback).slice(0, 120),
       url: parsed.toString(),
-    });
+    }, options, parsed.toString());
   }
 
   /**
    * Fonte vinda de um addon. No desktop cada um baixa o próprio arquivo
    * (servidor local, sem reencode e sem upload). A sala só sincroniza o estado.
    */
-  startPlayback(source: PluginSource, title: string): void {
+  startPlayback(source: PluginSource, title: string, options?: PartyStartOptions): void {
     const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId) ? source.ytId : '';
     const youtube = youtubeId
       ? { kind: 'youtube' as const, title: title.trim().slice(0, 120) || 'YouTube', videoId: youtubeId }
       : source.url ? youtubePartySource(source.url, title) : null;
     if (youtube) {
-      this.beginParty(youtube);
+      this.localOptIn = false;
+      void this.openParty(youtube, options);
       return;
     }
     if (source.url && isYouTubeUrl(source.url)) {
@@ -170,7 +175,7 @@ export class PartyController {
     const fileIdx = Number.isInteger(source.fileIdx) && (source.fileIdx ?? 0) >= 0 ? source.fileIdx! : 0;
     const useStream = Boolean(infoHash) || subtitles.length > 0 || isTauriDesktop();
     if (!useStream) {
-      this.startUrl(source.url, title);
+      this.startUrl(source.url, title, options);
       return;
     }
     let url = '';
@@ -197,7 +202,6 @@ export class PartyController {
       return;
     }
     this.localOptIn = isConsciousLocalUrl(url);
-    this.awaitingOwnStart = true;
     const stream: StreamSource = {
       kind: 'stream',
       title: (title.trim() || 'Vídeo').slice(0, 120),
@@ -206,8 +210,7 @@ export class PartyController {
       url,
       subtitles,
     };
-    this.signal.send({ type: 'party-start', source: stream });
-    this.armStartTimeout();
+    void this.openParty(stream, options, stream.url || undefined);
   }
 
   /** Adiciona um link à fila da sessão atual (YouTube ou link HTTP(S) de mídia). */
@@ -224,7 +227,7 @@ export class PartyController {
     const youtube = youtubePartySource(parsed.toString(), title);
     if (youtube) {
       this.update({ queueError: null });
-      this.signal.send({ type: 'party-queue-add', partyId: party.partyId, source: youtube, position });
+      void this.enqueueYouTube(party.partyId, youtube, position);
       return;
     }
     if (isYouTubeUrl(parsed.toString())) {
@@ -262,12 +265,11 @@ export class PartyController {
       : source.url ? parseYouTubeVideoId(source.url) : null;
     if (youtubeId) {
       this.update({ queueError: null });
-      this.signal.send({
-        type: 'party-queue-add',
-        partyId: party.partyId,
-        source: { kind: 'youtube', title: title.trim().slice(0, 120) || 'YouTube', videoId: youtubeId },
-        position,
-      });
+      void this.enqueueYouTube(party.partyId, {
+        kind: 'youtube',
+        title: title.trim().slice(0, 120) || 'YouTube',
+        videoId: youtubeId,
+      }, position);
       return;
     }
     const infoHash = /^[0-9a-f]{40}$/i.test(source.infoHash ?? '') ? source.infoHash!.toLowerCase() : '';
@@ -331,9 +333,27 @@ export class PartyController {
     this.signal.send({ type: 'party-queue-next', partyId: party.partyId, expectedSeq: party.seq, position });
   }
 
+  replacePlayback(source: PluginSource, title: string, overview?: string): void {
+    const party = this.snapshot.party;
+    if (!party || !this.snapshot.joined) return;
+    const stream = pluginStream(source, title);
+    if (!stream) {
+      this.update({ queueError: 'A fonte do addon precisa ter uma URL HTTP(S) ou um infoHash torrent válido.' });
+      return;
+    }
+    const text = overview?.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 400) || '';
+    this.update({ queueError: null });
+    this.signal.send({
+      type: 'party-replace-source',
+      partyId: party.partyId,
+      source: stream,
+      ...(text ? { overview: text } : {}),
+    });
+  }
+
   playQueueItem(itemId: string): void {
     const party = this.snapshot.party;
-    if (!party || party.hostId !== this.getMyPeerId()) return;
+    if (!party || (party.hostId !== this.getMyPeerId() && party.createdById !== this.getMyPeerId())) return;
     this.signal.send({
       type: 'party-queue-play',
       partyId: party.partyId,
@@ -348,10 +368,61 @@ export class PartyController {
     this.signal.send({ type: 'party-queue-ended', partyId: party.partyId, expectedSeq, position });
   }
 
-  private beginParty(source: PartySource): void {
-    this.localOptIn = false;
+  private async enqueueYouTube(
+    partyId: string,
+    source: Extract<PartySource, { kind: 'youtube' }>,
+    position: 'next' | 'end',
+  ): Promise<void> {
+    const title = titleNeedsYouTubeLookup(source.title, source.videoId)
+      ? await loadYouTubeTitle(source.videoId)
+      : source.title;
+    if (this.snapshot.party?.partyId !== partyId || !this.snapshot.joined) return;
+    this.signal.send({
+      type: 'party-queue-add',
+      partyId,
+      source: { ...source, title },
+      position,
+    });
+  }
+
+  private async openParty(source: PartySource, options?: PartyStartOptions, preview?: File | string): Promise<void> {
+    const token = ++this.posterToken;
+    let titled = source;
+    if (source.kind === 'youtube' && titleNeedsYouTubeLookup(source.title, source.videoId)) {
+      titled = { ...source, title: await loadYouTubeTitle(source.videoId) };
+      if (token !== this.posterToken) return;
+    }
+    const name = typeof options?.name === 'string' ? options.name.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120) : '';
+    let poster = options?.poster?.trim() || partyPosterForSource(titled);
+    let background = options?.background?.trim() || '';
+    let logo = options?.logo?.trim() || '';
+    let overview = options?.overview?.trim().replace(/[\u0000-\u001f]/g, ' ').slice(0, 400) || '';
+    if (!poster && preview) {
+      if (this.snapshot.media.status !== 'preparing') {
+        this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'preparing', progress: 0 });
+      }
+      try {
+        poster = (await captureVideoPoster(preview)) ?? '';
+      } catch {
+        poster = '';
+      }
+    }
+    if (token !== this.posterToken) return;
+    if (poster.startsWith('data:') && poster.length > 100_000) poster = '';
+    if (!background.startsWith('https://') && !background.startsWith('http://')) background = '';
+    if (!logo.startsWith('https://') && !logo.startsWith('http://')) logo = '';
     this.awaitingOwnStart = true;
-    this.signal.send({ type: 'party-start', source });
+    this.signal.send({
+      type: 'party-start',
+      source: titled,
+      ...(name ? { name } : {}),
+      ...(poster ? { poster } : {}),
+      ...(background ? { background } : {}),
+      ...(logo ? { logo } : {}),
+      ...(overview ? { overview } : {}),
+      voiceChannel: options?.voiceChannel !== false || options?.audience === 'channel',
+      audience: options?.audience === 'channel' ? 'channel' : 'room',
+    });
     this.armStartTimeout();
   }
 
@@ -688,4 +759,31 @@ function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
     if (out.length >= 200) break;
   }
   return presentSubtitles(out);
+}
+
+function pluginStream(source: PluginSource, title: string): StreamSource | { kind: 'youtube'; title: string; videoId: string } | null {
+  const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId)
+    ? source.ytId
+    : source.url ? parseYouTubeVideoId(source.url) : null;
+  if (youtubeId) {
+    return { kind: 'youtube', title: title.trim().slice(0, 120) || 'YouTube', videoId: youtubeId };
+  }
+  const infoHash = /^[0-9a-f]{40}$/i.test(source.infoHash ?? '') ? source.infoHash!.toLowerCase() : '';
+  let url = '';
+  try {
+    const parsed = new URL(source.url);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') url = parsed.toString();
+  } catch {
+    url = '';
+  }
+  if (url && !vetPlaybackUrl(url, false).ok) return null;
+  if (!url && !infoHash) return null;
+  return {
+    kind: 'stream',
+    title: (title.trim() || 'Vídeo').slice(0, 120),
+    infoHash,
+    fileIdx: Number.isInteger(source.fileIdx) && (source.fileIdx ?? 0) >= 0 ? source.fileIdx! : 0,
+    url,
+    subtitles: vttSubtitles(source.subtitles),
+  };
 }

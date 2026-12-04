@@ -87,6 +87,27 @@ export function hlsRecovery(failure: HlsFailure, attempts: number): 'retry-netwo
   return 'stop';
 }
 
+export interface BufferedMedia {
+  duration: number;
+  currentTime: number;
+  readyState: number;
+  buffered: { length: number; start(index: number): number; end(index: number): number };
+}
+
+/** Só libera o play quando já há um trecho contínuo à frente, para não começar em solavancos. */
+export function mediaBuffered(video: BufferedMedia, cushion = 2): boolean {
+  if (video.readyState < 2 || !Number.isFinite(video.duration) || video.duration <= 0) return false;
+  if (video.readyState >= 4) return true;
+  let ahead = 0;
+  for (let index = 0; index < video.buffered.length; index += 1) {
+    const start = video.buffered.start(index);
+    const end = video.buffered.end(index);
+    if (start - 0.05 <= video.currentTime && end >= video.currentTime) ahead = Math.max(ahead, end - video.currentTime);
+  }
+  const tail = Math.max(0, video.duration - video.currentTime);
+  return ahead >= Math.min(cushion, Math.max(tail, 0.2));
+}
+
 export function filePlaybackError(code: number | null | undefined): string {
   if (code === 4) return 'Este formato não toca aqui. Prefira MP4 (H.264/AAC), WebM ou HLS.';
   if (code === 2) return 'A rede cortou o vídeo.';

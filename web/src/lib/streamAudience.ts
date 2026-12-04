@@ -1,5 +1,15 @@
 import type { PeerInfo } from './types';
 
+/** Live marcada para o canal só abre para quem está nesse mesmo canal. */
+export function viewerCanWatchStream(
+  sharer: Pick<PeerInfo, 'streamAudience' | 'voiceChannelId'>,
+  viewerChannelId: string | null | undefined,
+): boolean {
+  if (sharer.streamAudience !== 'channel') return true;
+  const channel = sharer.voiceChannelId || null;
+  return Boolean(channel) && channel === (viewerChannelId || null);
+}
+
 /** Quem está assistindo a live de `sharerId` (mock + você neste cliente). */
 export function collectStreamViewers(
   peers: PeerInfo[],

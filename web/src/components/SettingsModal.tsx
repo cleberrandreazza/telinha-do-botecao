@@ -29,7 +29,7 @@ export interface BotecaoSettings {
   resolution: '2160p' | '1080p' | '720p' | '480p';
   fps: 60 | 30 | 15 | 5;
   audioMode: AudioMode;
-  /** Bipes curtos de evento da sala (mensagem, entrou, saiu, nova stream). */
+  /** Bipes curtos de evento (mensagem, entrou no canal, saiu do canal, nova stream). */
   eventSounds: boolean;
   /** Volume de cada som de evento, em % do padrão (0 a 200). */
   soundVolumes: SoundVolumes;

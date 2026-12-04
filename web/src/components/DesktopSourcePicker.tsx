@@ -21,6 +21,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
   const [error, setError] = useState<string | null>(null);
   const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
   const [captureAudio, setCaptureAudio] = useState(true);
+  const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const [showAll, setShowAll] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -55,6 +56,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
       fps: frameRateForNative(true, fpsMode),
       fpsMode,
       captureAudio,
+      audience,
     };
     try {
       await onNativeStart(request);
@@ -188,6 +190,15 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
               { value: '60', label: '60' },
             ]}
             onChange={setFpsMode}
+          />
+          <Segmented
+            label="Assistir"
+            value={audience}
+            options={[
+              { value: 'room', label: 'Toda a sala' },
+              { value: 'channel', label: 'Só este canal' },
+            ]}
+            onChange={setAudience}
           />
           <label className="flex items-center gap-2 text-body text-overlay/80">
             <input

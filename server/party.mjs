@@ -6,6 +6,7 @@
 
 export const PARTY_MAX_TITLE = 120;
 export const PARTY_MAX_URL = 2048;
+export const PARTY_MAX_POSTER = 120_000;
 export const PARTY_MAX_FILE_BYTES = 64 * 1024 * 1024 * 1024;
 export const PARTY_MIN_PIECE = 64 * 1024;
 export const PARTY_MAX_PIECE = 8 * 1024 * 1024;
@@ -68,6 +69,29 @@ export function sanitizePartySource(raw) {
   return null;
 }
 
+const JPEG_DATA = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
+
+export function sanitizePartyName(raw) {
+  return cleanText(raw, PARTY_MAX_TITLE);
+}
+
+export function sanitizePartyAudience(raw) {
+  return raw === 'channel' ? 'channel' : 'room';
+}
+
+/** URL http(s) ou JPEG pequeno. Qualquer outro conteúdo é descartado. */
+export function sanitizePartyOverview(raw) {
+  return cleanText(raw, 400);
+}
+
+export function sanitizePartyPoster(raw) {
+  if (typeof raw !== 'string') return '';
+  const value = raw.trim();
+  if (!value || value.length > PARTY_MAX_POSTER) return '';
+  if (value.startsWith('data:')) return JPEG_DATA.test(value) ? value : '';
+  return httpUrl(value) ?? '';
+}
+
 function httpUrl(value) {
   if (typeof value !== 'string') return null;
   const url = value.trim();
@@ -118,13 +142,28 @@ export function clampPosition(value) {
   return Math.min(n, PARTY_MAX_POSITION);
 }
 
-/** Cria o estado de uma party nova (play automático em 0). */
-export function createParty({ partyId, source, byId, byName, now }) {
+/** Cria o estado de uma party nova, parada no começo. Alguém aperta play para sair. */
+export function createParty({ partyId, source, byId, byName, now, name = '', poster = '', background = '', logo = '', overview = '', createdByClientId = null, voiceChannel = true, audience = 'room' }) {
+  const eventName = typeof name === 'string' ? name : '';
+  const eventPoster = typeof poster === 'string' ? poster : '';
+  const eventBackground = typeof background === 'string' ? background : '';
+  const eventLogo = typeof logo === 'string' ? logo : '';
+  const eventOverview = typeof overview === 'string' ? overview : '';
+  const eventAudience = audience === 'channel' ? 'channel' : 'room';
   return {
     partyId,
     seq: 1,
     source,
-    playing: true,
+    createdById: byId,
+    ...(createdByClientId ? { createdByClientId } : {}),
+    ...(eventName ? { name: eventName } : {}),
+    ...(eventPoster ? { poster: eventPoster } : {}),
+    ...(eventBackground ? { background: eventBackground } : {}),
+    ...(eventLogo ? { logo: eventLogo } : {}),
+    ...(eventOverview ? { overview: eventOverview } : {}),
+    voiceChannel: voiceChannel !== false || eventAudience === 'channel',
+    audience: eventAudience,
+    playing: false,
     playbackRate: 1,
     position: 0,
     serverTs: now,
@@ -161,10 +200,38 @@ export function withParticipant(party, peerId, present) {
   const participants = present
     ? [...party.participants, peerId]
     : party.participants.filter((id) => id !== peerId);
-  const hostId = !present && party.hostId === peerId
+  let hostId = !present && party.hostId === peerId
     ? (participants[0] ?? '')
     : party.hostId;
+  if (!hostId || !participants.includes(hostId)) {
+    hostId = party.createdById && participants.includes(party.createdById)
+      ? party.createdById
+      : (participants[0] ?? '');
+  }
   return { ...party, participants, hostId };
+}
+
+/** Quem criou o evento continua podendo mexer na fila mesmo se o host antigo sumiu. */
+export function canManagePartyQueue(party, peerId) {
+  if (!party || !peerId) return false;
+  return party.hostId === peerId || party.createdById === peerId;
+}
+
+/** Quem abriu o evento. O clientId segura isso quando a pessoa sai e volta com outro id. */
+export function peerOwnsParty(party, peer) {
+  if (!party || !peer) return false;
+  if (party.createdById && peer.id === party.createdById) return true;
+  if (party.createdByClientId && peer.clientId && peer.clientId === party.createdByClientId) {
+    if (!party.hostId || party.hostId === party.createdById) party.hostId = peer.id;
+    party.createdById = peer.id;
+    return true;
+  }
+  return false;
+}
+
+export function claimPartyCreators(room, peer) {
+  if (!room?.parties) return;
+  for (const party of room.parties.values()) peerOwnsParty(party, peer);
 }
 
 export const MAX_PARTIES_PER_ROOM = 6;
@@ -172,10 +239,13 @@ export const MAX_PARTIES_PER_ROOM = 6;
 /** Sessões enviadas aos clientes: participantes que já saíram da sala não contam. */
 export function publicParties(parties, livePeerIds) {
   if (!parties) return [];
-  return [...parties.values()].map((party) => ({
-    ...party,
-    participants: party.participants.filter((id) => livePeerIds.has(id)),
-  }));
+  return [...parties.values()].map((party) => {
+    const { createdByClientId, ...rest } = party;
+    return {
+      ...rest,
+      participants: party.participants.filter((id) => livePeerIds.has(id)),
+    };
+  });
 }
 
 export const PARTY_QUEUE_LIMIT = 50;
@@ -231,10 +301,29 @@ export function advancePartyQueue(party, msg, { byId, byName, now }) {
   };
 }
 
+/** Troca o vídeo atual. A fila fica. Quem criou ou é anfitrião pode chamar. */
+export function replacePartySource(party, source, { byId, byName, now, overview = '' }) {
+  if (!party || !source || !canManagePartyQueue(party, byId) || !party.participants.includes(byId)) return null;
+  const nextOverview = typeof overview === 'string' ? overview : '';
+  return {
+    ...party,
+    seq: party.seq + 1,
+    source,
+    ...(nextOverview ? { overview: nextOverview } : {}),
+    playing: false,
+    playbackRate: 1,
+    position: 0,
+    serverTs: now,
+    byId,
+    byName,
+    currentQueueItemId: null,
+  };
+}
+
 /** Toca imediatamente um item escolhido pelo anfitrião e o remove da fila. */
 export function playPartyQueueItem(party, msg, { byId, byName, now }) {
   if (!party || !Number.isInteger(msg.expectedSeq) || msg.expectedSeq !== party.seq) return null;
-  if (party.hostId !== byId || !party.participants.includes(byId)) return null;
+  if (!canManagePartyQueue(party, byId) || !party.participants.includes(byId)) return null;
   const queue = Array.isArray(party.queue) ? [...party.queue] : [];
   const index = queue.findIndex((item) => item.id === msg.itemId);
   if (index < 0) return null;

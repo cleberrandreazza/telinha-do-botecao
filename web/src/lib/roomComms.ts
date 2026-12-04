@@ -130,6 +130,8 @@ export class RoomCommsManager {
   private readonly remoteCamStreams = new Map<string, MediaStream>();
   private readonly remoteCommsState = new Map<string, RemoteCommsState>();
   private readonly peerVoiceVolumes = new Map<string, number>();
+  /** Null ouve todo mundo. Lista vazia não ouve ninguém (fora de um canal). */
+  private audiblePeerIds: ReadonlySet<string> | null = null;
 
   private readonly peerRtt = new Map<string, number>();
   private rttTimer: ReturnType<typeof setInterval> | null = null;
@@ -186,6 +188,18 @@ export class RoomCommsManager {
     };
   }
 
+  setAudiblePeers(ids: readonly string[] | null) {
+    this.audiblePeerIds = ids ? new Set(ids) : null;
+    this.applyRemoteOutputGains();
+    this.refreshRemoteVideos();
+    void this.syncMicTrackToPeers().catch(() => undefined);
+    void this.syncVideoTrackToPeers().catch(() => undefined);
+  }
+
+  private peerCanHearMe(peerId: string) {
+    return !this.audiblePeerIds || this.audiblePeerIds.has(peerId);
+  }
+
   setPeerVoiceVolume(peerId: string, percent: number) {
     if (!peerId) return;
     const next = clampPeerVoicePercent(percent);
@@ -200,10 +214,10 @@ export class RoomCommsManager {
   }
 
   setAppAudioMuted(muted: boolean) {
-    const changed = this.appAudioMuted !== muted;
+    if (this.appAudioMuted === muted) return;
     this.appAudioMuted = muted;
     this.applyRemoteOutputGains();
-    if (changed) this.publishCommsState();
+    this.publishCommsState();
     this.emit();
   }
 
@@ -261,6 +275,11 @@ export class RoomCommsManager {
 
   toggleCam() {
     void this.setCamOn(!this.camOn);
+  }
+
+  /** Desliga na hora ao sair do canal. Ligar continua no botão da dock. */
+  setCamEnabled(on: boolean) {
+    void this.setCamOn(on);
   }
 
   togglePttMode() {
@@ -331,8 +350,10 @@ export class RoomCommsManager {
     if (!state.camOn) {
       this.remoteCamStreams.delete(peerId);
     } else {
-      const stream = this.pcs.get(peerId)?.remoteVideoStream;
-      if (stream) this.remoteCamStreams.set(peerId, stream);
+      const entry = this.pcs.get(peerId);
+      const track = entry?.pc.getReceivers().find((receiver) => receiver.track?.kind === 'video')?.track;
+      if (entry && track) this.publishRemoteVideo(peerId, entry, track);
+      else if (entry?.remoteVideoStream) this.remoteCamStreams.set(peerId, entry.remoteVideoStream);
     }
   }
 
@@ -499,13 +520,9 @@ export class RoomCommsManager {
       if (event.track.kind === 'audio') {
         void this.bindRemoteAudio(peerId, entry, stream);
       }
-      if (event.track.kind === 'video' && event.track.readyState !== 'ended') {
-        entry.remoteVideoStream = stream;
-        const camOn = this.remoteCommsState.get(peerId)?.camOn === true;
-        if (camOn) {
-          this.remoteCamStreams.set(peerId, stream);
-          this.emit();
-        }
+      if (event.track.kind === 'video') {
+        this.publishRemoteVideo(peerId, entry, event.track);
+        event.track.onunmute = () => this.publishRemoteVideo(peerId, entry, event.track);
       }
       event.track.onended = () => {
         if (event.track.kind === 'video') {
@@ -524,6 +541,7 @@ export class RoomCommsManager {
       };
       if (pc.connectionState === 'connected') {
         clearTimer();
+        this.refreshRemoteVideos();
       } else if (pc.connectionState === 'disconnected') {
         // Queda curta costuma se resolver sozinha; depois de 5 s refaz a conexão.
         clearTimer();
@@ -554,7 +572,9 @@ export class RoomCommsManager {
   private async attachLocalTracks(peerId: string) {
     const entry = this.pcs.get(peerId);
     if (!entry) return;
-    const audioTrack = this.processedMicTrack && this.micShouldGoOut() ? this.processedMicTrack : null;
+    const audioTrack = this.peerCanHearMe(peerId) && this.processedMicTrack && this.micShouldGoOut()
+      ? this.processedMicTrack
+      : null;
     await this.replaceAudio(entry, audioTrack);
     const videoTrack = this.localCamStream?.getVideoTracks()[0] ?? null;
     await this.replaceVideo(entry, this.camOn ? videoTrack : null);
@@ -600,10 +620,42 @@ export class RoomCommsManager {
     }
   }
 
+  /** A câmera já ligada precisa ir para quem entrou no canal depois. */
+  private async syncVideoTrackToPeers() {
+    const track = this.camOn ? this.localCamStream?.getVideoTracks()[0] ?? null : null;
+    const tasks: Promise<void>[] = [];
+    for (const [, entry] of this.pcs) {
+      if (entry.videoSender?.track === track) continue;
+      tasks.push(this.replaceVideo(entry, track));
+    }
+    await Promise.all(tasks);
+  }
+
+  /** Pega a faixa de vídeo que já chegou, mesmo se o aviso de câmera veio antes. */
+  private refreshRemoteVideos() {
+    for (const [peerId, entry] of this.pcs) {
+      const track = entry.pc.getReceivers().find((receiver) => receiver.track?.kind === 'video')?.track;
+      if (track) this.publishRemoteVideo(peerId, entry, track);
+    }
+  }
+
+  private publishRemoteVideo(peerId: string, entry: PeerRtc, track: MediaStreamTrack) {
+    if (track.readyState === 'ended') return;
+    const current = entry.remoteVideoStream?.getVideoTracks() ?? [];
+    if (!current.includes(track)) entry.remoteVideoStream = new MediaStream([track]);
+    const stream = entry.remoteVideoStream;
+    if (!stream || this.remoteCommsState.get(peerId)?.camOn !== true) return;
+    if (this.remoteCamStreams.get(peerId) === stream) return;
+    this.remoteCamStreams.set(peerId, stream);
+    this.emit();
+  }
+
   private async syncMicTrackToPeers() {
     const tasks: Promise<void>[] = [];
-    for (const entry of this.pcs.values()) {
-      const track = this.processedMicTrack && this.micShouldGoOut() ? this.processedMicTrack : null;
+    for (const [peerId, entry] of this.pcs) {
+      const track = this.peerCanHearMe(peerId) && this.processedMicTrack && this.micShouldGoOut()
+        ? this.processedMicTrack
+        : null;
       tasks.push(this.replaceAudio(entry, track));
     }
     await Promise.all(tasks);
@@ -909,14 +961,15 @@ export class RoomCommsManager {
 
   private applyPeerVoiceGain(peerId: string, entry: PeerRtc) {
     const peerPercent = this.peerVoiceVolumes.get(peerId) ?? DEFAULT_PEER_VOICE_PERCENT;
-    const combined = this.appAudioMuted
+    const inChannel = this.peerCanHearMe(peerId);
+    const combined = this.appAudioMuted || !inChannel
       ? 0
       : voicePercentToGain(this.settings.outputVolume) * voicePercentToGain(peerPercent);
     if (entry.remoteAudioGain) {
       entry.remoteAudioGain.gain.value = combined;
     }
     if (entry.remoteAudio) {
-      entry.remoteAudio.muted = this.appAudioMuted;
+      entry.remoteAudio.muted = this.appAudioMuted || !inChannel;
       entry.remoteAudio.volume = 1;
     }
   }

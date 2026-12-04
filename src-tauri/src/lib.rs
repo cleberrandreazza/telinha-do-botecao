@@ -79,6 +79,9 @@ pub fn run() {
             party_local::party_local_audio_flags,
             party_local::party_local_stop,
             party_local::party_local_clear,
+            party_local::party_pick_torrent_dir,
+            party_local::party_open_torrent_dir,
+            party_local::party_clear_torrent_cache,
         ])
         .setup(move |app| {
             use tauri::Manager;
@@ -150,7 +153,7 @@ fn recreate_main_for_profile(app: &tauri::App, profile: &str) -> tauri::Result<(
         .find(|win| win.label == "main")
         .and_then(|win| win.additional_browser_args.as_deref())
         .unwrap_or(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,ThirdPartyStoragePartitioning,TrackingPrevention \
              --autoplay-policy=no-user-gesture-required \
              --disable-background-timer-throttling \
              --disable-backgrounding-occluded-windows \

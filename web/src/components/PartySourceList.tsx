@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { DiscoveredPlaybackSource } from '../lib/party/sourceDiscovery';
-import { sourceCard } from '../lib/party/sourceCard';
+import { SOURCE_RESOLUTIONS, sourceCard, sourceResolution, sourceSeeders, type SourceResolution } from '../lib/party/sourceCard';
 import Icon from './ui/Icon';
 
 interface PartySourceListProps {
@@ -10,16 +10,28 @@ interface PartySourceListProps {
   onRefresh?: () => void;
 }
 
+function resolutionOf(entry: DiscoveredPlaybackSource): SourceResolution | null {
+  return sourceResolution(`${entry.source.name ?? ''}\n${entry.source.label}`);
+}
+
 export default function PartySourceList({ sources, selected, onSelect, onRefresh }: PartySourceListProps) {
   const [filter, setFilter] = useState('all');
+  const [quality, setQuality] = useState<SourceResolution | 'all'>('all');
   const providers = useMemo(
     () => [...new Set(sources.map((entry) => entry.providers[0]).filter((name): name is string => Boolean(name)))],
     [sources],
   );
   const active = providers.includes(filter) ? filter : 'all';
+  const qualities = useMemo(() => {
+    const present = new Set(sources.map(resolutionOf).filter((item): item is SourceResolution => item !== null));
+    return SOURCE_RESOLUTIONS.filter((item) => present.has(item));
+  }, [sources]);
+  const activeQuality = qualities.includes(quality as SourceResolution) ? quality : 'all';
   const visible = sources
     .map((entry, index) => ({ entry, index }))
-    .filter(({ entry }) => active === 'all' || entry.providers[0] === active);
+    .filter(({ entry }) => active === 'all' || entry.providers[0] === active)
+    .filter(({ entry }) => activeQuality === 'all' || resolutionOf(entry) === activeQuality)
+    .sort((a, b) => sourceSeeders(b.entry.source) - sourceSeeders(a.entry.source));
   const groups = new Map<string, typeof visible>();
   for (const item of visible) {
     const provider = item.entry.providers[0] || 'Fonte';
@@ -36,12 +48,20 @@ export default function PartySourceList({ sources, selected, onSelect, onRefresh
             <Icon name="sync" size={16} />
           </button>
         )}
-        <FilterChip pressed={active === 'all'} onClick={() => setFilter('all')}>Todos</FilterChip>
+        <FilterChip pressed={active === 'all' && activeQuality === 'all'} onClick={() => { setFilter('all'); setQuality('all'); }}>Todos</FilterChip>
         {providers.map((provider) => (
-          <FilterChip key={provider} pressed={active === provider} onClick={() => setFilter(provider)}>{provider}</FilterChip>
+          <FilterChip key={provider} pressed={active === provider} onClick={() => setFilter(active === provider ? 'all' : provider)}>{provider}</FilterChip>
         ))}
       </div>
+      {qualities.length > 0 && (
+        <div className="mt-2 flex items-center gap-2 overflow-x-auto pb-1">
+          {qualities.map((item) => (
+            <FilterChip key={item} pressed={activeQuality === item} onClick={() => setQuality(activeQuality === item ? 'all' : item)}>{item}</FilterChip>
+          ))}
+        </div>
+      )}
       <div className="mt-3 min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+        {visible.length === 0 && <p className="px-1 text-label text-on-surface-variant">Nenhuma fonte com esse filtro.</p>}
         {[...groups.entries()].map(([provider, items]) => (
           <section key={provider}>
             <h3 className="px-1 text-label font-semibold text-on-surface">{provider}</h3>

@@ -5,6 +5,7 @@ import {
   describeHlsFailure,
   filePlaybackError,
   hlsRecovery,
+  mediaBuffered,
   isConsciousLocalUrl,
   isHlsUrl,
   planStreamOpen,
@@ -53,4 +54,14 @@ test('erro de HLS distingue CORS, rede e codec, e só tenta recuperar uma vez', 
   assert.equal(hlsRecovery('mux', 0), 'stop');
   assert.ok(/MP4/.test(filePlaybackError(4)));
   assert.ok(/rede/.test(filePlaybackError(2)));
+});
+
+test('o play espera alguns segundos contínuos à frente', () => {
+  const buffered = { length: 1, start: () => 0, end: () => 0.4 };
+  const thin = { duration: 3600, currentTime: 0, readyState: 2, buffered };
+  assert.equal(mediaBuffered(thin), false);
+  const ready = { ...thin, buffered: { length: 1, start: () => 0, end: () => 3 } };
+  assert.equal(mediaBuffered(ready), true);
+  const tail = { duration: 10, currentTime: 9.7, readyState: 2, buffered: { length: 1, start: () => 0, end: () => 10 } };
+  assert.equal(mediaBuffered(tail), true);
 });

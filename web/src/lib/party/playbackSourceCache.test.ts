@@ -8,6 +8,7 @@ import {
   peekPlaybackSources,
   playbackSourceKey,
   resetPlaybackSourceCache,
+  watchPlaybackSources,
 } from './playbackSourceCache.ts';
 
 const item: PluginItem = { id: 'local-1', title: 'Example', stremio: { type: 'movie', id: 'tt1' } };
@@ -40,6 +41,36 @@ test('reaproveita a busca em andamento e o resultado pronto', async () => {
   assert.equal(peekPlaybackSources(key), found);
   await loadPlaybackSources(plugin, item, discover);
   assert.equal(calls, 1);
+});
+
+test('a lista de torrents chega antes das legendas', async () => {
+  resetPlaybackSourceCache();
+  const partial: PlaybackSourceDiscovery = { sources: [], errors: [] };
+  const full: PlaybackSourceDiscovery = { sources: [], errors: [{ provider: 'OpenSubtitles', message: 'ok', count: 1 }] };
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const seen: PlaybackSourceDiscovery[] = [];
+  watchPlaybackSources(
+    plugin,
+    item,
+    (update) => {
+      if ('discovery' in update) seen.push(update.discovery);
+    },
+    async () => partial,
+    async () => {
+      await gate;
+      return full;
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(seen[0], partial);
+  assert.equal(peekPlaybackSources(playbackSourceKey(plugin.id, item)), null);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(seen[1], full);
+  assert.equal(peekPlaybackSources(playbackSourceKey(plugin.id, item)), full);
 });
 
 test('descartar a chave busca de novo', async () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { episodeCode, episodeDate, episodeHeading, episodeRating, episodeRuntime, isEpisodeId, isSeriesType, seasonNumbers, shapeFromMeta } from './titleShape.ts';
+import { episodeCode, episodeDate, episodeHeading, episodeRating, episodeRuntime, isEpisodeId, isSeriesType, nextEpisode, nextEpisodeByTitle, seasonNumbers, shapeFromMeta, splitWatchTitle } from './titleShape.ts';
 
 test('filme não ganha escolha de temporada', () => {
   const shape = shapeFromMeta({
@@ -87,4 +87,16 @@ test('episódio sem season no JSON ainda entra pela id', () => {
   });
   assert.equal(shape.episodes[0]?.season, 3);
   assert.equal(shape.episodes[0]?.episode, 4);
+});
+
+test('o próximo episódio segue a ordem da ficha', () => {
+  const episodes = [
+    { id: 'a', title: 'Um', season: 1, episode: 1 },
+    { id: 'b', title: 'Dois', season: 1, episode: 2 },
+  ];
+  assert.equal(nextEpisode(episodes, 'a')?.id, 'b');
+  assert.equal(nextEpisode(episodes, 'b'), null);
+  assert.equal(nextEpisodeByTitle(episodes, 'Chernobyl — S1 E1 - 1:23:45')?.id, 'b');
+  assert.equal(nextEpisodeByTitle(episodes, 'Sem código'), null);
+  assert.deepEqual(splitWatchTitle('Better Call Saul — S1 E8 - RICO'), { kicker: 'S1 E8', title: 'RICO' });
 });

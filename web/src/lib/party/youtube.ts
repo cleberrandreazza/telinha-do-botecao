@@ -51,10 +51,191 @@ export function parseYouTubeVideoId(value: string): string | null {
   return VIDEO_ID.test(candidate) ? candidate : null;
 }
 
+/**
+ * Quadros que o YouTube publica em i.ytimg.com.
+ * O banner usa o maior 16:9. A card usa o 320×180. hqdefault (480×360, 4:3) só entra se os outros faltarem.
+ */
+const YOUTUBE_THUMB_HOST = /^https:\/\/(?:i\.ytimg\.com|img\.youtube\.com)\/vi\/([A-Za-z0-9_-]{11})\/[^/?#]+$/;
+
+const YOUTUBE_THUMB_FILES = {
+  hero: ['maxresdefault.jpg', 'hq720.jpg', 'sddefault.jpg', 'hqdefault.jpg'],
+  card: ['mqdefault.jpg', 'hqdefault.jpg'],
+} as const;
+
+export function youtubePosterUrl(videoId: string): string | null {
+  if (!VIDEO_ID.test(videoId)) return null;
+  return `https://i.ytimg.com/vi/${videoId}/hq720.jpg`;
+}
+
+/** ID quando a imagem salva já é um quadro do YouTube. Uma thumb enviada pela pessoa não entra aqui. */
+export function youtubeVideoIdFromPoster(poster: string): string | null {
+  const id = poster.trim().match(YOUTUBE_THUMB_HOST)?.[1] ?? '';
+  return VIDEO_ID.test(id) ? id : null;
+}
+
+/** Do maior quadro do lugar até o que o YouTube sempre tem. */
+export function youtubeThumbSources(poster: string | undefined, videoId: string | undefined, slot: 'hero' | 'card'): string[] {
+  const custom = poster?.trim() ?? '';
+  const fromPoster = custom ? youtubeVideoIdFromPoster(custom) : null;
+  if (custom && !fromPoster) return [custom];
+  const id = videoId && VIDEO_ID.test(videoId) ? videoId : fromPoster;
+  if (!id) return [];
+  return YOUTUBE_THUMB_FILES[slot].map((file) => `https://i.ytimg.com/vi/${id}/${file}`);
+}
+
+/** Título usado quando o nome real ainda não chegou. Nunca inclui o ID. */
+export const YOUTUBE_UNTITLED = 'Vídeo do YouTube';
+
+const FALLBACK_WITH_ID = /^YouTube\s*[·•|:–—-]\s*([A-Za-z0-9_-]{11})$/i;
+
+export function youtubeIdFromTitle(title: string): string | null {
+  const match = title.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().match(FALLBACK_WITH_ID);
+  const id = match?.[1] ?? '';
+  return VIDEO_ID.test(id) ? id : null;
+}
+
+/** O título de fallback guarda o ID. Um nome escolhido pela pessoa, não. */
+export function titleExposesYouTubeId(title: string, videoId?: string): boolean {
+  const clean = title.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean || /^youtube$/i.test(clean)) return true;
+  if (videoId && clean === videoId) return true;
+  return youtubeIdFromTitle(clean) !== null;
+}
+
+/** Ainda não temos o nome real: ou o texto é o ID, ou é o rótulo genérico. */
+export function titleNeedsYouTubeLookup(title: string, videoId?: string): boolean {
+  if (!videoId || !VIDEO_ID.test(videoId)) return false;
+  const clean = title.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return titleExposesYouTubeId(clean, videoId) || clean === YOUTUBE_UNTITLED;
+}
+
 export function youtubePartySource(url: string, title?: string): Extract<PartySource, { kind: 'youtube' }> | null {
   const videoId = parseYouTubeVideoId(url);
   if (!videoId) return null;
-  const fallback = `YouTube · ${videoId}`;
-  const cleanTitle = typeof title === 'string' ? title.replace(/[\x00-\x1f]/g, ' ').trim().slice(0, 120) : '';
-  return { kind: 'youtube', title: cleanTitle || fallback, videoId };
+  const cleanTitle = typeof title === 'string' ? title.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120) : '';
+  const safe = cleanTitle && !titleExposesYouTubeId(cleanTitle, videoId) ? cleanTitle : YOUTUBE_UNTITLED;
+  return { kind: 'youtube', title: safe, videoId };
+}
+
+export function titleFromYouTubeOEmbed(payload: unknown, videoId: string): string {
+  const raw = payload && typeof payload === 'object' && 'title' in payload && typeof payload.title === 'string'
+    ? payload.title
+    : '';
+  const clean = raw.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return clean && !titleExposesYouTubeId(clean, videoId) ? clean : YOUTUBE_UNTITLED;
+}
+
+const resolvedTitles = new Map<string, string>();
+const pendingTitles = new Map<string, Promise<string>>();
+const titleListeners = new Set<() => void>();
+
+export function cachedYouTubeTitle(videoId: string): string | null {
+  return resolvedTitles.get(videoId) ?? null;
+}
+
+export function subscribeYouTubeTitles(listener: () => void): () => void {
+  titleListeners.add(listener);
+  return () => titleListeners.delete(listener);
+}
+
+function publishYouTubeTitle(videoId: string, title: string) {
+  resolvedTitles.set(videoId, title);
+  for (const listener of titleListeners) listener();
+}
+
+/** Nome público do vídeo. Se o texto ainda for o ID, usa o título já resolvido ou um nome genérico. */
+export function youtubeDisplayTitle(title: string, videoId?: string): string {
+  const clean = title.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim();
+  const cached = videoId ? resolvedTitles.get(videoId) : undefined;
+  if (cached && titleNeedsYouTubeLookup(clean, videoId)) return cached;
+  const embedded = youtubeIdFromTitle(clean);
+  if (embedded) return resolvedTitles.get(embedded) || YOUTUBE_UNTITLED;
+  if (videoId && titleExposesYouTubeId(clean, videoId)) return cached || YOUTUBE_UNTITLED;
+  return clean;
+}
+
+/** Busca o título oficial. O ID não entra no texto guardado. */
+export function loadYouTubeTitle(videoId: string): Promise<string> {
+  if (!VIDEO_ID.test(videoId)) return Promise.resolve(YOUTUBE_UNTITLED);
+  const cached = resolvedTitles.get(videoId);
+  if (cached) return Promise.resolve(cached);
+  const pending = pendingTitles.get(videoId);
+  if (pending) return pending;
+  const job = fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`, {
+    signal: AbortSignal.timeout(4000),
+  })
+    .then(async (response) => {
+      if (!response.ok) return YOUTUBE_UNTITLED;
+      return titleFromYouTubeOEmbed(await response.json(), videoId);
+    })
+    .catch(() => YOUTUBE_UNTITLED)
+    .then((title) => {
+      pendingTitles.delete(videoId);
+      publishYouTubeTitle(videoId, title);
+      return title;
+    });
+  pendingTitles.set(videoId, job);
+  return job;
+}
+
+export function ensureYouTubeTitle(videoId: string): void {
+  void loadYouTubeTitle(videoId);
+}
+
+/** O domínio nocookie recusa o WebView2 com o erro 150 no mesmo vídeo que o Chrome reproduz. */
+export function youtubeEmbedHost(desktop: boolean): string {
+  return desktop ? 'https://www.youtube.com' : 'https://www.youtube-nocookie.com';
+}
+
+/** Atraso máximo até a borda em que a transmissão ainda conta como sincronizada. */
+export const YOUTUBE_LIVE_SYNC_GAP_S = 15;
+
+/** Transmissão acontecendo agora. Um vídeo que já foi live não entra aqui. */
+export function youtubeBroadcastIsLive(data: { isLive?: boolean | number } | null | undefined): boolean {
+  return data?.isLive === true || data?.isLive === 1;
+}
+
+/** Perto o bastante da borda para a barra ficar cheia e a etiqueta ficar vermelha. */
+export function youtubeAtLiveEdge(current: number, duration: number, gap = YOUTUBE_LIVE_SYNC_GAP_S): boolean {
+  return duration > 0 && current >= 0 && duration - current <= gap;
+}
+
+/** A sala pediu a borda da live, não um ponto antigo do replay. */
+export function youtubeRoomFollowsLiveEdge(expected: number, duration: number, gap = YOUTUBE_LIVE_SYNC_GAP_S): boolean {
+  return youtubeAtLiveEdge(expected, duration, gap);
+}
+
+/**
+ * A sessão ainda está no relógio de um vídeo comum, presa na origem.
+ * Nesse caso a live abre na borda, já tocando.
+ */
+export function youtubeLiveShouldTakeEdge(input: {
+  live: boolean;
+  booted: boolean;
+  duration: number;
+  position: number;
+  expected: number;
+}): boolean {
+  if (!input.live || input.booted || input.duration <= 0) return false;
+  if (youtubeRoomFollowsLiveEdge(input.expected, input.duration)) return false;
+  return input.position < 1;
+}
+
+/** URL do iframe. O referenciador vai na query porque o WebView2 omite o cabeçalho Referer. */
+export function youtubeEmbedUrl(videoId: string, options: { origin: string; pageUrl: string; desktop: boolean }): string {
+  const params = new URLSearchParams({
+    autoplay: '0',
+    controls: '0',
+    disablekb: '1',
+    enablejsapi: '1',
+    fs: '0',
+    cc_load_policy: '0',
+    iv_load_policy: '3',
+    modestbranding: '1',
+    playsinline: '1',
+    rel: '0',
+    origin: options.origin,
+  });
+  if (options.desktop) params.set('widget_referrer', options.pageUrl);
+  return `${youtubeEmbedHost(options.desktop)}/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
 }

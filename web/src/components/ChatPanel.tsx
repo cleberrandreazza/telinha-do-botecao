@@ -71,6 +71,9 @@ interface ChatPanelProps {
   /** Controles principais ficam no dock inferior. */
   dockChrome?: boolean;
   chatUnread?: number;
+  /** Sem canal de voz o chat fica fechado. */
+  chatLocked?: boolean;
+  channelLabel?: string | null;
   broadcasterPip?: {
     open: boolean;
     onClose: () => void;
@@ -118,6 +121,8 @@ export default function ChatPanel({
   onCollapsedChange,
   dockChrome = false,
   chatUnread = 0,
+  chatLocked = false,
+  channelLabel = null,
   broadcasterPip,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
@@ -129,7 +134,6 @@ export default function ChatPanel({
   const gifInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
-  const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [gifPickerOpen, setGifPickerOpen] = useState(false);
   /** true quando a lista já estava colada no fim antes da mensagem nova. */
@@ -170,23 +174,6 @@ export default function ChatPanel({
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [attachMenuOpen]);
-
-  const syncMessageInputHeight = useCallback(() => {
-    const el = messageInputRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const cap = 128;
-    el.style.height = `${Math.min(el.scrollHeight, cap)}px`;
-  }, []);
-
-  const onDraftChange = useCallback((value: string) => {
-    setDraft(value);
-    requestAnimationFrame(syncMessageInputHeight);
-  }, [syncMessageInputHeight]);
-
-  useEffect(() => {
-    syncMessageInputHeight();
-  }, [draft, syncMessageInputHeight]);
 
   // Limpa o timer do bloqueio de envio ao desmontar
   useEffect(() => {
@@ -317,7 +304,7 @@ export default function ChatPanel({
   const showCounter = draft.length > COUNTER_THRESHOLD;
 
   const submit = () => {
-    if (cooldown || attachBusy) return;
+    if (chatLocked || cooldown || attachBusy) return;
     if (!trimmed) return;
     onSend({ kind: 'text', text: draft });
     setDraft('');
@@ -343,7 +330,7 @@ export default function ChatPanel({
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <Icon name="forum" size={16} className="text-primary" />
           <span className="text-caption font-semibold uppercase tracking-wider text-on-surface-variant truncate">
-            Chat da sala
+            {channelLabel ? `Chat · ${channelLabel}` : 'Chat da sala'}
           </span>
         </div>
         {column ? (
@@ -629,7 +616,7 @@ export default function ChatPanel({
                   setGifPickerOpen(false);
                   setAttachMenuOpen((open) => !open);
                 }}
-                disabled={attachBusy}
+                disabled={chatLocked || attachBusy}
                 aria-label="Anexar"
                 aria-expanded={attachMenuOpen}
                 aria-haspopup="menu"
@@ -643,20 +630,20 @@ export default function ChatPanel({
               </button>
             </div>
             <textarea
-              ref={messageInputRef}
               value={draft}
-              onChange={(e) => onDraftChange(e.target.value)}
+              onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}
               onPaste={onPaste}
               maxLength={CHAT_MAX_LENGTH}
               rows={1}
-              placeholder="Manda uma mensagem..."
+              placeholder={chatLocked ? 'Entre em um canal de voz para conversar' : 'Manda uma mensagem...'}
               aria-label="Mensagem"
+              disabled={chatLocked}
               className="block flex-1 min-w-0 min-h-0 resize-none overflow-y-auto max-h-32 bg-transparent border-0 py-0 leading-6 text-body text-on-surface placeholder:text-outline focus:outline-none"
             />
             <button
               onClick={submit}
-              disabled={!trimmed || cooldown || attachBusy}
+              disabled={chatLocked || !trimmed || cooldown || attachBusy}
               aria-label="Enviar mensagem"
               className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center bg-transparent text-primary hover:bg-primary/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer border-0"
             >
