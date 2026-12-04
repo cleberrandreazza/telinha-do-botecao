@@ -32,6 +32,12 @@ export interface PluginSource {
   /** BTIH de 40 hex, quando o addon devolve um stream torrent. */
   infoHash?: string;
   fileIdx?: number;
+  /** ID do vídeo/episódio Stremio usado para buscar legendas. */
+  subtitleVideoId?: string;
+  /** Metadados usados por addons de legenda como OpenSubtitles v3. */
+  videoHash?: string;
+  videoSize?: number;
+  filename?: string;
   /** ID de vídeo do YouTube vindo de addons Stremio. */
   ytId?: string;
   subtitles?: PluginSubtitle[];
