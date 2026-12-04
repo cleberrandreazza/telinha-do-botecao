@@ -44,7 +44,7 @@ interface PartyPlayerProps {
   myPeerId: string;
   serverNow: () => number;
   forceMuted?: boolean;
-  onControl: (playing: boolean, position: number) => void;
+  onControl: (playing: boolean, position: number, playbackRate?: number) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   onEnd: () => void;
@@ -83,6 +83,7 @@ export default function PartyPlayer({
   const [audioTrackIndex, setAudioTrackIndex] = useState(-1);
   const [qualityLevels, setQualityLevels] = useState<Array<{ index: number; label: string }>>([]);
   const [qualityIndex, setQualityIndex] = useState(-1);
+  const [speedOpen, setSpeedOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const hlsRef = useRef<Hls | null>(null);
   partyRef.current = party;
@@ -100,10 +101,11 @@ export default function PartyPlayer({
     if (!video || video.readyState < 1) return;
     const expected = expectedPosition(state, serverNow(), video.duration);
     if (Math.abs(video.currentTime - expected) > 0.25) video.currentTime = expected;
+    video.playbackRate = state.playbackRate ?? 1;
     if (state.playing) tryPlay();
     else {
       video.pause();
-      video.playbackRate = 1;
+      video.playbackRate = state.playbackRate ?? 1;
     }
   }, [serverNow, tryPlay]);
 
@@ -139,7 +141,7 @@ export default function PartyPlayer({
         return;
       }
       const expected = expectedPosition(state, serverNow(), video.duration);
-      const correction = planCorrection(video.currentTime - expected, true, expected, video.playbackRate);
+      const correction = planCorrection(video.currentTime - expected, true, expected, video.playbackRate, state.playbackRate ?? 1);
       if (correction.action === 'seek') video.currentTime = correction.to;
       else if (correction.action === 'rate') video.playbackRate = correction.rate;
     }, SYNC_INTERVAL_MS);
@@ -365,6 +367,7 @@ export default function PartyPlayer({
 
   const shown = scrub ?? current;
   const effectiveMuted = muted || forceMuted;
+  const playbackRate = party.playbackRate ?? 1;
 
   return (
     <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
@@ -521,6 +524,16 @@ export default function PartyPlayer({
             )}
           </div>
         )}
+        <div className="relative shrink-0">
+          <Button variant={speedOpen ? 'surface' : 'ghost'} size="sm" onClick={() => setSpeedOpen((open) => !open)}>{playbackRate}x</Button>
+          {speedOpen && (
+            <div className="absolute bottom-12 right-0 z-30 grid min-w-28 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
+              {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
+                <button key={rate} type="button" onClick={() => { setSpeedOpen(false); onControl(partyRef.current.playing, videoRef.current?.currentTime ?? current, rate); }} className={`rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${playbackRate === rate ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>{rate}x{playbackRate === rate ? ' · atual' : ''}</button>
+              ))}
+            </div>
+          )}
+        </div>
         <IconButton
           icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
           label={effectiveMuted ? 'Ligar o som (só para você)' : 'Silenciar (só para você)'}
