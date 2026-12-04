@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { youtubeThumbSources } from '../lib/party/youtube';
 import type { PartyState } from '../lib/party/partyTypes';
+import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
 
 function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
@@ -44,14 +45,9 @@ interface PartySessionsProps {
 export default function PartySessions({ parties, onBack, onCreate, onJoin }: PartySessionsProps) {
   return (
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
-      <div className="flex items-center gap-4">
-        <button type="button" onClick={onBack} className="text-label text-on-surface-variant hover:text-on-surface">
-          ← Palco
-        </button>
-        <h1 className="text-title font-semibold text-on-surface">Watch party</h1>
-        <div className="flex-1" />
-        <Button variant="primary" onClick={onCreate}>＋ Criar nova sessão</Button>
-      </div>
+      <PartyHeader backTo="Palco" onBack={onBack} trail={['Palco']} title="Watch party">
+        <Button variant="primary" icon="add" onClick={onCreate}>Criar nova sessão</Button>
+      </PartyHeader>
 
       {parties.length > 0 && (() => {
         const featured = [...parties].sort((x, y) => y.participants.length - x.participants.length)[0];
@@ -60,7 +56,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin }: Par
             <PartyThumb
               key={`${featured.partyId}:hero`}
               sources={sessionArt(featured, 'hero')}
-              className="absolute inset-0 h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full origin-center animate-slow-zoom object-cover will-change-transform"
             />
             <div className="absolute inset-0 bg-gradient-to-r from-background/90 via-background/70 to-background/25" />
             <div className="relative max-w-xl">

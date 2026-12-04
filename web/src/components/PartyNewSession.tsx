@@ -7,6 +7,7 @@ import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin,
 import { isSeriesType } from '../lib/party/titleShape';
 import { posterThumb } from '../lib/party/posterThumb';
 import { isTrendingMoviesName, isTrendingSeriesName, trendingHero, withoutHeroItems } from '../lib/party/trendingHero';
+import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
 
@@ -247,10 +248,14 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden">
-      <div className="flex flex-wrap items-center gap-3 px-6 pt-8 md:px-10">
-        <button
-          type="button"
-          onClick={() => {
+      <div className="px-6 pt-8 md:px-10">
+        <PartyHeader
+          backTo={screen === 'category' || screen === 'search' ? 'Filmes' : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}
+          trail={screen === 'category' || screen === 'search'
+            ? ['Watch party', queueMode ? 'Adicionar à fila' : 'Nova sessão', 'Filmes']
+            : screen === 'catalog' ? ['Watch party', queueMode ? 'Adicionar à fila' : 'Nova sessão'] : ['Watch party']}
+          title={screen === 'category' ? (category?.name ?? 'Catálogo') : screen === 'search' ? 'Buscar' : screen === 'catalog' ? 'Filmes' : queueMode ? 'Adicionar à fila' : 'Nova sessão'}
+          onBack={() => {
             if (screen === 'search') {
               setQuery('');
               setScreen('catalog');
@@ -269,16 +274,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
             }
             onBack();
           }}
-          className="text-label text-on-surface-variant hover:text-on-surface"
         >
-          {screen === 'category' || screen === 'search' ? '← Filmes' : screen === 'catalog' ? '← Nova sessão' : queueMode ? '← Fila' : '← Início'}
-        </button>
-        {screen !== 'category' && (
-        <h1 className="text-title font-semibold text-on-surface">
-          {screen === 'search' ? 'Buscar' : screen === 'catalog' ? 'Filmes' : queueMode ? 'Adicionar à fila' : 'Nova sessão'}
-        </h1>
-        )}
-        <div className="flex-1" />
         {screen === 'catalog' && catalogs.length > 0 && (
           <button
             type="button"
@@ -287,9 +283,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
               setQuery('');
               setScreen('search');
             }}
-            className="grid h-10 w-10 place-items-center rounded-full border border-line bg-surface-container text-on-surface hover:bg-surface-container-high"
+            className="grid h-11 w-11 place-items-center rounded-full bg-surface-container-high text-on-surface hover:bg-surface-container-highest"
           >
-            <Icon name="search" size={18} />
+            <Icon name="search" size={20} />
           </button>
         )}
         {!queueMode && <input
@@ -303,6 +299,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
             event.target.value = '';
           }}
         />}
+        </PartyHeader>
       </div>
 
       <div className="relative min-h-0 flex-1">
@@ -816,8 +813,7 @@ function CategoryGrid({ catalog, row, onOpenItem, onMore }: {
   }, [canMore, row?.items.length, pass]);
 
   return (
-    <section className="mt-6">
-      <h1 className="text-hero font-bold text-on-surface">{catalog.name}</h1>
+    <section className="mt-2">
       {row?.error && <p role="alert" className="mt-4 text-label text-red-200">{row.error}</p>}
       {row?.loading && <p className="mt-4 text-label text-on-surface-variant">Buscando…</p>}
       {row && !row.loading && !row.error && row.items.length === 0 && (
