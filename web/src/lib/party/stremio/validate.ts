@@ -237,6 +237,9 @@ function parseStream(value: unknown): StremioStream | null {
           behaviorHints: {
             ...(text(hintRecord.bingeGroup, 80) ? { bingeGroup: text(hintRecord.bingeGroup, 80) } : {}),
             ...(hintRecord.notWebReady === true ? { notWebReady: true } : {}),
+            ...(text(hintRecord.videoHash, 128) ? { videoHash: text(hintRecord.videoHash, 128) } : {}),
+            ...(typeof hintRecord.videoSize === 'number' && Number.isFinite(hintRecord.videoSize) && hintRecord.videoSize > 0 ? { videoSize: hintRecord.videoSize } : {}),
+            ...(text(hintRecord.filename, 300) ? { filename: text(hintRecord.filename, 300) } : {}),
           },
         }
       : {}),
