@@ -102,13 +102,8 @@ export async function discoverPlaybackSources(
   for (const result of settled) {
     if (result.error) addError(result.provider, result.error);
     for (const source of result.sources) {
-      // O player atual ainda não baixa torrent quando o addon fornece apenas
-      // infoHash, sem URL HTTP(S) nem ID de vídeo do YouTube.
-      if (!source.url && source.infoHash && !source.ytId) {
-        addError(result.provider, 'A fonte retornou apenas infoHash; reprodução torrent ainda não está disponível nesta versão.');
-        continue;
-      }
-
+      // infoHash sem URL é uma fonte válida no app desktop: o motor BitTorrent
+      // resolve os metadados e entrega o arquivo pelo gateway HTTP local.
       const identity = source.ytId
         ? `youtube:${source.ytId}`
         : source.url
