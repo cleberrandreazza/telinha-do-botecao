@@ -46,7 +46,7 @@ function vttSubtitles(list: StremioSubtitle[] | undefined): NonNullable<PluginSo
     const url = httpUrl(item.url);
     if (!url) continue;
     try {
-      if (!/\.(vtt|srt)$/i.test(new URL(url).pathname)) continue;
+      
     } catch {
       continue;
     }
