@@ -14,7 +14,7 @@ export interface DiscoveredPlaybackSource {
 
 export interface PlaybackSourceDiscovery {
   sources: DiscoveredPlaybackSource[];
-  errors: Array<{ provider: string; message: string }>;
+  errors: Array<{ provider: string; message: string; count: number }>;
 }
 
 /**
@@ -91,18 +91,21 @@ export async function discoverPlaybackSources(
   );
 
   const sources = new Map<string, DiscoveredPlaybackSource>();
-  const errors: PlaybackSourceDiscovery['errors'] = [];
+  const errorCounts = new Map<string, { provider: string; message: string; count: number }>();
+  const addError = (provider: string, message: string) => {
+    const key = `${provider.toLocaleLowerCase()}|${message}`;
+    const existing = errorCounts.get(key);
+    if (existing) existing.count += 1;
+    else errorCounts.set(key, { provider, message, count: 1 });
+  };
 
   for (const result of settled) {
-    if (result.error) errors.push({ provider: result.provider, message: result.error });
+    if (result.error) addError(result.provider, result.error);
     for (const source of result.sources) {
       // O player atual ainda não baixa torrent quando o addon fornece apenas
       // infoHash, sem URL HTTP(S) nem ID de vídeo do YouTube.
       if (!source.url && source.infoHash && !source.ytId) {
-        errors.push({
-          provider: result.provider,
-          message: 'A fonte retornou apenas infoHash; reprodução torrent ainda não está disponível nesta versão.',
-        });
+        addError(result.provider, 'A fonte retornou apenas infoHash; reprodução torrent ainda não está disponível nesta versão.');
         continue;
       }
 
@@ -121,5 +124,5 @@ export async function discoverPlaybackSources(
     }
   }
 
-  return { sources: [...sources.values()].slice(0, 60), errors };
+  return { sources: [...sources.values()].slice(0, 60), errors: [...errorCounts.values()] };
 }
