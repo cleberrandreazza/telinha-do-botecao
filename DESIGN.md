@@ -211,3 +211,8 @@ Identidade mantida (verde esmeralda, escuro); CRT removido. Base: `web/tailwind.
 | 2026-12-03 | `ui/Button` (primary/secondary/ghost/danger; 28/36/44) e `ui/IconButton`; dock com variantes: só "Sair" é vermelho cheio | Dois vermelhos iguais lado a lado no dock |
 | 2026-12-03 | Lista de pessoas: ícones numa coluna à direita, selo único para AO VIVO/Assistindo | Linhas desalinhadas |
 | 2026-12-03 | Chat entra deslizando; modais com fade + escala; sem `transition-all` | Fluidez e custo de GPU com vídeo |
+| 2026-12-04 | Watch party, detalhe do título: logo/nome, linha ano · duração · classificação · IMDb, gêneros, sinopse com "Ler mais"; botão principal na cor do tema (`ui/Button` primary), nunca branco | Referência do usuário (estilo Stremio) + "manter a cor do tema escolhido" |
+| 2026-12-04 | Sem elenco e sem trailers no detalhe | Decisão do usuário: a maioria dos addons manda só nomes, sem foto |
+| 2026-12-04 | Escolha de fonte em painel arredondado à direita: chips por addon e por qualidade, card com qualidade, arquivo, seeders · tamanho · origem e idiomas (bandeiras viram códigos); tocar no card começa para a sala | Referência do usuário + fluxo da feature/canais |
+| 2026-12-04 | Busca de fontes sem overlay que trava a tela: esqueletos no painel, aviso de lentidão após 4 s, falhas por addon numa linha no rodapé | craft-states |
+| 2026-12-04 | Projeto de telas da watch party: canvas "Watch party — projeto de telas" | Pedido do usuário |

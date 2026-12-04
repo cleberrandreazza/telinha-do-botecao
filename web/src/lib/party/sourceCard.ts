@@ -28,6 +28,8 @@ export interface SourceCardView {
   peers?: string;
   size?: string;
   tag?: string;
+  /** Idiomas do áudio, como `['Multi', 'EN', 'IT']`. */
+  languages?: string[];
 }
 
 function splitLines(value: string): string[] {
@@ -106,16 +108,58 @@ export function sourceSeeders(source: PluginSource): number {
   return Number.isFinite(value) ? value : 0;
 }
 
+const FLAG = /[\u{1F1E6}-\u{1F1FF}]{2}/gu;
+const HAS_FLAG = /[\u{1F1E6}-\u{1F1FF}]{2}/u;
+/** País da bandeira → idioma mais provável. O resto fica com o código do país. */
+const FLAG_LANGUAGE: Record<string, string> = {
+  GB: 'EN', US: 'EN', BR: 'PT', PT: 'PT', ES: 'ES', MX: 'ES', AR: 'ES', FR: 'FR', IT: 'IT', DE: 'DE',
+  RU: 'RU', UA: 'UK', JP: 'JA', KR: 'KO', CN: 'ZH', TW: 'ZH', IN: 'HI', NL: 'NL', PL: 'PL', TR: 'TR',
+  SE: 'SV', DK: 'DA', NO: 'NO', FI: 'FI', GR: 'EL', CZ: 'CS', HU: 'HU', RO: 'RO', IL: 'HE', SA: 'AR',
+};
+
+function flagCode(flag: string): string {
+  const country = [...flag].map((char) => String.fromCharCode((char.codePointAt(0) ?? 0) - 0x1F1E6 + 65)).join('');
+  return FLAG_LANGUAGE[country] ?? country;
+}
+
+function isLanguageLine(line: string): boolean {
+  return /^\s*(?:🌐|🗣)/u.test(line) || (HAS_FLAG.test(line) && line.replace(FLAG, '').replace(/multi(?:\s*audio)?|dual(?:\s*audio)?|[\s/|,+-]/giu, '') === '');
+}
+
+/** `Multi Audio / 🇬🇧 / 🇮🇹` vira `['Multi', 'EN', 'IT']`; `🌐 English + Russian` vira `['English', 'Russian']`. */
+function languagesFrom(lines: string[]): string[] {
+  const found: string[] = [];
+  const add = (value: string) => {
+    const clean = value.trim();
+    if (clean && !found.includes(clean)) found.push(clean);
+  };
+  for (const line of lines) {
+    if (/^\s*(?:🌐|🗣)/u.test(line)) {
+      line.replace(/^\s*(?:🌐|🗣)\uFE0F?\s*/u, '').split(/\s*[+/|,]\s*/).forEach(add);
+      continue;
+    }
+    if (/\bmulti\b/i.test(line)) add('Multi');
+    else if (/\bdual\b/i.test(line)) add('Dual');
+    for (const flag of line.match(FLAG) ?? []) add(flagCode(flag));
+  }
+  return found;
+}
+
 /** Separa qualidade, nome do arquivo e a linha de seeds/tamanho. */
 export function sourceCard(source: PluginSource, provider: string): SourceCardView {
   const quality = qualityFromName(source.name ?? '', provider);
   const release: string[] = [];
   const stats: string[] = [];
+  const spoken: string[] = [];
   for (const line of splitLines(source.label)) {
     if (same(line, provider) || (quality && same(line, quality))) continue;
-    if (isStatLine(line)) stats.push(line);
-    else release.push(line);
+    if (isLanguageLine(line)) spoken.push(line);
+    else if (isStatLine(line)) {
+      stats.push(line);
+      if (HAS_FLAG.test(line)) spoken.push(line.replace(/^[^\u{1F1E6}-\u{1F1FF}]*/u, ''));
+    } else release.push(line);
   }
+  const languages = languagesFrom(spoken);
   const parsed = parseStats(stats.join(' '));
   const size = parsed.size || formatBytes(source.videoSize);
   const tag = parsed.tag || fileTag(source);
@@ -127,5 +171,6 @@ export function sourceCard(source: PluginSource, provider: string): SourceCardVi
     ...(parsed.peers ? { peers: parsed.peers } : {}),
     ...(size ? { size } : {}),
     ...(tag ? { tag } : {}),
+    ...(languages.length ? { languages } : {}),
   };
 }

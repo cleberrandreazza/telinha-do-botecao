@@ -100,3 +100,15 @@ test('o próximo episódio segue a ordem da ficha', () => {
   assert.equal(nextEpisodeByTitle(episodes, 'Sem código'), null);
   assert.deepEqual(splitWatchTitle('Better Call Saul — S1 E8 - RICO'), { kicker: 'S1 E8', title: 'RICO' });
 });
+
+test('ficha guarda ano, duração, gêneros e sinopse do meta', () => {
+  const shape = shapeFromMeta({
+    id: 'tt9', type: 'movie', name: 'X',
+    releaseInfo: '2024', runtime: '1h 52min', genres: ['Drama', ' ', 'Ação'],
+    description: '  Uma sinopse.  ', cast: ['A'], director: ['B'],
+  });
+  assert.equal(shape.year, '2024');
+  assert.equal(shape.runtime, '1h 52min');
+  assert.deepEqual(shape.genres, ['Drama', 'Ação']);
+  assert.equal(shape.description, 'Uma sinopse.');
+});

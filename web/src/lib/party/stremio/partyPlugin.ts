@@ -68,7 +68,7 @@ function playableSource(stream: StremioStream, subtitleVideoId?: string): Plugin
   const subtitles = vttSubtitles(stream.subtitles);
   const hints = stream.behaviorHints;
   return {
-    label: stream.title || stream.name || (ytId ? 'YouTube' : infoHash ? 'Torrent' : type.toUpperCase()),
+    label: stream.title || stream.description || stream.name || (ytId ? 'YouTube' : infoHash ? 'Torrent' : type.toUpperCase()),
     ...(stream.name ? { name: stream.name } : {}),
     url: (direct || hls) && rawUrl ? rawUrl : '',
     type,
@@ -77,7 +77,7 @@ function playableSource(stream: StremioStream, subtitleVideoId?: string): Plugin
     ...(subtitleVideoId ? { subtitleVideoId } : {}),
     ...(hints?.videoHash ? { videoHash: hints.videoHash } : {}),
     ...(hints?.videoSize ? { videoSize: hints.videoSize } : {}),
-    ...(hints?.filename || stream.title || stream.name ? { filename: hints?.filename || stream.title || stream.name } : {}),
+    ...(hints?.filename || stream.title || stream.description || stream.name ? { filename: hints?.filename || stream.title || stream.description || stream.name } : {}),
     ...(subtitles.length ? { subtitles } : {}),
   };
 }

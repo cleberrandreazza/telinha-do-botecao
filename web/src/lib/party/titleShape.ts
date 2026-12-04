@@ -22,6 +22,12 @@ export interface TitleShape {
   logo?: string;
   imdbRating?: string;
   ageRating?: string;
+  /** `releaseInfo` do addon, como `2024` ou `2019–2023`. */
+  year?: string;
+  /** Texto cru, como `1h 52min` ou `112 min`. */
+  runtime?: string;
+  genres?: string[];
+  description?: string;
   episodes: SeriesEpisode[];
 }
 
@@ -169,6 +175,8 @@ export function shapeFromMeta(meta: StremioMeta): TitleShape {
   }
   episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
   const kind = isSeriesType(meta.type) || episodes.length > 0 ? 'series' : 'movie';
+  const genres = (meta.genres ?? []).map((genre) => genre.trim()).filter(Boolean);
+  const description = meta.description?.trim();
   return {
     kind,
     ...(meta.background ? { background: meta.background } : {}),
@@ -176,6 +184,10 @@ export function shapeFromMeta(meta: StremioMeta): TitleShape {
     ...(meta.logo ? { logo: meta.logo } : {}),
     ...(meta.imdbRating ? { imdbRating: meta.imdbRating } : {}),
     ...(ageLabel(meta) ? { ageRating: ageLabel(meta) } : {}),
+    ...(meta.releaseInfo?.trim() ? { year: meta.releaseInfo.trim() } : {}),
+    ...(meta.runtime?.trim() ? { runtime: meta.runtime.trim() } : {}),
+    ...(genres.length ? { genres } : {}),
+    ...(description ? { description } : {}),
     episodes: kind === 'series' ? episodes : [],
   };
 }

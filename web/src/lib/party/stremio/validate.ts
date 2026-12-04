@@ -18,6 +18,12 @@ function text(value: unknown, max: number): string {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
 }
 
+/** Como `text`, mas mantém as quebras de linha (título de stream separa arquivo, seeds e idiomas por linha). */
+function multiline(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f]/g, ' ').replace(/\n{2,}/g, '\n').trim().slice(0, max);
+}
+
 function stringList(value: unknown, maxItems: number, maxLen: number): string[] {
   if (!Array.isArray(value)) return [];
   return value.map((item) => text(item, maxLen)).filter(Boolean).slice(0, maxItems);
@@ -227,9 +233,9 @@ function parseStream(value: unknown): StremioStream | null {
     ...(text(record.ytId, 40) ? { ytId: text(record.ytId, 40) } : {}),
     ...(text(record.infoHash, 80) ? { infoHash: text(record.infoHash, 80) } : {}),
     ...(text(record.externalUrl, 2048) ? { externalUrl: text(record.externalUrl, 2048) } : {}),
-    ...(text(record.name, 160) ? { name: text(record.name, 160) } : {}),
-    ...(text(record.title, 800) ? { title: text(record.title, 800) } : {}),
-    ...(text(record.description, 400) ? { description: text(record.description, 400) } : {}),
+    ...(multiline(record.name, 160) ? { name: multiline(record.name, 160) } : {}),
+    ...(multiline(record.title, 800) ? { title: multiline(record.title, 800) } : {}),
+    ...(multiline(record.description, 800) ? { description: multiline(record.description, 800) } : {}),
     ...(subtitles.length ? { subtitles } : {}),
     ...(fileIdx !== undefined ? { fileIdx } : {}),
     ...(hintRecord

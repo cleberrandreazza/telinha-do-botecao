@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   dropPlaybackSources,
   playbackSourceKey,
@@ -7,10 +7,12 @@ import {
 import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
 import { type DiscoveredPlaybackSource, type PlaybackSourceDiscovery } from '../lib/party/sourceDiscovery';
 import { stagePartyCatalog } from '../lib/party/partyCatalog';
-import { episodeCode, episodeHeading, isSeriesType, seasonNumbers, type SeriesEpisode, type TitleShape } from '../lib/party/titleShape';
+import { episodeCode, episodeHeading, episodeRuntime, isSeriesType, seasonNumbers, type SeriesEpisode, type TitleShape } from '../lib/party/titleShape';
 import SeriesEpisodes from './SeriesEpisodes';
-import PartySourceList from './PartySourceList';
+import PartySourceList, { SourceCardSkeleton } from './PartySourceList';
+import Button from './ui/Button';
 import Icon from './ui/Icon';
+import IconButton from './ui/IconButton';
 
 interface PartyMovieDetailProps {
   plugin: PartyPlugin;
@@ -43,6 +45,11 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   const [sourceReload, setSourceReload] = useState(0);
   const [openedScope, setOpenedScope] = useState<string | null>(null);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [queueMenu, setQueueMenu] = useState(false);
+  const [fullText, setFullText] = useState(false);
   const [known, setKnown] = useState<Record<string, PlaybackSourceDiscovery | { error: string }>>({});
   const seriesHint = isSeriesType(item.stremio?.type);
   const kind = shape?.kind ?? (seriesHint ? 'series' : 'movie');
@@ -106,6 +113,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
     const key = playbackSourceKey(plugin.id, watchedItem);
     const scope = sourceScope;
     return watchPlaybackSources(plugin, watchedItem, (update) => {
+      setRefreshing(false);
       if ('error' in update) {
         setKnown((prev) => ({ ...prev, [key]: update }));
         if (scope) {
@@ -133,21 +141,47 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   const episodeView = kind === 'series' && Boolean(episode);
   const playLabel = episode ? `Assistir S${episode.season} E${episode.episode}` : 'Assistir com a sala';
   const seasonCount = seasonNumbers(shape?.episodes ?? []).filter((number) => number > 0).length;
+  const year = item.year ? String(item.year) : shape?.year;
+  const runtime = episodeRuntime(item.runtime ? String(item.runtime) : shape?.runtime);
+  const genres = item.genres?.length ? item.genres : shape?.genres ?? [];
+  const description = shape?.description || item.description;
+  const longText = (description?.length ?? 0) > 260;
+  const metaPending = !shape && !description;
+  const visibleErrors = sourcesOpen && warmedDiscovery ? warmedDiscovery.errors : [];
+  const failedAddons = visibleErrors.length;
+
+  useEffect(() => {
+    setSlow(false);
+    if (!searching) return;
+    const timer = window.setTimeout(() => setSlow(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, [searching]);
+
+  useEffect(() => {
+    setFullText(false);
+    setQueueMenu(false);
+  }, [item]);
+
   function goBack() {
     if (sourcesOpen) {
-      setOpenedScope(null);
-      if (episodeView) setEpisodeId(null);
-      setLoadedFor(null);
-      setSources(null);
-      setError(null);
+      closeSources();
       return;
     }
     onBack();
   }
 
+  function closeSources() {
+    setOpenedScope(null);
+    if (episodeView) setEpisodeId(null);
+    setLoadedFor(null);
+    setSources(null);
+    setError(null);
+  }
+
   function openSources(scope = sourceScope) {
     if (!scope) return;
     setSelected(-1);
+    setOpening(false);
     setLoadedFor(null);
     setSources(null);
     setError(null);
@@ -160,6 +194,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   }
 
   function startWatch(source: PluginSource) {
+    setOpening(true);
     stagePartyCatalog({ plugin, item, shape, episodeId: episode?.id ?? null });
     onWatch(source, watchTitle, {
       poster: episode?.thumbnail || shape?.poster || item.poster,
@@ -169,190 +204,272 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
     });
   }
 
+  function refreshSources() {
+    if (playbackItem) {
+      const key = playbackSourceKey(plugin.id, playbackItem);
+      dropPlaybackSources(key);
+      setKnown((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+    const hasList = Boolean(visibleSources?.length);
+    setRefreshing(hasList);
+    if (!hasList) {
+      setLoadedFor(null);
+      setSources(null);
+      setError(null);
+    }
+    setSourceReload((value) => value + 1);
+  }
+
+  function pickSource(index: number) {
+    setSelected(index);
+    const source = visibleSources?.[index]?.source;
+    if (source && !queueMode) startWatch(source);
+  }
+
   function playSelected() {
     if (!sourcesOpen) {
       openSources();
       return;
     }
     if (chosen) startWatch(chosen);
-    else setSourceReload((value) => value + 1);
+    else refreshSources();
   }
 
   function queueSelected(position: 'next' | 'end') {
+    setQueueMenu(false);
     if (!sourcesOpen) {
       openSources();
       return;
     }
     if (chosen) onQueue?.(chosen, watchTitle, position);
-    else setSourceReload((value) => value + 1);
+    else refreshSources();
   }
 
-  return (
-    <div className="absolute inset-0 overflow-hidden">
-      {hero && (
-        <img src={hero} alt="" decoding="async" referrerPolicy="no-referrer" aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center" />
+  const actions = queueMode ? (
+    <div className="relative flex items-center gap-2">
+      <Button variant="primary" size="lg" icon="add" className="rounded-full px-7" onClick={() => queueSelected('end')}>
+        Adicionar à fila
+      </Button>
+      <IconButton
+        icon="more_horiz"
+        label="Mais opções"
+        variant="surface"
+        size="lg"
+        aria-haspopup="menu"
+        aria-expanded={queueMenu}
+        onClick={() => setQueueMenu((open) => !open)}
+      />
+      {queueMenu && (
+        <>
+          <button type="button" aria-hidden tabIndex={-1} className="fixed inset-0 z-40 cursor-default" onClick={() => setQueueMenu(false)} />
+          <div role="menu" className="absolute left-0 top-full z-50 mt-2 min-w-56 animate-pop-in rounded-xl border border-line bg-surface-container-high p-1 shadow-float">
+            <button type="button" role="menuitem" onClick={() => queueSelected('next')} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-body text-on-surface hover:bg-surface-container-highest">
+              <Icon name="play_arrow" size={16} />
+              Tocar em seguida
+            </button>
+          </div>
+        </>
       )}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-background from-20% via-background/75 to-transparent" />
-      <div className="relative flex h-full w-full flex-col overflow-auto md:flex-row">
-      <div className={`relative flex min-w-0 flex-1 flex-col gap-4 px-6 pb-6 md:px-10 ${episodeView ? 'justify-center pt-6' : 'pt-16'}`}>
-        <div className="flex gap-5">
-          <div className="min-w-0">
-            {logo ? (
-              <img src={logo} alt={item.title} decoding="async" referrerPolicy="no-referrer" className="max-h-32 max-w-md object-contain object-left" />
-            ) : (
-              <h1 className="break-words text-hero font-bold text-on-surface">{item.title}</h1>
-            )}
-            {episodeView && episode ? (
-              <p className="mt-4 text-title font-semibold text-white">{episodeHeading(episode)}</p>
-            ) : null}
-            {!episodeView && kind === 'series' && (
-              <>
-                <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-label font-semibold text-white">
-                  {item.year ? <span>{item.year}</span> : null}
-                  {seasonCount > 0 ? <span>{seasonCount === 1 ? '1 temporada' : `${seasonCount} temporadas`}</span> : null}
-                  {shape?.ageRating ? <span className="rounded border border-white/50 px-1.5 py-0.5 text-micro font-bold">{shape.ageRating}</span> : null}
-                  {shape?.imdbRating ? <span className="rounded bg-[#f5c518] px-1.5 py-0.5 text-micro font-bold text-black">IMDb {shape.imdbRating}</span> : null}
-                </p>
-                {item.genres?.length ? <p className="mt-2 text-label text-white/80">{item.genres.join(' · ')}</p> : null}
-                {item.description ? <p className="mt-3 max-w-xl text-label leading-relaxed text-white/75">{item.description}</p> : null}
-                {opener && (
-                  <button
-                    type="button"
-                    onClick={() => openEpisode(opener.id)}
-                    className="mt-5 w-full max-w-xl rounded-full bg-white py-3 text-body font-bold text-black hover:scale-[1.01]"
-                  >
-                    ▶ Assistir S{opener.season} E{opener.episode}
-                  </button>
-                )}
-              </>
-            )}
-            {!episodeView && kind !== 'series' && (
-            <>
-            <p className="mt-3 flex flex-wrap gap-x-5 text-callout font-semibold text-on-surface">
-              {item.runtime ? <span>{item.runtime} min</span> : null}
-              {item.year ? <span>{item.year}</span> : null}
-              <span>Filme</span>
-              {shape?.imdbRating ? <span>IMDb {shape.imdbRating}</span> : null}
-              <span className="font-normal text-on-surface-variant">via {plugin.name}</span>
-            </p>
-            {item.genres?.length ? (
-              <>
-                <p className="mt-4 text-caption uppercase tracking-wide text-subtle">Gêneros</p>
-                <div className="mt-1 flex flex-wrap gap-2">
-                  {item.genres.map((genre) => (
-                    <span key={genre} className="rounded-full bg-surface-container-highest px-3 py-1 text-label text-on-surface-variant">{genre}</span>
-                  ))}
+    </div>
+  ) : (
+    <Button variant="primary" size="lg" icon="play_arrow" loading={opening} className="min-w-[13rem] rounded-full px-8" onClick={playSelected}>
+      {playLabel}
+    </Button>
+  );
+
+  return (
+    <div className="absolute inset-0 overflow-hidden bg-background">
+      {hero && (
+        <img
+          key={hero}
+          src={hero}
+          alt=""
+          decoding="async"
+          referrerPolicy="no-referrer"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full animate-fade-in object-cover object-top"
+        />
+      )}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-background from-15% via-background/70 via-50% to-background/10" />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-background via-background/60 to-transparent" />
+      <div className="relative flex h-full w-full flex-col overflow-auto md:flex-row md:overflow-hidden">
+        <div className="relative min-w-0 flex-1 md:overflow-y-auto">
+          <div
+            key={episodeView ? episode?.id : 'title'}
+            className={`flex min-h-full flex-col px-6 pb-10 pt-20 md:px-12 ${kind === 'series' && !episodeView ? '' : 'justify-end'} animate-rise-in`}
+          >
+            <div className="max-w-2xl">
+              {logo ? (
+                <img src={logo} alt={item.title} decoding="async" referrerPolicy="no-referrer" className="max-h-28 max-w-[min(22rem,100%)] object-contain object-left md:max-h-36" />
+              ) : (
+                <h1 className="line-clamp-3 break-words text-hero font-bold text-on-surface [text-wrap:balance]">{item.title}</h1>
+              )}
+              {episodeView && episode && (
+                <p className="mt-4 text-title-lg font-semibold text-on-surface">{episodeHeading(episode)}</p>
+              )}
+              {!episodeView && (
+                <>
+                  <p className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-callout font-semibold text-on-surface">
+                    {year ? <span>{year}</span> : null}
+                    {kind === 'series' && seasonCount > 0 ? <span>{seasonCount === 1 ? '1 temporada' : `${seasonCount} temporadas`}</span> : null}
+                    {kind !== 'series' && runtime ? <span>{runtime}</span> : null}
+                    {shape?.ageRating ? <span className="rounded border border-on-surface/50 px-1.5 text-label font-bold leading-5">{shape.ageRating}</span> : null}
+                    {shape?.imdbRating ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="rounded bg-[#f5c518] px-1 text-micro font-black leading-4 text-black">IMDb</span>
+                        {shape.imdbRating}
+                      </span>
+                    ) : null}
+                    <span className="font-normal text-subtle">via {plugin.name}</span>
+                  </p>
+                  {genres.length > 0 && <p className="mt-2 text-body text-on-surface-variant">{genres.join(' · ')}</p>}
+                  {metaPending ? (
+                    <div aria-hidden className="mt-4 flex max-w-xl flex-col gap-2">
+                      <div className="h-3.5 w-full animate-pulse rounded bg-surface-container-high" />
+                      <div className="h-3.5 w-11/12 animate-pulse rounded bg-surface-container-high" />
+                      <div className="h-3.5 w-2/3 animate-pulse rounded bg-surface-container-high" />
+                    </div>
+                  ) : description ? (
+                    <div className="mt-4 max-w-xl">
+                      <p className={`text-callout leading-relaxed text-on-surface/85 ${longText && !fullText ? 'line-clamp-4' : ''}`}>{description}</p>
+                      {longText && (
+                        <button type="button" onClick={() => setFullText((open) => !open)} className="mt-1 text-label font-semibold text-on-surface underline-offset-2 hover:underline">
+                          {fullText ? 'Mostrar menos' : 'Ler mais'}
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
+                </>
+              )}
+              {episodeView && episode?.overview ? (
+                <p className="mt-3 line-clamp-4 max-w-xl text-callout leading-relaxed text-on-surface/85">{episode.overview}</p>
+              ) : null}
+              {(episodeView || kind !== 'series') && (
+                <div className="mt-7">
+                  {queueMode || !sourcesOpen ? actions : !visibleSources?.length ? <div className="h-11" /> : (
+                    <p className="flex h-11 items-center gap-2 text-body text-on-surface-variant">
+                      <Icon name="chevron_right" size={16} />
+                      Toque numa fonte ao lado para começar com a sala.
+                    </p>
+                  )}
                 </div>
-              </>
-            ) : null}
-            {item.description ? (
-              <>
-                <p className="mt-4 text-caption uppercase tracking-wide text-subtle">Resumo</p>
-                <p className="mt-1 max-w-xl text-callout leading-relaxed text-on-surface-variant">{item.description}</p>
-              </>
-            ) : null}
-            </>
+              )}
+              {kind === 'series' && !episodeView && opener && (
+                <div className="mt-7">
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    icon="play_arrow"
+                    className="min-w-[13rem] rounded-full px-8"
+                    onClick={() => openEpisode(opener.id)}
+                  >
+                    {`Assistir S${opener.season} E${opener.episode}`}
+                  </Button>
+                </div>
+              )}
+            </div>
+            {kind === 'series' && !episodeView && (
+              shape
+                ? (
+                  <SeriesEpisodes
+                    episodes={shape.episodes}
+                    poster={item.poster}
+                    season={season}
+                    episodeId={null}
+                    onSeason={setSeason}
+                    onEpisode={openEpisode}
+                  />
+                )
+                : (
+                  <div aria-hidden className="mt-8 flex gap-3">
+                    {[0, 1, 2, 3].map((index) => <div key={index} className="aspect-[2/3] w-32 animate-pulse rounded-lg bg-surface-container-high" />)}
+                  </div>
+                )
             )}
           </div>
         </div>
-        {(queueMode || !sourcesOpen) && (episodeView || kind !== 'series') && (
-        <div className="flex flex-wrap gap-2">
-          {queueMode ? (
-            <>
-              <button
-                type="button"
-                disabled={searching}
-                aria-expanded={sourcesOpen}
-                onClick={() => queueSelected('next')}
-                className="rounded-full bg-white px-6 py-3 text-body font-bold text-black transition-transform duration-quick hover:scale-[1.03] disabled:opacity-40"
-              >
-                ▶ Tocar em seguida
-              </button>
-              <button
-                type="button"
-                disabled={searching}
-                aria-expanded={sourcesOpen}
-                onClick={() => queueSelected('end')}
-                className="rounded-full border border-line bg-surface px-6 py-3 text-body font-semibold text-on-surface transition-colors hover:bg-surface-container disabled:opacity-40"
-              >
-                + Adicionar ao final
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              disabled={searching}
-              aria-expanded={sourcesOpen}
-              onClick={playSelected}
-              className="rounded-full bg-white px-8 py-3 text-body font-bold text-black transition-transform duration-quick hover:scale-[1.03] disabled:opacity-40"
-            >
-              ▶ {playLabel}
-            </button>
-          )}
-        </div>
-        )}
-        {kind === 'series' && !episodeView && (
-          shape
-            ? (
-              <SeriesEpisodes
-                episodes={shape.episodes}
-                poster={item.poster}
-                season={season}
-                episodeId={null}
-                onSeason={setSeason}
-                onEpisode={openEpisode}
-              />
-            )
-            : <p className="text-label text-on-surface-variant">Carregando temporadas…</p>
-        )}
-      </div>
 
-      {sourcesOpen && showSources && (
-      <aside className="relative flex w-full shrink-0 flex-col border-t border-line bg-surface/90 p-4 md:h-full md:w-[26rem] md:overflow-hidden md:border-l md:border-t-0">
-        {searching && (
-          <p role="status" className="mb-3 flex items-center gap-2 text-label text-on-surface-variant">
-            <Icon name="sync" size={16} className="animate-spin" />
-            Procurando fontes…
-          </p>
+        {sourcesOpen && showSources && (
+          <aside
+            aria-label="Escolha a fonte"
+            className="relative flex w-full shrink-0 animate-slide-in-right flex-col border-t border-line bg-surface-container-low p-4 md:my-4 md:mr-4 md:h-[calc(100%-2rem)] md:w-[26rem] md:rounded-3xl md:border md:shadow-modal"
+          >
+            <div className="mb-3 flex shrink-0 items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-title font-semibold text-on-surface">{queueMode ? 'Escolha a fonte' : 'Escolha a fonte para assistir'}</h2>
+                <p className="truncate text-caption text-subtle">{watchTitle}</p>
+              </div>
+              <IconButton icon="close" label="Fechar fontes" size="sm" onClick={closeSources} />
+            </div>
+
+            {visibleError ? (
+              <PanelMessage icon="warning" title="Não deu para buscar as fontes" text={visibleError}>
+                <Button variant="secondary" icon="sync" onClick={refreshSources}>Tentar de novo</Button>
+              </PanelMessage>
+            ) : searching ? (
+              <div role="status" aria-live="polite" className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+                <p className="flex items-center gap-2 pb-1 text-label text-on-surface-variant">
+                  <Icon name="sync" size={14} className="animate-spin" />
+                  {slow ? 'Alguns addons estão demorando para responder…' : 'Procurando fontes nos addons instalados…'}
+                </p>
+                {[0, 1, 2, 3, 4].map((index) => <SourceCardSkeleton key={index} />)}
+              </div>
+            ) : visibleSources && visibleSources.length === 0 ? (
+              <PanelMessage
+                icon="search"
+                title="Nenhuma fonte encontrada"
+                text="Nenhum addon instalado trouxe um arquivo que toque aqui. Tente atualizar ou instale um addon com streams para este tipo de título."
+              >
+                <Button variant="secondary" icon="sync" onClick={refreshSources}>Atualizar</Button>
+              </PanelMessage>
+            ) : visibleSources ? (
+              <PartySourceList sources={visibleSources} selected={selected} onSelect={pickSource} onRefresh={refreshSources} refreshing={refreshing} opening={opening} />
+            ) : null}
+
+            {!visibleError && !searching && failedAddons > 0 && (
+              <details open={visibleSources?.length === 0} className="mt-3 shrink-0 rounded-xl border border-line-soft bg-surface-container px-3 py-2 text-label text-on-surface-variant">
+                <summary className="flex cursor-pointer list-none items-center gap-2">
+                  <Icon name="warning" size={14} className="text-amber-300" />
+                  <span className="flex-1">{failedAddons === 1 ? '1 addon não trouxe fontes' : `${failedAddons} addons não trouxeram fontes`}</span>
+                  <Icon name="expand_more" size={14} />
+                </summary>
+                <ul className="mt-2 flex flex-col gap-1.5 text-caption">
+                  {visibleErrors.map((entry, index) => (
+                    <li key={`${entry.provider}:${index}`} className="[overflow-wrap:anywhere]">
+                      <span className="font-semibold text-on-surface">{entry.provider}{entry.count > 1 ? ` (×${entry.count})` : ''}:</span> {entry.message}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </aside>
         )}
-        {visibleError && <p role="alert" className="mb-3 text-label text-red-200">{visibleError}</p>}
-        {visibleSources && visibleSources.length === 0 && (
-          <p role="status" className="text-label text-on-surface-variant">
-            Nenhuma fonte compatível foi encontrada. Verifique se há addons instalados com suporte a meta ou stream para este tipo de título.
-          </p>
-        )}
-        {visibleSources && visibleSources.length > 0 && (
-          <PartySourceList
-            sources={visibleSources}
-            selected={selected}
-            onSelect={(index) => {
-              setSelected(index);
-              const source = visibleSources?.[index]?.source;
-              if (source && !queueMode) startWatch(source);
-            }}
-            onRefresh={() => {
-              if (playbackItem) {
-                const key = playbackSourceKey(plugin.id, playbackItem);
-                dropPlaybackSources(key);
-                setKnown((prev) => {
-                  if (!(key in prev)) return prev;
-                  const next = { ...prev };
-                  delete next[key];
-                  return next;
-                });
-              }
-              setLoadedFor(null);
-              setSources(null);
-              setSourceReload((value) => value + 1);
-            }}
-          />
-        )}
-      </aside>
-      )}
       </div>
-      <button type="button" onClick={goBack} aria-label="Voltar" className="absolute left-6 top-6 z-40 grid h-10 w-10 place-items-center rounded-full bg-black/45 text-white hover:bg-black/65 md:left-10">
-        <Icon name="arrow_back" size={18} />
-      </button>
+      <IconButton
+        icon="arrow_back"
+        label="Voltar"
+        size="lg"
+        onClick={goBack}
+        className="!absolute left-6 top-6 z-40 bg-black/45 !text-white hover:bg-black/65 md:left-12"
+      />
+    </div>
+  );
+}
+
+function PanelMessage({ icon, title, text, children }: { icon: string; title: string; text: string; children?: ReactNode }) {
+  return (
+    <div role="status" className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-10 text-center">
+      <span className="grid h-12 w-12 place-items-center rounded-full bg-surface-container-high text-on-surface-variant">
+        <Icon name={icon} size={22} />
+      </span>
+      <p className="text-callout font-semibold text-on-surface">{title}</p>
+      <p className="max-w-xs text-label leading-relaxed text-on-surface-variant [overflow-wrap:anywhere]">{text}</p>
+      {children}
     </div>
   );
 }

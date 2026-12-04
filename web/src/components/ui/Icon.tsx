@@ -1,6 +1,6 @@
 import {
   Activity, AppWindow, ArrowLeft, ChevronLeft, ChevronRight, Search, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Clapperboard,
-  Cloud, CloudOff, Copy, Crop, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, Folder, HardDrive, IdCard, Image, ImagePlay, Info, Layers, LayoutGrid, Link, LoaderCircle, Lock, LogIn, LogOut,
+  Cloud, CloudOff, Copy, Crop, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, Folder, HardDrive, IdCard, Image, ImagePlay, Languages, Info, Layers, LayoutGrid, Link, LoaderCircle, Lock, LogIn, LogOut,
   Maximize, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog,
   PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, PictureInPicture2, Play, Plus, Proportions, RefreshCw, Scaling,
   ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SkipForward, SlidersHorizontal, TriangleAlert, Users, Video, VideoOff, Volume,
@@ -71,6 +71,7 @@ const ICONS: Record<string, LucideIcon> = {
   tune: SlidersHorizontal,
   upload_file: FileUp,
   folder: Folder,
+  translate: Languages,
   hard_drive: HardDrive,
   group: Users,
   videocam: Video,

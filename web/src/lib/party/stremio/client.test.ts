@@ -349,3 +349,15 @@ test('vídeo do addon guarda nota numérica e duração', () => {
   assert.equal(meta?.videos?.[0]?.rating, '8.2');
   assert.equal(meta?.videos?.[0]?.runtime, '63');
 });
+
+test('stream mantém as quebras de linha do título e aceita description', async () => {
+  const { parseStreamResponse } = await import('./validate.ts');
+  const parsed = parseStreamResponse({
+    streams: [
+      { name: 'Torrentio\n1080p', title: 'Filme.2024.1080p\u0007\n👤 12 💾 2 GB', infoHash: 'a'.repeat(40) },
+      { name: 'Novo addon', description: 'Outro.Filme.mkv\n💾 1 GB', infoHash: 'b'.repeat(40) },
+    ],
+  });
+  assert.equal(parsed.streams[0]?.title, 'Filme.2024.1080p \n👤 12 💾 2 GB');
+  assert.equal(parsed.streams[1]?.description, 'Outro.Filme.mkv\n💾 1 GB');
+});

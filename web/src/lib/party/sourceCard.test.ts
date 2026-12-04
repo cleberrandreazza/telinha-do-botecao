@@ -36,3 +36,24 @@ test('link direto não inventa seeds', () => {
   assert.equal(sourceSeeders({ label: '👤 80 💾 2.84 GB', url: '', type: 'mp4' }), 80);
   assert.equal(sourceSeeders({ label: '1080p', url: 'https://cdn.test/filme.mp4', type: 'mp4' }), 0);
 });
+
+test('linha de bandeiras vira códigos de idioma e sai das linhas do arquivo', () => {
+  const card = sourceCard({
+    name: 'Torrentio\n1080p',
+    label: 'Movie.2024.1080p.WEB-DL\n👤 33 💾 2.1 GB ⚙️ 1337x\nMulti Audio / 🇬🇧 / 🇮🇹 / 🇷🇺',
+    url: '',
+    type: 'mp4',
+    infoHash: 'b'.repeat(40),
+  }, 'Torrentio');
+  assert.deepEqual(card.lines, ['Movie.2024.1080p.WEB-DL']);
+  assert.deepEqual(card.languages, ['Multi', 'EN', 'IT', 'RU']);
+  assert.equal(card.tag, '1337x');
+});
+
+test('idioma escrito com globo também conta, e sem idioma não há lista', () => {
+  const withGlobe = sourceCard({ label: 'Filme.mkv\n🌐 English + Russian', url: 'https://cdn.test/a.mkv', type: 'mp4' }, 'MediaFusion');
+  assert.deepEqual(withGlobe.languages, ['English', 'Russian']);
+  assert.deepEqual(withGlobe.lines, ['Filme.mkv']);
+  const none = sourceCard({ label: '1080p', url: 'https://cdn.test/b.mp4', type: 'mp4' }, 'Arquivo');
+  assert.equal(none.languages, undefined);
+});
