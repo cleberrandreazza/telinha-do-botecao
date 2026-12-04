@@ -194,7 +194,6 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   }
 
   function startWatch(source: PluginSource) {
-    setOpening(true);
     stagePartyCatalog({ plugin, item, shape, episodeId: episode?.id ?? null });
     onWatch(source, watchTitle, {
       poster: episode?.thumbnail || shape?.poster || item.poster,

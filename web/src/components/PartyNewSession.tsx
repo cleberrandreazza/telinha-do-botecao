@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CONTINUE_WATCHING_EVENT, loadContinueWatching, type ContinueWatchingEntry } from '../lib/party/continueWatching';
 import { formatWarning } from '../lib/party/partyFormats';
-import { imageFileToPoster } from '../lib/party/partyPoster';
 import type { PartyStartOptions } from '../lib/party/partyTypes';
 import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin, type PartyCatalogQuery, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
 import { isSeriesType } from '../lib/party/titleShape';
@@ -90,10 +89,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
   const [picked, setPicked] = useState<File | null>(null);
   const [showLink, setShowLink] = useState(queueMode);
   const [url, setUrl] = useState('');
-  const [eventName, setEventName] = useState('');
-  const [poster, setPoster] = useState('');
-  const [createVoiceChannel, setCreateVoiceChannel] = useState(true);
-  const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const inputRef = useRef<HTMLInputElement>(null);
   const catalogScroll = useRef<HTMLDivElement>(null);
   const screenRoot = useRef<HTMLDivElement>(null);
@@ -183,29 +178,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
     });
   }
 
-  function draft(): PartyStartOptions {
-    const name = eventName.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120);
-    return {
-      ...(name ? { name } : {}),
-      ...(poster ? { poster } : {}),
-      voiceChannel: createVoiceChannel || audience === 'channel',
-      audience,
-    };
-  }
-
-  function chooseAudience(next: 'room' | 'channel') {
-    setAudience(next);
-    if (next === 'channel') setCreateVoiceChannel(true);
-  }
-
-  function chooseVoice(next: boolean) {
-    setCreateVoiceChannel(next);
-    if (!next) setAudience('room');
-  }
-
   function openCatalogItem(plugin: PartyPlugin, item: PluginItem) {
     savedScroll.current = catalogScroll.current?.scrollTop ?? 0;
-    onOpenItem(plugin, item, queueMode ? undefined : draft());
+    onOpenItem(plugin, item);
   }
 
   useLayoutEffect(() => {
@@ -313,7 +288,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
           className="mt-4 flex flex-wrap gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (url.trim()) onPickUrl(url.trim(), queueMode ? undefined : draft());
+            if (url.trim()) onPickUrl(url.trim());
           }}
         >
           <input
@@ -323,7 +298,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
             aria-label="Link direto do vídeo"
             className={`${input} min-w-0 flex-1`}
           />
-          <Button type="submit" variant="primary" disabled={!url.trim()}>{queueMode ? 'Adicionar à fila' : 'Começar sessão'}</Button>
+          <Button type="submit" variant="primary" iconRight={queueMode ? undefined : 'chevron_right'} disabled={!url.trim()}>{queueMode ? 'Adicionar à fila' : 'Continuar'}</Button>
         </form>
       )}
 
@@ -336,18 +311,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
       {screen === 'home' && (
         <div className="flex flex-1 items-center justify-center py-10">
           <div className="flex w-full max-w-3xl flex-col gap-4">
-            {!queueMode && (
-              <SessionFields
-                name={eventName}
-                poster={poster}
-                voiceChannel={createVoiceChannel}
-                audience={audience}
-                onName={setEventName}
-                onPoster={setPoster}
-                onVoice={chooseVoice}
-                onAudience={chooseAudience}
-              />
-            )}
             {!queueMode && picked && (
               <div className="rounded-xl border border-line bg-surface-container p-4">
                 <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
@@ -360,7 +323,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                   </p>
                 )}
                 <div className="mt-3 flex gap-2">
-                  <Button variant="primary" onClick={() => onPickFile(picked, draft())}>Começar sessão</Button>
+                  <Button variant="primary" iconRight="chevron_right" onClick={() => onPickFile(picked)}>Continuar</Button>
                   <Button variant="ghost" onClick={() => setPicked(null)}>Cancelar</Button>
                 </div>
               </div>
@@ -370,7 +333,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                 className="flex flex-wrap gap-2"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (url.trim()) onPickUrl(url.trim(), queueMode ? undefined : draft());
+                  if (url.trim()) onPickUrl(url.trim());
                 }}
               >
                 <input
@@ -380,7 +343,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                   aria-label="Link direto do vídeo"
                   className={`${input} min-w-0 flex-1`}
                 />
-                <Button type="submit" variant="primary" disabled={!url.trim()}>{queueMode ? 'Adicionar à fila' : 'Começar sessão'}</Button>
+                <Button type="submit" variant="primary" iconRight={queueMode ? undefined : 'chevron_right'} disabled={!url.trim()}>{queueMode ? 'Adicionar à fila' : 'Continuar'}</Button>
               </form>
             )}
             {error && (
@@ -634,95 +597,6 @@ function PosterRail({ label, count, children }: { label: string; count: number; 
           <Icon name="chevron_right" size={22} />
         </button>
       )}
-    </div>
-  );
-}
-
-function SessionFields({ name, poster, voiceChannel, audience, onName, onPoster, onVoice, onAudience }: {
-  name: string;
-  poster: string;
-  voiceChannel: boolean;
-  audience: 'room' | 'channel';
-  onName: (value: string) => void;
-  onPoster: (value: string) => void;
-  onVoice: (value: boolean) => void;
-  onAudience: (value: 'room' | 'channel') => void;
-}) {
-  const thumbRef = useRef<HTMLInputElement>(null);
-  return (
-    <div className="grid gap-3 rounded-2xl border border-line bg-surface-container p-4">
-      <label className="grid gap-1.5">
-        <span className="text-label text-on-surface-variant">Nome do evento (opcional)</span>
-        <input
-          value={name}
-          maxLength={120}
-          onChange={(event) => onName(event.target.value)}
-          placeholder="Como a sala vai ver esta sessão"
-          className="h-9 rounded-lg border border-line bg-surface px-3 text-body text-on-surface placeholder:text-subtle"
-        />
-      </label>
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          onClick={() => thumbRef.current?.click()}
-          className="h-9 rounded-lg border border-line bg-surface px-3 text-label text-on-surface hover:bg-surface-container-high"
-        >
-          {poster ? 'Trocar thumb' : 'Thumb (opcional)'}
-        </button>
-        <input
-          ref={thumbRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp,image/gif"
-          className="hidden"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = '';
-            if (!file) return;
-            void imageFileToPoster(file).then((next) => {
-              if (next) onPoster(next);
-            });
-          }}
-        />
-        {poster ? (
-          <>
-            <img src={poster} alt="" className="h-14 w-24 rounded-lg border border-line object-cover" />
-            <button type="button" onClick={() => onPoster('')} className="text-label text-on-surface-variant hover:text-on-surface">
-              Remover
-            </button>
-          </>
-        ) : (
-          <p className="min-w-0 flex-1 text-caption text-subtle">Se ficar vazio, usamos a thumb do YouTube ou um frame do vídeo.</p>
-        )}
-      </div>
-      <label className="flex items-center gap-2 text-body text-on-surface">
-        <input
-          type="checkbox"
-          checked={voiceChannel || audience === 'channel'}
-          onChange={(event) => onVoice(event.target.checked)}
-          className="h-4 w-4"
-        />
-        Criar canal de voz
-      </label>
-      <div className="grid grid-cols-2 gap-2">
-        {([
-          ['room', 'Público'],
-          ['channel', 'Apenas para o canal'],
-        ] as const).map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={audience === value}
-            onClick={() => onAudience(value)}
-            className={`rounded-xl border px-3 py-2.5 text-left text-label font-medium ${
-              audience === value
-                ? 'border-primary bg-primary/10 text-on-surface'
-                : 'border-line bg-surface text-on-surface-variant hover:bg-surface-container-high'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
     </div>
   );
 }

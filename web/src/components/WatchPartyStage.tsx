@@ -15,6 +15,8 @@ import PartyPlayer from './PartyPlayer';
 import PartyYouTubePlayer from './PartyYouTubePlayer';
 import PartyQueuePanel from './PartyQueuePanel';
 import PartySessions from './PartySessions';
+import PartySessionSetup, { type PendingSessionStart } from './PartySessionSetup';
+import { formatWarning } from '../lib/party/partyFormats';
 
 export interface WatchPartyActions {
   startFile: (file: File, options?: PartyStartOptions) => void;
@@ -71,7 +73,8 @@ function ProgressBar({ value }: { value: number }) {
 export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings }: WatchPartyStageProps) {
   const { party, joined, media, parties } = snapshot;
   const [view, setView] = useState<View>({ name: 'list' });
-  const [sessionDraft, setSessionDraft] = useState<PartyStartOptions>({ voiceChannel: true });
+  // Último passo de todos os fluxos: confirmar nome, capa e canal antes de abrir a sessão.
+  const [pendingStart, setPendingStart] = useState<PendingSessionStart | null>(null);
   const [browseEpoch, setBrowseEpoch] = useState(0);
   const [queueBrowseOpen, setQueueBrowseOpen] = useState(false);
   const [resumeCatalog, setResumeCatalog] = useState(false);
@@ -313,11 +316,19 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
               actions.dismissError();
               setView({ name: 'list' });
             }}
-            onPickFile={actions.startFile}
-            onPickUrl={actions.startUrl}
+            onPickFile={(file) => setPendingStart({
+              title: file.name,
+              kind: 'file',
+              warning: formatWarning(file.name),
+              start: (options) => actions.startFile(file, options),
+            })}
+            onPickUrl={(url) => setPendingStart({
+              title: decodeURIComponent(url.split(/[?#]/)[0]?.split('/').pop() || url),
+              kind: 'link',
+              start: (options) => actions.startUrl(url, options),
+            })}
             onOpenSettings={onOpenSettings}
-            onOpenItem={(plugin, item, options) => {
-              if (options) setSessionDraft(options);
+            onOpenItem={(plugin, item) => {
               setResumeCatalog(true);
               setView({ name: 'detail', plugin, item });
             }}
@@ -332,19 +343,35 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
             onBack={() => setView({ name: 'new' })}
             onWatch={(source, title, art) => {
               if (view.name !== 'detail') return;
-              rememberContinueWatching(view.plugin, view.item, title);
-              const poster = sessionDraft.poster || art?.poster || view.item.poster || '';
-              const background = art?.background || view.item.background || '';
-              const logo = art?.logo || view.item.logo || '';
-              const overview = art?.overview || view.item.description || '';
-              actions.startPlayback(source, title, {
-                ...sessionDraft,
-                ...(poster ? { poster } : {}),
-                ...(background ? { background } : {}),
-                ...(logo ? { logo } : {}),
-                ...(overview ? { overview } : {}),
+              const { plugin, item } = view;
+              const poster = art?.poster || item.poster || '';
+              const background = art?.background || item.background || '';
+              const logo = art?.logo || item.logo || '';
+              const overview = art?.overview || item.description || '';
+              setPendingStart({
+                title,
+                kind: 'catalog',
+                art: background || poster,
+                start: (options) => {
+                  rememberContinueWatching(plugin, item, title);
+                  actions.startPlayback(source, title, {
+                    ...(poster ? { poster } : {}),
+                    ...(background ? { background } : {}),
+                    ...(logo ? { logo } : {}),
+                    ...(overview ? { overview } : {}),
+                    ...options,
+                    ...(options.poster ? {} : poster ? { poster } : {}),
+                  });
+                },
               });
             }}
+          />
+        )}
+        {pendingStart && (
+          <PartySessionSetup
+            pending={pendingStart}
+            onCancel={() => setPendingStart(null)}
+            onConfirm={() => setPendingStart(null)}
           />
         )}
       </div>
