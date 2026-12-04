@@ -27,8 +27,14 @@ export async function fetchAddonStreams(base: string, type: string, id: string, 
   return parseStreamResponse(await readJson(streamRequestUrl(base, type, id), fetchFn));
 }
 
-export async function fetchAddonSubtitles(base: string, type: string, id: string, fetchFn: FetchLike): Promise<StremioSubtitlesResponse> {
-  return parseSubtitlesResponse(await readJson(subtitlesRequestUrl(base, type, id), fetchFn));
+export async function fetchAddonSubtitles(
+  base: string,
+  type: string,
+  id: string,
+  fetchFn: FetchLike,
+  extra?: Record<string, string | number | undefined>,
+): Promise<StremioSubtitlesResponse> {
+  return parseSubtitlesResponse(await readJson(subtitlesRequestUrl(base, type, id, extra), fetchFn));
 }
 
 export function stremioTransportBase(manifest: StremioManifest, manifestUrl: string, config: Record<string, string>): string {
