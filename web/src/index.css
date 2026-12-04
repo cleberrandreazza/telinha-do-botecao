@@ -122,12 +122,14 @@ body {
   flex-direction: column;
 }
 
-/* Desktop, janela sem foco ou minimizada: animações contínuas param.
-   O atalho `animation` inline (orbes) recoloca play-state em running, por isso o !important.
-   Transições de hover não entram aqui. Captura, envio e áudio não usam esta classe. */
-html.visual-pause *,
-html.visual-pause *::before,
-html.visual-pause *::after {
+/* Desktop, janela sem foco ou minimizada: só as animações CONTÍNUAS param.
+   As de entrada (fade-in, pop-in, slide-in...) usam fill-mode both e começam em
+   opacidade 0: pausadas no primeiro quadro, a coluna "Na sala" e o chat ficavam
+   invisíveis quando o app abria sem foco. Por isso a lista é explícita, não `*`.
+   Captura, envio e áudio não usam esta classe. */
+html.visual-pause :is(.animate-pulse, .animate-spin, .animate-ping, .animate-bounce, .pulse-dot),
+html.visual-pause :is(.animate-pulse, .animate-spin, .animate-ping, .animate-bounce, .pulse-dot)::before,
+html.visual-pause :is(.animate-pulse, .animate-spin, .animate-ping, .animate-bounce, .pulse-dot)::after {
   animation-play-state: paused !important;
 }
 

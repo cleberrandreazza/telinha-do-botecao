@@ -61,3 +61,12 @@ test('enquanto pausa, só o valor mais recente espera para renderizar', () => {
   assert.equal(queueVisualUpdate(held, false, 3), true);
   assert.deepEqual(takeHeldVisual(held, false), { ok: false });
 });
+
+test('a pausa visual congela só animações contínuas, nunca as de entrada', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
+  // `html.visual-pause *` congelava fade-in/slide-in no primeiro quadro (opacidade 0):
+  // a coluna "Na sala" e o chat sumiam quando o app abria sem foco.
+  assert.equal(/html\.visual-pause\s+\*/.test(css), false);
+  assert.ok(css.includes('html.visual-pause :is(.animate-pulse'));
+});
