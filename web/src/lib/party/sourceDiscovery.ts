@@ -5,6 +5,7 @@ import {
   type FetchLike,
   type InstalledPlugin,
 } from './plugins.ts';
+import { resolveStremioLookupIds } from './stremio/partyPlugin.ts';
 
 export interface DiscoveredPlaybackSource {
   source: PluginSource;
@@ -20,8 +21,8 @@ export interface PlaybackSourceDiscovery {
  * Procura fontes no addon que originou o item e nos demais addons Stremio
  * instalados que declaram recursos meta ou stream.
  *
- * O item mantém o type/id Stremio do catálogo de origem; cada addon valida
- * esses identificadores de acordo com seus próprios idPrefixes.
+ * Quando o catálogo fornece um ID TMDB, tenta também o IMDb ID exposto pelos
+ * metadados para addons de stream que aceitam apenas IDs tt.
  */
 export async function discoverPlaybackSources(
   primaryPlugin: PartyPlugin,
@@ -29,11 +30,20 @@ export async function discoverPlaybackSources(
   installed: InstalledPlugin[] = loadInstalledPlugins(),
   fetchFn?: FetchLike,
 ): Promise<PlaybackSourceDiscovery> {
-  const candidates: Array<{ plugin: PartyPlugin; item: PluginItem }> = [
+  const candidates: Array<{ plugin: PartyPlugin; item: PluginItem; lookupIds?: string[] }> = [
     { plugin: primaryPlugin, item },
   ];
 
   if (item.stremio) {
+    const catalogAddon = installed.find(
+      (entry): entry is Extract<InstalledPlugin, { kind: 'stremio' }> =>
+        entry.kind === 'stremio' && entry.manifest.id === primaryPlugin.id,
+    );
+    let lookupIds = [item.stremio.id];
+    if (catalogAddon) {
+      lookupIds = await resolveStremioLookupIds(catalogAddon, item.stremio.type, item.stremio.id, fetchFn);
+    }
+
     for (const entry of installed) {
       if (entry.kind !== 'stremio') continue;
       if (entry.manifest.id === primaryPlugin.id) continue;
@@ -41,22 +51,42 @@ export async function discoverPlaybackSources(
         (resource) => resource.name === 'meta' || resource.name === 'stream',
       );
       if (!canResolve) continue;
-      candidates.push({ plugin: toPlugin(entry), item });
+      candidates.push({ plugin: toPlugin(entry), item, lookupIds });
     }
   }
 
   const settled = await Promise.all(
-    candidates.map(async ({ plugin, item: candidateItem }) => {
-      try {
-        const sources = await plugin.sources(candidateItem, fetchFn);
-        return { provider: plugin.name, sources, error: null as string | null };
-      } catch (reason) {
-        return {
-          provider: plugin.name,
-          sources: [] as PluginSource[],
-          error: reason instanceof Error ? reason.message : 'Falha ao consultar este addon.',
-        };
+    candidates.map(async ({ plugin, item: candidateItem, lookupIds }) => {
+      if (!lookupIds?.length || !candidateItem.stremio) {
+        try {
+          const sources = await plugin.sources(candidateItem, fetchFn);
+          return { provider: plugin.name, sources, error: null as string | null };
+        } catch (reason) {
+          return {
+            provider: plugin.name,
+            sources: [] as PluginSource[],
+            error: reason instanceof Error ? reason.message : 'Falha ao consultar este addon.',
+          };
+        }
       }
+
+      let lastError: string | null = null;
+      for (const id of lookupIds) {
+        try {
+          const sources = await plugin.sources({
+            ...candidateItem,
+            stremio: { ...candidateItem.stremio, id },
+          }, fetchFn);
+          if (sources.length) return { provider: plugin.name, sources, error: null as string | null };
+        } catch (reason) {
+          lastError = reason instanceof Error ? reason.message : 'Falha ao consultar este addon.';
+        }
+      }
+      return {
+        provider: plugin.name,
+        sources: [] as PluginSource[],
+        error: lastError,
+      };
     }),
   );
 
