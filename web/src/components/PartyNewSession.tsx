@@ -183,7 +183,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
     });
   }
 
-  const linkName = /^https?:\/\/\S+/i.test(url.trim()) ? linkFileName(url.trim()) : '';
   const urlValid = /^https?:\/\/\S+/i.test(url.trim());
   const allLinks = urlValid && !links.includes(url.trim()) ? [...links, url.trim()] : links;
   const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && allLinks.length > 0);
@@ -360,53 +359,21 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
               <Choice
                 icon="upload_file"
                 label="Arquivo do computador"
-                hint={picked ? picked.name : 'MP4, MKV ou WebM'}
                 selected={choice === 'file'}
                 onClick={() => {
                   setChoice('file');
                   inputRef.current?.click();
                 }}
               />
-              {choice === 'link' ? (
-                <div role="radio" aria-checked="true" aria-label="Colar link" className="flex min-w-0 flex-col items-center gap-3 rounded-2xl border border-primary bg-primary/10 px-4 py-8 text-on-surface">
-                  <span className="grid h-14 w-14 place-items-center rounded-full bg-primary-container text-on-primary">
-                    <Icon name="link" size={26} />
-                  </span>
-                  <span className="text-body font-semibold">Colar link</span>
-                  <div className="flex w-full min-w-0 gap-1.5">
-                    <input
-                      autoFocus
-                      value={url}
-                      onChange={(event) => setUrl(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' && urlValid) {
-                          event.preventDefault();
-                          addLink();
-                        }
-                      }}
-                      placeholder="https://…/filme.mp4"
-                      aria-label="Link direto do vídeo"
-                      className="h-9 w-full min-w-0 rounded-lg border border-line bg-surface px-3 text-label text-on-surface placeholder:text-subtle"
-                    />
-                    <IconButton icon="add" label="Adicionar outro link" size="sm" variant="surface" className="!h-9 !w-9" disabled={!urlValid} onClick={addLink} />
-                  </div>
-                  <span className="w-full truncate text-center text-caption text-on-surface-variant" title={linkName}>
-                    {linkName || (links.length ? `${links.length} ${links.length === 1 ? 'link na lista' : 'links na lista'}` : 'Enter ou + para somar mais links')}
-                  </span>
-                </div>
-              ) : (
-                <Choice
-                  icon="link"
-                  label="Colar link"
-                  hint={linkName || 'Link direto de MP4 ou WebM'}
-                  selected={false}
-                  onClick={() => setChoice('link')}
-                />
-              )}
+              <Choice
+                icon="link"
+                label="Colar link"
+                selected={choice === 'link'}
+                onClick={() => setChoice('link')}
+              />
               <Choice
                 icon="theaters"
                 label="Filmes"
-                hint={catalogs.length > 0 ? 'Catálogo dos addons' : 'Instale um addon para ver filmes'}
                 selected={false}
                 onClick={() => {
                   if (catalogs.length > 0) openCatalog();
@@ -414,6 +381,45 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                 }}
               />
             </div>
+            {choice === 'file' && picked && (
+              <div className="flex animate-fade-in items-start gap-3 rounded-xl border border-line bg-surface-container p-4">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-surface-container-highest">
+                  <Icon name="upload_file" size={18} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
+                  <p className="mt-1 text-caption text-subtle">
+                    O arquivo fica no seu computador e é repartido entre quem entrar, então o seu upload não cresce com o tamanho da sala.
+                  </p>
+                  {warning && (
+                    <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
+                      {warning}
+                    </p>
+                  )}
+                </div>
+                <IconButton icon="edit" label="Trocar arquivo" size="sm" onClick={() => inputRef.current?.click()} />
+                <IconButton icon="close" label="Remover arquivo" size="sm" onClick={() => { setPicked(null); setChoice(null); }} />
+              </div>
+            )}
+            {choice === 'link' && (
+              <div className="flex animate-fade-in gap-2">
+                <input
+                  autoFocus
+                  value={url}
+                  onChange={(event) => setUrl(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && urlValid) {
+                      event.preventDefault();
+                      addLink();
+                    }
+                  }}
+                  placeholder="https://…/filme.mp4 (link direto de MP4 ou WebM)"
+                  aria-label="Link direto do vídeo"
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
+                />
+                <Button variant="secondary" icon="add" disabled={!urlValid} onClick={addLink}>Adicionar</Button>
+              </div>
+            )}
             {choice === 'link' && links.length > 0 && (
               <div className="animate-fade-in rounded-2xl border border-line bg-surface-container p-3">
                 <p className="px-1 pb-2 text-label font-semibold text-on-surface">
@@ -429,16 +435,20 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                       </span>
                       <IconButton icon="expand_less" label="Subir" size="sm" disabled={index === 0} onClick={() => moveLink(index, -1)} />
                       <IconButton icon="expand_more" label="Descer" size="sm" disabled={index === links.length - 1} onClick={() => moveLink(index, 1)} />
-                      <IconButton icon="close" label="Tirar da lista" size="sm" onClick={() => setLinks((prev) => prev.filter((item) => item !== link))} />
+                      <IconButton
+                        icon="edit"
+                        label="Editar link"
+                        size="sm"
+                        onClick={() => {
+                          setUrl(link);
+                          setLinks((prev) => prev.filter((item) => item !== link));
+                        }}
+                      />
+                      <IconButton icon="close" label="Remover link" size="sm" onClick={() => setLinks((prev) => prev.filter((item) => item !== link))} />
                     </li>
                   ))}
                 </ol>
               </div>
-            )}
-            {choice === 'file' && warning && (
-              <p role="status" className="animate-fade-in rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
-                {warning}
-              </p>
             )}
             {error && (
               <p role="alert" className="rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
