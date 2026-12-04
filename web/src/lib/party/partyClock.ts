@@ -42,7 +42,7 @@ export function planCorrection(
   const abs = Math.abs(drift);
   if (!playing) {
     if (abs > 0.25) return { action: 'seek', to: expected };
-    return currentRate === 1 ? { action: 'none' } : { action: 'rate', rate: 1 };
+    return currentRate === baseRate ? { action: 'none' } : { action: 'rate', rate: baseRate };
   }
   if (abs > SEEK_THRESHOLD_S) return { action: 'seek', to: expected };
   if (abs > NUDGE_THRESHOLD_S) {
