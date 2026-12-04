@@ -525,7 +525,7 @@ export default function PartyPlayer({
           </div>
         )}
         <div className="relative shrink-0">
-          <Button variant={speedOpen ? 'surface' : 'ghost'} size="sm" onClick={() => setSpeedOpen((open) => !open)}>{playbackRate}x</Button>
+          <Button variant={speedOpen ? 'secondary' : 'ghost'} size="sm" onClick={() => setSpeedOpen((open) => !open)}>{playbackRate}x</Button>
           {speedOpen && (
             <div className="absolute bottom-12 right-0 z-30 grid min-w-28 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
               {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
