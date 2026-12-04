@@ -73,6 +73,12 @@ function ProgressBar({ value }: { value: number }) {
 export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings }: WatchPartyStageProps) {
   const { party, joined, media, parties } = snapshot;
   const [view, setView] = useState<View>({ name: 'list' });
+  // Tela anterior, para a lista de sessões entrar pelo lado certo quando se volta da nova sessão.
+  const previousView = useRef(view.name);
+  const enteredFrom = previousView.current;
+  useEffect(() => {
+    previousView.current = view.name;
+  });
   // Último passo de todos os fluxos: confirmar nome, capa e canal antes de abrir a sessão.
   const [pendingStart, setPendingStart] = useState<PendingSessionStart | null>(null);
   // Links extras da nova sessão: entram na fila da sala assim que a sessão abre.
@@ -427,6 +433,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   return (
     <PartySessions
       parties={parties}
+      enter={enteredFrom === 'list' ? 'up' : 'back'}
       onBack={onBack}
       onCreate={() => {
         setResumeCatalog(false);

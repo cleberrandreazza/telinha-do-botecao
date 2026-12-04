@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CONTINUE_WATCHING_EVENT, loadContinueWatching, type ContinueWatchingEntry } from '../lib/party/continueWatching';
 import { formatWarning } from '../lib/party/partyFormats';
 import type { PartyStartOptions } from '../lib/party/partyTypes';
@@ -6,7 +6,7 @@ import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin,
 import { isSeriesType } from '../lib/party/titleShape';
 import { posterThumb } from '../lib/party/posterThumb';
 import { isTrendingMoviesName, isTrendingSeriesName, trendingHero, withoutHeroItems } from '../lib/party/trendingHero';
-import { useEnterAnimation } from '../lib/motion';
+import { useEnterAnimation, type EnterDirection } from '../lib/motion';
 import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
@@ -33,11 +33,15 @@ const ACCEPT = 'video/*,.mkv,.mp4,.webm,.mov,.m4v';
 /** Títulos por fileira na lista. O catálogo inteiro abre no botão da fileira. */
 const RAIL_LIMIT = 30;
 /** Fileira e item fora da tela não são desenhados (o navegador reserva só o espaço). */
+/** Profundidade de cada tela: ir mais fundo entra pela direita, voltar entra pela esquerda. */
+const SCREEN_DEPTH = { home: 0, catalog: 1, category: 2, search: 2 } as const;
+
 const OFFSCREEN_SECTION = { contentVisibility: 'auto', containIntrinsicSize: 'auto 300px' } as const;
 const OFFSCREEN_TILE = { contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' } as const;
 
 export function Poster({ item, className = '' }: { item: PluginItem; className?: string }) {
   const [broken, setBroken] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   return (
     <div className={`relative overflow-hidden rounded-xl bg-surface-container ${className}`}>
       {item.poster && !broken && (
@@ -49,8 +53,9 @@ export function Poster({ item, className = '' }: { item: PluginItem; className?:
           width={144}
           height={216}
           referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
           onError={() => setBroken(true)}
-          className="absolute inset-0 h-full w-full object-cover"
+          className={`absolute inset-0 h-full w-full object-cover transition-[opacity,transform] duration-500 ease-out group-hover:scale-105 ${loaded ? 'opacity-100' : 'opacity-0'}`}
         />
       )}
     </div>
@@ -96,7 +101,15 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   const inputRef = useRef<HTMLInputElement>(null);
   const catalogScroll = useRef<HTMLDivElement>(null);
   const screenRoot = useRef<HTMLDivElement>(null);
-  useEnterAnimation(screenRoot, [screen, suspended], !suspended);
+  const lastDepth = useRef<number | null>(null);
+  const wasSuspended = useRef(suspended);
+  useEnterAnimation(screenRoot, [screen, suspended], !suspended, (): EnterDirection => {
+    const depth = SCREEN_DEPTH[screen];
+    const back = (wasSuspended.current && !suspended) || (lastDepth.current !== null && depth < lastDepth.current);
+    lastDepth.current = depth;
+    wasSuspended.current = suspended;
+    return back ? 'back' : 'forward';
+  });
   const savedScroll = useRef(0);
   const movieCatalogs = catalogs.filter((catalog) => catalog.kind === 'movie');
   const seriesCatalogs = catalogs.filter((catalog) => catalog.kind === 'series');
@@ -242,13 +255,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   }, [rows, trendingMovies, trendingSeries]);
   const featured = featuredPicks[Math.min(featuredIndex, Math.max(featuredPicks.length - 1, 0))];
 
-  useEffect(() => {
-    if (screen !== 'catalog' || featuredPicks.length < 2) return undefined;
-    const timer = window.setInterval(() => {
-      setFeaturedIndex((index) => (index + 1) % featuredPicks.length);
-    }, 8000);
-    return () => window.clearInterval(timer);
-  }, [screen, featuredPicks.length]);
 
   function homeRailItems(catalog: CatalogRow, items: PluginItem[]): PluginItem[] {
     if (catalog.key !== trendingMovies?.key && catalog.key !== trendingSeries?.key) return items;
@@ -521,29 +527,25 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
         <p className="mt-6 text-body text-on-surface-variant">Nenhum catálogo instalado aceita busca. Tente outro termo ou escolha um catálogo sem filtro.</p>
       )}
       {screen === 'catalog' && featured && (
-        <FeaturedSlide
-          item={featured.item}
-          count={featuredPicks.length}
+        <FeaturedCarousel
+          items={featuredPicks.map((pick) => pick.item)}
           index={Math.min(featuredIndex, featuredPicks.length - 1)}
           onPick={(index) => setFeaturedIndex(index)}
           onOpen={() => openCatalogItem(featured.catalog.plugin, featured.item)}
         />
       )}
+      {screen === 'catalog' && !featured && catalogBoot && (trendingMovies || trendingSeries) && (
+        <div aria-hidden className="relative -mx-6 mt-4 aspect-[2.2/1] max-h-[460px] min-h-64 shrink-0 animate-pulse bg-surface-container md:-mx-10" />
+      )}
       {screen === 'catalog' && continueItems.length > 0 && (
         <section className="mt-6">
           <h2 className="text-callout font-semibold text-on-surface">Continuar assistindo</h2>
           <PosterRail label="Continuar assistindo" count={continueItems.length}>
-            {continueItems.map((entry) => {
+            {continueItems.map((entry, index) => {
               const plugin = plugins.find(({ plugin: candidate }) => candidate.id === entry.pluginId)?.plugin;
               if (!plugin) return null;
               return (
-                <li key={`${entry.pluginId}:${entry.item.id}`} className="w-36 shrink-0">
-                  <button type="button" onClick={() => openCatalogItem(plugin, entry.item)} className="block w-full text-left">
-                    <Poster item={entry.item} className="aspect-[2/3] w-full" />
-                    <span className="mt-2 block truncate text-label font-semibold text-on-surface">{entry.item.title}</span>
-                    {entry.item.year ? <span className="block text-caption text-on-surface-variant">{entry.item.year}</span> : null}
-                  </button>
-                </li>
+                <PosterTile key={`${entry.pluginId}:${entry.item.id}`} item={entry.item} index={index} className="w-36 shrink-0" onOpen={() => openCatalogItem(plugin, entry.item)} />
               );
             })}
           </PosterRail>
@@ -551,22 +553,14 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
       )}
       {screen === 'search' && searchCatalog && (
         <ul className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-3 gap-y-5">
-          {(rows[searchCatalog.key]?.items ?? []).map((item) => (
-            <li key={`${searchCatalog.key}:${item.id}`}>
-              <button type="button" onClick={() => openCatalogItem(searchCatalog.plugin, item)} className="block w-full text-left" title={item.title}>
-                <Poster item={item} className="aspect-[2/3] w-full" />
-                <span className="mt-2 block truncate text-label font-semibold text-on-surface">{item.title}</span>
-                {item.year ? <span className="block text-caption text-on-surface-variant">{item.year}</span> : null}
-              </button>
-            </li>
+          {(rows[searchCatalog.key]?.items ?? []).map((item, index) => (
+            <PosterTile key={`${searchCatalog.key}:${item.id}`} item={item} index={index} onOpen={() => openCatalogItem(searchCatalog.plugin, item)} />
           ))}
+          {rows[searchCatalog.key]?.loading && <PosterSkeletons count={12} />}
         </ul>
       )}
       {screen === 'search' && searchCatalog && rows[searchCatalog.key] && !rows[searchCatalog.key]?.loading && !rows[searchCatalog.key]?.error && rows[searchCatalog.key]?.items.length === 0 && (
         <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
-      )}
-      {screen === 'search' && searchCatalog && rows[searchCatalog.key]?.loading && (
-        <p className="mt-3 text-label text-on-surface-variant">Buscando…</p>
       )}
       {screen === 'search' && searchCatalog && rows[searchCatalog.key]?.error && (
         <p role="alert" className="mt-3 text-label text-red-200">{rows[searchCatalog.key]?.error}</p>
@@ -593,25 +587,15 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
               </button>
             </div>
             {row?.error && <p role="alert" className="mt-2 text-label text-red-200">{row.error}</p>}
-            {row?.loading && <p className="mt-3 text-label text-on-surface-variant">Buscando…</p>}
             {row && !row.loading && !row.error && row.items.length === 0 && (
               <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
             )}
-            <PosterRail label={catalog.name} count={Math.min(railItems.length, RAIL_LIMIT)}>
-              {railItems.slice(0, RAIL_LIMIT).map((item) => (
-                <li key={`${catalog.key}:${item.id}`} className="w-36 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => openCatalogItem(catalog.plugin, item)}
-                    className="block w-full text-left"
-                    title={item.title}
-                  >
-                    <Poster item={item} className="aspect-[2/3] w-full" />
-                    <span className="mt-2 block truncate text-label font-semibold text-on-surface">{item.title}</span>
-                    {item.year ? <span className="block text-caption text-on-surface-variant">{item.year}</span> : null}
-                  </button>
-                </li>
-              ))}
+            <PosterRail label={catalog.name} count={row?.loading ? 0 : Math.min(railItems.length, RAIL_LIMIT)}>
+              {row?.loading
+                ? <PosterSkeletons count={10} className="w-36 shrink-0" />
+                : railItems.slice(0, RAIL_LIMIT).map((item, index) => (
+                  <PosterTile key={`${catalog.key}:${item.id}`} item={item} index={index} className="w-36 shrink-0" onOpen={() => openCatalogItem(catalog.plugin, item)} />
+                ))}
             </PosterRail>
           </section>
         );
@@ -619,14 +603,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
       </>
       )}
       </div>
-      {catalogBoot && screen === 'catalog' && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/75 px-6">
-          <div role="status" aria-live="polite" className="flex max-w-sm flex-col items-center gap-4 rounded-2xl border border-line bg-surface/95 px-6 py-5 text-center shadow-modal">
-            <Icon name="sync" size={28} className="animate-spin text-on-surface" />
-            <p className="text-body text-on-surface">Carregando filmes…</p>
-          </div>
-        </div>
-      )}
+      {catalogBoot && screen === 'catalog' && <span role="status" className="sr-only">Carregando filmes…</span>}
       </div>
     </div>
   );
@@ -661,19 +638,24 @@ function PosterRail({ label, count, children }: { label: string; count: number; 
     node.scrollBy({ left: direction * Math.max(node.clientWidth * 0.85, 160), behavior: 'smooth' });
   }
 
-  const button = 'absolute top-1/2 z-10 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-black/75 text-white shadow-modal hover:bg-black';
+  const button = 'absolute top-[42%] z-10 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-black/75 text-white shadow-modal transition-[opacity,transform] duration-200 hover:scale-105 hover:bg-black animate-fade-in';
+  const fade = 'pointer-events-none absolute inset-y-0 z-[5] w-16 transition-opacity duration-300';
+  // A faixa vai de ponta a ponta da tela (sem cortar pôster na margem) e tem folga em cima e
+  // embaixo para o pôster subir no hover sem ser recortado pela rolagem.
   return (
-    <div className="relative mt-3">
-      <ul ref={scroller} className="flex gap-3 overflow-x-auto scroll-smooth pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="relative -mx-6 mt-1 md:-mx-10">
+      <ul ref={scroller} className="flex scroll-px-6 gap-3 overflow-x-auto scroll-smooth px-6 pb-3 pt-3 md:scroll-px-10 md:px-10 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {children}
       </ul>
+      <div aria-hidden className={`${fade} left-0 bg-gradient-to-r from-background to-transparent ${edges.left ? 'opacity-100' : 'opacity-0'}`} />
+      <div aria-hidden className={`${fade} right-0 bg-gradient-to-l from-background to-transparent ${edges.right ? 'opacity-100' : 'opacity-0'}`} />
       {edges.left && (
-        <button type="button" aria-label={`Anterior em ${label}`} onClick={() => move(-1)} className={`${button} left-1`}>
+        <button type="button" aria-label={`Anterior em ${label}`} onClick={() => move(-1)} className={`${button} left-3`}>
           <Icon name="chevron_left" size={22} />
         </button>
       )}
       {edges.right && (
-        <button type="button" aria-label={`Próximo em ${label}`} onClick={() => move(1)} className={`${button} right-1`}>
+        <button type="button" aria-label={`Próximo em ${label}`} onClick={() => move(1)} className={`${button} right-3`}>
           <Icon name="chevron_right" size={22} />
         </button>
       )}
@@ -711,42 +693,128 @@ function Choice({ icon, label, hint, selected = false, onClick }: { icon: string
   );
 }
 
-function FeaturedSlide({ item, count, index, onPick, onOpen }: { item: PluginItem; count: number; index: number; onPick: (index: number) => void; onOpen: () => void }) {
-  const image = item.background || item.poster;
+/** Pôster clicável das faixas e grades: entra em sequência, sobe no hover e mostra o foco. */
+function PosterTile({ item, index = 0, className = '', style, onOpen }: { item: PluginItem; index?: number; className?: string; style?: CSSProperties; onOpen: () => void }) {
   return (
-    <section className="relative -mx-6 mt-4 min-h-64 shrink-0 overflow-hidden md:-mx-10">
-      {image ? <img src={image} alt="" decoding="async" referrerPolicy="no-referrer" className="aspect-[2.2/1] max-h-[460px] min-h-64 w-full object-cover" /> : <div className="aspect-[2.2/1] max-h-[460px] min-h-64 bg-surface-container" />}
-      <div className="absolute inset-0 bg-gradient-to-r from-black via-black/55 to-black/10" />
-      <div className="absolute inset-0 flex flex-col justify-end p-6 md:justify-center md:p-10">
-        {item.logo ? (
-          <img src={item.logo} alt={item.title} referrerPolicy="no-referrer" className="max-h-28 max-w-md object-contain object-left" />
-        ) : (
-          <h2 className="max-w-xl text-hero font-bold text-white">{item.title}</h2>
-        )}
-        <p className="mt-3 flex flex-wrap gap-x-3 text-label font-semibold text-white/85">
-          {item.year ? <span>{item.year}</span> : null}
-          {isSeriesType(item.stremio?.type) ? <span>Série</span> : item.stremio?.type === 'movie' ? <span>Filme</span> : null}
-          {item.genres?.length ? <span>{item.genres.slice(0, 3).join(' · ')}</span> : null}
-        </p>
-        {item.description ? <p className="mt-3 max-w-xl line-clamp-3 text-label leading-relaxed text-white/75">{item.description}</p> : null}
-        <button type="button" onClick={onOpen} className="mt-5 w-fit rounded-full bg-white px-5 py-2.5 text-body font-bold text-black">
-          Ver detalhes
-        </button>
-      </div>
-      {count > 1 && (
-        <div className="absolute bottom-4 right-6 flex gap-1.5 md:right-10">
-          {Array.from({ length: count }, (_, dot) => (
-            <button
-              key={dot}
-              type="button"
-              aria-label={`Destaque ${dot + 1}`}
-              aria-pressed={dot === index}
-              onClick={() => onPick(dot)}
-              className={`h-1.5 rounded-full ${dot === index ? 'w-6 bg-white' : 'w-1.5 bg-white/45'}`}
+    <li className={`animate-rise-in ${className}`} style={{ ...style, animationDelay: `${Math.min(index % 24, 12) * 35}ms` }}>
+      <button type="button" onClick={onOpen} title={item.title} className="group block w-full rounded-xl text-left outline-none">
+        <Poster
+          item={item}
+          className="aspect-[2/3] w-full transition-[transform,box-shadow] duration-300 ease-out group-hover:-translate-y-1 group-hover:shadow-float group-focus-visible:-translate-y-1 group-focus-visible:ring-2 group-focus-visible:ring-primary group-focus-visible:ring-offset-2 group-focus-visible:ring-offset-background"
+        />
+        <span className="mt-2 line-clamp-2 text-label font-semibold leading-snug text-on-surface">{item.title}</span>
+        {item.year ? <span className="block text-caption text-on-surface-variant">{item.year}</span> : null}
+      </button>
+    </li>
+  );
+}
+
+/** Lugar dos pôsteres enquanto o catálogo carrega: mesmo tamanho, para nada pular quando chegam. */
+function PosterSkeletons({ count, className = '' }: { count: number; className?: string }) {
+  return (
+    <>
+      {Array.from({ length: count }, (_, index) => (
+        <li key={`skeleton-${index}`} aria-hidden className={className}>
+          <div className="aspect-[2/3] w-full animate-pulse rounded-xl bg-surface-container-high" style={{ animationDelay: `${index * 80}ms` }} />
+          <div className="mt-2 h-3.5 w-4/5 animate-pulse rounded bg-surface-container-high" />
+          <div className="mt-1.5 h-3 w-1/3 animate-pulse rounded bg-surface-container-high" />
+        </li>
+      ))}
+    </>
+  );
+}
+
+const HERO_SLIDE_MS = 8000;
+
+/**
+ * Destaques em carrossel: os fundos trocam em fade com um leve zoom, o texto sobe a cada slide e a
+ * barra do ponto ativo mostra o tempo até o próximo. Mouse ou foco em cima pausam a troca.
+ */
+function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[]; index: number; onPick: (index: number) => void; onOpen: () => void }) {
+  const [paused, setPaused] = useState(false);
+  const item = items[index];
+  const count = items.length;
+  if (!item) return null;
+  const go = (delta: number) => onPick((index + delta + count) % count);
+  const arrow = 'grid h-8 w-8 place-items-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-colors duration-200 hover:bg-black/80';
+  return (
+    <section
+      aria-roledescription="carrossel"
+      aria-label="Destaques"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={() => setPaused(false)}
+      className="group/hero relative -mx-6 mt-4 shrink-0 animate-fade-in overflow-hidden md:-mx-10"
+    >
+      <div className="relative aspect-[2.2/1] max-h-[460px] min-h-64 w-full bg-surface-container">
+        {items.map((entry, slide) => {
+          const image = entry.background || entry.poster;
+          if (!image) return null;
+          const active = slide === index;
+          return (
+            <img
+              key={entry.id}
+              src={image}
+              alt=""
+              aria-hidden
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-700 ease-out will-change-transform ${active ? 'opacity-100' : 'opacity-0'}`}
+              style={active ? { animation: `hero-settle ${HERO_SLIDE_MS + 1000}ms ease-out both` } : undefined}
             />
-          ))}
+          );
+        })}
+        <div className="absolute inset-0 bg-gradient-to-r from-black via-black/55 to-black/10" />
+        <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-background to-transparent" />
+        <div key={item.id} className="absolute inset-0 flex animate-rise-in flex-col justify-end p-6 md:justify-center md:p-10">
+          {item.logo ? (
+            <img src={item.logo} alt={item.title} referrerPolicy="no-referrer" className="max-h-28 max-w-md object-contain object-left" />
+          ) : (
+            <h2 className="max-w-xl text-hero font-bold text-white">{item.title}</h2>
+          )}
+          <p className="mt-3 flex flex-wrap gap-x-3 text-label font-semibold text-white/85">
+            {item.year ? <span>{item.year}</span> : null}
+            {isSeriesType(item.stremio?.type) ? <span>Série</span> : item.stremio?.type === 'movie' ? <span>Filme</span> : null}
+            {item.genres?.length ? <span>{item.genres.slice(0, 3).join(' · ')}</span> : null}
+          </p>
+          {item.description ? <p className="mt-3 line-clamp-3 max-w-xl text-label leading-relaxed text-white/75">{item.description}</p> : null}
+          <Button variant="primary" size="lg" icon="info" onClick={onOpen} className="mt-5 w-fit">Ver detalhes</Button>
         </div>
-      )}
+        {count > 1 && (
+          <>
+            {/* Setas junto dos pontos: no meio do slide elas cobriam o texto do destaque. */}
+            <div className="absolute bottom-4 right-6 z-10 flex items-center gap-1.5 md:right-10">
+              <button type="button" aria-label="Destaque anterior" onClick={() => go(-1)} className={`${arrow} mr-1`}>
+                <Icon name="chevron_left" size={18} />
+              </button>
+              {items.map((entry, dot) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  aria-label={`Destaque ${dot + 1}: ${entry.title}`}
+                  aria-pressed={dot === index}
+                  onClick={() => onPick(dot)}
+                  className={`relative h-1.5 overflow-hidden rounded-full transition-[width,background-color] duration-300 ${dot === index ? 'w-8 bg-white/35' : 'w-1.5 bg-white/45 hover:bg-white/70'}`}
+                >
+                  {dot === index && (
+                    <span
+                      key={`fill-${index}`}
+                      aria-hidden
+                      onAnimationEnd={() => go(1)}
+                      className="hero-timer absolute inset-0 origin-left bg-white"
+                      style={{ animation: `hero-fill ${HERO_SLIDE_MS}ms linear forwards`, animationPlayState: paused ? 'paused' : 'running' }}
+                    />
+                  )}
+                </button>
+              ))}
+              <button type="button" aria-label="Próximo destaque" onClick={() => go(1)} className={`${arrow} ml-1`}>
+                <Icon name="chevron_right" size={18} />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </section>
   );
 }
@@ -787,32 +855,16 @@ function CategoryGrid({ catalog, row, onOpenItem, onMore }: {
   return (
     <section className="mt-2">
       {row?.error && <p role="alert" className="mt-4 text-label text-red-200">{row.error}</p>}
-      {row?.loading && <p className="mt-4 text-label text-on-surface-variant">Buscando…</p>}
       {row && !row.loading && !row.error && row.items.length === 0 && (
         <p className="mt-4 text-label text-on-surface-variant">Nada encontrado.</p>
       )}
       <ul className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-3 gap-y-5">
-        {row?.items.map((item) => (
-          <li key={`${catalog.key}:${item.id}`} style={OFFSCREEN_TILE}>
-            <button
-              type="button"
-              onClick={() => onOpenItem(catalog.plugin, item)}
-              className="block w-full text-left"
-              title={item.title}
-            >
-              <span className="block aspect-[2/3] overflow-hidden rounded-lg bg-surface-container">
-                {item.poster ? (
-                  <img src={posterThumb(item.poster)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-                ) : null}
-              </span>
-              <span className="mt-2 block truncate text-label font-semibold text-on-surface">{item.title}</span>
-              {item.year ? <span className="block text-caption text-on-surface-variant">{item.year}</span> : null}
-            </button>
-          </li>
+        {row?.items.map((item, index) => (
+          <PosterTile key={`${catalog.key}:${item.id}`} item={item} index={index} style={OFFSCREEN_TILE} onOpen={() => onOpenItem(catalog.plugin, item)} />
         ))}
+        {(row?.loading || loadingMore) && <PosterSkeletons count={loadingMore ? 6 : 18} />}
       </ul>
       {canMore && <div ref={sentinel} className="h-px" />}
-      {loadingMore && <p className="mt-4 text-label text-on-surface-variant">Buscando…</p>}
     </section>
   );
 }

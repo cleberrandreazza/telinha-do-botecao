@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEnterAnimation } from '../lib/motion';
 import {
   dropPlaybackSources,
   playbackSourceKey,
@@ -36,6 +37,9 @@ function playbackTarget(item: PluginItem, kind: TitleShape['kind'], episode: Ser
 
 /** Detalhe do título. A lista de torrents só abre no play. */
 export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
+  // Abrir o detalhe é avançar: a tela entra pela direita, como as outras da watch party.
+  const screenRoot = useRef<HTMLDivElement>(null);
+  useEnterAnimation(screenRoot, [], true, 'forward');
   const [sources, setSources] = useState<DiscoveredPlaybackSource[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(-1);
@@ -282,7 +286,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   );
 
   return (
-    <div className="absolute inset-0 animate-fade-in overflow-hidden bg-background">
+    <div ref={screenRoot} className="absolute inset-0 overflow-hidden bg-background">
       {hero && (
         <img
           key={hero}

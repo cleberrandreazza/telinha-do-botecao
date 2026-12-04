@@ -87,13 +87,14 @@
    cores) e fades continuam, senão a interface "pula" de um estado para o outro.
    O loader (.animate-spin) fica de fora: ele precisa girar para mostrar que a busca segue. */
 @media (prefers-reduced-motion: reduce) {
-  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-slide-in-right):not(.animate-spin):not(.invite-timer),
+  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-spin):not(.invite-timer):not(.hero-timer),
   *::before,
   *::after {
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
   }
   .animate-pop-in,
+  .animate-rise-in,
   .animate-slide-in-right {
     animation-name: fade-in !important;
   }
@@ -244,6 +245,18 @@ body.fullscreen-ui.mouse-inactive *::after {
 /* ═══════════════════════════════════════════
    Pulse dot (live indicator)
    ═══════════════════════════════════════════ */
+/* Destaque dos filmes: a barra do ponto ativo enche no tempo do slide e, ao terminar, troca o slide. */
+@keyframes hero-fill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+/* O fundo de cada slide entra levemente ampliado e assenta durante a exibição. */
+@keyframes hero-settle {
+  from { transform: scale(1.1); }
+  to { transform: scale(1); }
+}
+
 /* Tempo para aceitar um convite: a barra esvazia. É um prazo, não decoração,
    por isso fica fora do "menos movimento" (senão o convite sumiria na hora). */
 @keyframes invite-drain {

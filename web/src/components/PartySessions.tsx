@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useEnterAnimation, type EnterDirection } from '../lib/motion';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { youtubeThumbSources } from '../lib/party/youtube';
 import type { PartyState } from '../lib/party/partyTypes';
@@ -40,14 +41,18 @@ interface PartySessionsProps {
   onBack: () => void;
   onCreate: () => void;
   onJoin: (partyId: string) => void;
+  /** De onde a tela entra: voltando da nova sessão, ela vem pela esquerda. */
+  enter?: EnterDirection;
 }
 
 /** Sessões abertas na sala: entrar numa ou criar outra. */
-export default function PartySessions({ parties, onBack, onCreate, onJoin }: PartySessionsProps) {
+export default function PartySessions({ parties, onBack, onCreate, onJoin, enter = 'up' }: PartySessionsProps) {
+  const root = useRef<HTMLDivElement>(null);
+  useEnterAnimation(root, [], true, enter);
   // A mais assistida vai para o destaque e não se repete na lista de baixo.
   const [featured, ...others] = [...parties].sort((x, y) => y.participants.length - x.participants.length);
   return (
-    <div className="flex h-full w-full animate-rise-in flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
+    <div ref={root} className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <PartyHeader backTo="Palco" onBack={onBack} trail={['Palco']} title="Watch party">
         <Button variant="primary" icon="add" onClick={onCreate}>Criar nova sessão</Button>
       </PartyHeader>
