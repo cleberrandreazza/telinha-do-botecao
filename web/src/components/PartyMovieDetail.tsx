@@ -218,7 +218,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   return (
     <div className="absolute inset-0 overflow-hidden">
       {hero && (
-        <img src={hero} alt="" referrerPolicy="no-referrer" aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center" />
+        <img src={hero} alt="" decoding="async" referrerPolicy="no-referrer" aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center" />
       )}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-background from-20% via-background/75 to-transparent" />
       <div className="relative flex h-full w-full flex-col overflow-auto md:flex-row">
@@ -226,7 +226,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
         <div className="flex gap-5">
           <div className="min-w-0">
             {logo ? (
-              <img src={logo} alt={item.title} referrerPolicy="no-referrer" className="max-h-32 max-w-md object-contain object-left" />
+              <img src={logo} alt={item.title} decoding="async" referrerPolicy="no-referrer" className="max-h-32 max-w-md object-contain object-left" />
             ) : (
               <h1 className="break-words text-hero font-bold text-on-surface">{item.title}</h1>
             )}
@@ -339,7 +339,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
       </div>
 
       {sourcesOpen && showSources && (
-      <aside className="relative flex w-full shrink-0 flex-col border-t border-line bg-surface/55 p-4 backdrop-blur-md md:h-full md:w-[26rem] md:overflow-hidden md:border-l md:border-t-0">
+      <aside className="relative flex w-full shrink-0 flex-col border-t border-line bg-surface/90 p-4 md:h-full md:w-[26rem] md:overflow-hidden md:border-l md:border-t-0">
         {visibleError && <p role="alert" className="mb-3 text-label text-red-200">{visibleError}</p>}
         {visibleSources && visibleSources.length === 0 && (
           <p role="status" className="text-label text-on-surface-variant">
@@ -384,7 +384,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
       )}
       </div>
       {waiting && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 px-6 backdrop-blur-sm">
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/75 px-6">
           <div role="status" aria-live="polite" className="flex max-w-sm flex-col items-center gap-4 rounded-2xl border border-line bg-surface/95 px-6 py-5 text-center shadow-modal">
             <Icon name="sync" size={28} className="animate-spin text-on-surface" />
             <p className="text-body text-on-surface">Procurando fontes nos addons instalados…</p>

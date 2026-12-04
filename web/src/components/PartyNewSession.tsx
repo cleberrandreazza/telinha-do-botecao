@@ -3,6 +3,7 @@ import { loadContinueWatching, type ContinueWatchingEntry } from '../lib/party/c
 import { formatWarning } from '../lib/party/partyFormats';
 import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin, type PartyCatalogQuery, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
 import { isSeriesType } from '../lib/party/titleShape';
+import { posterThumb } from '../lib/party/posterThumb';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
 
@@ -18,6 +19,11 @@ interface PartyNewSessionProps {
 }
 
 const ACCEPT = 'video/*,.mkv,.mp4,.webm,.mov,.m4v';
+/** Títulos por fileira na lista. O catálogo inteiro abre no botão da fileira. */
+const RAIL_LIMIT = 30;
+/** Fileira e item fora da tela não são desenhados (o navegador reserva só o espaço). */
+const OFFSCREEN_SECTION = { contentVisibility: 'auto', containIntrinsicSize: 'auto 300px' } as const;
+const OFFSCREEN_TILE = { contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' } as const;
 
 export function Poster({ item, className = '' }: { item: PluginItem; className?: string }) {
   const [broken, setBroken] = useState(false);
@@ -27,9 +33,12 @@ export function Poster({ item, className = '' }: { item: PluginItem; className?:
       {kind ? <span className="absolute left-2 top-2 z-10 rounded bg-black/70 px-1.5 py-0.5 text-micro font-semibold text-white">{kind}</span> : null}
       {item.poster && !broken && (
         <img
-          src={item.poster}
+          src={posterThumb(item.poster)}
           alt=""
           loading="lazy"
+          decoding="async"
+          width={144}
+          height={216}
           referrerPolicy="no-referrer"
           onError={() => setBroken(true)}
           className="absolute inset-0 h-full w-full object-cover"
@@ -330,7 +339,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
                   <button type="button" onClick={() => onOpenItem(plugin, entry.item)} className="block w-full text-left">
                     <span className="relative block overflow-hidden rounded-xl">
                       {entry.item.poster || entry.item.background ? (
-                        <img src={entry.item.background || entry.item.poster} alt="" referrerPolicy="no-referrer" className="aspect-video w-full object-cover" />
+                        <img src={entry.item.background || posterThumb(entry.item.poster)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="aspect-video w-full object-cover" />
                       ) : (
                         <span className="block aspect-video bg-surface-container" />
                       )}
@@ -348,7 +357,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
       {shown.map((catalog) => {
         const row = rows[catalog.key];
         return (
-          <section key={catalog.key} className="mt-6">
+          <section key={catalog.key} className="mt-6" style={OFFSCREEN_SECTION}>
             <div className="flex items-center gap-3">
               <h2 className="min-w-0 flex-1 truncate text-callout font-semibold text-on-surface">
                 {query ? `Resultados em ${catalog.title}` : catalog.title}
@@ -370,8 +379,8 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
             {row && !row.loading && !row.error && row.items.length === 0 && (
               <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
             )}
-            <PosterRail label={catalog.name} count={row?.items.length ?? 0}>
-              {row?.items.map((item) => (
+            <PosterRail label={catalog.name} count={Math.min(row?.items.length ?? 0, RAIL_LIMIT)}>
+              {row?.items.slice(0, RAIL_LIMIT).map((item) => (
                 <li key={`${catalog.key}:${item.id}`} className="w-36 shrink-0">
                   <button
                     type="button"
@@ -391,7 +400,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
       )}
       </div>
       {catalogBoot && screen === 'catalog' && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/60 px-6 backdrop-blur-sm">
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/75 px-6">
           <div role="status" aria-live="polite" className="flex max-w-sm flex-col items-center gap-4 rounded-2xl border border-line bg-surface/95 px-6 py-5 text-center shadow-modal">
             <Icon name="sync" size={28} className="animate-spin text-on-surface" />
             <p className="text-body text-on-surface">Carregando filmes…</p>
@@ -412,7 +421,9 @@ function PosterRail({ label, count, children }: { label: string; count: number; 
     if (!node) return;
     const measure = () => {
       const max = node.scrollWidth - node.clientWidth;
-      setEdges({ left: node.scrollLeft > 4, right: max - node.scrollLeft > 4 });
+      const left = node.scrollLeft > 4;
+      const right = max - node.scrollLeft > 4;
+      setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -469,7 +480,7 @@ function FeaturedSlide({ item, count, index, onPick, onOpen }: { item: PluginIte
   const image = item.background || item.poster;
   return (
     <section className="relative mt-5 overflow-hidden rounded-2xl">
-      {image ? <img src={image} alt="" referrerPolicy="no-referrer" className="aspect-[2.2/1] max-h-[420px] w-full object-cover" /> : <div className="aspect-[2.2/1] max-h-[420px] bg-surface-container" />}
+      {image ? <img src={image} alt="" decoding="async" referrerPolicy="no-referrer" className="aspect-[2.2/1] max-h-[420px] w-full object-cover" /> : <div className="aspect-[2.2/1] max-h-[420px] bg-surface-container" />}
       <div className="absolute inset-0 bg-gradient-to-r from-black via-black/70 to-transparent" />
       <div className="absolute inset-0 flex flex-col justify-end p-6 md:justify-center md:p-10">
         <h2 className="max-w-xl text-hero font-bold text-white">{item.title}</h2>
@@ -547,7 +558,7 @@ function CategoryGrid({ catalog, row, onOpenItem, onMore }: {
       )}
       <ul className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-3 gap-y-5">
         {row?.items.map((item) => (
-          <li key={`${catalog.key}:${item.id}`}>
+          <li key={`${catalog.key}:${item.id}`} style={OFFSCREEN_TILE}>
             <button
               type="button"
               onClick={() => onOpenItem(catalog.plugin, item)}
@@ -556,7 +567,7 @@ function CategoryGrid({ catalog, row, onOpenItem, onMore }: {
             >
               <span className="block aspect-[2/3] overflow-hidden rounded-lg bg-surface-container">
                 {item.poster ? (
-                  <img src={item.poster} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                  <img src={posterThumb(item.poster)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
                 ) : null}
               </span>
               <span className="mt-2 block truncate text-label font-semibold text-on-surface">{item.title}</span>

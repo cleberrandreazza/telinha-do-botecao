@@ -320,7 +320,7 @@ export default function PartyYouTubePlayer({
             {error}
           </div>
         )}
-        <div className="pointer-events-none absolute left-3 top-3 z-10 max-w-[60%] rounded-lg border border-white/20 bg-black/70 px-3 py-1 backdrop-blur-md">
+        <div className="pointer-events-none absolute left-3 top-3 z-10 max-w-[60%] rounded-lg border border-white/20 bg-black/70 px-3 py-1">
           <p className="truncate text-label font-semibold text-white" title={party.source.title}>{party.source.title}</p>
           <p className="text-caption text-white/70">{party.participants.length} assistindo · YouTube</p>
         </div>

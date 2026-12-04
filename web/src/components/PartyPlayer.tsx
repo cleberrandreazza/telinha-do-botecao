@@ -588,7 +588,7 @@ export default function PartyPlayer({
             type="button"
             onClick={togglePlay}
             aria-label="Retomar reprodução para todos"
-            className="absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/65 text-white shadow-xl backdrop-blur transition hover:scale-105 hover:bg-black/80"
+            className="absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/65 text-white shadow-xl transition hover:scale-105 hover:bg-black/80"
           >
             <Icon name="play_arrow" size={34} />
           </button>
@@ -600,7 +600,7 @@ export default function PartyPlayer({
               role="dialog"
               aria-label="Áudio"
               onClick={(event) => event.stopPropagation()}
-              className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal backdrop-blur-xl"
+              className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal"
             >
               <PartyAudioMenu
                 tracks={shownAudio}
@@ -618,7 +618,7 @@ export default function PartyPlayer({
               role="dialog"
               aria-label="Legendas"
               onClick={(event) => event.stopPropagation()}
-              className="h-[min(24rem,70%)] w-full max-w-3xl overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal backdrop-blur-xl"
+              className="h-[min(24rem,70%)] w-full max-w-3xl overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal"
             >
               <PartySubtitleMenu
                 tracks={subtitleOptions}
@@ -631,7 +631,7 @@ export default function PartyPlayer({
         )}
 
         {toast && (
-          <div role="status" className="absolute left-1/2 top-14 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal backdrop-blur-xl">
+          <div role="status" className="absolute left-1/2 top-14 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal">
             {toast}
           </div>
         )}

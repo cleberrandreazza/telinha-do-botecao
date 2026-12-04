@@ -1,4 +1,5 @@
 import { episodeDate, episodeRating, episodeRuntime, seasonName, seasonNumbers, type SeriesEpisode } from '../lib/party/titleShape';
+import { posterThumb } from '../lib/party/posterThumb';
 
 interface SeriesEpisodesProps {
   episodes: SeriesEpisode[];
@@ -34,7 +35,7 @@ export default function SeriesEpisodes({ episodes, poster, season, episodeId, on
               >
                 <span className={`block overflow-hidden rounded-lg bg-surface-container ${selected ? 'ring-2 ring-white' : 'ring-1 ring-white/15'}`}>
                   {cover ? (
-                    <img src={cover} alt="" referrerPolicy="no-referrer" className="aspect-[2/3] w-full object-cover" />
+                    <img src={posterThumb(cover)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="aspect-[2/3] w-full object-cover" />
                   ) : (
                     <span className="flex aspect-[2/3] w-full items-center justify-center text-caption text-on-surface-variant">{number === 0 ? 'Esp.' : `T${number}`}</span>
                   )}
@@ -61,7 +62,7 @@ export default function SeriesEpisodes({ episodes, poster, season, episodeId, on
             >
               <span className={`relative block overflow-hidden rounded-2xl bg-surface-container ${selected ? 'ring-2 ring-white' : ''}`}>
                 {episode.thumbnail ? (
-                  <img src={episode.thumbnail} alt="" referrerPolicy="no-referrer" className="aspect-video w-full object-cover" />
+                  <img src={episode.thumbnail} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="aspect-video w-full object-cover" />
                 ) : (
                   <span className="block aspect-video w-full" />
                 )}
