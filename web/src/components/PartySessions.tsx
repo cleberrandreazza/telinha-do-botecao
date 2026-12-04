@@ -46,7 +46,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin }: Par
   // A mais assistida vai para o destaque e não se repete na lista de baixo.
   const [featured, ...others] = [...parties].sort((x, y) => y.participants.length - x.participants.length);
   return (
-    <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
+    <div className="flex h-full w-full animate-rise-in flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <PartyHeader backTo="Palco" onBack={onBack} trail={['Palco']} title="Watch party">
         <Button variant="primary" icon="add" onClick={onCreate}>Criar nova sessão</Button>
       </PartyHeader>

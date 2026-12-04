@@ -777,7 +777,7 @@ export default function Room({
                   const slotClass = stageSlotShellClass(stageSlotCount);
                   const stageStream = playback ?? placeholderReceiverStreamForMount();
                   return (
-                    <div key={peerId} className={slotClass}>
+                    <div key={peerId} className={`${slotClass} animate-fade-in`}>
                       {!playback && (
                         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black">
                           <p className="text-body text-subtle">

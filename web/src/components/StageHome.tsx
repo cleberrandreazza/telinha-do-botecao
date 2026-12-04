@@ -20,7 +20,7 @@ export default function StageHome({
   hasParty,
 }: StageHomeProps) {
   return (
-    <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
+    <div className="flex h-full w-full animate-rise-in flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <h1 className="text-title font-semibold text-on-surface">O que vamos fazer?</h1>
       <p className="mt-1 text-body text-on-surface-variant">
         Escolha o que a sala vai usar no palco. Dá para trocar a qualquer momento.

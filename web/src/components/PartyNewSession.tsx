@@ -7,6 +7,7 @@ import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin,
 import { isSeriesType } from '../lib/party/titleShape';
 import { posterThumb } from '../lib/party/posterThumb';
 import { isTrendingMoviesName, isTrendingSeriesName, trendingHero, withoutHeroItems } from '../lib/party/trendingHero';
+import { useEnterAnimation } from '../lib/motion';
 import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
@@ -95,6 +96,8 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
   const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const inputRef = useRef<HTMLInputElement>(null);
   const catalogScroll = useRef<HTMLDivElement>(null);
+  const screenRoot = useRef<HTMLDivElement>(null);
+  useEnterAnimation(screenRoot, [screen, suspended], !suspended);
   const savedScroll = useRef(0);
   const movieCatalogs = catalogs.filter((catalog) => catalog.kind === 'movie');
   const seriesCatalogs = catalogs.filter((catalog) => catalog.kind === 'series');
@@ -247,7 +250,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onOpenI
   const choiceCount = (queueMode ? 0 : 1) + 1 + (catalogs.length > 0 ? 1 : 0);
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden">
+    <div ref={screenRoot} className="relative flex h-full w-full flex-col overflow-hidden">
       <div className="px-6 pt-8 md:px-10">
         <PartyHeader
           backTo={screen === 'category' || screen === 'search' ? 'Filmes' : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}

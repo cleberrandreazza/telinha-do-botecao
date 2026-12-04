@@ -283,7 +283,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   );
 
   return (
-    <div className="absolute inset-0 overflow-hidden bg-background">
+    <div className="absolute inset-0 animate-fade-in overflow-hidden bg-background">
       {hero && (
         <img
           key={hero}

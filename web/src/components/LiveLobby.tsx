@@ -26,7 +26,7 @@ function viewers(count: number): string {
 export default function LiveLobby({ lives, onWatch, onBack }: LiveLobbyProps) {
   const { featured, rest } = splitLiveLobby(lives);
   return (
-    <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
+    <div className="flex h-full w-full animate-rise-in flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <PartyHeader backTo="Palco" onBack={onBack} trail={['Palco']} title="Lives" />
 
       {featured && (
