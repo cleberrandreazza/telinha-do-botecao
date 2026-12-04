@@ -77,7 +77,7 @@ function playableSource(stream: StremioStream): PluginSource | null {
   };
 }
 
-function assertResourceId(installed: StremioInstalled, resourceName: 'meta' | 'stream', type: string, id: string) {
+function assertResourceId(installed: StremioInstalled, resourceName: 'meta' | 'stream' | 'subtitles', type: string, id: string) {
   const resource = addonResource(installed.manifest, resourceName);
   if (!resource) return;
   if (resource.types?.length && !resource.types.includes(type)) {
@@ -123,6 +123,24 @@ export async function resolveStremioLookupIds(
   }
 
   return [...ids];
+}
+
+/** Consulta legendas de um addon Stremio, inclusive quando ele não fornece catálogo ou streams. */
+export async function fetchStremioSubtitles(
+  installed: StremioInstalled,
+  type: string,
+  id: string,
+  fetchFn: FetchLike = fetch,
+): Promise<NonNullable<PluginSource['subtitles']>> {
+  if (!addonResource(installed.manifest, 'subtitles')) return [];
+  assertResourceId(installed, 'subtitles', type, id);
+  const body = await fetchAddonSubtitles(
+    stremioTransportBase(installed.manifest, installed.url, installed.config),
+    type,
+    id,
+    fetchFn,
+  );
+  return vttSubtitles(body.subtitles);
 }
 
 export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlugin {
