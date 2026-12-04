@@ -707,7 +707,7 @@ fn delete_session_files(session: &Session) {
 }
 
 #[tauri::command]
-pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
+pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
     let allow_local = request.allow_local.unwrap_or(false);
     let url = match request.url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         Some(raw) => {
