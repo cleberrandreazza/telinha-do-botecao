@@ -2,6 +2,7 @@ import type { PartyPlugin, PluginItem, PluginSource } from './plugins.ts';
 import {
   loadInstalledPlugins,
   toPlugin,
+  type FetchLike,
   type InstalledPlugin,
 } from './plugins.ts';
 
@@ -26,6 +27,7 @@ export async function discoverPlaybackSources(
   primaryPlugin: PartyPlugin,
   item: PluginItem,
   installed: InstalledPlugin[] = loadInstalledPlugins(),
+  fetchFn?: FetchLike,
 ): Promise<PlaybackSourceDiscovery> {
   const candidates: Array<{ plugin: PartyPlugin; item: PluginItem }> = [
     { plugin: primaryPlugin, item },
@@ -46,7 +48,7 @@ export async function discoverPlaybackSources(
   const settled = await Promise.all(
     candidates.map(async ({ plugin, item: candidateItem }) => {
       try {
-        const sources = await plugin.sources(candidateItem);
+        const sources = await plugin.sources(candidateItem, fetchFn);
         return { provider: plugin.name, sources, error: null as string | null };
       } catch (reason) {
         return {
