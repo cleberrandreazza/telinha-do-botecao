@@ -137,11 +137,11 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
         </ul>
         {errors.length > 0 && (
           <details className="mt-3 text-caption text-subtle">
-            <summary className="cursor-pointer">Diagnóstico ({errors.length} {errors.length === 1 ? 'addon' : 'addons'})</summary>
+            <summary className="cursor-pointer">Diagnóstico ({errors.reduce((total, entry) => total + entry.count, 0)} instâncias · {errors.length} ocorrências agrupadas)</summary>
             <ul className="mt-2 flex flex-col gap-2">
               {errors.map((entry, index) => (
                 <li key={`${entry.provider}:${index}`}>
-                  <span className="font-semibold">{entry.provider}:</span> {entry.message}
+                  <span className="font-semibold">{entry.provider}{entry.count > 1 ? ` (×${entry.count})` : ''}:</span> {entry.message}
                 </li>
               ))}
             </ul>
