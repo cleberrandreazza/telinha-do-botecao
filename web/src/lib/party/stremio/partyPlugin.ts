@@ -77,11 +77,11 @@ function playableSource(stream: StremioStream): PluginSource | null {
   };
 }
 
-function assertMetaId(installed: StremioInstalled, type: string, id: string) {
-  const resource = addonResource(installed.manifest, 'meta');
+function assertResourceId(installed: StremioInstalled, resourceName: 'meta' | 'stream', type: string, id: string) {
+  const resource = addonResource(installed.manifest, resourceName);
   if (!resource) return;
   if (resource.types?.length && !resource.types.includes(type)) {
-    throw new Error('Esse addon não detalha esse tipo de título.');
+    throw new Error(`Esse addon não oferece o recurso ${resourceName} para esse tipo de título.`);
   }
   if (!idMatchesPrefixes(resource.idPrefixes, id)) {
     throw new Error('O id desse título não é aceito por esse addon.');
@@ -125,8 +125,8 @@ export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlug
     async sources(item, fetchFn = fetch) {
       const ref = item.stremio;
       if (!ref) return item.sources ?? [];
-      assertMetaId(installed, ref.type, ref.id);
       const metaResource = addonResource(installed.manifest, 'meta');
+      if (metaResource) assertResourceId(installed, 'meta', ref.type, ref.id);
       const meta = metaResource ? (await fetchAddonMeta(base(), ref.type, ref.id, fetchFn)).meta : null;
       const videoId = meta?.behaviorHints?.defaultVideoId || ref.id;
       const embedded = (meta?.videos ?? []).flatMap((video) => video.streams ?? []).map(playableSource).filter((source): source is PluginSource => source !== null);
@@ -134,6 +134,7 @@ export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlug
       if (!addonResource(installed.manifest, 'stream')) {
         throw new Error('Esse addon só traz catálogo e ficha. Para assistir, use um arquivo, um link ou um addon com stream.');
       }
+      assertResourceId(installed, 'stream', ref.type, videoId);
       const streams = await fetchAddonStreams(base(), ref.type, videoId, fetchFn);
       const playable = streams.streams.map(playableSource).filter((source): source is PluginSource => source !== null);
       if (!playable.length) throw new Error('Nenhuma fonte em MP4, WebM, HLS ou infoHash nesse addon.');
