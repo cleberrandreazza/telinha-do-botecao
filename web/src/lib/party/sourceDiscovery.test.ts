@@ -214,9 +214,9 @@ test('consulta legendas de série usando o defaultVideoId do episódio', async (
         };
       }
       if (url.includes('/stream/')) {
-        return { ok: true, json: async () => ({ streams: [{ infoHash: 'ab'.repeat(20), title: 'S01E02' }] }) };
+        return { ok: true, json: async () => ({ streams: [{ infoHash: 'ab'.repeat(20), title: 'The.Wire.S01E02.1080p.mkv', behaviorHints: { videoHash: '0123456789abcdef', videoSize: 921910000, filename: 'The.Wire.S01E02.1080p.mkv' } }] }) };
       }
-      if (url.includes('/subtitles/tt1234567:1:2')) {
+      if (url.includes('/subtitles/series/tt1234567%3A1%3A2/') && url.includes('videoHash=0123456789abcdef') && url.includes('videoSize=921910000') && url.includes('filename=The.Wire.S01E02.1080p.mkv')) {
         return {
           ok: true,
           json: async () => ({ subtitles: [{ url: 'https://subs.test/the-wire.pt.srt', lang: 'pt' }] }),
@@ -230,5 +230,5 @@ test('consulta legendas de série usando o defaultVideoId do episódio', async (
   assert.deepEqual(result.sources[0]?.source.subtitles, [
     { url: 'https://subs.test/the-wire.pt.srt', lang: 'pt', label: 'pt' },
   ]);
-  assert.ok(requested.some((url) => url.includes('/subtitles/tt1234567:1:2')));
+  assert.ok(requested.some((url) => url.includes('/subtitles/series/tt1234567%3A1%3A2/') && url.includes('videoHash=0123456789abcdef') && url.includes('videoSize=921910000') && url.includes('filename=The.Wire.S01E02.1080p.mkv')));
 });
