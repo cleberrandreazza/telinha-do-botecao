@@ -3,6 +3,7 @@
 //! A thread da sessão fica aqui. `start` só volta quando o encoder abriu, ou com o
 //! erro. `stop` pede o fim e espera a thread sair.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
@@ -24,8 +25,15 @@ fn synthetic_qa_share(share: RoomShare) -> RoomShare {
     share
 }
 
+/// A live chegou a entrar na sala. Erro depois disso derruba a live e precisa avisar o app.
+static BOOTED: AtomicBool = AtomicBool::new(false);
+/// A pessoa (ou o app) pediu para parar: o fim não é falha.
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
 pub fn start(share: RoomShare) -> Result<(), String> {
     stop();
+    BOOTED.store(false, Ordering::SeqCst);
+    STOP_REQUESTED.store(false, Ordering::SeqCst);
     super::preview::reset_audience();
     super::preview::mark_stream_started();
     super::stats::clear_pipeline_error();
@@ -48,12 +56,18 @@ pub fn start(share: RoomShare) -> Result<(), String> {
             };
             if let Err(err) = result {
                 eprintln!("[encode-poc] transmissão nativa: {err}");
+                // Caiu sozinha, no meio da live (o boot já tinha dado certo e ninguém pediu
+                // para parar): o app precisa sair do "ao vivo".
+                if BOOTED.load(Ordering::SeqCst) && !STOP_REQUESTED.load(Ordering::SeqCst) {
+                    super::signal::emit_share_failed(&err);
+                }
             }
         })
         .map_err(|err| format!("thread da transmissão nativa: {err}"))?;
     *HOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     match rx.recv_timeout(BOOT_WAIT) {
         Ok(Ok(())) => {
+            BOOTED.store(true, Ordering::SeqCst);
             super::signal::emit_stream_running(true);
             Ok(())
         }
@@ -74,6 +88,7 @@ pub fn start(share: RoomShare) -> Result<(), String> {
 }
 
 pub fn stop() {
+    STOP_REQUESTED.store(true, Ordering::SeqCst);
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     let handle = HOST.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(handle) = handle {

@@ -331,7 +331,15 @@ fn launch(
         target_fps,
     });
     let encode_session = Arc::clone(&session);
-    let encode_thread = thread::spawn(move || encode_loop(encode_session, config, wake));
+    let encode_thread = thread::spawn(move || {
+        let result = encode_loop(encode_session, config, wake);
+        if result.is_err() {
+            // O encode morreu: a captura (e o supervisor que a reabre) para junto.
+            // Antes ela seguia viva e a sessão nunca terminava.
+            STOP.store(true, Ordering::SeqCst);
+        }
+        result
+    });
 
     let capture = match start_capture(Arc::clone(&session), target) {
         Ok(control) => control,
