@@ -79,6 +79,7 @@ export default function PartyPlayer({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [subtitleIndex, setSubtitleIndex] = useState(-1);
+  const [renderedSubtitles, setRenderedSubtitles] = useState<PartyMedia['subtitles']>(media.subtitles);
   const [hlsSubtitleTracks, setHlsSubtitleTracks] = useState<Array<{ index: number; label: string }>>([]);
   const [hlsSubtitleIndex, setHlsSubtitleIndex] = useState(-1);
   const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string; language: string }>>([]);
@@ -330,6 +331,39 @@ export default function PartyPlayer({
     };
   }, [src]);
 
+  // Addons Stremio podem devolver SRT ou URLs sem extensão. O <track> do browser exige WebVTT.
+  useEffect(() => {
+    let cancelled = false;
+    const objectUrls: string[] = [];
+    setRenderedSubtitles([]);
+    void Promise.all(media.subtitles.map(async (track) => {
+      try {
+        const response = await fetch(track.url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const body = await response.text();
+        if (/^\\uFEFF?\\s*WEBVTT(?:\\s|$)/i.test(body)) return track;
+        if (!body.includes('-->') || !body.match(/\\d{2}:\\d{2}:\\d{2}[,.]\\d{3}/)) {
+          return /\\.srt(?:$|[?#])/i.test(track.url) ? null : track;
+        }
+        const cues = body.replace(/^\\uFEFF/, '').split(/\\r?\\n/).map((line) =>
+          line.includes('-->') ? line.replace(/(\\d{2}:\\d{2}:\\d{2}),(\\d{3})/g, '$1.$2') : line,
+        ).join('\\n');
+        const blob = new Blob([`WEBVTT\\n\\n${cues}\\n`], { type: 'text/vtt;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        objectUrls.push(url);
+        return { ...track, url };
+      } catch {
+        return /\\.srt(?:$|[?#])/i.test(track.url) ? null : track;
+      }
+    })).then((tracks) => {
+      if (!cancelled) setRenderedSubtitles(tracks.filter((track): track is NonNullable<typeof track> => track !== null));
+    });
+    return () => {
+      cancelled = true;
+      for (const url of objectUrls) URL.revokeObjectURL(url);
+    };
+  }, [media.subtitles]);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -343,7 +377,7 @@ export default function PartyPlayer({
     apply();
     video.textTracks.addEventListener('addtrack', apply);
     return () => video.textTracks.removeEventListener('addtrack', apply);
-  }, [subtitleIndex, src, media.subtitles]);
+  }, [subtitleIndex, src, renderedSubtitles]);
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current);
@@ -409,7 +443,7 @@ export default function PartyPlayer({
             endedSentRef.current = false;
           }}
         >
-          {media.subtitles.map((track, index) => (
+          {renderedSubtitles.map((track, index) => (
             <track key={`${track.url}:${index}`} kind="subtitles" src={track.url} srcLang={trackLang(track.lang)} label={track.label || track.lang} />
           ))}
         </video>
@@ -502,7 +536,7 @@ export default function PartyPlayer({
             <IconButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => setSettingsOpen((open) => !open)} />
             {settingsOpen && (
               <div className="absolute bottom-12 right-0 z-30 grid min-w-56 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
-                {media.subtitles.length === 0 && hlsSubtitleTracks.length === 0 && audioTracks.length <= 1 && qualityLevels.length <= 1 && (
+                {renderedSubtitles.length === 0 && hlsSubtitleTracks.length === 0 && audioTracks.length <= 1 && qualityLevels.length <= 1 && (
                   <p className="text-caption text-on-surface-variant">Esta fonte não disponibilizou legendas, faixas de áudio ou opções adicionais de qualidade.</p>
                 )}
                 {hlsSubtitleTracks.length > 0 && (
@@ -521,7 +555,7 @@ export default function PartyPlayer({
                     </select>
                   </label>
                 )}
-                {media.subtitles.length > 0 && (
+                {renderedSubtitles.length > 0 && (
                   <label className="grid gap-1 text-caption text-on-surface-variant">Legendas
                     <select value={String(subtitleIndex)} onChange={(event) => setSubtitleIndex(Number(event.target.value))} className="rounded-lg border border-line bg-surface-container px-2 py-2 text-label text-on-surface">
                       <option value="-1">Desativadas</option>
