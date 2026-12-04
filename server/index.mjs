@@ -484,6 +484,11 @@ wss.on('connection', (ws) => {
     watchingSharerId: null,
   };
   peers.set(ws, peer);
+  // O pong do protocolo vem do navegador mesmo com a aba em segundo plano ou o app
+  // minimizado (não depende de timer do JavaScript), então conta como sinal de vida.
+  ws.on('pong', () => {
+    peer.lastSeen = Date.now();
+  });
   ws.clientType = 'web';
   console.log(`[peer] conectado: ${peerId}`);
   sendPresenceNow(ws);
@@ -1118,6 +1123,9 @@ wss.on('connection', (ws) => {
 });
 
 // ── Limpeza de peers inativos ───────────────────────────
+// A cada ciclo, quem respondeu recebe um ping de protocolo; quem ficou PEER_TTL sem
+// mensagem nem pong sai da sala. `terminate()` e não `close()`: num socket morto o
+// close fica esperando a resposta do outro lado, que nunca chega.
 setInterval(() => {
   const now = Date.now();
   for (const [ws, peer] of peers) {
@@ -1125,7 +1133,14 @@ setInterval(() => {
       console.log(`[gc] removendo peer inativo: ${peer.id}`);
       removeFromRoom(peer);
       peers.delete(ws);
-      ws.close();
+      broadcastPresenceStats();
+      ws.terminate();
+      continue;
+    }
+    try {
+      ws.ping();
+    } catch {
+      // socket já fechando: o evento 'close' faz a limpeza
     }
   }
 }, HEARTBEAT_INTERVAL);

@@ -1,5 +1,12 @@
 declare module 'node:test' {
   export function test(name: string, fn: () => void | Promise<void>): void;
+  export const mock: {
+    timers: {
+      enable(options?: { apis?: string[]; now?: number }): void;
+      tick(ms: number): void;
+      reset(): void;
+    };
+  };
 }
 
 declare module 'node:assert/strict' {

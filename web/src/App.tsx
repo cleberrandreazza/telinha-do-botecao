@@ -90,6 +90,9 @@ const CHAT_HISTORY_MAX = 200;
 
 /** Espera máxima pelo `room-joined` ao restaurar a sessão depois do F5. */
 const RECONNECT_TIMEOUT_MS = 6000;
+/** Queda no meio da sessão: tenta voltar para a sala a cada 3 s por cerca de 1 minuto. */
+const SIGNAL_DROP_RETRY_MS = 3000;
+const SIGNAL_DROP_RETRIES = 20;
 
 /** Tempo que a mensagem otimista espera pelo eco do servidor antes de falhar. */
 const CHAT_ECHO_TIMEOUT_MS = 6000;
@@ -436,6 +439,8 @@ export default function App() {
   const chatOpenRef = useRef(false);
   /** true enquanto estamos tentando restaurar a sessão após o F5. */
   const reconnectingRef = useRef(false);
+  /** Trata a queda da sinalização com a pessoa numa sala (definida mais abaixo). */
+  const signalDropRef = useRef<(dropped: SignalingClient) => void>(() => {});
   /** Sessão que estamos tentando restaurar (null quando não há restore em curso). */
   const restoreRef = useRef<RoomSession | null>(null);
   /** Sessão da reconexão — guardada mesmo depois de uma falha, para o "Tentar de novo". */
@@ -982,6 +987,7 @@ export default function App() {
     const pending = (async (): Promise<SignalingClient> => {
       const signal = new SignalingClient(getSignalingUrl());
       signal.onLatency(setSignalLatency);
+      signal.onDrop(() => signalDropRef.current(signal));
 
       // Setup WebRTC manager
       const rtc = new WebRTCManager(signal, handleNewStream, handleStreamEnd);
@@ -1936,7 +1942,7 @@ export default function App() {
   // página tentamos entrar de novo na mesma sala. O `peerId` muda — isso é
   // esperado nesta etapa. Quem compartilha precisa clicar em "Compartilhar
   // Tela" de novo (o navegador não deixa religar a captura sozinho).
-  const beginReconnect = async (session: RoomSession) => {
+  const beginReconnect = async (session: RoomSession, autoRetries = 0) => {
     const generation = ++reconnectGenRef.current;
     reconnectCancelledRef.current = false;
     restoreRef.current = session;
@@ -1982,6 +1988,7 @@ export default function App() {
           nickname: session.nickname,
           isDesktop: isTauriDesktop(),
           clientVersion: __DESKTOP_VERSION__,
+          ...(roomSecretRef.current ? { password: roomSecretRef.current } : {}),
           ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
           ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
           ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
@@ -1994,11 +2001,57 @@ export default function App() {
         reconnectTimerRef.current = null;
       }
       joinedCodeRef.current = null;
+      // Queda no meio da sessão: o servidor (ou a rede) ainda não voltou. Continua tentando.
+      if (autoRetries > 0 && generation === reconnectGenRef.current) {
+        window.setTimeout(() => {
+          if (reconnectCancelledRef.current || generation !== reconnectGenRef.current) return;
+          void beginReconnect(session, autoRetries - 1);
+        }, SIGNAL_DROP_RETRY_MS);
+        return;
+      }
       reconnectingRef.current = false;
       setReconnectState('failed');
       setReconnectCanRetry(true);
       setReconnectError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
     }
+  };
+
+  /**
+   * A sinalização caiu com a pessoa numa sala. Para o servidor ela já saiu (ou vai sair):
+   * os outros deixam de vê-la e um pedido de live não acha mais o peer antigo. Em vez de
+   * deixar a tela fingindo que está tudo certo, encerra as conexões, a transmissão e a
+   * watch party, e entra de novo na mesma sala pelo mesmo caminho do F5.
+   */
+  signalDropRef.current = (dropped: SignalingClient) => {
+    if (dropped !== signalRef.current || reconnectingRef.current) return;
+    const code = joinedCodeRef.current ?? roomCodeRef.current;
+    if (!code) return;
+    const wasSharing = isSharingRef.current;
+    if (nativeActiveRef.current) {
+      nativeActiveRef.current = false;
+      void invoke('stop_native_transmission').catch(() => {});
+    }
+    setShareNotice(null);
+    setShareReason(null);
+    rtcRef.current?.stopScreenShare();
+    setLocalStream(null);
+    setIsSharing(false);
+    setAudioNotice(null);
+    requestedSharersRef.current.clear();
+    unwatchedRef.current.clear();
+    signalEpochRef.current += 1;
+    const rtc = rtcRef.current;
+    signalRef.current = null;
+    rtcRef.current = null;
+    connectPromiseRef.current = null;
+    joinedCodeRef.current = null;
+    rtc?.destroy();
+    destroyParty();
+    dropped.disconnect();
+    void beginReconnect(
+      { code, nickname: nickRef.current || nickname, wasSharing, savedAt: Date.now() },
+      SIGNAL_DROP_RETRIES,
+    );
   };
 
   useEffect(() => {

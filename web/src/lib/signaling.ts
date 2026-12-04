@@ -1,9 +1,22 @@
 import type { ClientMessage, ServerMessage } from './types';
-import { isTauriDesktop } from './utils';
-import { PING_WINDOW, smoothPing } from './connectionQuality';
+import { isTauriDesktop } from './utils.ts';
+import { PING_WINDOW, smoothPing } from './connectionQuality.ts';
 
 /** Intervalo do heartbeat; também é a cadência da medição de ping. */
 const HEARTBEAT_MS = 5_000;
+/**
+ * Um heartbeat sem nenhuma resposta do servidor por este tempo = conexão morta.
+ * Wi-Fi que troca, PC que suspende ou proxy que derruba deixam o WebSocket "aberto"
+ * para o navegador sem trafegar nada; sem esta checagem o `onclose` pode levar minutos.
+ * Conta a partir do envio (não do último recebido): com a aba em segundo plano o
+ * navegador atrasa o timer, e um intervalo longo sem enviar não é queda.
+ */
+export const STALE_AFTER_MS = 15_000;
+
+/** Verdadeiro quando há heartbeat pendente há mais tempo que o limite. */
+export function signalingIsStale(awaitingSince: number | null, now: number, limitMs = STALE_AFTER_MS): boolean {
+  return awaitingSince !== null && now - awaitingSince > limitMs;
+}
 
 type MessageHandler = (msg: ServerMessage) => void;
 
@@ -12,6 +25,7 @@ export class SignalingClient {
   private url: string;
   private handlers = new Set<MessageHandler>();
   private statusHandlers = new Set<(connected: boolean) => void>();
+  private dropHandlers = new Set<() => void>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect = false;
@@ -19,6 +33,15 @@ export class SignalingClient {
   private latencyHandlers = new Set<(ms: number | null) => void>();
   private latencySamples: number[] = [];
   private heartbeatSentAt: number | null = null;
+  /** Desde quando há heartbeat sem nenhuma mensagem de volta. null quando o servidor respondeu. */
+  private awaitingSince: number | null = null;
+  private readonly onOnline = () => {
+    if (!this._connected && this.shouldReconnect) this.reconnectNow();
+  };
+  private readonly onVisible = () => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (this._connected && signalingIsStale(this.awaitingSince, Date.now())) this.dropStale();
+  };
   private _latencyMs: number | null = null;
   private discordFollowToken: string | null = null;
   private pendingConnect: { resolve: () => void; reject: (err: Error) => void } | null = null;
@@ -61,6 +84,8 @@ export class SignalingClient {
       this.ws.onopen = () => {
         this._connected = true;
         this.shouldReconnect = true;
+        this.awaitingSince = null;
+        this.watchNetwork(true);
         this.startHeartbeat();
         this.send(this.helloMessage());
         this.sendDiscordFollow();
@@ -71,6 +96,8 @@ export class SignalingClient {
 
       this.ws.onmessage = (event) => {
         try {
+          // Qualquer mensagem prova que o socket está vivo.
+          this.awaitingSince = null;
           const msg: ServerMessage = JSON.parse(event.data);
           if (msg.type === 'heartbeat-ack') this.recordHeartbeatAck();
           for (const handler of this.handlers) {
@@ -82,13 +109,7 @@ export class SignalingClient {
       };
 
       this.ws.onclose = () => {
-        this._connected = false;
-        this.stopHeartbeat();
-        this.resetLatency();
-        this.emitStatus(false);
-        if (this.shouldReconnect) {
-          this.scheduleReconnect();
-        }
+        this.handleClosed();
       };
 
       this.ws.onerror = () => {
@@ -102,6 +123,7 @@ export class SignalingClient {
 
   disconnect() {
     this.shouldReconnect = false;
+    this.watchNetwork(false);
     this.stopHeartbeat();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -140,6 +162,12 @@ export class SignalingClient {
     return () => this.statusHandlers.delete(handler);
   }
 
+  /** O socket caiu sozinho (não foi `disconnect()`). Quem estava numa sala precisa entrar de novo. */
+  onDrop(handler: () => void): () => void {
+    this.dropHandlers.add(handler);
+    return () => this.dropHandlers.delete(handler);
+  }
+
   private emitStatus(connected: boolean) {
     for (const handler of this.statusHandlers) handler(connected);
   }
@@ -169,7 +197,12 @@ export class SignalingClient {
     this.stopHeartbeat();
     // Cada heartbeat também mede o RTT (o servidor responde com heartbeat-ack).
     const beat = () => {
+      if (signalingIsStale(this.awaitingSince, Date.now())) {
+        this.dropStale();
+        return;
+      }
       this.heartbeatSentAt = performance.now();
+      if (this.awaitingSince === null) this.awaitingSince = Date.now();
       this.send({ type: 'heartbeat' });
     };
     beat();
@@ -202,6 +235,54 @@ export class SignalingClient {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+  }
+
+  private handleClosed() {
+    const wasConnected = this._connected;
+    this._connected = false;
+    this.awaitingSince = null;
+    this.stopHeartbeat();
+    this.resetLatency();
+    this.emitStatus(false);
+    if (wasConnected && this.shouldReconnect) {
+      for (const handler of this.dropHandlers) handler();
+    }
+    if (this.shouldReconnect) {
+      this.scheduleReconnect();
+    }
+  }
+
+  /** O socket parou de responder: solta ele sem esperar o `onclose` do navegador. */
+  private dropStale() {
+    const socket = this.ws;
+    if (!socket) return;
+    this.ws = null;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try { socket.close(); } catch { /* já fechado */ }
+    this.handleClosed();
+  }
+
+  private reconnectNow() {
+    if (this.ws?.readyState === WebSocket.CONNECTING) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.connect().catch(() => {
+      if (this.shouldReconnect) this.scheduleReconnect();
+    });
+  }
+
+  private watchNetwork(on: boolean) {
+    if (typeof window === 'undefined') return;
+    window.removeEventListener('online', this.onOnline);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisible);
+    if (!on) return;
+    window.addEventListener('online', this.onOnline);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisible);
   }
 
   private scheduleReconnect() {
