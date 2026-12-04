@@ -210,16 +210,19 @@ export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlug
 
   async function withAddonSubtitles(type: string, id: string, sources: PluginSource[], fetchFn: FetchLike): Promise<PluginSource[]> {
     if (!addonResource(installed.manifest, 'subtitles')) return sources;
-    try {
-      const body = await fetchAddonSubtitles(base(), type, id, fetchFn);
-      const extra = vttSubtitles(body.subtitles);
-      if (!extra.length) return sources;
-      return sources.map((source) => ({
-        ...source,
-        subtitles: [...(source.subtitles ?? []), ...extra].slice(0, 8),
-      }));
-    } catch {
-      return sources;
-    }
+    return Promise.all(sources.map(async (source) => {
+      try {
+        const body = await fetchAddonSubtitles(base(), type, source.subtitleVideoId || id, fetchFn, {
+          videoHash: source.videoHash,
+          videoSize: source.videoSize,
+          filename: source.filename || source.label,
+        });
+        const extra = vttSubtitles(body.subtitles);
+        if (!extra.length) return source;
+        return { ...source, subtitles: [...(source.subtitles ?? []), ...extra].slice(0, 8) };
+      } catch {
+        return source;
+      }
+    }));
   };
 }
