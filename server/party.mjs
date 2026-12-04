@@ -10,6 +10,7 @@ export const PARTY_MAX_FILE_BYTES = 64 * 1024 * 1024 * 1024;
 export const PARTY_MIN_PIECE = 64 * 1024;
 export const PARTY_MAX_PIECE = 8 * 1024 * 1024;
 export const PARTY_MAX_POSITION = 24 * 60 * 60;
+export const PARTY_PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 /** Intervalo mínimo entre comandos do mesmo peer (anti-flood). */
 export const PARTY_MIN_CONTROL_GAP_MS = 60;
 
@@ -103,6 +104,11 @@ function sanitizeSubtitles(raw) {
   return out;
 }
 
+export function clampPlaybackRate(value) {
+  const rate = Number(value);
+  return PARTY_PLAYBACK_RATES.includes(rate) ? rate : 1;
+}
+
 export function clampPosition(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return 0;
@@ -116,6 +122,7 @@ export function createParty({ partyId, source, byId, byName, now }) {
     seq: 1,
     source,
     playing: true,
+    playbackRate: 1,
     position: 0,
     serverTs: now,
     byId,
@@ -136,6 +143,7 @@ export function applyControl(party, msg, { byId, byName, now }) {
     ...party,
     seq: party.seq + 1,
     playing: msg.playing,
+    playbackRate: clampPlaybackRate(msg.playbackRate ?? party.playbackRate ?? 1),
     position: clampPosition(msg.position),
     serverTs: now,
     byId,
@@ -232,6 +240,7 @@ export function playPartyQueueItem(party, msg, { byId, byName, now }) {
     seq: party.seq + 1,
     source: item.source,
     playing: true,
+    playbackRate: 1,
     position: 0,
     serverTs: now,
     byId,
