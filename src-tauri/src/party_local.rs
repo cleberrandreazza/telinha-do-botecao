@@ -325,6 +325,29 @@ fn fetch_range(url: &str, allow_local: bool, start: u64, end: u64) -> Result<(Ve
     Ok((body, total))
 }
 
+fn subtitle_as_vtt(body: &[u8]) -> Option<Vec<u8>> {
+    let text = String::from_utf8_lossy(body).trim_start_matches('\u{feff}').to_string();
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("WEBVTT") {
+        return Some(text.into_bytes());
+    }
+    // SRT usa vírgula nos milissegundos; WebVTT exige ponto.
+    if !trimmed.contains("-->") || !trimmed.contains(',') {
+        return None;
+    }
+    let mut out = String::from("WEBVTT\\n\\n");
+    for line in text.lines() {
+        let line = if line.contains("-->") {
+            line.replace(',', ".")
+        } else {
+            line.to_string()
+        };
+        out.push_str(&line);
+        out.push('\\n');
+    }
+    Some(out.into_bytes())
+}
+
 fn save_subtitle(dir: &Path, token: &str, index: usize, url: &str, allow_local: bool) -> Option<PathBuf> {
     let response = send_checked(url, allow_local, FetchMethod::Get, None).ok()?;
     if !response.status().is_success() {
@@ -332,10 +355,7 @@ fn save_subtitle(dir: &Path, token: &str, index: usize, url: &str, allow_local: 
     }
     let mut body = Vec::new();
     response.take(SUBTITLE_LIMIT as u64).read_to_end(&mut body).ok()?;
-    let head = String::from_utf8_lossy(&body[..body.len().min(240)]);
-    if !head.contains("WEBVTT") {
-        return None;
-    }
+    let body = subtitle_as_vtt(&body)?;
     let path = dir.join(format!("{token}-{index}.vtt"));
     fs::write(&path, &body).ok()?;
     Some(path)
@@ -912,6 +932,33 @@ pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), S
 }
 
 #[cfg(test)]
+mod subtitle_format_tests {
+    use super::subtitle_as_vtt;
+
+    #[test]
+    fn converts_srt_subtitles_to_webvtt() {
+        let srt = b"1\\r\\n00:00:01,200 --> 00:00:03,400\\r\\nHello\\r\\n";
+        let converted = subtitle_as_vtt(srt).expect("valid SRT");
+        let converted = String::from_utf8(converted).expect("UTF-8");
+        assert!(converted.starts_with("WEBVTT\\n\\n"));
+        assert!(converted.contains("00:00:01.200 --> 00:00:03.400"));
+        assert!(converted.contains("Hello"));
+    }
+
+    #[test]
+    fn keeps_webvtt_subtitles_unchanged() {
+        let vtt = b"WEBVTT\\n\\n00:00:01.000 --> 00:00:03.000\\nHello\\n";
+        assert_eq!(subtitle_as_vtt(vtt).as_deref(), Some(vtt.as_slice()));
+    }
+
+    #[test]
+    fn rejects_unknown_subtitle_formats() {
+        assert!(subtitle_as_vtt(b"<html>not a subtitle</html>").is_none());
+    }
+
+    }
+
+
 mod tests {
     use super::*;
     use std::io::{Read, Write};
