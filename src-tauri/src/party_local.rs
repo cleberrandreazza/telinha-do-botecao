@@ -598,7 +598,8 @@ fn write_torrent_media(
             .map_err(|err| format!("posicionar stream torrent: {err}"))?;
         let length = (end - start + 1) as usize;
         let mut bytes = vec![0u8; length];
-        stream.read_exact(&mut bytes).await
+        tokio::time::timeout(Duration::from_secs(90), stream.read_exact(&mut bytes)).await
+            .map_err(|_| "tempo esgotado aguardando os pedaços solicitados; verifique se há peers disponíveis".to_string())?
             .map_err(|err| format!("aguardar pedaços do torrent: {err}"))?;
         Ok((total, start, end, bytes))
     });
@@ -733,7 +734,8 @@ pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, req
             .map_err(|err| format!("adicionar torrent: {err}"))?
             .into_handle()
             .ok_or_else(|| "o motor BitTorrent não retornou um torrent ativo".to_string())?;
-        handle.wait_until_initialized().await
+        tokio::time::timeout(Duration::from_secs(90), handle.wait_until_initialized()).await
+            .map_err(|_| "tempo esgotado aguardando metadados e peers do torrent".to_string())?
             .map_err(|err| format!("aguardar metadados do torrent: {err}"))?;
         let mime = handle.with_metadata(|metadata| {
             let extension = metadata.file_infos.get(file_idx as usize)
