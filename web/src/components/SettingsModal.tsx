@@ -35,6 +35,8 @@ export interface BotecaoSettings {
   soundVolumes: SoundVolumes;
   /** Não publica código nem botão de entrada no Discord. */
   hideDiscordActivity: boolean;
+  /** Modo seguir o Discord: o app fica na sala do canal de voz em que estou. */
+  discordFollow: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
   nativeStream: boolean;
 }
@@ -48,6 +50,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   eventSounds: true,
   soundVolumes: DEFAULT_SOUND_VOLUMES,
   hideDiscordActivity: false,
+  discordFollow: false,
   nativeStream: false,
 };
 
@@ -97,6 +100,7 @@ export function loadSettings(): BotecaoSettings {
         shareAudio?: unknown;
         eventSounds?: unknown;
         hideDiscordActivity?: unknown;
+        discordFollow?: unknown;
         nativeStream?: unknown;
         fps?: unknown;
       };
@@ -113,6 +117,7 @@ export function loadSettings(): BotecaoSettings {
         eventSounds: resolveEventSounds(parsed.eventSounds),
         soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
         hideDiscordActivity: parsed.hideDiscordActivity === true,
+        discordFollow: parsed.discordFollow === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
       return normalizeSettingsForSave(loaded, desktop);
@@ -570,6 +575,24 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
                 {section === 'integrations' && (
                   <>
                     <DiscordAccountSection />
+                    <div data-setting="discord-follow" className="rounded-xl">
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+                        <div className="flex flex-col gap-0.5 pr-3">
+                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Seguir o Discord</span>
+                          <span className="text-caption pt-0.5 text-on-surface-variant">Com o modo ligado, o app fica sempre na sala do canal de voz do Discord em que você está: entra, troca e sai junto com você. Só vale com o Discord conectado. Quem sai da sala de propósito não é puxado de volta até mudar de canal.</span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={settings.discordFollow}
+                          aria-label="Seguir o Discord"
+                          onClick={() => update('discordFollow', !settings.discordFollow)}
+                          className={switchClass(settings.discordFollow)}
+                        >
+                          <span className={switchKnob(settings.discordFollow)} />
+                        </button>
+                      </div>
+                    </div>
             {desktop && discordAdminRestart && <DiscordAdminNotice />}
             <div data-setting="discord-hide" className="empty:hidden rounded-xl">
             {desktop && showDiscordHide && (

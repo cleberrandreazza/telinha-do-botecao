@@ -145,7 +145,7 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, discordFollowUserId: string|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
  * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
  */
@@ -476,6 +476,7 @@ wss.on('connection', (ws) => {
     lastChatAt: 0,
     discordUserId: null,
     discordVoiceChannelId: null,
+    discordFollowUserId: null,
     micMuted: true,
     deafened: false,
     camOn: false,
@@ -502,6 +503,21 @@ wss.on('connection', (ws) => {
       case 'hello': {
         applyClientType(ws, peer, msg);
         rejectIfUpdateRequired(ws, msg);
+        break;
+      }
+
+      // ── Modo seguir o Discord: a sala acompanha o canal de voz de quem ligou o modo ──
+      case 'discord-follow': {
+        const token = typeof msg.discordSession === 'string' ? msg.discordSession : '';
+        if (!msg.enabled || !token || !discordStore) {
+          peer.discordFollowUserId = null;
+          break;
+        }
+        if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) break;
+        const session = await discordStore.getWebSession(token).catch(() => null);
+        peer.discordFollowUserId = session?.discordUserId ?? null;
+        // Estado atual na hora: cobre ligar o modo, reconectar e voltar de outra sala.
+        if (peer.discordFollowUserId) await pushFollowState(peer);
         break;
       }
 
@@ -1121,6 +1137,21 @@ httpServer.listen(PORT, () => {
   console.log(`  ➜ Health check: http://localhost:${PORT}/health\n`);
 });
 
+/** Diz ao app em que sala do Discord ele deve estar agora (`null` = fora de canal de voz). */
+async function pushFollowState(peer) {
+  try {
+    const voice = discordBot?.getUserVoice(peer.discordFollowUserId);
+    if (!voice) {
+      send(peer.ws, { type: 'discord-follow-room', code: null });
+      return;
+    }
+    const { room } = await discordBot.ensureRoomForChannel(voice.guildId, voice.channelId);
+    send(peer.ws, { type: 'discord-follow-room', code: room.code });
+  } catch (error) {
+    console.warn('[discord] seguir canal falhou:', error?.message);
+  }
+}
+
 async function initializeDiscordIntegration() {
   if (!process.env.DATABASE_URL) {
     console.warn('[discord] integração OAuth desativada: DATABASE_URL não configurada');
@@ -1135,6 +1166,7 @@ async function initializeDiscordIntegration() {
       store: discordStore,
       holdEmptyRoom: holdEmptyDiscordRoom,
       onVoiceMembership: (discordUserId, membership) => {
+        const kicked = new Set();
         for (const peer of peers.values()) {
           if (peer.discordUserId !== discordUserId || !peer.roomCode) continue;
           const room = rooms.get(peer.roomCode);
@@ -1142,8 +1174,18 @@ async function initializeDiscordIntegration() {
             const roomCode = peer.roomCode;
             console.log(`[discord] ${peer.nickname} saiu do canal de voz; encerrando a sala ${roomCode}`);
             removeFromRoom(peer);
-            send(peer.ws, { type: 'error', message: 'Você saiu ou mudou de canal de voz. A conexão com esta sala foi encerrada.' });
+            kicked.add(peer.id);
+            if (peer.discordFollowUserId) {
+              // Quem segue o Discord só sai da sala; ao reconectar o app recebe a sala do canal novo.
+              send(peer.ws, { type: 'left-room' });
+            } else {
+              send(peer.ws, { type: 'error', message: 'Você saiu ou mudou de canal de voz. A conexão com esta sala foi encerrada.' });
+            }
           }
+        }
+        for (const peer of peers.values()) {
+          if (peer.discordFollowUserId !== discordUserId || kicked.has(peer.id)) continue;
+          void pushFollowState(peer);
         }
       },
     });

@@ -57,3 +57,12 @@ test('normaliza apenas origens HTTPS', () => {
   assert.equal(normalizeWebOrigin('https://example.com/'), 'https://example.com');
   assert.equal(normalizeWebOrigin('http://example.com'), 'https://telinha-do-botecao.vercel.app');
 });
+
+import { discordPasteUrl } from './discord-rooms.mjs';
+test('link para colar usa o formato ?sala= com source=discord', () => {
+  assert.equal(
+    discordPasteUrl({ origin: 'https://telinha-do-botecao.vercel.app/', code: 'ABC234' }),
+    'https://telinha-do-botecao.vercel.app/?sala=ABC234&source=discord',
+  );
+  assert.equal(discordPasteUrl({ origin: 'http://x', code: 'ABC234' }), 'https://telinha-do-botecao.vercel.app/?sala=ABC234&source=discord');
+});

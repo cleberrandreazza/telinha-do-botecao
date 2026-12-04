@@ -65,3 +65,9 @@ test('colar link, atalho do app ou código solto devolve o código', () => {
   assert.equal(codeFromPastedText('k7p-2mx'), 'K7P2MX');
   assert.equal(codeFromPastedText('oi tudo bem'), null);
 });
+
+test('o link que o /telinha devolve é aceito no campo de código, mesmo no meio de uma mensagem', () => {
+  const link = 'https://telinha-do-botecao.vercel.app/?sala=ABC234&source=discord';
+  assert.equal(codeFromPastedText(link), 'ABC234');
+  assert.equal(codeFromPastedText(`Entra aí: ${link} valeu`), 'ABC234');
+});

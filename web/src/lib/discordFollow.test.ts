@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { discordFollowSubscription, shouldFollowJoin } from './discordFollow.ts';
+
+const TOKEN = 'a'.repeat(43);
+const base = { code: 'ABC234', inRoom: false, currentCode: '', suppressedCode: null };
+
+test('inscrição exige o modo ligado e uma sessão válida', () => {
+  assert.equal(discordFollowSubscription(false, TOKEN), null);
+  assert.equal(discordFollowSubscription(true, ''), null);
+  assert.equal(discordFollowSubscription(true, TOKEN), TOKEN);
+});
+
+test('fora de sala entra na sala do canal', () => {
+  assert.equal(shouldFollowJoin(base), true);
+});
+
+test('em outra sala troca para a do canal', () => {
+  assert.equal(shouldFollowJoin({ ...base, inRoom: true, currentCode: 'ZZZ222' }), true);
+});
+
+test('já na sala do canal não entra de novo', () => {
+  assert.equal(shouldFollowJoin({ ...base, inRoom: true, currentCode: 'ABC234' }), false);
+});
+
+test('quem saiu da sala de propósito não volta sozinho', () => {
+  assert.equal(shouldFollowJoin({ ...base, suppressedCode: 'ABC234' }), false);
+  assert.equal(shouldFollowJoin({ ...base, suppressedCode: 'OUTRA2' }), true);
+});
+
+test('sem canal de voz ou com código inválido não entra', () => {
+  assert.equal(shouldFollowJoin({ ...base, code: null }), false);
+  assert.equal(shouldFollowJoin({ ...base, code: 'abc' }), false);
+});

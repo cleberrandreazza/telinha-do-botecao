@@ -102,3 +102,8 @@ export function restoreVoiceRoom(rooms, code, voiceChannelId, guildId) {
   rooms.set(code, room);
   return room;
 }
+
+/** Link para colar no app (campo "Código ou link da sala") ou abrir no navegador. Mesmo formato que o app já entende. */
+export function discordPasteUrl({ origin, code }) {
+  return `${normalizeWebOrigin(origin)}/?sala=${encodeURIComponent(code)}&source=discord`;
+}

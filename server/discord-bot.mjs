@@ -1,4 +1,4 @@
-import { discordEntryUrls, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRoom } from './discord-rooms.mjs';
+import { discordEntryUrls, discordPasteUrl, ensureVoiceRoom, normalizeHttpsOrigin, restoreVoiceRoom } from './discord-rooms.mjs';
 
 export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMembership }) {
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
@@ -28,6 +28,16 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
     onVoiceMembership?.(memberId, channelId ? { guildId, channelId } : null);
   }
 
+  /** Sala vinculada ao canal de voz: restaura a salva, cria se faltar e grava o vínculo. */
+  async function ensureRoomForChannel(guildId, voiceChannelId) {
+    const persistedCode = await store.getVoiceRoom(guildId, voiceChannelId);
+    const restored = persistedCode ? restoreVoiceRoom(rooms, persistedCode, voiceChannelId, guildId) : null;
+    const ensured = restored ? { room: restored, created: false } : ensureVoiceRoom(rooms, voiceChannelId, guildId);
+    if (ensured.created) holdEmptyRoom?.(ensured.room);
+    await store.saveVoiceRoom(guildId, voiceChannelId, ensured.room.code);
+    return ensured;
+  }
+
   client.on('voiceStateUpdate', (oldState, newState) => {
     const memberId = newState.id || oldState.id;
     const guildId = newState.guild?.id || oldState.guild?.id;
@@ -47,12 +57,7 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
       }
 
       updateMember(interaction.user.id, interaction.guildId, voiceChannelId);
-      const persistedCode = await store.getVoiceRoom(interaction.guildId, voiceChannelId);
-      const restored = persistedCode ? restoreVoiceRoom(rooms, persistedCode, voiceChannelId, interaction.guildId) : null;
-      const ensured = restored ? { room: restored, created: false } : ensureVoiceRoom(rooms, voiceChannelId, interaction.guildId);
-      const { room, created } = ensured;
-      if (created) holdEmptyRoom?.(room);
-      await store.saveVoiceRoom(interaction.guildId, voiceChannelId, room.code);
+      const { room, created } = await ensureRoomForChannel(interaction.guildId, voiceChannelId);
 
       const redirectFromCallback = normalizeHttpsOrigin(process.env.DISCORD_REDIRECT_URI);
       const links = discordEntryUrls({
@@ -67,9 +72,8 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
         new ButtonBuilder().setLabel('Abrir aplicativo').setStyle(ButtonStyle.Link).setURL(desktopUrl),
       );
       await interaction.reply({
-        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Compartilhe este link com quem está na call. Cada pessoa autoriza o Discord uma vez; a entrada só funciona enquanto estiver neste canal. ${created ? '' : 'Reutilizando a sala existente.'}`,
+        content: `Sala vinculada ao canal **${interaction.guild.channels.cache.get(voiceChannelId)?.name || 'voz'}**. Quem usa o modo "Seguir o Discord" entra sozinho. Para os demais, cole este link no campo "Código ou link da sala" do app ou do site, ou abra no navegador:\n${discordPasteUrl({ origin: process.env.PUBLIC_WEB_URL, code: room.code })}\nSe a sala tiver senha, ela é pedida antes de entrar. A entrada só funciona enquanto você estiver neste canal de voz. ${created ? '' : 'Reutilizando a sala existente.'}`,
         components: [row],
-        ephemeral: true,
       });
     } catch (error) {
       console.error('[discord] comando /telinha falhou:', error.message);
@@ -89,6 +93,11 @@ export async function startDiscordBot({ rooms, holdEmptyRoom, store, onVoiceMemb
   }
 
   return {
+    ensureRoomForChannel,
+    /** Canal de voz atual da pessoa segundo o gateway, ou null. */
+    getUserVoice(discordUserId) {
+      return voiceMembers.get(discordUserId) || null;
+    },
     getVoiceMembership(discordUserId, roomCode) {
       const room = rooms.get(roomCode);
       const membership = voiceMembers.get(discordUserId);

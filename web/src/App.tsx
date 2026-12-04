@@ -33,6 +33,7 @@ import { triggerBlobDownload } from './lib/chatFileProtocol';
 import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled } from './lib/sounds';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
+import { discordFollowSubscription, shouldFollowJoin } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setHideDiscordActivity, setNativeStream, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
 import { startLocalStreamPreview } from './lib/streamPreview';
@@ -269,6 +270,8 @@ export default function App() {
   // ── Estado da sala ──
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
+  const [discordFollow, setDiscordFollow] = useState(() => loadSettings().discordFollow);
+  const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
   const [nativeStream, setNativeStreamOn] = useState(() => loadSettings().nativeStream);
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({
@@ -277,6 +280,9 @@ export default function App() {
     isElevated: false,
   });
   const [linkedCode, setLinkedCode] = useState<string | null>(null);
+  /** Sala que pediu senha numa entrada por link ou pelo modo Seguir: o Home mostra o campo de senha. */
+  const [passwordCode, setPasswordCode] = useState<string | null>(null);
+  const autoJoinCodeRef = useRef<string | null>(null);
   const [myPeerId, setMyPeerId] = useState('');
   const [commsRevision, setCommsRevision] = useState(0);
   const [nickname, setNickname] = useState('');
@@ -408,6 +414,10 @@ export default function App() {
   const connectHomeRef = useRef<() => void>(() => {});
   /** Código da sala para o qual o join-room já foi enviado (evita entrar 2x). */
   const joinedCodeRef = useRef<string | null>(null);
+  const screenRef = useRef<AppScreen>('home');
+  const followedCodeRef = useRef<string | null>(null);
+  const followSuppressedRef = useRef<string | null>(null);
+  const roomCodeRef = useRef('');
   const endRoomRef = useRef<(message: string) => void>(() => {});
   /** Senha desta entrada: a sala conta como privada mesmo antes do servidor confirmar. */
   const pendingSecretRef = useRef(false);
@@ -884,6 +894,25 @@ export default function App() {
         break;
       }
 
+      case 'discord-follow-room': {
+        // O canal de voz mudou (ou o modo acabou de ligar): a sala acompanha. Sair do canal já tira o app
+        // da sala pelo servidor; aqui só entra. A saída manual vale até o canal mudar.
+        if (followSuppressedRef.current && followSuppressedRef.current !== msg.code) followSuppressedRef.current = null;
+        if (shouldFollowJoin({
+          code: msg.code,
+          inRoom: screenRef.current === 'room',
+          currentCode: roomCodeRef.current,
+          suppressedCode: followSuppressedRef.current,
+        }) && msg.code) {
+          followedCodeRef.current = msg.code;
+          discordSessionRef.current = readDiscordSessionToken();
+          joinLinkRef.current(msg.code, null, null);
+        } else if (!msg.code) {
+          followedCodeRef.current = null;
+        }
+        break;
+      }
+
       case 'presence-stats':
         if (Number.isFinite(msg.total) && Number.isFinite(msg.web) && Number.isFinite(msg.desktop)) {
           setOnlineNow({ total: msg.total, web: msg.web, desktop: msg.desktop });
@@ -921,6 +950,11 @@ export default function App() {
         if (joinedCodeRef.current) {
           endRoomRef.current(msg.message);
           break;
+        }
+        if (/senha/i.test(msg.message) && autoJoinCodeRef.current) {
+          // O link nunca pula a senha: o Home passa a pedi-la para esta sala.
+          setLinkedCode(autoJoinCodeRef.current);
+          setPasswordCode(autoJoinCodeRef.current);
         }
         setError(msg.message);
         setConnecting(false);
@@ -1102,6 +1136,7 @@ export default function App() {
     nickRef.current = nick;
     setNickname(nick);
     setNativeStreamOn(settings.nativeStream);
+    setDiscordFollow(settings.discordFollow);
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -1257,6 +1292,8 @@ export default function App() {
   };
 
   const handleLeaveRoom = () => {
+    // Saída manual de uma sala seguida: o modo não puxa de volta até o canal de voz mudar.
+    if (followedCodeRef.current && followedCodeRef.current === roomCodeRef.current) followSuppressedRef.current = followedCodeRef.current;
     if (nativeActiveRef.current) {
       nativeActiveRef.current = false;
       rtcRef.current?.setNativeHost(false);
@@ -2125,6 +2162,30 @@ export default function App() {
     return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
   }, []);
 
+  screenRef.current = screen;
+  roomCodeRef.current = roomCode;
+
+  // Modo seguir o Discord: inscreve no servidor (reaplicado a cada reconexão) e recebe a sala do canal.
+  useEffect(() => {
+    const onAccount = () => setDiscordFollowRev((value) => value + 1);
+    window.addEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
+    return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
+  }, []);
+  useEffect(() => {
+    const token = discordFollowSubscription(discordFollow, readDiscordSessionToken());
+    signalRef.current?.setDiscordFollow(token);
+    if (!token) {
+      followedCodeRef.current = null;
+      followSuppressedRef.current = null;
+    }
+    // Sair da sala abre outro socket: este laço reaplica a inscrição nele.
+    const timer = window.setInterval(() => {
+      const current = signalRef.current;
+      if (current?.connected) current.setDiscordFollow(discordFollowSubscription(discordFollow, readDiscordSessionToken()));
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [discordFollow, discordFollowRev, screen]);
+
   const joinLinkRef = useRef<(code: string, ticket?: string | null, discordCode?: string | null) => void>(() => {});
   const lastDesktopJoin = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   joinLinkRef.current = (code: string, ticket?: string | null, discordCode?: string | null) => {
@@ -2170,6 +2231,7 @@ export default function App() {
           return;
         }
       }
+      autoJoinCodeRef.current = code;
       void handleJoinRoom(code, nick, undefined, ticket);
     };
     void join();
@@ -2448,6 +2510,7 @@ export default function App() {
           error={error}
           connecting={connecting}
           initialCode={linkedCode ?? undefined}
+          passwordCode={passwordCode ?? undefined}
           onlineNow={onlineNow}
         />
       )}
