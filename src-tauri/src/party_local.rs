@@ -918,7 +918,7 @@ mod tests {
     use std::net::TcpStream;
 
     #[test]
-    fn info_hash_bitTorrent_valida_e_normaliza() {
+    fn info_hash_bit_torrent_valida_e_normaliza() {
         assert_eq!(info_hash(&"AB".repeat(20)), Some("ab".repeat(20)));
         assert_eq!(info_hash("0123456789abcdef"), None);
         assert_eq!(info_hash(&"g0".repeat(20)), None);
