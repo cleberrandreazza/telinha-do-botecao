@@ -735,7 +735,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, req
             .into_handle()
             .ok_or_else(|| "o motor BitTorrent não retornou um torrent ativo".to_string())?;
         tokio::time::timeout(Duration::from_secs(90), handle.wait_until_initialized()).await
-            .map_err(|_| "tempo esgotado aguardando metadados e peers do torrent".to_string())?
+            .map_err(|_| "tempo esgotado aguardando os metadados do torrent".to_string())?
             .map_err(|err| format!("aguardar metadados do torrent: {err}"))?;
         let mime = handle.with_metadata(|metadata| {
             let extension = metadata.file_infos.get(file_idx as usize)
