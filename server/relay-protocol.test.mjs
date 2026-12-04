@@ -100,6 +100,7 @@ test('plano de rota só liga a divisão par/ímpar com dois nós', () => {
   assert.equal(relayPurpose('relay-fanout'), 'relay-fanout');
   assert.equal(relayPurpose('room-comms'), 'room-comms');
   assert.equal(relayPurpose('native-relay'), 'native-relay');
+  assert.equal(relayPurpose('party-swarm'), 'party-swarm');
   assert.equal(relayPurpose('stream'), null);
   assert.deepEqual(
     summarizePlan({

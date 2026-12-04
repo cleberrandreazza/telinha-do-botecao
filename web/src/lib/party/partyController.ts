@@ -1,0 +1,691 @@
+import type { SignalingClient } from '../signaling';
+import type { ServerMessage } from '../types';
+import { isTauriDesktop } from '../utils';
+import { estimateServerOffset } from './partyClock';
+import { partyLocalClear, partyLocalStart, partyLocalStop } from './partyLocal';
+import { presentSubtitles } from './subtitleLabels';
+import { isConsciousLocalUrl, planStreamOpen, vetPlaybackUrl } from './playbackSource';
+import type { PluginSource } from './plugins';
+import {
+  EMPTY_PARTY_MEDIA,
+  EMPTY_PARTY_SNAPSHOT,
+  type PartyMedia,
+  type PartySnapshot,
+  type PartySource,
+  type PartyState,
+  type PartySubtitle,
+} from './partyTypes';
+import { PartySwarm } from './partySwarm';
+import { buildManifest, manifestDigest, type PartyManifest } from './manifest';
+import { PARTY_PIECE_BYTES } from './swarmProtocol';
+import { isYouTubeUrl, parseYouTubeVideoId, youtubePartySource } from './youtube';
+
+type FileSource = Extract<PartySource, { kind: 'file' }>;
+type StreamSource = Extract<PartySource, { kind: 'stream' }>;
+
+interface PendingHost {
+  file: File;
+  manifest: PartyManifest;
+  source: FileSource;
+}
+
+/** Quem fala com o servidor (estado compartilhado) e com o swarm (arquivo). */
+export class PartyController {
+  private readonly signal: SignalingClient;
+  private readonly getMyPeerId: () => string;
+  private readonly swarm: PartySwarm;
+  private readonly listeners = new Set<() => void>();
+  private readonly unsub: () => void;
+  private snapshot: PartySnapshot = EMPTY_PARTY_SNAPSHOT;
+  /** Sessão em que estou. */
+  private currentId: string | null = null;
+  /** Abri uma sessão agora e entro nela assim que o servidor a confirmar. */
+  private awaitingOwnStart = false;
+  private startToken = 0;
+  private offsetMs = 0;
+  private pendingHost: PendingHost | null = null;
+  private objectUrl: string | null = null;
+  private preparing = 0;
+  /** Invalida um openStream que ainda não voltou (sair do player ou da sala). */
+  private playbackGen = 0;
+  /** A pessoa que apertou play escolheu um IP local de propósito. Convidados ficam em false. */
+  private localOptIn = false;
+
+  constructor(signal: SignalingClient, getMyPeerId: () => string) {
+    this.signal = signal;
+    this.getMyPeerId = getMyPeerId;
+    this.swarm = new PartySwarm(signal, getMyPeerId);
+    this.unsub = signal.onMessage((msg) => this.onSignal(msg));
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): PartySnapshot => this.snapshot;
+
+  /** Relógio do servidor agora, em ms. */
+  serverNow = (): number => Date.now() + this.offsetMs;
+
+  destroy() {
+    this.playbackGen += 1;
+    this.unsub();
+    this.swarm.destroy();
+    this.revokeUrl();
+    void partyLocalClear();
+    this.listeners.clear();
+  }
+
+  // ── Ações ──────────────────────────────────────────────
+
+  /** O anfitrião escolheu um arquivo: calcula o manifesto, passa a servir e abre a party. */
+  async startFile(file: File): Promise<void> {
+    this.localOptIn = false;
+    const token = ++this.preparing;
+    this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'preparing' });
+    try {
+      const manifest = await buildManifest(file, PARTY_PIECE_BYTES, (progress) => {
+        if (token === this.preparing) this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'preparing', progress });
+      });
+      if (token !== this.preparing) return;
+      const source: FileSource = {
+        kind: 'file',
+        title: file.name,
+        size: file.size,
+        pieceSize: PARTY_PIECE_BYTES,
+        mimeType: file.type || 'video/mp4',
+        manifestHash: await manifestDigest(manifest),
+      };
+      this.pendingHost = { file, manifest, source };
+      this.awaitingOwnStart = true;
+      this.signal.send({ type: 'party-start', source });
+      this.armStartTimeout();
+    } catch (error) {
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'error',
+        error: error instanceof Error ? error.message : 'Não consegui ler o arquivo.',
+      });
+    }
+  }
+
+  startUrl(url: string, title?: string): void {
+    let parsed: URL;
+    try {
+      parsed = new URL(url.trim());
+    } catch {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: 'Esse link não parece válido.' });
+      return;
+    }
+    const youtube = youtubePartySource(parsed.toString(), title);
+    if (youtube) {
+      this.beginParty(youtube);
+      return;
+    }
+    if (isYouTubeUrl(parsed.toString())) {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: 'Cole o link de um vídeo do YouTube. Playlists ainda não são suportadas.' });
+      return;
+    }
+    const pasted = vetPlaybackUrl(parsed.toString(), true);
+    if (!pasted.ok) {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: pasted.message });
+      return;
+    }
+    const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
+    this.beginParty({
+      kind: 'url',
+      title: (title?.trim() || fallback).slice(0, 120),
+      url: parsed.toString(),
+    });
+  }
+
+  /**
+   * Fonte vinda de um addon. No desktop cada um baixa o próprio arquivo
+   * (servidor local, sem reencode e sem upload). A sala só sincroniza o estado.
+   */
+  startPlayback(source: PluginSource, title: string): void {
+    const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId) ? source.ytId : '';
+    const youtube = youtubeId
+      ? { kind: 'youtube' as const, title: title.trim().slice(0, 120) || 'YouTube', videoId: youtubeId }
+      : source.url ? youtubePartySource(source.url, title) : null;
+    if (youtube) {
+      this.beginParty(youtube);
+      return;
+    }
+    if (source.url && isYouTubeUrl(source.url)) {
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'error',
+        error: 'Este link do YouTube não aponta para um vídeo válido ou é uma playlist não suportada.',
+      });
+      return;
+    }
+    if (source.url && isYouTubeUrl(source.url)) {
+      this.update({ queueError: 'Este link do YouTube não aponta para um vídeo válido ou é uma playlist não suportada.' });
+      return;
+    }
+    const infoHash = /^[0-9a-f]{40}$/i.test(source.infoHash ?? '') ? source.infoHash!.toLowerCase() : '';
+    const subtitles = vttSubtitles(source.subtitles);
+    const fileIdx = Number.isInteger(source.fileIdx) && (source.fileIdx ?? 0) >= 0 ? source.fileIdx! : 0;
+    const useStream = Boolean(infoHash) || subtitles.length > 0 || isTauriDesktop();
+    if (!useStream) {
+      this.startUrl(source.url, title);
+      return;
+    }
+    let url = '';
+    if (source.url) {
+      try {
+        const parsed = new URL(source.url);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.toString();
+      } catch {
+        url = '';
+      }
+    }
+    if (url) {
+      const preview = planStreamOpen(url, isTauriDesktop(), isConsciousLocalUrl(url));
+      if (preview.action === 'error') {
+        if (!infoHash) {
+          this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: preview.message });
+          return;
+        }
+        url = '';
+      }
+    }
+    if (!url && !infoHash) {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: 'Esse link não parece válido.' });
+      return;
+    }
+    this.localOptIn = isConsciousLocalUrl(url);
+    this.awaitingOwnStart = true;
+    const stream: StreamSource = {
+      kind: 'stream',
+      title: (title.trim() || 'Vídeo').slice(0, 120),
+      infoHash,
+      fileIdx,
+      url,
+      subtitles,
+    };
+    this.signal.send({ type: 'party-start', source: stream });
+    this.armStartTimeout();
+  }
+
+  /** Adiciona um link à fila da sessão atual (YouTube ou link HTTP(S) de mídia). */
+  addQueueUrl(rawUrl: string, title?: string, position: 'next' | 'end' = 'end'): void {
+    const party = this.snapshot.party;
+    if (!party || !this.snapshot.joined) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      this.update({ queueError: 'Esse link não parece válido.' });
+      return;
+    }
+    const youtube = youtubePartySource(parsed.toString(), title);
+    if (youtube) {
+      this.update({ queueError: null });
+      this.signal.send({ type: 'party-queue-add', partyId: party.partyId, source: youtube, position });
+      return;
+    }
+    if (isYouTubeUrl(parsed.toString())) {
+      this.update({ queueError: 'Cole o link de um vídeo do YouTube. Playlists ainda não são suportadas.' });
+      return;
+    }
+    const verdict = vetPlaybackUrl(parsed.toString(), false);
+    if (!verdict.ok) {
+      this.update({ queueError: verdict.message });
+      return;
+    }
+    const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
+    this.update({ queueError: null });
+    this.signal.send({
+      type: 'party-queue-add',
+      partyId: party.partyId,
+      source: {
+        kind: 'stream',
+        title: (title?.trim() || fallback).slice(0, 120),
+        infoHash: '',
+        fileIdx: 0,
+        url: parsed.toString(),
+        subtitles: [],
+      },
+      position,
+    });
+  }
+
+  /** Enfileira uma fonte resolvida por addon, sem abrir outra sessão. */
+  addPlaybackToQueue(source: PluginSource, title: string, position: 'next' | 'end' = 'end'): void {
+    const party = this.snapshot.party;
+    if (!party || !this.snapshot.joined) return;
+    const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId)
+      ? source.ytId
+      : source.url ? parseYouTubeVideoId(source.url) : null;
+    if (youtubeId) {
+      this.update({ queueError: null });
+      this.signal.send({
+        type: 'party-queue-add',
+        partyId: party.partyId,
+        source: { kind: 'youtube', title: title.trim().slice(0, 120) || 'YouTube', videoId: youtubeId },
+        position,
+      });
+      return;
+    }
+    const infoHash = /^[0-9a-f]{40}$/i.test(source.infoHash ?? '') ? source.infoHash!.toLowerCase() : '';
+    const subtitles = vttSubtitles(source.subtitles);
+    let url = '';
+    try {
+      const parsed = new URL(source.url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') url = parsed.toString();
+    } catch {
+      url = '';
+    }
+    if (!url && !infoHash) {
+      this.update({ queueError: 'A fonte do addon precisa ter uma URL HTTP(S) ou um infoHash torrent válido.' });
+      return;
+    }
+    if (url) {
+      const verdict = vetPlaybackUrl(url, false);
+      if (!verdict.ok) {
+        this.update({ queueError: verdict.message });
+        return;
+      }
+    }
+    this.update({ queueError: null });
+    this.signal.send({
+      type: 'party-queue-add',
+      partyId: party.partyId,
+      source: {
+        kind: 'stream',
+        title: (title.trim() || 'Vídeo').slice(0, 120),
+        infoHash,
+        fileIdx: Number.isInteger(source.fileIdx) && (source.fileIdx ?? 0) >= 0 ? source.fileIdx! : 0,
+        url,
+        subtitles,
+      },
+      position,
+    });
+  }
+
+  removeQueueItem(itemId: string): void {
+    const party = this.snapshot.party;
+    if (party) this.signal.send({ type: 'party-queue-remove', partyId: party.partyId, itemId });
+  }
+
+  moveQueueItem(itemId: string, toIndex: number): void {
+    const party = this.snapshot.party;
+    if (party) this.signal.send({ type: 'party-queue-move', partyId: party.partyId, itemId, toIndex });
+  }
+
+  clearQueue(): void {
+    const party = this.snapshot.party;
+    if (party) this.signal.send({ type: 'party-queue-clear', partyId: party.partyId });
+  }
+
+  clearQueueError(): void {
+    this.update({ queueError: null });
+  }
+
+  nextQueue(position = 0): void {
+    const party = this.snapshot.party;
+    if (!party) return;
+    this.signal.send({ type: 'party-queue-next', partyId: party.partyId, expectedSeq: party.seq, position });
+  }
+
+  playQueueItem(itemId: string): void {
+    const party = this.snapshot.party;
+    if (!party || party.hostId !== this.getMyPeerId()) return;
+    this.signal.send({
+      type: 'party-queue-play',
+      partyId: party.partyId,
+      itemId,
+      expectedSeq: party.seq,
+    });
+  }
+
+  queueEnded(expectedSeq: number, position: number): void {
+    const party = this.snapshot.party;
+    if (!party) return;
+    this.signal.send({ type: 'party-queue-ended', partyId: party.partyId, expectedSeq, position });
+  }
+
+  private beginParty(source: PartySource): void {
+    this.localOptIn = false;
+    this.awaitingOwnStart = true;
+    this.signal.send({ type: 'party-start', source });
+    this.armStartTimeout();
+  }
+
+  /** Sem resposta da sala em 8 s: avisa em vez de ficar parado (ex.: servidor sem a versão nova). */
+  private armStartTimeout() {
+    const token = ++this.startToken;
+    setTimeout(() => {
+      if (token !== this.startToken || !this.awaitingOwnStart || this.snapshot.joined) return;
+      this.awaitingOwnStart = false;
+      this.pendingHost = null;
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'error',
+        error: 'A sala não respondeu ao abrir a sessão. O servidor pode estar sem a versão do Watch party; tente de novo em instantes.',
+      });
+    }, 8000);
+  }
+
+  join(partyId?: string): void {
+    const party = this.snapshot.parties.find((item) => item.partyId === (partyId ?? this.currentId));
+    if (!party) return;
+    if (this.currentId === party.partyId && this.snapshot.joined) return;
+    if (this.currentId) this.leave();
+    this.currentId = party.partyId;
+    this.signal.send({ type: 'party-join', partyId: party.partyId });
+    this.update({ joined: true, party, queueError: null });
+    if (party.source.kind === 'youtube') {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: null });
+      return;
+    }
+    if (party.source.kind === 'url') {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: party.source.url });
+      return;
+    }
+    if (party.source.kind === 'stream') {
+      this.openStream(party.source);
+      return;
+    }
+    this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
+    void this.swarm.leech(party.partyId, party.source, {
+      onProgress: ({ progress, links, uploadedPieces }) => {
+        if (this.snapshot.media.status === 'downloading') {
+          this.setMedia({ ...this.snapshot.media, progress, links, uploadedPieces });
+        } else {
+          this.setMedia({ ...this.snapshot.media, links, uploadedPieces });
+        }
+      },
+      onComplete: (blob) => {
+        this.revokeUrl();
+        this.objectUrl = URL.createObjectURL(blob);
+        this.setMedia({ ...this.snapshot.media, status: 'ready', progress: 100, src: this.objectUrl });
+      },
+      onError: (message) => this.setMedia({ ...this.snapshot.media, status: 'error', error: message }),
+    });
+    this.swarm.setParticipants(party.participants);
+  }
+
+  leave(): void {
+    const party = this.snapshot.party;
+    if (party) this.signal.send({ type: 'party-leave', partyId: party.partyId });
+    this.resetLocal();
+  }
+
+  end(): void {
+    const party = this.snapshot.party;
+    if (party) this.signal.send({ type: 'party-end', partyId: party.partyId });
+  }
+
+  control(playing: boolean, position: number, playbackRate?: number): void {
+    const party = this.snapshot.party;
+    if (!party) return;
+    this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position, playbackRate: playbackRate ?? party.playbackRate ?? 1 });
+  }
+
+  /** Limpa o erro da tela de escolha. */
+  dismissError(): void {
+    if (this.snapshot.media.status === 'error' && !this.snapshot.joined) this.setMedia(EMPTY_PARTY_MEDIA);
+  }
+
+  // ── Servidor ───────────────────────────────────────────
+
+  private onSignal(msg: ServerMessage) {
+    if (msg.type === 'error' && msg.code === 'party-queue') {
+      this.update({ queueError: msg.message });
+      return;
+    }
+    if (msg.type === 'error' && msg.code === 'party-source') {
+      this.pendingHost = null;
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: msg.message });
+      return;
+    }
+    if (msg.type !== 'parties-state') return;
+    this.offsetMs = estimateServerOffset(msg.serverNow, Date.now(), this.signal.latencyMs);
+    this.onParties(msg.parties);
+  }
+
+  private onParties(parties: PartyState[]) {
+    const me = this.getMyPeerId();
+    const current = this.currentId ? parties.find((item) => item.partyId === this.currentId) ?? null : null;
+    if (this.currentId && !current) {
+      // a sessão em que eu estava foi encerrada
+      this.resetLocal();
+      this.update({ parties, party: null });
+      return;
+    }
+    const previousParty = this.snapshot.party;
+    this.update({ parties, party: current });
+
+    const sourceChanged = Boolean(
+      current
+      && previousParty
+      && JSON.stringify(previousParty.source) !== JSON.stringify(current.source),
+    );
+    const queueItemChanged = Boolean(
+      current?.currentQueueItemId
+      && current.currentQueueItemId !== previousParty?.currentQueueItemId,
+    );
+    if (current && this.snapshot.joined && previousParty && (sourceChanged || queueItemChanged)) {
+      void this.prepareNextSource(current.source);
+    }
+
+    if (this.awaitingOwnStart && !this.snapshot.joined) {
+      const mine = parties.find((item) => item.byId === me && item.seq === 1 && item.participants.includes(me));
+      const host = this.pendingHost;
+      if (mine && host && mine.source.kind === 'file' && mine.source.manifestHash === host.source.manifestHash) {
+        this.awaitingOwnStart = false;
+        this.currentId = mine.partyId;
+        this.update({ party: mine });
+        this.attachHost(mine, host);
+        return;
+      }
+      if (mine && !host && (mine.source.kind === 'url' || mine.source.kind === 'stream' || mine.source.kind === 'youtube')) {
+        this.awaitingOwnStart = false;
+        this.join(mine.partyId);
+        return;
+      }
+    }
+    if (current && this.snapshot.joined && current.source.kind === 'file') this.swarm.setParticipants(current.participants);
+  }
+
+  /** Prepara a próxima fonte quando o servidor avança a fila. */
+  private async prepareNextSource(source: PartySource) {
+    const generation = ++this.playbackGen;
+    this.localOptIn = false;
+    this.swarm.stop();
+    this.revokeUrl();
+    this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
+    await partyLocalStop();
+    if (generation !== this.playbackGen) return;
+    if (source.kind === 'youtube') {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: null });
+      return;
+    }
+    if (source.kind === 'url') {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: source.url });
+      return;
+    }
+    if (source.kind === 'stream') {
+      this.openStream(source);
+      return;
+    }
+    this.setMedia({
+      ...EMPTY_PARTY_MEDIA,
+      status: 'error',
+      error: 'Arquivos locais ainda não podem ser enfileirados. Use um link ou uma fonte de addon.',
+    });
+  }
+
+  /** Cada desktop abre o próprio servidor local. A web toca o link direto, se houver. */
+  private openStream(source: StreamSource) {
+    const gen = ++this.playbackGen;
+    const allowLocal = this.localOptIn;
+    this.localOptIn = false;
+    const torrentOnly = !source.url && /^[0-9a-f]{40}$/i.test(source.infoHash ?? '');
+    if (torrentOnly) {
+      if (!isTauriDesktop()) {
+        this.setMedia({
+          ...EMPTY_PARTY_MEDIA,
+          status: 'error',
+          error: 'Esta fonte torrent precisa do aplicativo Telinha instalado. Abra o título no app desktop para reproduzir.',
+        });
+        return;
+      }
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
+      void partyLocalStart({
+        infoHash: source.infoHash,
+        fileIdx: source.fileIdx,
+        subtitles: source.subtitles,
+      })
+        .then((started) => {
+          if (gen !== this.playbackGen) {
+            void partyLocalStop();
+            return;
+          }
+          this.setMedia({
+            ...EMPTY_PARTY_MEDIA,
+            status: 'ready',
+            progress: 100,
+            src: started.playbackUrl,
+            subtitles: source.subtitles,
+          });
+        })
+        .catch((error: unknown) => {
+          if (gen !== this.playbackGen) return;
+          const message = error instanceof Error
+            ? error.message
+            : typeof error === 'string'
+              ? error
+              : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+                ? error.message
+                : 'Falha desconhecida ao iniciar o motor BitTorrent.';
+          this.setMedia({
+            ...EMPTY_PARTY_MEDIA,
+            status: 'error',
+            error: message,
+          });
+        });
+      return;
+    }
+    if (!source.url) {
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'error',
+        error: 'A fonte não trouxe um link HTTP(S), um torrent válido ou um ID de vídeo do YouTube.',
+      });
+      return;
+    }
+    const plan = planStreamOpen(source.url, isTauriDesktop(), allowLocal);
+    if (plan.action === 'error') {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: plan.message });
+      return;
+    }
+    if (plan.action === 'direct') {
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'ready',
+        progress: 100,
+        src: plan.src,
+        subtitles: source.subtitles,
+      });
+      return;
+    }
+    this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
+    void partyLocalStart({
+      url: source.url,
+      infoHash: source.infoHash,
+      fileIdx: source.fileIdx,
+      subtitles: source.subtitles,
+      allowLocal: plan.allowLocal,
+    })
+      .then((started) => {
+        if (gen !== this.playbackGen) {
+          void partyLocalStop();
+          return;
+        }
+        this.setMedia({
+          ...EMPTY_PARTY_MEDIA,
+          status: 'ready',
+          progress: 100,
+          src: started.playbackUrl,
+          subtitles: source.subtitles,
+        });
+      })
+      .catch((error: unknown) => {
+        if (gen !== this.playbackGen) return;
+        this.setMedia({
+          ...EMPTY_PARTY_MEDIA,
+          status: 'error',
+          error: error instanceof Error ? error.message : 'Não consegui abrir o vídeo neste computador.',
+        });
+      });
+  }
+
+  private attachHost(party: PartyState, host: PendingHost) {
+    this.pendingHost = null;
+    this.update({ joined: true });
+    this.revokeUrl();
+    this.objectUrl = URL.createObjectURL(host.file);
+    this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: this.objectUrl });
+    this.signal.send({ type: 'party-join', partyId: party.partyId });
+    this.swarm.seed(party.partyId, host.source, host.file, host.manifest, {
+      onProgress: ({ links, uploadedPieces }) =>
+        this.setMedia({ ...this.snapshot.media, links, uploadedPieces }),
+      onComplete: () => undefined,
+      onError: () => undefined,
+    });
+    this.swarm.setParticipants(party.participants);
+  }
+
+  // ── Estado local ───────────────────────────────────────
+
+  private resetLocal() {
+    this.preparing += 1;
+    this.playbackGen += 1;
+    this.pendingHost = null;
+    this.currentId = null;
+    this.awaitingOwnStart = false;
+    this.swarm.stop();
+    this.revokeUrl();
+    void partyLocalStop();
+    this.update({ joined: false, party: null, media: EMPTY_PARTY_MEDIA, queueError: null });
+  }
+
+  private revokeUrl() {
+    if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
+    this.objectUrl = null;
+  }
+
+  private setMedia(media: PartyMedia) {
+    this.update({ media });
+  }
+
+  private update(patch: Partial<PartySnapshot>) {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+}
+
+function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
+  const out: PartySubtitle[] = [];
+  for (const item of list ?? []) {
+    let url = '';
+    try {
+      const parsed = new URL(item.url);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:')) {
+        url = parsed.toString();
+      }
+    } catch {
+      url = '';
+    }
+    if (!url) continue;
+    const lang = (item.lang || 'und').slice(0, 16);
+    out.push({ lang, label: (item.label || lang).slice(0, 40), url });
+    if (out.length >= 200) break;
+  }
+  return presentSubtitles(out);
+}

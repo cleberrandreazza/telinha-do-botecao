@@ -1,0 +1,1234 @@
+//! Servidor HTTP só em 127.0.0.1 para o player da watch party.
+//! Entrega um arquivo único com Range (seek) e guarda no máximo 5 GB em disco.
+//! Playlist HLS não entra aqui: o player abre o .m3u8 direto.
+//! A URL de origem passa por `party_guard` antes de cada conexão.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::runtime::Handle as TokioHandle;
+use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session as TorrentSession, SessionOptions};
+
+use parking_lot::Mutex;
+use reqwest::header::{LOCATION, RANGE};
+use reqwest::redirect::Policy;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+
+use crate::party_guard::{self, PinnedUrl};
+
+pub const CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+const RANGE_CHUNK: u64 = 1024 * 1024;
+const SUBTITLE_LIMIT: usize = 512 * 1024;
+const MAX_SUBTITLES: usize = 32;
+
+pub struct PartyGateway {
+    inner: Mutex<GatewayInner>,
+}
+
+impl Default for PartyGateway {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(GatewayInner { dir: None, port: 0, shared: None, token: None }),
+        }
+    }
+}
+
+struct GatewayInner {
+    dir: Option<PathBuf>,
+    port: u16,
+    shared: Option<Arc<Shared>>,
+    token: Option<String>,
+}
+
+struct Shared {
+    dir: PathBuf,
+    sessions: Mutex<Vec<Session>>,
+    stop: AtomicBool,
+}
+
+struct Session {
+    token: String,
+    upstream: Option<String>,
+    total: u64,
+    mime: String,
+    media_path: PathBuf,
+    /// Intervalos já gravados, `[início, fim)`.
+    spans: Vec<(u64, u64)>,
+    subtitles: Vec<PathBuf>,
+    /// Quem abriu a fonte pediu um endereço local de propósito.
+    allow_local: bool,
+    torrent: Option<Arc<TorrentPlayback>>,
+    /// Bytes 0/1 do cabeçalho MKV que escolhem a faixa de áudio.
+    audio_flags: Vec<(u64, u8)>,
+}
+
+fn drop_on_plain_thread<T: Send + 'static>(value: T) {
+    // spawn_blocking still runs with Tokio runtime context. librqbit/Tokio Runtime
+    // must be dropped on a plain OS thread with no entered Tokio context.
+    let _ = std::thread::Builder::new()
+        .name("torrent-session-cleanup".into())
+        .spawn(move || drop(value))
+        .and_then(|thread| thread.join().map_err(|_| std::io::Error::other("torrent cleanup thread panicked")));
+}
+
+async fn stop_torrent_playback(torrent: Arc<TorrentPlayback>) -> PathBuf {
+    let directory = torrent.directory.clone();
+    let _ = torrent._session.stop().await;
+    let _ = tokio::task::spawn_blocking(move || drop_on_plain_thread(torrent)).await;
+    directory
+}
+
+async fn stop_and_drop_torrent_session(session: Arc<TorrentSession>) {
+    let _ = session.stop().await;
+    let _ = tokio::task::spawn_blocking(move || drop_on_plain_thread(session)).await;
+}
+
+/// `reqwest::blocking` sobe e derruba um runtime Tokio. No build de debug isso
+/// panica dentro de `tokio-rt-worker` — e `spawn_blocking` continua com esse
+/// contexto. A thread nova não entra nele.
+async fn run_without_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    thread::Builder::new()
+        .name("party-http-fetch".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|err| format!("thread da fonte: {err}"))?;
+    rx.await.map_err(|_| "a busca da fonte foi interrompida".to_string())
+}
+
+struct TorrentPlayback {
+    _session: Arc<TorrentSession>,
+    handle: Arc<ManagedTorrent>,
+    runtime: TokioHandle,
+    file_idx: usize,
+    mime: String,
+    directory: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalStart {
+    pub url: Option<String>,
+    pub info_hash: Option<String>,
+    pub file_idx: Option<u32>,
+    pub subtitles: Option<Vec<PartyLocalSubtitleIn>>,
+    /// Só a pessoa que escolheu um IP local (loopback ou rede privada) manda true.
+    pub allow_local: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalSubtitleIn {
+    pub url: String,
+    pub lang: Option<String>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalStarted {
+    pub playback_url: String,
+    pub info_hash: String,
+    pub file_idx: u32,
+    pub subtitles: Vec<PartyLocalSubtitleOut>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalSubtitleOut {
+    pub url: String,
+    pub lang: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyAudioFlagIn {
+    pub offset: u64,
+    pub value: u8,
+}
+
+fn apply_audio_flags(bytes: &mut [u8], start: u64, flags: &[(u64, u8)]) {
+    for (offset, value) in flags {
+        if *value > 1 || *offset < start {
+            continue;
+        }
+        let index = (*offset - start) as usize;
+        if index < bytes.len() {
+            bytes[index] = *value;
+        }
+    }
+}
+
+/// Range sem saber o tamanho ainda: `bytes=START-END` ou `bytes=START-`.
+pub fn parse_open_range(header: &str) -> Option<(u64, u64)> {
+    let value = header.trim().strip_prefix("bytes=")?.trim();
+    let (start_raw, end_raw) = value.split_once('-')?;
+    if start_raw.is_empty() {
+        return Some((0, RANGE_CHUNK - 1));
+    }
+    let start: u64 = start_raw.parse().ok()?;
+    let end = if end_raw.is_empty() {
+        start.saturating_add(RANGE_CHUNK - 1)
+    } else {
+        end_raw.parse().ok()?
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+pub fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
+    let value = header.trim().strip_prefix("bytes=")?.trim();
+    let (start_raw, end_raw) = value.split_once('-')?;
+    if total == 0 {
+        return None;
+    }
+    if start_raw.is_empty() {
+        let suffix: u64 = end_raw.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let len = suffix.min(total);
+        return Some((total - len, total - 1));
+    }
+    let start: u64 = start_raw.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_raw.is_empty() {
+        total - 1
+    } else {
+        let parsed: u64 = end_raw.parse().ok()?;
+        parsed.min(total - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+pub fn clamp_range(start: u64, end: u64) -> (u64, u64) {
+    let end = end.min(start.saturating_add(RANGE_CHUNK - 1));
+    (start, end)
+}
+
+pub fn merge_span(spans: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    if end <= start {
+        return;
+    }
+    spans.push((start, end));
+    spans.sort_by_key(|span| span.0);
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in spans.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    *spans = merged;
+}
+
+pub fn range_covered(spans: &[(u64, u64)], start: u64, end: u64) -> bool {
+    spans.iter().any(|(from, to)| *from <= start && *to >= end)
+}
+
+pub fn span_bytes(spans: &[(u64, u64)]) -> u64 {
+    spans.iter().map(|(from, to)| to.saturating_sub(*from)).sum()
+}
+
+/// Apaga os mais antigos até caber `incoming` bytes, sem mexer nos caminhos protegidos.
+pub fn eviction_plan(entries: &[(PathBuf, u64, SystemTime)], limit: u64, incoming: u64, keep: &[PathBuf]) -> Vec<PathBuf> {
+    let mut total: u64 = entries.iter().map(|(_, size, _)| *size).sum();
+    if total.saturating_add(incoming) <= limit {
+        return Vec::new();
+    }
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|index| entries[*index].2);
+    let mut doomed = Vec::new();
+    for index in order {
+        if total.saturating_add(incoming) <= limit {
+            break;
+        }
+        let (path, size, _) = &entries[index];
+        if keep.iter().any(|kept| kept == path) {
+            continue;
+        }
+        doomed.push(path.clone());
+        total = total.saturating_sub(*size);
+    }
+    doomed
+}
+
+fn http_url(value: &str) -> Option<String> {
+    let url = value.trim();
+    if url.len() > 2048 || !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    Some(url.to_string())
+}
+
+fn info_hash(value: &str) -> Option<String> {
+    let hash = value.trim().to_ascii_lowercase();
+    if hash.len() == 40 && hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        Some(hash)
+    } else {
+        None
+    }
+}
+
+fn token() -> String {
+    let mut state = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1);
+    state ^= std::process::id() as u128;
+    let mut out = String::with_capacity(32);
+    for index in 0..16 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(index + 1);
+        out.push(char::from_digit(((state >> 33) as u8 & 0x0f) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit(((state >> 37) as u8 & 0x0f) as u32, 16).unwrap_or('0'));
+    }
+    out
+}
+
+enum FetchMethod {
+    Head,
+    Get,
+}
+
+fn pinned_client(target: &PinnedUrl) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .redirect(Policy::none())
+        .resolve(&target.host, target.addr)
+        .timeout(Duration::from_secs(25))
+        .build()
+        .map_err(|err| format!("cliente http: {err}"))
+}
+
+/// Busca a URL fixando o IP já conferido. Cada redirecionamento é conferido de novo.
+fn send_checked(url: &str, allow_local: bool, method: FetchMethod, range: Option<(u64, u64)>) -> Result<reqwest::blocking::Response, String> {
+    let mut current = url.to_string();
+    let mut method = method;
+    for _ in 0..party_guard::MAX_REDIRECTS {
+        let target = party_guard::pin_upstream(&current, allow_local)?;
+        let client = pinned_client(&target)?;
+        let builder = match method {
+            FetchMethod::Head => client.head(&target.url),
+            FetchMethod::Get => client.get(&target.url),
+        };
+        let builder = if let Some((start, end)) = range {
+            builder.header(RANGE, format!("bytes={start}-{end}"))
+        } else {
+            builder
+        };
+        let response = builder.send().map_err(|err| format!("fonte do vídeo: {err}"))?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "redirecionamento sem destino".to_string())?;
+            current = party_guard::next_url(&target.url, location)?;
+            if matches!(status, 301 | 302 | 303) {
+                method = FetchMethod::Get;
+            }
+            continue;
+        }
+        return Ok(response);
+    }
+    Err("muitos redirecionamentos".into())
+}
+
+fn probe_length(url: &str, allow_local: bool) -> u64 {
+    let Ok(response) = send_checked(url, allow_local, FetchMethod::Head, None) else {
+        return 0;
+    };
+    response.content_length().unwrap_or(0)
+}
+
+fn fetch_range(url: &str, allow_local: bool, start: u64, end: u64) -> Result<(Vec<u8>, Option<u64>), String> {
+    let response = send_checked(url, allow_local, FetchMethod::Get, Some((start, end)))?;
+    let from_range = response
+        .headers()
+        .get("content-range")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit('/').next())
+        .and_then(|value| value.parse().ok());
+    let status = response.status();
+    if status.as_u16() != 200 && status.as_u16() != 206 {
+        return Err(format!("a fonte respondeu {status}"));
+    }
+    let total = from_range.or_else(|| if status.as_u16() == 200 { response.content_length() } else { None });
+    let mut body = Vec::new();
+    response
+        .take((end - start + 1).min(RANGE_CHUNK))
+        .read_to_end(&mut body)
+        .map_err(|err| format!("ler a fonte: {err}"))?;
+    if status.as_u16() == 200 && start > 0 {
+        return Err("a fonte ignorou o pedido de trecho".into());
+    }
+    Ok((body, total))
+}
+
+fn subtitle_as_vtt(body: &[u8]) -> Option<Vec<u8>> {
+    let text = String::from_utf8_lossy(body).trim_start_matches('\u{feff}').to_string();
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("WEBVTT") {
+        return Some(text.into_bytes());
+    }
+    // SRT usa vírgula nos milissegundos; WebVTT exige ponto.
+    if !trimmed.contains("-->") || !trimmed.contains(',') {
+        return None;
+    }
+    let mut out = String::from("WEBVTT\n\n");
+    for line in text.lines() {
+        let line = if line.contains("-->") {
+            line.replace(',', ".")
+        } else {
+            line.to_string()
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Some(out.into_bytes())
+}
+
+fn save_subtitle(dir: &Path, token: &str, index: usize, url: &str, allow_local: bool) -> Option<PathBuf> {
+    let response = send_checked(url, allow_local, FetchMethod::Get, None).ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut body = Vec::new();
+    response.take(SUBTITLE_LIMIT as u64).read_to_end(&mut body).ok()?;
+    let body = subtitle_as_vtt(&body)?;
+    let path = dir.join(format!("{token}-{index}.vtt"));
+    fs::write(&path, &body).ok()?;
+    Some(path)
+}
+
+fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_cache_dir().map_err(|err| err.to_string())?.join("party-stream");
+    fs::create_dir_all(&dir).map_err(|err| format!("pasta de cache: {err}"))?;
+    Ok(dir)
+}
+
+fn ensure_server(inner: &mut GatewayInner, dir: PathBuf) -> Result<u16, String> {
+    if inner.port != 0 && inner.shared.is_some() {
+        inner.dir = Some(dir);
+        return Ok(inner.port);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|err| format!("porta local: {err}"))?;
+    let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+    let shared = Arc::new(Shared { dir: dir.clone(), sessions: Mutex::new(Vec::new()), stop: AtomicBool::new(false) });
+    let shared_thread = Arc::clone(&shared);
+    thread::Builder::new()
+        .name("party-http".into())
+        .spawn(move || accept_loop(listener, shared_thread))
+        .map_err(|err| format!("thread do player: {err}"))?;
+    inner.dir = Some(dir);
+    inner.port = port;
+    inner.shared = Some(shared);
+    Ok(port)
+}
+
+fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
+    let _ = listener.set_nonblocking(false);
+    while !shared.stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((mut socket, _)) => {
+                let shared = Arc::clone(&shared);
+                thread::spawn(move || {
+                    let _ = socket.set_read_timeout(Some(Duration::from_secs(8)));
+                    let _ = socket.set_write_timeout(Some(Duration::from_secs(20)));
+                    let _ = handle_client(&mut socket, &shared);
+                });
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn handle_client(socket: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
+    let mut headers = Vec::new();
+    let mut byte = [0u8; 1];
+    while headers.len() < 8192 {
+        if socket.read(&mut byte)? == 0 {
+            break;
+        }
+        headers.push(byte[0]);
+        if headers.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&headers);
+    let mut lines = text.lines();
+    let Some(request) = lines.next() else {
+        return Ok(());
+    };
+    let mut parts = request.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("/");
+    if method == "OPTIONS" {
+        let _ = socket.write_all(cors_headers(204, "text/plain", &[]).as_bytes());
+        return Ok(());
+    }
+    if method != "GET" && method != "HEAD" {
+        let _ = socket.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    }
+    let range = text.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.eq_ignore_ascii_case("range") {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    });
+    if let Some(subtitle) = subtitle_target(path) {
+        return write_subtitle(socket, shared, &subtitle.0, subtitle.1, method == "HEAD");
+    }
+    let Some(token) = path.strip_prefix("/m/") else {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    };
+    write_media(socket, shared, token, range.as_deref(), method == "HEAD")
+}
+
+fn subtitle_target(path: &str) -> Option<(String, usize)> {
+    let rest = path.strip_prefix("/t/")?;
+    let (token, file) = rest.split_once('/')?;
+    let index = file.strip_suffix(".vtt")?.parse().ok()?;
+    Some((token.to_string(), index))
+}
+
+fn cors_headers(status: u16, content_type: &str, extra: &[(&str, String)]) -> String {
+    let mut out = format!(
+        "HTTP/1.1 {status} {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\nAccept-Ranges: bytes\r\nContent-Type: {content_type}\r\nConnection: close\r\n",
+        reason(status)
+    );
+    for (name, value) in extra {
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(value);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+    out
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        206 => "Partial Content",
+        404 => "Not Found",
+        416 => "Range Not Satisfiable",
+        _ => "Error",
+    }
+}
+
+fn write_subtitle(socket: &mut TcpStream, shared: &Shared, token: &str, index: usize, head: bool) -> std::io::Result<()> {
+    let path = {
+        let sessions = shared.sessions.lock();
+        sessions.iter().find(|session| session.token == token).and_then(|session| session.subtitles.get(index).cloned())
+    };
+    let Some(path) = path else {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    };
+    let bytes = fs::read(&path).unwrap_or_default();
+    let header = cors_headers(200, "text/vtt; charset=utf-8", &[("Content-Length", bytes.len().to_string())]);
+    socket.write_all(header.as_bytes())?;
+    if !head {
+        socket.write_all(&bytes)?;
+    }
+    Ok(())
+}
+
+fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Option<&str>, head: bool) -> std::io::Result<()> {
+    let snapshot = {
+        let sessions = shared.sessions.lock();
+        sessions.iter().find(|session| session.token == token).map(|session| {
+            (
+                session.upstream.clone(),
+                session.total,
+                session.mime.clone(),
+                session.media_path.clone(),
+                session.spans.clone(),
+                session.allow_local,
+                session.torrent.clone(),
+                session.audio_flags.clone(),
+            )
+        })
+    };
+    let Some((upstream, mut total, mime, path, spans, allow_local, torrent, audio_flags)) = snapshot else {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    };
+    if let Some(torrent) = torrent.as_ref() {
+        return write_torrent_media(socket, torrent, range, head, &audio_flags);
+    }
+    if total == 0 {
+        if let Some(url) = upstream.as_deref() {
+            total = probe_length(url, allow_local);
+            if total > 0 {
+                store_total(shared, token, total);
+            }
+        }
+    }
+    if total == 0 && upstream.is_none() {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    }
+    let parsed = if total > 0 {
+        match range {
+            Some(value) => parse_byte_range(value, total),
+            None => Some((0, total - 1)),
+        }
+    } else {
+        Some(range.and_then(parse_open_range).unwrap_or((0, RANGE_CHUNK - 1)))
+    };
+    let Some((start, requested_end)) = parsed else {
+        let _ = socket.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    };
+    let (start, end) = clamp_range(start, requested_end);
+    let len = (end - start + 1) as usize;
+    let bytes = if range_covered(&spans, start, end + 1) {
+        read_at(&path, start, len).unwrap_or_default()
+    } else if let Some(url) = upstream.as_deref() {
+        match fetch_range(url, allow_local, start, end) {
+            Ok((body, discovered)) => {
+                if let Some(discovered) = discovered.filter(|value| *value > 0) {
+                    if total == 0 {
+                        total = discovered;
+                    }
+                    store_total(shared, token, discovered);
+                }
+                remember(shared, token, &path, start, &body);
+                body
+            }
+            Err(err) => {
+                eprintln!("[party-local] {err}");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    if bytes.is_empty() {
+        let _ = socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+        return Ok(());
+    }
+    let mut bytes = bytes;
+    apply_audio_flags(&mut bytes, start, &audio_flags);
+    if total == 0 {
+        total = start + bytes.len() as u64;
+    }
+    let end = start + bytes.len() as u64 - 1;
+    let header = cors_headers(
+        206,
+        &mime,
+        &[
+            ("Content-Range", format!("bytes {start}-{end}/{total}")),
+            ("Content-Length", bytes.len().to_string()),
+        ],
+    );
+    socket.write_all(header.as_bytes())?;
+    if !head {
+        socket.write_all(&bytes)?;
+    }
+    Ok(())
+}
+
+fn write_torrent_media(
+    socket: &mut TcpStream,
+    torrent: &TorrentPlayback,
+    range: Option<&str>,
+    head: bool,
+    audio_flags: &[(u64, u8)],
+) -> std::io::Result<()> {
+    let result = torrent.runtime.block_on(async {
+        let mut stream = torrent.handle.clone().stream(torrent.file_idx)
+            .map_err(|err| format!("abrir arquivo do torrent: {err}"))?;
+        let total = stream.len();
+        if total == 0 {
+            return Err("o arquivo selecionado no torrent está vazio".to_string());
+        }
+        let (start, requested_end) = match range {
+            Some(value) => parse_byte_range(value, total)
+                .ok_or_else(|| "intervalo HTTP fora do arquivo torrent".to_string())?,
+            None => (0, total - 1),
+        };
+        let (start, end) = clamp_range(start, requested_end);
+        if head {
+            return Ok((total, start, end, Vec::new()));
+        }
+        stream.seek(SeekFrom::Start(start)).await
+            .map_err(|err| format!("posicionar stream torrent: {err}"))?;
+        let length = (end - start + 1) as usize;
+        let mut bytes = vec![0u8; length];
+        tokio::time::timeout(Duration::from_secs(90), stream.read_exact(&mut bytes)).await
+            .map_err(|_| "tempo esgotado aguardando os pedaços solicitados; verifique se há peers disponíveis".to_string())?
+            .map_err(|err| format!("aguardar pedaços do torrent: {err}"))?;
+        Ok((total, start, end, bytes))
+    });
+    let (total, start, end, mut bytes) = match result {
+        Ok(value) => value,
+        Err(error) => {
+            let body = error.as_bytes();
+            let header = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(header.as_bytes())?;
+            if !head { socket.write_all(body)?; }
+            return Ok(());
+        }
+    };
+    apply_audio_flags(&mut bytes, start, audio_flags);
+    let length = end - start + 1;
+    let header = cors_headers(
+        206,
+        &torrent.mime,
+        &[
+            ("Content-Range", format!("bytes {start}-{end}/{total}")),
+            ("Content-Length", length.to_string()),
+        ],
+    );
+    socket.write_all(header.as_bytes())?;
+    if !head { socket.write_all(&bytes)?; }
+    Ok(())
+}
+
+fn read_at(path: &Path, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0u8; len];
+    let read = file.read(&mut buf)?;
+    buf.truncate(read);
+    Ok(buf)
+}
+
+fn remember(shared: &Shared, token: &str, path: &Path, start: u64, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let incoming = bytes.len() as u64;
+    let keep = {
+        let sessions = shared.sessions.lock();
+        let Some(session) = sessions.iter().find(|session| session.token == token) else {
+            return;
+        };
+        if start.saturating_add(incoming) > CACHE_LIMIT_BYTES || span_bytes(&session.spans).saturating_add(incoming) > CACHE_LIMIT_BYTES {
+            return;
+        }
+        let mut keep = vec![session.media_path.clone()];
+        keep.extend(session.subtitles.clone());
+        keep
+    };
+    evict_dir(&shared.dir, incoming, &keep);
+    if let Ok(mut file) = OpenOptions::new().create(true).write(true).open(path) {
+        if file.seek(SeekFrom::Start(start)).is_ok() && file.write_all(bytes).is_ok() {
+            let mut sessions = shared.sessions.lock();
+            if let Some(session) = sessions.iter_mut().find(|session| session.token == token) {
+                merge_span(&mut session.spans, start, start + incoming);
+            }
+        }
+    }
+}
+
+fn evict_dir(dir: &Path, incoming: u64, keep: &[PathBuf]) {
+    let mut entries = Vec::new();
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    for item in read.flatten() {
+        let path = item.path();
+        let Ok(meta) = item.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        entries.push((path, meta.len(), modified));
+    }
+    for path in eviction_plan(&entries, CACHE_LIMIT_BYTES, incoming, keep) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn store_total(shared: &Shared, token: &str, total: u64) {
+    if total == 0 {
+        return;
+    }
+    let mut sessions = shared.sessions.lock();
+    if let Some(session) = sessions.iter_mut().find(|session| session.token == token) {
+        if session.total == 0 {
+            session.total = total;
+        }
+    }
+}
+
+fn delete_session_files(session: &Session) {
+    let _ = fs::remove_file(&session.media_path);
+    for subtitle in &session.subtitles {
+        let _ = fs::remove_file(subtitle);
+    }
+}
+
+#[tauri::command]
+pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
+    let allow_local = request.allow_local.unwrap_or(false);
+    let url = match request.url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => {
+            if party_guard::is_hls_playlist(raw) {
+                return Err("HLS abre direto no player, sem o servidor local de arquivo.".into());
+            }
+            let pinned = party_guard::pin_upstream(raw, allow_local)?;
+            Some(pinned.url)
+        }
+        None => None,
+    };
+    let hash = request.info_hash.as_deref().and_then(info_hash).unwrap_or_default();
+    let file_idx = request.file_idx.unwrap_or(0);
+    if url.is_none() && hash.is_empty() {
+        return Err("A fonte não trouxe URL HTTP(S) nem um infoHash BitTorrent válido.".into());
+    }
+    let dir = cache_dir(&app)?;
+    let session_token = token();
+    let torrent_dir = dir.join(format!("torrent-{}", session_token));
+    let torrent = if url.is_none() {
+        let runtime = TokioHandle::current();
+        // Cada reprodução cria uma sessão librqbit isolada. A persistência DHT padrão
+        // reutiliza o endpoint UDP salvo globalmente e pode falhar ao iniciar sessões
+        // sucessivas/concorrentes no Windows. Mantemos DHT ativo, mas sem persistir
+        // seu socket/estado entre sessões efêmeras de playback.
+        let torrent_session = tokio::time::timeout(
+            Duration::from_secs(30),
+            TorrentSession::new_with_opts(
+                torrent_dir.clone(),
+                SessionOptions {
+                    disable_dht_persistence: true,
+                    ..Default::default()
+                },
+            ),
+        )
+        .await
+        .map_err(|_| "tempo esgotado ao inicializar o motor BitTorrent (DHT/rede).".to_string())?
+        .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
+        let magnet = format!("magnet:?xt=urn:btih:{}", hash);
+        let options = AddTorrentOptions { only_files: Some(vec![file_idx as usize]), ..Default::default() };
+        let added = tokio::time::timeout(
+            Duration::from_secs(30),
+            torrent_session.add_torrent(AddTorrent::from_url(magnet), Some(options)),
+        )
+        .await;
+        let handle = match added {
+            Err(_) => {
+                stop_and_drop_torrent_session(torrent_session).await;
+                return Err("tempo esgotado ao adicionar o torrent ao motor BitTorrent.".into());
+            }
+            Ok(Err(err)) => {
+                stop_and_drop_torrent_session(torrent_session).await;
+                return Err(format!("adicionar torrent: {err}"));
+            }
+            Ok(Ok(response)) => match response.into_handle() {
+                Some(handle) => handle,
+                None => {
+                    stop_and_drop_torrent_session(torrent_session).await;
+                    return Err("o motor BitTorrent não retornou um torrent ativo".into());
+                }
+            },
+        };
+        let initialized = tokio::time::timeout(Duration::from_secs(90), handle.wait_until_initialized()).await;
+        match initialized {
+            Err(_) => {
+                stop_and_drop_torrent_session(torrent_session).await;
+                return Err("tempo esgotado aguardando metadados do torrent (90 s). Verifique a conexão DHT/peers e tente outra fonte.".into());
+            }
+            Ok(Err(err)) => {
+                stop_and_drop_torrent_session(torrent_session).await;
+                return Err(format!("aguardar metadados do torrent: {err}"));
+            }
+            Ok(Ok(())) => {}
+        }
+        let mime = match handle.with_metadata(|metadata| {
+            let extension = metadata.file_infos.get(file_idx as usize)
+                .and_then(|file| file.relative_filename.extension())
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            match extension.as_str() {
+                "mp4" | "m4v" => "video/mp4",
+                "webm" => "video/webm",
+                "mkv" => "video/x-matroska",
+                "mov" => "video/quicktime",
+                "avi" => "video/x-msvideo",
+                "ogv" => "video/ogg",
+                _ => "application/octet-stream",
+            }
+        }) {
+            Ok(mime) => mime.to_string(),
+            Err(err) => {
+                stop_and_drop_torrent_session(torrent_session).await;
+                return Err(format!("identificar arquivo do torrent: {err}"));
+            }
+        };
+        Some(Arc::new(TorrentPlayback {
+            _session: torrent_session,
+            handle,
+            runtime,
+            file_idx: file_idx as usize,
+            mime,
+            directory: torrent_dir.clone(),
+        }))
+    } else { None };
+    let (port, shared, previous_torrent) = {
+        let mut inner = gateway.inner.lock();
+        let mut previous_torrent = None;
+        if let Some(shared) = &inner.shared {
+            let mut sessions = shared.sessions.lock();
+            if let Some(index) = inner.token.as_ref().and_then(|token| sessions.iter().position(|session| &session.token == token)) {
+                let session = sessions.remove(index);
+                delete_session_files(&session);
+                previous_torrent = session.torrent.clone();
+            }
+        }
+        let port = ensure_server(&mut inner, dir.clone())?;
+        let shared = inner.shared.clone().ok_or("servidor local não subiu")?;
+        let media_path = dir.join(format!("{session_token}.bin"));
+        let _ = File::create(&media_path);
+        let mime = if url.as_deref().is_some_and(|value| value.to_ascii_lowercase().contains(".webm")) {
+            "video/webm"
+        } else {
+            "video/mp4"
+        };
+        shared.sessions.lock().push(Session {
+            token: session_token.clone(),
+            upstream: url.clone(),
+            total: 0,
+            mime: mime.into(),
+            media_path: media_path.clone(),
+            spans: Vec::new(),
+            subtitles: Vec::new(),
+            allow_local,
+            torrent: torrent.clone(),
+            audio_flags: Vec::new(),
+        });
+        inner.token = Some(session_token.clone());
+        (port, shared, previous_torrent)
+    };
+    if let Some(previous) = previous_torrent {
+        let previous_dir = stop_torrent_playback(previous).await;
+        let _ = fs::remove_dir_all(previous_dir);
+    }
+    let published = request.subtitles.unwrap_or_default().into_iter().filter_map(|subtitle| {
+        let url = http_url(&subtitle.url)?;
+        let lang = subtitle.lang.unwrap_or_else(|| "und".into()).chars().take(16).collect::<String>();
+        let label = subtitle.label.unwrap_or_else(|| lang.clone()).chars().take(40).collect::<String>();
+        Some(PartyLocalSubtitleOut { url, lang, label })
+    }).collect();
+    let total = match url.clone() {
+        Some(value) => run_without_runtime(move || probe_length(&value, allow_local)).await?,
+        None => 0,
+    };
+    let inner = gateway.inner.lock();
+    if inner.token.as_deref() != Some(session_token.as_str()) {
+        return Err("a sessão local foi encerrada antes de abrir".into());
+    }
+    {
+        let mut sessions = shared.sessions.lock();
+        let Some(session) = sessions.iter_mut().find(|session| session.token == session_token) else {
+            return Err("a sessão local foi encerrada antes de abrir".into());
+        };
+        session.total = total;
+    }
+    Ok(PartyLocalStarted {
+        playback_url: format!("http://127.0.0.1:{port}/m/{session_token}"),
+        info_hash: hash,
+        file_idx,
+        subtitles: published,
+    })
+}
+
+/// Baixa uma legenda da lista quando a pessoa escolhe. Não baixa a lista inteira na abertura.
+#[tauri::command]
+pub async fn party_local_subtitle(gateway: State<'_, PartyGateway>, request: PartyLocalSubtitleIn) -> Result<PartyLocalSubtitleOut, String> {
+    let subtitle_url = http_url(&request.url).ok_or_else(|| "legenda sem URL http(s)".to_string())?;
+    let (dir, token, allow_local, index, port) = {
+        let inner = gateway.inner.lock();
+        let token = inner.token.clone().ok_or_else(|| "nenhuma sessão local aberta".to_string())?;
+        let shared = inner.shared.clone().ok_or_else(|| "servidor local não subiu".to_string())?;
+        let dir = inner.dir.clone().ok_or_else(|| "pasta de cache ausente".to_string())?;
+        let port = inner.port;
+        let sessions = shared.sessions.lock();
+        let session = sessions.iter().find(|session| session.token == token).ok_or_else(|| "sessão local não encontrada".to_string())?;
+        if session.subtitles.len() >= MAX_SUBTITLES {
+            return Err("limite de legendas desta sessão".into());
+        }
+        (dir, token, session.allow_local, session.subtitles.len(), port)
+    };
+    let saved = run_without_runtime({
+        let dir = dir.clone();
+        let token = token.clone();
+        let subtitle_url = subtitle_url.clone();
+        move || save_subtitle(&dir, &token, index, &subtitle_url, allow_local)
+    }).await?;
+    let Some(path) = saved else {
+        return Err("não consegui baixar essa legenda".into());
+    };
+    let lang = request.lang.unwrap_or_else(|| "und".into()).chars().take(16).collect::<String>();
+    let label = request.label.unwrap_or_else(|| lang.clone()).chars().take(40).collect::<String>();
+    let inner = gateway.inner.lock();
+    if inner.token.as_deref() != Some(token.as_str()) {
+        let _ = fs::remove_file(&path);
+        return Err("a sessão local foi encerrada".into());
+    }
+    let shared = inner.shared.clone().ok_or_else(|| "servidor local não subiu".to_string())?;
+    let mut sessions = shared.sessions.lock();
+    let Some(session) = sessions.iter_mut().find(|session| session.token == token) else {
+        let _ = fs::remove_file(&path);
+        return Err("a sessão local foi encerrada".into());
+    };
+    if session.subtitles.len() != index {
+        let _ = fs::remove_file(&path);
+        return Err("outra legenda foi pedida ao mesmo tempo".into());
+    }
+    session.subtitles.push(path);
+    Ok(PartyLocalSubtitleOut {
+        url: format!("http://127.0.0.1:{port}/t/{token}/{index}.vtt"),
+        lang,
+        label,
+    })
+}
+
+/// Guarda quais bytes do cabeçalho escolhem a faixa de áudio. Vale só nesta sessão local.
+#[tauri::command]
+pub async fn party_local_audio_flags(gateway: State<'_, PartyGateway>, flags: Vec<PartyAudioFlagIn>) -> Result<(), String> {
+    if flags.len() > 64 {
+        return Err("faixas de áudio demais".into());
+    }
+    let stored = flags.into_iter().map(|flag| {
+        if flag.offset > 8 * 1024 * 1024 || flag.value > 1 {
+            return Err("faixa de áudio inválida".to_string());
+        }
+        Ok((flag.offset, flag.value))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let inner = gateway.inner.lock();
+    let token = inner.token.clone().ok_or_else(|| "nenhuma sessão local aberta".to_string())?;
+    let shared = inner.shared.clone().ok_or_else(|| "servidor local não subiu".to_string())?;
+    let mut sessions = shared.sessions.lock();
+    let session = sessions.iter_mut().find(|session| session.token == token).ok_or_else(|| "sessão local não encontrada".to_string())?;
+    session.audio_flags = stored;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn party_local_stop(gateway: State<'_, PartyGateway>) -> Result<(), String> {
+    let removed = {
+        let mut inner = gateway.inner.lock();
+        inner.token.take().and_then(|token| {
+            inner.shared.as_ref().and_then(|shared| {
+                let mut sessions = shared.sessions.lock();
+                sessions.iter().position(|session| session.token == token)
+                    .map(|index| sessions.remove(index))
+            })
+        })
+    };
+    if let Some(session) = removed {
+        delete_session_files(&session);
+        let torrent = session.torrent.clone();
+        drop(session);
+        if let Some(torrent) = torrent {
+            let torrent_dir = stop_torrent_playback(torrent).await;
+            let _ = fs::remove_dir_all(torrent_dir);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), String> {
+    let (removed, dir) = {
+        let mut inner = gateway.inner.lock();
+        let removed = inner.token.take().and_then(|token| {
+            inner.shared.as_ref().and_then(|shared| {
+                let mut sessions = shared.sessions.lock();
+                sessions.iter().position(|session| session.token == token)
+                    .map(|index| sessions.remove(index))
+            })
+        });
+        (removed, inner.dir.clone())
+    };
+    if let Some(session) = removed {
+        delete_session_files(&session);
+        let torrent = session.torrent.clone();
+        drop(session);
+        if let Some(torrent) = torrent {
+            let torrent_dir = stop_torrent_playback(torrent).await;
+            let _ = fs::remove_dir_all(torrent_dir);
+        }
+    }
+    if let Some(dir) = dir {
+        if let Ok(read) = fs::read_dir(&dir) {
+            for item in read.flatten() {
+                let path = item.path();
+                if path.is_file() {
+                    let _ = fs::remove_file(path);
+                } else if path.is_dir() && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name == "torrents" || name.starts_with("torrent-")) {
+                    let _ = fs::remove_dir_all(path);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod subtitle_format_tests {
+    use super::{apply_audio_flags, subtitle_as_vtt};
+
+    #[test]
+    fn aplica_o_byte_da_faixa_de_audio_no_trecho_certo() {
+        let mut bytes = vec![0, 1, 0, 9];
+        apply_audio_flags(&mut bytes, 100, &[(101, 0), (99, 1), (103, 0), (200, 1)]);
+        assert_eq!(bytes, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn converts_srt_subtitles_to_webvtt() {
+        let srt = b"1\r\n00:00:01,200 --> 00:00:03,400\r\nHello\r\n";
+        let converted = subtitle_as_vtt(srt).expect("valid SRT");
+        let converted = String::from_utf8(converted).expect("UTF-8");
+        assert!(converted.starts_with("WEBVTT\n\n"));
+        assert!(converted.contains("00:00:01.200 --> 00:00:03.400"));
+        assert!(converted.contains("Hello"));
+    }
+
+    #[test]
+    fn keeps_webvtt_subtitles_unchanged() {
+        let vtt = b"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n";
+        assert_eq!(subtitle_as_vtt(vtt).as_deref(), Some(vtt.as_slice()));
+    }
+
+    #[test]
+    fn rejects_unknown_subtitle_formats() {
+        assert!(subtitle_as_vtt(b"<html>not a subtitle</html>").is_none());
+    }
+
+    }
+
+
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    #[test]
+    fn info_hash_bit_torrent_valida_e_normaliza() {
+        assert_eq!(info_hash(&"AB".repeat(20)), Some("ab".repeat(20)));
+        assert_eq!(info_hash("0123456789abcdef"), None);
+        assert_eq!(info_hash(&"g0".repeat(20)), None);
+    }
+
+    #[test]
+    fn range_e_corte_de_um_megabyte() {
+        assert_eq!(parse_byte_range("bytes=0-3", 26), Some((0, 3)));
+        assert_eq!(parse_byte_range("bytes=20-", 26), Some((20, 25)));
+        assert_eq!(parse_byte_range("bytes=-4", 26), Some((22, 25)));
+        assert_eq!(parse_byte_range("bytes=30-40", 26), None);
+        assert_eq!(parse_open_range("bytes=1000-"), Some((1000, 1000 + RANGE_CHUNK - 1)));
+        let (start, end) = clamp_range(0, 9_000_000);
+        assert_eq!(end - start + 1, RANGE_CHUNK);
+    }
+
+    #[test]
+    fn spans_juntam_e_contam_bytes() {
+        let mut spans = Vec::new();
+        merge_span(&mut spans, 0, 10);
+        merge_span(&mut spans, 8, 20);
+        merge_span(&mut spans, 30, 40);
+        assert_eq!(spans, vec![(0, 20), (30, 40)]);
+        assert!(range_covered(&spans, 0, 20));
+        assert!(!range_covered(&spans, 0, 21));
+        assert_eq!(span_bytes(&spans), 30);
+    }
+
+    #[test]
+    fn evict_apaga_o_mais_antigo_e_preserva_a_sessao() {
+        let keep = PathBuf::from("ativo.bin");
+        let old = PathBuf::from("velho.bin");
+        let entries = vec![
+            (keep.clone(), 100, UNIX_EPOCH + Duration::from_secs(10)),
+            (old.clone(), 100, UNIX_EPOCH),
+        ];
+        assert_eq!(eviction_plan(&entries, 150, 80, &[keep]), vec![old]);
+        assert!(eviction_plan(&entries, 300, 10, &[]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn cliente_bloqueante_nao_panica_no_worker() {
+        let built = run_without_runtime(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(1))
+                .build()
+                .is_ok()
+        })
+        .await
+        .expect("thread da fonte");
+        assert!(built);
+    }
+
+    #[test]
+    fn servidor_responde_206_no_trecho_pedido() {
+        let dir = std::env::temp_dir().join(format!("telinha-party-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let token = "abc123".to_string();
+        let media = dir.join("abc123.bin");
+        fs::write(&media, b"abcdefghijklmnopqrstuvwxyz").unwrap();
+        let shared = Arc::new(Shared {
+            dir: dir.clone(),
+            sessions: Mutex::new(vec![Session {
+                token: token.clone(),
+                upstream: None,
+                total: 26,
+                mime: "video/mp4".into(),
+                media_path: media,
+                spans: vec![(0, 26)],
+                subtitles: Vec::new(),
+                allow_local: false,
+                torrent: None,
+                audio_flags: Vec::new(),
+            }]),
+            stop: AtomicBool::new(false),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shared_thread = Arc::clone(&shared);
+        thread::spawn(move || accept_loop(listener, shared_thread));
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket.write_all(b"GET /m/abc123 HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-3\r\n\r\n").unwrap();
+        let mut buf = Vec::new();
+        socket.read_to_end(&mut buf).unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        assert!(text.contains("206"), "{text}");
+        assert!(text.contains("Content-Range: bytes 0-3/26"), "{text}");
+        assert!(text.ends_with("abcd"), "{text}");
+        shared.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(("127.0.0.1", port));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

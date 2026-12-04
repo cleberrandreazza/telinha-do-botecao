@@ -4,6 +4,7 @@ import VoiceSettingsTab from './VoiceSettingsTab';
 import ThemeSettingsTab from './ThemeSettingsTab';
 import DesktopAppSection from './DesktopAppSection';
 import DiscordAccountSection from './DiscordAccountSection';
+import PartyPluginsSection from './PartyPluginsSection';
 import { SECTIONS, SETTING_ITEMS, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
 import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
@@ -561,6 +562,8 @@ export default function SettingsModal({ nickname, initialTab = 'profile', onClos
                     <ThemeSettingsTab preference={themePref} onChange={changeTheme} />
                   </div>
                 )}
+
+                {section === 'party' && <PartyPluginsSection />}
 
                 {section === 'app' && desktop && <DesktopAppSection />}
 

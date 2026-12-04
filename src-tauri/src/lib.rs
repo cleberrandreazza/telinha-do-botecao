@@ -9,6 +9,8 @@ mod external_url;
 mod json_export;
 mod loopback;
 mod packet_buffer;
+mod party_guard;
+mod party_local;
 mod updater;
 mod ws_local;
 
@@ -44,6 +46,7 @@ pub fn run() {
         .manage(ai_router::RouterState::default())
         .manage(packet_buffer::PacketHub::default())
         .manage(deep_link::PendingJoin::default())
+        .manage(party_local::PartyGateway::default())
         .invoke_handler(tauri::generate_handler![
             updater::check_for_update,
             updater::install_portable_update,
@@ -77,6 +80,11 @@ pub fn run() {
             json_export::save_json_file,
             desktop_prefs::desktop_prefs_get,
             desktop_prefs::desktop_prefs_set,
+            party_local::party_local_start,
+            party_local::party_local_subtitle,
+            party_local::party_local_audio_flags,
+            party_local::party_local_stop,
+            party_local::party_local_clear,
         ])
         .setup(move |app| {
             use tauri::Manager;

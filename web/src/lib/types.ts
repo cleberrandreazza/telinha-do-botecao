@@ -1,3 +1,4 @@
+import type { PartySource, PartyState } from './party/partyTypes';
 // ── Peers & Room ───────────────────────────────────────
 export interface PeerInfo {
   id: string;
@@ -113,12 +114,24 @@ export type ClientMessage =
   | { type: 'request-stream'; sharerId: string }
   | { type: 'stop-watching'; sharerId: string }
   | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
-  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
-  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
+  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
+  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
-  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
+  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
   | { type: 'comms-state'; micMuted?: boolean; deafened?: boolean; camOn?: boolean; speaking?: boolean }
   | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
+  | { type: 'party-start'; source: PartySource }
+  | { type: 'party-control'; partyId: string; playing: boolean; position: number; playbackRate?: number }
+  | { type: 'party-join'; partyId: string }
+  | { type: 'party-leave'; partyId: string }
+  | { type: 'party-end'; partyId: string }
+  | { type: 'party-queue-add'; partyId: string; source: PartySource; position?: 'next' | 'end' }
+  | { type: 'party-queue-remove'; partyId: string; itemId: string }
+  | { type: 'party-queue-move'; partyId: string; itemId: string; toIndex: number }
+  | { type: 'party-queue-clear'; partyId: string }
+  | { type: 'party-queue-next'; partyId: string; expectedSeq: number; position: number }
+  | { type: 'party-queue-play'; partyId: string; itemId: string; expectedSeq: number }
+  | { type: 'party-queue-ended'; partyId: string; expectedSeq: number; position: number }
   | { type: 'heartbeat' }
   | ({ type: 'peer-telemetry' } & PeerTelemetryReport)
   | ({ type: 'relay-plan' } & RelayPlanReport);
@@ -137,16 +150,17 @@ export type ServerMessage =
   | { type: 'stream-requested'; from: string; nickname: string }
   | { type: 'stream-web-limit'; sharerId: string; limit: number; message: string }
   | { type: 'stop-watching'; from: string }
-  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
-  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
+  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
+  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
   /** `linkRole` propagado pelo servidor; ausente significa "sem papel definido". */
-  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; to?: string; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay'; sharerId?: string }
+  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; to?: string; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
   | { type: 'peer-comms-state'; peerId: string; micMuted: boolean; deafened?: boolean; camOn: boolean; speaking: boolean }
   | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
   | { type: 'chat-history'; messages: ChatMessage[] }
   | { type: 'error'; message: string; code?: string }
   | { type: 'presence-stats'; total: number; web: number; desktop: number }
+  | { type: 'parties-state'; parties: PartyState[]; serverNow: number }
   | { type: 'heartbeat-ack' }
   | ({ type: 'peer-telemetry'; from: string } & PeerTelemetryReport)
   | ({ type: 'relay-plan'; from: string } & RelayPlanReport);

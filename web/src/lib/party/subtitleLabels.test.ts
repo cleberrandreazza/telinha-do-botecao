@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { groupPresentedSubtitles, presentSubtitles, subtitleLanguageName } from './subtitleLabels.ts';
+
+test('códigos do Stremio viram o nome da língua', () => {
+  assert.equal(subtitleLanguageName('pob'), 'Português (Brasil)');
+  assert.equal(subtitleLanguageName('pt-BR'), 'Português (Brasil)');
+  assert.equal(subtitleLanguageName('pt'), 'Português (Portugal)');
+  assert.equal(subtitleLanguageName('fre'), 'Francês');
+  assert.equal(subtitleLanguageName('heb'), 'Hebraico');
+});
+
+test('os primeiros pt não escondem as outras línguas', () => {
+  const many = Array.from({ length: 10 }, (_, index) => ({
+    url: `https://subs.test/pt-${index}.srt`,
+    lang: 'pt',
+  }));
+  const list = presentSubtitles([
+    ...many,
+    { url: 'https://subs.test/fr.srt', lang: 'fre' },
+    { url: 'https://subs.test/br.srt', lang: 'pob' },
+    { url: 'https://subs.test/he.srt', lang: 'heb' },
+  ]);
+  assert.equal(list.filter((item) => item.lang === 'pt').length, 6);
+  assert.equal(list.find((item) => item.lang === 'pob')?.label, 'Português (Brasil)');
+  assert.equal(list.find((item) => item.lang === 'fre')?.label, 'Francês');
+  assert.equal(list.find((item) => item.lang === 'heb')?.label, 'Hebraico');
+  assert.equal(list.filter((item) => item.lang === 'pt')[0]?.label, 'Português (Portugal)');
+  assert.equal(list.filter((item) => item.lang === 'pt')[1]?.label, 'Português (Portugal) · 2');
+  assert.equal(list[0]?.lang, 'pob');
+});
+
+test('agrupa por idioma e guarda o índice da lista plana', () => {
+  const shown = presentSubtitles([
+    { url: 'https://subs.test/a.vtt', lang: 'pt' },
+    { url: 'https://subs.test/b.vtt', lang: 'pob' },
+    { url: 'https://subs.test/c.vtt', lang: 'pt-PT' },
+    { url: 'https://subs.test/d.vtt', lang: 'fre' },
+  ]);
+  const groups = groupPresentedSubtitles(shown);
+  assert.deepEqual(groups.map((group) => group.key), ['pob', 'pt', 'fr']);
+  assert.deepEqual(groups.map((group) => group.name), ['Português (Brasil)', 'Português (Portugal)', 'Francês']);
+  assert.deepEqual(groups.map((group) => group.tracks.length), [1, 2, 1]);
+  assert.equal(groups[1]?.tracks[0]?.index, shown.findIndex((track) => track.url.endsWith('/a.vtt')));
+  assert.equal(groups[1]?.tracks[1]?.index, shown.findIndex((track) => track.url.endsWith('/c.vtt')));
+});

@@ -33,6 +33,10 @@ import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
 import Icon from './ui/Icon';
+import StageHome from './StageHome';
+import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
+import type { PartySnapshot } from '../lib/party/partyTypes';
+import { DEFAULT_STAGE_VIEW, type StageView } from '../lib/stageMode';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 const STAGE_VIEWPORT =
   'absolute inset-x-0 top-0 bottom-20 min-h-0 p-0 rounded-none flex flex-col items-center justify-center';
@@ -121,6 +125,8 @@ interface RoomProps {
   onToggleCommsCam?: () => void;
   onCommsAppAudioMuted?: (muted: boolean) => void;
   onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
+  /** Watch party da sala (estado e ações). Ausente: o modo Watch party some do palco. */
+  party?: { snapshot: PartySnapshot; actions: WatchPartyActions };
 }
 
 export default function Room({
@@ -185,7 +191,11 @@ export default function Room({
   onToggleCommsCam,
   onCommsAppAudioMuted,
   onPeerVoiceVolumeChange,
+  party,
 }: RoomProps) {
+  const [stageView, setStageView] = useState<StageView>(DEFAULT_STAGE_VIEW);
+  const partyCount = party?.snapshot.parties.length ?? 0;
+  const prevWatchedCount = useRef(0);
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
   const [showSenderStats, setShowSenderStats] = useState(false);
   const [senderSnapshots, setSenderSnapshots] = useState<DiagnosticsSnapshot[]>([]);
@@ -252,6 +262,12 @@ export default function Room({
     [streams, myPeerId],
   );
   const stageSlotCount = watchedPeerIds.length;
+
+  // Abrir uma live pela lista "Na sala" leva o palco para as lives.
+  useEffect(() => {
+    if (watchedPeerIds.length > prevWatchedCount.current) setStageView('lives');
+    prevWatchedCount.current = watchedPeerIds.length;
+  }, [watchedPeerIds.length]);
 
   const myStreamAudience = useMemo(
     () => collectStreamViewers(peers, myPeerId, myPeerId, watchedPeerIds),
@@ -583,7 +599,28 @@ export default function Room({
           )}
 
           <div className="relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden">
-            {showSoloPreview && previewPeer ? (
+            {stageView === 'home' ? (
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
+                <StageHome
+                  liveCount={otherSharers}
+                  parties={party?.snapshot.parties ?? []}
+                  inParty={Boolean(party?.snapshot.joined)}
+                  hasParty={partyCount > 0}
+                  onOpen={setStageView}
+                />
+              </div>
+            ) : party && stageView === 'party' ? (
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
+                <WatchPartyStage
+                  snapshot={party.snapshot}
+                  actions={party.actions}
+                  myPeerId={myPeerId}
+                  forceMuted={appAudioMuted}
+                  onBack={() => setStageView('home')}
+                  onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
+                />
+              </div>
+            ) : showSoloPreview && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
                 <StreamPreviewStage
                   peer={previewPeer}
@@ -655,6 +692,16 @@ export default function Room({
               </div>
             )}
           </div>
+
+          {stageView === 'lives' && (
+            <button
+              type="button"
+              onClick={() => setStageView('home')}
+              className="absolute left-3 top-3 z-20 rounded-lg border border-line bg-surface/90 px-3 py-1 text-label text-on-surface-variant backdrop-blur-md hover:text-on-surface"
+            >
+              ← Palco
+            </button>
+          )}
 
           {roomComms && (
             <WebcamStrip

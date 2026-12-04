@@ -1,9 +1,9 @@
 import {
-  Activity, AppWindow, ArrowLeft, ChevronRight, Search, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Clapperboard,
-  CloudOff, Copy, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, IdCard, Image, ImagePlay, Info, LayoutGrid, Link, Lock, LogIn, LogOut,
+  Activity, AppWindow, ArrowLeft, ChevronLeft, ChevronRight, Search, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Clapperboard,
+  CloudOff, Copy, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, Folder, HardDrive, IdCard, Image, ImagePlay, Info, LayoutGrid, Link, Lock, LogIn, LogOut,
   Maximize, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog,
   PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, PictureInPicture2, Play, Plus, RefreshCw,
-  ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SlidersHorizontal, TriangleAlert, Video, VideoOff, Volume,
+  ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SlidersHorizontal, TriangleAlert, Users, Video, VideoOff, Volume,
   Volume1, Volume2, VolumeX, X, type LucideIcon,
 } from 'lucide-react';
 
@@ -28,6 +28,7 @@ const ICONS: Record<string, LucideIcon> = {
   dock_to_right: PanelRightClose,
   download: Download,
   arrow_back: ArrowLeft,
+  chevron_left: ChevronLeft,
   chevron_right: ChevronRight,
   search: Search,
   expand_less: ChevronUp,
@@ -62,6 +63,9 @@ const ICONS: Record<string, LucideIcon> = {
   theaters: Clapperboard,
   tune: SlidersHorizontal,
   upload_file: FileUp,
+  folder: Folder,
+  hard_drive: HardDrive,
+  group: Users,
   videocam: Video,
   videocam_off: VideoOff,
   view_sidebar: PanelRight,

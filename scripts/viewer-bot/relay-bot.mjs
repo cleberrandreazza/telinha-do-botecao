@@ -367,8 +367,15 @@ async function joinExistingRoom(page, nickname, roomCode) {
   await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
 }
 
+/** A sala abre na lista de opções do palco; as lives ficam atrás do cartão "Lives". */
+async function openLivesStage(page) {
+  const lives = page.getByRole('button', { name: /^Lives/ });
+  if (await lives.isVisible({ timeout: 3000 }).catch(() => false)) await lives.click();
+}
+
 async function watchActiveLive(page) {
   await dismissPrompts(page);
+  await openLivesStage(page);
   const watch = page.getByRole('button', { name: /Assistir( a)? live/ }).first();
   await watch.waitFor({ state: 'visible', timeout: 60_000 });
   await watch.click();

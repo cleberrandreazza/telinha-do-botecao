@@ -2,7 +2,7 @@
  * Índice das Configurações: seções do menu lateral e o que cada opção chama, para a busca.
  * `anchor` é o `data-setting` do elemento que recebe o foco e o destaque.
  */
-export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'integrations' | 'app';
+export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'integrations' | 'party' | 'app';
 
 export interface SectionDef {
   id: SectionId;
@@ -22,6 +22,7 @@ export const SECTIONS: SectionDef[] = [
   { id: 'sounds', label: 'Sons', icon: 'volume_up', description: 'Avisos sonoros de eventos da sala.' },
   { id: 'appearance', label: 'Aparência', icon: 'tune', description: 'Tema e cores do app.' },
   { id: 'integrations', label: 'Integrações', icon: 'link', description: 'Conta e atividade no Discord.' },
+  { id: 'party', label: 'Watch party', icon: 'theaters', description: 'Plugins de catálogo para escolher filmes.' },
   { id: 'app', label: 'Aplicativo', icon: 'settings', description: 'Inicialização com o Windows e bandeja.', desktopOnly: true },
 ];
 
@@ -58,6 +59,7 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'theme', section: 'appearance', title: 'Seguir o sistema', keywords: 'automático claro escuro windows' },
   { anchor: 'discord-account', section: 'integrations', title: 'Conta do Discord', keywords: 'conectar desconectar login sair vincular' },
   { anchor: 'discord-hide', section: 'integrations', title: 'Ocultar atividade no Discord', keywords: 'status presença rich presence código', desktopOnly: true },
+  { anchor: 'party-plugins', section: 'party', title: 'Plugins do Watch party', keywords: 'catálogo filmes instalar remover manifest addon stremio language region', },
   { anchor: 'autostart', section: 'app', title: 'Iniciar com o Windows', keywords: 'bandeja tray inicialização minimizado logon', desktopOnly: true },
   { anchor: 'close-to-tray', section: 'app', title: 'Minimizar para a bandeja ao fechar', keywords: 'bandeja tray fechar x esconder janela', desktopOnly: true },
 ];

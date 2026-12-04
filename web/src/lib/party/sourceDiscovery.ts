@@ -1,0 +1,169 @@
+import type { PartyPlugin, PluginItem, PluginSource } from './plugins.ts';
+import {
+  loadInstalledPlugins,
+  toPlugin,
+  type FetchLike,
+  type InstalledPlugin,
+} from './plugins.ts';
+import { presentSubtitles } from './subtitleLabels.ts';
+import { fetchStremioSubtitles, resolveStremioLookupIds } from './stremio/partyPlugin.ts';
+
+export interface DiscoveredPlaybackSource {
+  source: PluginSource;
+  providers: string[];
+}
+
+export interface PlaybackSourceDiscovery {
+  sources: DiscoveredPlaybackSource[];
+  errors: Array<{ provider: string; message: string; count: number }>;
+}
+
+/**
+ * Procura fontes no addon que originou o item e nos demais addons Stremio
+ * instalados que declaram recursos meta ou stream.
+ *
+ * Quando o catálogo fornece um ID TMDB, tenta também o IMDb ID exposto pelos
+ * metadados para addons de stream que aceitam apenas IDs tt.
+ */
+export async function discoverPlaybackSources(
+  primaryPlugin: PartyPlugin,
+  item: PluginItem,
+  installed: InstalledPlugin[] = loadInstalledPlugins(),
+  fetchFn?: FetchLike,
+): Promise<PlaybackSourceDiscovery> {
+  const candidates: Array<{ plugin: PartyPlugin; item: PluginItem; lookupIds?: string[] }> = [
+    { plugin: primaryPlugin, item },
+  ];
+  let lookupIds = item.stremio ? [item.stremio.id] : [];
+  const subtitleAddons = item.stremio
+    ? installed.filter((entry): entry is Extract<InstalledPlugin, { kind: 'stremio' }> =>
+        entry.kind === 'stremio' && entry.manifest.resources.some((resource) => resource.name === 'subtitles'),
+      )
+    : [];
+
+  if (item.stremio) {
+    const catalogAddon = installed.find(
+      (entry): entry is Extract<InstalledPlugin, { kind: 'stremio' }> =>
+        entry.kind === 'stremio' && entry.manifest.id === primaryPlugin.id,
+    );
+    if (catalogAddon) {
+      lookupIds = await resolveStremioLookupIds(catalogAddon, item.stremio.type, item.stremio.id, fetchFn);
+    }
+
+    for (const entry of installed) {
+      if (entry.kind !== 'stremio') continue;
+      if (entry.manifest.id === primaryPlugin.id) continue;
+      const canResolve = entry.manifest.resources.some(
+        (resource) => resource.name === 'meta' || resource.name === 'stream',
+      );
+      if (!canResolve) continue;
+      candidates.push({ plugin: toPlugin(entry), item, lookupIds });
+    }
+  }
+
+  const settled = await Promise.all(
+    candidates.map(async ({ plugin, item: candidateItem, lookupIds }) => {
+      if (!lookupIds?.length || !candidateItem.stremio) {
+        try {
+          const sources = await plugin.sources(candidateItem, fetchFn);
+          return { provider: plugin.name, sources, error: null as string | null };
+        } catch (reason) {
+          return {
+            provider: plugin.name,
+            sources: [] as PluginSource[],
+            error: reason instanceof Error ? reason.message : 'Falha ao consultar este addon.',
+          };
+        }
+      }
+
+      let lastError: string | null = null;
+      for (const id of lookupIds) {
+        try {
+          const sources = await plugin.sources({
+            ...candidateItem,
+            stremio: { ...candidateItem.stremio, id },
+          }, fetchFn);
+          if (sources.length) return { provider: plugin.name, sources, error: null as string | null };
+        } catch (reason) {
+          lastError = reason instanceof Error ? reason.message : 'Falha ao consultar este addon.';
+        }
+      }
+      return {
+        provider: plugin.name,
+        sources: [] as PluginSource[],
+        error: lastError,
+      };
+    }),
+  );
+
+  const sources = new Map<string, DiscoveredPlaybackSource>();
+  const errorCounts = new Map<string, { provider: string; message: string; count: number }>();
+  const addError = (provider: string, message: string) => {
+    const key = `${provider.toLocaleLowerCase()}|${message}`;
+    const existing = errorCounts.get(key);
+    if (existing) existing.count += 1;
+    else errorCounts.set(key, { provider, message, count: 1 });
+  };
+
+  for (const result of settled) {
+    if (result.error) addError(result.provider, result.error);
+    for (const source of result.sources) {
+      // infoHash sem URL é uma fonte válida no app desktop: o motor BitTorrent
+      // resolve os metadados e entrega o arquivo pelo gateway HTTP local.
+      const identity = source.ytId
+        ? `youtube:${source.ytId}`
+        : source.url
+          ? `url:${source.url}`
+          : `hash:${source.infoHash ?? ''}:${source.fileIdx ?? 0}`;
+      const key = `${identity}|${source.type}`;
+      const existing = sources.get(key);
+      if (existing) {
+        if (!existing.providers.includes(result.provider)) existing.providers.push(result.provider);
+      } else {
+        sources.set(key, { source, providers: [result.provider] });
+      }
+    }
+  }
+
+  // Addons de legendas são independentes: podem não declarar catálogo, meta ou stream.
+  if (item.stremio && sources.size > 0) {
+    for (const addon of subtitleAddons) {
+      for (const discovered of sources.values()) {
+        const source = discovered.source;
+        const ids = [...new Set([source.subtitleVideoId, ...lookupIds].filter((id): id is string => Boolean(id)))]
+          .sort((a, b) => subtitleQueryRank(a) - subtitleQueryRank(b));
+        let subtitles: NonNullable<PluginSource['subtitles']> = [];
+        let lastError: string | null = null;
+        for (const id of ids) {
+          try {
+            subtitles = await fetchStremioSubtitles(addon, item.stremio.type, id, fetchFn, {
+              videoHash: source.videoHash,
+              videoSize: source.videoSize,
+              filename: source.filename || source.label,
+            });
+            if (subtitles.length) break;
+          } catch (reason) {
+            lastError = reason instanceof Error ? reason.message : 'Falha ao consultar legendas deste addon.';
+          }
+        }
+        if (lastError && subtitles.length === 0) addError(addon.manifest.name, lastError);
+        if (!subtitles.length) continue;
+        const merged = [...(source.subtitles ?? [])];
+        for (const subtitle of subtitles) {
+          if (!merged.some((entry) => entry.url === subtitle.url)) merged.push(subtitle);
+        }
+        discovered.source = { ...source, subtitles: presentSubtitles(merged) };
+        if (!discovered.providers.includes(addon.manifest.name)) discovered.providers.push(addon.manifest.name);
+      }
+    }
+  }
+
+  return { sources: [...sources.values()].slice(0, 60), errors: [...errorCounts.values()] };
+}
+
+/** Episódio (`tt…:1:2`) antes do id da série. A série devolve outra lista. */
+function subtitleQueryRank(id: string): number {
+  if (/^tt\d+:\d+:\d+/.test(id)) return 0;
+  if (/^tt\d+$/.test(id)) return 1;
+  return 2;
+}

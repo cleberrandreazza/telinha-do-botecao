@@ -1037,6 +1037,8 @@ export class WebRTCManager {
         this.roomComms.onPeerCommsState(msg);
         break;
       case 'offer':
+        // O swarm da watch party tem a própria conexão (lib/party/partySwarm.ts).
+        if (msg.purpose === 'party-swarm') break;
         if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
           if (msg.from === NATIVE_RELAY_LOCAL_VIEWER) {
             const sharerId = ('sharerId' in msg && typeof msg.sharerId === 'string' && msg.sharerId) || msg.from;
@@ -1082,6 +1084,8 @@ export class WebRTCManager {
         await this.handleOffer(msg.from, msg.sdp);
         break;
       case 'answer':
+        // O swarm da watch party tem a própria conexão (lib/party/partySwarm.ts).
+        if (msg.purpose === 'party-swarm') break;
         if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
           // O filho (`relay_node`) devolve a answer ao host. `forwardNativeRelaySignal`
           // só existe no nó intermediário; no host ela nunca chega ao str0m.
@@ -1111,6 +1115,8 @@ export class WebRTCManager {
         await this.handleAnswer(msg.from, msg.sdp);
         break;
       case 'ice-candidate':
+        // O swarm da watch party tem a própria conexão (lib/party/partySwarm.ts).
+        if (msg.purpose === 'party-swarm') break;
         if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
           if (msg.from === NATIVE_RELAY_LOCAL_VIEWER) {
             await this.handleIceCandidate(
