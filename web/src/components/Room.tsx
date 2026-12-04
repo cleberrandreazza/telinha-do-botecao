@@ -26,6 +26,7 @@ import { useYouTubeTitleResolver } from '../lib/party/youtubeTitles';
 import { collectStreamViewers, viewerCanWatchStream } from '../lib/streamAudience';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import StreamPreviewStage from './StreamPreviewStage';
+import LiveLobby from './LiveLobby';
 import type { SectionId } from '../lib/settingsIndex';
 import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
 import { isTauriDesktop } from '../lib/utils';
@@ -750,19 +751,8 @@ export default function Room({
                 />
               </div>
             ) : stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length > 0 ? (
-              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 overflow-auto">
-                <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-4 p-6 xl:grid-cols-2">
-                  {publicLives.map((live) => (
-                    <StreamPreviewStage
-                      key={live.peer.id}
-                      layout="card"
-                      peer={live.peer}
-                      preview={live.preview}
-                      viewerCount={live.viewerCount}
-                      onWatch={() => handleWatch(live.peer.id)}
-                    />
-                  ))}
-                </div>
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
+                <LiveLobby lives={publicLives} onWatch={handleWatch} onBack={() => setStageView('home')} />
               </div>
             ) : showSoloPreview && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
@@ -838,7 +828,7 @@ export default function Room({
             )}
           </div>
 
-          {stageView === 'lives' && watchedPeerIds.length === 0 && (
+          {stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length === 0 && (
             <button
               type="button"
               onClick={() => setStageView('home')}

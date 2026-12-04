@@ -43,16 +43,17 @@ interface PartySessionsProps {
 
 /** Sessões abertas na sala: entrar numa ou criar outra. */
 export default function PartySessions({ parties, onBack, onCreate, onJoin }: PartySessionsProps) {
+  // A mais assistida vai para o destaque e não se repete na lista de baixo.
+  const [featured, ...others] = [...parties].sort((x, y) => y.participants.length - x.participants.length);
   return (
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <PartyHeader backTo="Palco" onBack={onBack} trail={['Palco']} title="Watch party">
         <Button variant="primary" icon="add" onClick={onCreate}>Criar nova sessão</Button>
       </PartyHeader>
 
-      {parties.length > 0 && (() => {
-        const featured = [...parties].sort((x, y) => y.participants.length - x.participants.length)[0];
+      {featured && (() => {
         return (
-          <section className="relative mt-5 aspect-video overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/80 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
+          <section className="relative mt-5 flex aspect-video max-h-[62vh] w-full flex-col justify-end overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/80 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
             <PartyThumb
               key={`${featured.partyId}:hero`}
               sources={sessionArt(featured, 'hero')}
@@ -65,26 +66,24 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin }: Par
               <p className="mt-2 text-label text-on-surface-variant">
                 {featured.byName} abriu · {featured.participants.length} assistindo
               </p>
-              <button
-                type="button"
-                onClick={() => onJoin(featured.partyId)}
-                className="mt-5 rounded-full bg-white px-7 py-2.5 text-body font-bold text-black transition-transform duration-quick hover:scale-[1.03]"
-              >
-                ▶ Entrar na sessão
-              </button>
+              <Button variant="primary" size="lg" icon="play_arrow" className="mt-6 rounded-full px-8" onClick={() => onJoin(featured.partyId)}>
+                Entrar na sessão
+              </Button>
             </div>
           </section>
         );
       })()}
 
-      <div className="mt-6 flex items-center gap-3">
-        <h2 className="text-callout font-semibold text-on-surface">Sessões na sala</h2>
-        {parties.length > 0 && (
+      {(parties.length === 0 || others.length > 0) && (
+      <div className="mt-8 flex items-center gap-3">
+        <h2 className="text-callout font-semibold text-on-surface">{featured ? 'Outras sessões' : 'Sessões na sala'}</h2>
+        {others.length > 0 && (
           <span className="rounded-full bg-surface-container-highest px-3 py-0.5 text-caption font-semibold text-on-surface-variant">
-            {parties.length} {parties.length === 1 ? 'aberta' : 'abertas'}
+            {others.length}
           </span>
         )}
       </div>
+      )}
 
       {parties.length === 0 ? (
         <div className="mt-4 rounded-3xl border border-dashed border-line-strong px-6 py-14 text-center">
@@ -94,9 +93,9 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin }: Par
             <button type="button" onClick={onCreate} className="rounded-full bg-white px-6 py-2.5 text-body font-bold text-black">＋ Criar nova sessão</button>
           </div>
         </div>
-      ) : (
+      ) : others.length > 0 && (
         <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
-          {parties.map((party) => {
+          {others.map((party) => {
             const portrait = party.source.kind !== 'youtube' && Boolean(party.poster);
             return (
             <li key={party.partyId} className={portrait ? 'w-36 shrink-0' : 'w-64 shrink-0'}>
