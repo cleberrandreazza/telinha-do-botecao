@@ -1164,10 +1164,11 @@ export class WebRTCManager {
             break;
           }
         }
+        // Só a sinalização do vídeo (sem purpose) vai para o relay; voz e arquivo do chat não.
         if (
           nativeRelayEnabled()
           && this.nativeRelaySharers.has(msg.from)
-          && msg.purpose !== 'native-relay'
+          && !msg.purpose
         ) {
           await this.forwardNativeRelaySignal({
             ...msg,

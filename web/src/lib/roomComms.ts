@@ -67,6 +67,12 @@ type PeerRtc = {
   remoteSource: MediaStreamAudioSourceNode | null;
   /** Referência viva evita mudo em `MediaStreamAudioSourceNode` no Chromium. */
   remoteSourceStream: MediaStream | null;
+  /**
+   * `<audio>` mudo tocando o áudio remoto original. Sem um elemento de mídia consumindo a
+   * track, o Chromium (e o WebView2) não decodifica o áudio do WebRTC e o Web Audio recebe
+   * silêncio. O som que se ouve continua saindo pelo `remoteAudio` (com o volume por pessoa).
+   */
+  remoteSourceSink: HTMLAudioElement | null;
   remoteVideoStream: MediaStream | null;
 };
 
@@ -471,6 +477,7 @@ export class RoomCommsManager {
       remotePlaybackCtx: null,
       remoteSource: null,
       remoteSourceStream: null,
+      remoteSourceSink: null,
       remoteVideoStream: null,
     };
 
@@ -847,6 +854,7 @@ export class RoomCommsManager {
 
   private async bindRemoteAudio(peerId: string, entry: PeerRtc, stream: MediaStream) {
     entry.remoteAudio?.pause();
+    entry.remoteSourceSink?.pause();
     void entry.remotePlaybackCtx?.close();
 
     const tracks = stream.getAudioTracks();
@@ -854,6 +862,13 @@ export class RoomCommsManager {
 
     const sourceStream = new MediaStream(tracks);
     entry.remoteSourceStream = sourceStream;
+
+    const sink = document.createElement('audio');
+    sink.muted = true;
+    sink.autoplay = true;
+    sink.srcObject = sourceStream;
+    entry.remoteSourceSink = sink;
+    void sink.play().catch(() => undefined);
 
     const ctx = new AudioContext();
     const source = ctx.createMediaStreamSource(sourceStream);
@@ -1035,6 +1050,11 @@ export class RoomCommsManager {
     } catch { /* noop */ }
     entry.remoteSource = null;
     entry.remoteSourceStream = null;
+    if (entry.remoteSourceSink) {
+      entry.remoteSourceSink.pause();
+      entry.remoteSourceSink.srcObject = null;
+    }
+    entry.remoteSourceSink = null;
     entry.remoteAudioGain = null;
     void entry.remotePlaybackCtx?.close();
     entry.remotePlaybackCtx = null;

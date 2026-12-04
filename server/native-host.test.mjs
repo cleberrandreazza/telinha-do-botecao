@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { encoderFor, readEncoder, relaySpeaker, visibleHost } from './native-host.mjs';
+import { encoderFor, readEncoder, relaySpeaker, signalDestination, visibleHost } from './native-host.mjs';
 
 test('só o encode nativo se anuncia como encoder', () => {
   assert.equal(readEncoder({ encoder: true }), true);
@@ -24,4 +24,18 @@ test('pedido e resposta de quem assiste vão para o encode, com o id visível', 
   assert.equal(encoderFor(peers, 'enc'), null);
   assert.equal(relaySpeaker(encoder), 'app');
   assert.equal(relaySpeaker({ id: 'app', encoder: false, encoderHostId: null }), 'app');
+});
+
+test('voz, arquivo do chat e watch party vão para o app, não para o encode', () => {
+  const host = { id: 'h1', encoder: false };
+  const encoder = { id: 'e1', encoder: true, encoderHostId: 'h1' };
+  const peers = new Map([['h1', host], ['e1', encoder]]);
+  assert.equal(signalDestination(peers, host, undefined), encoder);
+  assert.equal(signalDestination(peers, host, 'native-relay'), encoder);
+  assert.equal(signalDestination(peers, host, 'room-comms'), host);
+  assert.equal(signalDestination(peers, host, 'chat-file'), host);
+  assert.equal(signalDestination(peers, host, 'party-swarm'), host);
+  // Sem transmissão nativa, tudo vai para o app.
+  const alone = new Map([['h1', host]]);
+  assert.equal(signalDestination(alone, host, undefined), host);
 });

@@ -39,7 +39,7 @@ import {
   roomNickname,
   roomNoticePayload,
 } from './room-presence.mjs';
-import { encoderFor, readEncoder, relaySpeaker, visibleHost } from './native-host.mjs';
+import { encoderFor, readEncoder, relaySpeaker, signalDestination, visibleHost } from './native-host.mjs';
 import { startDiscordBot } from './discord-bot.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
@@ -855,8 +855,8 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const target = room.peers.get(msg.to);
         if (!target) return;
-        // O swarm da watch party fala com o app em si, nunca com o processo de encode.
-        const dest = msg.purpose === 'party-swarm' ? target : (encoderFor(room.peers, target.id) || target);
+        // Voz, arquivo do chat e watch party falam com o app em si; só o vídeo vai para o encode.
+        const dest = signalDestination(room.peers, target, msg.purpose);
 
         const relay = { type: msg.type, from: msg.purpose === 'party-swarm' ? peer.id : relaySpeaker(peer) };
         if (msg.sdp) relay.sdp = msg.sdp;

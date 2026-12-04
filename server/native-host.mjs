@@ -22,6 +22,21 @@ export function encoderFor(peers, peerId) {
   return null;
 }
 
+/**
+ * Conexões que são do app da pessoa, não do vídeo: voz da sala, arquivo do chat e
+ * watch party. Elas nunca vão para o processo de encode da transmissão nativa.
+ */
+const APP_PURPOSES = new Set(['room-comms', 'chat-file', 'party-swarm']);
+
+/**
+ * Quem recebe um offer/answer/ICE endereçado a `target`. A sinalização do vídeo de quem
+ * transmite pelo app vai para o processo de encode; o resto vai para o próprio app.
+ */
+export function signalDestination(peers, target, purpose) {
+  if (APP_PURPOSES.has(purpose)) return target;
+  return encoderFor(peers, target.id) || target;
+}
+
 /** Offer e ICE saem com o id de quem os outros veem compartilhando. */
 export function relaySpeaker(peer) {
   return peer.encoder && peer.encoderHostId ? peer.encoderHostId : peer.id;
