@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
+import { discoverPlaybackSources, type DiscoveredPlaybackSource } from '../lib/party/sourceDiscovery';
 
 interface PartyMovieDetailProps {
   plugin: PartyPlugin;
@@ -10,23 +11,27 @@ interface PartyMovieDetailProps {
   onQueue?: (source: PluginSource, title: string, position: 'next' | 'end') => void;
 }
 
-/** Detalhe do filme: dados à esquerda, fontes que tocam aqui à direita. */
+/** Detalhe do filme: dados à esquerda, fontes encontradas nos addons instalados à direita. */
 export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
-  const [sources, setSources] = useState<PluginSource[] | null>(null);
+  const [sources, setSources] = useState<DiscoveredPlaybackSource[] | null>(null);
+  const [errors, setErrors] = useState<Array<{ provider: string; message: string }>>([]);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setSources(null);
+    setErrors([]);
     setError(null);
-    plugin
-      .sources(item)
-      .then((found) => {
-        if (!cancelled) setSources(found);
+    setSelected(0);
+    discoverPlaybackSources(plugin, item)
+      .then((result) => {
+        if (cancelled) return;
+        setSources(result.sources);
+        setErrors(result.errors);
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Não consegui abrir esse filme.');
+        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Não consegui procurar fontes para esse título.');
       });
     return () => {
       cancelled = true;
@@ -34,7 +39,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   }, [plugin, item]);
 
   const title = item.year ? `${item.title} (${item.year})` : item.title;
-  const chosen = sources?.[selected];
+  const chosen = sources?.[selected]?.source;
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-auto md:flex-row">
@@ -47,7 +52,6 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
           ← Voltar
         </button>
         <div className="flex gap-5 pt-10">
-          
           <div className="min-w-0">
             <h1 className="break-words text-hero font-bold text-on-surface">{item.title}</h1>
             <p className="mt-3 flex flex-wrap gap-x-5 text-callout font-semibold text-on-surface">
@@ -109,10 +113,15 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
       <aside className="relative w-full shrink-0 border-t border-line bg-surface/80 p-5 backdrop-blur md:w-96 md:border-l md:border-t-0">
         <h2 className="text-caption font-bold uppercase tracking-wide text-on-surface-variant">Fontes</h2>
         {error && <p role="alert" className="mt-3 text-label text-red-200">{error}</p>}
-        {!sources && !error && <p className="mt-3 text-label text-on-surface-variant">Procurando fontes…</p>}
+        {!sources && !error && <p className="mt-3 text-label text-on-surface-variant">Procurando fontes nos addons instalados…</p>}
+        {sources && sources.length === 0 && (
+          <p role="status" className="mt-3 text-label text-on-surface-variant">
+            Nenhuma fonte compatível foi encontrada. Verifique se há addons instalados com suporte a meta ou stream para este tipo de título.
+          </p>
+        )}
         <ul className="mt-3 flex flex-col gap-2">
-          {sources?.map((source, index) => (
-            <li key={source.url || `${source.infoHash ?? 'fonte'}:${source.fileIdx ?? 0}:${index}`}>
+          {sources?.map((entry, index) => (
+            <li key={entry.source.url || entry.source.ytId || `${entry.source.infoHash ?? 'fonte'}:${entry.source.fileIdx ?? 0}:${index}`}>
               <button
                 type="button"
                 onClick={() => setSelected(index)}
@@ -120,13 +129,25 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
                   index === selected ? 'border-primary/50 bg-surface-container-high' : 'border-line bg-surface-container hover:border-line-strong'
                 }`}
               >
-                <span className="block text-body font-semibold text-on-surface">{plugin.name}</span>
-                <span className="block text-label text-on-surface-variant">{source.label}</span>
+                <span className="block text-body font-semibold text-on-surface">{entry.providers.join(' · ')}</span>
+                <span className="block text-label text-on-surface-variant">{entry.source.label}</span>
               </button>
             </li>
           ))}
         </ul>
-        <p className="mt-3 text-caption text-subtle">MP4, WebM, HLS ou infoHash, com legenda .vtt quando o addon manda. No app desktop o arquivo único toca neste computador; HLS abre direto no player.</p>
+        {errors.length > 0 && (
+          <details className="mt-3 text-caption text-subtle">
+            <summary className="cursor-pointer">Diagnóstico ({errors.length} {errors.length === 1 ? 'addon' : 'addons'})</summary>
+            <ul className="mt-2 flex flex-col gap-2">
+              {errors.map((entry, index) => (
+                <li key={`${entry.provider}:${index}`}>
+                  <span className="font-semibold">{entry.provider}:</span> {entry.message}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        <p className="mt-3 text-caption text-subtle">São exibidas fontes HTTP(S), HLS e YouTube compatíveis com o player. Fontes que retornam somente infoHash são omitidas porque o download torrent ainda não está disponível nesta versão.</p>
       </aside>
     </div>
   );
