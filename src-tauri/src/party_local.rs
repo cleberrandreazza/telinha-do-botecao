@@ -67,18 +67,25 @@ struct Session {
     torrent: Option<Arc<TorrentPlayback>>,
 }
 
+fn drop_on_plain_thread<T: Send + 'static>(value: T) {
+    // spawn_blocking still runs with Tokio runtime context. librqbit/Tokio Runtime
+    // must be dropped on a plain OS thread with no entered Tokio context.
+    let _ = std::thread::Builder::new()
+        .name("torrent-session-cleanup".into())
+        .spawn(move || drop(value))
+        .and_then(|thread| thread.join().map_err(|_| std::io::Error::other("torrent cleanup thread panicked")));
+}
+
 async fn stop_torrent_playback(torrent: Arc<TorrentPlayback>) -> PathBuf {
     let directory = torrent.directory.clone();
     let _ = torrent._session.stop().await;
-    // librqbit owns Tokio resources. Its final Drop can block while shutting them down,
-    // so never release the last Session Arc on a Tokio worker thread.
-    let _ = tokio::task::spawn_blocking(move || drop(torrent)).await;
+    let _ = tokio::task::spawn_blocking(move || drop_on_plain_thread(torrent)).await;
     directory
 }
 
 async fn stop_and_drop_torrent_session(session: Arc<TorrentSession>) {
     let _ = session.stop().await;
-    let _ = tokio::task::spawn_blocking(move || drop(session)).await;
+    let _ = tokio::task::spawn_blocking(move || drop_on_plain_thread(session)).await;
 }
 
 struct TorrentPlayback {
@@ -796,13 +803,27 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
                 stop_and_drop_torrent_session(torrent_session).await;
                 return Err(format!("adicionar torrent: {err}"));
             }
-            Ok(Ok(response)) => response.into_handle()
-                .ok_or_else(|| "o motor BitTorrent não retornou um torrent ativo".to_string())?,
+            Ok(Ok(response)) => match response.into_handle() {
+                Some(handle) => handle,
+                None => {
+                    stop_and_drop_torrent_session(torrent_session).await;
+                    return Err("o motor BitTorrent não retornou um torrent ativo".into());
+                }
+            },
         };
-        tokio::time::timeout(Duration::from_secs(90), handle.wait_until_initialized()).await
-            .map_err(|_| "tempo esgotado aguardando metadados do torrent (90 s). Verifique a conexão DHT/peers e tente outra fonte.".to_string())?
-            .map_err(|err| format!("aguardar metadados do torrent: {err}"))?;
-        let mime = handle.with_metadata(|metadata| {
+        let initialized = tokio::time::timeout(Duration::from_secs(90), handle.wait_until_initialized()).await;
+        match initialized {
+            Err(_) => {
+                stop_and_drop_torrent_session(torrent_session).await;
+                return Err("tempo esgotado aguardando metadados do torrent (90 s). Verifique a conexão DHT/peers e tente outra fonte.".into());
+            }
+            Ok(Err(err)) => {
+                stop_and_drop_torrent_session(torrent_session).await;
+                return Err(format!("aguardar metadados do torrent: {err}"));
+            }
+            Ok(Ok(())) => {}
+        }
+        let mime = match handle.with_metadata(|metadata| {
             let extension = metadata.file_infos.get(file_idx as usize)
                 .and_then(|file| file.relative_filename.extension())
                 .and_then(|value| value.to_str())
@@ -817,7 +838,13 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
                 "ogv" => "video/ogg",
                 _ => "application/octet-stream",
             }
-        }).map_err(|err| format!("identificar arquivo do torrent: {err}"))?.to_string();
+        }) {
+            Ok(mime) => mime.to_string(),
+            Err(err) => {
+                stop_and_drop_torrent_session(torrent_session).await;
+                return Err(format!("identificar arquivo do torrent: {err}"));
+            }
+        };
         Some(Arc::new(TorrentPlayback {
             _session: torrent_session,
             handle,
