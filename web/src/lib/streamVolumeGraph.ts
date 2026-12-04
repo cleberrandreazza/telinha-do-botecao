@@ -1,3 +1,5 @@
+import { loadVoiceSettings, VOICE_SETTINGS_EVENT, voicePercentToGain } from './voiceSettings.ts';
+
 /** Ganho máximo do slider do player assistido (200%). */
 export const STREAM_VIEWER_GAIN_MAX = 2;
 
@@ -53,6 +55,46 @@ export type StreamVolumeGraph = {
   destroy: () => void;
 };
 
+// ── Normalização de volume ────────────────────────────────────────
+// Cada live chega num nível diferente (jogo, música, microfone). Um controle automático
+// de ganho leva o nível médio de todas para perto do mesmo alvo, antes do volume escolhido.
+
+/** Alvo do nível médio (RMS): −20 dBFS. */
+export const LOUDNESS_TARGET_RMS = 0.1;
+/** Abaixo disso (≈ −50 dBFS) é silêncio ou ruído: o ganho não muda, para não amplificar chiado. */
+export const LOUDNESS_SILENCE_RMS = 0.003;
+export const NORMALIZE_GAIN_MIN = 0.25;
+export const NORMALIZE_GAIN_MAX = 4;
+/** Abaixa rápido quando a live vem alta; sobe devagar quando vem baixa (sem "bombear"). */
+const NORMALIZE_DOWN_MS = 400;
+const NORMALIZE_UP_MS = 4000;
+
+/** Próximo ganho de normalização a partir do RMS medido no intervalo `dtMs`. */
+export function nextNormalizeGain(current: number, rms: number, dtMs: number): number {
+  if (!Number.isFinite(rms) || rms < LOUDNESS_SILENCE_RMS || dtMs <= 0) return current;
+  const desired = Math.min(NORMALIZE_GAIN_MAX, Math.max(NORMALIZE_GAIN_MIN, LOUDNESS_TARGET_RMS / rms));
+  const tau = desired < current ? NORMALIZE_DOWN_MS : NORMALIZE_UP_MS;
+  const alpha = 1 - Math.exp(-dtMs / tau);
+  return current + (desired - current) * alpha;
+}
+
+/** Volume geral do app ("Volume de saída" da voz), 0–2. Vale para voz e lives. */
+export function outputMasterGain(): number {
+  try {
+    return voicePercentToGain(loadVoiceSettings().outputVolume);
+  } catch {
+    return 1;
+  }
+}
+
+function outputDeviceId(): string {
+  try {
+    return loadVoiceSettings().outputDeviceId || 'default';
+  } catch {
+    return 'default';
+  }
+}
+
 function softCompressor(node: DynamicsCompressorNode): void {
   node.threshold.setValueAtTime(-18, 0);
   node.knee.setValueAtTime(12, 0);
@@ -61,27 +103,77 @@ function softCompressor(node: DynamicsCompressorNode): void {
   node.release.setValueAtTime(0.15, 0);
 }
 
+/** Limitador no fim da cadeia: o reforço da normalização e o volume até 200% não estouram. */
+function limiter(node: DynamicsCompressorNode): void {
+  node.threshold.setValueAtTime(-3, 0);
+  node.knee.setValueAtTime(0, 0);
+  node.ratio.setValueAtTime(20, 0);
+  node.attack.setValueAtTime(0.001, 0);
+  node.release.setValueAtTime(0.1, 0);
+}
+
 export function createStreamVolumeGraph(stream: MediaStream): StreamVolumeGraph | null {
   if (stream.getAudioTracks().length === 0) return null;
   if (typeof AudioContext === 'undefined') return null;
 
   const ctx = new AudioContext();
   const source = ctx.createMediaStreamSource(stream);
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 2048;
+  const normalizeNode = ctx.createGain();
   const gainNode = ctx.createGain();
   const compressor = ctx.createDynamicsCompressor();
   softCompressor(compressor);
-  source.connect(gainNode);
+  const limitNode = ctx.createDynamicsCompressor();
+  limiter(limitNode);
+  source.connect(analyser);
+  source.connect(normalizeNode);
+  normalizeNode.connect(gainNode);
   gainNode.connect(compressor);
-  compressor.connect(ctx.destination);
+  compressor.connect(limitNode);
+  limitNode.connect(ctx.destination);
 
   let forceMuted = false;
   let targetGain = DEFAULT_LIVE_STREAM_GAIN;
+  let master = outputMasterGain();
+  let normalize = 1;
 
   const apply = () => {
-    gainNode.gain.setValueAtTime(forceMuted ? 0 : clampStreamGain(targetGain), ctx.currentTime);
+    const value = forceMuted ? 0 : clampStreamGain(targetGain) * master;
+    gainNode.gain.setValueAtTime(value, ctx.currentTime);
   };
 
+  const applySink = () => {
+    const sinkable = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+    if (typeof sinkable.setSinkId !== 'function') return;
+    const id = outputDeviceId();
+    void sinkable.setSinkId(id === 'default' ? '' : id).catch(() => undefined);
+  };
+
+  const onVoiceSettings = () => {
+    master = outputMasterGain();
+    apply();
+    applySink();
+  };
+  if (typeof window !== 'undefined') window.addEventListener(VOICE_SETTINGS_EVENT, onVoiceSettings);
+
+  const samples = new Float32Array(analyser.fftSize);
+  const NORMALIZE_TICK_MS = 100;
+  const timer = setInterval(() => {
+    if (ctx.state !== 'running') return;
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i];
+    const rms = Math.sqrt(sum / samples.length);
+    const next = nextNormalizeGain(normalize, rms, NORMALIZE_TICK_MS);
+    if (Math.abs(next - normalize) > 0.001) {
+      normalize = next;
+      normalizeNode.gain.setTargetAtTime(normalize, ctx.currentTime, 0.05);
+    }
+  }, NORMALIZE_TICK_MS);
+
   apply();
+  applySink();
 
   return {
     setGain: (gain) => {
@@ -97,9 +189,14 @@ export function createStreamVolumeGraph(stream: MediaStream): StreamVolumeGraph 
       if (ctx.state === 'suspended') await ctx.resume();
     },
     destroy: () => {
+      clearInterval(timer);
+      if (typeof window !== 'undefined') window.removeEventListener(VOICE_SETTINGS_EVENT, onVoiceSettings);
       source.disconnect();
+      analyser.disconnect();
+      normalizeNode.disconnect();
       gainNode.disconnect();
       compressor.disconnect();
+      limitNode.disconnect();
       void ctx.close();
     },
   };

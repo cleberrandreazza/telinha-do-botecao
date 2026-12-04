@@ -14,6 +14,7 @@ import { playbackNotPresented, playbackPresented, playbackRepair } from '../lib/
 import { assignElementStream, presentUnmutedVideo, receiverHasPicture, shouldWaitForUnmute } from '../lib/receiverStream';
 
 import Icon from './ui/Icon';
+import { createStreamVolumeGraph, type StreamVolumeGraph } from '../lib/streamVolumeGraph';
 interface StreamTileProps {
   /** Stream de vídeo mostrada neste tile. */
   stream: MediaStream;
@@ -254,10 +255,30 @@ export default function StreamTile({
     }
   }, [paused, stream]);
 
-  // ── Áudio do tile: mudo e volume desta stream ──
+  // ── Áudio do tile: o mesmo grafo da live aberta (normalização, volume geral e limitador) ──
+  // Com o grafo, o som sai só por ele e o <video> fica mudo; o vídeo mudo ainda consome a
+  // faixa, o que o Chromium exige para decodificar o áudio do WebRTC.
+  const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
+  useEffect(() => {
+    const graph = createStreamVolumeGraph(stream);
+    volumeGraphRef.current = graph;
+    return () => {
+      graph?.destroy();
+      if (volumeGraphRef.current === graph) volumeGraphRef.current = null;
+    };
+  }, [stream]);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    const graph = volumeGraphRef.current;
+    if (graph) {
+      video.muted = true;
+      graph.setGain(volume);
+      graph.setForceMuted(muted || volume <= 0);
+      void graph.resume().catch(() => undefined);
+      return;
+    }
     video.muted = muted;
     video.volume = muted ? 0 : Math.min(1, Math.max(0, volume));
   }, [muted, volume, stream]);

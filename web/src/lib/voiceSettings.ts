@@ -152,9 +152,15 @@ export function loadVoiceSettings(): VoiceSettings {
   }
 }
 
+/** Disparado na janela quando as configurações de voz mudam (volume e dispositivo de saída das lives). */
+export const VOICE_SETTINGS_EVENT = 'telinha-voice-settings';
+
 export function saveVoiceSettings(settings: VoiceSettings) {
   const next = normalizeVoiceSettings(settings);
   localStorage.setItem(VOICE_SETTINGS_KEY, JSON.stringify(next));
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event(VOICE_SETTINGS_EVENT));
+  }
 }
 
 /** Volume 0–200% → ganho Web Audio (0–2). */
