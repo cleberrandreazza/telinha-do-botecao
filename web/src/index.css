@@ -209,6 +209,35 @@ body.fullscreen-ui.mouse-inactive *::after {
 }
 
 /* ═══════════════════════════════════════════
+   Fundo dos controles do player
+   Degradê alto e em vários pontos (sem faixa marcada), para o texto e os
+   ícones ficarem legíveis em cena clara sem escurecer a live inteira.
+   ═══════════════════════════════════════════ */
+.player-scrim {
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.55);
+}
+/* O degradê passa da barra para cima, mas não recebe clique: o vídeo
+   acima dos controles continua clicável. O z-index do container isola a camada. */
+.player-scrim::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: calc(100% + 3rem);
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to top,
+    rgb(0 0 0 / 0.78) 0%,
+    rgb(0 0 0 / 0.62) 20%,
+    rgb(0 0 0 / 0.42) 42%,
+    rgb(0 0 0 / 0.22) 64%,
+    rgb(0 0 0 / 0.08) 84%,
+    rgb(0 0 0 / 0) 100%
+  );
+}
+
+/* ═══════════════════════════════════════════
    Pulse dot (live indicator)
    ═══════════════════════════════════════════ */
 @keyframes pulse-dot {

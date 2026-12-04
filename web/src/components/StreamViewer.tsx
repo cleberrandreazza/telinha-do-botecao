@@ -781,7 +781,7 @@ export default function StreamViewer({
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
         }}
-        className={`player-chrome absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/70 via-black/25 to-transparent pt-6 transition-opacity duration-medium ${
+        className={`player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 pt-6 transition-opacity duration-medium ${
  showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
  }`}
       >

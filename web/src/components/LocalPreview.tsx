@@ -136,7 +136,7 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
           )}
         </div>
 
-        <div className="absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end bg-gradient-to-t from-black/80 via-black/40 to-transparent pt-8 pointer-events-none">
+        <div className="player-scrim absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end pt-8 pointer-events-none">
           <div ref={controlsRef} className="pointer-events-auto min-h-0 max-h-full">
             <StreamControls
               nickname={nickname}

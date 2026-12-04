@@ -399,7 +399,7 @@ export default function StreamTile({
       )}
 
       {/* Barra inferior — aparece no hover/foco, com o volume ao lado do alto-falante */}
-      <div className="player-chrome absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/40 to-transparent pt-8 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+      <div className="player-chrome player-scrim absolute inset-x-0 bottom-0 z-10 pt-8 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
         <StreamControls
           nickname={nickname}
           muted={muted}
