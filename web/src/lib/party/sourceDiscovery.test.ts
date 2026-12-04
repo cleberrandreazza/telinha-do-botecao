@@ -164,6 +164,7 @@ test('aceita addon exclusivo de legendas e anexa VTT às fontes de outros proved
   assert.equal(result.sources.length, 1);
   assert.deepEqual(result.sources[0]?.source.subtitles, [
     { url: 'https://subs.test/movie.pt-BR.vtt', lang: 'pt-BR', label: 'pt-BR' },
+    { url: 'https://subs.test/movie.srt', lang: 'pt', label: 'pt' },
   ]);
   assert.deepEqual(result.sources[0]?.providers, ['Streamer', 'OpenSubtitles']);
   assert.equal(result.errors.length, 0);
