@@ -26,7 +26,12 @@ interface RoomMeetDockProps {
   onToggleSelfPip?: () => void;
   appAudioMuted: boolean;
   onToggleAppAudioMute: () => void;
-  onLeaveRoom: () => void;
+  /** Sai do canal de voz. A pessoa continua na sala. */
+  onDisconnectVoice?: () => void;
+  /** Há um canal de voz conectado. Sem isso, Desconectar não aparece. */
+  inVoiceChannel?: boolean;
+  /** Ping e status da transmissão só aparecem dentro de um canal de voz. */
+  showConnection?: boolean;
   /** `anchor` rola até uma opção da seção (o `data-setting` dela). */
   onOpenSettings?: (tab?: SectionId, anchor?: string) => void;
   /** Preferência de voz mudou pelo atalho rápido: a sala reaplica ao vivo. */
@@ -267,7 +272,9 @@ export default function RoomMeetDock({
   onToggleSelfPip,
   appAudioMuted,
   onToggleAppAudioMute,
-  onLeaveRoom,
+  onDisconnectVoice,
+  inVoiceChannel = false,
+  showConnection = false,
   onOpenSettings,
   onVoiceSettingsChanged,
   micMuted = true,
@@ -323,28 +330,39 @@ export default function RoomMeetDock({
       role="region"
       aria-label="Controles de voz"
     >
-      {/* ── Linha de voz: status + desligar ── */}
-      <div className="flex items-center gap-2 pl-3 pr-2 pt-2">
-        <div className="min-w-0 flex-1">
-          {isSharing ? (
-            <DockStreamAudience viewers={streamAudienceViewers ?? []} sharerName={streamSharerNickname} />
-          ) : (
-            <PingMeter latencyMs={latencyMs} peerPings={peerPings} />
+      {/* ── Linha de voz: status + desligar. Some fora de um canal. ── */}
+      {(showConnection || inVoiceChannel) && (
+        <div className="flex items-center gap-2 pl-3 pr-2 pt-2">
+          <div className="min-w-0 flex-1">
+            {showConnection && (isSharing ? (
+              <DockStreamAudience viewers={streamAudienceViewers ?? []} sharerName={streamSharerNickname} />
+            ) : (
+              <PingMeter latencyMs={latencyMs} peerPings={peerPings} />
+            ))}
+          </div>
+          {/* O medidor continua visível durante a live, só com as barras. */}
+          {showConnection && isSharing && <PingMeter compact latencyMs={latencyMs} peerPings={peerPings} />}
+          {inVoiceChannel && (
+            <PanelButton
+              icon="phone_off"
+              label="Desconectar"
+              onClick={() => onDisconnectVoice?.()}
+              disabled={!onDisconnectVoice}
+              variant="danger"
+            />
           )}
         </div>
-        {/* O medidor continua visível durante a live, só com as barras. */}
-        {isSharing && <PingMeter compact latencyMs={latencyMs} peerPings={peerPings} />}
-        <PanelButton icon="phone_off" label="Sair da sala" onClick={onLeaveRoom} variant="danger" />
-      </div>
+      )}
 
       {selfPreview && <div className="pt-2">{selfPreview}</div>}
 
-      {/* ── Ações da chamada: botões largos, como no Discord ── */}
+      {/* ── Câmera e tela só dentro de um canal. A transmissão em curso continua parável. ── */}
+      {(inVoiceChannel || isSharing) && (
       <div className="flex items-center gap-2 p-2">
         {onToggleCam && (
           <ShareSplitButton
             items={[]}
-            variant={camOn ? 'active' : 'default'}
+            variant={camOn ? 'danger' : 'default'}
             label="Opções da câmera"
             panel={(close) => (
               <CameraQuickPanel
@@ -377,6 +395,7 @@ export default function RoomMeetDock({
         </ShareSplitButton>
         {!isSharing && !canShare && shareTitle && <span className="sr-only">{shareTitle}</span>}
       </div>
+      )}
 
       {/* ── Linha do usuário ── */}
       <div className="flex items-center h-14 px-3 border-t border-line-soft">

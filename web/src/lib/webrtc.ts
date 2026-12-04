@@ -139,6 +139,8 @@ export interface StreamConfig {
   frameRate: 30 | 60 | 15 | 5;
   audio: boolean;
   audioMode?: AudioMode;
+  /** Quem pode assistir e ver a prévia. `channel` fica só no canal de voz. */
+  audience?: 'room' | 'channel';
 }
 
 /** Resultado de uma troca de fonte durante a live. */
@@ -238,6 +240,7 @@ export class WebRTCManager {
   private readonly previewWatchingPeers = new Set<string>();
   /** O encode nativo usa o socket desta sala. Answer e ICE dessa live não abrem PeerConnection. */
   private nativeHost = false;
+  private shareAudience: 'room' | 'channel' = 'room';
   private currentConfig: StreamConfig = { resolution: '1080', frameRate: 30, audio: true, audioMode: 'source' };
   private myPeerId = '';
   private onStream: OnStreamCallback;
@@ -375,6 +378,10 @@ export class WebRTCManager {
     this.roomComms.toggleCam();
   }
 
+  setRoomCamEnabled(on: boolean): void {
+    this.roomComms.setCamEnabled(on);
+  }
+
   toggleRoomPtt(): void {
     this.roomComms.togglePttMode();
   }
@@ -387,12 +394,24 @@ export class WebRTCManager {
     this.roomComms.setPeerVoiceVolume(peerId, percent);
   }
 
+  setAudiblePeers(ids: readonly string[] | null): void {
+    this.roomComms.setAudiblePeers(ids);
+  }
+
   reloadRoomCommsSettings(): void {
     this.roomComms.reloadSettings();
   }
 
   syncRoomCommsPeers(remotePeerIds: string[]): void {
     void this.roomComms.onRoomJoined(remotePeerIds);
+  }
+
+  setShareAudience(audience: 'room' | 'channel') {
+    this.shareAudience = audience === 'channel' ? 'channel' : 'room';
+  }
+
+  private announceSharing() {
+    this.signal.send({ type: 'start-sharing', audience: this.shareAudience });
   }
 
   setNativeHost(active: boolean) {
@@ -474,7 +493,7 @@ export class WebRTCManager {
         if (pump) this.queueSurfaceScale();
       },
       startSharing: () => {
-        this.signal.send({ type: 'start-sharing' });
+        this.announceSharing();
         this.timeline.transmissionStarted();
       },
     });
@@ -2260,7 +2279,7 @@ export class WebRTCManager {
     this.localStream = stream;
     this.notePreparedAudio(stream, mode, prepared);
     this.bindCaptureTrack(videoTrack, prepared.surface === 'unknown' ? null : prepared.surface);
-    this.signal.send({ type: 'start-sharing' });
+    this.announceSharing();
     this.timeline.transmissionStarted();
     this.restartPreviewCapture();
     return stream;

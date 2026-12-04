@@ -25,6 +25,8 @@ export interface NativeShareRequest {
   /** Transmissão nativa: automático com histerese, ou travado em 30/60. */
   fpsMode?: NativeFpsMode;
   captureAudio: boolean;
+  /** `channel` limita a transmissão e a prévia ao canal de voz. */
+  audience?: 'room' | 'channel';
 }
 
 
@@ -34,6 +36,7 @@ export function streamConfigForShare(request: NativeShareRequest): StreamConfig 
     frameRate: request.fps,
     audio: request.captureAudio,
     audioMode: request.captureAudio ? 'system' : 'off',
+    ...(request.audience ? { audience: request.audience === 'channel' ? 'channel' as const : 'room' as const } : {}),
   };
 }
 

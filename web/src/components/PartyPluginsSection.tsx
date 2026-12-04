@@ -8,8 +8,13 @@ import {
   withStremioConfig,
   type InstalledPlugin,
 } from '../lib/party/plugins';
+import { partyClearTorrentCache, partyOpenTorrentDir, partyPickTorrentDir } from '../lib/party/partyLocal';
+import { clearContinueWatching } from '../lib/party/continueWatching';
+import { loadPartyTorrentSettings, savePartyTorrentSettings, type PartyTorrentSettings } from '../lib/party/torrentSettings';
 import type { StremioInstalled } from '../lib/party/stremio/types';
+import { isTauriDesktop } from '../lib/utils';
 import Button from './ui/Button';
+import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 
 function isStremio(plugin: InstalledPlugin): plugin is StremioInstalled {
   return plugin.kind === 'stremio';
@@ -21,6 +26,13 @@ export default function PartyPluginsSection() {
   const [manifestUrl, setManifestUrl] = useState('');
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [torrent, setTorrent] = useState<PartyTorrentSettings>(() => loadPartyTorrentSettings());
+  const [pickingDir, setPickingDir] = useState(false);
+  const [openingDir, setOpeningDir] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const desktop = isTauriDesktop();
   const [pending, setPending] = useState<StremioInstalled | null>(null);
   const [configValues, setConfigValues] = useState<Record<string, string>>({});
 
@@ -67,7 +79,114 @@ export default function PartyPluginsSection() {
     }
   };
 
+  const updateTorrent = (next: PartyTorrentSettings) => {
+    setTorrent(next);
+    savePartyTorrentSettings(next);
+  };
+
+  const chooseTorrentDir = async () => {
+    setPickingDir(true);
+    setError(null);
+    setNotice(null);
+    setConfirmClear(false);
+    try {
+      const picked = await partyPickTorrentDir();
+      if (picked) updateTorrent({ ...torrent, dir: picked });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não consegui escolher a pasta.');
+    } finally {
+      setPickingDir(false);
+    }
+  };
+
+  const openTorrentDir = async () => {
+    setOpeningDir(true);
+    setError(null);
+    setNotice(null);
+    setConfirmClear(false);
+    try {
+      await partyOpenTorrentDir(torrent.dir);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não consegui abrir a pasta.');
+    } finally {
+      setOpeningDir(false);
+    }
+  };
+
+  const clearTorrentCache = async () => {
+    setClearingCache(true);
+    setError(null);
+    setNotice(null);
+    try {
+      clearContinueWatching();
+      await partyClearTorrentCache();
+      setNotice('Cache apagado, inclusive a lista Continuar assistindo. A pasta escolhida não foi mexida.');
+      setConfirmClear(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não consegui limpar o cache.');
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
   return (
+    <div className="flex flex-col gap-4">
+    <div data-setting="party-torrents" className="flex flex-col gap-3 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3">
+      <div className="flex flex-col gap-1">
+        <p className="text-body font-medium text-on-surface">Pasta dos torrents</p>
+        <p className="text-caption text-on-surface-variant">
+          {desktop
+            ? 'Os arquivos baixados pelo BitTorrent ficam nesta pasta. Sem escolha, o app usa a pasta de cache.'
+            : 'O torrent só é baixado no aplicativo para Windows. A pasta e esta opção valem lá.'}
+        </p>
+      </div>
+      <p className="truncate text-label text-on-surface" title={torrent.dir || 'Pasta do aplicativo'}>
+        {torrent.dir || 'Pasta do aplicativo'}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" size="sm" disabled={!desktop || pickingDir} onClick={() => void chooseTorrentDir()}>
+          {pickingDir ? 'Abrindo…' : 'Escolher pasta'}
+        </Button>
+        <Button variant="ghost" size="sm" disabled={!desktop || openingDir} onClick={() => void openTorrentDir()}>
+          {openingDir ? 'Abrindo…' : 'Abrir pasta'}
+        </Button>
+        {confirmClear ? (
+          <Button variant="danger" size="sm" disabled={!desktop || clearingCache} onClick={() => void clearTorrentCache()}>
+            {clearingCache ? 'Apagando…' : 'Apagar cache'}
+          </Button>
+        ) : (
+          <Button variant="ghost" size="sm" disabled={!desktop} onClick={() => { setError(null); setNotice(null); setConfirmClear(true); }}>
+            Limpar cache
+          </Button>
+        )}
+        {torrent.dir && (
+          <Button variant="ghost" size="sm" onClick={() => { setConfirmClear(false); updateTorrent({ ...torrent, dir: '' }); }}>
+            Usar pasta do app
+          </Button>
+        )}
+      </div>
+      {notice && <p role="status" className="text-caption text-on-surface-variant">{notice}</p>}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-body font-medium text-on-surface">Não manter o download</span>
+          <span className="text-caption text-on-surface-variant">Ao sair da sessão, os arquivos dessa reprodução são apagados. Desligado, eles continuam na pasta.</span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={!torrent.keep}
+          aria-label="Não manter o download dos torrents"
+          disabled={!desktop}
+          onClick={() => {
+            if (!desktop) return;
+            updateTorrent({ ...torrent, keep: !torrent.keep });
+          }}
+          className={switchTrackClass(!torrent.keep)}
+        >
+          <span className={switchKnobClass(!torrent.keep)} />
+        </button>
+      </div>
+    </div>
     <div data-setting="party-plugins" className="flex flex-col gap-3 rounded-xl">
       <p className="text-label text-on-surface-variant">
         Os plugins alimentam o catálogo e podem fornecer fontes de reprodução. Ao abrir um título, o Telinha consulta os addons instalados compatíveis. As instalações ficam só neste computador e não são compartilhadas com a sala.
@@ -163,6 +282,7 @@ export default function PartyPluginsSection() {
         </form>
       )}
       {error && <p role="alert" className="text-label text-red-200">{error}</p>}
+    </div>
     </div>
   );
 }

@@ -1,4 +1,5 @@
-import type { ChatMessage, PeerInfo, StreamInfo } from './types';
+import { EMPTY_PARTY_MEDIA, type PartySnapshot, type PartyState } from './party/partyTypes';
+import type { ChatMessage, PeerInfo, StreamInfo, VoiceChannelInfo } from './types';
 
 /** Quem transmite no mock (?mock). */
 const MOCK_BROADCASTERS = [
@@ -22,6 +23,15 @@ export function mockBroadcasterId(index: number): string {
 export function mockViewerId(index: number): string {
   return `mock-v-${index}`;
 }
+
+/** Canal de voz do ?mock, com duas pessoas. */
+export const MOCK_VOICE_CHANNEL_ID = 'vc-mock-geral';
+/** Canal do evento de watch party, listado abaixo do de voz. */
+export const MOCK_PARTY_CHANNEL_ID = 'vc-mock-party';
+export const MOCK_PARTY_ID = 'party-mock';
+
+const MOCK_VOICE_MEMBER_IDS = [mockBroadcasterId(0), mockBroadcasterId(1)] as const;
+const MOCK_PARTY_MEMBER_IDS = [mockViewerId(0), mockViewerId(1), mockViewerId(2)] as const;
 
 /** Create a fake MediaStream from a canvas with animated content */
 function createFakeStream(label: string, color: string): MediaStream {
@@ -122,6 +132,8 @@ export interface MockData {
   myPeerId: string;
   roomCode: string;
   nickname: string;
+  voiceChannels: VoiceChannelInfo[];
+  party: PartySnapshot;
 }
 
 export function isMockMode(): boolean {
@@ -148,24 +160,58 @@ export function generateMockData(): MockData {
   const nickname = 'Você (Dev)';
   const roomCode = 'MOCK42';
 
+  const voiceMemberIds = new Set<string>(MOCK_VOICE_MEMBER_IDS);
+  const partyMemberIds = new Set<string>(MOCK_PARTY_MEMBER_IDS);
+  const channelFor = (peerId: string): string | undefined => {
+    if (voiceMemberIds.has(peerId)) return MOCK_VOICE_CHANNEL_ID;
+    if (partyMemberIds.has(peerId)) return MOCK_PARTY_CHANNEL_ID;
+    return undefined;
+  };
+
   const peers: PeerInfo[] = [
     { id: myPeerId, nickname, isSharing: false },
     ...MOCK_BROADCASTERS.map((u, i) => ({
       id: mockBroadcasterId(i),
       nickname: u.nickname,
       isSharing: false,
+      voiceChannelId: channelFor(mockBroadcasterId(i)),
     })),
     ...MOCK_VIEWERS.map((u, i) => ({
       id: mockViewerId(i),
       nickname: u.nickname,
       isSharing: false,
       watchingSharerId: mockBroadcasterId(u.watchingBroadcasterIndex),
+      voiceChannelId: channelFor(mockViewerId(i)),
     })),
   ];
 
   const streams: StreamInfo[] = [];
+  const partyTitle = 'Interestelar';
+  const partyEvent: PartyState = {
+    partyId: MOCK_PARTY_ID,
+    seq: 1,
+    source: { kind: 'youtube', title: partyTitle, videoId: 'zSWdZVtXT7E' },
+    poster: 'https://i.ytimg.com/vi/zSWdZVtXT7E/hq720.jpg',
+    playing: true,
+    position: 0,
+    serverTs: Date.now(),
+    byId: MOCK_PARTY_MEMBER_IDS[0],
+    byName: 'Thiago',
+    hostId: MOCK_PARTY_MEMBER_IDS[0],
+    participants: [...MOCK_PARTY_MEMBER_IDS],
+  };
+  const voiceChannels: VoiceChannelInfo[] = [
+    { id: MOCK_VOICE_CHANNEL_ID, name: 'Geral', kind: 'voice', ownerId: myPeerId },
+    { id: MOCK_PARTY_CHANNEL_ID, name: partyTitle, kind: 'party', partyId: MOCK_PARTY_ID, ownerId: myPeerId },
+  ];
+  const party: PartySnapshot = {
+    parties: [partyEvent],
+    party: null,
+    joined: false,
+    media: EMPTY_PARTY_MEDIA,
+  };
 
-  return { peers, streams, myPeerId, roomCode, nickname };
+  return { peers, streams, myPeerId, roomCode, nickname, voiceChannels, party };
 }
 
 /** Gera as lives simuladas e marca só os transmissores (sem conectar o player). */

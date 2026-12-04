@@ -1,15 +1,19 @@
 import Hls from 'hls.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { expectedPosition, formatClock, planCorrection } from '../lib/party/partyClock';
+import { expectedPosition, formatClock, planBufferedPlayback, spansFromBuffered } from '../lib/party/partyClock';
 import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, type FileAudioTrack } from '../lib/party/audioTracks';
 import { partyLocalAudioFlags, partyLocalSubtitle } from '../lib/party/partyLocal';
 import { presentSubtitles, subtitleLanguageName } from '../lib/party/subtitleLabels';
 import { isTauriDesktop } from '../lib/utils';
+import { partyEventTitle } from '../lib/party/partyPoster';
+import { splitWatchTitle } from '../lib/party/titleShape';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
+import { createElementVolumeGraph, STREAM_VIEWER_GAIN_MAX, volumeSliderTrackStyle, type StreamVolumeGraph } from '../lib/streamVolumeGraph';
 import {
   describeHlsFailure,
   filePlaybackError,
   HLS_LIVE_MESSAGE,
+  mediaBuffered,
   HLS_UNSUPPORTED_MESSAGE,
   hlsRecovery,
   isConsciousLocalUrl,
@@ -25,11 +29,16 @@ import PartySubtitleMenu from './PartySubtitleMenu';
 
 const VOLUME_KEY = 'botecao-party-volume';
 const SYNC_INTERVAL_MS = 500;
+const VIDEO_FITS = [
+  { label: 'Fit', icon: 'fit_screen', className: 'object-contain' },
+  { label: 'Zoom', icon: 'crop', className: 'object-cover' },
+  { label: 'Stretch', icon: 'aspect_ratio', className: 'object-fill' },
+] as const;
 
 function loadVolume(): number {
   try {
     const raw = Number(localStorage.getItem(VOLUME_KEY));
-    return Number.isFinite(raw) && raw >= 0 && raw <= 1 && localStorage.getItem(VOLUME_KEY) !== null ? raw : 1;
+    return Number.isFinite(raw) && raw >= 0 && raw <= STREAM_VIEWER_GAIN_MAX && localStorage.getItem(VOLUME_KEY) !== null ? raw : 1;
   } catch {
     return 1;
   }
@@ -54,6 +63,15 @@ interface PartyPlayerProps {
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   onEnd: () => void;
+  /** Só quem criou o evento encerra para a sala. */
+  canEnd?: boolean;
+  /** Arte do addon enquanto o torrent abre e quando o vídeo está pausado. */
+  cinema?: { background?: string; logo?: string; description?: string };
+  /** Texto sob o logo enquanto o arquivo ainda não tem endereço local. */
+  openingLabel?: string | null;
+  onOpenEpisodes?: () => void;
+  onOpenSources?: () => void;
+  onNext?: () => void;
 }
 
 /** <video> sem controles nativos: tudo que muda play, pausa ou posição passa pela sala. */
@@ -68,6 +86,12 @@ export default function PartyPlayer({
   onQueueEnded,
   onLeave,
   onEnd,
+  canEnd = false,
+  cinema,
+  openingLabel = null,
+  onOpenEpisodes,
+  onOpenSources,
+  onNext,
 }: PartyPlayerProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -102,7 +126,12 @@ export default function PartyPlayer({
   const [hlsAudioTracks, setHlsAudioTracks] = useState<FileAudioTrack[]>([]);
   const [hlsAudioIndex, setHlsAudioIndex] = useState(-1);
   const hlsRef = useRef<Hls | null>(null);
+  const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
+  const [fitIndex, setFitIndex] = useState(0);
+  const [pictureReady, setPictureReady] = useState(false);
+  const [bufferReady, setBufferReady] = useState(false);
   partyRef.current = party;
+  const fit = VIDEO_FITS[fitIndex] ?? VIDEO_FITS[0];
 
   const tryPlay = useCallback(() => {
     const video = videoRef.current;
@@ -111,19 +140,37 @@ export default function PartyPlayer({
   }, []);
 
   // Aplica o estado da sala ao vídeo (play, pause e salto).
-  const applyState = useCallback(() => {
-    const video = videoRef.current;
+  const followRoom = useCallback((video: HTMLVideoElement) => {
     const state = partyRef.current;
-    if (!video || video.readyState < 1) return;
     const expected = expectedPosition(state, serverNow(), video.duration);
-    if (Math.abs(video.currentTime - expected) > 0.25) video.currentTime = expected;
-    video.playbackRate = state.playbackRate ?? 1;
-    if (state.playing) tryPlay();
-    else {
+    const decision = planBufferedPlayback(
+      video.currentTime - expected,
+      state.playing,
+      expected,
+      video.currentTime,
+      video.playbackRate,
+      spansFromBuffered(video.buffered),
+      video.duration,
+      state.playbackRate ?? 1,
+    );
+    if (decision.action === 'wait') {
+      if (!video.paused) video.pause();
+      return;
+    }
+    if (decision.action === 'seek') video.currentTime = decision.to;
+    else if (decision.action === 'rate') video.playbackRate = decision.rate;
+    if (state.playing) {
+      if (video.paused && !video.ended) tryPlay();
+    } else if (!video.paused) {
       video.pause();
-      video.playbackRate = state.playbackRate ?? 1;
     }
   }, [serverNow, tryPlay]);
+
+  const applyState = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || video.readyState < 1) return;
+    followRoom(video);
+  }, [followRoom]);
 
   useEffect(() => {
     applyState();
@@ -147,27 +194,33 @@ export default function PartyPlayer({
       const video = videoRef.current;
       const state = partyRef.current;
       if (!video || video.readyState < 1) return;
-      if (!state.playing) {
-        if (!video.paused) video.pause();
-        if (video.playbackRate !== 1) video.playbackRate = 1;
-        return;
-      }
-      if (video.paused) {
-        if (!video.ended && !needsGesture) tryPlay();
-        return;
-      }
-      const expected = expectedPosition(state, serverNow(), video.duration);
-      const correction = planCorrection(video.currentTime - expected, true, expected, video.playbackRate, state.playbackRate ?? 1);
-      if (correction.action === 'seek') video.currentTime = correction.to;
-      else if (correction.action === 'rate') video.playbackRate = correction.rate;
+      if (needsGesture && state.playing && video.paused) return;
+      followRoom(video);
     }, SYNC_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [needsGesture, serverNow, tryPlay]);
+  }, [followRoom, needsGesture]);
 
   useEffect(() => {
     const video = videoRef.current;
+    if (!video) return;
+    volumeGraphRef.current = createElementVolumeGraph(video);
+    return () => {
+      volumeGraphRef.current?.destroy();
+      volumeGraphRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    const graph = volumeGraphRef.current;
+    if (graph) {
+      graph.setForceMuted(forceMuted || muted);
+      graph.setGain(volume);
+      void graph.resume();
+      return;
+    }
     if (video) {
-      video.volume = volume;
+      video.volume = Math.min(1, volume);
       video.muted = muted || forceMuted;
     }
   }, [volume, muted, forceMuted, src]);
@@ -307,6 +360,22 @@ export default function PartyPlayer({
         return;
       }
       if (mode === 'hlsjs') return;
+      const local = isConsciousLocalUrl(src);
+      if (local && video.error?.code === 2 && recoveries < 4) {
+        recoveries += 1;
+        const at = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        window.setTimeout(() => {
+          if (stopped) return;
+          video.src = src;
+          video.load();
+          const resume = () => {
+            if (Number.isFinite(at)) video.currentTime = at;
+            video.removeEventListener('loadedmetadata', resume);
+          };
+          video.addEventListener('loadedmetadata', resume);
+        }, 800);
+        return;
+      }
       fail(filePlaybackError(video.error?.code));
     };
 
@@ -433,19 +502,44 @@ export default function PartyPlayer({
   }, [subtitleIndex, src, renderedSubtitles]);
 
   useEffect(() => {
+    setPictureReady(false);
+    setBufferReady(false);
+  }, [src]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const mark = () => setBufferReady(mediaBuffered(video));
+    mark();
+    video.addEventListener('progress', mark);
+    video.addEventListener('canplay', mark);
+    video.addEventListener('loadedmetadata', mark);
+    video.addEventListener('timeupdate', mark);
+    video.addEventListener('waiting', mark);
+    return () => {
+      video.removeEventListener('progress', mark);
+      video.removeEventListener('canplay', mark);
+      video.removeEventListener('loadedmetadata', mark);
+      video.removeEventListener('timeupdate', mark);
+      video.removeEventListener('waiting', mark);
+    };
+  }, [src]);
+
+  useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current);
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  const playbackReady = Boolean(src) && !openingLabel && duration > 0 && bufferReady;
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || !playbackReady) return;
     const next = !partyRef.current.playing;
     if (next) tryPlay();
     else video.pause();
     onControl(next, video.currentTime);
-  }, [onControl, tryPlay]);
+  }, [onControl, playbackReady, tryPlay]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -474,6 +568,9 @@ export default function PartyPlayer({
 
   const shown = scrub ?? current;
   const effectiveMuted = muted || forceMuted;
+  const watchCopy = splitWatchTitle(party.source.title);
+  const showOpening = Boolean(openingLabel);
+  const showPausedInfo = !party.playing && !showOpening && !needsGesture;
   const playbackRate = party.playbackRate ?? 1;
   const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
   const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
@@ -518,19 +615,27 @@ export default function PartyPlayer({
   return (
     <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
       <div className="relative min-h-0 flex-1">
+        {cinema?.background && !pictureReady && (
+          <img src={cinema.background} alt="" referrerPolicy="no-referrer" className="pointer-events-none absolute inset-0 h-full w-full object-cover" />
+        )}
         <video
           ref={videoRef}
           crossOrigin={isHlsUrl(src) || src.startsWith('http://127.0.0.1:') ? 'anonymous' : undefined}
           playsInline
-          className="h-full w-full cursor-pointer bg-black object-contain"
-          onClick={togglePlay}
+          className={`relative z-[1] h-full w-full bg-black ${playbackReady ? 'cursor-pointer' : ''} ${fit.className}`}
+          onClick={() => {
+            if (playbackReady) togglePlay();
+          }}
           onLoadedMetadata={(event) => {
             setDuration(event.currentTarget.duration);
             setPlayError(null);
             applyState();
           }}
           onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
-          onPlaying={() => setNeedsGesture(false)}
+          onPlaying={() => {
+            setNeedsGesture(false);
+            setPictureReady(true);
+          }}
           onEnded={(event) => {
             if (endedSentRef.current) return;
             endedSentRef.current = true;
@@ -544,6 +649,28 @@ export default function PartyPlayer({
             <track key={`${track.url}:${index}`} kind="subtitles" src={track.url} srcLang={trackLang(track.lang)} label={track.label || track.lang} />
           ))}
         </video>
+
+        {showOpening && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/45 px-8 text-center">
+            {cinema?.logo ? (
+              <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="max-h-40 max-w-md object-contain" />
+            ) : (
+              <p className="max-w-xl text-hero font-bold text-white">{watchCopy.title}</p>
+            )}
+          </div>
+        )}
+
+        {showPausedInfo && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-6">
+            <p className="text-caption text-white/80">Você está assistindo</p>
+            {cinema?.logo ? (
+              <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="mt-2 max-h-16 max-w-xs object-contain object-left" />
+            ) : null}
+            {watchCopy.kicker ? <p className="mt-2 text-label font-semibold text-white">{watchCopy.kicker}</p> : null}
+            <p className="text-title font-bold text-white">{watchCopy.title}</p>
+            {cinema?.description ? <p className="mt-1 max-w-xl text-label leading-relaxed text-white/75 line-clamp-3">{cinema.description}</p> : null}
+          </div>
+        )}
 
         {needsGesture && !playError && (
           <button
@@ -567,7 +694,7 @@ export default function PartyPlayer({
 
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-4 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-5 pb-10 pt-4">
           <div className="min-w-0">
-            <p className="truncate text-lg font-semibold text-white drop-shadow" title={party.source.title}>{party.source.title}</p>
+            <p className="truncate text-lg font-semibold text-white drop-shadow" title={partyEventTitle(party)}>{partyEventTitle(party)}</p>
             <p className="mt-1 text-xs text-white/70">
               {party.participants.length} assistindo
               {party.source.kind === 'youtube' ? ' · YouTube' : ''}
@@ -582,17 +709,6 @@ export default function PartyPlayer({
             {party.source.kind === 'youtube' ? 'YouTube' : party.source.kind === 'stream' ? 'Streaming' : party.source.kind === 'file' ? 'P2P' : 'Vídeo'}
           </span>
         </div>
-
-        {!party.playing && !needsGesture && !playError && (
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label="Retomar reprodução para todos"
-            className="absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-black/65 text-white shadow-xl transition hover:scale-105 hover:bg-black/80"
-          >
-            <Icon name="play_arrow" size={34} />
-          </button>
-        )}
 
         {audioOpen && shownAudio.length > 0 && (
           <div className="absolute inset-0 z-30 flex items-end justify-center p-3" onClick={() => setAudioOpen(false)}>
@@ -638,12 +754,23 @@ export default function PartyPlayer({
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-white/10 bg-black/95 px-4 py-3 text-white">
-        <IconButton
-          icon={party.playing ? 'pause' : 'play_arrow'}
-          label={party.playing ? 'Pausar para todos' : 'Tocar para todos'}
-          variant="surface"
-          onClick={togglePlay}
-        />
+        {playbackReady ? (
+          <IconButton
+            icon={party.playing ? 'pause' : 'play_arrow'}
+            label={party.playing ? 'Pausar para todos' : 'Tocar para todos'}
+            variant="surface"
+            onClick={togglePlay}
+          />
+        ) : (
+          <button
+            type="button"
+            disabled
+            aria-label="Carregando o vídeo"
+            className="inline-flex h-9 w-9 shrink-0 cursor-not-allowed items-center justify-center rounded-lg bg-surface-container-high text-on-surface"
+          >
+            <Icon name="progress_activity" size={18} className="animate-spin" />
+          </button>
+        )}
         <span className="w-24 shrink-0 text-center text-xs tabular-nums text-white/70">
           {formatClock(shown)} / {formatClock(duration)}
         </span>
@@ -751,6 +878,25 @@ export default function PartyPlayer({
             </div>
           )}
         </div>
+        {onOpenEpisodes && (
+          <IconButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />
+        )}
+        {onOpenSources && (
+          <IconButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />
+        )}
+        {onNext && (
+          <IconButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />
+        )}
+        <button
+          type="button"
+          aria-label={`Enquadramento: ${fit.label}`}
+          title={fit.label}
+          onClick={() => setFitIndex((index) => (index + 1) % VIDEO_FITS.length)}
+          className="grid h-9 w-12 shrink-0 place-items-center rounded-lg text-on-surface hover:bg-overlay/[0.06]"
+        >
+          <Icon name={fit.icon} size={18} />
+          <span className="text-micro leading-none">{fit.label}</span>
+        </button>
         <IconButton
           icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
           label={effectiveMuted ? 'Ligar o som (só para você)' : 'Silenciar (só para você)'}
@@ -761,8 +907,8 @@ export default function PartyPlayer({
           type="range"
           aria-label="Volume (só para você)"
           min={0}
-          max={1}
-          step={0.02}
+          max={STREAM_VIEWER_GAIN_MAX}
+          step={0.05}
           value={effectiveMuted ? 0 : volume}
           onChange={(event) => {
             const next = Number(event.target.value);
@@ -770,7 +916,8 @@ export default function PartyPlayer({
             setMuted(false);
             saveVolume(next);
           }}
-          className="w-24 shrink-0 accent-primary"
+          style={{ background: volumeSliderTrackStyle(effectiveMuted ? 0 : volume, STREAM_VIEWER_GAIN_MAX) }}
+          className="h-1 w-24 shrink-0 cursor-pointer appearance-none rounded-full"
         />
         <IconButton
           icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
@@ -782,7 +929,7 @@ export default function PartyPlayer({
           }}
         />
         <Button variant="ghost" size="sm" onClick={onLeave}>Sair</Button>
-        {confirmEnd ? (
+        {canEnd && (confirmEnd ? (
           <Button
             variant="danger"
             size="sm"
@@ -797,7 +944,7 @@ export default function PartyPlayer({
           </Button>
         ) : (
           <Button variant="ghost" size="sm" onClick={() => setConfirmEnd(true)}>Encerrar</Button>
-        )}
+        ))}
       </div>
     </div>
   );

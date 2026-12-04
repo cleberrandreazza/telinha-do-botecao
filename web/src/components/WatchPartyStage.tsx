@@ -1,25 +1,32 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { rememberContinueWatching } from '../lib/party/continueWatching';
-import type { PartySnapshot } from '../lib/party/partyTypes';
+import { bindPartyCatalog, episodeItem, partyCatalog } from '../lib/party/partyCatalog';
+import { loadPlaybackSources } from '../lib/party/playbackSourceCache';
+import { discoverPlaybackSources } from '../lib/party/sourceDiscovery';
+import type { PartySnapshot, PartyStartOptions } from '../lib/party/partyTypes';
+import { partyEventTitle } from '../lib/party/partyPoster';
 import { PARTY_PLUGINS_CHANGED_EVENT, type PartyPlugin, type PluginItem, type PluginSource } from '../lib/party/plugins';
+import { episodeHeading, nextEpisode, nextEpisodeByTitle } from '../lib/party/titleShape';
 import Button from './ui/Button';
 import PartyMovieDetail from './PartyMovieDetail';
 import PartyNewSession from './PartyNewSession';
+import PartyPlaybackSheets from './PartyPlaybackSheets';
 import PartyPlayer from './PartyPlayer';
 import PartyYouTubePlayer from './PartyYouTubePlayer';
 import PartyQueuePanel from './PartyQueuePanel';
 import PartySessions from './PartySessions';
 
 export interface WatchPartyActions {
-  startFile: (file: File) => void;
-  startUrl: (url: string, title?: string) => void;
-  startPlayback: (source: PluginSource, title: string) => void;
+  startFile: (file: File, options?: PartyStartOptions) => void;
+  startUrl: (url: string, options?: PartyStartOptions) => void;
+  startPlayback: (source: PluginSource, title: string, options?: PartyStartOptions) => void;
   join: (partyId: string) => void;
   leave: () => void;
   end: () => void;
   control: (playing: boolean, position: number, playbackRate?: number) => void;
   addQueueUrl: (url: string, position?: 'next' | 'end') => void;
   addPlaybackToQueue: (source: PluginSource, title: string, position?: 'next' | 'end') => void;
+  replacePlayback: (source: PluginSource, title: string, overview?: string) => void;
   removeQueueItem: (itemId: string) => void;
   moveQueueItem: (itemId: string, toIndex: number) => void;
   clearQueue: () => void;
@@ -64,8 +71,16 @@ function ProgressBar({ value }: { value: number }) {
 export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings }: WatchPartyStageProps) {
   const { party, joined, media, parties } = snapshot;
   const [view, setView] = useState<View>({ name: 'list' });
+  const [sessionDraft, setSessionDraft] = useState<PartyStartOptions>({ voiceChannel: true });
   const [browseEpoch, setBrowseEpoch] = useState(0);
   const [queueBrowseOpen, setQueueBrowseOpen] = useState(false);
+  const [resumeCatalog, setResumeCatalog] = useState(false);
+  const [librarySheet, setLibrarySheet] = useState<'episodes' | 'sources' | null>(null);
+  const queuedNextRef = useRef(new Map<string, 'pending' | 'done' | number>());
+  const leaveSession = () => {
+    actions.leave();
+    onBack();
+  };
 
   // Instalar ou remover um plugin recarrega o catálogo sem sair da sala nem reiniciar o app.
   useEffect(() => {
@@ -78,6 +93,41 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
     return () => window.removeEventListener(PARTY_PLUGINS_CHANGED_EVENT, restart);
   }, [joined]);
 
+  useEffect(() => {
+    if (!joined || !party) return;
+    bindPartyCatalog(party.partyId);
+    const manageable = party.createdById === myPeerId || party.hostId === myPeerId;
+    if (!manageable) return;
+    const catalog = partyCatalog(party.partyId);
+    if (!catalog?.shape || catalog.shape.kind !== 'series') return;
+    const next = nextEpisode(catalog.shape.episodes, catalog.episodeId)
+      ?? nextEpisodeByTitle(catalog.shape.episodes, party.source.title);
+    if (!next) return;
+    const mark = `${party.partyId}:${next.id}`;
+    const attempt = queuedNextRef.current.get(mark);
+    if (attempt === 'pending' || attempt === 'done') return;
+    if (typeof attempt === 'number' && Date.now() - attempt < 20_000) return;
+    const title = episodeItem(catalog.item, next).title;
+    if ((party.queue ?? []).some((item) => item.source.title === title || item.source.title.includes(episodeHeading(next)))) {
+      queuedNextRef.current.set(mark, 'done');
+      return;
+    }
+    queuedNextRef.current.set(mark, 'pending');
+    void discoverPlaybackSources(catalog.plugin, episodeItem(catalog.item, next), undefined, undefined, { attachSubtitles: false }).then((result) => {
+      const sources = result.sources.map((entry) => entry.source);
+      const source = sources.find((item) => /^https?:\/\//i.test(item.url))
+        ?? sources.find((item) => /^[0-9a-f]{40}$/i.test(item.infoHash ?? ''));
+      if (!source) {
+        queuedNextRef.current.set(mark, Date.now());
+        return;
+      }
+      actions.addPlaybackToQueue(source, title, 'end');
+      queuedNextRef.current.set(mark, 'done');
+    }).catch(() => {
+      queuedNextRef.current.set(mark, Date.now());
+    });
+  }, [joined, party, myPeerId, actions]);
+
   // Dentro de uma sessão: baixar, assistir ou ver o erro.
   if (joined && party) {
     if (media.status === 'error') {
@@ -86,37 +136,39 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           <Card>
             <p role="alert" className="text-body text-red-200">{media.error ?? 'Não consegui carregar o vídeo.'}</p>
             <div className="mt-4 flex justify-center">
-              <Button variant="secondary" onClick={actions.leave}>Sair da sessão</Button>
+              <Button variant="secondary" onClick={leaveSession}>Sair da sessão</Button>
             </div>
           </Card>
         </Panel>
       );
     }
-    if (media.status !== 'ready' || (party.source.kind !== 'youtube' && !media.src)) {
+    const streamVisual = party.source.kind === 'stream';
+    if (!streamVisual && (media.status !== 'ready' || (party.source.kind !== 'youtube' && !media.src))) {
       const searching = media.links === 0 && media.progress === 0;
       return (
         <Panel>
           <Card>
-            <p className="break-words text-body font-semibold text-on-surface">{party.source.title}</p>
+            <p className="break-words text-body font-semibold text-on-surface">{partyEventTitle(party)}</p>
             <p className="mt-1 text-label text-on-surface-variant">
-              {party.source.kind === 'stream'
-                ? 'Abrindo o vídeo neste computador…'
-                : searching
-                  ? 'Procurando quem tem o arquivo…'
-                  : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
+              {searching
+                ? 'Procurando quem tem o arquivo…'
+                : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
             </p>
             <ProgressBar value={media.progress} />
             <div className="mt-4 flex justify-center">
-              <Button variant="ghost" onClick={actions.leave}>Sair</Button>
+              <Button variant="ghost" onClick={leaveSession}>Sair</Button>
             </div>
           </Card>
         </Panel>
       );
     }
+    const catalog = partyCatalog(party.partyId);
+    const canManage = party.createdById === myPeerId || party.hostId === myPeerId;
+    const hasEpisodes = catalog?.shape?.kind === 'series' && catalog.shape.episodes.length > 0;
     return (
       <div className="relative h-full w-full">
         <div className="flex h-full w-full flex-col bg-background">
-          <div className="min-h-0 flex-1">
+          <div className="relative min-h-0 flex-1">
             {party.source.kind === 'youtube' ? (
               <PartyYouTubePlayer
                 key={party.source.videoId}
@@ -125,8 +177,9 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 forceMuted={forceMuted}
                 onControl={actions.control}
                 onQueueEnded={actions.queueEnded}
-                onLeave={actions.leave}
+                onLeave={leaveSession}
                 onEnd={actions.end}
+                canEnd={(party.createdById ?? party.hostId) === myPeerId}
               />
             ) : (
               <PartyPlayer
@@ -138,8 +191,31 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 forceMuted={forceMuted}
                 onControl={actions.control}
                 onQueueEnded={actions.queueEnded}
-                onLeave={actions.leave}
+                onLeave={leaveSession}
                 onEnd={actions.end}
+                canEnd={(party.createdById ?? party.hostId) === myPeerId}
+                cinema={{
+                  background: party.background || catalog?.shape?.background || catalog?.item.background,
+                  logo: party.logo || catalog?.shape?.logo || catalog?.item.logo,
+                  description: party.overview || catalog?.item.description,
+                }}
+                openingLabel={streamVisual && !media.src ? 'Buscando os dados do vídeo…' : null}
+                onOpenEpisodes={hasEpisodes && canManage ? () => setLibrarySheet('episodes') : undefined}
+                onOpenSources={catalog && canManage ? () => setLibrarySheet('sources') : undefined}
+                onNext={canManage && (party.queue?.length ?? 0) > 0 ? actions.nextQueue : undefined}
+              />
+            )}
+            {librarySheet && catalog && (
+              <PartyPlaybackSheets
+                mode={librarySheet}
+                context={catalog}
+                partyId={party.partyId}
+                onClose={() => setLibrarySheet(null)}
+                onShowSources={() => setLibrarySheet('sources')}
+                onPickSource={(source, title, overview) => {
+                  actions.replacePlayback(source, title, overview);
+                  setLibrarySheet(null);
+                }}
               />
             )}
           </div>
@@ -155,6 +231,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
             onPlayNow={actions.playQueueItem}
             onClearError={actions.clearQueueError}
             onBrowseAddons={() => {
+              setResumeCatalog(false);
               setView({ name: 'new' });
               setQueueBrowseOpen(true);
             }}
@@ -162,39 +239,48 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
         </div>
         {queueBrowseOpen && (
           <div className="absolute inset-3 z-40 overflow-hidden rounded-2xl border border-line bg-background shadow-modal">
-            {view.name === 'detail' ? (
-              <PartyMovieDetail
-                key={`${view.plugin.id}:${view.item.id}`}
-                plugin={view.plugin}
-                item={view.item}
-                queueMode
-                onBack={() => setView({ name: 'new' })}
-                onWatch={() => undefined}
-                onQueue={(source, title, position) => {
-                  actions.addPlaybackToQueue(source, title, position);
-                  setQueueBrowseOpen(false);
-                  setView({ name: 'list' });
-                }}
-              />
-            ) : (
-              <PartyNewSession
-                key={browseEpoch}
-                queueMode
-                onBack={() => {
-                  setQueueBrowseOpen(false);
-                  setView({ name: 'list' });
-                }}
-                onPickFile={() => undefined}
-                onPickUrl={(url) => {
-                  actions.addQueueUrl(url, 'end');
-                  setQueueBrowseOpen(false);
-                  setView({ name: 'list' });
-                }}
-                onOpenSettings={onOpenSettings}
-                onOpenItem={(plugin, item) => setView({ name: 'detail', plugin, item })}
-                error={snapshot.queueError}
-              />
-            )}
+            <div className="relative h-full w-full">
+              <div className={view.name === 'detail' ? 'pointer-events-none invisible absolute inset-0 overflow-hidden' : 'h-full'} aria-hidden={view.name === 'detail'}>
+                <PartyNewSession
+                  key={browseEpoch}
+                  queueMode
+                  suspended={view.name === 'detail'}
+                  initialScreen={resumeCatalog ? 'catalog' : 'home'}
+                  onBack={() => {
+                    setResumeCatalog(false);
+                    setQueueBrowseOpen(false);
+                    setView({ name: 'list' });
+                  }}
+                  onPickFile={() => undefined}
+                  onPickUrl={(url) => {
+                    actions.addQueueUrl(url, 'end');
+                    setQueueBrowseOpen(false);
+                    setView({ name: 'list' });
+                  }}
+                  onOpenSettings={onOpenSettings}
+                  onOpenItem={(plugin, item) => {
+                    setResumeCatalog(true);
+                    setView({ name: 'detail', plugin, item });
+                  }}
+                  error={snapshot.queueError}
+                />
+              </div>
+              {view.name === 'detail' && (
+                <PartyMovieDetail
+                  key={`${view.plugin.id}:${view.item.id}`}
+                  plugin={view.plugin}
+                  item={view.item}
+                  queueMode
+                  onBack={() => setView({ name: 'new' })}
+                  onWatch={() => undefined}
+                  onQueue={(source, title, position) => {
+                    actions.addPlaybackToQueue(source, title, position);
+                    setQueueBrowseOpen(false);
+                    setView({ name: 'list' });
+                  }}
+                />
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -213,44 +299,66 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
     );
   }
 
-  if (view.name === 'detail') {
+  if (view.name === 'detail' || view.name === 'new') {
+    const showingDetail = view.name === 'detail';
     return (
-      <PartyMovieDetail
-        key={`${view.plugin.id}:${view.item.id}`}
-        plugin={view.plugin}
-        item={view.item}
-        onBack={() => setView({ name: 'new' })}
-        onWatch={(source, title) => {
-          if (view.name === 'detail') rememberContinueWatching(view.plugin, view.item, title);
-          actions.startPlayback(source, title);
-        }}
-      />
-    );
-  }
-
-  if (view.name === 'new') {
-    return (
-      <PartyNewSession
-        key={browseEpoch}
-        onBack={() => {
-          actions.dismissError();
-          setView({ name: 'list' });
-        }}
-        onPickFile={actions.startFile}
-        onPickUrl={actions.startUrl}
-        onOpenSettings={onOpenSettings}
-        onOpenItem={(plugin, item) => setView({ name: 'detail', plugin, item })}
-        error={media.status === 'error' ? media.error : null}
-      />
+      <div className="relative h-full w-full">
+        <div className={showingDetail ? 'pointer-events-none invisible absolute inset-0 overflow-hidden' : 'h-full'} aria-hidden={showingDetail}>
+          <PartyNewSession
+            key={browseEpoch}
+            suspended={showingDetail}
+            initialScreen={resumeCatalog ? 'catalog' : 'home'}
+            onBack={() => {
+              setResumeCatalog(false);
+              actions.dismissError();
+              setView({ name: 'list' });
+            }}
+            onPickFile={actions.startFile}
+            onPickUrl={actions.startUrl}
+            onOpenSettings={onOpenSettings}
+            onOpenItem={(plugin, item, options) => {
+              if (options) setSessionDraft(options);
+              setResumeCatalog(true);
+              setView({ name: 'detail', plugin, item });
+            }}
+            error={media.status === 'error' ? media.error : null}
+          />
+        </div>
+        {view.name === 'detail' && (
+          <PartyMovieDetail
+            key={`${view.plugin.id}:${view.item.id}`}
+            plugin={view.plugin}
+            item={view.item}
+            onBack={() => setView({ name: 'new' })}
+            onWatch={(source, title, art) => {
+              if (view.name !== 'detail') return;
+              rememberContinueWatching(view.plugin, view.item, title);
+              const poster = sessionDraft.poster || art?.poster || view.item.poster || '';
+              const background = art?.background || view.item.background || '';
+              const logo = art?.logo || view.item.logo || '';
+              const overview = art?.overview || view.item.description || '';
+              actions.startPlayback(source, title, {
+                ...sessionDraft,
+                ...(poster ? { poster } : {}),
+                ...(background ? { background } : {}),
+                ...(logo ? { logo } : {}),
+                ...(overview ? { overview } : {}),
+              });
+            }}
+          />
+        )}
+      </div>
     );
   }
 
   return (
     <PartySessions
       parties={parties}
-      serverNow={actions.serverNow}
       onBack={onBack}
-      onCreate={() => setView({ name: 'new' })}
+      onCreate={() => {
+        setResumeCatalog(false);
+        setView({ name: 'new' });
+      }}
       onJoin={actions.join}
     />
   );

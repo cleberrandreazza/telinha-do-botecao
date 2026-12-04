@@ -32,6 +32,28 @@ import {
   summarizeTelemetry,
 } from './relay-protocol.mjs';
 import {
+  canWatchStream,
+  channelHistory,
+  claimVoiceHold,
+  aloneInVoiceChannel,
+  createVoiceChannel,
+  deleteChannelIfEmpty,
+  emptyVoiceChannelNamed,
+  ensureAwayChannel,
+  ensurePartyChannel,
+  findChannelByKind,
+  releasePartyChannel,
+  expireVoiceHolds,
+  holdVoiceSeat,
+  listChannels,
+  adoptChannelOwnership,
+  movePeerToChannel,
+  peerOwnsChannel,
+  peerOwnsRoom,
+  renameVoiceChannel,
+  sanitizeChannelName,
+} from './voice-channels.mjs';
+import {
   appendRoomNotice,
   createPresenceTracker,
   presenceKey,
@@ -53,12 +75,20 @@ import {
   advancePartyQueue,
   applyControl,
   clearPartyQueue,
+  canManagePartyQueue,
+  claimPartyCreators,
   createParty,
   MAX_PARTIES_PER_ROOM,
+  peerOwnsParty,
   movePartyQueueItem,
   playPartyQueueItem,
   publicParties,
   removePartyQueueItem,
+  replacePartySource,
+  sanitizePartyAudience,
+  sanitizePartyName,
+  sanitizePartyOverview,
+  sanitizePartyPoster,
   sanitizePartySource,
   withParticipant,
 } from './party.mjs';
@@ -97,6 +127,8 @@ const PEER_TTL = 90_000; // 90s sem heartbeat = desconecta
 // para o MESMO código (e com o histórico do chat intacto).
 // O env existe só para o teste de fumaça encurtar a janela.
 const ROOM_EMPTY_GRACE_MS = parseInt(process.env.ROOM_EMPTY_GRACE_MS || '30000', 10);
+/** Evento de watch party sobrevive 5 min depois que o último sai da sala. */
+const PARTY_ROOM_HOLD_MS = 5 * 60 * 1000;
 /** Espectadores web por live (desktop segue ilimitado / árvore P2P). */
 const MAX_WEB_VIEWERS_PER_STREAM = parseInt(process.env.MAX_WEB_VIEWERS_PER_STREAM || '2', 10);
 
@@ -125,7 +157,13 @@ function clearStreamPreview(room, peerId) {
 }
 
 function broadcastStreamPreview(room, fromPeerId, payload) {
-  broadcast(room, { type: 'stream-preview', from: fromPeerId, ...payload });
+  const sharer = room.peers.get(fromPeerId);
+  const message = { type: 'stream-preview', from: fromPeerId, ...payload };
+  for (const viewer of room.peers.values()) {
+    if (viewer.encoder) continue;
+    if (viewer.id !== fromPeerId && sharer && !canWatchStream(sharer, viewer)) continue;
+    send(viewer.ws, message);
+  }
 }
 
 let nextChatId = 1;
@@ -239,6 +277,66 @@ function broadcast(room, msg, excludeId = null) {
   }
 }
 
+function broadcastVoice(room) {
+  broadcast(room, { type: 'voice-channels', channels: listChannels(room) });
+}
+
+/** A reserva do F5 expira e, se ninguém voltou, o canal some. */
+function scheduleVoiceHoldExpiry(room) {
+  if (room.voiceHoldTimer) clearTimeout(room.voiceHoldTimer);
+  room.voiceHoldTimer = null;
+  if (!room.voiceHolds?.size) return;
+  let soonest = Infinity;
+  for (const hold of room.voiceHolds.values()) soonest = Math.min(soonest, hold.until);
+  const delay = Math.max(0, soonest - Date.now());
+  room.voiceHoldTimer = setTimeout(() => {
+    room.voiceHoldTimer = null;
+    const removed = expireVoiceHolds(room);
+    if (removed.length > 0 && room.peers.size > 0) broadcastVoice(room);
+    if (room.voiceHolds?.size) scheduleVoiceHoldExpiry(room);
+  }, delay);
+  if (typeof room.voiceHoldTimer.unref === 'function') room.voiceHoldTimer.unref();
+}
+
+function sendChannelHistory(room, peer) {
+  if (!peer?.ws || peer.encoder) return;
+  const history = Array.isArray(room.history) ? room.history : [];
+  send(peer.ws, { type: 'chat-history', messages: channelHistory(history, peer.voiceChannelId || null) });
+}
+
+function sendToVoiceChannel(room, channelId, msg) {
+  for (const other of room.peers.values()) {
+    if (other.encoder) continue;
+    if ((other.voiceChannelId || null) !== channelId) continue;
+    send(other.ws, msg);
+  }
+}
+
+function syncVoiceMove(room, peer) {
+  broadcastVoice(room);
+  broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
+  sendChannelHistory(room, peer);
+  releaseBlockedViewers(room);
+}
+
+/** Quem estava assistindo uma live restrita ao canal sai dela ao mudar de canal. O preview continua na sala. */
+function releaseBlockedViewers(room) {
+  for (const watcher of room.peers.values()) {
+    if (!watcher.watchingSharerId || watcher.encoder) continue;
+    const sharer = room.peers.get(watcher.watchingSharerId);
+    if (!sharer || canWatchStream(sharer, watcher)) continue;
+    watcher.watchingSharerId = null;
+    broadcast(room, { type: 'peer-updated', peer: publicPeer(watcher) });
+    const dest = encoderFor(room.peers, sharer.id) || sharer;
+    send(dest.ws, { type: 'stop-watching', from: watcher.id });
+    send(watcher.ws, {
+      type: 'stream-channel-blocked',
+      sharerId: sharer.id,
+      message: 'Essa transmissão é só para quem está no mesmo canal de voz.',
+    });
+  }
+}
+
 let nextPartyId = 1;
 let nextPartyQueueItemId = 1;
 
@@ -277,14 +375,14 @@ function cancelDiscordHold(room) {
 }
 
 /**
- * Sala que ficou vazia não é removida na hora: ela espera
- * ROOM_EMPTY_GRACE_MS. Quem recarregou a página (F5) volta para o mesmo
- * código dentro dessa janela e ainda recebe o histórico do chat.
+ * Sala que ficou vazia não é removida na hora. Sem evento, espera
+ * ROOM_EMPTY_GRACE_MS para o F5. Com watch party, espera 5 min.
  */
 function scheduleRoomCleanup(room) {
   cancelDiscordHold(room);
   if (room.cleanupTimer) return;
   room.emptySince = Date.now();
+  const wait = room.parties?.size ? PARTY_ROOM_HOLD_MS : ROOM_EMPTY_GRACE_MS;
   room.cleanupTimer = setTimeout(() => {
     room.cleanupTimer = null;
     // alguém pode ter voltado dentro da janela: nesse caso, não remove
@@ -293,10 +391,12 @@ function scheduleRoomCleanup(room) {
       return;
     }
     room.history = [];
+    if (room.voiceHoldTimer) clearTimeout(room.voiceHoldTimer);
+    room.voiceHoldTimer = null;
     presence.clearRoom(room.code);
     rooms.delete(room.code);
     console.log(`[sala] removida: ${room.code}`);
-  }, ROOM_EMPTY_GRACE_MS);
+  }, wait);
   // a limpeza não pode segurar o processo do Node vivo
   if (typeof room.cleanupTimer.unref === 'function') room.cleanupTimer.unref();
 }
@@ -359,15 +459,22 @@ function removeFromRoom(peer) {
   const nickname = peer.nickname || 'Anônimo';
   const from = peer.id;
   const clientId = peer.clientId || null;
+  const leftChannel = peer.voiceChannelId || null;
+  if (!peer.encoder && leftChannel) {
+    holdVoiceSeat(room, peer, Date.now(), ROOM_EMPTY_GRACE_MS);
+    scheduleVoiceHoldExpiry(room);
+  }
+  peer.voiceChannelId = null;
   room.peers.delete(peer.id);
+  if (leftChannel && deleteChannelIfEmpty(room, leftChannel) && room.peers.size > 0) {
+    broadcastVoice(room);
+  }
   if (!peer.encoder && room.parties?.size) {
     let changed = false;
     for (const [id, party] of room.parties) {
       if (!party.participants.includes(peer.id)) continue;
       changed = true;
-      const next = withParticipant(party, peer.id, false);
-      if (next.participants.length === 0) room.parties.delete(id);
-      else room.parties.set(id, next);
+      room.parties.set(id, withParticipant(party, peer.id, false));
     }
     if (changed) sendPartyState(room);
   }
@@ -482,6 +589,8 @@ wss.on('connection', (ws) => {
     camOn: false,
     speaking: false,
     watchingSharerId: null,
+    voiceChannelId: null,
+    streamAudience: 'room',
   };
   peers.set(ws, peer);
   // O pong do protocolo vem do navegador mesmo com a aba em segundo plano ou o app
@@ -551,6 +660,8 @@ wss.on('connection', (ws) => {
           emptySince: null,
           cleanupTimer: null,
           voiceChannelId: null,
+          ownerId: peerId,
+          ownerClientId: peer.clientId || null,
           discordPrivate: false,
           discordRestricted: false,
           discordHoldTimer: null,
@@ -565,6 +676,7 @@ wss.on('connection', (ws) => {
           peerId,
           hasPassword: !!room.password,
           isPrivate: roomPrivateFlag(room),
+          roomOwner: true,
         });
         if (arrival) send(ws, roomNoticePayload(arrival));
         console.log(`[sala] criada: ${code} por ${peer.nickname}`);
@@ -618,6 +730,7 @@ wss.on('connection', (ws) => {
           }
         }
         room.peers.set(peerId, peer);
+        const restoredChannel = peer.encoder ? null : claimVoiceHold(room, peer);
         const arrival = peer.encoder ? null : announceArrival(room, peer);
         // a sala voltou a ter gente: cancela a remoção pendente (F5)
         cancelRoomCleanup(room);
@@ -639,15 +752,26 @@ wss.on('connection', (ws) => {
           peers: peerList,
           isPrivate: roomPrivateFlag(room),
           discordRoom: room.discordRestricted === true,
+          voiceChannelId: peer.voiceChannelId || null,
+          roomOwner: peerOwnsRoom(room, peer),
         });
 
         if (!Array.isArray(room.history)) room.history = [];
+        adoptChannelOwnership(room, peer);
+        send(ws, { type: 'voice-channels', channels: listChannels(room) });
         send(ws, {
           type: 'chat-history',
-          messages: room.history.slice(),
+          messages: channelHistory(room.history, peer.voiceChannelId || null),
         });
+        if (restoredChannel) {
+          broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
+          broadcastVoice(room);
+        }
 
-        if (room.parties?.size && !peer.encoder) sendPartyState(room, peer);
+        if (room.parties?.size && !peer.encoder) {
+          claimPartyCreators(room, peer);
+          sendPartyState(room, peer);
+        }
 
         if (room.streamPreviews?.size) {
           for (const [fromId, preview] of room.streamPreviews) {
@@ -728,17 +852,21 @@ wss.on('connection', (ws) => {
       case 'start-sharing': {
         if (!peer.roomCode) return;
         peer.isSharing = true;
+        peer.streamAudience = msg.audience === 'channel' ? 'channel' : 'room';
         const room = rooms.get(peer.roomCode);
         if (!room) break;
         const host = peer.encoder
           ? room.peers.get(peer.encoderHostId || '') || visibleHost(room.peers, peer)
           : null;
+        if (host) host.streamAudience = peer.streamAudience;
+        releaseBlockedViewers(room);
+        broadcast(room, { type: 'peer-updated', peer: publicPeer(host || peer) });
         if (host) {
           peer.encoderHostId = host.id;
           host.isSharing = true;
-          broadcast(room, { type: 'sharing-started', peerId: host.id, nickname: host.nickname }, peer.id);
+          broadcast(room, { type: 'sharing-started', peerId: host.id, nickname: host.nickname, audience: host.streamAudience === 'channel' ? 'channel' : 'room' }, peer.id);
         } else {
-          broadcast(room, { type: 'sharing-started', peerId: peer.id, nickname: peer.nickname }, peer.id);
+          broadcast(room, { type: 'sharing-started', peerId: peer.id, nickname: peer.nickname, audience: peer.streamAudience === 'channel' ? 'channel' : 'room' }, peer.id);
         }
         console.log(`[share] ${peer.nickname} começou a compartilhar em ${peer.roomCode}`);
         break;
@@ -747,9 +875,11 @@ wss.on('connection', (ws) => {
       case 'stop-sharing': {
         if (!peer.roomCode) return;
         peer.isSharing = false;
+        peer.streamAudience = 'room';
         const room = rooms.get(peer.roomCode);
         if (!room) break;
         const host = peer.encoder && peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
+        if (host) host.streamAudience = 'room';
         if (host) {
           host.isSharing = false;
           broadcast(room, { type: 'sharing-stopped', peerId: host.id }, peer.id);
@@ -794,6 +924,8 @@ wss.on('connection', (ws) => {
         const imageDataUrl = readChatImageDataUrl(msg.imageDataUrl);
         const attachment = readChatFileAttachment(msg.attachment);
         if (!text && !imageDataUrl && !attachment) return;
+        const channelId = peer.voiceChannelId || null;
+        if (!channelId) return;
         if (!Array.isArray(room.history)) room.history = [];
 
         const now = Date.now();
@@ -823,6 +955,7 @@ wss.on('connection', (ws) => {
           ...(peer.avatarUrl ? { avatarUrl: peer.avatarUrl } : {}),
           ...(imageDataUrl ? { imageDataUrl } : {}),
           ...(attachment ? { attachment } : {}),
+          channelId,
         };
 
         // guarda no histórico da sala (últimas 50)
@@ -842,7 +975,7 @@ wss.on('connection', (ws) => {
         if (entry.avatarUrl) payload.avatarUrl = entry.avatarUrl;
         if (entry.imageDataUrl) payload.imageDataUrl = entry.imageDataUrl;
         if (entry.attachment) payload.attachment = entry.attachment;
-        broadcast(room, payload);
+        sendToVoiceChannel(room, channelId, payload);
         break;
       }
 
@@ -889,16 +1022,26 @@ wss.on('connection', (ws) => {
           send(ws, { type: 'error', message: 'A sala já tem sessões demais abertas.', code: 'party-source' });
           return;
         }
+        const audience = sanitizePartyAudience(msg.audience);
         const party = createParty({
           partyId: `pt${nextPartyId++}`,
           source,
           byId: peer.id,
           byName: peer.nickname || 'Anônimo',
           now: Date.now(),
+          name: sanitizePartyName(msg.name),
+          poster: sanitizePartyPoster(msg.poster),
+          background: sanitizePartyPoster(msg.background),
+          logo: sanitizePartyPoster(msg.logo),
+          overview: sanitizePartyOverview(msg.overview),
+          createdByClientId: peer.clientId || null,
+          voiceChannel: msg.voiceChannel !== false,
+          audience,
         });
         room.parties.set(party.partyId, party);
         peer.lastPartyAt = Date.now();
         sendPartyState(room);
+        if (party.voiceChannel && ensurePartyChannel(room, peer, party.partyId, party.name || source.title)) syncVoiceMove(room, peer);
         break;
       }
 
@@ -923,10 +1066,15 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party) return;
-        const next = withParticipant(party, peer.id, msg.type === 'party-join');
-        if (next.participants.length === 0) room.parties.delete(party.partyId);
-        else room.parties.set(party.partyId, next);
+        if (msg.type === 'party-join' && party.audience === 'channel') {
+          const channel = findChannelByKind(room, 'party', party.partyId);
+          if (!channel || peer.voiceChannelId !== channel.id) return;
+        }
+        room.parties.set(party.partyId, withParticipant(party, peer.id, msg.type === 'party-join'));
         sendPartyState(room);
+        if (msg.type === 'party-join' && party.voiceChannel !== false && ensurePartyChannel(room, peer, party.partyId, party.name || party.source?.title)) {
+          syncVoiceMove(room, peer);
+        }
         break;
       }
 
@@ -938,7 +1086,7 @@ wss.on('connection', (ws) => {
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
         const source = sanitizePartySource(msg.source);
-        if (!source || source.kind === 'file' || source.kind === 'url' || (source.kind === 'stream' && !source.url)) {
+        if (!source || source.kind === 'file' || source.kind === 'url') {
           send(ws, { type: 'error', message: 'Essa fonte não pode entrar na fila.', code: 'party-queue' });
           return;
         }
@@ -966,7 +1114,7 @@ wss.on('connection', (ws) => {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
-        if (!room || !party || !party.participants.includes(peer.id) || party.hostId !== peer.id) return;
+        if (!room || !party || !party.participants.includes(peer.id) || !canManagePartyQueue(party, peer.id)) return;
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
         let next = null;
@@ -980,11 +1128,32 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'party-replace-source': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        const source = sanitizePartySource(msg.source);
+        if (!room || !party || !source) return;
+        const now = Date.now();
+        if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
+        const next = replacePartySource(party, source, {
+          byId: peer.id,
+          byName: peer.nickname || 'Anônimo',
+          now,
+          overview: sanitizePartyOverview(msg.overview),
+        });
+        if (!next) return;
+        peer.lastPartyAt = now;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
       case 'party-queue-play': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
-        if (!room || !party || party.hostId !== peer.id || !party.participants.includes(peer.id)) return;
+        if (!room || !party || !canManagePartyQueue(party, peer.id) || !party.participants.includes(peer.id)) return;
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
         const next = playPartyQueueItem(
@@ -1005,7 +1174,7 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party || !party.participants.includes(peer.id)) return;
-        if (msg.type === 'party-queue-next' && party.hostId !== peer.id) return;
+        if (msg.type === 'party-queue-next' && !canManagePartyQueue(party, peer.id)) return;
         const now = Date.now();
         // O avanço automático é protegido por expectedSeq; vários clientes podem
         // reportar o mesmo fim e somente o primeiro comando será aplicado.
@@ -1025,8 +1194,12 @@ wss.on('connection', (ws) => {
       case 'party-end': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
-        if (!room?.parties?.delete(msg.partyId)) return;
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party || !peerOwnsParty(party, peer)) return;
+        room.parties.delete(msg.partyId);
+        const released = releasePartyChannel(room, msg.partyId);
         sendPartyState(room);
+        if (released) broadcastVoice(room);
         break;
       }
 
@@ -1058,6 +1231,14 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const sharer = room.peers.get(msg.sharerId);
         if (!sharer) return;
+        if (!canWatchStream(sharer, peer)) {
+          send(ws, {
+            type: 'stream-channel-blocked',
+            sharerId: sharer.id,
+            message: 'Essa transmissão é só para quem está no mesmo canal de voz.',
+          });
+          return;
+        }
         if (!peer.isDesktop && peer.watchingSharerId !== sharer.id) {
           let webViewers = 0;
           for (const p of room.peers.values()) {
@@ -1094,6 +1275,62 @@ wss.on('connection', (ws) => {
         }
         const dest = encoderFor(room.peers, sharer.id) || sharer;
         send(dest.ws, { type: 'stop-watching', from: peer.id });
+        break;
+      }
+
+      case 'voice-channel-create': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const name = sanitizeChannelName(msg.name);
+        if (!name) return;
+        if (aloneInVoiceChannel(room, peer)) return;
+        const same = emptyVoiceChannelNamed(room, name);
+        if (same) {
+          const move = movePeerToChannel(room, peer, same.id);
+          if (move.moved) syncVoiceMove(room, peer);
+          return;
+        }
+        const channel = createVoiceChannel(room, {
+          name,
+          kind: 'voice',
+          ownerId: peer.id,
+          ownerClientId: peer.clientId || null,
+        });
+        if (!channel) return;
+        movePeerToChannel(room, peer, channel.id);
+        syncVoiceMove(room, peer);
+        break;
+      }
+
+      case 'voice-channel-rename': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const channelId = typeof msg.channelId === 'string' ? msg.channelId : '';
+        const channel = room.voiceChannels?.get(channelId);
+        if (!peerOwnsChannel(channel, peer)) return;
+        if (!renameVoiceChannel(room, channelId, msg.name)) return;
+        broadcastVoice(room);
+        break;
+      }
+
+      case 'voice-channel-join': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const requested = typeof msg.channelId === 'string' ? msg.channelId : null;
+        movePeerToChannel(room, peer, requested);
+        syncVoiceMove(room, peer);
+        break;
+      }
+
+      case 'voice-away': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        if (!ensureAwayChannel(room, peer)) return;
+        syncVoiceMove(room, peer);
         break;
       }
 

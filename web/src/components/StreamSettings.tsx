@@ -9,6 +9,7 @@ export interface StreamConfig {
   frameRate: 60 | 30 | 15 | 5;
   audio: boolean;
   audioMode: AudioMode;
+  audience?: 'room' | 'channel';
 }
 
 /** Taxas de quadros aceitas pelo encoder. */
@@ -58,6 +59,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
   const [resolution, setResolution] = useState<StreamConfig['resolution']>(initial.resolution);
   const [frameRate, setFrameRate] = useState<StreamConfig['frameRate']>(initial.frameRate);
   const [audioMode, setAudioMode] = useState<AudioMode>(saved.audioMode);
+  const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const resolutions = desktop
     ? RESOLUTIONS
     : qualityLimited
@@ -141,6 +143,30 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
           )}
         </div>
 
+        <div className="mb-5">
+          <span className="mb-2 block text-label font-body font-semibold uppercase tracking-wider text-on-surface-variant">Quem assiste</span>
+          <div className="grid grid-cols-2 gap-2">
+            {([
+              ['room', 'Toda a sala'],
+              ['channel', 'Só este canal'],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setAudience(value)}
+                className={`rounded-xl border px-3 py-3 text-left text-body font-medium ${
+                  audience === value
+                    ? 'border-primary bg-primary/10 text-on-surface'
+                    : 'border-outline-variant/20 bg-surface-container-high/40 text-on-surface-variant hover:bg-surface-container-high'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-caption leading-snug text-outline">Quem está em outro canal não vê a transmissão nem a prévia.</p>
+        </div>
+
         <div className="mb-5 flex flex-col gap-2">
           <span className="text-caption font-bold uppercase tracking-wider text-outline">Áudio</span>
           {AUDIO_MODES.map((opt) => {
@@ -179,7 +205,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
               const capped = desktop
                 ? { resolution, frameRate }
                 : clampBrowserStreamPreset(resolution, frameRate, qualityLimited);
-              onStart({ resolution: capped.resolution, frameRate: capped.frameRate, audio: audioMode !== 'off', audioMode });
+              onStart({ resolution: capped.resolution, frameRate: capped.frameRate, audio: audioMode !== 'off', audioMode, audience });
             }}
             className="flex-1 px-4 py-3 rounded-xl bg-primary hover:bg-primary-container text-on-primary-container transition text-body font-body font-semibold cursor-pointer "
           >

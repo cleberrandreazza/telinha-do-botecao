@@ -112,6 +112,68 @@ function limiter(node: DynamicsCompressorNode): void {
   node.release.setValueAtTime(0.1, 0);
 }
 
+const elementGraphs = new WeakMap<HTMLMediaElement, StreamVolumeGraph>();
+
+/** Volume do filme até 200%, no mesmo grafo das lives. O elemento só pode entrar no grafo uma vez. */
+export function createElementVolumeGraph(media: HTMLMediaElement): StreamVolumeGraph | null {
+  const existing = elementGraphs.get(media);
+  if (existing) return existing;
+  if (typeof AudioContext === 'undefined') return null;
+  const ctx = new AudioContext();
+  let source: MediaElementAudioSourceNode;
+  try {
+    source = ctx.createMediaElementSource(media);
+  } catch {
+    void ctx.close();
+    return null;
+  }
+  const gainNode = ctx.createGain();
+  const limitNode = ctx.createDynamicsCompressor();
+  limiter(limitNode);
+  source.connect(gainNode);
+  gainNode.connect(limitNode);
+  limitNode.connect(ctx.destination);
+  media.volume = 1;
+
+  let forceMuted = false;
+  let targetGain = 1;
+  let master = outputMasterGain();
+  const apply = () => {
+    gainNode.gain.setValueAtTime(forceMuted ? 0 : clampStreamGain(targetGain) * master, ctx.currentTime);
+  };
+  const onVoiceSettings = () => {
+    master = outputMasterGain();
+    apply();
+  };
+  if (typeof window !== 'undefined') window.addEventListener(VOICE_SETTINGS_EVENT, onVoiceSettings);
+  apply();
+
+  const graph: StreamVolumeGraph = {
+    setGain: (gain) => {
+      targetGain = gain;
+      apply();
+    },
+    setForceMuted: (muted) => {
+      forceMuted = muted;
+      apply();
+    },
+    effectiveGain: () => (forceMuted ? 0 : clampStreamGain(targetGain)),
+    resume: async () => {
+      if (ctx.state === 'suspended') await ctx.resume();
+    },
+    destroy: () => {
+      elementGraphs.delete(media);
+      if (typeof window !== 'undefined') window.removeEventListener(VOICE_SETTINGS_EVENT, onVoiceSettings);
+      source.disconnect();
+      gainNode.disconnect();
+      limitNode.disconnect();
+      void ctx.close();
+    },
+  };
+  elementGraphs.set(media, graph);
+  return graph;
+}
+
 export function createStreamVolumeGraph(stream: MediaStream): StreamVolumeGraph | null {
   if (stream.getAudioTracks().length === 0) return null;
   if (typeof AudioContext === 'undefined') return null;

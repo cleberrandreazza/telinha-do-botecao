@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   dropPlaybackSources,
-  loadPlaybackSources,
-  peekPlaybackSources,
   playbackSourceKey,
+  watchPlaybackSources,
 } from '../lib/party/playbackSourceCache';
 import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
 import { type DiscoveredPlaybackSource, type PlaybackSourceDiscovery } from '../lib/party/sourceDiscovery';
+import { stagePartyCatalog } from '../lib/party/partyCatalog';
 import { episodeCode, episodeHeading, isSeriesType, seasonNumbers, type SeriesEpisode, type TitleShape } from '../lib/party/titleShape';
 import SeriesEpisodes from './SeriesEpisodes';
 import PartySourceList from './PartySourceList';
@@ -16,7 +16,7 @@ interface PartyMovieDetailProps {
   plugin: PartyPlugin;
   item: PluginItem;
   onBack: () => void;
-  onWatch: (source: PluginSource, title: string) => void;
+  onWatch: (source: PluginSource, title: string, art?: { poster?: string; background?: string; logo?: string; overview?: string }) => void;
   queueMode?: boolean;
   onQueue?: (source: PluginSource, title: string, position: 'next' | 'end') => void;
 }
@@ -35,16 +35,14 @@ function playbackTarget(item: PluginItem, kind: TitleShape['kind'], episode: Ser
 /** Detalhe do título. A lista de torrents só abre no play. */
 export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
   const [sources, setSources] = useState<DiscoveredPlaybackSource[] | null>(null);
-  const [errors, setErrors] = useState<Array<{ provider: string; message: string; count: number }>>([]);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState(-1);
   const [shape, setShape] = useState<TitleShape | null>(null);
   const [season, setSeason] = useState<number | null>(null);
   const [episodeId, setEpisodeId] = useState<string | null>(null);
   const [sourceReload, setSourceReload] = useState(0);
   const [openedScope, setOpenedScope] = useState<string | null>(null);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
-  const [entryReady, setEntryReady] = useState(false);
   const [known, setKnown] = useState<Record<string, PlaybackSourceDiscovery | { error: string }>>({});
   const seriesHint = isSeriesType(item.stremio?.type);
   const kind = shape?.kind ?? (seriesHint ? 'series' : 'movie');
@@ -62,7 +60,6 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   const warmed = playbackKey ? known[playbackKey] : undefined;
   const warmedDiscovery = warmed && 'sources' in warmed ? warmed : null;
   const visibleSources = loadedFor === sourceScope ? sources : (sourcesOpen && warmedDiscovery ? warmedDiscovery.sources : null);
-  const visibleErrors = loadedFor === sourceScope ? errors : (sourcesOpen && warmedDiscovery ? warmedDiscovery.errors : []);
   const visibleError = loadedFor === sourceScope ? error : (sourcesOpen && warmed && 'error' in warmed ? warmed.error : null);
 
   useEffect(() => {
@@ -71,7 +68,6 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
     setSeason(null);
     setEpisodeId(null);
     setOpenedScope(null);
-    setEntryReady(false);
     setKnown({});
     const load = plugin.title;
     if (!load) {
@@ -103,73 +99,29 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
     }
     return item;
   }, [shape, seriesHint, lookupEpisode, item]);
-  const lookupKey = lookupItem ? playbackSourceKey(plugin.id, lookupItem) : '';
+  const watchedItem = sourcesOpen ? playbackItem : lookupItem;
 
   useEffect(() => {
-    if (seriesHint && !shape) return;
-    if (!lookupItem || !lookupKey) {
-      if (shape) setEntryReady(true);
-      return;
-    }
-    let cancelled = false;
-    loadPlaybackSources(plugin, lookupItem)
-      .then((result) => {
-        if (cancelled) return;
-        setKnown((prev) => ({ ...prev, [lookupKey]: result }));
-        setEntryReady(true);
-      })
-      .catch((reason: unknown) => {
-        if (cancelled) return;
-        const message = reason instanceof Error ? reason.message : 'Não consegui procurar fontes para esse título.';
-        setKnown((prev) => ({ ...prev, [lookupKey]: { error: message } }));
-        setEntryReady(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [plugin, lookupItem, lookupKey, seriesHint, shape]);
-
-  useEffect(() => {
-    if (!sourcesOpen || !shape) return;
-    if (!playbackItem) {
-      setLoadedFor(sourceScope);
-      setSources([]);
-      setErrors([]);
+    if (!watchedItem) return undefined;
+    const key = playbackSourceKey(plugin.id, watchedItem);
+    const scope = sourceScope;
+    return watchPlaybackSources(plugin, watchedItem, (update) => {
+      if ('error' in update) {
+        setKnown((prev) => ({ ...prev, [key]: update }));
+        if (scope) {
+          setLoadedFor(scope);
+          setSources([]);
+          setError(update.error);
+        }
+        return;
+      }
+      setKnown((prev) => ({ ...prev, [key]: update.discovery }));
+      if (!scope) return;
+      setLoadedFor(scope);
+      setSources(update.discovery.sources);
       setError(null);
-      return;
-    }
-    const key = playbackSourceKey(plugin.id, playbackItem);
-    const warmed = peekPlaybackSources(key);
-    if (warmed) {
-      setLoadedFor(sourceScope);
-      setSources(warmed.sources);
-      setErrors(warmed.errors);
-      setError(null);
-      return;
-    }
-    let cancelled = false;
-    setLoadedFor(null);
-    setSources(null);
-    setErrors([]);
-    setError(null);
-    setSelected(0);
-    loadPlaybackSources(plugin, playbackItem)
-      .then((result) => {
-        if (cancelled) return;
-        setKnown((prev) => ({ ...prev, [key]: result }));
-        setLoadedFor(sourceScope);
-        setSources(result.sources);
-        setErrors(result.errors);
-      })
-      .catch((reason: unknown) => {
-        if (cancelled) return;
-        setLoadedFor(sourceScope);
-        setError(reason instanceof Error ? reason.message : 'Não consegui procurar fontes para esse título.');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [plugin, playbackItem, shape, sourceReload, sourcesOpen, sourceScope]);
+    });
+  }, [plugin, watchedItem, sourceScope, sourceReload]);
 
   const title = item.year ? `${item.title} (${item.year})` : item.title;
   const watchTitle = episode ? `${item.title} — ${episodeHeading(episode)}` : title;
@@ -181,12 +133,13 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   const episodeView = kind === 'series' && Boolean(episode);
   const playLabel = episode ? `Assistir S${episode.season} E${episode.episode}` : 'Assistir com a sala';
   const seasonCount = seasonNumbers(shape?.episodes ?? []).filter((number) => number > 0).length;
-  const waiting = !entryReady || searching;
-
   function goBack() {
-    if (episodeView) {
-      setEpisodeId(null);
+    if (sourcesOpen) {
       setOpenedScope(null);
+      if (episodeView) setEpisodeId(null);
+      setLoadedFor(null);
+      setSources(null);
+      setError(null);
       return;
     }
     onBack();
@@ -194,7 +147,26 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
 
   function openSources(scope = sourceScope) {
     if (!scope) return;
+    setSelected(-1);
+    setLoadedFor(null);
+    setSources(null);
+    setError(null);
     setOpenedScope(scope);
+  }
+
+  function openEpisode(id: string) {
+    setEpisodeId(id);
+    openSources(`${item.id}:${id}`);
+  }
+
+  function startWatch(source: PluginSource) {
+    stagePartyCatalog({ plugin, item, shape, episodeId: episode?.id ?? null });
+    onWatch(source, watchTitle, {
+      poster: episode?.thumbnail || shape?.poster || item.poster,
+      background: shape?.background || item.background,
+      logo: shape?.logo || item.logo,
+      overview: episode?.overview || item.description,
+    });
   }
 
   function playSelected() {
@@ -202,7 +174,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
       openSources();
       return;
     }
-    if (chosen) onWatch(chosen, watchTitle);
+    if (chosen) startWatch(chosen);
     else setSourceReload((value) => value + 1);
   }
 
@@ -246,10 +218,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
                 {opener && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setEpisodeId(opener.id);
-                      openSources(`${item.id}:${opener.id}`);
-                    }}
+                    onClick={() => openEpisode(opener.id)}
                     className="mt-5 w-full max-w-xl rounded-full bg-white py-3 text-body font-bold text-black hover:scale-[1.01]"
                   >
                     ▶ Assistir S{opener.season} E{opener.episode}
@@ -286,7 +255,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
             )}
           </div>
         </div>
-        {(episodeView || kind !== 'series') && (
+        {(queueMode || !sourcesOpen) && (episodeView || kind !== 'series') && (
         <div className="flex flex-wrap gap-2">
           {queueMode ? (
             <>
@@ -331,7 +300,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
                 season={season}
                 episodeId={null}
                 onSeason={setSeason}
-                onEpisode={setEpisodeId}
+                onEpisode={openEpisode}
               />
             )
             : <p className="text-label text-on-surface-variant">Carregando temporadas…</p>
@@ -340,6 +309,12 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
 
       {sourcesOpen && showSources && (
       <aside className="relative flex w-full shrink-0 flex-col border-t border-line bg-surface/90 p-4 md:h-full md:w-[26rem] md:overflow-hidden md:border-l md:border-t-0">
+        {searching && (
+          <p role="status" className="mb-3 flex items-center gap-2 text-label text-on-surface-variant">
+            <Icon name="sync" size={16} className="animate-spin" />
+            Procurando fontes…
+          </p>
+        )}
         {visibleError && <p role="alert" className="mb-3 text-label text-red-200">{visibleError}</p>}
         {visibleSources && visibleSources.length === 0 && (
           <p role="status" className="text-label text-on-surface-variant">
@@ -350,7 +325,11 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
           <PartySourceList
             sources={visibleSources}
             selected={selected}
-            onSelect={setSelected}
+            onSelect={(index) => {
+              setSelected(index);
+              const source = visibleSources?.[index]?.source;
+              if (source && !queueMode) startWatch(source);
+            }}
             onRefresh={() => {
               if (playbackItem) {
                 const key = playbackSourceKey(plugin.id, playbackItem);
@@ -368,29 +347,9 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
             }}
           />
         )}
-        {visibleErrors.length > 0 && (
-          <details className="mt-3 shrink-0 text-caption text-subtle">
-            <summary className="cursor-pointer">Diagnóstico ({visibleErrors.reduce((total, entry) => total + entry.count, 0)} instâncias · {visibleErrors.length} ocorrências agrupadas)</summary>
-            <ul className="mt-2 flex flex-col gap-2">
-              {visibleErrors.map((entry, index) => (
-                <li key={`${entry.provider}:${index}`}>
-                  <span className="font-semibold">{entry.provider}{entry.count > 1 ? ` (×${entry.count})` : ''}:</span> {entry.message}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
       </aside>
       )}
       </div>
-      {waiting && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/75 px-6">
-          <div role="status" aria-live="polite" className="flex max-w-sm flex-col items-center gap-4 rounded-2xl border border-line bg-surface/95 px-6 py-5 text-center shadow-modal">
-            <Icon name="sync" size={28} className="animate-spin text-on-surface" />
-            <p className="text-body text-on-surface">Procurando fontes nos addons instalados…</p>
-          </div>
-        </div>
-      )}
       <button type="button" onClick={goBack} aria-label="Voltar" className="absolute left-6 top-6 z-40 grid h-10 w-10 place-items-center rounded-full bg-black/45 text-white hover:bg-black/65 md:left-10">
         <Icon name="arrow_back" size={18} />
       </button>

@@ -1,8 +1,11 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { SignalingClient } from './lib/signaling';
+import { viewerCanWatchStream } from './lib/streamAudience';
 import { ensureIceServers } from './lib/icePolicy';
 import { PartyController } from './lib/party/partyController';
-import { EMPTY_PARTY_SNAPSHOT, type PartySnapshot } from './lib/party/partyTypes';
+import { captureVideoPoster } from './lib/party/partyPoster';
+import { EMPTY_PARTY_MEDIA, EMPTY_PARTY_SNAPSHOT, type PartySnapshot, type PartySource, type PartyStartOptions, type PartyState } from './lib/party/partyTypes';
+import { isYouTubeUrl, loadYouTubeTitle, titleNeedsYouTubeLookup, youtubePartySource, youtubePosterUrl } from './lib/party/youtube';
 import type { WatchPartyActions } from './components/WatchPartyStage';
 import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
 import type { RoomCommsSnapshot } from './lib/roomComms';
@@ -27,10 +30,11 @@ import type {
   StreamInfo,
   StreamPreviewSnapshot,
   ServerMessage,
+  VoiceChannelInfo,
 } from './lib/types';
 import { sanitizeChatText, isOwnMessage } from './lib/chat';
 import { triggerBlobDownload } from './lib/chatFileProtocol';
-import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled } from './lib/sounds';
+import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled, voicePresenceSounds } from './lib/sounds';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
 import { discordFollowSubscription, shouldFollowJoin } from './lib/discordFollow';
@@ -72,6 +76,7 @@ import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } fro
 import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
 import { desktopRoomUrl, DISCORD_SESSION_KEY, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
+import { idleLongEnough } from './lib/voiceIdle';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
 import { describeCapture, readTrackSettings } from './lib/diagnostics/index';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample, ShareMode } from './lib/diagnostics/index';
@@ -80,7 +85,6 @@ import {
   isMockSharing,
   createMockLocalStream,
   generateMockData,
-  generateMockChatMessages,
   simulateMockChatEcho,
   primeMockBroadcasters,
 } from './lib/mock';
@@ -99,6 +103,18 @@ const CHAT_ECHO_TIMEOUT_MS = 6000;
 
 /** Tolerância (ms) para casar o eco do servidor com a mensagem otimista. */
 const CHAT_ECHO_TOLERANCE_MS = 15000;
+
+/** Toca entrou/saiu do canal, inclusive na própria entrada. Ausente não conta. */
+function playVoiceChannelSound(
+  previousChannelId: string | null | undefined,
+  nextChannelId: string | null | undefined,
+  channels: VoiceChannelInfo[],
+): void {
+  const awayIds = new Set(channels.filter((channel) => channel.kind === 'away').map((channel) => channel.id));
+  for (const kind of voicePresenceSounds(previousChannelId, nextChannelId, awayIds)) {
+    playSound(kind);
+  }
+}
 
 /**
  * Tempo mínimo em que o estado "Aplicando…" fica visível.
@@ -345,6 +361,9 @@ export default function App() {
   // ── Chat da sala ──
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatUnread, setChatUnread] = useState(0);
+  const [voiceChannels, setVoiceChannels] = useState<VoiceChannelInfo[]>([]);
+  const voiceChannelsRef = useRef<VoiceChannelInfo[]>([]);
+  voiceChannelsRef.current = voiceChannels;
   /**
    * Identificador estável do navegador (sessionStorage). Ele sobrevive ao F5
    * — o `peerId` do servidor não — e é o que permite reconhecer as próprias
@@ -377,17 +396,226 @@ export default function App() {
   const discordExchangeRef = useRef<Map<string, Promise<string>>>(new Map());
   const rtcRef = useRef<WebRTCManager | null>(null);
   const partyRef = useRef<PartyController | null>(null);
+  const mockSelfRef = useRef({ id: '', name: 'Você' });
+  mockSelfRef.current = { id: myPeerId, name: nickname || 'Você' };
   const [partySnapshot, setPartySnapshot] = useState<PartySnapshot>(EMPTY_PARTY_SNAPSHOT);
-  const partyActions = useMemo<WatchPartyActions>(() => ({
-    startFile: (file) => void partyRef.current?.startFile(file),
-    startUrl: (url, title) => partyRef.current?.startUrl(url, title),
-    startPlayback: (source, title) => partyRef.current?.startPlayback(source, title),
-    join: (partyId) => partyRef.current?.join(partyId),
-    leave: () => partyRef.current?.leave(),
-    end: () => partyRef.current?.end(),
-    control: (playing, position) => partyRef.current?.control(playing, position),
+  const partyActions = useMemo<WatchPartyActions>(() => {
+    const beginMockParty = (source: PartySource, options?: PartyStartOptions, src?: string | null) => {
+      const me = mockSelfRef.current.id;
+      const byName = mockSelfRef.current.name;
+      const name = options?.name?.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120) || '';
+      const poster = options?.poster?.trim() || (source.kind === 'youtube' ? youtubePosterUrl(source.videoId) ?? '' : '');
+      const background = options?.background?.trim() || '';
+      const audience = options?.audience === 'channel' ? 'channel' : 'room';
+      const voiceChannel = options?.voiceChannel !== false || audience === 'channel';
+      const partyId = `party-mock-${Date.now()}`;
+      const session: PartyState = {
+        partyId,
+        seq: 1,
+        source,
+        ...(name ? { name } : {}),
+        ...(poster ? { poster } : {}),
+        ...(background ? { background } : {}),
+        voiceChannel,
+        audience,
+        playing: false,
+        playbackRate: 1,
+        position: 0,
+        serverTs: Date.now(),
+        byId: me,
+        byName,
+        hostId: me,
+        createdById: me,
+        participants: [me],
+        queue: [],
+        queueSeq: 0,
+        currentQueueItemId: null,
+      };
+      const mediaSrc = source.kind === 'url' || source.kind === 'stream'
+        ? (src || source.url || null)
+        : source.kind === 'file'
+          ? (src ?? null)
+          : null;
+      setPartySnapshot((current) => ({
+        ...current,
+        parties: [...current.parties, session],
+        party: session,
+        joined: true,
+        media: { ...EMPTY_PARTY_MEDIA, status: 'ready', src: mediaSrc },
+      }));
+      if (!voiceChannel || !me) return;
+      const channelId = `vc-${partyId}`;
+      const channelName = (name || source.title).replace(/\s+/g, ' ').trim().slice(0, 32) || 'Watch party';
+      setVoiceChannels((current) => [...current, { id: channelId, name: channelName, kind: 'party', partyId, ownerId: me }]);
+      setPeers((current) => current.map((peer) => (peer.id === me ? { ...peer, voiceChannelId: channelId } : peer)));
+    };
+    const failMockParty = (error: string) => {
+      setPartySnapshot((current) => ({
+        ...current,
+        media: { ...EMPTY_PARTY_MEDIA, status: 'error', error },
+      }));
+    };
+    const openMockUrl = (raw: string, options?: PartyStartOptions, title?: string) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(raw.trim());
+      } catch {
+        failMockParty('Esse link não parece válido.');
+        return;
+      }
+      const youtube = youtubePartySource(parsed.toString(), title);
+      if (youtube) {
+        void (async () => {
+          const resolved = titleNeedsYouTubeLookup(youtube.title, youtube.videoId)
+            ? await loadYouTubeTitle(youtube.videoId)
+            : youtube.title;
+          beginMockParty({ ...youtube, title: resolved }, options);
+        })();
+        return;
+      }
+      if (isYouTubeUrl(parsed.toString())) {
+        failMockParty('Cole o link de um vídeo do YouTube. Playlists ainda não são suportadas.');
+        return;
+      }
+      const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
+      beginMockParty({
+        kind: 'url',
+        title: (title?.trim() || fallback).slice(0, 120),
+        url: parsed.toString(),
+      }, options, parsed.toString());
+    };
+    return {
+    startFile: (file, options) => {
+      if (isMockMode()) {
+        setPartySnapshot((current) => ({
+          ...current,
+          media: { ...EMPTY_PARTY_MEDIA, status: 'preparing', progress: 0 },
+        }));
+        void (async () => {
+          const generated = options?.poster || (await captureVideoPoster(file)) || '';
+          beginMockParty({
+            kind: 'file',
+            title: file.name,
+            size: file.size,
+            pieceSize: 1_048_576,
+            mimeType: file.type || 'video/mp4',
+            manifestHash: 'a'.repeat(64),
+          }, { ...options, ...(generated ? { poster: generated } : {}) }, URL.createObjectURL(file));
+        })();
+        return;
+      }
+      void partyRef.current?.startFile(file, options);
+    },
+    startUrl: (url, options) => {
+      if (isMockMode()) {
+        openMockUrl(url, options);
+        return;
+      }
+      partyRef.current?.startUrl(url, undefined, options);
+    },
+    startPlayback: (source, title, options) => {
+      if (isMockMode()) {
+        const videoId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId) ? source.ytId : '';
+        const youtube = videoId
+          ? { kind: 'youtube' as const, title: title.trim().slice(0, 120) || 'YouTube', videoId }
+          : source.url ? youtubePartySource(source.url, title) : null;
+        if (youtube) {
+          void (async () => {
+            const resolved = titleNeedsYouTubeLookup(youtube.title, youtube.videoId)
+              ? await loadYouTubeTitle(youtube.videoId)
+              : youtube.title;
+            beginMockParty({ ...youtube, title: resolved }, options);
+          })();
+          return;
+        }
+        if (source.url) openMockUrl(source.url, options, title);
+        else failMockParty('Esse link não parece válido.');
+        return;
+      }
+      partyRef.current?.startPlayback(source, title, options);
+    },
+    join: (partyId) => {
+      if (isMockMode()) {
+        setPartySnapshot((current) => {
+          const session = current.parties.find((item) => item.partyId === partyId);
+          if (!session) return current;
+          const me = mockSelfRef.current.id;
+          const participants = session.participants.includes(me)
+            ? session.participants
+            : [...session.participants, me];
+          const next = { ...session, participants };
+          return {
+            ...current,
+            parties: current.parties.map((item) => (item.partyId === partyId ? next : item)),
+            party: next,
+            joined: true,
+          };
+        });
+        return;
+      }
+      partyRef.current?.join(partyId);
+    },
+    leave: () => {
+      if (isMockMode()) {
+        setPartySnapshot((current) => ({
+          ...current,
+          party: null,
+          joined: false,
+          media: EMPTY_PARTY_MEDIA,
+        }));
+        return;
+      }
+      partyRef.current?.leave();
+    },
+    end: () => {
+      if (isMockMode()) {
+        let endedId: string | null = null;
+        setPartySnapshot((current) => {
+          endedId = current.party?.partyId ?? null;
+          if (!endedId) return current;
+          return {
+            ...current,
+            parties: current.parties.filter((item) => item.partyId !== endedId),
+            party: null,
+            joined: false,
+            media: EMPTY_PARTY_MEDIA,
+          };
+        });
+        if (!endedId) return;
+        setVoiceChannels((current) => current.map((channel) => (
+          channel.kind === 'party' && channel.partyId === endedId
+            ? { id: channel.id, name: channel.name, kind: 'voice' }
+            : channel
+        )));
+        return;
+      }
+      partyRef.current?.end();
+    },
+    control: (playing, position, playbackRate) => {
+      if (isMockMode()) {
+        setPartySnapshot((current) => {
+          if (!current.party) return current;
+          const next = {
+            ...current.party,
+            playing,
+            position,
+            playbackRate: playbackRate ?? current.party.playbackRate ?? 1,
+            seq: current.party.seq + 1,
+            serverTs: Date.now(),
+          };
+          return {
+            ...current,
+            party: next,
+            parties: current.parties.map((item) => (item.partyId === next.partyId ? next : item)),
+          };
+        });
+        return;
+      }
+      partyRef.current?.control(playing, position, playbackRate);
+    },
     addQueueUrl: (url, position) => partyRef.current?.addQueueUrl(url, undefined, position),
     addPlaybackToQueue: (source, title, position) => partyRef.current?.addPlaybackToQueue(source, title, position),
+    replacePlayback: (source, title, overview) => partyRef.current?.replacePlayback(source, title, overview),
     removeQueueItem: (itemId) => partyRef.current?.removeQueueItem(itemId),
     moveQueueItem: (itemId, toIndex) => partyRef.current?.moveQueueItem(itemId, toIndex),
     clearQueue: () => partyRef.current?.clearQueue(),
@@ -397,7 +625,8 @@ export default function App() {
     clearQueueError: () => partyRef.current?.clearQueueError(),
     dismissError: () => partyRef.current?.dismissError(),
     serverNow: () => partyRef.current?.serverNow() ?? Date.now(),
-  }), []);
+    };
+  }, []);
   const destroyParty = useCallback(() => {
     partyRef.current?.destroy();
     partyRef.current = null;
@@ -637,6 +866,7 @@ export default function App() {
           micMuted: true,
           camOn: false,
           speaking: false,
+          voiceChannelId: msg.voiceChannelId ?? null,
         };
         joinedCodeRef.current = msg.code;
         const peersWithSelf = (msg.peers.some((p: PeerInfo) => p.id === msg.peerId)
@@ -693,8 +923,21 @@ export default function App() {
 
       case 'peer-updated': {
         const next = { ...msg.peer, avatarUrl: peerAvatarSrc(msg.peer.avatarUrl) };
+        const previous = peersRef.current.find((peer) => peer.id === next.id);
+        if (previous) {
+          playVoiceChannelSound(previous.voiceChannelId, next.voiceChannelId, voiceChannelsRef.current);
+        }
         peersRef.current = peersRef.current.map((p) => (p.id === next.id ? { ...p, ...next } : p));
         setPeers((prev) => prev.map((p) => (p.id === next.id ? { ...p, ...next } : p)));
+        const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+        if (next.id !== myPeerIdRef.current && next.isSharing && !viewerCanWatchStream(next, me?.voiceChannelId)) {
+          setStreamPreviews((prev) => {
+            if (!(next.id in prev)) return prev;
+            const rest = { ...prev };
+            delete rest[next.id];
+            return rest;
+          });
+        }
         if (next.id === myPeerIdRef.current) {
           const nick = next.nickname?.trim();
           if (nick) {
@@ -726,7 +969,6 @@ export default function App() {
           }
           return [...prev, arrived];
         });
-        playSound('peer-joined');
         break;
       }
 
@@ -748,7 +990,9 @@ export default function App() {
         break;
       }
 
-      case 'peer-left':
+      case 'peer-left': {
+        const gone = peersRef.current.find((peer) => peer.id === msg.peerId);
+        if (gone) playVoiceChannelSound(gone.voiceChannelId, null, voiceChannelsRef.current);
         peersRef.current = peersRef.current.filter(p => p.id !== msg.peerId);
         applyGridForSharers(peersRef.current, myPeerIdRef.current);
         setPeers(prev => prev.filter(p => p.id !== msg.peerId));
@@ -761,20 +1005,32 @@ export default function App() {
           delete next[msg.peerId];
           return next;
         });
-        playSound('peer-left');
         break;
+      }
 
-      case 'sharing-started':
-        peersRef.current = peersRef.current.map(p => p.id === msg.peerId ? { ...p, isSharing: true } : p);
+      case 'sharing-started': {
+        const audience = msg.audience === 'channel' ? 'channel' : msg.audience === 'room' ? 'room' : undefined;
+        peersRef.current = peersRef.current.map(p => p.id === msg.peerId ? { ...p, isSharing: true, ...(audience ? { streamAudience: audience } : {}) } : p);
         applyGridForSharers(peersRef.current, myPeerIdRef.current);
         setPeers(prev =>
-          prev.map(p => p.id === msg.peerId ? { ...p, isSharing: true } : p)
+          prev.map(p => p.id === msg.peerId ? { ...p, isSharing: true, ...(audience ? { streamAudience: audience } : {}) } : p)
         );
         if (msg.peerId !== myPeerIdRef.current) {
           unwatchedRef.current.add(msg.peerId);
+          const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+          const sharer = peersRef.current.find((peer) => peer.id === msg.peerId);
+          if (sharer && !viewerCanWatchStream(sharer, me?.voiceChannelId)) {
+            setStreamPreviews((prev) => {
+              if (!(msg.peerId in prev)) return prev;
+              const rest = { ...prev };
+              delete rest[msg.peerId];
+              return rest;
+            });
+          }
         }
         playSound('stream-started');
         break;
+      }
 
       case 'sharing-stopped':
         peersRef.current = peersRef.current.map(p => p.id === msg.peerId ? { ...p, isSharing: false } : p);
@@ -812,6 +1068,8 @@ export default function App() {
       case 'stream-preview': {
         const sharer = peersRef.current.find((p) => p.id === msg.from);
         if (!sharer?.isSharing) break;
+        const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+        if (msg.from !== myPeerIdRef.current && !viewerCanWatchStream(sharer, me?.voiceChannelId)) break;
         setStreamPreviews((prev) => ({
           ...prev,
           [msg.from]: {
@@ -893,11 +1151,32 @@ export default function App() {
       }
 
       case 'chat-history': {
-        // Histórico da sala: substitui a lista (não conta como não lida)
+        // Histórico do canal de voz atual. Fora de um canal a lista vem vazia.
         setChatMessages(msg.messages.slice(-CHAT_HISTORY_MAX).map((message) => ({
           ...message,
           avatarUrl: peerAvatarSrc(message.avatarUrl),
         })));
+        break;
+      }
+
+      case 'voice-channels': {
+        const channels = Array.isArray(msg.channels) ? msg.channels : [];
+        voiceChannelsRef.current = channels;
+        setVoiceChannels(channels);
+        break;
+      }
+
+      case 'stream-channel-blocked': {
+        watchedSharerIdsRef.current.delete(msg.sharerId);
+        requestedSharersRef.current.delete(msg.sharerId);
+        unwatchedRef.current.add(msg.sharerId);
+        setStreams((prev) => {
+          const next = prev.filter((stream) => stream.peerId !== msg.sharerId);
+          streamsRef.current = next;
+          return next;
+        });
+        rtcRef.current?.stopReceiving(msg.sharerId);
+        setStreamLimitNotice(msg.message);
         break;
       }
 
@@ -1227,6 +1506,8 @@ export default function App() {
   const handleStartSharing = async (config?: StreamConfig, prepared?: MediaStream) => {
     setShowSettings(false);
     setShowDesktopPicker(false);
+    const shareAudience = config?.audience === 'channel' ? 'channel' : 'room';
+    rtcRef.current?.setShareAudience(shareAudience);
     const capped = config
       ? clampWebPreset(config.resolution, config.frameRate, webQualityLimitedRef.current)
       : null;
@@ -1255,7 +1536,7 @@ export default function App() {
         }
 
         // Atualiza o próprio peer na lista
-        setPeers(prev => prev.map(p => p.id === myPeerId ? { ...p, isSharing: true } : p));
+        setPeers(prev => prev.map(p => p.id === myPeerId ? { ...p, isSharing: true, streamAudience: shareAudience } : p));
         if (roomCode) {
           saveRoomSession({ code: roomCode, nickname, wasSharing: true, savedAt: Date.now() });
         }
@@ -1617,13 +1898,15 @@ export default function App() {
     const nativeFps: StreamFrameRate = request.fpsMode === '30' ? 30 : 60;
     streamFrameRateRef.current = nativeFps;
     setStreamFrameRate(nativeFps);
-    setPeers((prev) => prev.map((peer) => peer.id === myPeerId ? { ...peer, isSharing: true } : peer));
+    const shareAudience = request.audience === 'channel' ? 'channel' : 'room';
+    rtcRef.current?.setShareAudience(shareAudience);
+    setPeers((prev) => prev.map((peer) => peer.id === myPeerId ? { ...peer, isSharing: true, streamAudience: shareAudience } : peer));
     setShareNotice(NATIVE_SHARE_LABEL);
     if (roomCode) {
       saveRoomSession({ code: roomCode, nickname: nickRef.current || nickname, wasSharing: true, savedAt: Date.now() });
     }
     try {
-      signalRef.current?.send({ type: 'start-sharing' });
+      signalRef.current?.send({ type: 'start-sharing', audience: shareAudience });
       void invoke('push_native_signal', {
         message: JSON.stringify({
           type: 'room-joined',
@@ -1669,8 +1952,88 @@ export default function App() {
     chatPendingTimersRef.current.set(id, timer);
   }, []);
 
+  const handleCreateVoiceChannel = useCallback((name: string) => {
+    const clean = name.replace(/\s+/g, ' ').trim().slice(0, 32);
+    if (!clean) return;
+    const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+    const current = voiceChannelsRef.current.find((channel) => channel.id === me?.voiceChannelId);
+    const memberCount = peersRef.current.filter((peer) => peer.voiceChannelId === current?.id).length;
+    if (current?.kind === 'voice' && memberCount <= 1) return;
+    rtcRef.current?.setRoomCamEnabled(false);
+    if (isMockMode()) {
+      const id = `vc-mock-${voiceChannelsRef.current.length + 1}-${Date.now()}`;
+      const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+      playVoiceChannelSound(me?.voiceChannelId, id, voiceChannelsRef.current);
+      const nextPeers = peersRef.current.map((peer) => (
+        peer.id === myPeerIdRef.current ? { ...peer, voiceChannelId: id } : peer
+      ));
+      peersRef.current = nextPeers;
+      setPeers(nextPeers);
+      setVoiceChannels((prev) => [...prev, { id, name: clean, kind: 'voice', ownerId: myPeerIdRef.current }]);
+      setChatMessages([]);
+      return;
+    }
+    signalRef.current?.send({ type: 'voice-channel-create', name: clean });
+  }, []);
+
+  const handleJoinVoiceChannel = useCallback((channelId: string | null) => {
+    const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+    if ((me?.voiceChannelId ?? null) !== channelId) rtcRef.current?.setRoomCamEnabled(false);
+    if (isMockMode()) {
+      const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+      playVoiceChannelSound(me?.voiceChannelId, channelId, voiceChannelsRef.current);
+      const nextPeers = peersRef.current.map((peer) => (
+        peer.id === myPeerIdRef.current ? { ...peer, voiceChannelId: channelId } : peer
+      ));
+      peersRef.current = nextPeers;
+      setPeers(nextPeers);
+      setVoiceChannels((prev) => prev.filter((channel) => (
+        channel.kind === 'voice' || nextPeers.some((peer) => peer.voiceChannelId === channel.id)
+      )));
+      setChatMessages([]);
+      return;
+    }
+    signalRef.current?.send({ type: 'voice-channel-join', channelId });
+  }, []);
+
+  const myVoiceChannelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
+  const prevVoiceChannelRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const previous = prevVoiceChannelRef.current;
+    prevVoiceChannelRef.current = myVoiceChannelId;
+    if (previous === undefined || previous === myVoiceChannelId) return;
+    rtcRef.current?.setRoomCamEnabled(false);
+    setStreamPreviews((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of Object.keys(next)) {
+        if (id === myPeerIdRef.current) continue;
+        const sharer = peersRef.current.find((peer) => peer.id === id);
+        if (!sharer || !viewerCanWatchStream(sharer, myVoiceChannelId)) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [myVoiceChannelId]);
+
+  const handleRenameVoiceChannel = useCallback((channelId: string, name: string) => {
+    const clean = name.replace(/\s+/g, ' ').trim().slice(0, 32);
+    if (!channelId || !clean) return;
+    if (isMockMode()) {
+      setVoiceChannels((prev) => prev.map((channel) => (
+        channel.id === channelId && channel.kind !== 'away' ? { ...channel, name: clean } : channel
+      )));
+      return;
+    }
+    signalRef.current?.send({ type: 'voice-channel-rename', channelId, name: clean });
+  }, []);
+
   const handleSendChat = useCallback(
     (payload: ChatOutgoing) => {
+      const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+      if (!me?.voiceChannelId) return;
       const signalPayload = buildChatSignalPayload(payload, myClientIdRef.current);
       if (!signalPayload) return;
 
@@ -1790,6 +2153,10 @@ export default function App() {
     if (open) setChatUnread(0);
   }, []);
 
+  const handleCommsAppAudioMuted = useCallback((muted: boolean) => {
+    rtcRef.current?.setRoomCommsAppAudioMuted(muted);
+  }, []);
+
   const resetRoom = () => {
     setScreen('home');
     setDiscordEntry(false);
@@ -1804,6 +2171,7 @@ export default function App() {
     setError(null);
     setConnecting(false);
     setChatMessages([]);
+    setVoiceChannels([]);
     pendingChatFilesRef.current.clear();
     setChatUnread(0);
     setRestoredNotice(null);
@@ -1882,6 +2250,47 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [restoredNotice]);
 
+  useEffect(() => {
+    const rtc = rtcRef.current;
+    if (!rtc) return;
+    if (screen !== 'room') {
+      rtc.setAudiblePeers(null);
+      return;
+    }
+    const me = peers.find((peer) => peer.id === myPeerId);
+    const channelId = me?.voiceChannelId ?? null;
+    const ids = channelId
+      ? peers.filter((peer) => (peer.voiceChannelId ?? null) === channelId).map((peer) => peer.id)
+      : [];
+    rtc.setAudiblePeers(ids);
+  }, [screen, peers, myPeerId]);
+
+  useEffect(() => {
+    if (screen !== 'room') return;
+    let lastActivity = Date.now();
+    const mark = () => { lastActivity = Date.now(); };
+    window.addEventListener('pointerdown', mark, { passive: true });
+    window.addEventListener('keydown', mark);
+    window.addEventListener('mousemove', mark, { passive: true });
+    const timer = window.setInterval(() => {
+      if (!idleLongEnough(lastActivity, Date.now())) return;
+      const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+      const away = voiceChannelsRef.current.find((channel) => channel.kind === 'away');
+      if (away && me?.voiceChannelId === away.id) {
+        lastActivity = Date.now();
+        return;
+      }
+      signalRef.current?.send({ type: 'voice-away' });
+      lastActivity = Date.now();
+    }, 15_000);
+    return () => {
+      window.removeEventListener('pointerdown', mark);
+      window.removeEventListener('keydown', mark);
+      window.removeEventListener('mousemove', mark);
+      window.clearInterval(timer);
+    };
+  }, [screen]);
+
   // ── Mock mode: ?mock na URL ──
   useEffect(() => {
     if (!isMockMode()) return;
@@ -1891,7 +2300,9 @@ export default function App() {
     setNickname(mock.nickname);
     setPeers(mock.peers);
     setStreams([]); // Start with no streams — loading state
-    setChatMessages(generateMockChatMessages());
+    setChatMessages([]);
+    setVoiceChannels(mock.voiceChannels);
+    setPartySnapshot(mock.party);
     setDiscordEntry(new URLSearchParams(window.location.search).get('source') === 'discord');
     setScreen('room');
 
@@ -2550,6 +2961,10 @@ export default function App() {
           getSenderSnapshots={getSenderSnapshots}
           exportSenderDiagnostics={exportSenderDiagnostics}
           party={{ snapshot: partySnapshot, actions: partyActions }}
+          voiceChannels={voiceChannels}
+          onCreateVoiceChannel={handleCreateVoiceChannel}
+          onJoinVoiceChannel={handleJoinVoiceChannel}
+          onRenameVoiceChannel={handleRenameVoiceChannel}
           chatMessages={chatMessages}
           myClientId={myClientId}
           onSendChat={handleSendChat}
@@ -2602,7 +3017,7 @@ export default function App() {
           roomComms={roomCommsSnapshot}
           onToggleCommsMic={() => { rtcRef.current?.toggleRoomMic(); }}
           onToggleCommsCam={() => { rtcRef.current?.toggleRoomCam(); }}
-          onCommsAppAudioMuted={(muted) => { rtcRef.current?.setRoomCommsAppAudioMuted(muted); }}
+          onCommsAppAudioMuted={handleCommsAppAudioMuted}
           onPeerVoiceVolumeChange={(peerId, percent) => { rtcRef.current?.setPeerVoiceVolume(peerId, percent); }}
         />
       )}

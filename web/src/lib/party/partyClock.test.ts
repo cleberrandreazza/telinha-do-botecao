@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { estimateServerOffset, expectedPosition, formatClock, planCorrection } from './partyClock.ts';
+import { estimateServerOffset, expectedPosition, formatClock, planBufferedPlayback, planCorrection } from './partyClock.ts';
 
 test('posição esperada avança com o relógio do servidor só enquanto toca', () => {
   const base = { playing: true, position: 10, serverTs: 1_000 };
@@ -30,6 +30,20 @@ test('pausado: só dá seek se a diferença for audível', () => {
   assert.deepEqual(planCorrection(0.1, false, 30, 1.5, 1.5), { action: 'none' });
   assert.deepEqual(planCorrection(0.5, true, 30, 1.5, 1.5), { action: 'rate', rate: 1.425 });
   assert.deepEqual(planCorrection(0.5, false, 30, 1), { action: 'seek', to: 30 });
+});
+
+test('internet lenta não salta para um ponto que ainda não baixou', () => {
+  const slow = [{ start: 0, end: 8 }];
+  assert.deepEqual(planBufferedPlayback(5 - 40, true, 40, 5, 1, slow, 3600), { action: 'none' });
+  assert.deepEqual(planBufferedPlayback(0.2 - 40, true, 40, 0.2, 1, [{ start: 0, end: 0.5 }], 3600), { action: 'wait' });
+  assert.deepEqual(planBufferedPlayback(0 - 40, false, 40, 0, 1, slow, 3600), { action: 'wait' });
+});
+
+test('internet rápida alinha com a sala quando o ponto já está no buffer', () => {
+  const fast = [{ start: 0, end: 120 }];
+  assert.deepEqual(planBufferedPlayback(10 - 13, true, 13, 10, 1, fast, 3600), { action: 'seek', to: 13 });
+  assert.deepEqual(planBufferedPlayback(10 - 10.4, true, 10.4, 10, 1, fast, 3600), { action: 'rate', rate: 1.05 });
+  assert.deepEqual(planBufferedPlayback(30 - 30.5, false, 30.5, 30, 1, fast, 3600), { action: 'seek', to: 30.5 });
 });
 
 test('formata o relógio', () => {

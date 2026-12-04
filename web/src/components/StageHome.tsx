@@ -11,14 +11,14 @@ interface StageHomeProps {
   hasParty: boolean;
 }
 
-const FUTURE = [
-  { icon: 'grid_view', title: 'Jogos em grupo', text: 'Jogos rápidos para jogar na sala.' },
-  { icon: 'headset', title: 'Música', text: 'Playlist compartilhada para a sala.' },
-];
-
 /** Ao entrar na sala o palco lista o que dá para fazer. Cada cartão abre um modo. */
-export default function StageHome({ liveCount, parties, inParty, onOpen, hasParty }: StageHomeProps) {
-  const viewers = parties.reduce((sum, party) => sum + party.participants.length, 0);
+export default function StageHome({
+  liveCount,
+  parties,
+  inParty,
+  onOpen,
+  hasParty,
+}: StageHomeProps) {
   return (
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
       <h1 className="text-title font-semibold text-on-surface">O que vamos fazer?</h1>
@@ -37,7 +37,7 @@ export default function StageHome({ liveCount, parties, inParty, onOpen, hasPart
           <span className="min-w-0">
             <span className="block text-callout font-semibold text-on-surface">Lives</span>
             <span className="mt-1 block text-label text-on-surface-variant">
-              Transmita sua tela ou jogo e assista as lives da sala.
+              Assista as lives da sala.
             </span>
             <span
               className={`mt-3 inline-block rounded-full px-3 py-1 text-caption font-semibold ${
@@ -72,30 +72,11 @@ export default function StageHome({ liveCount, parties, inParty, onOpen, hasPart
               {inParty
                 ? 'Você está numa sessão · voltar'
                 : parties.length > 0
-                  ? `${parties.length} ${parties.length === 1 ? 'sessão aberta' : 'sessões abertas'} · ${viewers} assistindo`
+                  ? `${parties.length} ${parties.length === 1 ? 'sessão aberta' : 'sessões abertas'}`
                   : 'Nenhuma sessão aberta'}
             </span>
           </span>
         </button>
-
-        {FUTURE.map((item) => (
-          <div
-            key={item.title}
-            aria-disabled="true"
-            className="flex gap-4 rounded-2xl border border-line bg-surface-container p-5 opacity-50"
-          >
-            <span className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-surface-container-highest">
-              <Icon name={item.icon} size={26} />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-callout font-semibold text-on-surface">{item.title}</span>
-              <span className="mt-1 block text-label text-on-surface-variant">{item.text}</span>
-              <span className="mt-3 inline-block rounded-full bg-surface-container-highest px-3 py-1 text-caption font-semibold text-on-surface-variant">
-                Em breve
-              </span>
-            </span>
-          </div>
-        ))}
       </div>
     </div>
   );

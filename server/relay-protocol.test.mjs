@@ -21,12 +21,15 @@ test('peer antigo continua sem virar relay desktop', () => {
     camOn: false,
     speaking: false,
     watchingSharerId: null,
+    voiceChannelId: null,
+    streamAudience: 'room',
   });
   assert.deepEqual(announcedPeer(peer), {
     id: 'p1',
     nickname: 'Ana',
     isDesktop: false,
     watchingSharerId: null,
+    voiceChannelId: null,
   });
 });
 

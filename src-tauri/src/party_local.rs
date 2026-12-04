@@ -25,6 +25,8 @@ use crate::party_guard::{self, PinnedUrl};
 
 pub const CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const RANGE_CHUNK: u64 = 1024 * 1024;
+/// Pedaço enviado assim que o torrent o tem, sem esperar o intervalo inteiro.
+const TORRENT_SLICE: usize = 256 * 1024;
 const SUBTITLE_LIMIT: usize = 512 * 1024;
 const MAX_SUBTITLES: usize = 32;
 
@@ -111,6 +113,7 @@ struct TorrentPlayback {
     file_idx: usize,
     mime: String,
     directory: PathBuf,
+    keep: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +125,10 @@ pub struct PartyLocalStart {
     pub subtitles: Option<Vec<PartyLocalSubtitleIn>>,
     /// Só a pessoa que escolheu um IP local (loopback ou rede privada) manda true.
     pub allow_local: Option<bool>,
+    /// Pasta escolhida em Configurações. Vazia usa o cache do aplicativo.
+    pub save_dir: Option<String>,
+    /// Quando true, o arquivo continua na pasta depois da sessão.
+    pub keep_download: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -417,6 +424,39 @@ fn save_subtitle(dir: &Path, token: &str, index: usize, url: &str, allow_local: 
     Some(path)
 }
 
+fn is_ephemeral_torrent_dir(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("torrent-") && name.len() > "torrent-".len())
+}
+
+fn torrent_base_dir(app: &AppHandle, requested: Option<&str>) -> Result<PathBuf, String> {
+    let custom = requested.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(raw) = custom {
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() {
+            return Err("A pasta dos torrents precisa ser um caminho completo.".into());
+        }
+        if path.exists() && !path.is_dir() {
+            return Err("A pasta dos torrents precisa ser um diretório.".into());
+        }
+        fs::create_dir_all(&path).map_err(|err| format!("criar pasta dos torrents: {err}"))?;
+        return Ok(path);
+    }
+    let dir = cache_dir(app)?.join("torrents");
+    fs::create_dir_all(&dir).map_err(|err| format!("pasta de torrents: {err}"))?;
+    Ok(dir)
+}
+
+async fn finish_torrent(torrent: Arc<TorrentPlayback>) {
+    let keep = torrent.keep;
+    let directory = stop_torrent_playback(torrent).await;
+    if keep || !is_ephemeral_torrent_dir(&directory) {
+        return;
+    }
+    let _ = fs::remove_dir_all(directory);
+}
+
 fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_cache_dir().map_err(|err| err.to_string())?.join("party-stream");
     fs::create_dir_all(&dir).map_err(|err| format!("pasta de cache: {err}"))?;
@@ -652,6 +692,14 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
     Ok(())
 }
 
+enum TorrentBody {
+    Head { total: u64, start: u64, end: u64 },
+    Streamed,
+    Unavailable(String),
+    /// O corpo já começou. Fechar o socket, sem um segundo status HTTP.
+    Broken,
+}
+
 fn write_torrent_media(
     socket: &mut TcpStream,
     torrent: &TorrentPlayback,
@@ -659,6 +707,8 @@ fn write_torrent_media(
     head: bool,
     audio_flags: &[(u64, u8)],
 ) -> std::io::Result<()> {
+    let _ = socket.set_write_timeout(Some(Duration::from_secs(120)));
+    let writer = if head { None } else { Some(socket.try_clone()?) };
     let result = torrent.runtime.block_on(async {
         let mut stream = torrent.handle.clone().stream(torrent.file_idx)
             .map_err(|err| format!("abrir arquivo do torrent: {err}"))?;
@@ -673,20 +723,70 @@ fn write_torrent_media(
         };
         let (start, end) = clamp_range(start, requested_end);
         if head {
-            return Ok((total, start, end, Vec::new()));
+            return Ok(TorrentBody::Head { total, start, end });
         }
         stream.seek(SeekFrom::Start(start)).await
             .map_err(|err| format!("posicionar stream torrent: {err}"))?;
-        let length = (end - start + 1) as usize;
-        let mut bytes = vec![0u8; length];
-        tokio::time::timeout(Duration::from_secs(90), stream.read_exact(&mut bytes)).await
-            .map_err(|_| "tempo esgotado aguardando os pedaços solicitados; verifique se há peers disponíveis".to_string())?
-            .map_err(|err| format!("aguardar pedaços do torrent: {err}"))?;
-        Ok((total, start, end, bytes))
+        let length = end - start + 1;
+        let mut writer = writer.ok_or_else(|| "socket do torrent sem escrita".to_string())?;
+        let mut left = length;
+        let mut offset = start;
+        let mut header_sent = false;
+        while left > 0 {
+            let size = usize::try_from(left.min(TORRENT_SLICE as u64)).unwrap_or(TORRENT_SLICE);
+            let mut bytes = vec![0u8; size];
+            match tokio::time::timeout(Duration::from_secs(120), stream.read_exact(&mut bytes)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) if !header_sent => {
+                    return Ok(TorrentBody::Unavailable(format!("aguardar pedaços do torrent: {error}")));
+                }
+                Ok(Err(_)) => return Ok(TorrentBody::Broken),
+                Err(_) if !header_sent => {
+                    return Ok(TorrentBody::Unavailable(
+                        "tempo esgotado aguardando os pedaços solicitados; verifique se há peers disponíveis".to_string(),
+                    ));
+                }
+                Err(_) => return Ok(TorrentBody::Broken),
+            }
+            apply_audio_flags(&mut bytes, offset, audio_flags);
+            if !header_sent {
+                let header = cors_headers(
+                    206,
+                    &torrent.mime,
+                    &[
+                        ("Content-Range", format!("bytes {start}-{end}/{total}")),
+                        ("Content-Length", length.to_string()),
+                    ],
+                );
+                if writer.write_all(header.as_bytes()).is_err() {
+                    return Ok(TorrentBody::Broken);
+                }
+                header_sent = true;
+            }
+            if writer.write_all(&bytes).is_err() {
+                return Ok(TorrentBody::Broken);
+            }
+            offset += size as u64;
+            left -= size as u64;
+        }
+        Ok(TorrentBody::Streamed)
     });
-    let (total, start, end, mut bytes) = match result {
-        Ok(value) => value,
-        Err(error) => {
+    match result {
+        Ok(TorrentBody::Head { total, start, end }) => {
+            let length = end - start + 1;
+            let header = cors_headers(
+                206,
+                &torrent.mime,
+                &[
+                    ("Content-Range", format!("bytes {start}-{end}/{total}")),
+                    ("Content-Length", length.to_string()),
+                ],
+            );
+            socket.write_all(header.as_bytes())?;
+            Ok(())
+        }
+        Ok(TorrentBody::Streamed) | Ok(TorrentBody::Broken) => Ok(()),
+        Ok(TorrentBody::Unavailable(error)) | Err(error) => {
             let body = error.as_bytes();
             let header = format!(
                 "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -694,22 +794,9 @@ fn write_torrent_media(
             );
             socket.write_all(header.as_bytes())?;
             if !head { socket.write_all(body)?; }
-            return Ok(());
+            Ok(())
         }
-    };
-    apply_audio_flags(&mut bytes, start, audio_flags);
-    let length = end - start + 1;
-    let header = cors_headers(
-        206,
-        &torrent.mime,
-        &[
-            ("Content-Range", format!("bytes {start}-{end}/{total}")),
-            ("Content-Length", length.to_string()),
-        ],
-    );
-    socket.write_all(header.as_bytes())?;
-    if !head { socket.write_all(&bytes)?; }
-    Ok(())
+    }
 }
 
 fn read_at(path: &Path, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
@@ -807,8 +894,14 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
     }
     let dir = cache_dir(&app)?;
     let session_token = token();
-    let torrent_dir = dir.join(format!("torrent-{}", session_token));
+    let keep_download = request.keep_download.unwrap_or(false);
     let torrent = if url.is_none() {
+        let base = torrent_base_dir(&app, request.save_dir.as_deref())?;
+        let torrent_dir = if keep_download && !hash.is_empty() {
+            base.join(&hash)
+        } else {
+            base.join(format!("torrent-{}", session_token))
+        };
         let runtime = TokioHandle::current();
         // Cada reprodução cria uma sessão librqbit isolada. A persistência DHT padrão
         // reutiliza o endpoint UDP salvo globalmente e pode falhar ao iniciar sessões
@@ -892,6 +985,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
             file_idx: file_idx as usize,
             mime,
             directory: torrent_dir.clone(),
+            keep: keep_download,
         }))
     } else { None };
     let (port, shared, previous_torrent) = {
@@ -930,8 +1024,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         (port, shared, previous_torrent)
     };
     if let Some(previous) = previous_torrent {
-        let previous_dir = stop_torrent_playback(previous).await;
-        let _ = fs::remove_dir_all(previous_dir);
+        finish_torrent(previous).await;
     }
     let published = request.subtitles.unwrap_or_default().into_iter().filter_map(|subtitle| {
         let url = http_url(&subtitle.url)?;
@@ -1051,11 +1144,89 @@ pub async fn party_local_stop(gateway: State<'_, PartyGateway>) -> Result<(), St
         let torrent = session.torrent.clone();
         drop(session);
         if let Some(torrent) = torrent {
-            let torrent_dir = stop_torrent_playback(torrent).await;
-            let _ = fs::remove_dir_all(torrent_dir);
+            finish_torrent(torrent).await;
         }
     }
     Ok(())
+}
+
+fn open_folder(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .map_err(|err| format!("abrir pasta: {err}"))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("abrir pasta: {err}"))
+    }
+}
+
+fn path_is_kept(path: &Path, keep: &[PathBuf]) -> bool {
+    keep.iter().any(|item| path == item || item.starts_with(path))
+}
+
+fn clear_dir_except(dir: &Path, keep: &[PathBuf]) {
+    let Ok(read) = fs::read_dir(dir) else { return };
+    for item in read.flatten() {
+        let path = item.path();
+        if path_is_kept(&path, keep) {
+            if path.is_dir() && !keep.iter().any(|item| item == &path) {
+                clear_dir_except(&path, keep);
+            }
+            continue;
+        }
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn party_open_torrent_dir(app: AppHandle, save_dir: Option<String>) -> Result<(), String> {
+    let dir = torrent_base_dir(&app, save_dir.as_deref())?;
+    open_folder(&dir)
+}
+
+#[tauri::command]
+pub fn party_clear_torrent_cache(app: AppHandle, gateway: State<'_, PartyGateway>) -> Result<(), String> {
+    let dir = cache_dir(&app)?;
+    let keep = {
+        let inner = gateway.inner.lock();
+        let mut paths = Vec::new();
+        if let Some(shared) = &inner.shared {
+            let sessions = shared.sessions.lock();
+            if let Some(token) = &inner.token {
+                if let Some(session) = sessions.iter().find(|session| &session.token == token) {
+                    paths.push(session.media_path.clone());
+                    paths.extend(session.subtitles.clone());
+                    if let Some(torrent) = &session.torrent {
+                        paths.push(torrent.directory.clone());
+                    }
+                }
+            }
+        }
+        paths
+    };
+    clear_dir_except(&dir, &keep);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn party_pick_torrent_dir() -> Result<Option<String>, String> {
+    let path = rfd::FileDialog::new()
+        .set_title("Pasta dos torrents")
+        .pick_folder();
+    Ok(path.map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -1076,8 +1247,7 @@ pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), S
         let torrent = session.torrent.clone();
         drop(session);
         if let Some(torrent) = torrent {
-            let torrent_dir = stop_torrent_playback(torrent).await;
-            let _ = fs::remove_dir_all(torrent_dir);
+            finish_torrent(torrent).await;
         }
     }
     if let Some(dir) = dir {
@@ -1086,8 +1256,17 @@ pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), S
                 let path = item.path();
                 if path.is_file() {
                     let _ = fs::remove_file(path);
-                } else if path.is_dir() && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name == "torrents" || name.starts_with("torrent-")) {
+                } else if path.is_dir() && is_ephemeral_torrent_dir(&path) {
                     let _ = fs::remove_dir_all(path);
+                } else if path.is_dir() && path.file_name().and_then(|name| name.to_str()) == Some("torrents") {
+                    if let Ok(children) = fs::read_dir(&path) {
+                        for child in children.flatten() {
+                            let child_path = child.path();
+                            if child_path.is_dir() && is_ephemeral_torrent_dir(&child_path) {
+                                let _ = fs::remove_dir_all(child_path);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1134,6 +1313,24 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+
+    #[test]
+    fn cache_em_uso_nao_entra_na_limpeza() {
+        let root = Path::new(r"C:\cache");
+        let active = root.join("torrent-ativo");
+        let kept = vec![active.clone()];
+        assert!(path_is_kept(&active, &kept));
+        assert!(path_is_kept(root, &kept));
+        assert!(!path_is_kept(&root.join("torrent-velho"), &kept));
+    }
+
+    #[test]
+    fn pasta_temporaria_de_torrent_pode_ser_apagada() {
+        assert!(is_ephemeral_torrent_dir(Path::new(r"C:\cache\torrent-abc")));
+        assert!(!is_ephemeral_torrent_dir(Path::new(r"C:\Filmes")));
+        assert!(!is_ephemeral_torrent_dir(Path::new(r"C:\cache\torrent-")));
+        assert!(!is_ephemeral_torrent_dir(Path::new(r"C:\cache\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")));
+    }
 
     #[test]
     fn info_hash_bit_torrent_valida_e_normaliza() {

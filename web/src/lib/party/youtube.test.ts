@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isYouTubeUrl, parseYouTubeVideoId, youtubePartySource } from './youtube.ts';
+import { isYouTubeUrl, parseYouTubeVideoId, titleExposesYouTubeId, titleFromYouTubeOEmbed, titleNeedsYouTubeLookup, youtubeAtLiveEdge, youtubeBroadcastIsLive, youtubeDisplayTitle, youtubeEmbedHost, youtubeEmbedUrl, youtubeLiveShouldTakeEdge, youtubePartySource, youtubePosterUrl, youtubeRoomFollowsLiveEdge, youtubeThumbSources, youtubeVideoIdFromPoster, YOUTUBE_UNTITLED } from './youtube.ts';
 
 const ID = 'dQw4w9WgXcQ';
 
@@ -41,4 +41,71 @@ test('cria fonte limpa sem guardar o link inteiro', () => {
     title: 'Trailer',
     videoId: ID,
   });
+});
+
+test('título automático não inclui o ID do vídeo', () => {
+  const source = youtubePartySource(`https://youtu.be/${ID}`);
+  assert.equal(source?.title, YOUTUBE_UNTITLED);
+  assert.equal(source?.title.includes(ID), false);
+  assert.equal(youtubePartySource(`https://youtu.be/${ID}`, `YouTube · ${ID}`)?.title, YOUTUBE_UNTITLED);
+  assert.equal(titleExposesYouTubeId(`YouTube · ${ID}`, ID), true);
+  assert.equal(titleExposesYouTubeId('Never Gonna Give You Up', ID), false);
+  assert.equal(titleNeedsYouTubeLookup(YOUTUBE_UNTITLED, ID), true);
+  assert.equal(titleNeedsYouTubeLookup('Never Gonna Give You Up', ID), false);
+});
+
+test('cada lugar pede o quadro no tamanho que o YouTube publica', () => {
+  assert.equal(youtubePosterUrl(ID), `https://i.ytimg.com/vi/${ID}/hq720.jpg`);
+  assert.equal(youtubePosterUrl('curto'), null);
+  assert.equal(youtubeVideoIdFromPoster(`https://i.ytimg.com/vi/${ID}/hqdefault.jpg`), ID);
+  assert.equal(youtubeVideoIdFromPoster(`https://img.youtube.com/vi/${ID}/mqdefault.jpg`), ID);
+  assert.equal(youtubeVideoIdFromPoster('data:image/jpeg;base64,abc'), null);
+  assert.deepEqual(youtubeThumbSources(`https://i.ytimg.com/vi/${ID}/hqdefault.jpg`, ID, 'hero'), [
+    `https://i.ytimg.com/vi/${ID}/maxresdefault.jpg`,
+    `https://i.ytimg.com/vi/${ID}/hq720.jpg`,
+    `https://i.ytimg.com/vi/${ID}/sddefault.jpg`,
+    `https://i.ytimg.com/vi/${ID}/hqdefault.jpg`,
+  ]);
+  assert.deepEqual(youtubeThumbSources(undefined, ID, 'card'), [
+    `https://i.ytimg.com/vi/${ID}/mqdefault.jpg`,
+    `https://i.ytimg.com/vi/${ID}/hqdefault.jpg`,
+  ]);
+  assert.deepEqual(youtubeThumbSources('https://cdn.test/capa.jpg', ID, 'hero'), ['https://cdn.test/capa.jpg']);
+});
+
+test('o app pede o embed ao YouTube com origem e referenciador', () => {
+  assert.equal(youtubeEmbedHost(false), 'https://www.youtube-nocookie.com');
+  assert.equal(youtubeEmbedHost(true), 'https://www.youtube.com');
+  const web = new URL(youtubeEmbedUrl(ID, { origin: 'http://localhost:3000', pageUrl: 'http://localhost:3000/', desktop: false }));
+  assert.equal(web.hostname, 'www.youtube-nocookie.com');
+  assert.equal(web.searchParams.get('origin'), 'http://localhost:3000');
+  assert.equal(web.searchParams.get('widget_referrer'), null);
+  const app = new URL(youtubeEmbedUrl(ID, { origin: 'http://localhost:3000', pageUrl: 'http://localhost:3000/', desktop: true }));
+  assert.equal(app.hostname, 'www.youtube.com');
+  assert.equal(app.searchParams.get('origin'), 'http://localhost:3000');
+  assert.equal(app.searchParams.get('widget_referrer'), 'http://localhost:3000/');
+  assert.equal(app.searchParams.get('controls'), '0');
+  assert.equal(app.pathname.includes(ID), true);
+  assert.equal(app.searchParams.get('enablejsapi'), '1');
+});
+
+test('live do YouTube abre na borda e a etiqueta só fica ativa quando está sincronizada', () => {
+  assert.equal(youtubeBroadcastIsLive({ isLive: true }), true);
+  assert.equal(youtubeBroadcastIsLive({ isLive: 1 }), true);
+  assert.equal(youtubeBroadcastIsLive({ isLive: false }), false);
+  assert.equal(youtubeBroadcastIsLive(null), false);
+  assert.equal(youtubeAtLiveEdge(8480, 8490), true);
+  assert.equal(youtubeAtLiveEdge(4947, 8490), false);
+  assert.equal(youtubeRoomFollowsLiveEdge(8488, 8490), true);
+  assert.equal(youtubeLiveShouldTakeEdge({ live: true, booted: false, duration: 8490, position: 0, expected: 4947 }), true);
+  assert.equal(youtubeLiveShouldTakeEdge({ live: true, booted: false, duration: 8490, position: 1800, expected: 1800 }), false);
+  assert.equal(youtubeLiveShouldTakeEdge({ live: true, booted: true, duration: 8490, position: 0, expected: 4947 }), false);
+  assert.equal(youtubeLiveShouldTakeEdge({ live: false, booted: false, duration: 200, position: 0, expected: 0 }), false);
+});
+
+test('oEmbed vira o título e o ID fica de fora da tela', () => {
+  assert.equal(titleFromYouTubeOEmbed({ title: ' Never Gonna Give You Up ' }, ID), 'Never Gonna Give You Up');
+  assert.equal(titleFromYouTubeOEmbed({ title: `YouTube · ${ID}` }, ID), YOUTUBE_UNTITLED);
+  assert.equal(youtubeDisplayTitle(`YouTube · ${ID}`, ID), YOUTUBE_UNTITLED);
+  assert.equal(youtubeDisplayTitle('Trailer', ID), 'Trailer');
 });

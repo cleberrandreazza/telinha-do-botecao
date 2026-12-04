@@ -1,0 +1,276 @@
+/** Canais de voz da sala. Não há canal fixo. O de voz continua vazio para a pessoa voltar ao mesmo; Ausente e watch party somem quando esvaziam. */
+
+export const AWAY_CHANNEL_NAME = 'Ausente';
+export const MAX_VOICE_CHANNELS = 20;
+export const MAX_VOICE_CHANNEL_NAME = 32;
+
+export function sanitizeChannelName(name) {
+  if (typeof name !== 'string') return '';
+  return name.replace(/\s+/g, ' ').trim().slice(0, MAX_VOICE_CHANNEL_NAME);
+}
+
+export function ensureVoiceRoom(room) {
+  if (!room.voiceChannels) room.voiceChannels = new Map();
+  if (!room.nextVoiceChannelId) room.nextVoiceChannelId = 1;
+}
+
+export function listChannels(room) {
+  ensureVoiceRoom(room);
+  return [...room.voiceChannels.values()].map((channel) => ({
+    id: channel.id,
+    name: channel.name,
+    kind: channel.kind,
+    ...(channel.partyId ? { partyId: channel.partyId } : {}),
+    ...(channel.ownerId ? { ownerId: channel.ownerId } : {}),
+  }));
+}
+
+function membersOf(room, channelId) {
+  const ids = [];
+  for (const peer of room.peers.values()) {
+    if (peer.encoder) continue;
+    if ((peer.voiceChannelId || null) === channelId) ids.push(peer.id);
+  }
+  return ids;
+}
+
+function activeHolds(room, channelId, now) {
+  if (!room.voiceHolds) return 0;
+  let count = 0;
+  for (const hold of room.voiceHolds.values()) {
+    if (hold.until <= now) continue;
+    if (hold.channel.id === channelId) count += 1;
+  }
+  return count;
+}
+
+export function createVoiceChannel(room, { name, kind = 'voice', partyId = null, ownerId = null, ownerClientId = null }) {
+  ensureVoiceRoom(room);
+  const clean = sanitizeChannelName(name);
+  if (!clean) return null;
+  if (room.voiceChannels.size >= MAX_VOICE_CHANNELS) return null;
+  const channel = {
+    id: `vc${room.nextVoiceChannelId++}`,
+    name: clean,
+    kind: kind === 'party' || kind === 'away' ? kind : 'voice',
+    partyId: partyId || null,
+    ownerId: ownerId || null,
+    ownerClientId: ownerClientId || null,
+  };
+  room.voiceChannels.set(channel.id, channel);
+  return channel;
+}
+
+export function findChannelByKind(room, kind, partyId = null) {
+  ensureVoiceRoom(room);
+  for (const channel of room.voiceChannels.values()) {
+    if (channel.kind !== kind) continue;
+    if (partyId && channel.partyId !== partyId) continue;
+    return channel;
+  }
+  return null;
+}
+
+/**
+ * Reserva o canal de quem atualizou a página. O peer some na hora, mas o
+ * canal continua até o prazo, para o mesmo navegador voltar ao mesmo lugar.
+ */
+export function holdVoiceSeat(room, peer, now, graceMs) {
+  ensureVoiceRoom(room);
+  const channelId = peer.voiceChannelId || null;
+  const channel = channelId ? room.voiceChannels.get(channelId) : null;
+  const key = peer.presenceKey || peer.clientId || '';
+  if (!channel || !key) return null;
+  if (!room.voiceHolds) room.voiceHolds = new Map();
+  const hold = {
+    channel: {
+      id: channel.id,
+      name: channel.name,
+      kind: channel.kind,
+      partyId: channel.partyId || null,
+      ownerId: channel.ownerId || null,
+      ownerClientId: channel.ownerClientId || null,
+    },
+    until: now + graceMs,
+  };
+  room.voiceHolds.set(key, hold);
+  return hold;
+}
+
+/** Devolve a pessoa ao canal reservado. Recria o canal se ele ainda estava só na reserva. */
+export function claimVoiceHold(room, peer, now = Date.now()) {
+  ensureVoiceRoom(room);
+  const key = peer.presenceKey || peer.clientId || '';
+  const hold = key && room.voiceHolds ? room.voiceHolds.get(key) : null;
+  if (room.voiceHolds && key) room.voiceHolds.delete(key);
+  if (!hold || hold.until <= now) return null;
+  let channel = room.voiceChannels.get(hold.channel.id);
+  if (!channel) {
+    channel = { ...hold.channel };
+    room.voiceChannels.set(channel.id, channel);
+    const numeric = Number(String(channel.id).replace(/\D/g, ''));
+    if (Number.isFinite(numeric) && numeric >= room.nextVoiceChannelId) room.nextVoiceChannelId = numeric + 1;
+  }
+  peer.voiceChannelId = channel.id;
+  return channel;
+}
+
+/** Acabou o prazo: tira a reserva e apaga o canal se ninguém voltou. */
+export function expireVoiceHolds(room, now = Date.now()) {
+  if (!room.voiceHolds) return [];
+  const removed = [];
+  for (const [key, hold] of room.voiceHolds) {
+    if (hold.until > now) continue;
+    room.voiceHolds.delete(key);
+    if (deleteChannelIfEmpty(room, hold.channel.id, now)) removed.push(hold.channel.id);
+  }
+  return removed;
+}
+
+/** Canal de voz com esse nome e sem ninguém. Criar de novo volta para ele. */
+export function emptyVoiceChannelNamed(room, name) {
+  ensureVoiceRoom(room);
+  const clean = sanitizeChannelName(name);
+  if (!clean) return null;
+  for (const channel of room.voiceChannels.values()) {
+    if (channel.kind !== 'voice' || channel.name !== clean) continue;
+    if (membersOf(room, channel.id).length === 0) return channel;
+  }
+  return null;
+}
+
+/** Já está sozinho num canal de voz: outro canal novo seria o mesmo lugar. */
+export function aloneInVoiceChannel(room, peer) {
+  ensureVoiceRoom(room);
+  const channelId = peer?.voiceChannelId || null;
+  if (!channelId) return false;
+  const channel = room.voiceChannels.get(channelId);
+  if (!channel || channel.kind !== 'voice') return false;
+  const members = membersOf(room, channelId);
+  return members.length === 0 || (members.length === 1 && members[0] === peer.id);
+}
+
+/** Tira Ausente e watch party quando ninguém mais está neles. Canal de voz fica, mesmo vazio. */
+export function deleteChannelIfEmpty(room, channelId, now = Date.now()) {
+  if (!channelId) return false;
+  ensureVoiceRoom(room);
+  const channel = room.voiceChannels.get(channelId);
+  if (!channel || channel.kind === 'voice') return false;
+  if (membersOf(room, channelId).length > 0) return false;
+  if (activeHolds(room, channelId, now) > 0) return false;
+  room.voiceChannels.delete(channelId);
+  return true;
+}
+
+/**
+ * Entra no canal, ou em nenhum quando `channelId` é nulo ou não existe.
+ * O canal anterior some se este peer era o último.
+ */
+/** Quem criou este canal. O clientId segura o dono quando a página é atualizada. */
+export function peerOwnsChannel(channel, peer) {
+  if (!channel || !peer || channel.kind === 'away') return false;
+  if (channel.ownerId && peer.id === channel.ownerId) return true;
+  if (channel.ownerClientId && peer.clientId && peer.clientId === channel.ownerClientId) {
+    channel.ownerId = peer.id;
+    return true;
+  }
+  return false;
+}
+
+/** Atualiza o id do dono depois do F5, antes de enviar a lista. */
+export function adoptChannelOwnership(room, peer) {
+  ensureVoiceRoom(room);
+  for (const channel of room.voiceChannels.values()) peerOwnsChannel(channel, peer);
+}
+
+/** Quem criou a sala. O clientId segura isso quando a página é atualizada e o peer ganha outro id. */
+export function peerOwnsRoom(room, peer) {
+  if (!room || !peer) return false;
+  if (room.ownerId && peer.id === room.ownerId) return true;
+  if (room.ownerClientId && peer.clientId && peer.clientId === room.ownerClientId) {
+    room.ownerId = peer.id;
+    return true;
+  }
+  return false;
+}
+
+/** Troca o nome de um canal de voz ou de watch party. Ausente não muda. */
+export function renameVoiceChannel(room, channelId, name) {
+  ensureVoiceRoom(room);
+  const channel = room.voiceChannels.get(channelId);
+  if (!channel || channel.kind === 'away') return null;
+  const clean = sanitizeChannelName(name);
+  if (!clean) return null;
+  channel.name = clean;
+  if (room.voiceHolds) {
+    for (const hold of room.voiceHolds.values()) {
+      if (hold.channel?.id !== channel.id) continue;
+      hold.channel.name = clean;
+    }
+  }
+  return channel;
+}
+
+export function movePeerToChannel(room, peer, channelId) {
+  ensureVoiceRoom(room);
+  const next = channelId && room.voiceChannels.has(channelId) ? channelId : null;
+  const previous = peer.voiceChannelId || null;
+  if (previous === next) return { moved: false, channelId: next, removedChannelId: null };
+  peer.voiceChannelId = next;
+  const removed = previous && deleteChannelIfEmpty(room, previous) ? previous : null;
+  return { moved: true, channelId: next, removedChannelId: removed };
+}
+
+export function ensureAwayChannel(room, peer) {
+  let channel = findChannelByKind(room, 'away');
+  if (!channel) channel = createVoiceChannel(room, { name: AWAY_CHANNEL_NAME, kind: 'away' });
+  if (!channel) return null;
+  movePeerToChannel(room, peer, channel.id);
+  return channel;
+}
+
+export function ensurePartyChannel(room, peer, partyId, title) {
+  let channel = findChannelByKind(room, 'party', partyId);
+  if (!channel) {
+    channel = createVoiceChannel(room, {
+      name: sanitizeChannelName(title) || 'Watch party',
+      kind: 'party',
+      partyId,
+      ownerId: peer?.id || null,
+      ownerClientId: peer?.clientId || null,
+    });
+  }
+  if (!channel) return null;
+  movePeerToChannel(room, peer, channel.id);
+  return channel;
+}
+
+/** O evento acabou. O canal fica, e volta a ser um canal de voz comum. */
+export function releasePartyChannel(room, partyId) {
+  if (!partyId) return null;
+  const channel = findChannelByKind(room, 'party', partyId);
+  if (!channel) return null;
+  channel.kind = 'voice';
+  channel.partyId = null;
+  if (room.voiceHolds) {
+    for (const hold of room.voiceHolds.values()) {
+      if (hold.channel?.id !== channel.id) continue;
+      hold.channel.kind = 'voice';
+      hold.channel.partyId = null;
+    }
+  }
+  return channel;
+}
+
+/** Audiência `room` (ou ausente) libera a sala. `channel` exige o mesmo canal. */
+export function canWatchStream(sharer, viewer) {
+  if (!sharer || !viewer) return false;
+  if (sharer.streamAudience !== 'channel') return true;
+  const channel = sharer.voiceChannelId || null;
+  return Boolean(channel) && channel === (viewer.voiceChannelId || null);
+}
+
+export function channelHistory(history, channelId) {
+  if (!channelId || !Array.isArray(history)) return [];
+  return history.filter((entry) => entry && entry.channelId === channelId);
+}

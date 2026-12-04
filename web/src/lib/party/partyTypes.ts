@@ -37,9 +37,39 @@ export interface PartyQueueItem {
   addedAt: number;
 }
 
+/** Opções da tela Nova sessão. O nome e a thumb vazios caem no título e no quadro do vídeo. */
+export interface PartyStartOptions {
+  name?: string;
+  poster?: string;
+  /** Imagem larga do catálogo. No destaque da sala ela cobre o fundo. */
+  background?: string;
+  /** Logo do addon, usada na abertura e na pausa. */
+  logo?: string;
+  /** Sinopse do filme ou do episódio. */
+  overview?: string;
+  /** false não abre canal de voz. Ausente ou true abre. */
+  voiceChannel?: boolean;
+  /** `channel` só aparece para quem está no canal de voz da sessão. */
+  audience?: 'room' | 'channel';
+}
+
 /** Estado da party, guardado e repetido pelo servidor de sinalização. */
 export interface PartyState {
   partyId: string;
+  /** Nome do evento, quando a pessoa preencheu. O título do vídeo continua em source. */
+  name?: string;
+  /** Thumb escolhida, pôster do catálogo, quadro do YouTube ou frame gerado. */
+  poster?: string;
+  /** Fundo largo do catálogo. O destaque da sala usa esta imagem. */
+  background?: string;
+  /** Logo do addon. */
+  logo?: string;
+  /** Sinopse mostrada enquanto o vídeo está pausado. */
+  overview?: string;
+  /** false: esta sessão não tem canal de voz. */
+  voiceChannel?: boolean;
+  /** `channel`: só quem está no canal de voz desta sessão vê o evento. Ausente é público. */
+  audience?: 'room' | 'channel';
   /** Sobe a cada play, pause ou seek. Quem chega com número menor perdeu a corrida. */
   seq: number;
   source: PartySource;
@@ -53,6 +83,8 @@ export interface PartyState {
   byId: string;
   byName: string;
   hostId: string;
+  /** Quem abriu o evento. Só essa pessoa encerra. */
+  createdById?: string;
   participants: string[];
   /** Próximas fontes; o item atual continua em source. */
   queue?: PartyQueueItem[];

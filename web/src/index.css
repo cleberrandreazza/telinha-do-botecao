@@ -84,9 +84,10 @@
 
 /* Menos movimento no sistema (Windows: "Efeitos de animação" desligado):
    sem deslizes, zoom nem animações em loop. Transições curtas (abrir/fechar painéis,
-   cores) e fades continuam, senão a interface "pula" de um estado para o outro. */
+   cores) e fades continuam, senão a interface "pula" de um estado para o outro.
+   O loader (.animate-spin) fica de fora: ele precisa girar para mostrar que a busca segue. */
 @media (prefers-reduced-motion: reduce) {
-  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-slide-in-right),
+  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-slide-in-right):not(.animate-spin),
   *::before,
   *::after {
     animation-duration: 1ms !important;
@@ -122,14 +123,15 @@ body {
   flex-direction: column;
 }
 
-/* Desktop, janela sem foco ou minimizada: só as animações CONTÍNUAS param.
-   As de entrada (fade-in, pop-in, slide-in...) usam fill-mode both e começam em
-   opacidade 0: pausadas no primeiro quadro, a coluna "Na sala" e o chat ficavam
-   invisíveis quando o app abria sem foco. Por isso a lista é explícita, não `*`.
-   Captura, envio e áudio não usam esta classe. */
-html.visual-pause :is(.animate-pulse, .animate-spin, .animate-ping, .animate-bounce, .pulse-dot),
-html.visual-pause :is(.animate-pulse, .animate-spin, .animate-ping, .animate-bounce, .pulse-dot)::before,
-html.visual-pause :is(.animate-pulse, .animate-spin, .animate-ping, .animate-bounce, .pulse-dot)::after {
+/* Desktop, janela sem foco ou minimizada: animações contínuas param.
+   O atalho `animation` inline (orbes) recoloca play-state em running, por isso o !important.
+   Transições de hover não entram aqui. Captura, envio e áudio não usam esta classe.
+   Entrada e saída (fade, pop, slide) ficam de fora: elas usam fill-mode both e começam
+   em opacity 0. Se a pausa pega o app abrindo, o menu e a lista nascem invisíveis e não voltam.
+   O loader (.animate-spin) também continua: parado, parece que a busca travou. */
+html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin),
+html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin)::before,
+html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin)::after {
   animation-play-state: paused !important;
 }
 

@@ -32,6 +32,58 @@ export type PartyCorrection =
  * `drift` = posição real − posição esperada (positivo: está na frente).
  * Pequena deriva é corrigida acelerando ou freando de leve; grande vira seek.
  */
+/** Segundos à frente exigidos antes de tocar. Quem tem internet lenta espera; quem tem rápida segue a sala. */
+export const BUFFER_CUSHION_S = 2;
+
+export interface MediaSpan {
+  start: number;
+  end: number;
+}
+
+export function spansFromBuffered(buffered: { length: number; start(index: number): number; end(index: number): number }): MediaSpan[] {
+  const spans: MediaSpan[] = [];
+  for (let index = 0; index < buffered.length; index += 1) {
+    spans.push({ start: buffered.start(index), end: buffered.end(index) });
+  }
+  return spans;
+}
+
+/** O instante está num trecho já baixado, com folga à frente ou até o fim do arquivo. */
+export function spanCovers(spans: readonly MediaSpan[], time: number, duration: number, cushion: number): boolean {
+  const tail = Number.isFinite(duration) && duration > 0 ? Math.max(0, duration - time) : cushion;
+  const need = Math.min(cushion, Math.max(tail, 0.2));
+  return spans.some((span) => span.start - 0.05 <= time && span.end - time >= need);
+}
+
+export type PartyPlayback = PartyCorrection | { action: 'wait' };
+
+/**
+ * Cada pessoa baixa no próprio ritmo. O relógio da sala não puxa ninguém
+ * para um ponto que a internet dessa pessoa ainda não tem.
+ * Conexão rápida alinha com a sala. Conexão lenta continua de onde o buffer
+ * alcança e só salta quando o ponto da sala já está baixado.
+ */
+export function planBufferedPlayback(
+  drift: number,
+  playing: boolean,
+  expected: number,
+  currentTime: number,
+  currentRate: number,
+  spans: readonly MediaSpan[],
+  duration: number,
+  baseRate = 1,
+  cushion = BUFFER_CUSHION_S,
+): PartyPlayback {
+  const hold = playing ? cushion : 0.2;
+  if (!spanCovers(spans, expected, duration, hold)) {
+    if (playing && spanCovers(spans, currentTime, duration, cushion)) {
+      return currentRate === baseRate ? { action: 'none' } : { action: 'rate', rate: baseRate };
+    }
+    return { action: 'wait' };
+  }
+  return planCorrection(drift, playing, expected, currentRate, baseRate);
+}
+
 export function planCorrection(
   drift: number,
   playing: boolean,

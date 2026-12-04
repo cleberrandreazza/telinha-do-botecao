@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { ChatMessage, ChatOutgoing, PeerInfo, StreamInfo } from '../lib/types';
+import type { ChatMessage, ChatOutgoing, PeerInfo, StreamInfo, VoiceChannelInfo } from '../lib/types';
 import { detectScreenShareSupport, readScreenShareEnvironment } from '../lib/screenShare';
 import { DEFAULT_LIVE_STREAM_GAIN } from '../lib/streamVolumeGraph';
 import StreamViewer from './StreamViewer';
@@ -19,7 +19,11 @@ import RoomParticipantsSidebar, {
   type PeerStreamMeta,
 } from './RoomParticipantsSidebar';
 import RoomMeetDock from './RoomMeetDock';
-import { collectStreamViewers } from '../lib/streamAudience';
+import { canSeeParty } from '../lib/party/partyAudience';
+import { partyEventTitle } from '../lib/party/partyPoster';
+import { titleNeedsYouTubeLookup, youtubeDisplayTitle, youtubeIdFromTitle, YOUTUBE_UNTITLED } from '../lib/party/youtube';
+import { useYouTubeTitleResolver } from '../lib/party/youtubeTitles';
+import { collectStreamViewers, viewerCanWatchStream } from '../lib/streamAudience';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import StreamPreviewStage from './StreamPreviewStage';
 import type { SectionId } from '../lib/settingsIndex';
@@ -33,6 +37,7 @@ import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
 import Icon from './ui/Icon';
+import InviteNotice from './InviteNotice';
 import StageHome from './StageHome';
 import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
 import type { PartySnapshot } from '../lib/party/partyTypes';
@@ -125,6 +130,10 @@ interface RoomProps {
   onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
   /** Watch party da sala (estado e ações). Ausente: o modo Watch party some do palco. */
   party?: { snapshot: PartySnapshot; actions: WatchPartyActions };
+  voiceChannels?: VoiceChannelInfo[];
+  onCreateVoiceChannel?: (name: string) => void;
+  onJoinVoiceChannel?: (channelId: string | null) => void;
+  onRenameVoiceChannel?: (channelId: string, name: string) => void;
 }
 
 export default function Room({
@@ -188,9 +197,13 @@ export default function Room({
   onCommsAppAudioMuted,
   onPeerVoiceVolumeChange,
   party,
+  voiceChannels = [],
+  onCreateVoiceChannel,
+  onJoinVoiceChannel,
+  onRenameVoiceChannel,
 }: RoomProps) {
   const [stageView, setStageView] = useState<StageView>(DEFAULT_STAGE_VIEW);
-  const partyCount = party?.snapshot.parties.length ?? 0;
+  const [dismissedInviteKey, setDismissedInviteKey] = useState<string | null>(null);
   const prevWatchedCount = useRef(0);
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
   const [showSenderStats, setShowSenderStats] = useState(false);
@@ -245,7 +258,60 @@ export default function Room({
 
   // No computador o chat fica na coluna lateral; no celular, no painel por cima.
   // Os dois contam como "aberto" para zerar e não somar não lidas.
-  const chatVisible = chatIsVisible(wideRoom, chatRailCollapsed, chatOpen);
+  // Fora de um canal de voz, e em Ausente, o chat nem é montado.
+  const myVoiceChannelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
+  const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
+  const chatAvailable = myVoiceChannel != null && myVoiceChannel.kind !== 'away';
+  const visibleParties = (party?.snapshot.parties ?? []).filter((item) => canSeeParty(item, myVoiceChannelId, voiceChannels));
+  const youtubeTitleIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of party?.snapshot.parties ?? []) {
+      if (item.source.kind === 'youtube' && titleNeedsYouTubeLookup(item.source.title, item.source.videoId)) ids.add(item.source.videoId);
+      for (const queued of item.queue ?? []) {
+        if (queued.source.kind === 'youtube' && titleNeedsYouTubeLookup(queued.source.title, queued.source.videoId)) ids.add(queued.source.videoId);
+      }
+    }
+    for (const channel of voiceChannels) {
+      const id = youtubeIdFromTitle(channel.name);
+      if (id) ids.add(id);
+    }
+    return [...ids];
+  }, [party?.snapshot.parties, voiceChannels]);
+  useYouTubeTitleResolver(youtubeTitleIds);
+  const linkedPartyId = myVoiceChannel?.kind === 'party' ? myVoiceChannel.partyId ?? null : null;
+  const linkedParty = linkedPartyId
+    ? party?.snapshot.parties.find((item) => item.partyId === linkedPartyId) ?? null
+    : null;
+  const partyInviteKey = linkedPartyId ? `${myVoiceChannelId}:${linkedPartyId}` : null;
+  const alreadyInLinkedParty = Boolean(
+    linkedPartyId && party?.snapshot.joined && party.snapshot.party?.partyId === linkedPartyId,
+  );
+  // Quem acabou de sair do player para ver a thumb não recebe o convite de novo.
+  // O convite volta se sair do canal e entrar outra vez.
+  const wasInLinkedPartyRef = useRef(false);
+  const leftPartyInviteKeyRef = useRef<string | null>(null);
+  if (!partyInviteKey || (leftPartyInviteKeyRef.current && leftPartyInviteKeyRef.current !== partyInviteKey)) {
+    leftPartyInviteKeyRef.current = null;
+    wasInLinkedPartyRef.current = false;
+  }
+  if (alreadyInLinkedParty) {
+    wasInLinkedPartyRef.current = true;
+    leftPartyInviteKeyRef.current = null;
+  } else if (wasInLinkedPartyRef.current && partyInviteKey) {
+    leftPartyInviteKeyRef.current = partyInviteKey;
+    wasInLinkedPartyRef.current = false;
+  }
+  const partyInvite = linkedParty && partyInviteKey && !alreadyInLinkedParty && dismissedInviteKey !== partyInviteKey && leftPartyInviteKeyRef.current !== partyInviteKey
+    ? {
+      key: partyInviteKey,
+      title: partyEventTitle(linkedParty),
+      partyId: linkedPartyId,
+    }
+    : null;
+  useEffect(() => {
+    if (dismissedInviteKey && dismissedInviteKey !== partyInviteKey) setDismissedInviteKey(null);
+  }, [dismissedInviteKey, partyInviteKey]);
+  const chatVisible = chatAvailable && chatIsVisible(wideRoom, chatRailCollapsed, chatOpen);
   useEffect(() => {
     onChatOpenChange?.(chatVisible);
   }, [chatVisible, onChatOpenChange]);
@@ -297,12 +363,30 @@ export default function Room({
     [peers, myPeerId, watchedPeerIds],
   );
 
+  const publicLivePeers = useMemo(
+    () =>
+      peers
+        .filter((peer) => peer.isSharing && peer.id !== myPeerId && peer.streamAudience !== 'channel')
+        .sort(comparePeersByNameAndId),
+    [peers, myPeerId],
+  );
+
+  const publicLives = useMemo(
+    () =>
+      publicLivePeers.map((peer) => ({
+        peer,
+        preview: streamPreviews[peer.id] ?? null,
+        viewerCount: collectStreamViewers(peers, peer.id, myPeerId, watchedPeerIds).length,
+      })),
+    [publicLivePeers, streamPreviews, peers, myPeerId, watchedPeerIds],
+  );
+
   const firstLivePeer = useMemo(
     () =>
       peers
-        .filter((p) => p.isSharing && p.id !== myPeerId)
+        .filter((p) => p.isSharing && p.id !== myPeerId && viewerCanWatchStream(p, myVoiceChannelId))
         .sort(comparePeersByNameAndId)[0] ?? null,
-    [peers, myPeerId],
+    [peers, myPeerId, myVoiceChannelId],
   );
 
   useEffect(() => {
@@ -471,6 +555,8 @@ export default function Room({
       if (peerId === myPeerId) return;
       const peer = peers.find((p) => p.id === peerId);
       if (!peer?.isSharing) return;
+      const mine = peers.find((item) => item.id === myPeerId);
+      if (!viewerCanWatchStream(peer, mine?.voiceChannelId)) return;
       if (watchedPeerIds.includes(peerId)) return;
       if (blockedSharers.has(peerId)) return;
 
@@ -500,8 +586,11 @@ export default function Room({
     [onStreamRemoved, watchedPeerIds, consumeInitialStagePreview],
   );
 
-  const showSoloPreview = !isSharing && watchedPeerIds.length === 0 && previewPeerId && someoneLive;
   const previewPeer = previewPeerId ? peers.find((p) => p.id === previewPeerId) ?? null : null;
+  const showSoloPreview = !isSharing
+    && watchedPeerIds.length === 0
+    && previewPeer != null
+    && viewerCanWatchStream(previewPeer, myVoiceChannelId);
 
   const selectedSender =
     senderSnapshots.find((item) => item.sample.connectionId === senderConnectionId) ??
@@ -559,6 +648,17 @@ export default function Room({
     setTheaterMode((prev) => !prev);
   }, []);
 
+  const channelTitle = (channel: { name: string; partyId?: string | null }) => {
+    const linked = channel.partyId
+      ? party?.snapshot.parties.find((item) => item.partyId === channel.partyId)
+      : undefined;
+    const stored = channel.name.trim();
+    if (linked && (youtubeIdFromTitle(stored) || stored === YOUTUBE_UNTITLED)) return partyEventTitle(linked);
+    return youtubeDisplayTitle(stored);
+  };
+  const myVoiceChannelName = myVoiceChannel ? channelTitle(myVoiceChannel) : null;
+  const chatLocked = !chatAvailable;
+
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
       <div className="relative z-10 flex-1 flex min-h-0 w-full">
@@ -590,6 +690,12 @@ export default function Room({
             hideRoomCode={hideRoomCode}
             peerVoiceVolumes={roomComms?.peerVoiceVolumes}
             onPeerVoiceVolumeChange={onPeerVoiceVolumeChange}
+            voiceChannels={voiceChannels}
+            onCreateVoiceChannel={onCreateVoiceChannel}
+            onJoinVoiceChannel={onJoinVoiceChannel}
+            onRenameVoiceChannel={onRenameVoiceChannel}
+            channelTitle={channelTitle}
+            onLeaveRoom={onLeaveRoom}
           />
         </div>
 
@@ -625,17 +731,17 @@ export default function Room({
             {stageView === 'home' ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
                 <StageHome
-                  liveCount={otherSharers}
-                  parties={party?.snapshot.parties ?? []}
+                  liveCount={publicLives.length}
+                  parties={visibleParties}
                   inParty={Boolean(party?.snapshot.joined)}
-                  hasParty={partyCount > 0}
+                  hasParty={visibleParties.length > 0}
                   onOpen={setStageView}
                 />
               </div>
             ) : party && stageView === 'party' ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
                 <WatchPartyStage
-                  snapshot={party.snapshot}
+                  snapshot={{ ...party.snapshot, parties: visibleParties }}
                   actions={party.actions}
                   myPeerId={myPeerId}
                   forceMuted={appAudioMuted}
@@ -643,12 +749,28 @@ export default function Room({
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                 />
               </div>
+            ) : stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length > 0 ? (
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 overflow-auto">
+                <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-4 p-6 xl:grid-cols-2">
+                  {publicLives.map((live) => (
+                    <StreamPreviewStage
+                      key={live.peer.id}
+                      layout="card"
+                      peer={live.peer}
+                      preview={live.preview}
+                      viewerCount={live.viewerCount}
+                      onWatch={() => handleWatch(live.peer.id)}
+                    />
+                  ))}
+                </div>
+              </div>
             ) : showSoloPreview && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
                 <StreamPreviewStage
                   peer={previewPeer}
                   preview={streamPreviews[previewPeer.id] ?? null}
                   viewerCount={collectStreamViewers(peers, previewPeer.id, myPeerId, watchedPeerIds).length}
+                  canWatch={viewerCanWatchStream(previewPeer, myVoiceChannelId)}
                   onWatch={() => handleWatch(previewPeer.id)}
                 />
               </div>
@@ -716,7 +838,7 @@ export default function Room({
             )}
           </div>
 
-          {stageView === 'lives' && (
+          {stageView === 'lives' && watchedPeerIds.length === 0 && (
             <button
               type="button"
               onClick={() => setStageView('home')}
@@ -734,7 +856,25 @@ export default function Room({
               remoteCamStreams={roomComms.remoteCamStreams}
               remoteCommsState={roomComms.remoteCommsState}
               localSpeaking={roomComms.speaking}
+              voiceChannelId={myVoiceChannelId}
             />
+          )}
+
+          {partyInvite && (
+            <div className="absolute left-1/2 top-3 z-30 w-[min(92%,28rem)] -translate-x-1/2">
+              <InviteNotice
+                icon="theaters"
+                title={partyInvite.title}
+                message="Quer se juntar a esta sessão?"
+                actionLabel="Entrar"
+                onAction={() => {
+                  if (partyInvite.partyId) party?.actions.join(partyInvite.partyId);
+                  setStageView('party');
+                  setDismissedInviteKey(partyInvite.key);
+                }}
+                onDismiss={() => setDismissedInviteKey(partyInvite.key)}
+              />
+            </div>
           )}
 
           {noticeVisible && notice && (
@@ -789,6 +929,7 @@ export default function Room({
           )}
 
 
+          {chatAvailable && (
           <button
             type="button"
             className="lg:hidden fixed bottom-20 right-3 z-50 w-11 h-11 rounded-full bg-surface-container-high border border-line-strong flex items-center justify-center text-on-surface shadow-modal"
@@ -802,8 +943,10 @@ export default function Room({
               </span>
             )}
           </button>
+          )}
         </main>
 
+        {chatAvailable && (
         <div
           className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden transition-[width] duration-medium ease-out ${
             chatRailCollapsed ? 'w-14' : 'w-80'
@@ -834,10 +977,13 @@ export default function Room({
             }}
             dockChrome
             chatUnread={chatUnread}
+            chatLocked={chatLocked}
+            channelLabel={myVoiceChannelName}
           />
         </div>
+        )}
 
-        {chatOpen && (
+        {chatAvailable && chatOpen && (
           <div className="lg:hidden">
             <ChatPanel
               messages={chatMessages}
@@ -864,6 +1010,8 @@ export default function Room({
               onHideDiscordActivity={discordConnected ? onHideDiscordActivity : undefined}
               discordAdminRestart={discordAdminRestart}
               chatUnread={chatUnread}
+              chatLocked={chatLocked}
+              channelLabel={myVoiceChannelName}
             />
           </div>
         )}
@@ -899,7 +1047,9 @@ export default function Room({
           }
           appAudioMuted={appAudioMuted}
           onToggleAppAudioMute={() => setAppAudioMuted((m) => !m)}
-          onLeaveRoom={onLeaveRoom}
+          onDisconnectVoice={() => onJoinVoiceChannel?.(null)}
+          inVoiceChannel={Boolean(myVoiceChannelId)}
+          showConnection={chatAvailable}
           onOpenSettings={onOpenProfileSettings}
           onVoiceSettingsChanged={onVoiceSettingsChanged}
           micMuted={roomComms?.micMuted}

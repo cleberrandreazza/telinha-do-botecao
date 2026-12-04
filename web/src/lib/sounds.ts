@@ -23,8 +23,8 @@ export type SoundKind = 'message' | 'peer-joined' | 'peer-left' | 'stream-starte
 export const SOUND_KINDS: SoundKind[] = ['peer-joined', 'peer-left', 'stream-started', 'message'];
 
 export const SOUND_LABELS: Record<SoundKind, string> = {
-  'peer-joined': 'Alguém entrou',
-  'peer-left': 'Alguém saiu',
+  'peer-joined': 'Entrou no canal',
+  'peer-left': 'Saiu do canal',
   'stream-started': 'Começou a transmitir',
   message: 'Mensagem',
 };
@@ -63,6 +63,25 @@ export type RoomSoundEvent =
  *
  * `own` = a mensagem é minha; `history` = a mensagem veio do histórico.
  */
+/**
+ * Som ao mudar de canal de voz. Fora de um canal, ou no Ausente, não conta.
+ * Trocar de um canal para outro toca a entrada no canal novo.
+ */
+export function voicePresenceSounds(
+  previousChannelId: string | null | undefined,
+  nextChannelId: string | null | undefined,
+  awayChannelIds: ReadonlySet<string> = new Set(),
+): Array<'peer-joined' | 'peer-left'> {
+  const inVoice = (channelId: string | null | undefined) => Boolean(channelId) && !awayChannelIds.has(channelId as string);
+  const before = inVoice(previousChannelId);
+  const after = inVoice(nextChannelId);
+  if (before === after && (previousChannelId || null) === (nextChannelId || null)) return [];
+  if (!before && after) return ['peer-joined'];
+  if (before && !after) return ['peer-left'];
+  if (before && after) return ['peer-joined'];
+  return [];
+}
+
 export function soundForEvent(event: RoomSoundEvent): SoundKind | null {
   switch (event.type) {
     case 'peer-joined':
@@ -191,9 +210,13 @@ export function playSound(kind: SoundKind, options: { force?: boolean; volumePer
   const ctx = getContext();
   if (!ctx) return;
 
-  // Sem gesto do usuário o browser não deixa tocar: tenta retomar e segua.
+  // O primeiro clique ainda encontra o contexto suspenso. Retomar e só então
+  // agendar, senão o som de entrar no canal se perde.
   if (ctx.state === 'suspended') {
-    void ctx.resume().catch(() => undefined);
+    void ctx.resume().then(() => {
+      if (ctx.state === 'running') playSound(kind, options);
+    }).catch(() => undefined);
+    return;
   }
 
   const tones = SOUND_TONES[kind];

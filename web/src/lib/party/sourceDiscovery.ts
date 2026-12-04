@@ -30,6 +30,7 @@ export async function discoverPlaybackSources(
   item: PluginItem,
   installed: InstalledPlugin[] = loadInstalledPlugins(),
   fetchFn?: FetchLike,
+  options?: { attachSubtitles?: boolean },
 ): Promise<PlaybackSourceDiscovery> {
   const candidates: Array<{ plugin: PartyPlugin; item: PluginItem; lookupIds?: string[] }> = [
     { plugin: primaryPlugin, item },
@@ -125,40 +126,72 @@ export async function discoverPlaybackSources(
     }
   }
 
-  // Addons de legendas são independentes: podem não declarar catálogo, meta ou stream.
-  if (item.stremio && sources.size > 0) {
-    for (const addon of subtitleAddons) {
-      for (const discovered of sources.values()) {
-        const source = discovered.source;
-        const ids = [...new Set([source.subtitleVideoId, ...lookupIds].filter((id): id is string => Boolean(id)))]
-          .sort((a, b) => subtitleQueryRank(a) - subtitleQueryRank(b));
-        let subtitles: NonNullable<PluginSource['subtitles']> = [];
-        let lastError: string | null = null;
-        for (const id of ids) {
-          try {
-            subtitles = await fetchStremioSubtitles(addon, item.stremio.type, id, fetchFn, {
-              videoHash: source.videoHash,
-              videoSize: source.videoSize,
-              filename: source.filename || source.label,
-            });
-            if (subtitles.length) break;
-          } catch (reason) {
-            lastError = reason instanceof Error ? reason.message : 'Falha ao consultar legendas deste addon.';
-          }
-        }
-        if (lastError && subtitles.length === 0) addError(addon.manifest.name, lastError);
-        if (!subtitles.length) continue;
-        const merged = [...(source.subtitles ?? [])];
-        for (const subtitle of subtitles) {
-          if (!merged.some((entry) => entry.url === subtitle.url)) merged.push(subtitle);
-        }
-        discovered.source = { ...source, subtitles: presentSubtitles(merged) };
-        if (!discovered.providers.includes(addon.manifest.name)) discovered.providers.push(addon.manifest.name);
+  const discovery: PlaybackSourceDiscovery = {
+    sources: [...sources.values()].slice(0, 60),
+    errors: [...errorCounts.values()],
+  };
+  if (options?.attachSubtitles === false || !item.stremio || discovery.sources.length === 0 || subtitleAddons.length === 0) {
+    return discovery;
+  }
+  return attachPlaybackSubtitles(discovery, item, installed, fetchFn, lookupIds);
+}
+
+/** Completa as fontes já listadas com legendas. A lista pode aparecer antes desta etapa. */
+export async function attachPlaybackSubtitles(
+  discovery: PlaybackSourceDiscovery,
+  item: PluginItem,
+  installed: InstalledPlugin[] = loadInstalledPlugins(),
+  fetchFn?: FetchLike,
+  lookupIds: string[] = item.stremio ? [item.stremio.id] : [],
+): Promise<PlaybackSourceDiscovery> {
+  if (!item.stremio || discovery.sources.length === 0) return discovery;
+  const subtitleAddons = installed.filter((entry): entry is Extract<InstalledPlugin, { kind: 'stremio' }> =>
+    entry.kind === 'stremio' && entry.manifest.resources.some((resource) => resource.name === 'subtitles'),
+  );
+  if (subtitleAddons.length === 0) return discovery;
+  const sources = discovery.sources.slice(0, 12).map((entry) => ({
+    ...entry,
+    providers: [...entry.providers],
+    source: { ...entry.source },
+  }));
+  const errors = discovery.errors.map((entry) => ({ ...entry }));
+  const addError = (provider: string, message: string) => {
+    const key = `${provider.toLocaleLowerCase()}|${message}`;
+    const existing = errors.find((entry) => `${entry.provider.toLocaleLowerCase()}|${entry.message}` === key);
+    if (existing) existing.count += 1;
+    else errors.push({ provider, message, count: 1 });
+  };
+  await Promise.all(subtitleAddons.flatMap((addon) => sources.map(async (discovered) => {
+    const source = discovered.source;
+    const ids = [...new Set([source.subtitleVideoId, ...lookupIds].filter((id): id is string => Boolean(id)))]
+      .sort((a, b) => subtitleQueryRank(a) - subtitleQueryRank(b));
+    let subtitles: NonNullable<PluginSource['subtitles']> = [];
+    let lastError: string | null = null;
+    for (const id of ids) {
+      try {
+        subtitles = await fetchStremioSubtitles(addon, item.stremio!.type, id, fetchFn, {
+          videoHash: source.videoHash,
+          videoSize: source.videoSize,
+          filename: source.filename || source.label,
+        });
+        if (subtitles.length) break;
+      } catch (reason) {
+        lastError = reason instanceof Error ? reason.message : 'Falha ao consultar legendas deste addon.';
       }
     }
-  }
-
-  return { sources: [...sources.values()].slice(0, 60), errors: [...errorCounts.values()] };
+    if (lastError && subtitles.length === 0) addError(addon.manifest.name, lastError);
+    if (!subtitles.length) return;
+    const merged = [...(source.subtitles ?? [])];
+    for (const subtitle of subtitles) {
+      if (!merged.some((entry) => entry.url === subtitle.url)) merged.push(subtitle);
+    }
+    discovered.source = { ...source, subtitles: presentSubtitles(merged) };
+    if (!discovered.providers.includes(addon.manifest.name)) discovered.providers.push(addon.manifest.name);
+  })));
+  return {
+    sources: [...sources, ...discovery.sources.slice(12)],
+    errors,
+  };
 }
 
 /** Episódio (`tt…:1:2`) antes do id da série. A série devolve outra lista. */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sourceCard } from './sourceCard.ts';
+import { sourceCard, sourceResolution, sourceSeeders } from './sourceCard.ts';
 
 test('card de torrent separa qualidade, arquivo e tamanho', () => {
   const card = sourceCard({
@@ -25,6 +25,14 @@ test('link direto não inventa seeds', () => {
     type: 'mp4',
   }, 'Arquivo');
   assert.equal(card.quality, '1080p');
+  assert.equal(sourceResolution('4320p HDR'), '8K');
+  assert.equal(sourceResolution('4k DV | HDR10+'), '4K');
+  assert.equal(sourceResolution('The Odyssey 2026 2160p UHD'), '4K');
+  assert.equal(sourceResolution('1080p'), '1080p');
+  assert.equal(sourceResolution('720p WEBRip'), '720p');
+  assert.equal(sourceResolution('sem resolução'), null);
   assert.equal(card.peers, undefined);
   assert.equal(card.tag, 'MP4');
+  assert.equal(sourceSeeders({ label: '👤 80 💾 2.84 GB', url: '', type: 'mp4' }), 80);
+  assert.equal(sourceSeeders({ label: '1080p', url: 'https://cdn.test/filme.mp4', type: 'mp4' }), 0);
 });

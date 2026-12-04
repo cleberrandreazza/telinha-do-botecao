@@ -10,6 +10,8 @@ interface WebcamStripProps {
   remoteCamStreams: Record<string, MediaStream>;
   remoteCommsState: Record<string, RemoteCommsState>;
   localSpeaking?: boolean;
+  /** Só quem está neste canal aparece. Fora de um canal, a faixa some. */
+  voiceChannelId?: string | null;
 }
 
 export default function WebcamStrip({
@@ -19,14 +21,16 @@ export default function WebcamStrip({
   remoteCamStreams,
   remoteCommsState,
   localSpeaking = false,
+  voiceChannelId = null,
 }: WebcamStripProps) {
   const [collapsed, setCollapsed] = useState(false);
 
   const tiles = useMemo(() => {
     const items: { id: string; label: string; stream: MediaStream; mirror: boolean; speaking: boolean }[] = [];
     const self = peers.find((p) => p.id === myPeerId);
-    const selfCamOn = self?.camOn === true;
-    if (localCamStream && selfCamOn) {
+    const inChannel = (peer: PeerInfo | undefined) => Boolean(voiceChannelId) && peer?.voiceChannelId === voiceChannelId;
+    const selfCamOn = self?.camOn === true && inChannel(self);
+    if (localCamStream && selfCamOn && self) {
       items.push({
         id: myPeerId,
         label: self.nickname ? `${self.nickname} (você)` : 'Você',
@@ -38,7 +42,7 @@ export default function WebcamStrip({
     for (const [peerId, stream] of Object.entries(remoteCamStreams)) {
       const peer = peers.find((p) => p.id === peerId);
       const camOn = remoteCommsState[peerId]?.camOn === true || peer?.camOn === true;
-      if (!camOn) continue;
+      if (!camOn || !inChannel(peer)) continue;
       items.push({
         id: peerId,
         label: peer?.nickname ?? 'Participante',
@@ -48,7 +52,7 @@ export default function WebcamStrip({
       });
     }
     return items;
-  }, [localCamStream, remoteCamStreams, peers, myPeerId, remoteCommsState, localSpeaking]);
+  }, [localCamStream, remoteCamStreams, peers, myPeerId, remoteCommsState, localSpeaking, voiceChannelId]);
 
   if (tiles.length === 0) return null;
 

@@ -67,6 +67,9 @@ test('a pausa visual congela só animações contínuas, nunca as de entrada', a
   const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
   // `html.visual-pause *` congelava fade-in/slide-in no primeiro quadro (opacidade 0):
   // a coluna "Na sala" e o chat sumiam quando o app abria sem foco.
-  assert.equal(/html\.visual-pause\s+\*/.test(css), false);
-  assert.ok(css.includes('html.visual-pause :is(.animate-pulse'));
+  const rule = /html\.visual-pause[^{]*\{/.exec(css)?.[0] ?? '';
+  assert.ok(rule, 'regra da pausa visual existe');
+  for (const entrance of ['fade-in', 'pop-in', 'rise-in', 'slide-in-right']) {
+    assert.ok(rule.includes(`:not(.animate-${entrance})`), `${entrance} não pode ser pausada`);
+  }
 });

@@ -7,11 +7,18 @@ import {
   clearPartyQueue,
   clampPosition,
   clampPlaybackRate,
+  canManagePartyQueue,
+  claimPartyCreators,
   createParty,
+  peerOwnsParty,
   movePartyQueueItem,
   playPartyQueueItem,
   publicParties,
   removePartyQueueItem,
+  replacePartySource,
+  sanitizePartyAudience,
+  sanitizePartyName,
+  sanitizePartyPoster,
   sanitizePartySource,
   withParticipant,
 } from './party.mjs';
@@ -72,6 +79,8 @@ test('aceita stream com infoHash, fileIdx e legenda vtt', () => {
 
 test('play, pause e seek incrementam a sequência e guardam quem mexeu', () => {
   const party = createParty({ partyId: 'pt1', source: { kind: 'url', title: 't', url: 'https://x.test/' }, byId: 'p1', byName: 'Ana', now: 1000 });
+  assert.equal(party.playing, false);
+  assert.equal(party.position, 0);
   const paused = applyControl(party, { partyId: 'pt1', playing: false, position: 42.5 }, { byId: 'p2', byName: 'Bia', now: 2000 });
   assert.equal(paused.seq, 2);
   assert.equal(paused.playing, false);
@@ -108,6 +117,69 @@ test('participantes entram, saem e são filtrados pelos peers vivos', () => {
   assert.deepEqual(publicParties(undefined, new Set()), []);
 });
 
+
+test('nome e thumb da sessão ficam só com texto e imagem seguros', () => {
+  assert.equal(sanitizePartyName('  Noite de terror  '), 'Noite de terror');
+  assert.equal(sanitizePartyName(''), '');
+  const thumb = 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg';
+  assert.equal(sanitizePartyPoster(thumb), thumb);
+  assert.equal(sanitizePartyPoster('data:image/jpeg;base64,/9j/4AAQSkZJRg=='), 'data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+  assert.equal(sanitizePartyPoster('data:image/svg+xml;base64,PHN2Zy8+'), '');
+  assert.equal(sanitizePartyPoster('javascript:alert(1)'), '');
+  const named = createParty({
+    partyId: 'pt1',
+    source: { kind: 'url', title: 'filme.mp4', url: 'https://x.test/a.mp4' },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 1,
+    name: 'Noite',
+    poster: thumb,
+    background: 'https://image.tmdb.org/t/p/w1280/wide.jpg',
+    voiceChannel: false,
+  });
+  assert.equal(named.name, 'Noite');
+  assert.equal(named.poster, thumb);
+  assert.equal(named.background, 'https://image.tmdb.org/t/p/w1280/wide.jpg');
+  assert.equal(named.createdById, 'p1');
+  const kept = createParty({
+    partyId: 'pt3',
+    source: { kind: 'url', title: 'filme.mp4', url: 'https://x.test/a.mp4' },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 1,
+    createdByClientId: 'ana-browser',
+  });
+  assert.equal(peerOwnsParty(kept, { id: 'p9', clientId: 'bia' }), false);
+  assert.equal(peerOwnsParty(kept, { id: 'p2', clientId: 'ana-browser' }), true);
+  assert.equal(kept.createdById, 'p2');
+  const room = { parties: new Map([[kept.partyId, kept]]) };
+  claimPartyCreators(room, { id: 'p3', clientId: 'ana-browser' });
+  assert.equal(kept.createdById, 'p3');
+  assert.equal(named.voiceChannel, false);
+  const opened = createParty({
+    partyId: 'pt2',
+    source: { kind: 'url', title: 'filme.mp4', url: 'https://x.test/a.mp4' },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 1,
+  });
+  assert.equal(opened.name, undefined);
+  assert.equal(opened.voiceChannel, true);
+  assert.equal(opened.audience, 'room');
+  assert.equal(sanitizePartyAudience('channel'), 'channel');
+  assert.equal(sanitizePartyAudience('sala'), 'room');
+  const hidden = createParty({
+    partyId: 'pt3',
+    source: { kind: 'url', title: 'filme.mp4', url: 'https://x.test/a.mp4' },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 1,
+    audience: 'channel',
+    voiceChannel: false,
+  });
+  assert.equal(hidden.audience, 'channel');
+  assert.equal(hidden.voiceChannel, true);
+});
 
 test('aceita somente ID de vídeo válido do YouTube', () => {
   assert.deepEqual(sanitizePartySource({
@@ -210,6 +282,13 @@ test('fim sem próximo item pausa a sessão e transfere host quando ele sai', ()
   party = withParticipant(party, 'p2', true);
   party = withParticipant(party, 'p1', false);
   assert.equal(party.hostId, 'p2');
+  const alone = withParticipant(party, 'p2', false);
+  assert.equal(alone.hostId, '');
+  const returned = withParticipant(alone, 'p1', true);
+  assert.equal(returned.hostId, 'p1');
+  assert.equal(canManagePartyQueue(returned, 'p1'), true);
+  const staleHost = { ...returned, hostId: 'sumiu', participants: ['p1'] };
+  assert.equal(canManagePartyQueue(staleHost, 'p1'), true);
   const stopped = advancePartyQueue(party, { expectedSeq: 1, position: 42 }, {
     byId: 'p2', byName: 'Bia', now: 2000,
   });
@@ -245,6 +324,30 @@ test('fila respeita o limite de 50 itens', () => {
     addedByName: 'Bia',
     addedAt: 51,
   }), null);
+});
+
+test('trocar a fonte mantém a sessão e volta para o começo, pausada', () => {
+  const party = createParty({
+    partyId: 'pt-replace',
+    source: { kind: 'stream', title: 'S1 E1 - Um', infoHash: 'ab'.repeat(20), fileIdx: 0, url: '', subtitles: [] },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 1,
+  });
+  const next = replacePartySource(party, {
+    kind: 'stream',
+    title: 'S1 E2 - Dois',
+    infoHash: 'cd'.repeat(20),
+    fileIdx: 0,
+    url: '',
+    subtitles: [],
+  }, { byId: 'p1', byName: 'Ana', now: 2, overview: 'O segundo.' });
+  assert.equal(next.source.title, 'S1 E2 - Dois');
+  assert.equal(next.playing, false);
+  assert.equal(next.position, 0);
+  assert.equal(next.overview, 'O segundo.');
+  assert.equal(next.partyId, party.partyId);
+  assert.equal(replacePartySource(party, next.source, { byId: 'p9', byName: 'Bia', now: 3 }), null);
 });
 
 test('tocar agora escolhe o item, remove da fila e preserva os demais', () => {

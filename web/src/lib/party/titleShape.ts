@@ -52,6 +52,32 @@ export function episodeHeading(episode: Pick<SeriesEpisode, 'season' | 'episode'
   return `S${episode.season} E${episode.episode} - ${episode.title}`;
 }
 
+/** O episódio seguinte na ordem da ficha, ou null no último. */
+export function nextEpisode(episodes: SeriesEpisode[], currentId: string | null | undefined): SeriesEpisode | null {
+  if (!currentId) return null;
+  const index = episodes.findIndex((episode) => episode.id === currentId);
+  if (index < 0 || index + 1 >= episodes.length) return null;
+  return episodes[index + 1] ?? null;
+}
+
+/** O seguinte a partir de `S1 E1` no título, quando o id do episódio não bate com a ficha. */
+export function nextEpisodeByTitle(episodes: SeriesEpisode[], title: string): SeriesEpisode | null {
+  const match = /S(\d+)\s*E(\d+)/i.exec(title);
+  if (!match) return null;
+  const season = Number(match[1]);
+  const episode = Number(match[2]);
+  const index = episodes.findIndex((item) => item.season === season && item.episode === episode);
+  if (index < 0) return null;
+  return episodes[index + 1] ?? null;
+}
+
+/** Separa `Série — S1 E8 - RICO` em código e nome do episódio. */
+export function splitWatchTitle(title: string): { kicker: string; title: string } {
+  const match = /(?:^| — )(S\d+ E\d+) - (.+)$/.exec(title);
+  if (!match?.[1] || !match[2]) return { kicker: '', title };
+  return { kicker: match[1], title: match[2] };
+}
+
 const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 
 /** Data curta do card, como `2 jun 2002`. */

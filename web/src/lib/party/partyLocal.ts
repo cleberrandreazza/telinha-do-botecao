@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { PartySubtitle } from './partyTypes';
+import { loadPartyTorrentSettings } from './torrentSettings';
 import { isTauriDesktop } from '../utils';
 
 export interface PartyLocalStartRequest {
@@ -20,7 +21,29 @@ export interface PartyLocalStarted {
 
 /** Abre http://127.0.0.1 com Range. No site não existe esse servidor. */
 export function partyLocalStart(request: PartyLocalStartRequest): Promise<PartyLocalStarted> {
-  return invoke<PartyLocalStarted>('party_local_start', { request });
+  const torrent = loadPartyTorrentSettings();
+  return invoke<PartyLocalStarted>('party_local_start', {
+    request: {
+      ...request,
+      ...(torrent.dir ? { saveDir: torrent.dir } : {}),
+      keepDownload: torrent.keep,
+    },
+  });
+}
+
+/** Seletor nativo da pasta onde os torrents ficam. Cancelar devolve null. */
+export function partyPickTorrentDir(): Promise<string | null> {
+  return invoke<string | null>('party_pick_torrent_dir');
+}
+
+/** Abre no explorador a pasta escolhida, ou a de cache quando nenhuma foi escolhida. */
+export function partyOpenTorrentDir(saveDir: string): Promise<void> {
+  return invoke('party_open_torrent_dir', { saveDir: saveDir || null });
+}
+
+/** Apaga o cache do aplicativo. A pasta escolhida pelo usuário permanece. */
+export function partyClearTorrentCache(): Promise<void> {
+  return invoke('party_clear_torrent_cache');
 }
 
 /** Troca a faixa de áudio do arquivo local. Os offsets são os flags do MKV. */
