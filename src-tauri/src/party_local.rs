@@ -753,23 +753,40 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         // reutiliza o endpoint UDP salvo globalmente e pode falhar ao iniciar sessões
         // sucessivas/concorrentes no Windows. Mantemos DHT ativo, mas sem persistir
         // seu socket/estado entre sessões efêmeras de playback.
-        let torrent_session = TorrentSession::new_with_opts(
-            torrent_dir.clone(),
-            SessionOptions {
-                disable_dht_persistence: true,
-                ..Default::default()
-            },
+        let torrent_session = tokio::time::timeout(
+            Duration::from_secs(30),
+            TorrentSession::new_with_opts(
+                torrent_dir.clone(),
+                SessionOptions {
+                    disable_dht_persistence: true,
+                    ..Default::default()
+                },
+            ),
         )
         .await
+        .map_err(|_| "tempo esgotado ao inicializar o motor BitTorrent (DHT/rede).".to_string())?
         .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
         let magnet = format!("magnet:?xt=urn:btih:{}", hash);
         let options = AddTorrentOptions { only_files: Some(vec![file_idx as usize]), ..Default::default() };
-        let handle = torrent_session.add_torrent(AddTorrent::from_url(magnet), Some(options)).await
-            .map_err(|err| format!("adicionar torrent: {err}"))?
-            .into_handle()
-            .ok_or_else(|| "o motor BitTorrent não retornou um torrent ativo".to_string())?;
+        let added = tokio::time::timeout(
+            Duration::from_secs(30),
+            torrent_session.add_torrent(AddTorrent::from_url(magnet), Some(options)),
+        )
+        .await;
+        let handle = match added {
+            Err(_) => {
+                torrent_session.stop().await;
+                return Err("tempo esgotado ao adicionar o torrent ao motor BitTorrent.".into());
+            }
+            Ok(Err(err)) => {
+                torrent_session.stop().await;
+                return Err(format!("adicionar torrent: {err}"));
+            }
+            Ok(Ok(response)) => response.into_handle()
+                .ok_or_else(|| "o motor BitTorrent não retornou um torrent ativo".to_string())?,
+        };
         tokio::time::timeout(Duration::from_secs(90), handle.wait_until_initialized()).await
-            .map_err(|_| "tempo esgotado aguardando os metadados do torrent".to_string())?
+            .map_err(|_| "tempo esgotado aguardando metadados do torrent (90 s). Verifique a conexão DHT/peers e tente outra fonte.".to_string())?
             .map_err(|err| format!("aguardar metadados do torrent: {err}"))?;
         let mime = handle.with_metadata(|metadata| {
             let extension = metadata.file_infos.get(file_idx as usize)
