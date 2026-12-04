@@ -73,6 +73,7 @@ struct TorrentPlayback {
     runtime: TokioHandle,
     file_idx: usize,
     mime: String,
+    directory: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -724,9 +725,11 @@ pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, req
         return Err("A fonte não trouxe URL HTTP(S) nem um infoHash BitTorrent válido.".into());
     }
     let dir = cache_dir(&app)?;
+    let session_token = token();
+    let torrent_dir = dir.join(format!("torrent-{}", session_token));
     let torrent = if url.is_none() {
         let runtime = TokioHandle::current();
-        let torrent_session = TorrentSession::new(dir.join("torrents")).await
+        let torrent_session = TorrentSession::new(torrent_dir.clone()).await
             .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
         let magnet = format!("magnet:?xt=urn:btih:{}", hash);
         let options = AddTorrentOptions { only_files: Some(vec![file_idx as usize]), ..Default::default() };
@@ -759,20 +762,22 @@ pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, req
             runtime,
             file_idx: file_idx as usize,
             mime,
+            directory: torrent_dir.clone(),
         }))
     } else { None };
-    let (port, shared, session_token) = {
+    let (port, shared, previous_torrent) = {
         let mut inner = gateway.inner.lock();
+        let mut previous_torrent = None;
         if let Some(shared) = &inner.shared {
             let mut sessions = shared.sessions.lock();
             if let Some(index) = inner.token.as_ref().and_then(|token| sessions.iter().position(|session| &session.token == token)) {
                 let session = sessions.remove(index);
                 delete_session_files(&session);
+                previous_torrent = session.torrent.clone();
             }
         }
         let port = ensure_server(&mut inner, dir.clone())?;
         let shared = inner.shared.clone().ok_or("servidor local não subiu")?;
-        let session_token = token();
         let media_path = dir.join(format!("{session_token}.bin"));
         let _ = File::create(&media_path);
         let mime = if url.as_deref().is_some_and(|value| value.to_ascii_lowercase().contains(".webm")) {
@@ -792,8 +797,14 @@ pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, req
             torrent: torrent.clone(),
         });
         inner.token = Some(session_token.clone());
-        (port, shared, session_token)
+        (port, shared, previous_torrent)
     };
+    if let Some(previous) = previous_torrent {
+        previous._session.stop().await;
+        let previous_dir = previous.directory.clone();
+        drop(previous);
+        let _ = fs::remove_dir_all(previous_dir);
+    }
     let mut subtitles = Vec::new();
     let mut published = Vec::new();
     for (index, subtitle) in request.subtitles.unwrap_or_default().into_iter().take(MAX_SUBTITLES).enumerate() {
@@ -836,40 +847,66 @@ pub async fn party_local_start(app: AppHandle, gateway: State<PartyGateway>, req
 }
 
 #[tauri::command]
-pub fn party_local_stop(gateway: State<PartyGateway>) -> Result<(), String> {
-    let mut inner = gateway.inner.lock();
-    let Some(token) = inner.token.take() else {
-        return Ok(());
+pub async fn party_local_stop(gateway: State<'_, PartyGateway>) -> Result<(), String> {
+    let (removed, dir) = {
+        let mut inner = gateway.inner.lock();
+        let removed = inner.token.take().and_then(|token| {
+            inner.shared.as_ref().and_then(|shared| {
+                let mut sessions = shared.sessions.lock();
+                sessions.iter().position(|session| session.token == token)
+                    .map(|index| sessions.remove(index))
+            })
+        });
+        (removed, inner.dir.clone())
     };
-    if let Some(shared) = &inner.shared {
-        let mut sessions = shared.sessions.lock();
-        if let Some(index) = sessions.iter().position(|session| session.token == token) {
-            let session = sessions.remove(index);
-            delete_session_files(&session);
+    if let Some(session) = removed {
+        delete_session_files(&session);
+        let torrent = session.torrent.clone();
+        drop(session);
+        if let Some(torrent) = torrent {
+            torrent._session.stop().await;
+            let torrent_dir = torrent.directory.clone();
+            drop(torrent);
+            let _ = fs::remove_dir_all(torrent_dir);
         }
     }
+    let _ = dir;
     Ok(())
 }
 
 #[tauri::command]
-pub fn party_local_clear(gateway: State<PartyGateway>) -> Result<(), String> {
-    let dir = {
+pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), String> {
+    let (removed, dir) = {
         let mut inner = gateway.inner.lock();
-        if let Some(token) = inner.token.take() {
-            if let Some(shared) = &inner.shared {
+        let removed = inner.token.take().and_then(|token| {
+            inner.shared.as_ref().and_then(|shared| {
                 let mut sessions = shared.sessions.lock();
-                if let Some(index) = sessions.iter().position(|session| session.token == token) {
-                    let session = sessions.remove(index);
-                    delete_session_files(&session);
-                }
-            }
-        }
-        inner.dir.clone()
+                sessions.iter().position(|session| session.token == token)
+                    .map(|index| sessions.remove(index))
+            })
+        });
+        (removed, inner.dir.clone())
     };
+    if let Some(session) = removed {
+        delete_session_files(&session);
+        let torrent = session.torrent.clone();
+        drop(session);
+        if let Some(torrent) = torrent {
+            torrent._session.stop().await;
+            let torrent_dir = torrent.directory.clone();
+            drop(torrent);
+            let _ = fs::remove_dir_all(torrent_dir);
+        }
+    }
     if let Some(dir) = dir {
-        if let Ok(read) = fs::read_dir(dir) {
+        if let Ok(read) = fs::read_dir(&dir) {
             for item in read.flatten() {
-                let _ = fs::remove_file(item.path());
+                let path = item.path();
+                if path.is_file() {
+                    let _ = fs::remove_file(path);
+                } else if path.is_dir() && path.file_name().is_some_and(|name| name == "torrents") {
+                    let _ = fs::remove_dir_all(path);
+                }
             }
         }
     }
