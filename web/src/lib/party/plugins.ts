@@ -435,6 +435,67 @@ export function saveInstalledPlugins(list: InstalledPlugin[], storage: Pick<Stor
   }
 }
 
+/**
+ * Addons que o app traz de fábrica: catálogo e detalhes (Cinemeta), fontes (Torrentio) e
+ * legendas (OpenSubtitles). Cada um entra uma vez só: fica marcado em
+ * `DEFAULT_ADDONS_SEEDED_KEY`, então quem remover não recebe de novo, e quem já tinha
+ * o mesmo addon instalado não ganha duplicata.
+ */
+export const DEFAULT_ADDON_URLS = [
+  'https://v3-cinemeta.strem.io/manifest.json',
+  'https://torrentio.strem.fun/manifest.json',
+  'https://opensubtitles-v3.strem.io/manifest.json',
+] as const;
+export const DEFAULT_ADDONS_SEEDED_KEY = 'botecao-party-default-addons';
+
+type SeedStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+function readSeeded(storage: SeedStorage): string[] {
+  try {
+    const raw = JSON.parse(storage.getItem(DEFAULT_ADDONS_SEEDED_KEY) ?? '[]');
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Instala os addons de fábrica que ainda não passaram por este PC. Sem rede, tenta na próxima abertura. */
+export async function seedDefaultAddons(
+  fetchFn: FetchLike = defaultFetch,
+  storage: SeedStorage | null = safeStorage(),
+): Promise<number> {
+  if (!storage) return 0;
+  const seeded = readSeeded(storage);
+  const pending = DEFAULT_ADDON_URLS.filter((url) => !seeded.includes(url));
+  if (!pending.length) return 0;
+  const fetched = await Promise.all(pending.map(async (url) => {
+    try {
+      return { url, plugin: await fetchManifest(url, fetchFn) };
+    } catch {
+      return { url, plugin: null };
+    }
+  }));
+  // Lê de novo depois da rede: a pessoa pode ter mexido nos addons enquanto baixava.
+  const installed = loadInstalledPlugins(storage);
+  const keys = new Set(installed.map(pluginKey));
+  let added = 0;
+  for (const { url, plugin } of fetched) {
+    if (!plugin) continue;
+    seeded.push(url);
+    if (keys.has(pluginKey(plugin))) continue;
+    keys.add(pluginKey(plugin));
+    installed.push(plugin);
+    added += 1;
+  }
+  if (added) saveInstalledPlugins(installed, storage);
+  try {
+    storage.setItem(DEFAULT_ADDONS_SEEDED_KEY, JSON.stringify(seeded));
+  } catch {
+    // sem armazenamento: tenta de novo na próxima abertura
+  }
+  return added;
+}
+
 function safeStorage(): Storage | null {
   try {
     return typeof localStorage === 'undefined' ? null : localStorage;

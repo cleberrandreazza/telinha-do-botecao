@@ -3,6 +3,7 @@ import { SignalingClient } from './lib/signaling';
 import { viewerCanWatchStream } from './lib/streamAudience';
 import { ensureIceServers } from './lib/icePolicy';
 import { PartyController, kickWaitLabel } from './lib/party/partyController';
+import { seedDefaultAddons } from './lib/party/plugins';
 import { captureVideoPoster } from './lib/party/partyPoster';
 import { EMPTY_PARTY_MEDIA, EMPTY_PARTY_SNAPSHOT, type PartySnapshot, type PartySource, type PartyStartOptions, type PartyState } from './lib/party/partyTypes';
 import { isYouTubeUrl, loadYouTubeTitle, titleNeedsYouTubeLookup, youtubePartySource, youtubePosterUrl } from './lib/party/youtube';
@@ -2308,6 +2309,11 @@ export default function App() {
   // O browser só deixa tocar áudio depois de um gesto do usuário: o primeiro
   // clique/tecla da página libera os sons de evento. A preferência salva em
   // Configurações (M11) decide se eles tocam: desligado é desligado desde já.
+  // Watch party: Cinemeta, Torrentio e OpenSubtitles vêm instalados (uma vez só por PC).
+  useEffect(() => {
+    void seedDefaultAddons().catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     installAudioUnlock();
     const saved = loadSettings();

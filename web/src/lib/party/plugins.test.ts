@@ -15,6 +15,9 @@ import {
   parseManifest,
   remoteCatalogUrl,
   saveInstalledPlugins,
+  seedDefaultAddons,
+  DEFAULT_ADDON_URLS,
+  DEFAULT_ADDONS_SEEDED_KEY,
 } from './plugins.ts';
 
 const manifest = { schema: 1, id: 'meu-acervo', name: 'Meu acervo', description: 'x', catalog: 'https://x.test/c.json?q={query}' };
@@ -119,4 +122,31 @@ test('plugins instalados: começa vazio, guarda e recarrega', () => {
   saveInstalledPlugins([], storage);
   assert.equal(loadInstalledPlugins(storage).length, 0);
   assert.equal(normalizeInstalled([{ kind: 'remote', url: 'magnet:x', manifest }]).length, 0);
+});
+
+test('addons de fábrica: instala uma vez, sem duplicar e sem voltar depois de removidos', async () => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  const manifestFor = (url: string) => {
+    const id = url.includes('cinemeta') ? 'com.linvo.cinemeta' : url.includes('torrentio') ? 'com.stremio.torrentio.addon' : 'org.stremio.opensubtitlesv3';
+    const resource = url.includes('cinemeta') ? 'meta' : url.includes('torrentio') ? 'stream' : 'subtitles';
+    return { id, version: '1.0.0', name: id, resources: [resource], types: ['movie', 'series'], catalogs: [] };
+  };
+  let offline = true;
+  const fetchFn = async (url: string) => {
+    if (offline && url.includes('torrentio')) return { ok: false, json: async () => null };
+    return { ok: true, json: async () => manifestFor(url) };
+  };
+  // Primeira abertura: entram os que responderem.
+  assert.equal(await seedDefaultAddons(fetchFn, storage), 2);
+  assert.deepEqual(loadInstalledPlugins(storage).map((p) => (p.kind === 'builtin' ? p.id : p.manifest.id)), ['com.linvo.cinemeta', 'org.stremio.opensubtitlesv3']);
+  // Sem rede para o Torrentio: fica para a próxima abertura.
+  assert.deepEqual(JSON.parse(store.get(DEFAULT_ADDONS_SEEDED_KEY)!), [DEFAULT_ADDON_URLS[0], DEFAULT_ADDON_URLS[2]]);
+  offline = false;
+  assert.equal(await seedDefaultAddons(fetchFn, storage), 1);
+  assert.equal(loadInstalledPlugins(storage).length, 3);
+  // A pessoa remove o Cinemeta: não volta.
+  saveInstalledPlugins(loadInstalledPlugins(storage).filter((p) => !(p.kind === 'stremio' && p.manifest.id === 'com.linvo.cinemeta')), storage);
+  assert.equal(await seedDefaultAddons(fetchFn, storage), 0);
+  assert.equal(loadInstalledPlugins(storage).length, 2);
 });
