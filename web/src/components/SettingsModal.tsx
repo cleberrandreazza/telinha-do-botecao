@@ -580,6 +580,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                         role="switch"
                         aria-label="Coleta automática de registros"
                         aria-checked={diagnosticsRecording}
+                        disabled={exportingLogs}
                         onClick={() => setDiagnosticsRecording(!diagnosticsRecording)}
                         className={switchClass(diagnosticsRecording)}
                       >
