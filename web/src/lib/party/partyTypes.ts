@@ -51,6 +51,8 @@ export interface PartyStartOptions {
   voiceChannel?: boolean;
   /** `channel` só aparece para quem está no canal de voz da sessão. */
   audience?: 'room' | 'channel';
+  /** false: cria a sessão e deixa na lista (pausada) sem entrar nela. Ausente ou true entra. */
+  joinNow?: boolean;
 }
 
 /** Estado da party, guardado e repetido pelo servidor de sinalização. */

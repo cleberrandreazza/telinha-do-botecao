@@ -26,12 +26,15 @@ const KIND_LABEL: Record<PendingSessionStart['kind'], string> = {
 };
 
 /** Último passo de todos os fluxos (filme, arquivo e link): confirma como a sessão abre. */
-export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pending: PendingSessionStart; onCancel: () => void; onConfirm: () => void }) {
+export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pending: PendingSessionStart; onCancel: () => void; onConfirm: (joinNow: boolean) => void }) {
   const [name, setName] = useState('');
   const [poster, setPoster] = useState('');
   // Desligado por padrão: canal de voz só quando a pessoa pede (ou escolhe "Só o canal").
   const [voiceChannel, setVoiceChannel] = useState(false);
   const [audience, setAudience] = useState<'room' | 'channel'>('room');
+  // Desligado: a sessão vai para a lista e espera. Arquivo local sempre entra (quem cria é a fonte).
+  const [startNow, setStartNow] = useState(false);
+  const joinNow = startNow || pending.kind === 'file';
   const thumbRef = useRef<HTMLInputElement>(null);
   const cover = poster || pending.art;
 
@@ -42,8 +45,9 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
       ...(poster ? { poster } : {}),
       voiceChannel: voiceChannel || audience === 'channel',
       audience,
+      joinNow,
     });
-    onConfirm();
+    onConfirm(joinNow);
   }
 
   return (
@@ -156,11 +160,30 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
               </button>
             ))}
           </fieldset>
+          {pending.kind !== 'file' && (
+            <label className="flex cursor-pointer items-center justify-between gap-3 text-body text-on-surface">
+              <span>
+                Iniciar agora
+                <span className="block text-caption text-on-surface-variant">
+                  {startNow ? 'Você entra na sessão assim que ela abrir.' : 'A sessão vai para a lista e espera quem quiser entrar.'}
+                </span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={startNow}
+                onClick={() => setStartNow((value) => !value)}
+                className={switchTrackClass(startNow)}
+              >
+                <span className={switchKnobClass(startNow)} />
+              </button>
+            </label>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-line-soft p-4">
           <Button variant="ghost" onClick={onCancel}>Cancelar</Button>
-          <Button type="submit" variant="primary" icon="play_arrow">Abrir sessão</Button>
+          <Button type="submit" variant="primary" icon={joinNow ? 'play_arrow' : 'check'}>{joinNow ? 'Abrir e entrar' : 'Criar sessão'}</Button>
         </div>
       </form>
     </div>

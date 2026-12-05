@@ -44,6 +44,8 @@ export class PartyController {
   private currentId: string | null = null;
   /** Abri uma sessão agora e entro nela assim que o servidor a confirmar. */
   private awaitingOwnStart = false;
+  /** A sessão que estou criando abre comigo dentro ("Iniciar agora") ou fica só na lista. */
+  private ownStartJoins = true;
   private startToken = 0;
   /** Invalida a geração de thumb de uma abertura que já foi substituída. */
   private posterToken = 0;
@@ -393,6 +395,8 @@ export class PartyController {
 
   private async openParty(source: PartySource, options?: PartyStartOptions, preview?: File | string): Promise<void> {
     const token = ++this.posterToken;
+    // Arquivo local: quem cria é a fonte dos pedaços e precisa ficar na sessão.
+    this.ownStartJoins = options?.joinNow !== false || source.kind === 'file';
     let titled = source;
     if (source.kind === 'youtube' && titleNeedsYouTubeLookup(source.title, source.videoId)) {
       titled = { ...source, title: await loadYouTubeTitle(source.videoId) };
@@ -564,6 +568,12 @@ export class PartyController {
       }
       if (mine && !host && (mine.source.kind === 'url' || mine.source.kind === 'stream' || mine.source.kind === 'youtube')) {
         this.awaitingOwnStart = false;
+        if (!this.ownStartJoins) {
+          // Sem "Iniciar agora": a sessão fica na lista, pausada, e eu saio dos participantes.
+          this.signal.send({ type: 'party-leave', partyId: mine.partyId });
+          this.setMedia(EMPTY_PARTY_MEDIA);
+          return;
+        }
         this.join(mine.partyId);
         return;
       }

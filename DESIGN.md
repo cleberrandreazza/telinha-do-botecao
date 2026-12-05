@@ -231,4 +231,5 @@ Identidade mantida (verde esmeralda, escuro); CRT removido. Base: `web/tailwind.
 | 2026-12-04 | Fileiras horizontais num só componente (ui/ScrollRail): sem barra nativa, setas alinhadas ao recuo do conteúdo, folga para o hover; títulos de card em uma linha | Pedido do usuário: barra nativa, cards desalinhados e setas fora de lugar |
 | 2026-12-04 | Sem title nativo: IconButton mostra a dica pelo HoverHint | Pedido do usuário |
 | 2026-12-04 | Abrir o detalhe empurra a listagem (sai para a esquerda com fade enquanto o detalhe entra) | Pedido do usuário: nenhuma troca seca |
+| 2026-12-05 | Criar sessão não entra nela por padrão: vai para a lista, pausada; "Iniciar agora" (switch, desligado) entra direto. Arquivo local sempre entra (quem cria é a fonte) | Pedido do usuário |
 | 2026-12-04 | Filmes: destaque em carrossel automático (8 s, barra no ponto ativo, pausa com mouse/foco, setas junto dos pontos); pôsteres entram em sequência, sobem no hover sem corte e carregam com esqueletos do mesmo tamanho | Pedido do usuário: a seção estava parada e recortava os pôsteres |

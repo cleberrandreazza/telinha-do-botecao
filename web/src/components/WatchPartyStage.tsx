@@ -435,7 +435,11 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           <PartySessionSetup
             pending={pendingStart}
             onCancel={() => setPendingStart(null)}
-            onConfirm={() => setPendingStart(null)}
+            onConfirm={(joinNow) => {
+              setPendingStart(null);
+              // Sem "Iniciar agora": volta para a lista de sessões, onde a nova já aparece.
+              if (!joinNow) setView({ name: 'list' });
+            }}
           />
         )}
       </div>
