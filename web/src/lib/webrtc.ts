@@ -109,6 +109,8 @@ type NativeRelayOfferOptions = {
   relayParentId?: string;
   streamPeerId?: string;
   sharerId?: string;
+  transmissionId?: string;
+  linkId?: string;
 };
 
 /** Causa interna do fechamento. `replace` vira `replaced` no pacote. */
@@ -1075,7 +1077,10 @@ export class WebRTCManager {
         if (this.nativeHost) break;
         this.previewWatchingPeers.add(msg.from);
         this.timeline.viewerRequested();
-        await this.createOfferForViewer(msg.from, { forceRenew: true });
+        await this.createOfferForViewer(msg.from, { forceRenew: true }, {
+          transmissionId: msg.transmissionId ?? null,
+          linkId: msg.linkId ?? null,
+        });
         break;
       case 'room-joined': {
         this.syncRoomPeers(msg.peers.map((peer) => peer.id));
@@ -1142,7 +1147,10 @@ export class WebRTCManager {
           await this.roomComms.acceptOffer(msg.from, msg.sdp);
           break;
         }
-        await this.handleOffer(msg.from, msg.sdp);
+        await this.handleOffer(msg.from, msg.sdp, {
+          transmissionId: msg.transmissionId,
+          linkId: msg.linkId,
+        });
         break;
       case 'answer':
         // O swarm da watch party tem a própria conexão (lib/party/partySwarm.ts).
@@ -1152,7 +1160,7 @@ export class WebRTCManager {
           // só existe no nó intermediário; no host ela nunca chega ao str0m.
           if (this.nativeRelayNodeOwnsSignal(msg)) {
             await this.forwardNativeRelaySignal(msg);
-            await this.handleAnswer(msg.from, msg.sdp);
+            await this.handleAnswer(msg.from, msg.sdp, msg.linkId);
             break;
           }
           if (this.nativeHost) {
@@ -1311,13 +1319,21 @@ export class WebRTCManager {
     }
   }
 
-  private async createOfferForViewer(viewerId: string, options?: { forceRenew?: boolean }) {
+  private async createOfferForViewer(
+    viewerId: string,
+    options?: { forceRenew?: boolean },
+    identity?: { transmissionId?: string | null; linkId?: string | null },
+  ) {
     await this.withPeerTurn(this.senderOfferTurn, viewerId, async () => {
-      await this.createOfferForViewerBody(viewerId, options);
+      await this.createOfferForViewerBody(viewerId, options, identity);
     });
   }
 
-  private async createOfferForViewerBody(viewerId: string, options?: { forceRenew?: boolean }) {
+  private async createOfferForViewerBody(
+    viewerId: string,
+    options?: { forceRenew?: boolean },
+    identity?: { transmissionId?: string | null; linkId?: string | null },
+  ) {
     if (!this.localStream) return;
 
     const key = linkKey('sender', viewerId);
@@ -1342,7 +1358,7 @@ export class WebRTCManager {
     }
 
     const ice = await this.readyIceConfig();
-    const pc = this.createPeerConnection(viewerId, 'sender', ice);
+    const pc = this.createPeerConnection(viewerId, 'sender', ice, undefined, identity);
     if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) this.openRelayChannel(pc, viewerId);
 
     // Clona a video track para cada PC para que cada encoder opere de forma
@@ -1388,6 +1404,8 @@ export class WebRTCManager {
       type: 'offer',
       to: viewerId,
       sdp: pc.localDescription!,
+      linkId: identity?.linkId ?? undefined,
+      transmissionId: identity?.transmissionId ?? undefined,
     });
     this.timeline.offerSent(this.monitors.get(key)?.connectionId ?? null);
   }
@@ -1701,7 +1719,10 @@ export class WebRTCManager {
       this.earlyIce.delete(key);
       this.earlyIce.delete(`any:${connectionPeerId}`);
       const ice = await this.readyIceConfig();
-      pc = this.createPeerConnection(connectionPeerId, 'receiver', ice, streamPeerId);
+      pc = this.createPeerConnection(connectionPeerId, 'receiver', ice, streamPeerId, {
+        transmissionId: options?.transmissionId,
+        linkId: options?.linkId,
+      });
       const decodable = offerWithDecodableH264(
         sdp.sdp || '',
         RTCRtpReceiver.getCapabilities('video')?.codecs,
@@ -1777,6 +1798,8 @@ export class WebRTCManager {
           type: 'answer',
           to: fromId,
           sdp: remoteAnswer,
+          linkId: options?.linkId,
+          transmissionId: options?.transmissionId,
         });
       }
       answered = true;
@@ -1815,10 +1838,11 @@ export class WebRTCManager {
   /**
    * Recebi answer — agora configura bitrate DEPOIS da negociação
    */
-  private async handleAnswer(fromId: string, sdp: RTCSessionDescriptionInit) {
+  private async handleAnswer(fromId: string, sdp: RTCSessionDescriptionInit, linkId?: string) {
     const key = linkKey('sender', fromId);
     const pc = this.connections.get(key);
-    if (!pc) return;
+    const monitor = this.monitors.get(key);
+    if (!pc || (linkId && monitor?.linkId && linkId !== monitor.linkId)) return;
     this.timeline.answerReceived(this.monitors.get(key)?.connectionId ?? null);
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
     await this.flushEarlyIce(key);
@@ -1907,6 +1931,7 @@ export class WebRTCManager {
     role: LinkRole,
     ice: RTCConfiguration,
     streamPeerId?: string,
+    diagnosticIdentity?: { transmissionId?: string | null; linkId?: string | null },
   ): RTCPeerConnection {
     const key = linkKey(role, remotePeerId);
     const tilePeerId = streamPeerId ?? remotePeerId;
@@ -1924,6 +1949,8 @@ export class WebRTCManager {
       pc: pc as unknown as PeerConnectionLike,
       role,
       sessionId: this.sessionId,
+      transmissionId: diagnosticIdentity?.transmissionId ?? null,
+      linkId: diagnosticIdentity?.linkId ?? null,
       now: () => this.timeline.clock(),
       connectionCreatedAt,
       onFirstSample: (connectionId) => this.timeline.firstSample(connectionId),
@@ -1991,6 +2018,7 @@ export class WebRTCManager {
           candidate: event.candidate.toJSON(),
           // O papel que o RECEBEDOR deve usar nesta conexão é o oposto do meu.
           linkRole: oppositeRole(role),
+          linkId: diagnosticIdentity?.linkId ?? undefined,
         });
       }
     };
