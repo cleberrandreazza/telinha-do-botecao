@@ -11,6 +11,7 @@ import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib
 import { loadProfile, saveProfile } from '../lib/profile';
 import AvatarPicker from './AvatarPicker';
 import { migrateAudioMode, type AudioMode } from '../lib/diagnostics/audio';
+import { isDiagnosticsRecording, onDiagnosticsRecordingChange, setDiagnosticsRecording } from '../lib/diagnostics/recording';
 import { nativeStreamEnabled, nativeStreamToStore } from '../lib/nativeStreamSetting';
 import { DEFAULT_SOUND_VOLUMES, normalizeSoundVolumes, resolveEventSounds, setSoundVolumes, setSoundsEnabled, type SoundVolumes } from '../lib/sounds';
 import SoundVolumesBox from './SoundVolumesBox';
@@ -172,9 +173,10 @@ interface SettingsModalProps {
   showDiscordHide?: boolean;
   /** Discord elevado e este processo ainda no nível do usuário. */
   discordAdminRestart?: boolean;
+  onExportLogs: () => Promise<'saved' | 'downloaded' | 'cancelled'>;
 }
 
-export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, showDiscordHide = false, discordAdminRestart = false }: SettingsModalProps) {
+export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, showDiscordHide = false, discordAdminRestart = false, onExportLogs }: SettingsModalProps) {
   const desktop = isTauriDesktop();
   const [section, setSection] = useState<SectionId>(initialTab);
   const [query, setQuery] = useState('');
@@ -227,6 +229,11 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     if (!themeSaved.current) applyTheme(effectiveThemeId(loadThemePreference(), systemLight()), { animate: true });
   }, []);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
+  const [diagnosticsRecording, setDiagnosticsRecordingState] = useState(() => isDiagnosticsRecording());
+  const [exportingLogs, setExportingLogs] = useState(false);
+  const [exportLogsFeedback, setExportLogsFeedback] = useState('');
+  useEffect(() => onDiagnosticsRecordingChange(setDiagnosticsRecordingState), []);
+
   const [settings, setSettings] = useState<BotecaoSettings>(() => {
     const loaded = loadSettings();
     if (!loaded.displayName) loaded.displayName = nickname;
@@ -268,6 +275,22 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     setSoundVolumes(normalized.soundVolumes);
     onSave(normalized);
     requestClose();
+  };
+
+  const handleExportLogs = async () => {
+    if (exportingLogs) return;
+    setExportingLogs(true);
+    setExportLogsFeedback('');
+    try {
+      const result = await onExportLogs();
+      if (result === 'saved') setExportLogsFeedback('ZIP salvo. Os registros exportados foram removidos da fila local.');
+      else if (result === 'downloaded') setExportLogsFeedback('Download iniciado. O navegador não confirmou o salvamento; os registros foram mantidos.');
+      else setExportLogsFeedback('Exportação cancelada. Nenhum registro foi removido.');
+    } catch (error) {
+      setExportLogsFeedback(error instanceof Error ? error.message : 'Não foi possível exportar os registros.');
+    } finally {
+      setExportingLogs(false);
+    }
   };
 
   const { closing, requestClose } = useModalClose(onClose);
@@ -541,6 +564,40 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                   <div data-setting="theme" className="rounded-xl">
                     <ThemeSettingsTab preference={themePref} onChange={changeTheme} />
                   </div>
+                )}
+
+                {section === 'diagnostics' && (
+                  <>
+                    <div data-setting="diagnostics-recording" className="flex items-center justify-between gap-4 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+                      <div className="flex flex-col gap-1 pr-2">
+                        <span className="font-body-md text-body text-on-surface font-medium">Coleta automática de registros</span>
+                        <span className="text-caption text-on-surface-variant">Registra métricas de transmissões e conexões P2P localmente. Não envia os dados ao servidor.</span>
+                        <span className="text-caption text-on-surface-variant">{diagnosticsRecording ? 'Ativada' : 'Desativada'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="Coleta automática de registros"
+                        aria-checked={diagnosticsRecording}
+                        onClick={() => setDiagnosticsRecording(!diagnosticsRecording)}
+                        className={switchClass(diagnosticsRecording)}
+                      >
+                        <span className={switchKnob(diagnosticsRecording)} />
+                      </button>
+                    </div>
+                    <div data-setting="export-logs" className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+                      <div className="flex flex-col gap-1">
+                        <span className="font-body-md text-body text-on-surface font-medium">Exportar registros</span>
+                        <span className="text-caption text-on-surface-variant">Cria um ZIP com os relatórios armazenados e as conexões ainda abertas. A limpeza só acontece depois que o arquivo é salvo.</span>
+                      </div>
+                      <div>
+                        <Button variant="primary" icon="download" onClick={() => void handleExportLogs()} disabled={exportingLogs}>
+                          {exportingLogs ? 'Preparando ZIP…' : 'Exportar logs ZIP'}
+                        </Button>
+                      </div>
+                      {exportLogsFeedback && <p role="status" className="text-caption text-on-surface-variant">{exportLogsFeedback}</p>}
+                    </div>
+                  </>
                 )}
 
                 {section === 'party' && <PartyPluginsSection />}
