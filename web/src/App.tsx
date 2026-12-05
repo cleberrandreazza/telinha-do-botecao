@@ -3001,7 +3001,7 @@ export default function App() {
       files.push({ name: filename, content: JSON.stringify({
         recordedAt: entry.recordedAt,
         archiveReason: entry.reason,
-        report: entry.report,
+        report: sanitize(entry.report),
       }, null, 2) });
       manifestRecords.push({
         file: filename,
