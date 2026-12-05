@@ -360,6 +360,7 @@ export class ConnectionMonitor {
       : timeline.filter((event) => event.connectionId === null || event.connectionId === this.connectionId);
     return buildReport({
       sessionId: this.sessionId,
+      recordingSegmentId: this.recordingSegmentId,
       transmissionId: this.transmissionId,
       linkId: this.linkId,
       collectedFrom: this.recordingStartedAt ?? this.monitorStartedAt ?? this.constructedAt,
