@@ -542,7 +542,7 @@ export async function archiveDiagnosticReport(
         id: stableId ?? diagnosticRecordId(),
         recordedAt: Date.now(),
         reason: reason.slice(0, 80),
-        report,
+        report: sanitize(report),
       };
       await new Promise<void>((resolve, reject) => {
         const tx = db!.transaction(ARCHIVE_STORE, 'readwrite');
