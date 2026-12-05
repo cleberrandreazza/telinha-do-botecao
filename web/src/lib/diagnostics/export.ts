@@ -518,38 +518,56 @@ function diagnosticRecordId(): string {
 }
 
 /** Guarda relatórios fechados no armazenamento local do navegador/WebView. */
+const pendingDiagnosticWrites = new Set<Promise<string | null>>();
+
+/** Espera gravações iniciadas por encerramento de conexão ou desativação da coleta. */
+export async function flushDiagnosticArchiveWrites(): Promise<void> {
+  while (pendingDiagnosticWrites.size > 0) {
+    await Promise.all([...pendingDiagnosticWrites]);
+  }
+}
+
+/** Guarda relatórios fechados no armazenamento local do navegador/WebView. */
 export async function archiveDiagnosticReport(
   report: unknown,
   reason: string,
   stableId?: string,
 ): Promise<string | null> {
-  let db: IDBDatabase | null = null;
-  try {
-    db = await openDiagnosticsArchive();
-    if (!db) return null;
-    const record: ArchivedDiagnosticRecord = {
-      id: stableId ?? diagnosticRecordId(),
-      recordedAt: Date.now(),
-      reason: reason.slice(0, 80),
-      report,
-    };
-    await new Promise<void>((resolve, reject) => {
-      const tx = db!.transaction(ARCHIVE_STORE, 'readwrite');
-      tx.objectStore(ARCHIVE_STORE).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Falha ao gravar diagnóstico.'));
-      tx.onabort = () => reject(tx.error ?? new Error('Gravação de diagnóstico cancelada.'));
-    });
-    const all = await readArchivedDiagnosticReports();
-    if (all.length > ARCHIVE_LIMIT) {
-      await deleteArchivedDiagnosticReports(all.slice(0, all.length - ARCHIVE_LIMIT).map((item) => item.id));
+  const operation = (async (): Promise<string | null> => {
+    let db: IDBDatabase | null = null;
+    try {
+      db = await openDiagnosticsArchive();
+      if (!db) return null;
+      const record: ArchivedDiagnosticRecord = {
+        id: stableId ?? diagnosticRecordId(),
+        recordedAt: Date.now(),
+        reason: reason.slice(0, 80),
+        report,
+      };
+      await new Promise<void>((resolve, reject) => {
+        const tx = db!.transaction(ARCHIVE_STORE, 'readwrite');
+        tx.objectStore(ARCHIVE_STORE).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Falha ao gravar diagnóstico.'));
+        tx.onabort = () => reject(tx.error ?? new Error('Gravação de diagnóstico cancelada.'));
+      });
+      const all = await readArchivedDiagnosticReports();
+      if (all.length > ARCHIVE_LIMIT) {
+        await deleteArchivedDiagnosticReports(all.slice(0, all.length - ARCHIVE_LIMIT).map((item) => item.id));
+      }
+      return record.id;
+    } catch (error) {
+      console.warn('[diagnostics] não foi possível persistir o relatório', error);
+      return null;
+    } finally {
+      db?.close();
     }
-    return record.id;
-  } catch (error) {
-    console.warn('[diagnostics] não foi possível persistir o relatório', error);
-    return null;
+  })();
+  pendingDiagnosticWrites.add(operation);
+  try {
+    return await operation;
   } finally {
-    db?.close();
+    pendingDiagnosticWrites.delete(operation);
   }
 }
 
