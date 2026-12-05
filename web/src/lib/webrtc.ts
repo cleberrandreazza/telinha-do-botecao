@@ -80,7 +80,7 @@ import {
   type PreparedShare,
   type ScopeStream,
 } from './diagnostics/index';
-import type { NativeStreamReport } from './diagnostics/export';
+import { archiveDiagnosticReport, type DiagnosticReport, type NativeStreamReport } from './diagnostics/export';
 import { ChatFileBridge } from './chatFileBridge';
 import { RoomCommsManager, type RoomCommsSnapshot } from './roomComms';
 import type { ChatFileAttachmentMeta } from './chatFileProtocol';
@@ -1032,18 +1032,38 @@ export class WebRTCManager {
     this.roomComms.destroy();
   }
 
-  /**
-   * Abrir o painel de diagnóstico começa um histórico novo; fechar apaga tudo o que foi gravado.
-   * A coleta leve dos monitores (ABR, imagem travada) continua nos dois casos.
-   */
+  /** A coleta é controlada pelas Configurações, nunca pela montagem do painel. */
   private applyDiagnosticsRecording(recording: boolean) {
-    this.closedSenders = [];
     this.timeline.setRecording(recording);
     if (recording) this.timeline.setViewerCountSilently(this.activeViewerCount());
     for (const monitor of this.monitors.values()) {
-      if (recording) monitor.startRecording();
-      else monitor.stopRecording();
+      if (recording) {
+        monitor.startRecording();
+      } else {
+        if (monitor.isRecording) {
+          void archiveDiagnosticReport(monitor.exportReport(), 'coleta-desativada');
+        }
+        monitor.stopRecording();
+      }
     }
+  }
+
+  /** Relatórios das conexões que ainda estão abertas neste dispositivo. */
+  getActiveDiagnosticReports(): DiagnosticReport[] {
+    const reports: DiagnosticReport[] = [];
+    for (const monitor of this.monitors.values()) {
+      if (monitor.isRecording && !monitor.isStopped) reports.push(monitor.exportReport());
+    }
+    return reports;
+  }
+
+  /** Após salvar o ZIP, inicia uma nova janela de coleta para as conexões ainda abertas. */
+  resetActiveDiagnosticsAfterExport(): void {
+    for (const monitor of this.monitors.values()) {
+      if (monitor.isRecording && !monitor.isStopped) monitor.startRecording();
+    }
+    this.timeline.setRecording(isDiagnosticsRecording());
+    if (isDiagnosticsRecording()) this.timeline.setViewerCountSilently(this.activeViewerCount());
   }
 
   // ── Handlers de sinalização ──
@@ -2584,8 +2604,10 @@ export class WebRTCManager {
     const pc = this.connections.get(key);
     this.connections.delete(key);
     if (monitor) {
-      const archived = monitor.role === 'sender' && monitor.isRecording ? monitor.exportReport() : null;
+      const report = monitor.isRecording ? monitor.exportReport() : null;
+      const archived = report && monitor.role === 'sender' ? report : null;
       const closedAt = archived ? this.timeline.clock() : null;
+      if (report) void archiveDiagnosticReport(report, cause);
       this.encoderProbes.delete(monitor.connectionId);
       monitor.stop();
       this.monitors.delete(key);
