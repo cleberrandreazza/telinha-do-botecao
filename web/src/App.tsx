@@ -3177,7 +3177,6 @@ export default function App() {
           hideDiscordActivity={hideDiscord}
           discordConnected={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
-          onExportLogs={exportDiagnosticLogs}
           onHideDiscordActivity={(hidden) => {
             setHideDiscordActivity(hidden);
             setHideDiscord(hidden);
@@ -3224,6 +3223,7 @@ export default function App() {
           onSave={handleProfileSettingsSave}
           showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
+          onExportLogs={exportDiagnosticLogs}
         />
       )}
       {showDesktopPicker && (
