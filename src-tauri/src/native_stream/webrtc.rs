@@ -4536,8 +4536,10 @@ fn encode_frames(
                         continue;
                     }
                     RecoveryStep::GiveUp => {
+                        // modo-compativel: o app passa a usar a captura do navegador (VP9),
+                        // como já faz quando o encoder não abre no começo.
                         return Err(format!(
-                            "o encoder de vídeo falhou várias vezes seguidas ({err}). Outro programa pode estar usando o encoder da placa de vídeo (OBS, Discord, gravação do jogo)"
+                            "modo-compativel: o encoder de vídeo da placa falhou várias vezes seguidas ({err}). Outro programa pode estar usando o encoder (OBS, Discord, gravação do jogo)"
                         ));
                     }
                 }

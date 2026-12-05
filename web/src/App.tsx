@@ -2771,9 +2771,11 @@ export default function App() {
         if (code) {
           saveRoomSession({ code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
         }
+        const compatible = Boolean(failure) && isCompatibleFallback(failure);
+        if (compatible) nativeUnavailableRef.current = true;
         setStreamerNotice(
           failure
-            ? `Sua live caiu: ${failure.replace(/^modo-compativel:\s*/i, '')}. Compartilhe de novo para voltar.`
+            ? `Sua live caiu: ${failure.replace(/^modo-compativel:\s*/i, '')}. ${compatible ? 'Compartilhe de novo para usar a captura do navegador.' : 'Compartilhe de novo para voltar.'}`
             : 'A janela compartilhada fechou e a transmissão parou.',
         );
       }));
