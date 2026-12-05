@@ -211,7 +211,7 @@ export class PartySwarm {
     const session = this.session;
     if (!session) return;
     for (const link of this.links.values()) {
-      if (!enabled) void archiveDiagnosticReport(this.diagnosticReport(session, link, 'coleta-desativada'), 'coleta-desativada', `active-party:${link.linkId}`);
+      if (!enabled) void archiveDiagnosticReport(this.diagnosticReport(session, link, 'coleta-desativada'), 'coleta-desativada', `active-party:${link.linkId}:${link.collectionStartedAt}`);
       this.resetLinkCounters(link);
     }
   }
