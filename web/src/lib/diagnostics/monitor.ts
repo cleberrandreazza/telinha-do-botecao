@@ -350,6 +350,8 @@ export class ConnectionMonitor {
       : timeline.filter((event) => event.connectionId === null || event.connectionId === this.connectionId);
     return buildReport({
       sessionId: this.sessionId,
+      transmissionId: this.transmissionId,
+      linkId: this.linkId,
       collectedFrom: this.recordingStartedAt ?? this.monitorStartedAt ?? this.constructedAt,
       sessionStartedAt: session?.sessionStartedAt ?? null,
       connectionCreatedAt: this.connectionCreatedAt,
