@@ -10,7 +10,7 @@
  */
 
 import { createWriteStream } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -826,6 +826,8 @@ async function shutdown(sessions, closeLoggers, crashPages = []) {
 }
 
 async function main() {
+  const runStartedAt = new Date();
+  const runId = runStartedAt.toISOString().replace(/[:.]/g, '-');
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log('Uso: node scripts/viewer-bot/relay-bot.mjs [--sala CODIGO]');
@@ -853,8 +855,23 @@ async function main() {
 
   const externalRoom = resolveRoomCode(args.sala);
   const profiles = externalRoom ? EXTERNAL_PROFILES : ISOLATED_PROFILES;
+  const summaryPath = join(reportsDir, 'relay-bot-summary.txt');
+  const runMode = externalRoom ? `external room ${externalRoom}` : 'isolated host+p2+p3';
 
   await mkdir(reportsDir, { recursive: true });
+  // Não deixa um FAIL antigo parecer o resultado desta execução.
+  await rm(summaryPath, { force: true });
+  await writeFile(
+    summaryPath,
+    [
+      'Status: RUNNING',
+      `Run ID: ${runId}`,
+      `Started (UTC): ${runStartedAt.toISOString()}`,
+      `Mode: ${runMode}`,
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
   for (const profile of profiles) {
     await writeFile(join(reportsDir, profile.log), '', 'utf8');
     const rustLog = RUST_PROCESS_LOG[profile.id];
@@ -879,10 +896,22 @@ async function main() {
     await shutdown(sessions, closeLoggers, crashPages);
   }
 
+  const finishedAt = new Date();
+  const summaryLines = [
+    `Status: ${failures.length > 0 ? 'FAIL' : 'PASS'}`,
+    `Run ID: ${runId}`,
+    `Started (UTC): ${runStartedAt.toISOString()}`,
+    `Finished (UTC): ${finishedAt.toISOString()}`,
+    `Duration (s): ${((finishedAt.getTime() - runStartedAt.getTime()) / 1000).toFixed(1)}`,
+    `Mode: ${runMode}`,
+    '',
+    ...(failures.length > 0 ? failures : ['Fase 3b validada com sucesso.']),
+  ];
+  await writeFile(summaryPath, summaryLines.join('\n') + '\n', 'utf8');
+
   if (failures.length > 0) {
     console.error('\n[relay-bot] Resumo das falhas:');
     for (const item of failures) console.error(`  - ${item}`);
-    await writeFile(join(reportsDir, 'relay-bot-summary.txt'), failures.join('\n'), 'utf8');
     process.exit(1);
   }
   console.log('[relay-bot] Fase 3b validada com sucesso.');
