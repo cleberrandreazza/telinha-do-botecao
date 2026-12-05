@@ -1,8 +1,20 @@
 import type { ClientMessage, StreamPreviewSnapshot } from './types';
 
-export const PREVIEW_WIDTH = 320;
-export const PREVIEW_HEIGHT = 180;
-export const PREVIEW_JPEG_QUALITY = 0.62;
+// Prévia vira o fundo do destaque das lives: 320×180 ficava borrada esticada na tela.
+export const PREVIEW_WIDTH = 854;
+export const PREVIEW_HEIGHT = 480;
+export const PREVIEW_JPEG_QUALITY = 0.75;
+/** Abaixo do teto do servidor (256 KB): passou disso, a prévia é descartada. */
+const PREVIEW_MAX_DATA_URL = 240 * 1024;
+
+/** JPEG da prévia; tela cheia de detalhe baixa a qualidade até caber no teto do servidor. */
+function previewDataUrl(canvas: HTMLCanvasElement): string | null {
+  for (const quality of [PREVIEW_JPEG_QUALITY, 0.6, 0.45, 0.32]) {
+    const url = canvas.toDataURL('image/jpeg', quality);
+    if (url.length <= PREVIEW_MAX_DATA_URL) return url;
+  }
+  return null;
+}
 export const PREVIEW_INTERVAL_MS = 30_000;
 export const PREVIEW_INITIAL_DELAY_MS = 1_000;
 
@@ -35,7 +47,7 @@ function previewFps(stream: MediaStream): number | null {
   return typeof fps === 'number' && Number.isFinite(fps) ? Math.round(fps) : null;
 }
 
-/** Um quadro 320×180 do `<video>` do palco (fallback do hover quando não há cache). */
+/** Um quadro 854×480 do `<video>` do palco (fallback do hover quando não há cache). */
 export function capturePreviewFrameFromVideo(
   peerId: string,
   video: HTMLVideoElement,
@@ -48,8 +60,8 @@ export function capturePreviewFrameFromVideo(
   if (!ctx) return null;
   try {
     ctx.drawImage(video, 0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
-    const dataUrl = canvas.toDataURL('image/jpeg', PREVIEW_JPEG_QUALITY);
-    if (dataUrl.length < 32) return null;
+    const dataUrl = previewDataUrl(canvas);
+    if (!dataUrl || dataUrl.length < 32) return null;
     return { peerId, dataUrl, width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT, fps: null };
   } catch {
     return null;
@@ -80,13 +92,13 @@ export function startLocalStreamPreview(
     if (shouldCapture && !shouldCapture()) return;
     if (!ctx || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
     ctx.drawImage(video, 0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
-    let dataUrl: string;
+    let dataUrl: string | null;
     try {
-      dataUrl = canvas.toDataURL('image/jpeg', PREVIEW_JPEG_QUALITY);
+      dataUrl = previewDataUrl(canvas);
     } catch {
       return;
     }
-    if (dataUrl.length < 32) return;
+    if (!dataUrl || dataUrl.length < 32) return;
     send({
       type: 'stream-preview',
       dataUrl,

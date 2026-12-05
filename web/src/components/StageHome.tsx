@@ -36,8 +36,8 @@ export default function StageHome({
           </span>
           <span className="min-w-0">
             <span className="block text-callout font-semibold text-on-surface">Lives</span>
-            <span className="mt-1 block text-label text-on-surface-variant">
-              Assista as lives da sala.
+            <span className="mt-1 line-clamp-2 block min-h-[2lh] text-label text-on-surface-variant">
+              Assista às transmissões de quem está na sala.
             </span>
             <span
               className={`mt-3 inline-block rounded-full px-3 py-1 text-caption font-semibold ${
@@ -61,8 +61,8 @@ export default function StageHome({
           </span>
           <span className="min-w-0">
             <span className="block text-callout font-semibold text-on-surface">Watch party</span>
-            <span className="mt-1 block text-label text-on-surface-variant">
-              Escolham um filme e assistam juntos, em sincronia. Qualquer um pausa.
+            <span className="mt-1 line-clamp-2 block min-h-[2lh] text-label text-on-surface-variant">
+              Escolham um filme e assistam juntos, em sincronia.
             </span>
             <span
               className={`mt-3 inline-block rounded-full px-3 py-1 text-caption font-semibold ${

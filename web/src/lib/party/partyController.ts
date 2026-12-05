@@ -573,7 +573,9 @@ export class PartyController {
     this.swarm.stop();
     this.revokeUrl();
     this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
-    await partyLocalStop();
+    // O motor local (torrent/gateway) fecha antes da próxima fonte. Se o fechamento falhar, a
+    // próxima segue mesmo assim: antes a sessão ficava presa em "baixando" (até no YouTube).
+    await partyLocalStop().catch(() => undefined);
     if (generation !== this.playbackGen) return;
     if (source.kind === 'youtube') {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: null });

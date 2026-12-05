@@ -172,11 +172,13 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           <Card>
             <p className="break-words text-body font-semibold text-on-surface">{partyEventTitle(party)}</p>
             <p className="mt-1 text-label text-on-surface-variant">
-              {searching
-                ? 'Procurando quem tem o arquivo…'
-                : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
+              {party.source.kind === 'youtube' || party.source.kind === 'url'
+                ? 'Entrando na sala…'
+                : searching
+                    ? 'Procurando quem tem o arquivo…'
+                    : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
             </p>
-            <ProgressBar value={media.progress} />
+            {party.source.kind === 'file' && <ProgressBar value={media.progress} />}
             <div className="mt-4 flex justify-center">
               <Button variant="ghost" onClick={leaveSession}>Sair</Button>
             </div>

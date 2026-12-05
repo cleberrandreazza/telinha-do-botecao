@@ -937,7 +937,7 @@ export default function RoomParticipantsSidebar({
                 return (
                   <div key={channel.id} className="flex flex-col">
                     <div
-                      className={`flex w-full items-center gap-1 rounded-md px-2 py-1 text-label ${
+                      className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-label transition-colors duration-quick ease-out ${
                         joined ? 'bg-overlay/10 text-on-surface' : 'text-on-surface-variant hover:bg-overlay/[0.04]'
                       }`}
                     >

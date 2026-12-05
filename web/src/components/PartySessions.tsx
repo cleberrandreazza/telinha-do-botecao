@@ -9,6 +9,7 @@ import type { PartyState } from '../lib/party/partyTypes';
 import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
+import ScrollRail from './ui/ScrollRail';
 
 export function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
   const videoId = party.source.kind === 'youtube' ? party.source.videoId : undefined;
@@ -115,7 +116,15 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, enter
           <p className="mt-1 text-label text-on-surface-variant">Use “Criar nova sessão” no topo; quem estiver na sala pode entrar junto.</p>
         </div>
       ) : others.length > 0 && (
-        <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
+        <ScrollRail
+          label="Outras sessões"
+          count={others.length}
+          className="-mx-6 -mb-4 mt-1 md:-mx-10"
+          trackClassName="scroll-px-6 gap-3 px-6 pb-7 pt-3 md:scroll-px-10 md:px-10"
+          arrowLeft="left-6 md:left-10"
+          arrowRight="right-6 md:right-10"
+          arrowTop="top-[45%]"
+        >
           {others.map((party) => {
             const portrait = party.source.kind !== 'youtube' && Boolean(party.poster);
             const blocked = partyBlockedHere(party.source, desktop);
@@ -125,8 +134,8 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, enter
                 type="button"
                 aria-disabled={blocked || undefined}
                 onClick={() => { if (!blocked) onJoin(party.partyId); }}
-                title={blocked ? `${partyEventTitle(party)} — ${DESKTOP_ONLY_PARTY_MESSAGE}` : partyEventTitle(party)}
-                className={`relative block w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-transform duration-quick ${blocked ? 'cursor-not-allowed' : 'hover:scale-[1.04]'} ${portrait ? 'aspect-[2/3]' : 'aspect-video'}`}
+                aria-label={blocked ? `${partyEventTitle(party)} — ${DESKTOP_ONLY_PARTY_MESSAGE}` : partyEventTitle(party)}
+                className={`relative block w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-[transform,box-shadow] duration-300 ease-out ${blocked ? 'cursor-not-allowed' : 'hover:-translate-y-1 hover:shadow-float focus-visible:-translate-y-1'} ${portrait ? 'aspect-[2/3]' : 'aspect-video'}`}
               >
                 <PartyThumb
                   key={`${party.partyId}:card`}
@@ -147,7 +156,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, enter
             </li>
             );
           })}
-        </ul>
+        </ScrollRail>
       )}
     </div>
   );

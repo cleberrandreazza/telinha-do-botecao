@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { imageFileToPoster } from '../lib/party/partyPoster';
 import type { PartyStartOptions } from '../lib/party/partyTypes';
 import Button from './ui/Button';
@@ -28,7 +29,8 @@ const KIND_LABEL: Record<PendingSessionStart['kind'], string> = {
 export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pending: PendingSessionStart; onCancel: () => void; onConfirm: () => void }) {
   const [name, setName] = useState('');
   const [poster, setPoster] = useState('');
-  const [voiceChannel, setVoiceChannel] = useState(true);
+  // Desligado por padrão: canal de voz só quando a pessoa pede (ou escolhe "Só o canal").
+  const [voiceChannel, setVoiceChannel] = useState(false);
   const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const thumbRef = useRef<HTMLInputElement>(null);
   const cover = poster || pending.art;
@@ -113,17 +115,21 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
               }}
             />
           </div>
-          <label className="flex items-center gap-2 text-body text-on-surface">
-            <input
-              type="checkbox"
-              checked={voiceChannel || audience === 'channel'}
-              onChange={(event) => {
-                setVoiceChannel(event.target.checked);
-                if (!event.target.checked) setAudience('room');
-              }}
-              className="h-4 w-4"
-            />
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-body text-on-surface">
             Criar canal de voz para a sessão
+            <button
+              type="button"
+              role="switch"
+              aria-checked={voiceChannel || audience === 'channel'}
+              onClick={() => {
+                const next = !(voiceChannel || audience === 'channel');
+                setVoiceChannel(next);
+                if (!next) setAudience('room');
+              }}
+              className={switchTrackClass(voiceChannel || audience === 'channel')}
+            >
+              <span className={switchKnobClass(voiceChannel || audience === 'channel')} />
+            </button>
           </label>
           <fieldset className="grid grid-cols-2 gap-2">
             <legend className="sr-only">Quem vê a sessão</legend>

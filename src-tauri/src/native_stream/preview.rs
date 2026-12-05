@@ -1,4 +1,4 @@
-//! Thumbnails JPEG (320×180) para `stream-preview` no WebSocket da sala e evento Tauri.
+//! Thumbnails JPEG (854×480) para `stream-preview` no WebSocket da sala e evento Tauri.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -14,11 +14,15 @@ use serde_json::{json, Value};
 
 use super::STOP;
 
-const PREVIEW_W: u32 = 320;
-const PREVIEW_H: u32 = 180;
+// 854×480: a prévia vira o fundo do destaque das lives (≈1300 px de largura); com 320×180 ela
+// ficava borrada. A cada 30 s, cerca de 50 KB: cabe folgado no teto de 256 KB do servidor.
+const PREVIEW_W: u32 = 854;
+const PREVIEW_H: u32 = 480;
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(30);
 const PREVIEW_INITIAL_DELAY: Duration = Duration::from_secs(1);
-const JPEG_QUALITY: u8 = 45;
+const JPEG_QUALITY: u8 = 72;
+/// Abaixo do teto do servidor (STREAM_PREVIEW_MAX_BYTES = 256 KB), com folga.
+const PREVIEW_MAX_DATA_URL: usize = 240 * 1024;
 /// Intervalo mínimo entre amostras do quadro capturado para o preview. O preview só sai a
 /// cada `PREVIEW_INTERVAL`; copiar o quadro inteiro a cada chegada da captura custa CPU/GPU à toa.
 const PREVIEW_SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
@@ -134,7 +138,7 @@ struct PreviewRuntime {
 }
 
 struct PreviewFrameJob {
-    /// Gera também o JPEG da sala (320×180). Falso quando o quadro só serve à prévia ao vivo.
+    /// Gera também o JPEG da sala (854×480). Falso quando o quadro só serve à prévia ao vivo.
     room: bool,
     live: bool,
     raw: Vec<u8>,
@@ -437,12 +441,22 @@ fn jpeg_data_url(image: RgbaImage) -> Option<String> {
         image::imageops::FilterType::Triangle,
     );
     let rgb = image::DynamicImage::ImageRgba8(thumb).into_rgb8();
-    let mut bytes = Vec::new();
-    JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
-        .encode(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
-        .ok()?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Some(format!("data:image/jpeg;base64,{encoded}"))
+    // Tela cheia de detalhe pode passar do teto do servidor (256 KB, que descarta a prévia):
+    // baixa a qualidade até caber.
+    let mut last = None;
+    for quality in [JPEG_QUALITY, 58, 44, 32] {
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, quality)
+            .encode(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+            .ok()?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let url = format!("data:image/jpeg;base64,{encoded}");
+        if url.len() <= PREVIEW_MAX_DATA_URL {
+            return Some(url);
+        }
+        last = Some(url);
+    }
+    last.filter(|url| url.len() <= PREVIEW_MAX_DATA_URL)
 }
 
 fn sample_due(last_sample: Option<Instant>, burst_requested: bool, now: Instant) -> bool {
