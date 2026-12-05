@@ -1043,7 +1043,8 @@ export class WebRTCManager {
         monitor.startRecording();
       } else {
         if (monitor.isRecording) {
-          void archiveDiagnosticReport(monitor.exportReport(), 'coleta-desativada');
+          const report = monitor.exportReport();
+          void archiveDiagnosticReport(report, 'coleta-desativada', `active:${report.sessionId}:${report.connectionId}`);
         }
         monitor.stopRecording();
       }
@@ -2635,7 +2636,7 @@ export class WebRTCManager {
       const report = monitor.isRecording ? monitor.exportReport() : null;
       const archived = report && monitor.role === 'sender' ? report : null;
       const closedAt = archived ? this.timeline.clock() : null;
-      if (report) void archiveDiagnosticReport(report, cause);
+      if (report) void archiveDiagnosticReport(report, cause, `active:${report.sessionId}:${report.connectionId}`);
       this.encoderProbes.delete(monitor.connectionId);
       monitor.stop();
       this.monitors.delete(key);
