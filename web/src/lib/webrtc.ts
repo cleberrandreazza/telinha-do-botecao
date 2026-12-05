@@ -1036,19 +1036,21 @@ export class WebRTCManager {
 
   /** A coleta é controlada pelas Configurações, nunca pela montagem do painel. */
   private applyDiagnosticsRecording(recording: boolean) {
-    this.timeline.setRecording(recording);
-    if (recording) this.timeline.setViewerCountSilently(this.activeViewerCount());
-    for (const monitor of this.monitors.values()) {
-      if (recording) {
-        monitor.startRecording();
-      } else {
-        if (monitor.isRecording) {
-          const report = monitor.exportReport();
-          void archiveDiagnosticReport(report, 'coleta-desativada', `active:${report.sessionId}:${report.connectionId}`);
-        }
-        monitor.stopRecording();
-      }
+    if (recording) {
+      this.timeline.setRecording(true);
+      this.timeline.setViewerCountSilently(this.activeViewerCount());
+      for (const monitor of this.monitors.values()) monitor.startRecording();
+      return;
     }
+    // Arquiva antes de limpar a linha do tempo para preservar os eventos da sessão.
+    for (const monitor of this.monitors.values()) {
+      if (monitor.isRecording) {
+        const report = monitor.exportReport();
+        void archiveDiagnosticReport(report, 'coleta-desativada', `active:${report.sessionId}:${report.connectionId}`);
+      }
+      monitor.stopRecording();
+    }
+    this.timeline.setRecording(false);
   }
 
   /** Relatórios das conexões que ainda estão abertas neste dispositivo. */
