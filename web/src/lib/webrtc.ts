@@ -1184,7 +1184,7 @@ export class WebRTCManager {
           break;
         }
         if (this.nativeHost) break;
-        await this.handleAnswer(msg.from, msg.sdp);
+        await this.handleAnswer(msg.from, msg.sdp, msg.linkId);
         break;
       case 'ice-candidate':
         // O swarm da watch party tem a própria conexão (lib/party/partySwarm.ts).
