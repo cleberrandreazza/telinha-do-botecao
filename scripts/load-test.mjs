@@ -338,6 +338,37 @@ function selfCheck() {
   const web = plan.hops.find((hop) => hop.peerId === 'web');
   if (!web || web.parentId !== 'host') problems.push('Web deveria continuar direto no host');
   if (plan.hostDesktopStreams !== 1) problems.push('o host deveria enviar 1 fluxo desktop');
+  const samePlanCopy = { ...plan, hops: plan.hops.map((hop) => ({ ...hop })) };
+  if (new Set([planSignature(plan), planSignature(samePlanCopy)]).size !== 1) {
+    problems.push('broadcasts idênticos de relay-plan deveriam ser deduplicáveis');
+  }
+  const beforeTopology = {
+    from: 'host',
+    primaryRelayId: 'relay-antigo',
+    secondaryRelayId: 'relay-estavel',
+    hops: [
+      { peerId: 'relay-antigo', parentId: 'host', hop: 1 },
+      { peerId: 'relay-estavel', parentId: 'host', hop: 1 },
+      { peerId: 'folha', parentId: 'relay-antigo', hop: 2 },
+    ],
+  };
+  const afterTopology = {
+    from: 'host',
+    primaryRelayId: 'relay-novo',
+    secondaryRelayId: 'relay-estavel',
+    hops: [
+      { peerId: 'relay-novo', parentId: 'host', hop: 1 },
+      { peerId: 'relay-estavel', parentId: 'host', hop: 1 },
+      { peerId: 'folha', parentId: 'relay-novo', hop: 2 },
+    ],
+  };
+  const topologyDiff = compareTopologies(beforeTopology, afterTopology);
+  if (!topologyDiff?.removedRelays.includes('relay-antigo')) {
+    problems.push('a comparação não detectou o relay antigo removido');
+  }
+  if (!topologyDiff?.addedRelays.includes('relay-novo')) {
+    problems.push('a comparação não detectou o relay novo adicionado');
+  }
   if (problems.length) {
     console.error(problems.join('\n'));
     process.exit(1);
@@ -400,8 +431,13 @@ async function main() {
     healPlan: null,
     lastHostPlan: null,
     hostPlanBeforeDrop: null,
+    hostPlanAfterDrop: null,
     hostPlanCount: 0,
     hostPlansAfterDrop: 0,
+    hostPlanObservations: 0,
+    hostPlanObservationsAfterDrop: 0,
+    hostPlanSignatures: new Set(),
+    hostPlanSignaturesAfterDrop: new Set(),
     hostId: null,
     hostIdSource: null,
     sharerId: null,
@@ -502,6 +538,45 @@ async function main() {
     return (plan.hops || []).some((hop) => removed.has(hop.peerId) || removed.has(hop.parentId));
   }
 
+  function topologySnapshot(plan) {
+    if (!plan) return null;
+    const relayIds = new Set([plan.primaryRelayId, plan.secondaryRelayId].filter(Boolean));
+    const edges = new Set();
+    const childrenByParent = new Map();
+    for (const hop of plan.hops || []) {
+      edges.add(`${hop.parentId} -> ${hop.peerId}`);
+      childrenByParent.set(hop.parentId, (childrenByParent.get(hop.parentId) || 0) + 1);
+    }
+    for (const [parentId, childCount] of childrenByParent) {
+      if (childCount > 0 && parentId !== plan.from) relayIds.add(parentId);
+    }
+    return {
+      primaryRelayId: plan.primaryRelayId,
+      secondaryRelayId: plan.secondaryRelayId,
+      relayIds: [...relayIds].sort(),
+      edges: [...edges].sort(),
+      hopCount: (plan.hops || []).length,
+    };
+  }
+
+  function compareTopologies(beforePlan, afterPlan) {
+    const before = topologySnapshot(beforePlan);
+    const after = topologySnapshot(afterPlan);
+    if (!before || !after) return null;
+    const beforeRelays = new Set(before.relayIds);
+    const afterRelays = new Set(after.relayIds);
+    const beforeEdges = new Set(before.edges);
+    const afterEdges = new Set(after.edges);
+    return {
+      before,
+      after,
+      removedRelays: before.relayIds.filter((id) => !afterRelays.has(id)),
+      addedRelays: after.relayIds.filter((id) => !beforeRelays.has(id)),
+      removedEdges: before.edges.filter((edge) => !afterEdges.has(edge)),
+      addedEdges: after.edges.filter((edge) => !beforeEdges.has(edge)),
+    };
+  }
+
   function recordHostPlan(msg) {
     if (!msg.from || isBotPeer(msg.from)) return;
     stats.planPublisherIds.add(msg.from);
@@ -514,16 +589,27 @@ async function main() {
     }
 
     const plan = readHostPlan(msg);
-    stats.hostPlanCount += 1;
+    const signature = planSignature(plan);
+    stats.hostPlanObservations += 1;
     stats.lastHostPlan = plan;
+    if (!stats.hostPlanSignatures.has(signature)) {
+      stats.hostPlanSignatures.add(signature);
+      stats.hostPlanCount = stats.hostPlanSignatures.size;
+    }
 
     if (!stats.dropAt) {
       stats.hostPlanBeforeDrop = plan;
       return;
     }
 
-    stats.hostPlansAfterDrop += 1;
-    const changed = planSignature(plan) !== planSignature(stats.hostPlanBeforeDrop);
+    stats.hostPlanObservationsAfterDrop += 1;
+    if (!stats.hostPlanSignaturesAfterDrop.has(signature)) {
+      stats.hostPlanSignaturesAfterDrop.add(signature);
+      stats.hostPlansAfterDrop = stats.hostPlanSignaturesAfterDrop.size;
+    }
+    stats.hostPlanAfterDrop = plan;
+
+    const changed = signature !== planSignature(stats.hostPlanBeforeDrop);
     const stillReferencesDropped = planReferencesPeers(plan, stats.dropped);
     if (changed && !stillReferencesDropped && stats.healedAt === null) {
       stats.healedAt = performance.now();
@@ -844,7 +930,10 @@ async function main() {
     if (stats.otherPlanPublishers.size) {
       lines.push(`  Outros publicadores observados: ${[...stats.otherPlanPublishers].join(', ')}`);
     }
-    lines.push(`  Planos publicados pelo host observados: ${stats.hostPlanCount}`);
+    lines.push(`  Cópias de relay-plan recebidas (broadcast para os bots): ${stats.hostPlanObservations}`);
+    lines.push(`  Cópias recebidas após a falha: ${stats.hostPlanObservationsAfterDrop}`);
+    lines.push(`  Configurações/topologias distintas observadas: ${stats.hostPlanCount}`);
+    lines.push(`  Topologias distintas observadas após a falha: ${stats.hostPlansAfterDrop}`);
     if (stats.lastHostPlan) {
       lines.push(`  Último streamId: ${stats.lastHostPlan.streamId ?? 'n/d'}`);
       lines.push(`  Relay primário publicado: ${stats.lastHostPlan.primaryRelayId || 'nenhum'}`);
@@ -852,6 +941,30 @@ async function main() {
       lines.push(`  Hops recebidos do host: ${stats.lastHostPlan.hops.length}`);
     } else {
       lines.push('  Nenhum relay-plan do transmissor foi observado.');
+    }
+    if (stats.hostPlanBeforeDrop) {
+      const before = topologySnapshot(stats.hostPlanBeforeDrop);
+      lines.push('');
+      lines.push('Topologia publicada pelo host antes da falha');
+      lines.push(`  Primário: ${before.primaryRelayId || 'nenhum'}`);
+      lines.push(`  Secundário: ${before.secondaryRelayId || 'nenhum'}`);
+      lines.push(`  Nós relay: ${before.relayIds.join(', ') || 'nenhum'}`);
+      lines.push(`  Hops/arestas: ${before.hopCount}`);
+    }
+    if (stats.healPlan) {
+      const diff = compareTopologies(stats.hostPlanBeforeDrop, stats.healPlan);
+      if (diff) {
+        lines.push('');
+        lines.push('Topologia publicada pelo host após a recuperação');
+        lines.push(`  Primário: ${diff.after.primaryRelayId || 'nenhum'}`);
+        lines.push(`  Secundário: ${diff.after.secondaryRelayId || 'nenhum'}`);
+        lines.push(`  Nós relay: ${diff.after.relayIds.join(', ') || 'nenhum'}`);
+        lines.push(`  Hops/arestas: ${diff.after.hopCount}`);
+        lines.push(`  Relays removidos: ${diff.removedRelays.join(', ') || 'nenhum'}`);
+        lines.push(`  Relays adicionados: ${diff.addedRelays.join(', ') || 'nenhum'}`);
+        lines.push(`  Rotas removidas: ${diff.removedEdges.join('; ') || 'nenhuma'}`);
+        lines.push(`  Rotas adicionadas: ${diff.addedEdges.join('; ') || 'nenhuma'}`);
+      }
     }
     lines.push('');
     lines.push(`Árvore simulada local UCB1 + Kalman (${args.gaming ? 'jogo' : 'cinema'}) — NÃO é confirmação da topologia real`);
