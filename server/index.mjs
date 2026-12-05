@@ -183,7 +183,7 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, discordFollowUserId: string|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, transmissionId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordVoiceChannelId: string|null, discordFollowUserId: string|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
  * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
  */
@@ -579,6 +579,7 @@ wss.on('connection', (ws) => {
     clientType: 'web',
     encoder: false,
     encoderHostId: null,
+    transmissionId: null,
     lastSeen: Date.now(),
     lastChatAt: 0,
     discordUserId: null,
@@ -852,6 +853,7 @@ wss.on('connection', (ws) => {
       case 'start-sharing': {
         if (!peer.roomCode) return;
         peer.isSharing = true;
+        peer.transmissionId = randomBytes(16).toString('hex');
         peer.streamAudience = msg.audience === 'channel' ? 'channel' : 'room';
         const room = rooms.get(peer.roomCode);
         if (!room) break;
@@ -864,9 +866,10 @@ wss.on('connection', (ws) => {
         if (host) {
           peer.encoderHostId = host.id;
           host.isSharing = true;
-          broadcast(room, { type: 'sharing-started', peerId: host.id, nickname: host.nickname, audience: host.streamAudience === 'channel' ? 'channel' : 'room' }, peer.id);
+          host.transmissionId = peer.transmissionId;
+          broadcast(room, { type: 'sharing-started', peerId: host.id, nickname: host.nickname, audience: host.streamAudience === 'channel' ? 'channel' : 'room', transmissionId: peer.transmissionId }, peer.id);
         } else {
-          broadcast(room, { type: 'sharing-started', peerId: peer.id, nickname: peer.nickname, audience: peer.streamAudience === 'channel' ? 'channel' : 'room' }, peer.id);
+          broadcast(room, { type: 'sharing-started', peerId: peer.id, nickname: peer.nickname, audience: peer.streamAudience === 'channel' ? 'channel' : 'room', transmissionId: peer.transmissionId }, peer.id);
         }
         console.log(`[share] ${peer.nickname} começou a compartilhar em ${peer.roomCode}`);
         break;
@@ -879,12 +882,15 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         if (!room) break;
         const host = peer.encoder && peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
+        const stoppedTransmissionId = host?.transmissionId ?? peer.transmissionId ?? undefined;
         if (host) host.streamAudience = 'room';
+        peer.transmissionId = null;
         if (host) {
           host.isSharing = false;
-          broadcast(room, { type: 'sharing-stopped', peerId: host.id }, peer.id);
+          host.transmissionId = null;
+          broadcast(room, { type: 'sharing-stopped', peerId: host.id, transmissionId: stoppedTransmissionId }, peer.id);
         } else {
-          broadcast(room, { type: 'sharing-stopped', peerId: peer.id }, peer.id);
+          broadcast(room, { type: 'sharing-stopped', peerId: peer.id, transmissionId: stoppedTransmissionId }, peer.id);
         }
         const stoppedId = host?.id ?? peer.id;
         clearStreamPreview(room, stoppedId);
@@ -996,6 +1002,8 @@ wss.on('connection', (ws) => {
         if (msg.candidate) relay.candidate = msg.candidate;
         const linkId = typeof msg.linkId === 'string' ? msg.linkId.slice(0, 128) : '';
         if (linkId) relay.linkId = linkId;
+        const transmissionId = typeof msg.transmissionId === 'string' ? msg.transmissionId.slice(0, 128) : '';
+        if (transmissionId) relay.transmissionId = transmissionId;
         // Papel da conexão: 'sender' ou 'receiver' valem; qualquer outro valor
         // é descartado e o cliente cai no fallback (aplicar em todas as
         // conexões daquele peer, sem derrubar nenhuma).
@@ -1261,7 +1269,14 @@ wss.on('connection', (ws) => {
         peer.watchingSharerId = sharer.id;
         broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
         const dest = encoderFor(room.peers, sharer.id) || sharer;
-        send(dest.ws, { type: 'stream-requested', from: peer.id, nickname: peer.nickname });
+        const linkId = randomBytes(16).toString('hex');
+        send(dest.ws, {
+          type: 'stream-requested',
+          from: peer.id,
+          nickname: peer.nickname,
+          transmissionId: sharer.transmissionId ?? dest.transmissionId ?? undefined,
+          linkId,
+        });
         break;
       }
 
