@@ -316,7 +316,7 @@ export class PartySwarm {
         void archiveDiagnosticReport(
           this.diagnosticReport(session, link, 'checkpoint'),
           'checkpoint',
-          `active-party:${link.linkId}`,
+          `active-party:${link.linkId}:${link.collectionStartedAt}`,
         );
       }
     }
@@ -468,7 +468,7 @@ export class PartySwarm {
     this.links.delete(peerId);
     const session = this.session;
     if (session) {
-      if (isDiagnosticsRecording()) void archiveDiagnosticReport(this.diagnosticReport(session, link, reason), reason, `active-party:${link.linkId}`);
+      if (isDiagnosticsRecording()) void archiveDiagnosticReport(this.diagnosticReport(session, link, reason), reason, `active-party:${link.linkId}:${link.collectionStartedAt}`);
       for (const index of link.inflight) session.inflightAll.delete(index);
       for (let i = 0; i < session.count; i += 1) {
         if (link.remote.has(i) && session.availability[i] > 0) session.availability[i] -= 1;
