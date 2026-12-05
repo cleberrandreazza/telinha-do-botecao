@@ -397,8 +397,8 @@ export default function RoomMeetDock({
       </div>
       )}
 
-      {/* ── Linha do usuário ── */}
-      <div className="flex items-center h-14 px-3 border-t border-line-soft">
+      {/* ── Linha do usuário ── (o divisor só existe com algo acima; sozinha, ficava colado na borda do cartão) */}
+      <div className={`flex items-center h-14 px-3 ${showConnection || inVoiceChannel || isSharing ? 'border-t border-line-soft' : ''}`}>
         <div className="flex w-full items-center justify-around gap-0.5">
         {onToggleMic && (
           <VoiceSplitButton kind="input" tone={micMuted && !pttEnabled ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
