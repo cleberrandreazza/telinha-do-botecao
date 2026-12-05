@@ -6453,7 +6453,7 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         state
             .originate(&mut viewers, "p2", Instant::now())
             .expect("offer");
-        let FromRtc::Offer { peer, sdp } = rx.try_recv().expect("offer no canal") else {
+        let FromRtc::Offer { peer, sdp, .. } = rx.try_recv().expect("offer no canal") else {
             panic!("a primeira mensagem é a offer");
         };
         assert_eq!(peer, "p2");
