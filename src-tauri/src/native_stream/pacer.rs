@@ -21,10 +21,9 @@ pub struct FramePacer {
 impl FramePacer {
     /// `true` se o quadro que chegou agora deve seguir para o encode.
     pub fn admit(&mut self, now: Instant, fps: u32) -> bool {
-        if fps >= 60 {
-            self.next_due = None;
-            return true;
-        }
+        // 60 também passa pelo prazo: em monitor de 75/120/144 Hz o WGC entrega um quadro por
+        // v-sync e, sem teto, o encode saía a 75-130 FPS (bitrate acima do alvo, PLI em rajada).
+        // A 60 Hz o prazo fixo com a folga do jitter deixa passar todos os quadros.
         let period = Duration::from_micros(1_000_000 / u64::from(fps.max(1)));
         let Some(due) = self.next_due else {
             self.next_due = Some(now + period);
@@ -62,6 +61,30 @@ mod tests {
     #[test]
     fn sixty_passes_everything() {
         assert_eq!(accepted(60, 60, 10), 600);
+    }
+
+    #[test]
+    fn sixty_is_a_ceiling_on_faster_displays() {
+        for hz in [75u32, 120, 144, 165] {
+            let got = f64::from(accepted(hz, 60, 10)) / 10.0;
+            assert!((got - 60.0).abs() <= 1.0, "{hz} Hz -> {got} FPS");
+        }
+    }
+
+    #[test]
+    fn sixty_hz_with_vsync_jitter_keeps_every_frame() {
+        let start = Instant::now();
+        let mut pacer = FramePacer::default();
+        let mut count = 0;
+        for i in 0..600u32 {
+            // ±2 ms em volta do v-sync de 16,67 ms.
+            let jitter = if i % 2 == 0 { 2_000i64 } else { -2_000 };
+            let at = start + Duration::from_micros((u64::from(i) * 16_667).saturating_add_signed(jitter + 2_000));
+            if pacer.admit(at, 60) {
+                count += 1;
+            }
+        }
+        assert_eq!(count, 600);
     }
 
     #[test]
