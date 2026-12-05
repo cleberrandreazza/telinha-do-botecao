@@ -18,6 +18,10 @@ import { performance } from 'node:perf_hooks';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(root, 'server', 'package.json'));
 const { WebSocket } = require('ws');
+const APP_PACKAGE = require('../package.json');
+const DEFAULT_CLIENT_VERSION = typeof APP_PACKAGE.version === 'string'
+  ? APP_PACKAGE.version.trim()
+  : '0.0.0';
 
 const MAX_PEERS = 50;
 const DEFAULT_PEERS = 20;
@@ -36,6 +40,7 @@ function parseArgs(argv) {
     seconds: 30,
     chaosAt: 15,
     password: '',
+    clientVersion: String(process.env.TELINHA_TEST_CLIENT_VERSION || DEFAULT_CLIENT_VERSION || '0.0.0'),
     gaming: false,
     selfCheck: false,
     help: false,
@@ -49,6 +54,7 @@ function parseArgs(argv) {
     else if (arg === '--seconds') { args.seconds = Number(next); i += 1; }
     else if (arg === '--chaos-at') { args.chaosAt = Number(next); i += 1; }
     else if (arg === '--password') { args.password = String(next || ''); i += 1; }
+    else if (arg === '--client-version') { args.clientVersion = String(next || ''); i += 1; }
     else if (arg === '--gaming') args.gaming = true;
     else if (arg === '--self-check') args.selfCheck = true;
     else if (arg === '--help' || arg === '-h') args.help = true;
@@ -61,7 +67,8 @@ function usage() {
   return [
     'Uso: node scripts/load-test.mjs --room <CODIGO> [--peers 20] [--url ws://localhost:4000] [--seconds 30]',
     '  --peers      espectadores simulados (padrão 20, máximo 50)',
-    '  --chaos-at   segundo em que dois relays caem (padrão 15)',
+    '  --chaos-at   segundo em que relays indicados pelo host são derrubados (padrão 15)',
+    '  --client-version versão dos bots desktop (padrão: package.json do app)',
     '  --gaming     ranking UCB no modo jogo (RTT). Sem a flag, usa cinema (jitter)',
     '  --self-check confere o ranking sem abrir WebSocket',
   ].join('\n');
@@ -385,12 +392,25 @@ async function main() {
     probeBytes: 0,
     dropped: [],
     dropAt: null,
+    chaosSkipReason: null,
+    chaosTargetIds: [],
     peerLeftAt: null,
+    peerLeftObservers: new Map(),
     healedAt: null,
     healPlan: null,
     lastHostPlan: null,
+    hostPlanBeforeDrop: null,
+    hostPlanCount: 0,
+    hostPlansAfterDrop: 0,
     hostId: null,
+    hostIdSource: null,
     sharerId: null,
+    planPublisherIds: new Set(),
+    otherPlanPublishers: new Set(),
+    streamRequests: 0,
+    streamAccepted: 0,
+    streamWebLimited: 0,
+    updateRequired: 0,
   };
   let stopped = false;
   const bots = [];
@@ -408,10 +428,101 @@ async function main() {
     else stats.errors.overflow = (stats.errors.overflow || 0) + 1;
   };
 
+  function isBotPeer(peerId) {
+    return Boolean(peerId) && bots.some((bot) => bot.peerId === peerId);
+  }
+
+  function identifyHost(peerId, source) {
+    if (!peerId || isBotPeer(peerId)) return;
+    if (!stats.hostId) {
+      stats.hostId = peerId;
+      stats.hostIdSource = source;
+      return;
+    }
+    if (stats.hostId === peerId && source !== 'publicador do relay-plan (inferido)') {
+      stats.hostIdSource = source;
+    }
+  }
+
   function rememberHost(peer) {
-    if (!peer || bots.some((bot) => bot.peerId === peer.id)) return;
-    if (peer.isSharing) stats.sharerId = peer.id;
-    if (!stats.hostId) stats.hostId = peer.isSharing ? peer.id : stats.hostId;
+    if (!peer?.id || isBotPeer(peer.id)) return;
+    if (peer.isSharing === true) {
+      stats.sharerId = peer.id;
+      identifyHost(peer.id, 'peer isSharing recebido em room-joined');
+    }
+  }
+
+  function readHostPlan(msg) {
+    const hops = Array.isArray(msg.hops)
+      ? msg.hops
+        .filter((hop) => hop && typeof hop.peerId === 'string' && typeof hop.parentId === 'string')
+        .map((hop) => ({
+          peerId: hop.peerId,
+          parentId: hop.parentId,
+          hop: Number.isFinite(hop.hop) ? hop.hop : null,
+        }))
+      : [];
+    return {
+      from: msg.from,
+      streamId: Number.isFinite(msg.streamId) ? msg.streamId : null,
+      primaryRelayId: typeof msg.primaryRelayId === 'string' ? msg.primaryRelayId : null,
+      secondaryRelayId: typeof msg.secondaryRelayId === 'string' ? msg.secondaryRelayId : null,
+      splitEvenOdd: msg.splitEvenOdd === true,
+      canLocalNodeRelay: msg.canLocalNodeRelay === true,
+      hops,
+      at: performance.now(),
+    };
+  }
+
+  function planSignature(plan) {
+    if (!plan) return '';
+    const hops = [...(plan.hops || [])]
+      .map((hop) => ({ peerId: hop.peerId, parentId: hop.parentId, hop: hop.hop }))
+      .sort((a, b) => a.peerId.localeCompare(b.peerId) || a.parentId.localeCompare(b.parentId));
+    return JSON.stringify({
+      streamId: plan.streamId,
+      primaryRelayId: plan.primaryRelayId,
+      secondaryRelayId: plan.secondaryRelayId,
+      splitEvenOdd: plan.splitEvenOdd,
+      canLocalNodeRelay: plan.canLocalNodeRelay,
+      hops,
+    });
+  }
+
+  function planReferencesPeers(plan, peerIds) {
+    const removed = new Set(peerIds);
+    if (!plan) return false;
+    if (removed.has(plan.primaryRelayId) || removed.has(plan.secondaryRelayId)) return true;
+    return (plan.hops || []).some((hop) => removed.has(hop.peerId) || removed.has(hop.parentId));
+  }
+
+  function recordHostPlan(msg) {
+    if (!msg.from || isBotPeer(msg.from)) return;
+    stats.planPublisherIds.add(msg.from);
+
+    if (!stats.hostId) {
+      identifyHost(msg.from, 'publicador do primeiro relay-plan (inferido)');
+    } else if (stats.hostId !== msg.from) {
+      stats.otherPlanPublishers.add(msg.from);
+      return;
+    }
+
+    const plan = readHostPlan(msg);
+    stats.hostPlanCount += 1;
+    stats.lastHostPlan = plan;
+
+    if (!stats.dropAt) {
+      stats.hostPlanBeforeDrop = plan;
+      return;
+    }
+
+    stats.hostPlansAfterDrop += 1;
+    const changed = planSignature(plan) !== planSignature(stats.hostPlanBeforeDrop);
+    const stillReferencesDropped = planReferencesPeers(plan, stats.dropped);
+    if (changed && !stillReferencesDropped && stats.healedAt === null) {
+      stats.healedAt = performance.now();
+      stats.healPlan = plan;
+    }
   }
 
   function onSignaling(bot, msg) {
@@ -427,7 +538,26 @@ async function main() {
       return;
     }
     if (msg.type === 'error') {
+      if (msg.code === 'UPDATE_REQUIRED') stats.updateRequired += 1;
       noteError(`${bot.nickname}: ${msg.message || 'erro'}`);
+      return;
+    }
+    if (msg.type === 'stream-web-limit') {
+      if (!bot.webLimitCounted) {
+        bot.webLimitCounted = true;
+        stats.streamWebLimited += 1;
+      }
+      return;
+    }
+    if (msg.type === 'peer-updated' && msg.peer?.id === bot.peerId) {
+      if (
+        stats.sharerId
+        && msg.peer.watchingSharerId === stats.sharerId
+        && !bot.streamAccepted
+      ) {
+        bot.streamAccepted = true;
+        stats.streamAccepted += 1;
+      }
       return;
     }
     if (msg.type === 'peer-joined') {
@@ -435,44 +565,45 @@ async function main() {
       return;
     }
     if (msg.type === 'sharing-started') {
-      stats.sharerId = msg.peerId;
-      stats.hostId = msg.peerId;
-      requestStream(bot, msg.peerId);
+      if (!isBotPeer(msg.peerId)) {
+        stats.sharerId = msg.peerId;
+        identifyHost(msg.peerId, 'evento sharing-started');
+        requestStream(bot, msg.peerId);
+      }
       return;
     }
     if (msg.type === 'peer-left') {
-      if (stats.dropAt && stats.dropped.includes(msg.peerId) && stats.peerLeftAt === null) {
-        stats.peerLeftAt = performance.now();
+      if (stats.dropAt && stats.dropped.includes(msg.peerId)) {
+        if (stats.peerLeftAt === null) stats.peerLeftAt = performance.now();
+        if (!stats.peerLeftObservers.has(msg.peerId)) {
+          stats.peerLeftObservers.set(msg.peerId, new Set());
+        }
+        stats.peerLeftObservers.get(msg.peerId).add(bot.nickname);
       }
       return;
     }
     if (msg.type === 'relay-plan') {
-      const fromBot = bots.some((item) => item.peerId && item.peerId === msg.from);
-      if (!fromBot) {
-        stats.lastHostPlan = { ...msg, at: performance.now() };
-        if (!stats.hostId && msg.from) stats.hostId = msg.from;
-        if (stats.dropAt && stats.healedAt === null) {
-          const stillUsesDropped = stats.dropped.includes(msg.primaryRelayId) || stats.dropped.includes(msg.secondaryRelayId);
-          if (!stillUsesDropped) {
-            stats.healedAt = performance.now();
-            stats.healPlan = msg;
-          }
-        }
-      }
+      recordHostPlan(msg);
       return;
     }
-    if (msg.type === 'peer-telemetry' && bot.index === 0 && msg.from && !bots.some((item) => item.peerId === msg.from)) {
-      observe(engine, {
-        peerId: msg.from,
-        kind: msg.isDesktop ? 'remote-desktop' : 'remote-web',
-        isDesktop: msg.isDesktop === true,
-        uploadKbps: msg.uploadKbps,
-        rttMs: msg.rttMs,
-        jitterMs: msg.jitterMs,
-        loss: msg.loss,
-        cpuPercent: msg.cpuPercent,
-        activeChildren: msg.activeChildren || 0,
-      });
+    if (msg.type === 'peer-telemetry' && msg.from && !isBotPeer(msg.from)) {
+      if (msg.isCurrentlyBroadcasting === true) {
+        identifyHost(msg.from, 'telemetria isCurrentlyBroadcasting');
+        stats.sharerId = stats.hostId || stats.sharerId;
+      }
+      if (bot.index === 0) {
+        observe(engine, {
+          peerId: msg.from,
+          kind: msg.isDesktop ? 'remote-desktop' : 'remote-web',
+          isDesktop: msg.isDesktop === true,
+          uploadKbps: msg.uploadKbps,
+          rttMs: msg.rttMs,
+          jitterMs: msg.jitterMs,
+          loss: msg.loss,
+          cpuPercent: msg.cpuPercent,
+          activeChildren: msg.activeChildren || 0,
+        });
+      }
       return;
     }
     if (msg.type === 'offer') {
@@ -501,7 +632,9 @@ async function main() {
   }
 
   function requestStream(bot, sharerId) {
-    if (!sharerId || sharerId === bot.peerId) return;
+    if (!sharerId || sharerId === bot.peerId || bot.streamRequestSent) return;
+    bot.streamRequestSent = true;
+    stats.streamRequests += 1;
     send(bot.ws, { type: 'request-stream', sharerId });
   }
 
@@ -547,7 +680,13 @@ async function main() {
     bot.timers.push(failTimer);
     ws.on('open', () => {
       bot.joinSentAt = performance.now();
-      const join = { type: 'join-room', code: room, nickname, isDesktop: process.env.TELINHA_TEST_CLIENT_VERSION };
+      const join = {
+        type: 'join-room',
+        code: room,
+        nickname,
+        isDesktop: profile.isDesktop,
+        ...(profile.isDesktop ? { clientVersion: args.clientVersion } : {}),
+      };
       if (args.password) join.password = args.password;
       send(ws, join);
       const jitter = Math.floor(Math.random() * 200);
@@ -576,27 +715,46 @@ async function main() {
   }
 
   function dropRelays() {
-    const hostId = stats.hostId || stats.sharerId || 'host';
-    const plan = planTree(engine, hostId, args.gaming);
-    const relayIds = [];
-    for (const hop of plan.hops) {
-      const kids = plan.children.get(hop.peerId) || 0;
-      if (kids > 0) relayIds.push(hop.peerId);
+    const hostPlan = stats.lastHostPlan || stats.hostPlanBeforeDrop;
+    if (!stats.hostId) {
+      stats.chaosSkipReason = 'transmissor não identificado';
+      console.log(`[caos] ignorado: ${stats.chaosSkipReason}`);
+      return;
     }
-    if (plan.primaryRelayId && !relayIds.includes(plan.primaryRelayId)) relayIds.unshift(plan.primaryRelayId);
-    if (plan.secondaryRelayId && !relayIds.includes(plan.secondaryRelayId)) relayIds.push(plan.secondaryRelayId);
-    const victims = [];
-    for (const peerId of relayIds) {
-      const bot = bots.find((item) => item.alive && item.peerId === peerId);
-      if (bot && !victims.includes(bot)) victims.push(bot);
-      if (victims.length === 2) break;
+    if (!hostPlan) {
+      stats.chaosSkipReason = 'o host ainda não publicou relay-plan';
+      console.log(`[caos] ignorado: ${stats.chaosSkipReason}`);
+      return;
     }
-    for (const bot of bots) {
-      if (victims.length === 2) break;
-      if (!bot.alive || !bot.profile.isDesktop || bot.profile.kind === 'hot-cpu') continue;
-      if (!victims.includes(bot)) victims.push(bot);
+
+    // Só derruba peers desktop explicitamente escolhidos no plano publicado pelo host.
+    const relayIds = new Set([
+      hostPlan.primaryRelayId,
+      hostPlan.secondaryRelayId,
+    ].filter(Boolean));
+
+    // Se o protocolo incluir hops, considera relay os nós que aparecem como pai
+    // de pelo menos outro nó. Nunca usa a árvore calculada localmente para o caos.
+    const childParents = new Set((hostPlan.hops || [])
+      .filter((hop) => hop.parentId !== stats.hostId)
+      .map((hop) => hop.parentId));
+    for (const peerId of childParents) relayIds.add(peerId);
+
+    const victims = [...relayIds]
+      .map((peerId) => bots.find((bot) => bot.alive && bot.joinedAt && bot.peerId === peerId))
+      .filter((bot) => bot && bot.profile.isDesktop)
+      .slice(0, 2);
+
+    if (victims.length === 0) {
+      stats.chaosSkipReason = 'o plano do host não aponta relays desktop simulados que possam ser derrubados';
+      console.log(`[caos] ignorado: ${stats.chaosSkipReason}`);
+      return;
     }
+
     stats.dropAt = performance.now();
+    stats.hostPlanBeforeDrop = hostPlan;
+    stats.chaosTargetIds = victims.map((bot) => bot.peerId);
+
     for (const bot of victims) {
       stats.dropped.push(bot.peerId);
       bot.alive = false;
@@ -605,7 +763,8 @@ async function main() {
       bot.ws.terminate();
       engine.arms.delete(bot.peerId);
     }
-    console.log(`[caos] ${victims.map((bot) => bot.nickname).join(', ') || 'nenhum relay'} saiu aos ${Math.round(chaosAt)} s`);
+
+    console.log(`[caos] relays do plano do host derrubados: ${victims.map((bot) => bot.nickname).join(', ')} aos ${Math.round(chaosAt)} s`);
   }
 
   function finish(reason) {
@@ -620,8 +779,8 @@ async function main() {
       if (bot.ws && bot.ws.readyState === WebSocket.OPEN) bot.ws.close();
     }
     const elapsed = (performance.now() - startedAt) / 1000;
-    const hostId = stats.hostId || stats.sharerId || 'host';
-    const plan = planTree(engine, hostId, args.gaming);
+    const hostId = stats.hostId;
+    const simulatedPlan = planTree(engine, hostId || '__host_nao_identificado__', args.gaming);
     const connected = bots.filter((bot) => bot.alive && bot.joinedAt).length;
     const joined = stats.joinMs.length;
     const rate = elapsed > 0 ? (stats.sent + stats.received) / elapsed : 0;
@@ -643,45 +802,68 @@ async function main() {
     lines.push(`  Mensagens enviadas: ${stats.sent}`);
     lines.push(`  Mensagens recebidas: ${stats.received}`);
     lines.push(`  Taxa no servidor: ${rate.toFixed(1)} msg/s`);
-    lines.push(`  Pacotes de 16 KB respondidos (em memória, sem vídeo): ${stats.probes} · ${(stats.probeBytes / 1024).toFixed(0)} KB`);
+    lines.push(`  Pedidos de stream enviados: ${stats.streamRequests}`);
+    lines.push(`  Espectadores autorizados pelo servidor: ${stats.streamAccepted}`);
+    lines.push(`  Bloqueados pelo limite Web: ${stats.streamWebLimited}`);
+    lines.push(`  Rejeições por versão: ${stats.updateRequired}`);
     lines.push('');
-    lines.push(`Árvore UCB1 + Kalman (${args.gaming ? 'jogo' : 'cinema'})`);
-    lines.push(`  Host observado: ${hostId}`);
-    lines.push(`  max_hops: ${plan.maxHops}`);
-    lines.push(`  Espectadores no espelho: ${plan.viewerCount}`);
-    lines.push(`  Fluxos desktop do host: ${plan.hostDesktopStreams}`);
-    lines.push(`  Relay primário: ${plan.primaryRelayId || 'nenhum'}`);
-    if (plan.primaryRelayId) {
-      const nick = bots.find((bot) => bot.peerId === plan.primaryRelayId);
-      const arm = engine.arms.get(plan.primaryRelayId);
+    lines.push('Transmissor e plano publicado (sinalização observada)');
+    lines.push(`  Host/transmissor: ${hostId || 'não identificado'}`);
+    lines.push(`  Identificação: ${stats.hostIdSource || 'sem evidência suficiente'}`);
+    lines.push(`  Publicadores não-bot de relay-plan: ${[...stats.planPublisherIds].join(', ') || 'nenhum'}`);
+    if (stats.otherPlanPublishers.size) {
+      lines.push(`  Outros publicadores observados: ${[...stats.otherPlanPublishers].join(', ')}`);
+    }
+    lines.push(`  Planos publicados pelo host observados: ${stats.hostPlanCount}`);
+    if (stats.lastHostPlan) {
+      lines.push(`  Último streamId: ${stats.lastHostPlan.streamId ?? 'n/d'}`);
+      lines.push(`  Relay primário publicado: ${stats.lastHostPlan.primaryRelayId || 'nenhum'}`);
+      lines.push(`  Relay secundário publicado: ${stats.lastHostPlan.secondaryRelayId || 'nenhum'}`);
+      lines.push(`  Hops recebidos do host: ${stats.lastHostPlan.hops.length}`);
+    } else {
+      lines.push('  Nenhum relay-plan do transmissor foi observado.');
+    }
+    lines.push('');
+    lines.push(`Árvore simulada local UCB1 + Kalman (${args.gaming ? 'jogo' : 'cinema'}) — NÃO é confirmação da topologia real`);
+    lines.push(`  max_hops estimado: ${simulatedPlan.maxHops}`);
+    lines.push(`  Peers na simulação: ${simulatedPlan.viewerCount}`);
+    lines.push(`  Fluxos desktop diretos estimados: ${simulatedPlan.hostDesktopStreams}`);
+    lines.push(`  Relay primário estimado: ${simulatedPlan.primaryRelayId || 'nenhum'}`);
+    if (simulatedPlan.primaryRelayId) {
+      const nick = bots.find((bot) => bot.peerId === simulatedPlan.primaryRelayId);
+      const arm = engine.arms.get(simulatedPlan.primaryRelayId);
       lines.push(`    perfil: ${nick?.profile.kind || arm?.sample.kind || 'n/d'}`);
     }
-    const relays = [...plan.children.entries()].filter(([id, count]) => id !== hostId && count > 0);
-    if (!relays.length) lines.push('  Nenhum relay com filhos.');
+    const relays = [...simulatedPlan.children.entries()]
+      .filter(([id, count]) => id !== (hostId || '__host_nao_identificado__') && count > 0);
+    if (!relays.length) lines.push('  Nenhum relay com filhos na simulação.');
     for (const [id, count] of relays) {
       const bot = bots.find((item) => item.peerId === id);
       lines.push(`  ${bot?.nickname || id} (${bot?.profile.kind || 'remoto'}): ${count} filho(s)`);
     }
-    if (plan.ignored.length) {
-      lines.push(`  Ignorados pela capacidade: ${plan.ignored.map((item) => `${item.kind} cpu ${item.cpuPercent}%`).join(', ')}`);
+    if (simulatedPlan.ignored.length) {
+      lines.push(`  Ignorados pela capacidade simulada: ${simulatedPlan.ignored.map((item) => `${item.kind} cpu ${item.cpuPercent}%`).join(', ')}`);
     }
-    const lossy = plan.ranked.find((item) => item.kind === 'lossy');
-    const fiber = plan.ranked.find((item) => item.kind === 'fiber');
+    const lossy = simulatedPlan.ranked.find((item) => item.kind === 'lossy');
+    const fiber = simulatedPlan.ranked.find((item) => item.kind === 'fiber');
     if (fiber && lossy) {
-      lines.push(`  UCB fibra ${fiber.score.toFixed(3)} > perda ${lossy.score.toFixed(3)}: o nó instável não foi o primário.`);
+      lines.push(`  UCB fibra ${fiber.score.toFixed(3)} > perda ${lossy.score.toFixed(3)}: comparação simulada.`);
     }
     lines.push('');
     lines.push('Caos');
     if (!stats.dropAt) {
-      lines.push('  A queda de relay não chegou a rodar.');
+      lines.push(`  Teste de falha não executado: ${stats.chaosSkipReason || 'nenhum relay válido no plano do host'}.`);
     } else {
       const names = stats.dropped.map((id) => bots.find((bot) => bot.peerId === id)?.nickname || id);
-      lines.push(`  Relays derrubados: ${names.join(', ') || 'nenhum'}`);
+      const observers = new Set([...stats.peerLeftObservers.values()].flatMap((set) => [...set]));
+      lines.push(`  Relays listados no plano do host e derrubados: ${names.join(', ') || 'nenhum'}`);
       lines.push(`  Demais bots seguiram conectados: ${connected}`);
-      lines.push(`  Host viu a saída (peer-left): ${stats.peerLeftAt ? formatMs(stats.peerLeftAt - stats.dropAt) : 'não observado'}`);
-      lines.push(`  Host reorganizou a árvore (relay-plan): ${stats.healedAt ? formatMs(stats.healedAt - stats.dropAt) : 'não observado'}`);
+      lines.push(`  Bots que observaram peer-left: ${observers.size}`);
+      lines.push(`  Primeira notificação peer-left observada: ${stats.peerLeftAt ? formatMs(stats.peerLeftAt - stats.dropAt) : 'não observada'}`);
+      lines.push(`  Planos do host recebidos após a falha: ${stats.hostPlansAfterDrop}`);
+      lines.push(`  Host publicou plano novo sem referências aos relays derrubados: ${stats.healedAt ? formatMs(stats.healedAt - stats.dropAt) : 'não observado'}`);
       if (!stats.healedAt) {
-        lines.push('  Sem relay-plan novo, o transmissor desktop não estava na sala ou ainda não recalculou.');
+        lines.push('  Recuperação não comprovada: nenhum novo relay-plan diferente e sem os peers derrubados foi observado.');
       }
     }
     lines.push('');
@@ -689,7 +871,7 @@ async function main() {
     setTimeout(() => process.exit(0), 200);
   }
 
-  console.log(`Entrando em ${room} com ${peers} bots (${profiles.filter((item) => item.isDesktop).length} desktop, ${profiles.filter((item) => !item.isDesktop).length} web)...`);
+  console.log(`Entrando em ${room} com ${peers} bots (${profiles.filter((item) => item.isDesktop).length} desktop, ${profiles.filter((item) => !item.isDesktop).length} web; clientVersion desktop ${args.clientVersion})...`);
   profiles.forEach((profile, index) => connectBot(index, profile));
   const chaosTimer = setTimeout(dropRelays, chaosAt * 1000);
   const endTimer = setTimeout(() => finish('tempo esgotado'), durationMs);
