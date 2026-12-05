@@ -590,6 +590,7 @@ async function main() {
       if (msg.isCurrentlyBroadcasting === true) {
         identifyHost(msg.from, 'telemetria isCurrentlyBroadcasting');
         stats.sharerId = stats.hostId || stats.sharerId;
+        requestStream(bot, msg.from);
       }
       if (bot.index === 0) {
         observe(engine, {
