@@ -350,13 +350,24 @@ async function fillNickname(page, nickname) {
   }
 }
 
+async function waitForRoomReady(page, profileId) {
+  // O fluxo atual de entrada cria a sala e abre o StageHome ("O que vamos fazer?").
+  // O antigo botão "Sair" não faz parte dessa tela e não é um marcador de entrada válido.
+  await page.getByRole('heading', { name: 'O que vamos fazer?' })
+    .waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  await page.getByRole('button', { name: /^Lives/ })
+    .waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  console.log(`[relay-bot] ${profileId}: sala pronta, palco disponível`);
+}
+
 async function createRoom(page) {
   await fillNickname(page, 'qa-host');
   await page.getByRole('button', { name: /Criar Sala (Agora|Nova)/i }).click();
-  await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
+  await waitForRoomReady(page, 'host');
 }
 
 async function startNativeShare(page) {
+  console.log('[relay-bot] host: iniciando seleção da fonte de captura');
   await page.getByRole('button', { name: 'Compartilhar Tela' }).click({ timeout: 30_000 });
   const telas = page.getByRole('button', { name: 'Telas' });
   await telas.click();
@@ -374,6 +385,7 @@ async function startNativeShare(page) {
   await page.getByRole('button', { name: 'Transmitir agora' }).click();
   // Banner antigo de list_capture_sources não invalida o Ok de start_native_transmission.
   await page.getByText('AO VIVO').first().waitFor({ state: 'visible', timeout: LIVE_WAIT_MS });
+  console.log('[relay-bot] host: transmissão nativa AO VIVO');
 }
 
 async function joinExistingRoom(page, nickname, roomCode) {
@@ -386,7 +398,7 @@ async function joinExistingRoom(page, nickname, roomCode) {
   const normalized = roomCode.replace(/[-\s]/g, '').toUpperCase();
   await codeField.fill(normalized);
   await page.getByRole('button', { name: /^Entrar( na Sala)?$/i }).click();
-  await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
+  await waitForRoomReady(page, nickname);
 }
 
 /** A sala abre na lista de opções do palco; as lives ficam atrás do cartão "Lives". */
@@ -397,10 +409,12 @@ async function openLivesStage(page) {
 
 async function watchActiveLive(page) {
   await dismissPrompts(page);
+  console.log('[relay-bot] espectador: abrindo painel de lives');
   await openLivesStage(page);
   const watch = page.getByRole('button', { name: /Assistir( a)? live/ }).first();
   await watch.waitFor({ state: 'visible', timeout: 60_000 });
   await watch.click();
+  console.log('[relay-bot] espectador: solicitou assistir à live');
 }
 
 async function waitUntilVideoLive(page, label) {
