@@ -3011,19 +3011,13 @@ export default function App() {
     const archived = await readArchivedDiagnosticReports();
     const activeRtc = rtcRef.current?.getActiveDiagnosticReports() ?? [];
     const activeParty = partyRef.current?.getActiveDiagnostics() ?? [];
-    const activeRtcKeys = new Set(activeRtc.map((report) => `${report.sessionId}:${report.connectionId}`));
-    const activePartyKeys = new Set(activeParty.map((report) => `${String(report.partyId)}:${String(report.linkId)}`));
-    const pendingArchived = archived.filter((item) => {
-      if (item.reason !== 'checkpoint' || !item.report || typeof item.report !== 'object') return true;
-      const report = item.report as Record<string, unknown>;
-      if (report.kind === 'watch-party-swarm') {
-        return !activePartyKeys.has(`${String(report.partyId)}:${String(report.linkId)}`);
-      }
-      if (typeof report.sessionId === 'string' && typeof report.connectionId === 'string') {
-        return !activeRtcKeys.has(`${report.sessionId}:${report.connectionId}`);
-      }
-      return true;
-    });
+    const activeCheckpointIds = new Set([
+      ...activeRtc.map((report) => `active:${report.sessionId}:${report.connectionId}:${report.recordingSegmentId}`),
+      ...activeParty.map((report) => `active-party:${String(report.linkId)}:${String(report.collectedFrom)}`),
+    ]);
+    const pendingArchived = archived.filter((item) => (
+      item.reason !== 'checkpoint' || !activeCheckpointIds.has(item.id)
+    ));
     const entries: Array<{ id: string; recordedAt: number; reason: string; report: unknown }> = [
       ...pendingArchived.map((item) => ({ id: item.id, recordedAt: item.recordedAt, reason: item.reason, report: item.report })),
       ...activeRtc.map((report, index) => ({
