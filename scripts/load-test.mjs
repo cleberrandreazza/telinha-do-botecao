@@ -634,9 +634,10 @@ async function main() {
 
   function requestStream(bot, sharerId) {
     if (!sharerId || sharerId === bot.peerId || bot.streamRequestSent) return;
-    bot.streamRequestSent = true;
-    stats.streamRequests += 1;
-    send(bot.ws, { type: 'request-stream', sharerId });
+    if (send(bot.ws, { type: 'request-stream', sharerId })) {
+      bot.streamRequestSent = true;
+      stats.streamRequests += 1;
+    }
   }
 
   function publishTelemetry(bot) {
