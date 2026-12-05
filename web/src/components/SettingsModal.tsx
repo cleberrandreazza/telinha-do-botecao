@@ -173,7 +173,7 @@ interface SettingsModalProps {
   showDiscordHide?: boolean;
   /** Discord elevado e este processo ainda no nível do usuário. */
   discordAdminRestart?: boolean;
-  onExportLogs: () => Promise<'saved' | 'downloaded' | 'cancelled'>;
+  onExportLogs: () => Promise<'saved' | 'downloaded' | 'cancelled' | 'cleanup-failed'>;
 }
 
 export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, showDiscordHide = false, discordAdminRestart = false, onExportLogs }: SettingsModalProps) {
@@ -285,6 +285,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
       const result = await onExportLogs();
       if (result === 'saved') setExportLogsFeedback('ZIP salvo. Os registros exportados foram removidos da fila local.');
       else if (result === 'downloaded') setExportLogsFeedback('Download iniciado. O navegador não confirmou o salvamento; os registros foram mantidos.');
+      else if (result === 'cleanup-failed') setExportLogsFeedback('ZIP salvo, mas não foi possível limpar os registros locais. Eles continuam disponíveis para uma nova exportação.');
       else setExportLogsFeedback('Exportação cancelada. Nenhum registro foi removido.');
     } catch (error) {
       setExportLogsFeedback(error instanceof Error ? error.message : 'Não foi possível exportar os registros.');
