@@ -80,6 +80,8 @@ pub struct IdrReport {
 pub struct ViewerReport {
     /// Índice interno do espectador. Não é o peerId da sala.
     pub viewer: u32,
+    pub transmission_id: Option<String>,
+    pub link_id: Option<String>,
     pub queue_ms: Option<u64>,
     pub rtt_ms: Option<f64>,
     pub loss: Option<f64>,
@@ -374,6 +376,8 @@ mod tests {
             },
             vec![ViewerReport {
                 viewer: 1,
+                transmission_id: None,
+                link_id: None,
                 queue_ms: None,
                 rtt_ms: None,
                 loss: Some(0.0),
