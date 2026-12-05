@@ -519,11 +519,18 @@ function diagnosticRecordId(): string {
 
 /** Guarda relatórios fechados no armazenamento local do navegador/WebView. */
 const pendingDiagnosticWrites = new Set<Promise<string | null>>();
+const pendingDiagnosticTasks = new Set<Promise<unknown>>();
+
+/** Registra operações assíncronas (ex.: leitura final do Rust) antes da gravação no IndexedDB. */
+export function trackDiagnosticArchiveTask<T>(task: Promise<T>): Promise<T> {
+  pendingDiagnosticTasks.add(task);
+  return task.finally(() => pendingDiagnosticTasks.delete(task));
+}
 
 /** Espera gravações iniciadas por encerramento de conexão ou desativação da coleta. */
 export async function flushDiagnosticArchiveWrites(): Promise<void> {
-  while (pendingDiagnosticWrites.size > 0) {
-    await Promise.all([...pendingDiagnosticWrites]);
+  while (pendingDiagnosticTasks.size > 0 || pendingDiagnosticWrites.size > 0) {
+    await Promise.all([...pendingDiagnosticTasks, ...pendingDiagnosticWrites]);
   }
 }
 
