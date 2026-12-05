@@ -366,9 +366,25 @@ async function createRoom(page) {
   await waitForRoomReady(page, 'host');
 }
 
+async function ensureVoiceChannel(page, profileId) {
+  const shareButton = page.getByRole('button', { name: /Compartilhar tela/i });
+  if (await shareButton.isVisible().catch(() => false)) return;
+
+  // O dock só exibe "Compartilhar tela" depois que o participante entra
+  // em um canal de voz. A sala temporária por si só não cria esse canal.
+  const createChannel = page.getByRole('button', { name: 'Criar canal de voz' });
+  await createChannel.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  await createChannel.click();
+  await shareButton.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+
+  console.log(`[relay-bot] ${profileId}: entrou em canal de voz; controle de transmissão disponível`);
+}
+
 async function startNativeShare(page) {
   console.log('[relay-bot] host: iniciando seleção da fonte de captura');
-  await page.getByRole('button', { name: 'Compartilhar Tela' }).click({ timeout: 30_000 });
+  const shareButton = page.getByRole('button', { name: /Compartilhar tela/i });
+  await shareButton.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  await shareButton.click({ timeout: 30_000 });
   const telas = page.getByRole('button', { name: 'Telas' });
   await telas.click();
   const monitor = page.locator('button').filter({ has: page.locator('img') }).first();
@@ -669,6 +685,7 @@ async function runIsolated() {
     console.log('[relay-bot] sala criada');
     maskRoom(roomCode);
 
+    await ensureVoiceChannel(hostPage, 'host');
     await startNativeShare(hostPage);
 
     await joinExistingRoom(p2Page, 'qa-p2', roomCode);
