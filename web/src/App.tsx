@@ -74,10 +74,11 @@ import {
   flushDiagnosticArchiveWrites,
   readArchivedDiagnosticReports,
   sanitize,
+  trackDiagnosticArchiveTask,
   type NativeStreamReport,
 } from './lib/diagnostics/export';
 import type { StreamResolution } from './components/ResolutionControl';
-import { isDiagnosticsRecording } from './lib/diagnostics/recording';
+import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './lib/diagnostics/recording';
 import type { StreamFrameRate } from './components/StreamSettings';
 import { describeSwitchError, type DisplaySource } from './lib/sourceSwitch';
 import type { StreamConfig } from './lib/webrtc';
@@ -1573,8 +1574,8 @@ export default function App() {
     }
   };
 
-  const archiveNativeDiagnostics = useCallback(async (reason: string) => {
-    if (!isTauriDesktop() || !isDiagnosticsRecording()) return;
+  const archiveNativeDiagnostics = useCallback(async (reason: string, force = false) => {
+    if (!isTauriDesktop() || (!force && !isDiagnosticsRecording())) return;
     try {
       const report = await invoke<NativeStreamReport | null>('native_stream_stats');
       if (!report?.viewers?.length) return;
@@ -1600,6 +1601,12 @@ export default function App() {
       // A pipeline may have already stopped; no final native snapshot is available.
     }
   }, []);
+
+  useEffect(() => onDiagnosticsRecordingChange((enabled) => {
+    if (!enabled && nativeActiveRef.current) {
+      void trackDiagnosticArchiveTask(archiveNativeDiagnostics('coleta-desativada', true));
+    }
+  }), [archiveNativeDiagnostics]);
 
   const handleStopSharing = async () => {
     if (nativeActiveRef.current) {
@@ -2520,7 +2527,7 @@ export default function App() {
     if (!code) return;
     const wasSharing = isSharingRef.current;
     if (nativeActiveRef.current) {
-      void archiveNativeDiagnostics('sinalizacao-desconectada');
+      void trackDiagnosticArchiveTask(archiveNativeDiagnostics('sinalizacao-desconectada'));
       nativeActiveRef.current = false;
       void invoke('stop_native_transmission').catch(() => {});
     }
@@ -2834,7 +2841,7 @@ export default function App() {
       }));
       stops.push(await listen<string | boolean>('native-share-ended', (event) => {
         if (!nativeActiveRef.current) return;
-        void archiveNativeDiagnostics('captura-nativa-encerrada');
+        void trackDiagnosticArchiveTask(archiveNativeDiagnostics('captura-nativa-encerrada'));
         // Texto no payload: a live caiu por erro (encoder, GPU). true: a janela compartilhada fechou.
         const failure = typeof event.payload === 'string' ? event.payload.trim() : '';
         nativeActiveRef.current = false;
