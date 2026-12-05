@@ -47,6 +47,8 @@ export interface MonitorOptions {
   pc: PeerConnectionLike;
   role: 'sender' | 'receiver';
   sessionId: string;
+  transmissionId?: string | null;
+  linkId?: string | null;
   connectionId?: string;
   intervalMs?: number;
   now?: () => number;
@@ -76,6 +78,8 @@ export class ConnectionMonitor {
   readonly connectionId: string;
   readonly role: 'sender' | 'receiver';
   readonly sessionId: string;
+  readonly transmissionId: string | null;
+  readonly linkId: string | null;
   private readonly pc: PeerConnectionLike;
   private readonly intervalMs: number;
   private readonly getContext: () => MonitorContext;
@@ -116,6 +120,8 @@ export class ConnectionMonitor {
     this.pc = options.pc;
     this.role = options.role;
     this.sessionId = options.sessionId;
+    this.transmissionId = options.transmissionId ?? null;
+    this.linkId = options.linkId ?? null;
     this.connectionId = options.connectionId ?? newId();
     this.intervalMs = options.intervalMs ?? 1000;
     this.getContext = options.getContext;
@@ -322,6 +328,8 @@ export class ConnectionMonitor {
     };
     return {
       sessionId: this.sessionId,
+      transmissionId: this.transmissionId,
+      linkId: this.linkId,
       collectedFrom: this.recordingStartedAt ?? this.monitorStartedAt ?? this.constructedAt,
       streamConfig: this.streamConfig,
       adaptiveState: this.adaptiveState,
