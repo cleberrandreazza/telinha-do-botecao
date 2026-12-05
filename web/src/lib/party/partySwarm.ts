@@ -46,6 +46,8 @@ interface Link {
   linkId: string;
   createdAt: number;
   connectedAt: number | null;
+  collectionStartedAt: number;
+  lastArchiveAt: number;
   lastStatsAt: number;
   bytesSent: number;
   bytesReceived: number;
@@ -182,7 +184,7 @@ export class PartySwarm {
     // dropLink agende novas requisições enquanto a sessão está sendo encerrada.
     if (session && isDiagnosticsRecording()) {
       for (const link of this.links.values()) {
-        void archiveDiagnosticReport(this.diagnosticReport(session, link, 'party-stopped'), 'party-stopped');
+        void archiveDiagnosticReport(this.diagnosticReport(session, link, 'party-stopped'), 'party-stopped', `active-party:${link.linkId}`);
       }
     }
     for (const link of [...this.links.values()]) this.dropLink(link.peerId, 'party-stopped');
@@ -209,14 +211,14 @@ export class PartySwarm {
     const session = this.session;
     if (!session) return;
     for (const link of this.links.values()) {
-      if (!enabled) void archiveDiagnosticReport(this.diagnosticReport(session, link, 'coleta-desativada'), 'coleta-desativada');
+      if (!enabled) void archiveDiagnosticReport(this.diagnosticReport(session, link, 'coleta-desativada'), 'coleta-desativada', `active-party:${link.linkId}`);
       this.resetLinkCounters(link);
     }
   }
 
   private resetLinkCounters(link: Link) {
-    link.createdAt = Date.now();
-    link.connectedAt = link.channel?.readyState === 'open' ? Date.now() : null;
+    link.collectionStartedAt = Date.now();
+    link.lastArchiveAt = link.collectionStartedAt;
     link.lastStatsAt = 0;
     link.bytesSent = 0;
     link.bytesReceived = 0;
@@ -238,10 +240,11 @@ export class PartySwarm {
       role: 'peer',
       sourceKind: 'file',
       hasCompleteFile: session.local.complete,
-      startedAt: link.createdAt,
-      connectedAt: link.connectedAt,
-      endedAt,
-      durationMs: Math.max(0, endedAt - link.createdAt),
+      connectionCreatedAt: link.createdAt,
+      firstConnectedAt: link.connectedAt,
+      collectedFrom: link.collectionStartedAt,
+      collectedTo: endedAt,
+      collectionDurationMs: Math.max(0, endedAt - link.collectionStartedAt),
       closeReason: reason,
       connectionState: link.pc.connectionState,
       iceConnectionState: link.pc.iceConnectionState,
@@ -308,6 +311,14 @@ export class PartySwarm {
         link.lastStatsAt = now;
         void this.sampleLinkNetwork(link);
       }
+      if (isDiagnosticsRecording() && now - link.lastArchiveAt >= 60_000) {
+        link.lastArchiveAt = now;
+        void archiveDiagnosticReport(
+          this.diagnosticReport(session, link, 'checkpoint'),
+          'checkpoint',
+          `active-party:${link.linkId}`,
+        );
+      }
     }
     if (!session.hashes && now - this.lastRetry >= MANIFEST_RETRY_MS) {
       this.lastRetry = now;
@@ -350,6 +361,8 @@ export class PartySwarm {
       linkId,
       createdAt: Date.now(),
       connectedAt: null,
+      collectionStartedAt: Date.now(),
+      lastArchiveAt: Date.now(),
       lastStatsAt: 0,
       bytesSent: 0,
       bytesReceived: 0,
@@ -455,7 +468,7 @@ export class PartySwarm {
     this.links.delete(peerId);
     const session = this.session;
     if (session) {
-      if (isDiagnosticsRecording()) void archiveDiagnosticReport(this.diagnosticReport(session, link, reason), reason);
+      if (isDiagnosticsRecording()) void archiveDiagnosticReport(this.diagnosticReport(session, link, reason), reason, `active-party:${link.linkId}`);
       for (const index of link.inflight) session.inflightAll.delete(index);
       for (let i = 0; i < session.count; i += 1) {
         if (link.remote.has(i) && session.availability[i] > 0) session.availability[i] -= 1;
@@ -482,7 +495,7 @@ export class PartySwarm {
   private onOpen(link: Link) {
     const session = this.session;
     if (!session) return;
-    if (isDiagnosticsRecording() && link.connectedAt === null) link.connectedAt = Date.now();
+    if (link.connectedAt === null) link.connectedAt = Date.now();
     if (session.hashes) this.sendBitfield(link);
     else this.sendControl(link, { t: 'manifest-req' });
     this.emitProgress();
