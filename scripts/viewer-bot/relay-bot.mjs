@@ -445,7 +445,7 @@ async function watchActiveLive(page) {
   await dismissPrompts(page);
   console.log('[relay-bot] espectador: abrindo painel de lives');
   await openLivesStage(page);
-  const watch = page.getByRole('button', { name: /Assistir( a)? live/ }).first();
+  const watch = page.getByRole('button', { name: /^Assistir$/ }).first();
   await watch.waitFor({ state: 'visible', timeout: 60_000 });
   await watch.click();
   console.log('[relay-bot] espectador: solicitou assistir à live');
