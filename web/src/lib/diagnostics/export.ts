@@ -24,7 +24,7 @@ export interface BrowserInfo {
 }
 
 /** Versão deste formato. Sobe quando um campo muda de significado. */
-export const DIAGNOSTICS_SCHEMA_VERSION = 1;
+export const DIAGNOSTICS_SCHEMA_VERSION = 2;
 
 export interface DiagnosticReport {
   schemaVersion: number;
@@ -34,6 +34,10 @@ export interface DiagnosticReport {
   appVersion: string | null;
   sessionId: string;
   connectionId: string;
+  /** ID gerado pelo servidor para uma transmissão de tela compartilhada. */
+  transmissionId: string | null;
+  /** ID do par de conexões compartilhado entre host e viewer. */
+  linkId: string | null;
   role: 'sender' | 'receiver';
   browser: BrowserInfo;
   streamConfig: StreamConfigSnapshot | null;
@@ -324,6 +328,8 @@ function sanitizeValue(value: unknown): unknown {
 
 export function buildReport(input: {
   sessionId: string;
+  transmissionId?: string | null;
+  linkId?: string | null;
   collectedFrom: number;
   sessionStartedAt?: number | null;
   connectionCreatedAt?: number | null;
@@ -347,6 +353,8 @@ export function buildReport(input: {
     appVersion: reportAppVersion(),
     sessionId: input.sessionId,
     connectionId: latest?.connectionId ?? 'sem-conexao',
+    transmissionId: input.transmissionId ?? null,
+    linkId: input.linkId ?? null,
     role: latest?.role ?? 'receiver',
     browser: input.browser ?? currentBrowser(),
     streamConfig: input.streamConfig,
