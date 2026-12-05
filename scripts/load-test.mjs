@@ -312,6 +312,67 @@ function probePacket(seq) {
   return packet;
 }
 
+function planSignature(plan) {
+  if (!plan) return '';
+  const hops = [...(plan.hops || [])]
+    .map((hop) => ({ peerId: hop.peerId, parentId: hop.parentId, hop: hop.hop }))
+    .sort((a, b) => a.peerId.localeCompare(b.peerId) || a.parentId.localeCompare(b.parentId));
+  return JSON.stringify({
+    streamId: plan.streamId,
+    primaryRelayId: plan.primaryRelayId,
+    secondaryRelayId: plan.secondaryRelayId,
+    splitEvenOdd: plan.splitEvenOdd,
+    canLocalNodeRelay: plan.canLocalNodeRelay,
+    hops,
+  });
+}
+
+function planReferencesPeers(plan, peerIds) {
+  const removed = new Set(peerIds);
+  if (!plan) return false;
+  if (removed.has(plan.primaryRelayId) || removed.has(plan.secondaryRelayId)) return true;
+  return (plan.hops || []).some((hop) => removed.has(hop.peerId) || removed.has(hop.parentId));
+}
+
+function topologySnapshot(plan) {
+  if (!plan) return null;
+  const relayIds = new Set([plan.primaryRelayId, plan.secondaryRelayId].filter(Boolean));
+  const edges = new Set();
+  const childrenByParent = new Map();
+  for (const hop of plan.hops || []) {
+    edges.add(`${hop.parentId} -> ${hop.peerId}`);
+    childrenByParent.set(hop.parentId, (childrenByParent.get(hop.parentId) || 0) + 1);
+  }
+  for (const [parentId, childCount] of childrenByParent) {
+    if (childCount > 0 && parentId !== plan.from) relayIds.add(parentId);
+  }
+  return {
+    primaryRelayId: plan.primaryRelayId,
+    secondaryRelayId: plan.secondaryRelayId,
+    relayIds: [...relayIds].sort(),
+    edges: [...edges].sort(),
+    hopCount: (plan.hops || []).length,
+  };
+}
+
+function compareTopologies(beforePlan, afterPlan) {
+  const before = topologySnapshot(beforePlan);
+  const after = topologySnapshot(afterPlan);
+  if (!before || !after) return null;
+  const beforeRelays = new Set(before.relayIds);
+  const afterRelays = new Set(after.relayIds);
+  const beforeEdges = new Set(before.edges);
+  const afterEdges = new Set(after.edges);
+  return {
+    before,
+    after,
+    removedRelays: before.relayIds.filter((id) => !afterRelays.has(id)),
+    addedRelays: after.relayIds.filter((id) => !beforeRelays.has(id)),
+    removedEdges: before.edges.filter((edge) => !afterEdges.has(edge)),
+    addedEdges: after.edges.filter((edge) => !beforeEdges.has(edge)),
+  };
+}
+
 function selfCheck() {
   const engine = createEngine();
   const samples = [
@@ -513,67 +574,6 @@ async function main() {
       canLocalNodeRelay: msg.canLocalNodeRelay === true,
       hops,
       at: performance.now(),
-    };
-  }
-
-  function planSignature(plan) {
-    if (!plan) return '';
-    const hops = [...(plan.hops || [])]
-      .map((hop) => ({ peerId: hop.peerId, parentId: hop.parentId, hop: hop.hop }))
-      .sort((a, b) => a.peerId.localeCompare(b.peerId) || a.parentId.localeCompare(b.parentId));
-    return JSON.stringify({
-      streamId: plan.streamId,
-      primaryRelayId: plan.primaryRelayId,
-      secondaryRelayId: plan.secondaryRelayId,
-      splitEvenOdd: plan.splitEvenOdd,
-      canLocalNodeRelay: plan.canLocalNodeRelay,
-      hops,
-    });
-  }
-
-  function planReferencesPeers(plan, peerIds) {
-    const removed = new Set(peerIds);
-    if (!plan) return false;
-    if (removed.has(plan.primaryRelayId) || removed.has(plan.secondaryRelayId)) return true;
-    return (plan.hops || []).some((hop) => removed.has(hop.peerId) || removed.has(hop.parentId));
-  }
-
-  function topologySnapshot(plan) {
-    if (!plan) return null;
-    const relayIds = new Set([plan.primaryRelayId, plan.secondaryRelayId].filter(Boolean));
-    const edges = new Set();
-    const childrenByParent = new Map();
-    for (const hop of plan.hops || []) {
-      edges.add(`${hop.parentId} -> ${hop.peerId}`);
-      childrenByParent.set(hop.parentId, (childrenByParent.get(hop.parentId) || 0) + 1);
-    }
-    for (const [parentId, childCount] of childrenByParent) {
-      if (childCount > 0 && parentId !== plan.from) relayIds.add(parentId);
-    }
-    return {
-      primaryRelayId: plan.primaryRelayId,
-      secondaryRelayId: plan.secondaryRelayId,
-      relayIds: [...relayIds].sort(),
-      edges: [...edges].sort(),
-      hopCount: (plan.hops || []).length,
-    };
-  }
-
-  function compareTopologies(beforePlan, afterPlan) {
-    const before = topologySnapshot(beforePlan);
-    const after = topologySnapshot(afterPlan);
-    if (!before || !after) return null;
-    const beforeRelays = new Set(before.relayIds);
-    const afterRelays = new Set(after.relayIds);
-    const beforeEdges = new Set(before.edges);
-    const afterEdges = new Set(after.edges);
-    return {
-      before,
-      after,
-      removedRelays: before.relayIds.filter((id) => !afterRelays.has(id)),
-      addedRelays: after.relayIds.filter((id) => !beforeRelays.has(id)),
-      removedEdges: before.edges.filter((edge) => !afterEdges.has(edge)),
-      addedEdges: after.edges.filter((edge) => !beforeEdges.has(edge)),
     };
   }
 
