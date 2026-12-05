@@ -572,7 +572,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                     <div data-setting="diagnostics-recording" className="flex items-center justify-between gap-4 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
                       <div className="flex flex-col gap-1 pr-2">
                         <span className="font-body-md text-body text-on-surface font-medium">Coleta automática de registros</span>
-                        <span className="text-caption text-on-surface-variant">Registra métricas de transmissões e conexões P2P localmente. Não envia os dados ao servidor.</span>
+                        <span className="text-caption text-on-surface-variant">Registra métricas de transmissões e conexões P2P localmente. Não envia os dados ao servidor. Ao desativar, os registros já coletados continuam disponíveis para exportação.</span>
                         <span className="text-caption text-on-surface-variant">{diagnosticsRecording ? 'Ativada' : 'Desativada'}</span>
                       </div>
                       <button
