@@ -2,6 +2,8 @@ import type { SignalingClient } from '../signaling';
 import type { ServerMessage } from '../types';
 import { ensureIceServers, peerRtcConfiguration, uniqueIceCandidates } from '../icePolicy';
 import type { PartySource } from './partyTypes';
+import { archiveDiagnosticReport } from '../diagnostics/export';
+import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from '../diagnostics/recording';
 import { Bitfield, pickPiece, pieceCount, pieceLength } from './pieceMap';
 import { FilePieceStore, openDownloadStore, type PieceStore } from './pieceStore';
 import { manifestDigest, sha256Hex, type PartyManifest } from './manifest';
@@ -41,6 +43,17 @@ interface ManifestAcc {
 
 interface Link {
   peerId: string;
+  linkId: string;
+  createdAt: number;
+  connectedAt: number | null;
+  lastStatsAt: number;
+  bytesSent: number;
+  bytesReceived: number;
+  piecesSent: number;
+  piecesReceived: number;
+  timedOutPieces: number;
+  integrityFailures: number;
+  network: { rttMs: number | null; localCandidateType: string | null; remoteCandidateType: string | null; protocol: string | null };
   pc: RTCPeerConnection;
   channel: RTCDataChannel | null;
   remote: Bitfield;
@@ -88,11 +101,13 @@ export class PartySwarm {
   private unsub: (() => void) | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastRetry = 0;
+  private readonly stopRecordingListener: () => void;
 
   constructor(signal: SignalingClient, myPeerId: () => string) {
     this.signal = signal;
     this.myPeerId = myPeerId;
     this.unsub = signal.onMessage((msg) => void this.onSignal(msg));
+    this.stopRecordingListener = onDiagnosticsRecordingChange((enabled) => this.onDiagnosticsRecordingChange(enabled));
   }
 
   get linkCount(): number {
@@ -160,10 +175,10 @@ export class PartySwarm {
 
   stop() {
     const session = this.session;
-    this.session = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    for (const link of [...this.links.values()]) this.dropLink(link.peerId);
+    for (const link of [...this.links.values()]) this.dropLink(link.peerId, 'party-stopped');
+    this.session = null;
     void session?.store?.dispose();
   }
 
@@ -171,6 +186,96 @@ export class PartySwarm {
     this.stop();
     this.unsub?.();
     this.unsub = null;
+    this.stopRecordingListener();
+  }
+
+  getActiveDiagnostics(): Record<string, unknown>[] {
+    if (!this.session || !isDiagnosticsRecording()) return [];
+    return [...this.links.values()].map((link) => this.diagnosticReport(this.session!, link, 'exportacao')).filter(Boolean);
+  }
+
+  resetDiagnosticsAfterExport() {
+    for (const link of this.links.values()) this.resetLinkCounters(link);
+  }
+
+  private onDiagnosticsRecordingChange(enabled: boolean) {
+    const session = this.session;
+    if (!session) return;
+    for (const link of this.links.values()) {
+      if (!enabled) void archiveDiagnosticReport(this.diagnosticReport(session, link, 'coleta-desativada'), 'coleta-desativada');
+      this.resetLinkCounters(link);
+    }
+  }
+
+  private resetLinkCounters(link: Link) {
+    link.createdAt = Date.now();
+    link.connectedAt = link.channel?.readyState === 'open' ? Date.now() : null;
+    link.lastStatsAt = 0;
+    link.bytesSent = 0;
+    link.bytesReceived = 0;
+    link.piecesSent = 0;
+    link.piecesReceived = 0;
+    link.timedOutPieces = 0;
+    link.integrityFailures = 0;
+    link.network = { rttMs: null, localCandidateType: null, remoteCandidateType: null, protocol: null };
+  }
+
+  private diagnosticReport(session: Session, link: Link, reason: string): Record<string, unknown> {
+    const endedAt = Date.now();
+    return {
+      schemaVersion: 1,
+      kind: 'watch-party-swarm',
+      partyId: session.partyId,
+      playbackId: session.source.manifestHash,
+      linkId: link.linkId,
+      role: 'peer',
+      sourceKind: 'file',
+      hasCompleteFile: session.local.complete,
+      startedAt: link.createdAt,
+      connectedAt: link.connectedAt,
+      endedAt,
+      durationMs: Math.max(0, endedAt - link.createdAt),
+      closeReason: reason,
+      connectionState: link.pc.connectionState,
+      iceConnectionState: link.pc.iceConnectionState,
+      channelState: link.channel?.readyState ?? 'none',
+      bytesSent: link.bytesSent,
+      bytesReceived: link.bytesReceived,
+      piecesSent: link.piecesSent,
+      piecesReceived: link.piecesReceived,
+      timedOutPieces: link.timedOutPieces,
+      integrityFailures: link.integrityFailures,
+      inFlightPieces: link.inflight.size,
+      network: link.network,
+      limitations: [
+        'Métricas de transferência P2P da Watch Party; não representam o tráfego HTTP/YouTube do player.',
+        'Cada ponta registra seus próprios bytes enviados e recebidos. linkId e partyId permitem cruzar os arquivos.',
+      ],
+    };
+  }
+
+  private async sampleLinkNetwork(link: Link) {
+    try {
+      const stats = await link.pc.getStats();
+      if (this.links.get(link.peerId) !== link) return;
+      let pair: RTCStats | undefined;
+      stats.forEach((report) => {
+        const item = report as RTCStats & { selected?: boolean; nominated?: boolean; state?: string };
+        if (item.type === 'candidate-pair' && (item.selected || (item.nominated && item.state === 'succeeded'))) pair = report;
+      });
+      const selected = pair as (RTCStats & { currentRoundTripTime?: number; localCandidateId?: string; remoteCandidateId?: string }) | undefined;
+      if (!selected) return;
+      const local = stats.get(selected.localCandidateId ?? '') as (RTCIceCandidateStats & { protocol?: string }) | undefined;
+      const remote = stats.get(selected.remoteCandidateId ?? '') as (RTCIceCandidateStats & { protocol?: string }) | undefined;
+      link.network = {
+        rttMs: typeof selected.currentRoundTripTime === 'number' ? selected.currentRoundTripTime * 1000 : null,
+        localCandidateType: local?.candidateType ?? null,
+        remoteCandidateType: remote?.candidateType ?? null,
+        protocol: local?.protocol ?? remote?.protocol ?? null,
+      };
+    } catch {
+      // Algumas implementações não expõem getStats() no RTCPeerConnection.
+    }
   }
 
   // ── Ligações ───────────────────────────────────────────
@@ -188,9 +293,14 @@ export class PartySwarm {
       for (const [index, at] of [...link.inflightAt]) {
         if (now - at < INFLIGHT_TIMEOUT_MS) continue;
         this.release(session, link, index);
+        if (isDiagnosticsRecording()) link.timedOutPieces += 1;
         link.strikes += 1;
       }
-      if (link.strikes >= MAX_STRIKES) this.dropLink(link.peerId);
+      if (link.strikes >= MAX_STRIKES) this.dropLink(link.peerId, 'too-many-strikes');
+      if (isDiagnosticsRecording() && now - link.lastStatsAt >= 5_000) {
+        link.lastStatsAt = now;
+        void this.sampleLinkNetwork(link);
+      }
     }
     if (!session.hashes && now - this.lastRetry >= MANIFEST_RETRY_MS) {
       this.lastRetry = now;
@@ -226,10 +336,21 @@ export class PartySwarm {
     return this.rtcConfig;
   }
 
-  private newLink(peerId: string, pc: RTCPeerConnection): Link {
+  private newLink(peerId: string, pc: RTCPeerConnection, linkId: string): Link {
     const session = this.session;
     const link: Link = {
       peerId,
+      linkId,
+      createdAt: Date.now(),
+      connectedAt: null,
+      lastStatsAt: 0,
+      bytesSent: 0,
+      bytesReceived: 0,
+      piecesSent: 0,
+      piecesReceived: 0,
+      timedOutPieces: 0,
+      integrityFailures: 0,
+      network: { rttMs: null, localCandidateType: null, remoteCandidateType: null, protocol: null },
       pc,
       channel: null,
       remote: new Bitfield(session?.count ?? 0),
@@ -249,6 +370,7 @@ export class PartySwarm {
         to: peerId,
         candidate: event.candidate.toJSON(),
         purpose: 'party-swarm',
+        linkId: link.linkId,
       });
     };
     pc.ondatachannel = (event) => {
@@ -267,12 +389,15 @@ export class PartySwarm {
     const ice = await this.iceConfig();
     if (!this.session || this.links.has(peerId)) return;
     const pc = new RTCPeerConnection(ice);
-    const link = this.newLink(peerId, pc);
+    const linkId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `party-link-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const link = this.newLink(peerId, pc, linkId);
     this.bind(link, pc.createDataChannel(PARTY_SWARM_CHANNEL, { ordered: true }));
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     if (pc.localDescription && this.links.get(peerId) === link) {
-      this.signal.send({ type: 'offer', to: peerId, sdp: pc.localDescription, purpose: 'party-swarm' });
+      this.signal.send({ type: 'offer', to: peerId, sdp: pc.localDescription, purpose: 'party-swarm', linkId });
     }
   }
 
@@ -284,22 +409,23 @@ export class PartySwarm {
       if (msg.type === 'offer') {
         this.dropLink(from);
         const pc = new RTCPeerConnection(await this.iceConfig());
-        const link = this.newLink(from, pc);
+        const linkId = msg.linkId || `party-link-legacy-${Date.now().toString(36)}`;
+        const link = this.newLink(from, pc, linkId);
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
         await this.flushIce(link);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         if (pc.localDescription) {
-          this.signal.send({ type: 'answer', to: from, sdp: pc.localDescription, purpose: 'party-swarm' });
+          this.signal.send({ type: 'answer', to: from, sdp: pc.localDescription, purpose: 'party-swarm', linkId });
         }
       } else if (msg.type === 'answer') {
         const link = this.links.get(from);
-        if (!link) return;
+        if (!link || (msg.linkId && msg.linkId !== link.linkId)) return;
         await link.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
         await this.flushIce(link);
       } else {
         const link = this.links.get(from);
-        if (!link) return;
+        if (!link || (msg.linkId && msg.linkId !== link.linkId)) return;
         if (!link.pc.remoteDescription) link.iceEarly.push(msg.candidate);
         else await link.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => undefined);
       }
@@ -316,12 +442,13 @@ export class PartySwarm {
     }
   }
 
-  private dropLink(peerId: string) {
+  private dropLink(peerId: string, reason = 'peer-left') {
     const link = this.links.get(peerId);
     if (!link) return;
     this.links.delete(peerId);
     const session = this.session;
     if (session) {
+      if (isDiagnosticsRecording()) void archiveDiagnosticReport(this.diagnosticReport(session, link, reason), reason);
       for (const index of link.inflight) session.inflightAll.delete(index);
       for (let i = 0; i < session.count; i += 1) {
         if (link.remote.has(i) && session.availability[i] > 0) session.availability[i] -= 1;
@@ -348,6 +475,7 @@ export class PartySwarm {
   private onOpen(link: Link) {
     const session = this.session;
     if (!session) return;
+    if (isDiagnosticsRecording() && link.connectedAt === null) link.connectedAt = Date.now();
     if (session.hashes) this.sendBitfield(link);
     else this.sendControl(link, { t: 'manifest-req' });
     this.emitProgress();
@@ -378,6 +506,7 @@ export class PartySwarm {
       return;
     }
     if (event.data instanceof ArrayBuffer) {
+      if (isDiagnosticsRecording()) link.bytesReceived += event.data.byteLength;
       const chunk = decodeChunk(event.data);
       if (chunk) void this.onChunk(link, chunk.index, chunk.offset, chunk.payload);
     }
@@ -514,6 +643,7 @@ export class PartySwarm {
     if (!session?.hashes || !link.inflight.has(index)) return;
     const length = pieceLength(session.source.size, session.source.pieceSize, index);
     if (offset + payload.byteLength > length) {
+      if (isDiagnosticsRecording()) link.integrityFailures += 1;
       link.strikes += 1;
       this.release(session, link, index);
       return;
@@ -531,6 +661,7 @@ export class PartySwarm {
     if (this.session !== session) return;
     this.release(session, link, index);
     if (digest !== session.hashes?.[index]) {
+      if (isDiagnosticsRecording()) link.integrityFailures += 1;
       link.strikes += 1;
       if (link.strikes >= MAX_STRIKES) this.dropLink(link.peerId);
       this.schedule();
@@ -540,6 +671,7 @@ export class PartySwarm {
     await session.store?.put(index, new Blob([rx.buffer as BlobPart]));
     if (this.session !== session) return;
     session.local.set(index);
+    if (isDiagnosticsRecording()) link.piecesReceived += 1;
     for (const other of this.links.values()) this.sendControl(other, { t: 'have', i: index });
     this.emitProgress();
     if (session.local.complete) await this.finish(session);
@@ -572,9 +704,12 @@ export class PartySwarm {
       for (let offset = 0; offset < bytes.byteLength; offset += PARTY_SUBCHUNK_BYTES) {
         while (channel.readyState === 'open' && channel.bufferedAmount > SEND_BUFFER_LIMIT) await sleep(10);
         if (channel.readyState !== 'open') return;
-        channel.send(encodeChunk(index, offset, bytes.subarray(offset, offset + PARTY_SUBCHUNK_BYTES)));
+        const chunk = bytes.subarray(offset, offset + PARTY_SUBCHUNK_BYTES);
+        channel.send(encodeChunk(index, offset, chunk));
+        if (isDiagnosticsRecording()) link.bytesSent += chunk.byteLength;
       }
       session.uploaded += 1;
+      if (isDiagnosticsRecording()) link.piecesSent += 1;
       this.emitProgress();
     }).catch(() => undefined);
   }
