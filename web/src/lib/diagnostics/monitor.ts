@@ -1,7 +1,7 @@
 import { attachAudio, audioEvents, classifyAudio, type AudioCaptureContext, type AudioLinkContext } from './audio.ts';
 import { classifyDiagnosis } from './classify.ts';
 import { detectEvents, shouldEmit } from './events.ts';
-import { buildReport, type BrowserInfo, type DiagnosticReport } from './export.ts';
+import { archiveDiagnosticReport, buildReport, type BrowserInfo, type DiagnosticReport } from './export.ts';
 import type { CaptureProbe, EncoderProbe } from './resolution.ts';
 import { buildChart } from './format.ts';
 import { buildSample, emptyCounters, reportsFrom, type CounterSnapshot } from './parse.ts';
@@ -91,6 +91,7 @@ export class ConnectionMonitor {
   private livePlayback: PlaybackSample[] = [];
   private recording = false;
   private recordingStartedAt: number | null = null;
+  private lastArchiveAt = 0;
   private history: MetricSample[] = [];
   private playbackHistory: PlaybackSample[] = [];
   private events: DiagEvent[] = [];
@@ -181,12 +182,14 @@ export class ConnectionMonitor {
     this.clearRecording();
     this.recording = true;
     this.recordingStartedAt = this.now();
+    this.lastArchiveAt = this.recordingStartedAt;
   }
 
   /** Para a gravação e apaga o histórico. A janela curta continua para o ABR e o painel. */
   stopRecording() {
     this.recording = false;
     this.recordingStartedAt = null;
+    this.lastArchiveAt = 0;
     this.clearRecording();
   }
 
@@ -421,6 +424,15 @@ export class ConnectionMonitor {
       this.reclassify();
       this.emit();
       this.onSample?.(built.sample);
+      if (this.recording && built.sample.timestamp - this.lastArchiveAt >= 60_000) {
+        this.lastArchiveAt = built.sample.timestamp;
+        const report = this.exportReport();
+        void archiveDiagnosticReport(
+          report,
+          'checkpoint',
+          `active:${report.sessionId}:${report.connectionId}`,
+        );
+      }
     } catch {
       // getStats falha durante renegociação ou fechamento
     } finally {
