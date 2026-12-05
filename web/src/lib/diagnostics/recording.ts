@@ -1,32 +1,40 @@
 /**
- * Gravação do diagnóstico: só existe enquanto algum painel de diagnóstico está aberto.
- * Cada painel montado segura uma referência; quando o último fecha, os históricos são apagados.
- * A coleta leve (última amostra para o ABR e o detector de imagem travada) não depende disto.
+ * Preferência persistente de coleta. O painel de diagnóstico não controla mais
+ * o ciclo de vida dos registros.
  */
 type Listener = (recording: boolean) => void;
 
-let holders = 0;
+const STORAGE_KEY = 'botecao-diagnostics-recording';
+let enabled = readInitialPreference();
 const listeners = new Set<Listener>();
 
-function notify(recording: boolean) {
-  for (const listener of listeners) listener(recording);
+function readInitialPreference(): boolean {
+  try {
+    const value = localStorage.getItem(STORAGE_KEY);
+    // Coleta ativada por padrão para não perder uma sessão antes da primeira configuração.
+    return value === null ? true : value === 'true';
+  } catch {
+    return true;
+  }
+}
+
+function notify() {
+  for (const listener of listeners) listener(enabled);
 }
 
 export function isDiagnosticsRecording(): boolean {
-  return holders > 0;
+  return enabled;
 }
 
-/** Liga a gravação. Devolve a função que solta esta referência (chamar mais de uma vez não tem efeito). */
-export function acquireDiagnosticsRecording(): () => void {
-  holders += 1;
-  if (holders === 1) notify(true);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    holders -= 1;
-    if (holders === 0) notify(false);
-  };
+export function setDiagnosticsRecording(next: boolean): void {
+  if (enabled === next) return;
+  enabled = next;
+  try {
+    localStorage.setItem(STORAGE_KEY, String(next));
+  } catch {
+    // A preferência continua valendo durante esta execução.
+  }
+  notify();
 }
 
 export function onDiagnosticsRecordingChange(listener: Listener): () => void {
@@ -34,8 +42,19 @@ export function onDiagnosticsRecordingChange(listener: Listener): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Só para testes: volta ao estado inicial. */
+/** Sincroniza a preferência quando outra janela altera o armazenamento. */
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== STORAGE_KEY || event.newValue === null) return;
+    const next = event.newValue === 'true';
+    if (enabled === next) return;
+    enabled = next;
+    notify();
+  });
+}
+
+/** Só para testes: volta ao padrão ativado. */
 export function resetDiagnosticsRecordingForTests(): void {
-  holders = 0;
+  enabled = true;
   listeners.clear();
 }
