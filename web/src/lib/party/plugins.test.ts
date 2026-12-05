@@ -128,9 +128,10 @@ test('addons de fábrica: instala uma vez, sem duplicar e sem voltar depois de r
   const store = new Map<string, string>();
   const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
   const manifestFor = (url: string) => {
-    const id = url.includes('cinemeta') ? 'com.linvo.cinemeta' : url.includes('torrentio') ? 'com.stremio.torrentio.addon' : 'org.stremio.opensubtitlesv3';
-    const resource = url.includes('cinemeta') ? 'meta' : url.includes('torrentio') ? 'stream' : 'subtitles';
-    return { id, version: '1.0.0', name: id, resources: [resource], types: ['movie', 'series'], catalogs: [] };
+    const id = url.includes('nuvio') ? 'com.nuvio.catalog' : url.includes('torrentio') ? 'com.stremio.torrentio.addon' : 'org.stremio.opensubtitlesv3';
+    const resource = url.includes('nuvio') ? 'meta' : url.includes('torrentio') ? 'stream' : 'subtitles';
+    const config = url.includes('nuvio') ? [{ key: 'language', type: 'text', default: 'en-US' }, { key: 'region', type: 'text', default: 'US' }] : [];
+    return { id, version: '1.0.0', name: id, resources: [resource], types: ['movie', 'series'], catalogs: [], config, behaviorHints: { configurable: url.includes('nuvio') } };
   };
   let offline = true;
   const fetchFn = async (url: string) => {
@@ -139,14 +140,31 @@ test('addons de fábrica: instala uma vez, sem duplicar e sem voltar depois de r
   };
   // Primeira abertura: entram os que responderem.
   assert.equal(await seedDefaultAddons(fetchFn, storage), 2);
-  assert.deepEqual(loadInstalledPlugins(storage).map((p) => (p.kind === 'builtin' ? p.id : p.manifest.id)), ['com.linvo.cinemeta', 'org.stremio.opensubtitlesv3']);
+  assert.deepEqual(loadInstalledPlugins(storage).map((p) => (p.kind === 'builtin' ? p.id : p.manifest.id)), ['com.nuvio.catalog', 'org.stremio.opensubtitlesv3']);
   // Sem rede para o Torrentio: fica para a próxima abertura.
   assert.deepEqual(JSON.parse(store.get(DEFAULT_ADDONS_SEEDED_KEY)!), [DEFAULT_ADDON_URLS[0], DEFAULT_ADDON_URLS[2]]);
   offline = false;
   assert.equal(await seedDefaultAddons(fetchFn, storage), 1);
   assert.equal(loadInstalledPlugins(storage).length, 3);
-  // A pessoa remove o Cinemeta: não volta.
-  saveInstalledPlugins(loadInstalledPlugins(storage).filter((p) => !(p.kind === 'stremio' && p.manifest.id === 'com.linvo.cinemeta')), storage);
+  // O Nuvio guarda o idioma que veio no link.
+  const nuvio = loadInstalledPlugins(storage).find((p) => p.kind === 'stremio' && p.manifest.id === 'com.nuvio.catalog');
+  assert.equal(nuvio?.kind === 'stremio' ? nuvio.config.language : null, 'pt-BR');
+  // A pessoa remove o Nuvio: não volta.
+  saveInstalledPlugins(loadInstalledPlugins(storage).filter((p) => !(p.kind === 'stremio' && p.manifest.id === 'com.nuvio.catalog')), storage);
   assert.equal(await seedDefaultAddons(fetchFn, storage), 0);
   assert.equal(loadInstalledPlugins(storage).length, 2);
+});
+
+test('Cinemeta instalado de fábrica sai uma vez; instalado à mão fica', async () => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  const cinemeta = { kind: 'stremio' as const, url: 'https://v3-cinemeta.strem.io/manifest.json', config: {}, manifest: { id: 'com.linvo.cinemeta', version: '1.0.0', name: 'Cinemeta', resources: ['meta'], types: ['movie'], catalogs: [] } };
+  saveInstalledPlugins(normalizeInstalled([cinemeta]), storage);
+  store.set(DEFAULT_ADDONS_SEEDED_KEY, JSON.stringify(['https://v3-cinemeta.strem.io/manifest.json', ...DEFAULT_ADDON_URLS]));
+  await seedDefaultAddons(async () => ({ ok: false, json: async () => null }), storage);
+  assert.equal(loadInstalledPlugins(storage).length, 0);
+  // Reinstalado à mão depois: não sai de novo.
+  saveInstalledPlugins(normalizeInstalled([cinemeta]), storage);
+  await seedDefaultAddons(async () => ({ ok: false, json: async () => null }), storage);
+  assert.equal(loadInstalledPlugins(storage).length, 1);
 });

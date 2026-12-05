@@ -436,17 +436,19 @@ export function saveInstalledPlugins(list: InstalledPlugin[], storage: Pick<Stor
 }
 
 /**
- * Addons que o app traz de fábrica: catálogo e detalhes (Cinemeta), fontes (Torrentio) e
- * legendas (OpenSubtitles). Cada um entra uma vez só: fica marcado em
+ * Addons que o app traz de fábrica: catálogo e detalhes (Nuvio, em português), fontes
+ * (Torrentio) e legendas (OpenSubtitles). Cada um entra uma vez só: fica marcado em
  * `DEFAULT_ADDONS_SEEDED_KEY`, então quem remover não recebe de novo, e quem já tinha
  * o mesmo addon instalado não ganha duplicata.
  */
 export const DEFAULT_ADDON_URLS = [
-  'https://v3-cinemeta.strem.io/manifest.json',
+  'https://catalog.nuvio.tv/%7B%22language%22%3A%22pt-BR%22%2C%22region%22%3A%22US%22%7D/manifest.json',
   'https://torrentio.strem.fun/manifest.json',
   'https://opensubtitles-v3.strem.io/manifest.json',
 ] as const;
 export const DEFAULT_ADDONS_SEEDED_KEY = 'botecao-party-default-addons';
+/** O Cinemeta entrou de fábrica num build que não chegou a sair; quem o recebeu assim perde ele. */
+const RETIRED_DEFAULT_ADDONS = [{ url: 'https://v3-cinemeta.strem.io/manifest.json', id: 'com.linvo.cinemeta' }];
 
 type SeedStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -466,6 +468,21 @@ export async function seedDefaultAddons(
 ): Promise<number> {
   if (!storage) return 0;
   const seeded = readSeeded(storage);
+  const retired = RETIRED_DEFAULT_ADDONS.filter((item) => seeded.includes(item.url));
+  if (retired.length) {
+    const ids = new Set(retired.map((item) => item.id));
+    const kept = loadInstalledPlugins(storage).filter((plugin) => !(plugin.kind === 'stremio' && ids.has(plugin.manifest.id)));
+    saveInstalledPlugins(kept, storage);
+    const urls = new Set(retired.map((item) => item.url));
+    const remaining = seeded.filter((url) => !urls.has(url));
+    seeded.length = 0;
+    seeded.push(...remaining);
+    try {
+      storage.setItem(DEFAULT_ADDONS_SEEDED_KEY, JSON.stringify(seeded));
+    } catch {
+      // tenta de novo na próxima abertura
+    }
+  }
   const pending = DEFAULT_ADDON_URLS.filter((url) => !seeded.includes(url));
   if (!pending.length) return 0;
   const fetched = await Promise.all(pending.map(async (url) => {
