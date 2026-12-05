@@ -2054,7 +2054,7 @@ export default function App() {
       peersRef.current = nextPeers;
       setPeers(nextPeers);
       setVoiceChannels((prev) => prev.filter((channel) => (
-        channel.kind === 'voice' || channel.kind === 'party' || nextPeers.some((peer) => peer.voiceChannelId === channel.id)
+        channel.kind === 'party' || nextPeers.some((peer) => peer.voiceChannelId === channel.id)
       )));
       setChatMessages([]);
       return;

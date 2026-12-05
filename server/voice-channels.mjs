@@ -1,4 +1,4 @@
-/** Canais de voz da sala. Não há canal fixo. Voz e watch party continuam vazios; o do evento só some quando ele é encerrado. Ausente some quando esvazia. */
+/** Canais de voz da sala. Não há canal fixo. Voz e Ausente somem quando esvaziam (respeitando a vaga de quem está reconectando); o de watch party só some quando o evento é encerrado. */
 
 export const AWAY_CHANNEL_NAME = 'Ausente';
 export const MAX_VOICE_CHANNELS = 20;
@@ -150,12 +150,12 @@ export function aloneInVoiceChannel(room, peer) {
   return members.length === 0 || (members.length === 1 && members[0] === peer.id);
 }
 
-/** Tira Ausente quando ninguém mais está nele. Voz e watch party ficam, mesmo vazios. */
+/** Tira canal de voz e Ausente quando ninguém mais está neles nem tem vaga guardada. Watch party fica até o evento acabar. */
 export function deleteChannelIfEmpty(room, channelId, now = Date.now()) {
   if (!channelId) return false;
   ensureVoiceRoom(room);
   const channel = room.voiceChannels.get(channelId);
-  if (!channel || channel.kind === 'voice' || channel.kind === 'party') return false;
+  if (!channel || channel.kind === 'party') return false;
   if (membersOf(room, channelId).length > 0) return false;
   if (activeHolds(room, channelId, now) > 0) return false;
   room.voiceChannels.delete(channelId);

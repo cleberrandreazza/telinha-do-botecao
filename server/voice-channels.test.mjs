@@ -28,7 +28,7 @@ function roomWith(...peers) {
   return room;
 }
 
-test('a sala começa sem canal e o de voz continua vazio para voltar ao mesmo', () => {
+test('a sala começa sem canal e o de voz some quando o último sai', () => {
   const ana = { id: 'a', voiceChannelId: null };
   const bia = { id: 'b', voiceChannelId: null };
   const room = roomWith(ana, bia);
@@ -45,13 +45,7 @@ test('a sala começa sem canal e o de voz continua vazio para voltar ao mesmo', 
   assert.equal(bia.voiceChannelId, created.id);
 
   movePeerToChannel(room, bia, null);
-  assert.equal(listChannels(room).length, 1);
-  assert.equal(listChannels(room)[0]?.id, created.id);
-  assert.equal(emptyVoiceChannelNamed(room, 'Resenha')?.id, created.id);
-  assert.equal(aloneInVoiceChannel(room, ana), false);
-  movePeerToChannel(room, ana, created.id);
-  assert.equal(ana.voiceChannelId, created.id);
-  assert.equal(aloneInVoiceChannel(room, ana), true);
+  assert.deepEqual(listChannels(room), []);
   assert.equal(emptyVoiceChannelNamed(room, 'Resenha'), null);
 });
 
@@ -143,7 +137,7 @@ test('atualizar a página guarda o canal e devolve a pessoa ao mesmo lugar', () 
   assert.equal(deleteChannelIfEmpty(room, channel.id, now + 1_000), false);
 });
 
-test('reserva vencida não apaga o canal de voz vazio', () => {
+test('canal de voz vazio espera a reserva de quem reconecta e some quando ela vence', () => {
   const ana = { id: 'a', presenceKey: 'client-ana', voiceChannelId: null };
   const room = roomWith(ana);
   const channel = createVoiceChannel(room, { name: 'Varanda' });
@@ -152,9 +146,10 @@ test('reserva vencida não apaga o canal de voz vazio', () => {
   ana.voiceChannelId = null;
   room.peers.delete(ana.id);
 
-  assert.deepEqual(expireVoiceHolds(room, 1_000 + 30_000), []);
+  assert.deepEqual(expireVoiceHolds(room, 1_000 + 29_000), []);
   assert.equal(listChannels(room)[0]?.id, channel.id);
-  assert.equal(emptyVoiceChannelNamed(room, 'Varanda')?.id, channel.id);
+  assert.deepEqual(expireVoiceHolds(room, 1_000 + 30_000), [channel.id]);
+  assert.deepEqual(listChannels(room), []);
 });
 
 test('só quem criou a sala é dono, e continua depois de atualizar a página', () => {
