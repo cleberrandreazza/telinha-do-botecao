@@ -213,6 +213,8 @@ export interface NativeStreamReport {
   };
   viewers: {
     viewer: number;
+    transmissionId?: string | null;
+    linkId?: string | null;
     queueMs: number | null;
     rttMs: number | null;
     loss: number | null;
