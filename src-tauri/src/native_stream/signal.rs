@@ -941,7 +941,7 @@ fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>
     let offers = offer_peers(&incoming);
     if !offers.is_empty() {
         for peer in offers {
-            let _ = to_rtc.send(ToRtc::Watch { peer });
+            let _ = to_rtc.send(ToRtc::Watch { peer, transmission_id: None, link_id: None });
         }
         return;
     }
@@ -1114,8 +1114,8 @@ mod tests {
             }
             other => panic!("room-joined virou {other:?}"),
         }
-        match parse_incoming(r#"{"type":"stream-requested","from":"p2","nickname":"Ana"}"#) {
-            Incoming::Watch { peer } => assert_eq!(peer, "p2"),
+        match parse_incoming(r#"{"type":"stream-requested","from":"p2","nickname":"Ana","transmissionId":"tx-1","linkId":"ln-1"}"#) {
+            Incoming::Watch { peer, .. } => assert_eq!(peer, "p2"),
             other => panic!("{other:?}"),
         }
         match parse_incoming(
