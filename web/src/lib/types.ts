@@ -128,8 +128,8 @@ export type ClientMessage =
   | { type: 'request-stream'; sharerId: string }
   | { type: 'stop-watching'; sharerId: string }
   | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
-  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string }
-  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
+  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string; transmissionId?: string }
+  | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string; transmissionId?: string }
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
   | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string }
   | { type: 'comms-state'; micMuted?: boolean; deafened?: boolean; camOn?: boolean; speaking?: boolean }
@@ -164,18 +164,18 @@ export type ServerMessage =
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }
-  | { type: 'sharing-started'; peerId: string; nickname: string; audience?: 'room' | 'channel' }
-  | { type: 'sharing-stopped'; peerId: string }
+  | { type: 'sharing-started'; peerId: string; nickname: string; audience?: 'room' | 'channel'; transmissionId?: string }
+  | { type: 'sharing-stopped'; peerId: string; transmissionId?: string }
   | { type: 'stream-preview'; from: string; dataUrl: string; width: number; height: number; fps?: number | null }
-  | { type: 'stream-requested'; from: string; nickname: string }
+  | { type: 'stream-requested'; from: string; nickname: string; transmissionId?: string; linkId?: string }
   | { type: 'stream-web-limit'; sharerId: string; limit: number; message: string }
   | { type: 'stream-channel-blocked'; sharerId: string; message: string }
   | { type: 'voice-channels'; channels: VoiceChannelInfo[] }
   | { type: 'stop-watching'; from: string }
-  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
-  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
+  | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string; transmissionId?: string }
+  | { type: 'answer'; from: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string; transmissionId?: string }
   /** `linkRole` propagado pelo servidor; ausente significa "sem papel definido". */
-  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; to?: string; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
+  | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; to?: string; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string }
   | { type: 'peer-comms-state'; peerId: string; micMuted: boolean; deafened?: boolean; camOn: boolean; speaking: boolean }
   | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
