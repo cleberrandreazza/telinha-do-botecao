@@ -1578,8 +1578,20 @@ export default function App() {
     if (!isTauriDesktop() || (!force && !isDiagnosticsRecording())) return;
     try {
       const report = await invoke<NativeStreamReport | null>('native_stream_stats');
-      if (!report?.viewers?.length) return;
+      if (!report) return;
       const capturedAt = Date.now();
+      if (!report.viewers?.length) {
+        await archiveDiagnosticReport({
+          kind: 'native-stream-checkpoint',
+          role: 'sender',
+          transmissionId: null,
+          linkId: null,
+          capturedAt,
+          reason,
+          nativeStream: sanitize(report),
+        }, reason);
+        return;
+      }
       for (const viewer of report.viewers) {
         if (!viewer.transmissionId || !viewer.linkId) continue;
         const finalRecord = {
@@ -2297,9 +2309,21 @@ export default function App() {
     const timer = window.setInterval(() => {
       if (!isDiagnosticsRecording() || !nativeActiveRef.current) return;
       void invoke<NativeStreamReport | null>('native_stream_stats').then((report) => {
-        if (!report?.viewers?.length || !isDiagnosticsRecording()) return;
+        if (!report || !isDiagnosticsRecording()) return;
         const capturedAt = Date.now();
         const minute = Math.floor(capturedAt / 60_000);
+        if (!report.viewers?.length) {
+          void archiveDiagnosticReport({
+            kind: 'native-stream-checkpoint',
+            role: 'sender',
+            transmissionId: null,
+            linkId: null,
+            capturedAt,
+            reason: 'checkpoint',
+            nativeStream: sanitize(report),
+          }, 'checkpoint', `native-pipeline:${minute}`);
+          return;
+        }
         for (const viewer of report.viewers) {
           if (!viewer.transmissionId || !viewer.linkId) continue;
           const checkpoint = {
