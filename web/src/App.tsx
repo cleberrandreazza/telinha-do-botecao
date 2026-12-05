@@ -2898,11 +2898,43 @@ export default function App() {
     return rtcRef.current?.subscribeDiagnostics(cb) ?? (() => {});
   }, []);
   const getSenderSnapshots = useCallback(() => rtcRef.current?.getSenderSnapshots() ?? [], []);
-  const exportDiagnosticLogs = useCallback(async (): Promise<'saved' | 'downloaded' | 'cancelled'> => {
+  const exportDiagnosticLogs = useCallback(async (): Promise<'saved' | 'downloaded' | 'cancelled' | 'cleanup-failed'> => {
+    const generatedAt = Date.now();
+    const date = new Date(generatedAt).toISOString().replace(/[:.]/g, '-');
+    const filename = `telinha-diagnosticos-${date}.zip`;
+
+    type SavePicker = (options: {
+      suggestedName: string;
+      types: { description: string; accept: Record<string, string[]> }[];
+    }) => Promise<{
+      createWritable: () => Promise<{
+        write: (data: Uint8Array) => Promise<void>;
+        close: () => Promise<void>;
+      }>;
+    }>;
+    let browserFileHandle: Awaited<ReturnType<SavePicker>> | null = null;
+    let browserFallback = false;
+    if (!isTauriDesktop()) {
+      const pickerWindow = window as Window & { showSaveFilePicker?: SavePicker };
+      if (pickerWindow.showSaveFilePicker) {
+        try {
+          // Abre o seletor antes dos awaits de IndexedDB para preservar o gesto do usuário.
+          browserFileHandle = await pickerWindow.showSaveFilePicker({
+            suggestedName: filename,
+            types: [{ description: 'Arquivo ZIP', accept: { 'application/zip': ['.zip'] } }],
+          });
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') return 'cancelled';
+          throw error;
+        }
+      } else {
+        browserFallback = true;
+      }
+    }
+
     const archived = await readArchivedDiagnosticReports();
     const activeRtc = rtcRef.current?.getActiveDiagnosticReports() ?? [];
     const activeParty = partyRef.current?.getActiveDiagnostics() ?? [];
-    const generatedAt = Date.now();
     const entries: Array<{ id: string; recordedAt: number; reason: string; report: unknown }> = [
       ...archived.map((item) => ({ id: item.id, recordedAt: item.recordedAt, reason: item.reason, report: item.report })),
       ...activeRtc.map((report, index) => ({
@@ -2989,8 +3021,6 @@ export default function App() {
     }
 
     const zipBytes = createDiagnosticsZip(files);
-    const date = new Date(generatedAt).toISOString().replace(/[:.]/g, '-');
-    const filename = `telinha-diagnosticos-${date}.zip`;
 
     if (isTauriDesktop()) {
       let binary = '';
@@ -3003,37 +3033,15 @@ export default function App() {
         contentBase64: btoa(binary),
       });
       if (!savedPath) return 'cancelled';
-    } else {
-      type SavePicker = (options: {
-        suggestedName: string;
-        types: { description: string; accept: Record<string, string[]> }[];
-      }) => Promise<{
-        createWritable: () => Promise<{
-          write: (data: Uint8Array) => Promise<void>;
-          close: () => Promise<void>;
-        }>;
-      }>;
-      const pickerWindow = window as Window & { showSaveFilePicker?: SavePicker };
-      if (pickerWindow.showSaveFilePicker) {
-        let handle: Awaited<ReturnType<SavePicker>>;
-        try {
-          handle = await pickerWindow.showSaveFilePicker({
-            suggestedName: filename,
-            types: [{ description: 'Arquivo ZIP', accept: { 'application/zip': ['.zip'] } }],
-          });
-        } catch (error) {
-          if (error instanceof DOMException && error.name === 'AbortError') return 'cancelled';
-          throw error;
-        }
-        const writable = await handle.createWritable();
-        await writable.write(zipBytes);
-        await writable.close();
-      } else {
-        triggerBlobDownload(filename, new Blob([zipBytes as BlobPart], { type: 'application/zip' }));
-        // O navegador iniciou o download, mas não fornece confirmação de gravação em disco.
-        // Mantemos a fila local para não apagar dados antes da confirmação.
-        return 'downloaded';
-      }
+    } else if (browserFileHandle) {
+      const writable = await browserFileHandle.createWritable();
+      await writable.write(zipBytes);
+      await writable.close();
+    } else if (browserFallback) {
+      triggerBlobDownload(filename, new Blob([zipBytes as BlobPart], { type: 'application/zip' }));
+      // O navegador iniciou o download, mas não fornece confirmação de gravação em disco.
+      // Mantemos a fila local para não apagar dados antes da confirmação.
+      return 'downloaded';
     }
 
     // Só confirma a limpeza depois que o seletor nativo/gravador do navegador fechou com sucesso.
