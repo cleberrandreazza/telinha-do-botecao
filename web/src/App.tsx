@@ -36,9 +36,7 @@ import { sanitizeChatText, isOwnMessage } from './lib/chat';
 import { triggerBlobDownload } from './lib/chatFileProtocol';
 import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled, voicePresenceSounds } from './lib/sounds';
 import type { SectionId } from './lib/settingsIndex';
-import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken } from './lib/discordAccount';
-import { discordFollowSubscription, shouldFollowJoin } from './lib/discordFollow';
-import SettingsModal, { loadSettings, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
+import SettingsModal, { loadSettings, type BotecaoSettings } from './components/SettingsModal';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
 import { startLocalStreamPreview } from './lib/streamPreview';
 import {
@@ -83,8 +81,7 @@ import type { StreamFrameRate } from './components/StreamSettings';
 import { describeSwitchError, type DisplaySource } from './lib/sourceSwitch';
 import type { StreamConfig } from './lib/webrtc';
 import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } from './lib/profile';
-import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
-import { desktopRoomUrl, DISCORD_SESSION_KEY, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
+import { desktopRoomUrl, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
 import { idleLongEnough } from './lib/voiceIdle';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
@@ -292,23 +289,14 @@ export default function App() {
   // ── Estado da aplicação ──
   const [screen, setScreen] = useState<AppScreen>('home');
   const [onlineNow, setOnlineNow] = useState<{ total: number; web: number; desktop: number } | null>(null);
-  const [discordEntry, setDiscordEntry] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
 
   // ── Estado da sala ──
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
-  const [discordFollow, setDiscordFollow] = useState(() => loadSettings().discordFollow);
-  const [discordFollowRev, setDiscordFollowRev] = useState(0);
-  const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
-  const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({
-    connected: false,
-    adminRequired: false,
-    isElevated: false,
-  });
   const [linkedCode, setLinkedCode] = useState<string | null>(null);
-  /** Sala que pediu senha numa entrada por link ou pelo modo Seguir: o Home mostra o campo de senha. */
+  /** Sala que pediu senha numa entrada por link: o Home mostra o campo de senha. */
   const [passwordCode, setPasswordCode] = useState<string | null>(null);
   const autoJoinCodeRef = useRef<string | null>(null);
   const [myPeerId, setMyPeerId] = useState('');
@@ -402,8 +390,6 @@ export default function App() {
 
   // ── Refs para manter instâncias estáveis ──
   const signalRef = useRef<SignalingClient | null>(null);
-  const discordSessionRef = useRef<string>('');
-  const discordExchangeRef = useRef<Map<string, Promise<string>>>(new Map());
   const rtcRef = useRef<WebRTCManager | null>(null);
   const partyRef = useRef<PartyController | null>(null);
   const mockSelfRef = useRef({ id: '', name: 'Você' });
@@ -665,10 +651,6 @@ export default function App() {
   /** Código da sala para o qual o join-room já foi enviado (evita entrar 2x). */
   const joinedCodeRef = useRef<string | null>(null);
   const screenRef = useRef<AppScreen>('home');
-  const followedCodeRef = useRef<string | null>(null);
-  const followSuppressedRef = useRef<string | null>(null);
-  /** Última sala que o "Seguir o Discord" indicou (a do canal de voz atual). */
-  const followTargetRef = useRef<string | null>(null);
   const roomCodeRef = useRef('');
   const endRoomRef = useRef<(message: string) => void>(() => {});
   /** Senha desta entrada: a sala conta como privada mesmo antes do servidor confirmar. */
@@ -904,7 +886,6 @@ export default function App() {
         }));
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || pendingSecretRef.current));
-        if (msg.discordRoom) setDiscordEntry(true);
         setMyPeerId(msg.peerId);
         setPeers(peersWithSelf);
         setScreen('room');
@@ -1200,26 +1181,6 @@ export default function App() {
         break;
       }
 
-      case 'discord-follow-room': {
-        // O canal de voz mudou (ou o modo acabou de ligar): a sala acompanha. Sair do canal já tira o app
-        // da sala pelo servidor; aqui só entra. A saída manual vale até o canal mudar.
-        if (followSuppressedRef.current && followSuppressedRef.current !== msg.code) followSuppressedRef.current = null;
-        followTargetRef.current = msg.code ?? null;
-        if (shouldFollowJoin({
-          code: msg.code,
-          inRoom: screenRef.current === 'room',
-          currentCode: roomCodeRef.current,
-          suppressedCode: followSuppressedRef.current,
-        }) && msg.code) {
-          followedCodeRef.current = msg.code;
-          discordSessionRef.current = readDiscordSessionToken();
-          joinLinkRef.current(msg.code, null, null);
-        } else if (!msg.code) {
-          followedCodeRef.current = null;
-        }
-        break;
-      }
-
       case 'presence-stats':
         if (Number.isFinite(msg.total) && Number.isFinite(msg.web) && Number.isFinite(msg.desktop)) {
           setOnlineNow({ total: msg.total, web: msg.web, desktop: msg.desktop });
@@ -1356,8 +1317,6 @@ export default function App() {
 
   // ── Ações ──
   const handleCreateRoom = async (nick: string, password?: string) => {
-    // Criar sala é escolha da pessoa: o "Seguir o Discord" não puxa de volta até o canal de voz mudar.
-    if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
     setError(null);
     setConnecting(true);
     setNickname(nick);
@@ -1381,9 +1340,7 @@ export default function App() {
     }
   };
 
-  const handleJoinRoom = async (code: string, nick: string, password?: string, ticket?: string | null) => {
-    // Entrar em outra sala por escolha também pausa o "seguir" (a entrada do próprio modo usa o código dele).
-    if (followTargetRef.current && followTargetRef.current !== code.toUpperCase()) followSuppressedRef.current = followTargetRef.current;
+  const handleJoinRoom = async (code: string, nick: string, password?: string) => {
     setError(null);
     setConnecting(true);
     setNickname(nick);
@@ -1401,8 +1358,6 @@ export default function App() {
         isDesktop: isTauriDesktop(),
         clientVersion: __DESKTOP_VERSION__,
         ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
-        ...(ticket ? { ticket } : {}),
-        ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
         ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
       });
     } catch (err) {
@@ -1443,7 +1398,6 @@ export default function App() {
     saveProfile(nick, avatarUrl);
     nickRef.current = nick;
     setNickname(nick);
-    setDiscordFollow(settings.discordFollow);
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -1648,8 +1602,6 @@ export default function App() {
   };
 
   const handleLeaveRoom = async () => {
-    // Saída manual de uma sala seguida: o modo não puxa de volta até o canal de voz mudar.
-    if (followedCodeRef.current && followedCodeRef.current === roomCodeRef.current) followSuppressedRef.current = followedCodeRef.current;
     if (nativeActiveRef.current) {
       await archiveNativeDiagnostics('sala-encerrada');
       nativeActiveRef.current = false;
@@ -2246,7 +2198,6 @@ export default function App() {
 
   const resetRoom = () => {
     setScreen('home');
-    setDiscordEntry(false);
     setRoomCode('');
     setRoomPrivate(false);
     pendingSecretRef.current = false;
@@ -2435,7 +2386,6 @@ export default function App() {
     setChatMessages([]);
     setVoiceChannels(mock.voiceChannels);
     setPartySnapshot(mock.party);
-    setDiscordEntry(new URLSearchParams(window.location.search).get('source') === 'discord');
     setScreen('room');
 
     // ?mock&share — simula que você está transmitindo (preview local)
@@ -2534,7 +2484,6 @@ export default function App() {
           clientVersion: __DESKTOP_VERSION__,
           ...(roomSecretRef.current ? { password: roomSecretRef.current } : {}),
           ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
-          ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
           ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
         });
       }
@@ -2602,78 +2551,17 @@ export default function App() {
   useEffect(() => {
     if (isMockMode()) return;
 
-    const params = new URLSearchParams(window.location.search);
-    try {
-      discordSessionRef.current = readStoredDiscordSession(window.localStorage, window.sessionStorage);
-      if (discordSessionRef.current) window.localStorage.setItem(DISCORD_SESSION_KEY, discordSessionRef.current);
-    } catch { /* storage indisponível */ }
-    setDiscordEntry(params.get('source') === 'discord');
-    // Retorno do login avulso no navegador: troca o código pela sessão e reabre as Configurações.
-    const accountCode = params.get('source') === 'discord-account' ? params.get('discord_code') : null;
-    if (accountCode) {
-      params.delete('source');
-      params.delete('discord_code');
-      window.history.replaceState(null, '', `${window.location.pathname}${params.toString() ? `?${params}` : ''}${window.location.hash}`);
-      void completeDiscordLogin(accountCode)
-        .then(() => {
-          discordSessionRef.current = readDiscordSessionToken();
-          setSettingsInitialTab('integrations');
-          setShowProfileSettings(true);
-        })
-        .catch((cause) => setError(cause instanceof Error ? cause.message : 'Não foi possível conectar o Discord.'));
-    }
     const link = roomCodeFromLocation(window.location.pathname, window.location.search);
-    if (params.has('discord_code')) {
-      params.delete('discord_code');
-      window.history.replaceState(null, '', `${window.location.pathname}${params.toString() ? `?${params}` : ''}${window.location.hash}`);
-    }
-    const authOrigin = () => {
-      const authUrl = new URL(getSignalingUrl());
-      authUrl.protocol = authUrl.protocol === 'wss:' ? 'https:' : 'http:';
-      return authUrl.origin;
-    };
-    if (link && params.get('source') === 'discord' && !link.discordCode && !discordSessionRef.current) {
-      const target = link.openApp && !isTauriDesktop() ? 'desktop' : 'browser';
-      window.location.assign(`${authOrigin()}/discord/entry/${link.code}?target=${target}`);
-      return;
-    }
-    if (link?.openApp && !isTauriDesktop() && discordSessionRef.current && !link.discordCode) {
-      const sessionToken = discordSessionRef.current;
-      void fetch(new URL('/discord/desktop-code', authOrigin()), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionToken, roomCode: link.code }),
-      }).then(async (response) => {
-        if (!response.ok) {
-          window.location.assign(`${authOrigin()}/discord/entry/${link.code}?target=desktop`);
-          return;
-        }
-        const data = await response.json() as { loginCode?: string };
-        if (!data.loginCode) {
-          window.location.assign(`${authOrigin()}/discord/entry/${link.code}?target=desktop`);
-          return;
-        }
-        window.location.assign(desktopRoomUrl(link.code, null, data.loginCode));
-      }).catch(() => {
-        window.location.assign(`${authOrigin()}/discord/entry/${link.code}?target=desktop`);
-      });
-      return;
-    }
     if (link) {
       setLinkedCode(link.code);
-      if (link.ticket) {
-        const url = new URL(window.location.href);
-        url.searchParams.delete('ticket');
-        window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
-      }
       if (link.openApp && !isTauriDesktop()) {
-        window.location.assign(desktopRoomUrl(link.code, link.ticket, link.discordCode));
+        window.location.assign(desktopRoomUrl(link.code));
         return;
       }
       const nick = loadProfile()?.nickname?.trim();
       if (nick) {
         pendingSecretRef.current = false;
-        joinLinkRef.current(link.code, link.ticket, link.discordCode);
+        joinLinkRef.current(link.code);
       }
       return;
     }
@@ -2694,119 +2582,27 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const finishDiscordAccountLogin = async (discordCode: string) => {
-    try {
-      await completeDiscordLogin(discordCode);
-      discordSessionRef.current = readDiscordSessionToken();
-      setSettingsInitialTab('integrations');
-      setShowProfileSettings(true);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível conectar o Discord.');
-    }
-  };
-
-  // Conectar ou desconectar nas Configurações: o App relê a sessão para os próximos convites.
-  useEffect(() => {
-    const onAccount = () => { discordSessionRef.current = readDiscordSessionToken(); };
-    window.addEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
-    return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
-  }, []);
-
   screenRef.current = screen;
   roomCodeRef.current = roomCode;
 
-  // Modo seguir o Discord: inscreve no servidor (reaplicado a cada reconexão) e recebe a sala do canal.
-  useEffect(() => {
-    const onAccount = () => setDiscordFollowRev((value) => value + 1);
-    window.addEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
-    return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
-  }, []);
-  useEffect(() => {
-    const token = discordFollowSubscription(discordFollow, readDiscordSessionToken());
-    signalRef.current?.setDiscordFollow(token);
-    if (!token) {
-      followedCodeRef.current = null;
-      followSuppressedRef.current = null;
-    }
-    // Sair da sala abre outro socket: este laço reaplica a inscrição nele.
-    const timer = window.setInterval(() => {
-      const current = signalRef.current;
-      if (current?.connected) current.setDiscordFollow(discordFollowSubscription(discordFollow, readDiscordSessionToken()));
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [discordFollow, discordFollowRev, screen]);
-
-  const joinLinkRef = useRef<(code: string, ticket?: string | null, discordCode?: string | null) => void>(() => {});
+  const joinLinkRef = useRef<(code: string) => void>(() => {});
   const lastDesktopJoin = useRef<{ key: string; at: number }>({ key: '', at: 0 });
-  joinLinkRef.current = (code: string, ticket?: string | null, discordCode?: string | null) => {
-    if (code === DISCORD_ACCOUNT_ROOM) {
-      // Retorno do "Conectar Discord" das Configurações: só guarda a sessão, não entra em sala.
-      if (discordCode) void finishDiscordAccountLogin(discordCode);
-      return;
-    }
-    const key = `${code}:${ticket ?? ''}:${discordCode ?? ''}`;
+  joinLinkRef.current = (code: string) => {
     const now = Date.now();
-    if (lastDesktopJoin.current.key === key && now - lastDesktopJoin.current.at < 2000) return;
-    lastDesktopJoin.current = { key, at: now };
+    if (lastDesktopJoin.current.key === code && now - lastDesktopJoin.current.at < 2000) return;
+    lastDesktopJoin.current = { key: code, at: now };
     const nick = nickRef.current.trim() || loadProfile()?.nickname?.trim() || 'Anônimo';
     pendingSecretRef.current = false;
-    const join = async () => {
-      if (discordCode) {
-        setDiscordEntry(true);
-        let pending = discordExchangeRef.current.get(discordCode);
-        if (!pending) {
-          const api = new URL(getSignalingUrl());
-          api.protocol = api.protocol === 'wss:' ? 'https:' : 'http:';
-          pending = fetch(new URL('/discord/exchange', api.origin), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: discordCode, roomCode: code }),
-          }).then(async (response) => {
-            if (!response.ok) throw new Error(await response.text());
-            const data = await response.json() as { sessionToken: string };
-            if (!data.sessionToken || !/^[A-Za-z0-9_-]{40,64}$/.test(data.sessionToken)) throw new Error('Sessão Discord inválida.');
-            return data.sessionToken;
-          });
-          discordExchangeRef.current.set(discordCode, pending);
-        }
-        try {
-          discordSessionRef.current = await pending;
-          try {
-            window.localStorage.setItem(DISCORD_SESSION_KEY, discordSessionRef.current);
-            window.sessionStorage.setItem(DISCORD_SESSION_KEY, discordSessionRef.current);
-          } catch { /* storage indisponível */ }
-        } catch (error) {
-          discordExchangeRef.current.delete(discordCode);
-          setError(error instanceof Error ? error.message : 'Não foi possível validar o acesso Discord.');
-          return;
-        }
-      }
-      autoJoinCodeRef.current = code;
-      void handleJoinRoom(code, nick, undefined, ticket);
-    };
-    void join();
+    autoJoinCodeRef.current = code;
+    void handleJoinRoom(code, nick);
   };
 
   const joinDesktopUrls = (urls: string[]) => {
     for (const url of urls) {
       const target = roomTargetFromDesktopUrl(url);
-      if (target) joinLinkRef.current(target.code, target.ticket, target.discordCode);
+      if (target) joinLinkRef.current(target.code);
     }
   };
-
-  useEffect(() => {
-    if (!isTauriDesktop()) return;
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      void readDiscordRpcStatus().then((status) => {
-        if (!cancelled) setDiscordStatus(status);
-      });
-    }, 3000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, []);
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
@@ -2819,8 +2615,8 @@ export default function App() {
       const { listen } = await import('@tauri-apps/api/event');
       const { invoke } = await import('@tauri-apps/api/core');
       if (cancelled) return;
-      stops.push(await listen<{ code: string; ticket?: string | null; discordCode?: string | null }>('telinha-join', (event) => {
-        if (event.payload?.code) joinLinkRef.current(event.payload.code, event.payload.ticket, event.payload.discordCode);
+      stops.push(await listen<{ code: string }>('telinha-join', (event) => {
+        if (event.payload?.code) joinLinkRef.current(event.payload.code);
       }));
       stops.push(await listen<string | ClientMessage>('native-signal', (event) => {
         try {
@@ -2918,8 +2714,8 @@ export default function App() {
         return;
       }
       try {
-        const pending = await invoke<{ code: string; ticket?: string | null; discordCode?: string | null } | null>('take_pending_join');
-        if (!cancelled && pending?.code) joinLinkRef.current(pending.code, pending.ticket, pending.discordCode);
+        const pending = await invoke<{ code: string } | null>('take_pending_join');
+        if (!cancelled && pending?.code) joinLinkRef.current(pending.code);
       } catch {
         // O site não tem o comando.
       }
@@ -2944,30 +2740,6 @@ export default function App() {
       stopAll();
     };
   }, []);
-
-  useEffect(() => {
-    if (!isTauriDesktop()) return;
-    let cancelled = false;
-    void pushDiscordPresence(buildPresence({
-      inRoom: screen === 'room' && roomCode.length > 0,
-      roomCode,
-      roomPrivate,
-      hideActivity: hideDiscord,
-      isStreaming: isSharing,
-      viewerCount: peers.length,
-    })).then((connected) => {
-      if (!cancelled) {
-        setDiscordStatus((current) => ({
-          ...current,
-          connected,
-          adminRequired: connected ? false : current.adminRequired,
-        }));
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [screen, roomCode, roomPrivate, hideDiscord, isSharing, peers.length]);
 
   // "Voltar ao início" / "Cancelar": apaga a sessão salva e volta para a Home.
   const handleCancelReconnect = () => {
@@ -3259,7 +3031,6 @@ export default function App() {
       {screen === 'room' && (
         <Room
           code={roomCode}
-          hideRoomCode={discordEntry}
           myPeerId={myPeerId}
           nickname={nickname}
           peers={peers}
@@ -3323,13 +3094,6 @@ export default function App() {
           })}
           qualityLimited={webQualityLimited}
           desktopCapture={isTauriDesktop()}
-          hideDiscordActivity={hideDiscord}
-          discordConnected={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
-          discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
-          onHideDiscordActivity={(hidden) => {
-            setHideDiscordActivity(hidden);
-            setHideDiscord(hidden);
-          }}
           onOpenProfileSettings={(tab, anchor) => { setSettingsInitialTab(tab ?? 'profile'); setSettingsInitialAnchor(anchor ?? null); setShowProfileSettings(true); }}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
           latencyMs={signalLatency}
@@ -3370,8 +3134,6 @@ export default function App() {
           initialAnchor={settingsInitialAnchor}
           onClose={() => { setShowProfileSettings(false); setSettingsInitialTab('profile'); setSettingsInitialAnchor(null); }}
           onSave={handleProfileSettingsSave}
-          showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
-          discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
           onExportLogs={exportDiagnosticLogs}
         />
       )}

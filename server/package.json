@@ -7,12 +7,10 @@
   "scripts": {
     "start": "node index.mjs",
     "dev": "node index.mjs",
-    "test": "node --test relay-protocol.test.mjs party.test.mjs room-presence.test.mjs native-host.test.mjs discord-rooms.test.mjs discord-store.test.mjs discord-oauth.test.mjs client-version.test.mjs release-note.test.mjs",
-    "build": "node --check index.mjs && node --check discord-bot.mjs && node --check discord-oauth.mjs && node --check discord-rooms.mjs && node --check discord-store.mjs && node --check relay-protocol.mjs && node --check room-presence.mjs && node --check native-host.mjs && node --check client-version.mjs && node --check release-note.mjs"
+    "test": "node --test relay-protocol.test.mjs party.test.mjs room-presence.test.mjs native-host.test.mjs client-version.test.mjs voice-channels.test.mjs",
+    "build": "node --check index.mjs && node --check relay-protocol.mjs && node --check room-presence.mjs && node --check native-host.mjs && node --check client-version.mjs"
   },
   "dependencies": {
-    "discord.js": "^14.28.1",
-    "ws": "^8.18.0",
-    "pg": "^8.16.3"
+    "ws": "^8.18.0"
   }
 }

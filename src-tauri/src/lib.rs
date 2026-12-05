@@ -4,7 +4,6 @@ mod capture;
 mod native_stream;
 mod deep_link;
 mod desktop_prefs;
-mod discord_rpc;
 mod external_url;
 mod json_export;
 mod loopback;
@@ -66,9 +65,6 @@ pub fn run() {
             packet_buffer::fragment_encoded_frame,
             packet_buffer::ingest_p2p_packet,
             packet_buffer::drain_ready_frames,
-            discord_rpc::update_discord_presence,
-            discord_rpc::get_discord_rpc_status,
-            discord_rpc::restart_as_admin,
             external_url::open_external_url,
             deep_link::take_pending_join,
             json_export::save_json_file,

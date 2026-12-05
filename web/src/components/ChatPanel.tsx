@@ -11,7 +11,6 @@ import ChatMessageBody from './ChatMessageBody';
 import { colorFromString } from '../lib/profile';
 import AvatarFace from './AvatarFace';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
-import DiscordAdminNotice from './DiscordAdminNotice';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
 
 import Icon from './ui/Icon';
@@ -59,10 +58,6 @@ interface ChatPanelProps {
   showDesktopStabilityHint?: boolean;
   onDismissDesktopHint?: () => void;
   /** Oculta código e botão no Rich Presence. */
-  hideDiscordActivity?: boolean;
-  onHideDiscordActivity?: (hidden: boolean) => void;
-  /** Discord elevado: oferece reiniciar o app pelo UAC. */
-  discordAdminRestart?: boolean;
   /** Coluna fixa no layout da sala (desktop). */
   column?: boolean;
   /** Coluna recolhida (faixa estreita). */
@@ -113,9 +108,6 @@ export default function ChatPanel({
   showDesktopCta = false,
   showDesktopStabilityHint = false,
   onDismissDesktopHint,
-  hideDiscordActivity = false,
-  onHideDiscordActivity,
-  discordAdminRestart = false,
   column = false,
   collapsed = false,
   onCollapsedChange,
@@ -339,26 +331,6 @@ export default function ChatPanel({
           <IconButton icon="close" label="Fechar o chat" onClick={onClose} size="sm" />
         )}
       </div>
-      {!dockChrome && discordAdminRestart && (
-        <div className="px-3 py-2 border-b border-line-soft shrink-0">
-          <DiscordAdminNotice />
-        </div>
-      )}
-      {!dockChrome && onHideDiscordActivity && (
-        <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-line-soft shrink-0">
-          <span className="text-caption leading-snug text-on-surface-variant">Ocultar atividade no Discord</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={hideDiscordActivity}
-            aria-label="Ocultar atividade no Discord"
-            onClick={() => onHideDiscordActivity(!hideDiscordActivity)}
-            className={switchTrackClass(hideDiscordActivity, 'sm')}
-          >
-            <span className={switchKnobClass(hideDiscordActivity, 'sm')} />
-          </button>
-        </div>
-      )}
       {!dockChrome && showDesktopCta && (
         <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <DesktopDownloadCapsule fullWidth showHint={false} />

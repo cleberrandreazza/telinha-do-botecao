@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import DiscordAdminNotice from './DiscordAdminNotice';
 import VoiceSettingsTab from './VoiceSettingsTab';
 import ThemeSettingsTab from './ThemeSettingsTab';
 import DesktopAppSection from './DesktopAppSection';
-import DiscordAccountSection from './DiscordAccountSection';
 import PartyPluginsSection from './PartyPluginsSection';
 import { SECTIONS, SETTING_ITEMS, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
 import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
@@ -34,10 +32,6 @@ export interface BotecaoSettings {
   eventSounds: boolean;
   /** Volume de cada som de evento, em % do padrão (0 a 200). */
   soundVolumes: SoundVolumes;
-  /** Não publica código nem botão de entrada no Discord. */
-  hideDiscordActivity: boolean;
-  /** Modo seguir o Discord: o app fica na sala do canal de voz em que estou. */
-  discordFollow: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
   nativeStream: boolean;
 }
@@ -50,8 +44,6 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   audioMode: 'source',
   eventSounds: true,
   soundVolumes: DEFAULT_SOUND_VOLUMES,
-  hideDiscordActivity: false,
-  discordFollow: false,
   nativeStream: false,
 };
 
@@ -100,6 +92,7 @@ export function loadSettings(): BotecaoSettings {
         audioMode?: unknown;
         shareAudio?: unknown;
         eventSounds?: unknown;
+        // Chaves de versões antigas (integração com o Discord, removida): descartadas ao carregar.
         hideDiscordActivity?: unknown;
         discordFollow?: unknown;
         nativeStream?: unknown;
@@ -108,17 +101,16 @@ export function loadSettings(): BotecaoSettings {
       const fpsRaw = Number(parsed.fps);
       const fps: BotecaoSettings['fps'] =
         fpsRaw === 60 || fpsRaw === 30 || fpsRaw === 15 || fpsRaw === 5 ? fpsRaw : DEFAULT_SETTINGS.fps;
+      const { hideDiscordActivity: _hide, discordFollow: _follow, ...current } = parsed;
       const loaded: BotecaoSettings = {
         ...DEFAULT_SETTINGS,
-        ...parsed,
+        ...current,
         displayName: profile?.nickname || (typeof parsed.displayName === 'string' ? parsed.displayName : ''),
         avatarUrl: profile?.avatarImage ?? parsed.avatarUrl ?? null,
         fps,
         audioMode: migrateAudioMode(parsed),
         eventSounds: resolveEventSounds(parsed.eventSounds),
         soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
-        hideDiscordActivity: parsed.hideDiscordActivity === true,
-        discordFollow: parsed.discordFollow === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
       return normalizeSettingsForSave(loaded, desktop);
@@ -156,12 +148,6 @@ function saveSettings(settings: BotecaoSettings) {
   }));
 }
 
-/** Grava na hora o interruptor do Discord, sem esperar o Salvar do modal. */
-export function setHideDiscordActivity(hidden: boolean): void {
-  const next = { ...loadSettings(), hideDiscordActivity: hidden };
-  saveSettings(next);
-}
-
 interface SettingsModalProps {
   nickname: string;
   initialTab?: SectionId;
@@ -169,14 +155,10 @@ interface SettingsModalProps {
   initialAnchor?: string | null;
   onClose: () => void;
   onSave: (settings: BotecaoSettings) => void;
-  /** Some quando o Discord não está no pipe local. */
-  showDiscordHide?: boolean;
-  /** Discord elevado e este processo ainda no nível do usuário. */
-  discordAdminRestart?: boolean;
   onExportLogs: () => Promise<'saved' | 'downloaded' | 'cancelled' | 'cleanup-failed'>;
 }
 
-export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, showDiscordHide = false, discordAdminRestart = false, onExportLogs }: SettingsModalProps) {
+export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, onExportLogs }: SettingsModalProps) {
   const desktop = isTauriDesktop();
   const [section, setSection] = useState<SectionId>(initialTab);
   const [query, setQuery] = useState('');
@@ -606,50 +588,6 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
 
                 {section === 'app' && desktop && <DesktopAppSection />}
 
-                {section === 'integrations' && (
-                  <>
-                    <DiscordAccountSection />
-                    <div data-setting="discord-follow" className="rounded-xl">
-                      <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
-                        <div className="flex flex-col gap-0.5 pr-3">
-                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Seguir o Discord</span>
-                          <span className="text-caption pt-0.5 text-on-surface-variant">Com o modo ligado, o app fica sempre na sala do canal de voz do Discord em que você está: entra, troca e sai junto com você. Só vale com o Discord conectado. Quem sai da sala de propósito não é puxado de volta até mudar de canal.</span>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={settings.discordFollow}
-                          aria-label="Seguir o Discord"
-                          onClick={() => update('discordFollow', !settings.discordFollow)}
-                          className={switchClass(settings.discordFollow)}
-                        >
-                          <span className={switchKnob(settings.discordFollow)} />
-                        </button>
-                      </div>
-                    </div>
-            {desktop && discordAdminRestart && <DiscordAdminNotice />}
-            <div data-setting="discord-hide" className="empty:hidden rounded-xl">
-            {desktop && showDiscordHide && (
-              <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
-                <div className="flex flex-col gap-0.5 pr-3">
-                  <span className="font-body-md text-body text-on-surface font-medium leading-none">Ocultar atividade no Discord</span>
-                  <span className="text-caption pt-0.5 text-on-surface-variant">O status não mostra o código nem o botão de entrada. Sala com senha já fica oculta.</span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.hideDiscordActivity}
-                  aria-label="Ocultar atividade no Discord"
-                  onClick={() => update('hideDiscordActivity', !settings.hideDiscordActivity)}
-                  className={switchClass(settings.hideDiscordActivity)}
-                >
-                  <span className={switchKnob(settings.hideDiscordActivity)} />
-                </button>
-              </div>
-            )}
-            </div>
-                  </>
-                )}
               </div>
             )}
           </div>

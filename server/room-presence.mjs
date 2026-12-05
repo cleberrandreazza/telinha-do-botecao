@@ -5,24 +5,9 @@ function cleanName(value) {
   return value.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, NAME_LIMIT);
 }
 
-/**
- * Sala do Discord usa o nome da conta. Sem ele, vale o apelido enviado
- * pelo cliente. Os dois vazios viram Anônimo.
- */
-export function roomNickname(clientNickname, discordUsername) {
-  return cleanName(discordUsername) || cleanName(clientNickname) || 'Anônimo';
-}
-
-/** Foto pública do Discord. Sem hash, cai no avatar padrão da conta. */
-export function discordAvatarUrl(userId, avatarHash) {
-  const id = String(userId || '');
-  if (!/^\d{2,32}$/.test(id)) return '';
-  const hash = String(avatarHash || '');
-  if (/^(?:a_)?[a-fA-F0-9]{2,32}$/.test(hash)) {
-    return `https://cdn.discordapp.com/avatars/${id}/${hash}.png?size=64`;
-  }
-  const index = Number((BigInt(id) >> 22n) % 6n);
-  return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
+/** Apelido enviado pelo cliente; vazio vira Anônimo. */
+export function roomNickname(clientNickname) {
+  return cleanName(clientNickname) || 'Anônimo';
 }
 
 /** clientId do navegador. Formato inesperado vira vazio e a chave cai no peer. */

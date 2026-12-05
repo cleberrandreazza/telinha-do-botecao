@@ -5,8 +5,6 @@ import { codeFromPastedText } from '../lib/roomLink';
 import { DesktopDownloadModal } from './DesktopAppPrompt';
 
 import Icon from './ui/Icon';
-const DISCORD_BOT_INVITE_URL =
-  'https://discord.com/oauth2/authorize?client_id=1576204543526703144&permissions=0&scope=bot%20applications.commands';
 
 interface HomeProps {
   onCreateRoom: (nickname: string, password?: string) => void;
@@ -446,15 +444,6 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
           className="transition-colors duration-fast hover:text-primary"
         >
           Código aberto no GitHub
-        </a>
-        <span aria-hidden="true" className="text-slate-700">·</span>
-        <a
-          href={DISCORD_BOT_INVITE_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="transition-colors duration-fast hover:text-primary"
-        >
-          Adicionar o bot ao Discord
         </a>
       </footer>
     </div>

@@ -54,15 +54,6 @@ export function peerAvatarSrc(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value) return undefined;
   if (value.length > AVATAR_SIGNAL_MAX_BYTES) return undefined;
   if (isLocalAvatarDataUrl(value)) return value;
-  try {
-    const url = new URL(value);
-    const pathOk = url.pathname.startsWith('/avatars/') || url.pathname.startsWith('/embed/avatars/');
-    if (url.protocol === 'https:' && url.hostname === 'cdn.discordapp.com' && pathOk) {
-      return url.toString();
-    }
-  } catch {
-    return undefined;
-  }
   return undefined;
 }
 

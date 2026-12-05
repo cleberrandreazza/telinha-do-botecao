@@ -2,7 +2,7 @@
  * Índice das Configurações: seções do menu lateral e o que cada opção chama, para a busca.
  * `anchor` é o `data-setting` do elemento que recebe o foco e o destaque.
  */
-export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'integrations' | 'party' | 'app' | 'diagnostics';
+export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'party' | 'app' | 'diagnostics';
 
 export interface SectionDef {
   id: SectionId;
@@ -21,7 +21,6 @@ export const SECTIONS: SectionDef[] = [
   { id: 'video', label: 'Vídeo e webcam', icon: 'videocam', description: 'Câmera usada na sala e ajustes da imagem.' },
   { id: 'sounds', label: 'Sons', icon: 'volume_up', description: 'Avisos sonoros de eventos da sala.' },
   { id: 'appearance', label: 'Aparência', icon: 'tune', description: 'Tema e cores do app.' },
-  { id: 'integrations', label: 'Integrações', icon: 'link', description: 'Conta e atividade no Discord.' },
   { id: 'party', label: 'Watch party', icon: 'theaters', description: 'Plugins de catálogo para escolher filmes.' },
   { id: 'app', label: 'Aplicativo', icon: 'settings', description: 'Inicialização com o Windows e bandeja.', desktopOnly: true },
   { id: 'diagnostics', label: 'Diagnóstico', icon: 'monitoring', description: 'Controlar a coleta local e exportar os diagnósticos.' },
@@ -57,9 +56,6 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'event-sounds', section: 'sounds', title: 'Volume de cada som', keywords: 'volume por evento entrada saída transmissão mensagem' },
   { anchor: 'theme', section: 'appearance', title: 'Tema', keywords: 'claro escuro preto cores gradiente paleta' },
   { anchor: 'theme', section: 'appearance', title: 'Seguir o sistema', keywords: 'automático claro escuro windows' },
-  { anchor: 'discord-account', section: 'integrations', title: 'Conta do Discord', keywords: 'conectar desconectar login sair vincular' },
-  { anchor: 'discord-follow', section: 'integrations', title: 'Seguir o Discord', keywords: 'modo canal de voz sala automático acompanhar call sincronizar telinha' },
-  { anchor: 'discord-hide', section: 'integrations', title: 'Ocultar atividade no Discord', keywords: 'status presença rich presence código', desktopOnly: true },
   { anchor: 'party-torrents', section: 'party', title: 'Pasta dos torrents', keywords: 'download salvar pasta abrir limpar cache manter apagar torrent', },
   { anchor: 'party-plugins', section: 'party', title: 'Plugins do Watch party', keywords: 'catálogo filmes instalar remover manifest addon stremio language region', },
   { anchor: 'autostart', section: 'app', title: 'Iniciar com o Windows', keywords: 'bandeja tray inicialização minimizado logon', desktopOnly: true },

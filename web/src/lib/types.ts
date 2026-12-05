@@ -6,7 +6,7 @@ export interface PeerInfo {
   isSharing: boolean;
   /** App desktop Tauri. Ausente em clientes antigos, que seguem no WebRTC direto. */
   isDesktop?: boolean;
-  /** Foto pública do Discord. Ausente fora da sala do Discord. */
+  /** Foto do perfil (imagem enviada pela pessoa). Ausente sem foto. */
   avatarUrl?: string;
   /** Live que este peer está assistindo (espectador), quando conhecida. */
   watchingSharerId?: string | null;
@@ -92,7 +92,7 @@ export interface ChatMessage {
    * contrário do `from` (peerId), que muda a cada conexão.
    */
   clientId?: string;
-  /** Foto do Discord de quem escreveu. Aviso de entrada e saída não usa. */
+  /** Foto do perfil de quem escreveu. Aviso de entrada e saída não usa. */
   avatarUrl?: string;
   /** Linha do sistema: alguém entrou ou saiu. Não é mensagem digitada. */
   notice?: 'join' | 'leave';
@@ -119,8 +119,7 @@ export type ChatOutgoing =
 export type ClientMessage =
   | { type: 'hello'; clientVersion?: string; isDesktop?: boolean; clientType?: 'desktop' | 'web' }
   | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
-  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
-  | { type: 'discord-follow'; enabled: boolean; discordSession?: string }
+  | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
   | { type: 'update-profile'; nickname?: string; avatarUrl?: string | null }
   | { type: 'leave-room' }
   | { type: 'start-sharing'; audience?: 'room' | 'channel' }
@@ -158,8 +157,7 @@ export type ClientMessage =
 // ── Signaling messages (server → client) ───────────────
 export type ServerMessage =
   | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean; roomOwner?: boolean }
-  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean }
-  | { type: 'discord-follow-room'; code: string | null }
+  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean }
   | { type: 'left-room' }
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-updated'; peer: PeerInfo }

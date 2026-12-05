@@ -26,11 +26,6 @@ export function readAvatarUrl(value) {
   if (typeof value !== 'string') return '';
   const dataImage = readDataImageAvatar(value);
   if (dataImage) return dataImage;
-  if (value.length > 200) return '';
-  if (
-    value.startsWith('https://cdn.discordapp.com/avatars/')
-    || value.startsWith('https://cdn.discordapp.com/embed/avatars/')
-  ) return value;
   return '';
 }
 

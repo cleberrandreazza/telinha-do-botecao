@@ -43,7 +43,6 @@ export class SignalingClient {
     if (this._connected && signalingIsStale(this.awaitingSince, Date.now())) this.dropStale();
   };
   private _latencyMs: number | null = null;
-  private discordFollowToken: string | null = null;
   private pendingConnect: { resolve: () => void; reject: (err: Error) => void } | null = null;
 
   constructor(url: string) {
@@ -88,7 +87,6 @@ export class SignalingClient {
         this.watchNetwork(true);
         this.startHeartbeat();
         this.send(this.helloMessage());
-        this.sendDiscordFollow();
         this.emitStatus(true);
         this.pendingConnect = null;
         resolve();
@@ -170,17 +168,6 @@ export class SignalingClient {
 
   private emitStatus(connected: boolean) {
     for (const handler of this.statusHandlers) handler(connected);
-  }
-
-  /** Modo seguir o Discord. Reenviado a cada reconexão; `null` desliga. */
-  setDiscordFollow(token: string | null) {
-    this.discordFollowToken = token;
-    this.sendDiscordFollow();
-  }
-
-  private sendDiscordFollow() {
-    if (this.discordFollowToken) this.send({ type: 'discord-follow', enabled: true, discordSession: this.discordFollowToken });
-    else this.send({ type: 'discord-follow', enabled: false });
   }
 
   private helloMessage(): ClientMessage {

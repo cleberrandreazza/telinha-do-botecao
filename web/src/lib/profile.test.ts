@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isLocalAvatarDataUrl, peerAvatarSrc } from './profile.ts';
 
-test('peerAvatarSrc aceita Discord e data URL local', () => {
-  const discord = 'https://cdn.discordapp.com/avatars/1/ab.png?size=64';
-  assert.equal(peerAvatarSrc(discord), discord);
+test('peerAvatarSrc aceita só data URL local', () => {
+  assert.equal(peerAvatarSrc('https://cdn.discordapp.com/avatars/1/ab.png?size=64'), undefined);
   const jpeg = 'data:image/jpeg;base64,QUJD';
   assert.equal(peerAvatarSrc(jpeg), jpeg);
   const webp = 'data:image/webp;base64,QUJD';

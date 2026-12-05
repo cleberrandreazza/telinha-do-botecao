@@ -4,14 +4,7 @@ import { externalBrowserUrl } from './externalUrl.ts';
 
 const page = 'https://tauri.localhost/';
 
-test('convite do Discord e GitHub saem para o navegador', () => {
-  assert.equal(
-    externalBrowserUrl(
-      'https://discord.com/oauth2/authorize?client_id=1576204543526703144&permissions=0&scope=bot%20applications.commands',
-      page,
-    ),
-    'https://discord.com/oauth2/authorize?client_id=1576204543526703144&permissions=0&scope=bot%20applications.commands',
-  );
+test('link do GitHub sai para o navegador', () => {
   assert.equal(
     externalBrowserUrl('https://github.com/cleberrandreazza/telinha-do-botecao', page),
     'https://github.com/cleberrandreazza/telinha-do-botecao',

@@ -33,12 +33,10 @@ test('peer antigo continua sem virar relay desktop', () => {
   });
 });
 
-test('só a foto do CDN do Discord acompanha o peer', () => {
-  const photo = 'https://cdn.discordapp.com/avatars/1576204543526703144/a1b2c3d4.png?size=64';
-  const peer = { id: 'p1', nickname: 'zk', isSharing: false, isDesktop: true, avatarUrl: photo };
-  assert.equal(publicPeer(peer).avatarUrl, photo);
-  assert.equal(announcedPeer(peer).avatarUrl, photo);
-  assert.equal(publicPeer({ ...peer, avatarUrl: 'https://example.com/a.png' }).avatarUrl, undefined);
+test('foto por URL externa não acompanha o peer', () => {
+  const peer = { id: 'p1', nickname: 'zk', isSharing: false, isDesktop: true, avatarUrl: 'https://example.com/a.png' };
+  assert.equal(publicPeer(peer).avatarUrl, undefined);
+  assert.equal(announcedPeer(peer).avatarUrl, undefined);
 });
 
 test('data URL JPEG ou WebP de avatar passam com tamanho limitado', () => {

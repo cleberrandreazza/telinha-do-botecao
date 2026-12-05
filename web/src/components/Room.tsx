@@ -121,10 +121,6 @@ interface RoomProps {
   showDesktopStabilityHint?: boolean;
   qualityLimited?: boolean;
   desktopCapture?: boolean;
-  hideDiscordActivity?: boolean;
-  discordConnected?: boolean;
-  discordAdminRestart?: boolean;
-  onHideDiscordActivity?: (hidden: boolean) => void;
   onOpenProfileSettings?: (tab?: SectionId, anchor?: string) => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
@@ -189,10 +185,6 @@ export default function Room({
   showDesktopCta = false,
   showDesktopStabilityHint = false,
   desktopCapture = false,
-  hideDiscordActivity = false,
-  discordConnected = false,
-  discordAdminRestart = false,
-  onHideDiscordActivity,
   onOpenProfileSettings,
   onVoiceSettingsChanged,
   captureLabel = null,
@@ -1033,9 +1025,6 @@ export default function Room({
               showDesktopCta={showDesktopCta}
               showDesktopStabilityHint={showDesktopStabilityHint && !desktopHintDismissed}
               onDismissDesktopHint={() => setDesktopHintDismissed(true)}
-              hideDiscordActivity={hideDiscordActivity}
-              onHideDiscordActivity={discordConnected ? onHideDiscordActivity : undefined}
-              discordAdminRestart={discordAdminRestart}
               chatUnread={chatUnread}
               chatLocked={chatLocked}
               channelLabel={myVoiceChannelName}
