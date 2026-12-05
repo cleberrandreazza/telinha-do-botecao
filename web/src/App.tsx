@@ -582,11 +582,19 @@ export default function App() {
           };
         });
         if (!endedId) return;
-        setVoiceChannels((current) => current.map((channel) => (
-          channel.kind === 'party' && channel.partyId === endedId
-            ? { id: channel.id, name: channel.name, kind: 'voice' }
-            : channel
-        )));
+        const removedIds = new Set(
+          voiceChannelsRef.current
+            .filter((channel) => channel.kind === 'party' && channel.partyId === endedId)
+            .map((channel) => channel.id),
+        );
+        setVoiceChannels((current) => current.filter((channel) => !removedIds.has(channel.id)));
+        if (removedIds.size > 0) {
+          setPeers((current) => current.map((peer) => (
+            peer.voiceChannelId && removedIds.has(peer.voiceChannelId)
+              ? { ...peer, voiceChannelId: null }
+              : peer
+          )));
+        }
         return;
       }
       partyRef.current?.end();
@@ -1988,7 +1996,7 @@ export default function App() {
       peersRef.current = nextPeers;
       setPeers(nextPeers);
       setVoiceChannels((prev) => prev.filter((channel) => (
-        channel.kind === 'voice' || nextPeers.some((peer) => peer.voiceChannelId === channel.id)
+        channel.kind === 'voice' || channel.kind === 'party' || nextPeers.some((peer) => peer.voiceChannelId === channel.id)
       )));
       setChatMessages([]);
       return;

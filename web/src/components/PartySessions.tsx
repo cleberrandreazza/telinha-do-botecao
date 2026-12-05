@@ -9,7 +9,6 @@ import type { PartyState } from '../lib/party/partyTypes';
 import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
-import ScrollRail from './ui/ScrollRail';
 
 export function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
   const videoId = party.source.kind === 'youtube' ? party.source.videoId : undefined;
@@ -66,7 +65,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, enter
 
       {featured && (() => {
         return (
-          <section className="relative mt-5 flex aspect-video max-h-[62vh] w-full flex-col justify-end overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/80 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
+          <section className="relative mt-5 flex aspect-video max-h-[62vh] w-full shrink-0 flex-col justify-end overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/80 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
             <PartyThumb
               key={`${featured.partyId}:hero`}
               sources={sessionArt(featured, 'hero')}
@@ -116,31 +115,22 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, enter
           <p className="mt-1 text-label text-on-surface-variant">Use “Criar nova sessão” no topo; quem estiver na sala pode entrar junto.</p>
         </div>
       ) : others.length > 0 && (
-        <ScrollRail
-          label="Outras sessões"
-          count={others.length}
-          className="-mx-6 -mb-4 mt-1 md:-mx-10"
-          trackClassName="scroll-px-6 gap-3 px-6 pb-7 pt-3 md:scroll-px-10 md:px-10"
-          arrowLeft="left-6 md:left-10"
-          arrowRight="right-6 md:right-10"
-          arrowTop="top-[45%]"
-        >
+        <ul className="mt-3 columns-2 gap-3 sm:columns-3 lg:columns-4 xl:columns-5">
           {others.map((party) => {
-            const portrait = party.source.kind !== 'youtube' && Boolean(party.poster);
             const blocked = partyBlockedHere(party.source, desktop);
             return (
-            <li key={party.partyId} className={portrait ? 'w-36 shrink-0' : 'w-64 shrink-0'}>
+            <li key={party.partyId} className="mb-3 break-inside-avoid">
               <button
                 type="button"
                 aria-disabled={blocked || undefined}
                 onClick={() => { if (!blocked) onJoin(party.partyId); }}
                 aria-label={blocked ? `${partyEventTitle(party)} — ${DESKTOP_ONLY_PARTY_MESSAGE}` : partyEventTitle(party)}
-                className={`relative block w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-[transform,box-shadow] duration-300 ease-out ${blocked ? 'cursor-not-allowed' : 'hover:-translate-y-1 hover:shadow-float focus-visible:-translate-y-1'} ${portrait ? 'aspect-[2/3]' : 'aspect-video'}`}
+                className={`relative block w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-[transform,box-shadow] duration-300 ease-out ${blocked ? 'cursor-not-allowed' : 'hover:-translate-y-1 hover:shadow-float focus-visible:-translate-y-1'}`}
               >
                 <PartyThumb
                   key={`${party.partyId}:card`}
                   sources={sessionArt(party, 'card')}
-                  className={`absolute inset-0 h-full w-full object-cover ${blocked ? 'opacity-40 grayscale' : ''}`}
+                  className={`block h-auto w-full ${blocked ? 'opacity-40 grayscale' : ''}`}
                 />
                 {blocked && (
                   <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-caption font-semibold text-white">
@@ -156,7 +146,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, enter
             </li>
             );
           })}
-        </ScrollRail>
+        </ul>
       )}
     </div>
   );

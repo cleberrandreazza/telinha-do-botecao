@@ -688,9 +688,8 @@ export default function PartyPlayer({
 
         {showPausedInfo && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-6 pb-28 pt-6">
-            <p className="text-caption text-white/80">Você está assistindo</p>
             {cinema?.logo ? (
-              <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="mt-2 max-h-16 max-w-xs object-contain object-left" />
+              <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="max-h-16 max-w-xs object-contain object-left" />
             ) : null}
             {watchCopy.kicker ? <p className="mt-2 text-label font-semibold text-white">{watchCopy.kicker}</p> : null}
             <p className="text-title font-bold text-white">{watchCopy.title}</p>

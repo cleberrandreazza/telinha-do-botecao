@@ -85,9 +85,10 @@
 /* Menos movimento no sistema (Windows: "Efeitos de animação" desligado):
    sem deslizes, zoom nem animações em loop. Transições curtas (abrir/fechar painéis,
    cores) e fades continuam, senão a interface "pula" de um estado para o outro.
-   O loader (.animate-spin) fica de fora: ele precisa girar para mostrar que a busca segue. */
+   O loader (.animate-spin) fica de fora: ele precisa girar para mostrar que a busca segue.
+   O zoom do destaque (.animate-slow-zoom) também: é o efeito pedido na imagem do evento. */
 @media (prefers-reduced-motion: reduce) {
-  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-spin):not(.invite-timer):not(.hero-timer),
+  *:not(.animate-fade-in):not(.animate-pop-in):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-spin):not(.animate-slow-zoom):not(.invite-timer):not(.hero-timer),
   *::before,
   *::after {
     animation-duration: 1ms !important;
@@ -129,10 +130,11 @@ body {
    Transições de hover não entram aqui. Captura, envio e áudio não usam esta classe.
    Entrada e saída (fade, pop, slide) ficam de fora: elas usam fill-mode both e começam
    em opacity 0. Se a pausa pega o app abrindo, o menu e a lista nascem invisíveis e não voltam.
-   O loader (.animate-spin) também continua: parado, parece que a busca travou. */
-html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin),
-html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin)::before,
-html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin)::after {
+   O loader (.animate-spin) também continua: parado, parece que a busca travou.
+   O zoom do destaque (.animate-slow-zoom) continua, senão a imagem do evento fica parada. */
+html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin):not(.animate-slow-zoom),
+html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin):not(.animate-slow-zoom)::before,
+html.visual-pause *:not(.animate-fade-in):not(.animate-fade-out):not(.animate-pop-in):not(.animate-pop-out):not(.animate-rise-in):not(.animate-slide-in-right):not(.animate-select-pop):not(.animate-spin):not(.animate-slow-zoom)::after {
   animation-play-state: paused !important;
 }
 
@@ -450,4 +452,13 @@ html[data-theme='light'] :is(.text-violet-100, .text-violet-300, .text-violet-10
 }
 .setting-flash {
   animation: setting-flash 1.6s var(--ease-out);
+}
+
+/* Destaque da sessão: a imagem aproxima devagar e volta. Fica depois do Tailwind para valer. */
+@keyframes slow-zoom {
+  from { transform: scale(1); }
+  to { transform: scale(1.14); }
+}
+.animate-slow-zoom {
+  animation: slow-zoom 18s ease-in-out infinite alternate;
 }

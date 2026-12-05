@@ -93,8 +93,10 @@ let apiPromise: Promise<YouTubeNamespace> | null = null;
 
 const YOUTUBE_END_BAND_S = 30;
 const YOUTUBE_END_FULL_S = 8;
-const YOUTUBE_LOGO_WIDTH = 116;
-const YOUTUBE_LOGO_HEIGHT = 44;
+/** Título, nome do canal e “Assista no YouTube”. */
+const YOUTUBE_CHROME_TOP = 80;
+/** Relógio nativo, logo e marca do canal. */
+const YOUTUBE_CHROME_BOTTOM = 108;
 
 type EndShield = 'off' | 'band' | 'full';
 
@@ -126,6 +128,16 @@ function writeStored(key: string, value: string) {
   } catch {
     // O player segue sem gravar a preferência.
   }
+}
+
+function clipYouTubeFrame(frame: HTMLIFrameElement) {
+  frame.style.pointerEvents = 'none';
+  frame.style.position = 'absolute';
+  frame.style.inset = '0';
+  frame.style.width = '100%';
+  frame.style.height = '100%';
+  frame.style.border = '0';
+  frame.style.zIndex = '0';
 }
 
 function fittedVideoBox(width: number, height: number): { left: number; top: number; width: number; height: number } | null {
@@ -397,13 +409,7 @@ export default function PartyYouTubePlayer({
         iframe.referrerPolicy = 'strict-origin-when-cross-origin';
         iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture';
         iframe.title = 'YouTube';
-        iframe.style.position = 'absolute';
-        iframe.style.inset = '0';
-        iframe.style.width = '100%';
-        iframe.style.height = '100%';
-        iframe.style.border = '0';
-        iframe.style.pointerEvents = 'none';
-        iframe.style.zIndex = '0';
+        clipYouTubeFrame(iframe);
         iframe.src = youtubeEmbedUrl(videoId, {
           origin: window.location.origin,
           pageUrl: `${window.location.origin}/`,
@@ -416,12 +422,7 @@ export default function PartyYouTubePlayer({
               if (cancelled || !player) return;
               playerRef.current = player;
               const frame = player.getIframe?.();
-              if (frame) {
-                frame.style.pointerEvents = 'none';
-                frame.style.position = 'absolute';
-                frame.style.inset = '0';
-                frame.style.zIndex = '0';
-              }
+              if (frame) clipYouTubeFrame(frame);
               player.loadModule?.('captions');
               setReady(true);
               setDuration(player.getDuration() || 0);
@@ -638,12 +639,6 @@ export default function PartyYouTubePlayer({
   const coverYouTube = !showingVideo;
   const videoBox = fittedVideoBox(frameSize.width, frameSize.height);
   const effectiveMuted = muted || forceMuted;
-  const logoHole = videoBox
-    ? {
-        left: videoBox.left + videoBox.width - YOUTUBE_LOGO_WIDTH,
-        top: videoBox.top + videoBox.height - YOUTUBE_LOGO_HEIGHT,
-      }
-    : null;
 
   return (
     <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
@@ -685,51 +680,39 @@ export default function PartyYouTubePlayer({
             <span className="text-body font-semibold">Toque para entrar na sincronia</span>
           </button>
         )}
-        {endShield !== 'off' && !coverYouTube && videoBox && logoHole && (
+        {!coverYouTube && !error && videoBox && endShield !== 'full' && (
           <>
             <div
               className="pointer-events-none absolute z-20 bg-black"
-              style={{
-                left: 0,
-                top: 0,
-                right: 0,
-                height: endShield === 'full' ? logoHole.top : videoBox.top + 72,
-              }}
-            />
-            {endShield === 'band' && (
-              <div
-                className="pointer-events-none absolute z-20 bg-black"
-                style={{
-                  left: videoBox.left,
-                  top: videoBox.top + videoBox.height * 0.5,
-                  width: videoBox.width,
-                  height: videoBox.height * 0.5 - YOUTUBE_LOGO_HEIGHT,
-                }}
-              />
-            )}
-            <div
-              className="pointer-events-none absolute z-20 bg-black"
-              style={{
-                left: 0,
-                top: logoHole.top,
-                width: Math.max(0, logoHole.left),
-                height: YOUTUBE_LOGO_HEIGHT,
-              }}
+              style={{ left: videoBox.left, top: videoBox.top, width: videoBox.width, height: YOUTUBE_CHROME_TOP }}
             />
             <div
               className="pointer-events-none absolute z-20 bg-black"
               style={{
-                left: logoHole.left + YOUTUBE_LOGO_WIDTH,
-                top: logoHole.top,
-                right: 0,
-                height: YOUTUBE_LOGO_HEIGHT,
+                left: videoBox.left,
+                top: videoBox.top + videoBox.height - YOUTUBE_CHROME_BOTTOM,
+                width: videoBox.width,
+                height: YOUTUBE_CHROME_BOTTOM,
               }}
-            />
-            <div
-              className="pointer-events-none absolute z-20 bg-black"
-              style={{ left: 0, top: logoHole.top + YOUTUBE_LOGO_HEIGHT, right: 0, bottom: 0 }}
             />
           </>
+        )}
+        {endShield === 'band' && !coverYouTube && !error && videoBox && (
+          <div
+            className="pointer-events-none absolute z-20 bg-black"
+            style={{
+              left: videoBox.left,
+              top: videoBox.top + videoBox.height * 0.45,
+              width: videoBox.width,
+              height: videoBox.height * 0.55,
+            }}
+          />
+        )}
+        {endShield === 'full' && !coverYouTube && !error && videoBox && (
+          <div
+            className="pointer-events-none absolute z-20 bg-black"
+            style={{ left: videoBox.left, top: videoBox.top, width: videoBox.width, height: videoBox.height }}
+          />
         )}
         {error && (
           <>
@@ -827,6 +810,8 @@ export default function PartyYouTubePlayer({
             onClick={() => setSettingsOpen((open) => !open)}
           />
           {settingsOpen && (
+            <>
+            <button type="button" aria-label="Fechar ajustes" className="fixed inset-0 z-20 cursor-default" onClick={() => setSettingsOpen(false)} />
             <div className="absolute bottom-12 right-0 z-30 grid w-72 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
               <label className="grid gap-1 text-caption text-on-surface-variant">
                 Idioma das legendas
@@ -920,6 +905,7 @@ export default function PartyYouTubePlayer({
                 </div>
               )}
             </div>
+            </>
           )}
         </div>
         <PlayerButton

@@ -1,4 +1,4 @@
-import { EMPTY_PARTY_MEDIA, type PartySnapshot, type PartyState } from './party/partyTypes';
+import { EMPTY_PARTY_MEDIA, type PartySnapshot, type PartySource, type PartyState } from './party/partyTypes';
 import type { ChatMessage, PeerInfo, StreamInfo, VoiceChannelInfo } from './types';
 
 /** Quem transmite no mock (?mock). */
@@ -28,10 +28,13 @@ export function mockViewerId(index: number): string {
 export const MOCK_VOICE_CHANNEL_ID = 'vc-mock-geral';
 /** Canal do evento de watch party, listado abaixo do de voz. */
 export const MOCK_PARTY_CHANNEL_ID = 'vc-mock-party';
+/** Canal Ausente do ?mock, com uma pessoa. */
+export const MOCK_AWAY_CHANNEL_ID = 'vc-mock-away';
 export const MOCK_PARTY_ID = 'party-mock';
 
 const MOCK_VOICE_MEMBER_IDS = [mockBroadcasterId(0), mockBroadcasterId(1)] as const;
 const MOCK_PARTY_MEMBER_IDS = [mockViewerId(0), mockViewerId(1), mockViewerId(2)] as const;
+const MOCK_AWAY_MEMBER_IDS = [mockViewerId(3)] as const;
 
 /** Create a fake MediaStream from a canvas with animated content */
 function createFakeStream(label: string, color: string): MediaStream {
@@ -162,9 +165,11 @@ export function generateMockData(): MockData {
 
   const voiceMemberIds = new Set<string>(MOCK_VOICE_MEMBER_IDS);
   const partyMemberIds = new Set<string>(MOCK_PARTY_MEMBER_IDS);
+  const awayMemberIds = new Set<string>(MOCK_AWAY_MEMBER_IDS);
   const channelFor = (peerId: string): string | undefined => {
     if (voiceMemberIds.has(peerId)) return MOCK_VOICE_CHANNEL_ID;
     if (partyMemberIds.has(peerId)) return MOCK_PARTY_CHANNEL_ID;
+    if (awayMemberIds.has(peerId)) return MOCK_AWAY_CHANNEL_ID;
     return undefined;
   };
 
@@ -187,25 +192,133 @@ export function generateMockData(): MockData {
 
   const streams: StreamInfo[] = [];
   const partyTitle = 'Interestelar';
-  const partyEvent: PartyState = {
-    partyId: MOCK_PARTY_ID,
-    seq: 1,
-    source: { kind: 'youtube', title: partyTitle, videoId: 'zSWdZVtXT7E' },
-    poster: 'https://i.ytimg.com/vi/zSWdZVtXT7E/hq720.jpg',
-    playing: true,
-    position: 0,
-    serverTs: Date.now(),
-    byId: MOCK_PARTY_MEMBER_IDS[0],
-    byName: 'Thiago',
-    hostId: MOCK_PARTY_MEMBER_IDS[0],
-    participants: [...MOCK_PARTY_MEMBER_IDS],
-  };
+  const openedBy = [
+    { id: mockViewerId(0), name: 'Thiago' },
+    { id: mockViewerId(1), name: 'Carol' },
+    { id: mockViewerId(2), name: 'Rafa' },
+    { id: mockBroadcasterId(0), name: 'Matheus' },
+    { id: mockBroadcasterId(1), name: 'Lucas' },
+    { id: mockBroadcasterId(2), name: 'Bia' },
+    { id: mockViewerId(3), name: 'Dina' },
+  ];
+  const mockEvents: Array<{ title: string; source: PartySource; poster?: string; background?: string; participants: string[] }> = [
+    {
+      title: partyTitle,
+      source: { kind: 'youtube', title: partyTitle, videoId: 'zSWdZVtXT7E' },
+      poster: 'https://i.ytimg.com/vi/zSWdZVtXT7E/hq720.jpg',
+      participants: [...MOCK_PARTY_MEMBER_IDS],
+    },
+    {
+      title: 'Duna',
+      source: { kind: 'youtube', title: 'Duna', videoId: 'n9xhJrPXop4' },
+      poster: 'https://i.ytimg.com/vi/n9xhJrPXop4/hq720.jpg',
+      participants: [mockViewerId(1), mockViewerId(2)],
+    },
+    {
+      title: 'Blade Runner 2049',
+      source: { kind: 'youtube', title: 'Blade Runner 2049', videoId: 'gCcx85zbxz4' },
+      poster: 'https://i.ytimg.com/vi/gCcx85zbxz4/hq720.jpg',
+      participants: [mockBroadcasterId(0)],
+    },
+    {
+      title: 'Mad Max: Estrada da Fúria',
+      source: { kind: 'url', title: 'Mad Max: Estrada da Fúria', url: 'https://example.com/mad-max.mp4' },
+      poster: 'https://i.ytimg.com/vi/hEJnMQG9ev8/hq720.jpg',
+      participants: [mockBroadcasterId(1)],
+    },
+    {
+      title: 'Oppenheimer',
+      source: {
+        kind: 'stream',
+        title: 'Oppenheimer',
+        infoHash: '',
+        fileIdx: 0,
+        url: 'https://example.com/oppenheimer.mp4',
+        subtitles: [],
+      },
+      poster: 'https://i.ytimg.com/vi/uYPbbksJxIg/hq720.jpg',
+      background: 'https://i.ytimg.com/vi/uYPbbksJxIg/maxresdefault.jpg',
+      participants: [mockViewerId(2)],
+    },
+    {
+      title: 'Parasita',
+      source: {
+        kind: 'stream',
+        title: 'Parasita',
+        infoHash: 'a1b2c3d4e5f6789012345678901234567890abcd',
+        fileIdx: 0,
+        url: '',
+        subtitles: [],
+      },
+      poster: 'https://i.ytimg.com/vi/5xH0HfJHsaY/hq720.jpg',
+      participants: [mockBroadcasterId(2)],
+    },
+    {
+      title: 'Arquivo da sala.mp4',
+      source: {
+        kind: 'file',
+        title: 'Arquivo da sala.mp4',
+        size: 1_400_000_000,
+        pieceSize: 262_144,
+        mimeType: 'video/mp4',
+        manifestHash: 'mock-file-manifest',
+      },
+      poster: 'https://i.ytimg.com/vi/jNQXAC9IVRw/hq720.jpg',
+      participants: [mockViewerId(3)],
+    },
+    {
+      title: 'Bohemian Rhapsody',
+      source: { kind: 'youtube', title: 'Bohemian Rhapsody', videoId: 'fJ9rUzIMcZQ' },
+      poster: 'https://i.ytimg.com/vi/fJ9rUzIMcZQ/hq720.jpg',
+      participants: [mockViewerId(0)],
+    },
+    {
+      title: 'A Chegada',
+      source: {
+        kind: 'stream',
+        title: 'A Chegada',
+        infoHash: '',
+        fileIdx: 1,
+        url: 'https://example.com/arrival.mkv',
+        subtitles: [{ lang: 'pt', label: 'Português', url: 'https://example.com/arrival.vtt' }],
+      },
+      poster: 'https://i.ytimg.com/vi/tFMo3UJ4B4g/hq720.jpg',
+      participants: [mockBroadcasterId(0), mockViewerId(3)],
+    },
+    {
+      title: 'Whiplash',
+      source: { kind: 'youtube', title: 'Whiplash', videoId: '7d_jQycdQGo' },
+      poster: 'https://i.ytimg.com/vi/7d_jQycdQGo/hq720.jpg',
+      participants: [mockViewerId(1)],
+    },
+  ];
+  const now = Date.now();
+  const parties = mockEvents.map((event, index): PartyState => {
+    const host = openedBy[index % openedBy.length]!;
+    return {
+      partyId: index === 0 ? MOCK_PARTY_ID : `party-mock-${index + 1}`,
+      seq: 1,
+      source: event.source,
+      poster: event.poster,
+      background: event.background,
+      voiceChannel: index === 0,
+      playing: index % 2 === 0,
+      position: 0,
+      serverTs: now,
+      byId: host.id,
+      byName: host.name,
+      hostId: host.id,
+      createdById: host.id,
+      participants: event.participants,
+    };
+  });
   const voiceChannels: VoiceChannelInfo[] = [
     { id: MOCK_VOICE_CHANNEL_ID, name: 'Geral', kind: 'voice', ownerId: myPeerId },
     { id: MOCK_PARTY_CHANNEL_ID, name: partyTitle, kind: 'party', partyId: MOCK_PARTY_ID, ownerId: myPeerId },
+    { id: MOCK_AWAY_CHANNEL_ID, name: 'Ausente', kind: 'away' },
   ];
   const party: PartySnapshot = {
-    parties: [partyEvent],
+    parties,
     party: null,
     joined: false,
     media: EMPTY_PARTY_MEDIA,

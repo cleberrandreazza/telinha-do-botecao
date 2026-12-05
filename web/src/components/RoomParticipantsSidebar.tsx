@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PeerInfo, StreamPreviewSnapshot, VoiceChannelInfo } from '../lib/types';
 import { HoverHint } from './HoverHint';
@@ -73,15 +73,29 @@ function selfLiveHoverPopoverTop(anchorRect: DOMRect, cardHeight: number): numbe
   return Math.max(40, Math.min(centeredTop, maxTop));
 }
 
-function clampHoverPopoverTop(anchorRect: DOMRect, estimatedHeight: number): number {
-  const centerY = anchorRect.top + anchorRect.height / 2;
-  const half = estimatedHeight / 2;
-  const minCenter = POPOVER_MIN_TOP + half;
-  const maxCenter =
-    typeof window !== 'undefined'
-      ? window.innerHeight - POPOVER_VIEWPORT_EDGE - half
-      : centerY;
-  return Math.min(Math.max(centerY, minCenter), maxCenter);
+/** O card fica ao lado da linha. Se a janela cortar, ele desliza, mas a seta continua na pessoa. */
+function placePopover(anchorRect: DOMRect, cardHeight: number): { top: number; arrowTop: number } {
+  const rowCenter = anchorRect.top + anchorRect.height / 2;
+  const viewport = typeof window !== 'undefined' ? window.innerHeight : rowCenter + cardHeight;
+  const maxTop = viewport - cardHeight - POPOVER_VIEWPORT_EDGE;
+  const top = Math.max(POPOVER_MIN_TOP, Math.min(rowCenter - cardHeight / 2, maxTop));
+  const arrowTop = Math.min(Math.max(rowCenter - top, 18), Math.max(18, cardHeight - 18));
+  return { top, arrowTop };
+}
+
+function usePopoverPlacement(anchorRect: DOMRect) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => setHeight(node.getBoundingClientRect().height);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, ...placePopover(anchorRect, height || 240) };
 }
 
 function HoverPreviewThumb({
@@ -293,15 +307,17 @@ function SidebarHeader({
   );
 }
 
-function PopoverSideArrow() {
+function PopoverSideArrow({ top }: { top: number }) {
   return (
     <>
       <span
-        className="absolute top-1/2 -left-[7px] -translate-y-1/2 block w-0 h-0 border-y-[7px] border-y-transparent border-r-[7px] border-r-line pointer-events-none"
+        className="absolute -left-[7px] -translate-y-1/2 block w-0 h-0 border-y-[7px] border-y-transparent border-r-[7px] border-r-line pointer-events-none"
+        style={{ top }}
         aria-hidden
       />
       <span
-        className="absolute top-1/2 -left-[6px] -translate-y-1/2 block w-0 h-0 border-y-[6px] border-y-transparent border-r-[6px] border-r-surface-container-low pointer-events-none"
+        className="absolute -left-[6px] -translate-y-1/2 block w-0 h-0 border-y-[6px] border-y-transparent border-r-[6px] border-r-surface-container-low pointer-events-none"
+        style={{ top }}
         aria-hidden
       />
     </>
@@ -367,26 +383,26 @@ function LiveHoverPopover({
   onPointerEnter,
   onPointerLeave,
 }: LiveHoverPopoverProps) {
-  const top = clampHoverPopoverTop(anchorRect, 300);
+  const { ref, top, arrowTop } = usePopoverPlacement(anchorRect);
   const left = anchorRect.right + POPOVER_GAP;
   const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
   const safeLeft = Math.min(left, maxLeft);
 
   return createPortal(
     <div
+      ref={ref}
       role="tooltip"
       className="fixed z-[200]"
       style={{
         width: POPOVER_WIDTH,
         top,
         left: safeLeft,
-        transform: 'translateY(-50%)',
       }}
       onMouseEnter={onPointerEnter}
       onMouseLeave={onPointerLeave}
     >
       <div className="relative rounded-xl border border-line bg-surface-container-low backdrop-blur-xl shadow-modal p-3 flex flex-col gap-3">
-        <PopoverSideArrow />
+        <PopoverSideArrow top={arrowTop} />
 
         <div className="relative w-full">
           <HoverPreviewThumb peer={peer} preview={preview} />
@@ -445,26 +461,26 @@ function VoiceHoverPopover({
   onPointerEnter,
   onPointerLeave,
 }: VoiceHoverPopoverProps) {
-  const top = clampHoverPopoverTop(anchorRect, 130);
+  const { ref, top, arrowTop } = usePopoverPlacement(anchorRect);
   const left = anchorRect.right + POPOVER_GAP;
   const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
   const safeLeft = Math.min(left, maxLeft);
 
   return createPortal(
     <div
+      ref={ref}
       role="tooltip"
       className="fixed z-[200]"
       style={{
         width: POPOVER_WIDTH,
         top,
         left: safeLeft,
-        transform: 'translateY(-50%)',
       }}
       onMouseEnter={onPointerEnter}
       onMouseLeave={onPointerLeave}
     >
       <div className="relative rounded-xl border border-line bg-surface-container-low backdrop-blur-xl shadow-modal p-3 flex flex-col gap-3">
-        <PopoverSideArrow />
+        <PopoverSideArrow top={arrowTop} />
         <div className="flex items-center gap-3 min-w-0">
           <AvatarFace
             nickname={peer.nickname}
@@ -1002,17 +1018,27 @@ export default function RoomParticipantsSidebar({
                   </div>
                 );
               })}
+              {voiceChannels.filter((channel) => channel.kind === 'away').map((channel) => {
+                  const members = participants.filter((peer) => peer.voiceChannelId === channel.id);
+                  if (members.length === 0) return null;
+                  const joined = selfPeer.voiceChannelId === channel.id;
+                  return (
+                    <div key={channel.id} className="flex flex-col">
+                      <div
+                        className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-label ${
+                          joined ? 'bg-overlay/10 text-on-surface' : 'text-on-surface-variant'
+                        }`}
+                      >
+                        <Icon name="bedtime" size={15} className="shrink-0" />
+                        <span className="min-w-0 flex-1 truncate text-left">{channel.name}</span>
+                      </div>
+                      <ul className="ml-4 flex flex-col">
+                        {members.map((peer) => participantRow(peer, true))}
+                      </ul>
+                    </div>
+                  );
+                })}
           </div>
-          {participants.some((peer) => voiceChannels.some((channel) => channel.kind === 'away' && channel.id === peer.voiceChannelId)) && (
-            <div className="mt-3 flex flex-col">
-              <p className="px-2 pb-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">Ausente</p>
-              <ul className="flex flex-col">
-                {participants
-                  .filter((peer) => voiceChannels.some((channel) => channel.kind === 'away' && channel.id === peer.voiceChannelId))
-                  .map((peer) => participantRow(peer, true))}
-              </ul>
-            </div>
-          )}
         </div>
       </aside>
       {hoverPopover}

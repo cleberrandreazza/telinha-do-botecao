@@ -547,7 +547,7 @@ async function main() {
     bot.timers.push(failTimer);
     ws.on('open', () => {
       bot.joinSentAt = performance.now();
-      const join = { type: 'join-room', code: room, nickname, isDesktop: profile.isDesktop };
+      const join = { type: 'join-room', code: room, nickname, isDesktop: process.env.TELINHA_TEST_CLIENT_VERSION };
       if (args.password) join.password = args.password;
       send(ws, join);
       const jitter = Math.floor(Math.random() * 200);

@@ -55,7 +55,7 @@ test('a sala começa sem canal e o de voz continua vazio para voltar ao mesmo', 
   assert.equal(emptyVoiceChannelNamed(room, 'Resenha'), null);
 });
 
-test('canal de watch party só acaba quando esvazia', () => {
+test('canal de watch party continua vazio e só some quando o evento acaba', () => {
   const ana = { id: 'a', voiceChannelId: null };
   const bia = { id: 'b', voiceChannelId: null };
   const room = roomWith(ana, bia);
@@ -68,10 +68,11 @@ test('canal de watch party só acaba quando esvazia', () => {
   movePeerToChannel(room, ana, null);
   assert.equal(listChannels(room)[0]?.id, first.id);
   movePeerToChannel(room, bia, null);
-  assert.deepEqual(listChannels(room), []);
+  assert.equal(listChannels(room)[0]?.id, first.id);
+  assert.equal(deleteChannelIfEmpty(room, first.id), false);
 });
 
-test('encerrar o evento devolve o canal para um canal de voz comum', () => {
+test('encerrar o evento remove o canal', () => {
   const ana = { id: 'a', voiceChannelId: null };
   const room = roomWith(ana);
   const channel = ensurePartyChannel(room, ana, 'pt1', 'Portal');
@@ -82,13 +83,9 @@ test('encerrar o evento devolve o canal para um canal de voz comum', () => {
 
   const released = releasePartyChannel(room, 'pt1');
   assert.equal(released?.id, channel.id);
-  assert.equal(channel.kind, 'voice');
-  assert.equal(channel.partyId, null);
-  assert.equal(ana.voiceChannelId, channel.id);
-  const listed = listChannels(room)[0];
-  assert.equal(listed?.kind, 'voice');
-  assert.equal(listed?.partyId, undefined);
-  assert.equal(room.voiceHolds.get('client-ana').channel.kind, 'voice');
+  assert.equal(ana.voiceChannelId, null);
+  assert.deepEqual(listChannels(room), []);
+  assert.equal(room.voiceHolds.has('client-ana'), false);
   assert.equal(releasePartyChannel(room, 'pt1'), null);
   assert.equal(releasePartyChannel(room, 'outra'), null);
 });

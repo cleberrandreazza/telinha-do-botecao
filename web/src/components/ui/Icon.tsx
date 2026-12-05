@@ -1,7 +1,7 @@
 import {
   Activity, AppWindow, ArrowLeft, ChevronLeft, ChevronRight, Search, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Clapperboard,
   Cloud, CloudOff, Copy, Crop, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, Folder, HardDrive, IdCard, Image, ImagePlay, Languages, Info, Layers, LayoutGrid, Link, LoaderCircle, Lock, LogIn, LogOut,
-  Maximize, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog,
+  Maximize, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog, Moon,
   PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, Pencil, PictureInPicture2, Play, Plus, Proportions, RefreshCw, Scaling,
   ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SkipForward, SlidersHorizontal, TriangleAlert, Users, Video, VideoOff, Volume,
   Volume1, Volume2, VolumeX, X, type LucideIcon,
@@ -49,6 +49,7 @@ const ICONS: Record<string, LucideIcon> = {
   lock: Lock,
   login: LogIn,
   logout: LogOut,
+  bedtime: Moon,
   mic: Mic,
   mic_off: MicOff,
   pause: Pause,

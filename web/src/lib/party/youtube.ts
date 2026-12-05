@@ -52,15 +52,13 @@ export function parseYouTubeVideoId(value: string): string | null {
 }
 
 /**
- * Quadros que o YouTube publica em i.ytimg.com.
- * O banner usa o maior 16:9. A card usa o 320×180. hqdefault (480×360, 4:3) só entra se os outros faltarem.
+ * Quadros que o YouTube publica em i.ytimg.com, do maior para o menor.
+ * Banner e card pedem a mesma lista: o mosaico estica a thumb, e a de 320 px fica pixelada.
+ * hqdefault (480×360) só entra se os 16:9 faltarem.
  */
 const YOUTUBE_THUMB_HOST = /^https:\/\/(?:i\.ytimg\.com|img\.youtube\.com)\/vi\/([A-Za-z0-9_-]{11})\/[^/?#]+$/;
 
-const YOUTUBE_THUMB_FILES = {
-  hero: ['maxresdefault.jpg', 'hq720.jpg', 'sddefault.jpg', 'hqdefault.jpg'],
-  card: ['mqdefault.jpg', 'hqdefault.jpg'],
-} as const;
+const YOUTUBE_THUMB_FILES = ['maxresdefault.jpg', 'hq720.jpg', 'sddefault.jpg', 'hqdefault.jpg'] as const;
 
 export function youtubePosterUrl(videoId: string): string | null {
   if (!VIDEO_ID.test(videoId)) return null;
@@ -80,7 +78,7 @@ export function youtubeThumbSources(poster: string | undefined, videoId: string 
   if (custom && !fromPoster) return [custom];
   const id = videoId && VIDEO_ID.test(videoId) ? videoId : fromPoster;
   if (!id) return [];
-  return YOUTUBE_THUMB_FILES[slot].map((file) => `https://i.ytimg.com/vi/${id}/${file}`);
+  return YOUTUBE_THUMB_FILES.map((file) => `https://i.ytimg.com/vi/${id}/${file}`);
 }
 
 /** Título usado quando o nome real ainda não chegou. Nunca inclui o ID. */

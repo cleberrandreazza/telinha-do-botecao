@@ -67,7 +67,9 @@ test('cada lugar pede o quadro no tamanho que o YouTube publica', () => {
     `https://i.ytimg.com/vi/${ID}/hqdefault.jpg`,
   ]);
   assert.deepEqual(youtubeThumbSources(undefined, ID, 'card'), [
-    `https://i.ytimg.com/vi/${ID}/mqdefault.jpg`,
+    `https://i.ytimg.com/vi/${ID}/maxresdefault.jpg`,
+    `https://i.ytimg.com/vi/${ID}/hq720.jpg`,
+    `https://i.ytimg.com/vi/${ID}/sddefault.jpg`,
     `https://i.ytimg.com/vi/${ID}/hqdefault.jpg`,
   ]);
   assert.deepEqual(youtubeThumbSources('https://cdn.test/capa.jpg', ID, 'hero'), ['https://cdn.test/capa.jpg']);

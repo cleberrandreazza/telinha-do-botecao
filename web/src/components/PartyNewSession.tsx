@@ -238,8 +238,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   }
 
   const urlValid = /^https?:\/\/\S+/i.test(url.trim());
-  const allLinks = urlValid && !links.includes(url.trim()) ? [...links, url.trim()] : links;
-  const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && allLinks.length > 0);
+  const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && links.length > 0);
 
   function addLink() {
     if (!urlValid) return;
@@ -262,8 +261,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
     if (!ready) return;
     if (choice === 'file' && picked) onPickFile(picked);
     else if (choice === 'link') {
-      if (onPickUrls) onPickUrls(allLinks);
-      else if (allLinks[0]) onPickUrl(allLinks[0]);
+      if (links.length === 0) return;
+      if (onPickUrls) onPickUrls(links);
+      else if (links[0]) onPickUrl(links[0]);
     }
   }
 
@@ -471,7 +471,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                   aria-label="Link direto do vídeo"
                   className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
                 />
-                <Button variant="secondary" icon="add" disabled={!urlValid} onClick={addLink}>Adicionar</Button>
+                <Button variant="secondary" icon="add" disabled={!urlValid} onClick={addLink} className="!h-10 !rounded-xl">Adicionar</Button>
               </div>
             )}
             {choice === 'link' && links.length > 0 && (
@@ -510,10 +510,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
               </p>
             )}
             <div className="flex items-center justify-end gap-3">
-              {!ready && <span className="text-label text-subtle">{choice === 'link' ? 'Cole o link para continuar' : choice === 'file' ? 'Escolha o arquivo para continuar' : 'Escolha de onde vem o vídeo'}</span>}
-              {queueMode && choice === 'link' && (
-                <Button variant="secondary" size="lg" icon="skip_next" disabled={!ready} onClick={() => onPickUrls?.(allLinks, 'next')}>Tocar em seguida</Button>
-              )}
+              {!ready && <span className="text-label text-subtle">{choice === 'link' ? (urlValid ? 'Adicione o link para continuar' : 'Cole o link para continuar') : choice === 'file' ? 'Escolha o arquivo para continuar' : 'Escolha de onde vem o vídeo'}</span>}
               <Button type="submit" variant="primary" size="lg" icon={queueMode ? 'add' : 'check'} disabled={!ready}>{queueMode ? 'Adicionar à fila' : 'Confirmar'}</Button>
             </div>
           </form>

@@ -162,8 +162,8 @@ export default {
         'rise-in': { from: { opacity: '0', transform: 'translateY(8px)' }, to: { opacity: '1', transform: 'none' } },
         'select-pop': { '0%': { transform: 'scale(0.96)' }, '55%': { transform: 'scale(1.025)' }, '100%': { transform: 'scale(1)' } },
         'slide-in-right': { from: { opacity: '0', transform: 'translateX(16px)' }, to: { opacity: '1', transform: 'none' } },
-        // Zoom lento do fundo em destaque (efeito Ken Burns). Só transform: barato para a GPU.
-        'slow-zoom': { from: { transform: 'scale(1)' }, to: { transform: 'scale(1.08)' } },
+        // Zoom do fundo em destaque. Só transform: barato para a GPU.
+        'slow-zoom': { from: { transform: 'scale(1)' }, to: { transform: 'scale(1.14)' } },
       },
       animation: {
         'fade-in': 'fade-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
@@ -173,7 +173,7 @@ export default {
         'rise-in': 'rise-in 280ms cubic-bezier(0.16, 1, 0.3, 1) both',
         'select-pop': 'select-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both',
         'slide-in-right': 'slide-in-right 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both',
-        'slow-zoom': 'slow-zoom 40s ease-in-out infinite alternate',
+        'slow-zoom': 'slow-zoom 18s ease-in-out infinite alternate',
       },
     },
   },

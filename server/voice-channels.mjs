@@ -1,4 +1,4 @@
-/** Canais de voz da sala. Não há canal fixo. O de voz continua vazio para a pessoa voltar ao mesmo; Ausente e watch party somem quando esvaziam. */
+/** Canais de voz da sala. Não há canal fixo. Voz e watch party continuam vazios; o do evento só some quando ele é encerrado. Ausente some quando esvazia. */
 
 export const AWAY_CHANNEL_NAME = 'Ausente';
 export const MAX_VOICE_CHANNELS = 20;
@@ -150,12 +150,12 @@ export function aloneInVoiceChannel(room, peer) {
   return members.length === 0 || (members.length === 1 && members[0] === peer.id);
 }
 
-/** Tira Ausente e watch party quando ninguém mais está neles. Canal de voz fica, mesmo vazio. */
+/** Tira Ausente quando ninguém mais está nele. Voz e watch party ficam, mesmo vazios. */
 export function deleteChannelIfEmpty(room, channelId, now = Date.now()) {
   if (!channelId) return false;
   ensureVoiceRoom(room);
   const channel = room.voiceChannels.get(channelId);
-  if (!channel || channel.kind === 'voice') return false;
+  if (!channel || channel.kind === 'voice' || channel.kind === 'party') return false;
   if (membersOf(room, channelId).length > 0) return false;
   if (activeHolds(room, channelId, now) > 0) return false;
   room.voiceChannels.delete(channelId);
@@ -245,20 +245,21 @@ export function ensurePartyChannel(room, peer, partyId, title) {
   return channel;
 }
 
-/** O evento acabou. O canal fica, e volta a ser um canal de voz comum. */
+/** O evento acabou. O canal do evento sai da sala e quem estava nele fica sem canal. */
 export function releasePartyChannel(room, partyId) {
   if (!partyId) return null;
+  ensureVoiceRoom(room);
   const channel = findChannelByKind(room, 'party', partyId);
   if (!channel) return null;
-  channel.kind = 'voice';
-  channel.partyId = null;
+  for (const peer of room.peers.values()) {
+    if ((peer.voiceChannelId || null) === channel.id) peer.voiceChannelId = null;
+  }
   if (room.voiceHolds) {
-    for (const hold of room.voiceHolds.values()) {
-      if (hold.channel?.id !== channel.id) continue;
-      hold.channel.kind = 'voice';
-      hold.channel.partyId = null;
+    for (const [key, hold] of room.voiceHolds) {
+      if (hold.channel?.id === channel.id) room.voiceHolds.delete(key);
     }
   }
+  room.voiceChannels.delete(channel.id);
   return channel;
 }
 

@@ -37,7 +37,7 @@ export default function LiveLobby({ lives, onWatch, onBack }: LiveLobbyProps) {
               src={featured.preview.dataUrl}
               alt=""
               draggable={false}
-              className="absolute inset-0 h-full w-full origin-center animate-slow-zoom object-cover will-change-transform"
+              className="absolute inset-0 h-full w-full object-cover"
             />
           )}
           <div className="absolute inset-0 bg-gradient-to-r from-background/90 via-background/60 to-background/10" />
