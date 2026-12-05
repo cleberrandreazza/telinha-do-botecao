@@ -68,6 +68,7 @@ import {
   shareErrorText,
 } from './lib/nativeSharePath';
 import {
+  archiveDiagnosticReport,
   createDiagnosticsZip,
   deleteArchivedDiagnosticReports,
   readArchivedDiagnosticReports,
@@ -2249,6 +2250,39 @@ export default function App() {
     const saved = loadSettings();
     setSoundsEnabled(saved.eventSounds);
     setSoundVolumes(saved.soundVolumes);
+  }, []);
+
+  // Amostra a pipeline nativa em intervalos espaçados e vincula cada viewer ao
+  // mesmo transmissionId/linkId que aparece no relatório da outra ponta.
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const timer = window.setInterval(() => {
+      if (!isDiagnosticsRecording() || !nativeActiveRef.current) return;
+      void invoke<NativeStreamReport | null>('native_stream_stats').then((report) => {
+        if (!report?.viewers?.length || !isDiagnosticsRecording()) return;
+        const capturedAt = Date.now();
+        const minute = Math.floor(capturedAt / 60_000);
+        for (const viewer of report.viewers) {
+          if (!viewer.transmissionId || !viewer.linkId) continue;
+          const checkpoint = {
+            kind: 'native-stream-checkpoint',
+            role: 'sender',
+            transmissionId: viewer.transmissionId,
+            linkId: viewer.linkId,
+            capturedAt,
+            nativeStream: sanitize({ ...report, viewers: [viewer] }),
+          };
+          void archiveDiagnosticReport(
+            checkpoint,
+            'checkpoint',
+            `native:${viewer.linkId}:${minute}`,
+          );
+        }
+      }).catch(() => {
+        // A captura pode parar enquanto a consulta nativa está em andamento.
+      });
+    }, 60_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // O aviso de limite some sozinho: ele é informativo, não bloqueia a sala.
