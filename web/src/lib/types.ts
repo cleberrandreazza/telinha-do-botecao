@@ -128,10 +128,10 @@ export type ClientMessage =
   | { type: 'request-stream'; sharerId: string }
   | { type: 'stop-watching'; sharerId: string }
   | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
-  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
+  | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string }
   | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
-  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string }
+  | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string }
   | { type: 'comms-state'; micMuted?: boolean; deafened?: boolean; camOn?: boolean; speaking?: boolean }
   | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
   | { type: 'voice-channel-create'; name: string }
