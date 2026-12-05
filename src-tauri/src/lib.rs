@@ -10,6 +10,7 @@ mod loopback;
 mod packet_buffer;
 mod party_guard;
 mod party_local;
+mod system_idle;
 mod updater;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -45,6 +46,7 @@ pub fn run() {
         .manage(deep_link::PendingJoin::default())
         .manage(party_local::PartyGateway::default())
         .invoke_handler(tauri::generate_handler![
+            system_idle::system_idle_ms,
             updater::check_for_update,
             updater::install_portable_update,
             native_stream::host::start_native_transmission,

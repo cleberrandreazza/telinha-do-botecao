@@ -83,7 +83,7 @@ import type { StreamConfig } from './lib/webrtc';
 import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } from './lib/profile';
 import { desktopRoomUrl, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
-import { idleLongEnough } from './lib/voiceIdle';
+import { shouldGoAway } from './lib/voiceIdle';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
 import { describeCapture, readTrackSettings } from './lib/diagnostics/index';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample, ShareMode } from './lib/diagnostics/index';
@@ -395,6 +395,8 @@ export default function App() {
   const mockSelfRef = useRef({ id: '', name: 'Você' });
   mockSelfRef.current = { id: myPeerId, name: nickname || 'Você' };
   const [partySnapshot, setPartySnapshot] = useState<PartySnapshot>(EMPTY_PARTY_SNAPSHOT);
+  const partyJoinedRef = useRef(false);
+  partyJoinedRef.current = partySnapshot.joined;
   const partyActions = useMemo<WatchPartyActions>(() => {
     const beginMockParty = (source: PartySource, options?: PartyStartOptions, src?: string | null) => {
       const me = mockSelfRef.current.id;
@@ -2356,15 +2358,32 @@ export default function App() {
     window.addEventListener('keydown', mark);
     window.addEventListener('mousemove', mark, { passive: true });
     const timer = window.setInterval(() => {
-      if (!idleLongEnough(lastActivity, Date.now())) return;
-      const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
-      const away = voiceChannelsRef.current.find((channel) => channel.kind === 'away');
-      if (away && me?.voiceChannelId === away.id) {
+      void (async () => {
+        const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+        // Quem assiste, transmite, fala ou está numa sessão está presente, mesmo sem mexer no mouse.
+        const busy = streamsRef.current.length > 0
+          || isSharingRef.current
+          || me?.speaking === true
+          || partyJoinedRef.current;
+        // App desktop: tempo parado do Windows inteiro (usar outro programa conta como presença).
+        let systemIdleMs: number | null = null;
+        if (isTauriDesktop()) {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            systemIdleMs = await invoke<number | null>('system_idle_ms');
+          } catch {
+            systemIdleMs = null;
+          }
+        }
+        if (!shouldGoAway({ windowIdleMs: Date.now() - lastActivity, systemIdleMs, busy })) return;
+        const away = voiceChannelsRef.current.find((channel) => channel.kind === 'away');
+        if (away && me?.voiceChannelId === away.id) {
+          lastActivity = Date.now();
+          return;
+        }
+        signalRef.current?.send({ type: 'voice-away' });
         lastActivity = Date.now();
-        return;
-      }
-      signalRef.current?.send({ type: 'voice-away' });
-      lastActivity = Date.now();
+      })();
     }, 15_000);
     return () => {
       window.removeEventListener('pointerdown', mark);
