@@ -725,8 +725,9 @@ export class PartySwarm {
         while (channel.readyState === 'open' && channel.bufferedAmount > SEND_BUFFER_LIMIT) await sleep(10);
         if (channel.readyState !== 'open') return;
         const chunk = bytes.subarray(offset, offset + PARTY_SUBCHUNK_BYTES);
-        channel.send(encodeChunk(index, offset, chunk));
-        if (isDiagnosticsRecording()) link.bytesSent += chunk.byteLength;
+        const packet = encodeChunk(index, offset, chunk);
+        channel.send(packet);
+        if (isDiagnosticsRecording()) link.bytesSent += packet.byteLength;
       }
       session.uploaded += 1;
       if (isDiagnosticsRecording()) link.piecesSent += 1;
