@@ -184,7 +184,7 @@ export class PartySwarm {
     // dropLink agende novas requisições enquanto a sessão está sendo encerrada.
     if (session && isDiagnosticsRecording()) {
       for (const link of this.links.values()) {
-        void archiveDiagnosticReport(this.diagnosticReport(session, link, 'party-stopped'), 'party-stopped', `active-party:${link.linkId}`);
+        void archiveDiagnosticReport(this.diagnosticReport(session, link, 'party-stopped'), 'party-stopped', `active-party:${link.linkId}:${link.collectionStartedAt}`);
       }
     }
     for (const link of [...this.links.values()]) this.dropLink(link.peerId, 'party-stopped');
