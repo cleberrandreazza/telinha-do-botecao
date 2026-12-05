@@ -850,7 +850,6 @@ export default function RoomParticipantsSidebar({
     const partyList = voiceChannels.filter((channel) => channel.kind === 'party');
     const inVoice = voiceList.reduce((total, channel) => total + membersOf(channel.id).length, 0);
     const livePeers = participants.filter((peer) => peerLiveForHover(peer));
-    const loose = participants.filter((peer) => !peer.voiceChannelId || !voiceChannels.some((channel) => channel.id === peer.voiceChannelId));
     const personRow = (peer: PeerInfo, close: () => void) => {
       const live = peerLiveForHover(peer);
       const watching = watchingSet.has(peer.id);
@@ -912,17 +911,9 @@ export default function RoomParticipantsSidebar({
           </button>
           <nav aria-label="Sala" className="flex flex-col items-center gap-2 pt-3">
             <RailFlyout icon="volume_up" label="Canais de voz" badge={inVoice}>
-              {(close) => (
-                <>
-                  {voiceList.map((channel) => channelBlock(channel, close, 'volume_up'))}
-                  {loose.length > 0 && (
-                    <>
-                      <p className="px-2 pb-1 pt-2 text-caption text-subtle">Na sala, sem canal</p>
-                      {loose.map((peer) => personRow(peer, close))}
-                    </>
-                  )}
-                </>
-              )}
+              {(close) => (voiceList.length > 0
+                ? voiceList.map((channel) => channelBlock(channel, close, 'volume_up'))
+                : <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum canal de voz aberto.</p>)}
             </RailFlyout>
             <RailFlyout icon="screen_share" label="Ao vivo" badge={livePeers.length} tone="live">
               {(close) => (livePeers.length > 0
