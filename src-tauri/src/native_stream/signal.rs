@@ -1083,26 +1083,28 @@ mod tests {
         assert!(open.get("password").is_none());
         assert!(open.get("clientId").is_none());
 
-        assert_eq!(
-            serde_json::from_str::<Value>(&start_sharing_message("tx-test")).unwrap()["type"],
-            "start-sharing"
-        );
+        let start: Value = serde_json::from_str(&start_sharing_message("tx-test")).unwrap();
+        assert_eq!(start["type"], "start-sharing");
+        assert_eq!(start["transmissionId"], "tx-test");
         assert_eq!(
             serde_json::from_str::<Value>(&heartbeat_message()).unwrap()["type"],
             "heartbeat"
         );
 
-        let offer: Value = serde_json::from_str(&offer_message("p2", "v=0\r\n", None, None)).unwrap();
+        let offer: Value = serde_json::from_str(&offer_message("p2", "v=0\r\n", Some("tx-1"), Some("ln-1"))).unwrap();
         assert_eq!(offer["type"], "offer");
+        assert_eq!(offer["transmissionId"], "tx-1");
+        assert_eq!(offer["linkId"], "ln-1");
         assert_eq!(offer["to"], "p2");
         assert_eq!(offer["sdp"]["type"], "offer");
         assert_eq!(offer["sdp"]["sdp"], "v=0\r\n");
         assert!(offer.get("purpose").is_none());
 
         let ice: Value =
-            serde_json::from_str(&ice_message("p2", "0", "candidate:1 1 udp 1 1.2.3.4 9 typ host", None))
+            serde_json::from_str(&ice_message("p2", "0", "candidate:1 1 udp 1 1.2.3.4 9 typ host", Some("ln-1")))
                 .unwrap();
         assert_eq!(ice["type"], "ice-candidate");
+        assert_eq!(ice["linkId"], "ln-1");
         assert_eq!(ice["to"], "p2");
         assert_eq!(ice["linkRole"], "receiver");
         assert_eq!(ice["candidate"]["sdpMid"], "0");
