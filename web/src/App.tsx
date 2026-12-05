@@ -67,7 +67,12 @@ import {
   peerIdsToOffer,
   shareErrorText,
 } from './lib/nativeSharePath';
-import type { NativeStreamReport } from './lib/diagnostics/export';
+import {
+  createDiagnosticsZip,
+  deleteArchivedDiagnosticReports,
+  readArchivedDiagnosticReports,
+  type NativeStreamReport,
+} from './lib/diagnostics/export';
 import type { StreamResolution } from './components/ResolutionControl';
 import type { StreamFrameRate } from './components/StreamSettings';
 import { describeSwitchError, type DisplaySource } from './lib/sourceSwitch';
@@ -2891,6 +2896,155 @@ export default function App() {
     return rtcRef.current?.subscribeDiagnostics(cb) ?? (() => {});
   }, []);
   const getSenderSnapshots = useCallback(() => rtcRef.current?.getSenderSnapshots() ?? [], []);
+  const exportDiagnosticLogs = useCallback(async (): Promise<'saved' | 'downloaded' | 'cancelled'> => {
+    const archived = await readArchivedDiagnosticReports();
+    const activeRtc = rtcRef.current?.getActiveDiagnosticReports() ?? [];
+    const activeParty = partyRef.current?.getActiveDiagnostics() ?? [];
+    const generatedAt = Date.now();
+    const entries: Array<{ id: string; recordedAt: number; reason: string; report: unknown }> = [
+      ...archived.map((item) => ({ id: item.id, recordedAt: item.recordedAt, reason: item.reason, report: item.report })),
+      ...activeRtc.map((report, index) => ({
+        id: `active-rtc-${index}-${report.connectionId}`,
+        recordedAt: generatedAt,
+        reason: 'conexao-ativa',
+        report,
+      })),
+      ...activeParty.map((report, index) => ({
+        id: `active-party-${index}-${String(report.linkId ?? index)}`,
+        recordedAt: generatedAt,
+        reason: 'watch-party-ativa',
+        report,
+      })),
+    ];
+
+    const files: { name: string; content: string }[] = [];
+    const manifestRecords: { file: string; id: string; recordedAt: number; reason: string; kind: string }[] = [];
+    entries.forEach((entry, index) => {
+      const report = entry.report && typeof entry.report === 'object'
+        ? entry.report as Record<string, unknown>
+        : {};
+      const party = report.kind === 'watch-party-swarm';
+      const folder = party ? 'watch-party' : 'conexoes';
+      const suffix = String(index + 1).padStart(3, '0');
+      const filename = `${folder}/${suffix}-${entry.id.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+      files.push({ name: filename, content: JSON.stringify({
+        recordedAt: entry.recordedAt,
+        archiveReason: entry.reason,
+        report: entry.report,
+      }, null, 2) });
+      manifestRecords.push({
+        file: filename,
+        id: entry.id,
+        recordedAt: entry.recordedAt,
+        reason: entry.reason,
+        kind: party ? 'watch-party-swarm' : String(report.role ?? 'webrtc'),
+      });
+    });
+
+    let nativeStream: NativeStreamReport | null = null;
+    let nativePipelineError: string | null = null;
+    if (isTauriDesktop()) {
+      try {
+        nativeStream = await invoke<NativeStreamReport | null>('native_stream_stats');
+      } catch {
+        nativeStream = null;
+      }
+      try {
+        nativePipelineError = await invoke<string | null>('native_pipeline_error');
+      } catch {
+        nativePipelineError = null;
+      }
+    }
+    if (nativeStream || nativePipelineError) {
+      files.push({
+        name: 'transmissao/pipeline-nativa.json',
+        content: JSON.stringify({ nativeStream, nativePipelineError }, null, 2),
+      });
+    }
+
+    const manifest = {
+      schemaVersion: 1,
+      app: 'Telinha do Botecão',
+      generatedAt: new Date(generatedAt).toISOString(),
+      collectionEnabled: true,
+      recordCount: manifestRecords.length,
+      records: manifestRecords,
+      correlation: {
+        screenShare: 'sessionId é local ao aplicativo; transmissionId/linkId compartilhados ainda não estão disponíveis em todas as rotas de sinalização.',
+        watchParty: 'partyId e linkId identificam a sala e a conexão P2P; playbackId identifica o arquivo pelo manifesto.',
+      },
+      limitations: [
+        'A Watch Party registra tráfego do swarm P2P de arquivos. Vídeos URL/YouTube são carregados diretamente por cada participante e não entram nas métricas de rede WebRTC.',
+        'Os registros descrevem apenas esta instalação; cruze os arquivos de cada participante para comparar os dois lados.',
+      ],
+    };
+    files.unshift({ name: 'manifest.json', content: JSON.stringify(manifest, null, 2) });
+    if (files.length === 1) {
+      files.push({
+        name: 'README.txt',
+        content: 'Nenhum registro de conexão estava pendente ou ativo no momento da exportação.',
+      });
+    }
+
+    const zipBytes = createDiagnosticsZip(files);
+    const date = new Date(generatedAt).toISOString().replace(/[:.]/g, '-');
+    const filename = `telinha-diagnosticos-${date}.zip`;
+
+    if (isTauriDesktop()) {
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let offset = 0; offset < zipBytes.length; offset += chunkSize) {
+        binary += String.fromCharCode(...zipBytes.subarray(offset, Math.min(offset + chunkSize, zipBytes.length)));
+      }
+      const savedPath = await invoke<string | null>('save_zip_file', {
+        defaultFilename: filename,
+        contentBase64: btoa(binary),
+      });
+      if (!savedPath) return 'cancelled';
+    } else {
+      type SavePicker = (options: {
+        suggestedName: string;
+        types: { description: string; accept: Record<string, string[]> }[];
+      }) => Promise<{
+        createWritable: () => Promise<{
+          write: (data: Uint8Array) => Promise<void>;
+          close: () => Promise<void>;
+        }>;
+      }>;
+      const pickerWindow = window as Window & { showSaveFilePicker?: SavePicker };
+      if (pickerWindow.showSaveFilePicker) {
+        let handle: Awaited<ReturnType<SavePicker>>;
+        try {
+          handle = await pickerWindow.showSaveFilePicker({
+            suggestedName: filename,
+            types: [{ description: 'Arquivo ZIP', accept: { 'application/zip': ['.zip'] } }],
+          });
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') return 'cancelled';
+          throw error;
+        }
+        const writable = await handle.createWritable();
+        await writable.write(zipBytes);
+        await writable.close();
+      } else {
+        triggerBlobDownload(filename, new Blob([zipBytes as BlobPart], { type: 'application/zip' }));
+        // O navegador iniciou o download, mas não fornece confirmação de gravação em disco.
+        // Mantemos a fila local para não apagar dados antes da confirmação.
+        return 'downloaded';
+      }
+    }
+
+    // Só confirma a limpeza depois que o seletor nativo/gravador do navegador fechou com sucesso.
+    try {
+      await deleteArchivedDiagnosticReports(archived.map((item) => item.id));
+    } catch (error) {
+      console.warn('[diagnostics] ZIP salvo, mas não foi possível limpar a fila local.', error);
+    }
+    rtcRef.current?.resetActiveDiagnosticsAfterExport();
+    partyRef.current?.resetDiagnosticsAfterExport();
+    return 'saved';
+  }, []);
+
   const exportSenderDiagnostics = useCallback(() => {
     void (async () => {
       let nativeStream: NativeStreamReport | null = null;
@@ -3023,6 +3177,7 @@ export default function App() {
           hideDiscordActivity={hideDiscord}
           discordConnected={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
+          onExportLogs={exportDiagnosticLogs}
           onHideDiscordActivity={(hidden) => {
             setHideDiscordActivity(hidden);
             setHideDiscord(hidden);
