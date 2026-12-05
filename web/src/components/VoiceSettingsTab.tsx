@@ -555,7 +555,7 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
   const micStatus = meterStatus(micLevel, micTesting, settings.sensitivityAuto ? null : settings.sensitivityThreshold);
 
   const profileCards: { key: VoiceSettings['inputProfile']; title: string; desc: string }[] = [
-    { key: 'isolation', title: 'Isolamento de Voz', desc: 'Corte de ruído, eco e filtro passa-alta' },
+    { key: 'isolation', title: 'Isolamento de Voz', desc: 'Corta ruído e eco, com ganho automático' },
     { key: 'studio', title: 'Estúdio', desc: 'Áudio puro, sem processamento' },
     { key: 'custom', title: 'Personalizado', desc: 'Controles individuais abaixo' },
   ];

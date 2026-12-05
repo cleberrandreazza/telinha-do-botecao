@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   DEFAULT_PTT_KEYBIND,
   DEFAULT_VOICE_SETTINGS,
+  mediaConstraintsForProfile,
   applyCamAdjust,
   readCamCapabilities,
   videoConstraintsForDevice,
@@ -78,4 +79,13 @@ test('atalho do PTT: padrão F8 e volta ao padrão quando vazio', () => {
   assert.equal(DEFAULT_VOICE_SETTINGS.pttKeybind, 'F8');
   assert.equal(normalizeVoiceSettings({ pttKeybind: '' }).pttKeybind, 'F8');
   assert.equal(normalizeVoiceSettings({ pttKeybind: 'KeyV' }).pttKeybind, 'KeyV');
+});
+
+test('perfil padrão (Isolamento de voz) pede ganho automático: sem ele a voz sai baixa e o gate corta', () => {
+  const c = mediaConstraintsForProfile(DEFAULT_VOICE_SETTINGS, 'default');
+  assert.equal(c.autoGainControl, true);
+  assert.equal(c.noiseSuppression, true);
+  assert.equal(c.echoCancellation, true);
+  // Estúdio continua sem nenhum processamento.
+  assert.equal(mediaConstraintsForProfile({ ...DEFAULT_VOICE_SETTINGS, inputProfile: 'studio' }, 'default').autoGainControl, false);
 });

@@ -295,10 +295,13 @@ export function mediaConstraintsForProfile(
       autoGainControl: settings.customAutoGainControl,
     };
   }
+  // Isolamento de voz (padrão): com ganho automático, como Discord/Meet. Sem ele a maioria dos
+  // microfones entrega a fala bem abaixo de -45 dB: chega baixa para os outros e o gate de
+  // sensibilidade (limiar mínimo de -49 dB) corta tudo que não é grito.
   return {
     ...base,
     echoCancellation: true,
     noiseSuppression: true,
-    autoGainControl: false,
+    autoGainControl: true,
   };
 }
