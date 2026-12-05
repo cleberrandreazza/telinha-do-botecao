@@ -929,6 +929,8 @@ struct Viewer {
     id: ViewerId,
     /// ID que a página mandou em `X-Viewer-Id`.
     key: Option<String>,
+    transmission_id: Option<String>,
+    link_id: Option<String>,
     rtc: Rtc,
     mid: Option<Mid>,
     pt: Option<Pt>,
@@ -1328,6 +1330,8 @@ impl RtcLoop {
         let mut viewer = Viewer {
             id,
             key: key.map(str::to_string),
+            transmission_id: None,
+            link_id: None,
             rtc,
             mid: None,
             pt: None,
@@ -1477,6 +1481,22 @@ impl RtcLoop {
         peer: &str,
         now: Instant,
     ) -> Result<(), String> {
+        let existing_identity = viewers
+            .iter()
+            .find(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer))
+            .map(|viewer| (viewer.transmission_id.clone(), viewer.link_id.clone()));
+        let (transmission_id, link_id) = existing_identity.unwrap_or((None, None));
+        self.originate_with_identity(viewers, peer, now, transmission_id, link_id)
+    }
+
+    fn originate_with_identity(
+        &mut self,
+        viewers: &mut Vec<Viewer>,
+        peer: &str,
+        now: Instant,
+        transmission_id: Option<String>,
+        link_id: Option<String>,
+    ) -> Result<(), String> {
         let old = viewers
             .iter()
             .position(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer));
@@ -1491,6 +1511,8 @@ impl RtcLoop {
         let mut viewer = Viewer {
             id,
             key: Some(peer.to_string()),
+            transmission_id,
+            link_id,
             rtc,
             mid: None,
             pt: None,
@@ -1579,12 +1601,15 @@ impl RtcLoop {
             let _ = trickle.send(FromRtc::Offer {
                 peer: peer.to_string(),
                 sdp,
+                transmission_id: viewer.transmission_id.clone(),
+                link_id: viewer.link_id.clone(),
             });
             for candidate in candidates {
                 let _ = trickle.send(FromRtc::Ice {
                     peer: peer.to_string(),
                     mid: mid.clone(),
                     candidate,
+                    link_id: viewer.link_id.clone(),
                 });
             }
         }
@@ -2619,6 +2644,8 @@ impl RtcLoop {
                 let now_at = Instant::now();
                 crate::native_stream::stats::ViewerReport {
                     viewer: viewer.id,
+                    transmission_id: viewer.transmission_id.clone(),
+                    link_id: viewer.link_id.clone(),
                     queue_ms: viewer.queue_ms(now_at),
                     rtt_ms: viewer.rtt.map(|rtt| rtt.as_secs_f64() * 1000.0),
                     loss: viewer.loss.map(f64::from),
@@ -3464,7 +3491,7 @@ fn rtc_loop(
         }
         while let Ok(message) = signal.try_recv() {
             match message {
-                ToRtc::Watch { peer } => {
+                ToRtc::Watch { peer, transmission_id, link_id } => {
                     if !state.peer_allowed_direct(&peer) {
                         eprintln!("[encode-poc] {peer} atrás de relay; o host não abre conexão direta");
                         continue;
@@ -3488,7 +3515,7 @@ fn rtc_loop(
                     if existing.is_none() || offer_stale {
                         reoffers.retain(|item| item.peer != peer);
                         reoffer_attempts.remove(&peer);
-                        if let Err(err) = state.originate(&mut viewers, &peer, now) {
+                        if let Err(err) = state.originate_with_identity(&mut viewers, &peer, now, transmission_id, link_id) {
                             eprintln!("[encode-poc] offer recusada para {peer}: {err}");
                         }
                     }
