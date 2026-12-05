@@ -411,6 +411,11 @@ async function main() {
     streamAccepted: 0,
     streamWebLimited: 0,
     updateRequired: 0,
+    sharersInRoomSnapshot: new Set(),
+    sharingPeerUpdates: new Set(),
+    sharingStartedEvents: new Set(),
+    externalTelemetryPeers: new Set(),
+    broadcastingTelemetryPeers: new Set(),
   };
   let stopped = false;
   const bots = [];
@@ -447,6 +452,7 @@ async function main() {
   function rememberHost(peer) {
     if (!peer?.id || isBotPeer(peer.id)) return;
     if (peer.isSharing === true) {
+      stats.sharersInRoomSnapshot.add(peer.id);
       stats.sharerId = peer.id;
       identifyHost(peer.id, 'peer isSharing recebido em room-joined');
     }
@@ -549,10 +555,22 @@ async function main() {
       }
       return;
     }
-    if (msg.type === 'peer-updated' && msg.peer?.id === bot.peerId) {
+    if (msg.type === 'peer-updated' && msg.peer?.id) {
+      const updatedPeer = msg.peer;
+
+      // O servidor anuncia alterações de estado de outros peers usando este evento.
+      // Antes, o teste só olhava peer-updated do próprio bot e descartava o anúncio do host.
+      if (updatedPeer.isSharing === true && !isBotPeer(updatedPeer.id)) {
+        stats.sharingPeerUpdates.add(updatedPeer.id);
+        stats.sharerId = updatedPeer.id;
+        identifyHost(updatedPeer.id, 'peer-updated de outro peer com isSharing=true');
+        requestStream(bot, updatedPeer.id);
+      }
+
       if (
-        stats.sharerId
-        && msg.peer.watchingSharerId === stats.sharerId
+        updatedPeer.id === bot.peerId
+        && stats.sharerId
+        && updatedPeer.watchingSharerId === stats.sharerId
         && !bot.streamAccepted
       ) {
         bot.streamAccepted = true;
@@ -566,6 +584,7 @@ async function main() {
     }
     if (msg.type === 'sharing-started') {
       if (!isBotPeer(msg.peerId)) {
+        stats.sharingStartedEvents.add(msg.peerId);
         stats.sharerId = msg.peerId;
         identifyHost(msg.peerId, 'evento sharing-started');
         requestStream(bot, msg.peerId);
@@ -587,7 +606,9 @@ async function main() {
       return;
     }
     if (msg.type === 'peer-telemetry' && msg.from && !isBotPeer(msg.from)) {
+      stats.externalTelemetryPeers.add(msg.from);
       if (msg.isCurrentlyBroadcasting === true) {
+        stats.broadcastingTelemetryPeers.add(msg.from);
         identifyHost(msg.from, 'telemetria isCurrentlyBroadcasting');
         stats.sharerId = stats.hostId || stats.sharerId;
         requestStream(bot, msg.from);
@@ -808,6 +829,13 @@ async function main() {
     lines.push(`  Espectadores autorizados pelo servidor: ${stats.streamAccepted}`);
     lines.push(`  Bloqueados pelo limite Web: ${stats.streamWebLimited}`);
     lines.push(`  Rejeições por versão: ${stats.updateRequired}`);
+    lines.push('');
+    lines.push('Evidências de compartilhamento recebidas pelos bots');
+    lines.push(`  Peers marcados isSharing no snapshot da sala: ${[...stats.sharersInRoomSnapshot].join(', ') || 'nenhum'}`);
+    lines.push(`  peer-updated indicando isSharing: ${[...stats.sharingPeerUpdates].join(', ') || 'nenhum'}`);
+    lines.push(`  Eventos sharing-started: ${[...stats.sharingStartedEvents].join(', ') || 'nenhum'}`);
+    lines.push(`  Peers que enviaram telemetria: ${[...stats.externalTelemetryPeers].join(', ') || 'nenhum'}`);
+    lines.push(`  Telemetria com isCurrentlyBroadcasting=true: ${[...stats.broadcastingTelemetryPeers].join(', ') || 'nenhum'}`);
     lines.push('');
     lines.push('Transmissor e plano publicado (sinalização observada)');
     lines.push(`  Host/transmissor: ${hostId || 'não identificado'}`);
