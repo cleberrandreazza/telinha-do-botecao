@@ -175,10 +175,17 @@ export class PartySwarm {
 
   stop() {
     const session = this.session;
+    this.session = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    // Preserva os relatórios antes de fechar os canais. O session=null evita que
+    // dropLink agende novas requisições enquanto a sessão está sendo encerrada.
+    if (session && isDiagnosticsRecording()) {
+      for (const link of this.links.values()) {
+        void archiveDiagnosticReport(this.diagnosticReport(session, link, 'party-stopped'), 'party-stopped');
+      }
+    }
     for (const link of [...this.links.values()]) this.dropLink(link.peerId, 'party-stopped');
-    this.session = null;
     void session?.store?.dispose();
   }
 
