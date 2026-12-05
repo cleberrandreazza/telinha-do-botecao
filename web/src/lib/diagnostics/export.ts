@@ -519,13 +519,14 @@ function diagnosticRecordId(): string {
 export async function archiveDiagnosticReport(
   report: unknown,
   reason: string,
+  stableId?: string,
 ): Promise<string | null> {
   let db: IDBDatabase | null = null;
   try {
     db = await openDiagnosticsArchive();
     if (!db) return null;
     const record: ArchivedDiagnosticRecord = {
-      id: diagnosticRecordId(),
+      id: stableId ?? diagnosticRecordId(),
       recordedAt: Date.now(),
       reason: reason.slice(0, 80),
       report,
