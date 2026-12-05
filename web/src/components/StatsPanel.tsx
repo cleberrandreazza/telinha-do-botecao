@@ -51,8 +51,6 @@ export default function StatsPanel({
   livePlayback = null,
   liveAudio = null,
   onClose,
-  onExport,
-  canExportWithoutSnapshot = false,
   connections,
   selectedConnectionId,
   onSelectConnection,
@@ -143,15 +141,6 @@ export default function StatsPanel({
           </div>
         </HoverHint>
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={onExport}
-            disabled={!snapshot && !canExportWithoutSnapshot && !nativeStream}
-            className="flex items-center gap-1 h-6 px-2 rounded-md border border-overlay/15 text-overlay/80 hover:text-white hover:bg-overlay/10 disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-overlay/80 cursor-pointer"
-          >
-            <Icon name="download" size={12} />
-            Exportar relatório
-          </button>
           <HoverHint hint="Fechar">
             <button type="button" className="text-overlay/60 hover:text-white cursor-pointer ml-1" onClick={onClose} aria-label="Fechar">
               <Icon name="close" size={14} />
