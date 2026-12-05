@@ -72,6 +72,7 @@ pub fn run() {
             external_url::open_external_url,
             deep_link::take_pending_join,
             json_export::save_json_file,
+            json_export::save_zip_file,
             desktop_prefs::desktop_prefs_get,
             desktop_prefs::desktop_prefs_set,
             party_local::party_local_start,
