@@ -667,6 +667,8 @@ export default function App() {
   const screenRef = useRef<AppScreen>('home');
   const followedCodeRef = useRef<string | null>(null);
   const followSuppressedRef = useRef<string | null>(null);
+  /** Última sala que o "Seguir o Discord" indicou (a do canal de voz atual). */
+  const followTargetRef = useRef<string | null>(null);
   const roomCodeRef = useRef('');
   const endRoomRef = useRef<(message: string) => void>(() => {});
   /** Senha desta entrada: a sala conta como privada mesmo antes do servidor confirmar. */
@@ -1202,6 +1204,7 @@ export default function App() {
         // O canal de voz mudou (ou o modo acabou de ligar): a sala acompanha. Sair do canal já tira o app
         // da sala pelo servidor; aqui só entra. A saída manual vale até o canal mudar.
         if (followSuppressedRef.current && followSuppressedRef.current !== msg.code) followSuppressedRef.current = null;
+        followTargetRef.current = msg.code ?? null;
         if (shouldFollowJoin({
           code: msg.code,
           inRoom: screenRef.current === 'room',
@@ -1353,6 +1356,8 @@ export default function App() {
 
   // ── Ações ──
   const handleCreateRoom = async (nick: string, password?: string) => {
+    // Criar sala é escolha da pessoa: o "Seguir o Discord" não puxa de volta até o canal de voz mudar.
+    if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
     setError(null);
     setConnecting(true);
     setNickname(nick);
@@ -1377,6 +1382,8 @@ export default function App() {
   };
 
   const handleJoinRoom = async (code: string, nick: string, password?: string, ticket?: string | null) => {
+    // Entrar em outra sala por escolha também pausa o "seguir" (a entrada do próprio modo usa o código dele).
+    if (followTargetRef.current && followTargetRef.current !== code.toUpperCase()) followSuppressedRef.current = followTargetRef.current;
     setError(null);
     setConnecting(true);
     setNickname(nick);
