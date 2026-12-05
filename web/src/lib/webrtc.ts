@@ -1354,6 +1354,8 @@ export class WebRTCManager {
         type: 'offer',
         to: viewerId,
         sdp: renewed.localDescription,
+        linkId: identity?.linkId ?? undefined,
+        transmissionId: identity?.transmissionId ?? undefined,
       });
       return;
     }
