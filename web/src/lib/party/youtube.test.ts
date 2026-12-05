@@ -126,3 +126,13 @@ test('live: o pulo para a borda fica um pouco antes do fim', async () => {
   // Quem cai ali ainda conta como ao vivo: não dispara outro pulo.
   assert.equal(youtubeAtLiveEdge(youtubeLiveEdgeTarget(1000), 1000), true);
 });
+
+test('volume do YouTube: slider vezes o volume de saída, e zero silencia de verdade', async () => {
+  const { youtubeAudioLevel } = await import('./youtube.ts');
+  assert.deepEqual(youtubeAudioLevel(0.8, 1, false), { percent: 80, mute: false });
+  assert.deepEqual(youtubeAudioLevel(0.8, 0.5, false), { percent: 40, mute: false });
+  assert.deepEqual(youtubeAudioLevel(1, 2, false), { percent: 100, mute: false });
+  assert.deepEqual(youtubeAudioLevel(0, 1, false), { percent: 0, mute: true });
+  assert.deepEqual(youtubeAudioLevel(0.6, 0, false), { percent: 0, mute: true });
+  assert.deepEqual(youtubeAudioLevel(0.6, 1, true), { percent: 60, mute: true });
+});

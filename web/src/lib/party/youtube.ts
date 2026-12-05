@@ -256,3 +256,15 @@ export function youtubeEmbedUrl(videoId: string, options: { origin: string; page
   if (options.desktop) params.set('widget_referrer', options.pageUrl);
   return `${youtubeEmbedHost(options.desktop)}/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
 }
+
+/**
+ * Volume que vai para o player do YouTube: o do slider vezes o "Volume de saída" do app
+ * (o iframe não passa pelo WebAudio, então o volume geral é aplicado aqui), até 100%.
+ * Zero vira mute de verdade: só `setVolume(0)` seguido de `unMute()` deixava o YouTube
+ * voltar ao volume anterior.
+ */
+export function youtubeAudioLevel(volume: number, outputGain: number, muted: boolean): { percent: number; mute: boolean } {
+  const level = Number.isFinite(volume) && Number.isFinite(outputGain) ? volume * outputGain : 0;
+  const percent = Math.round(Math.min(1, Math.max(0, level)) * 100);
+  return { percent, mute: muted || percent === 0 };
+}

@@ -9,8 +9,11 @@ import {
   youtubeRoomFollowsLiveEdge,
   youtubeLiveEdgeTarget,
   youtubeLiveMayReseek,
+  youtubeAudioLevel,
 } from '../lib/party/youtube';
 import { isTauriDesktop } from '../lib/utils';
+import { outputMasterGain } from '../lib/streamVolumeGraph';
+import { VOICE_SETTINGS_EVENT } from '../lib/voiceSettings';
 import {
   CAPTION_SIZES,
   captionVisualChoices,
@@ -302,8 +305,9 @@ export default function PartyYouTubePlayer({
   }, [onControl, serverNow]);
 
   const restoreAudio = useCallback((player: YouTubePlayerApi) => {
-    player.setVolume?.(Math.round(volumeRef.current * 100));
-    if (mutedRef.current || forceMutedRef.current) player.mute?.();
+    const level = youtubeAudioLevel(volumeRef.current, outputMasterGain(), mutedRef.current || forceMutedRef.current);
+    player.setVolume?.(level.percent);
+    if (level.mute) player.mute?.();
     else player.unMute?.();
   }, []);
 
@@ -537,13 +541,22 @@ export default function PartyYouTubePlayer({
     return () => window.clearTimeout(timer);
   }, [ready, readPlayerChoices, finishOptionProbe]);
 
+  // "Volume de saída" do app: o iframe não passa pelo WebAudio, então entra no volume enviado.
+  const [outputGain, setOutputGain] = useState(outputMasterGain);
+  useEffect(() => {
+    const onVoiceSettings = () => setOutputGain(outputMasterGain());
+    window.addEventListener(VOICE_SETTINGS_EVENT, onVoiceSettings);
+    return () => window.removeEventListener(VOICE_SETTINGS_EVENT, onVoiceSettings);
+  }, []);
+
   useEffect(() => {
     const player = playerRef.current;
     if (!player || !ready || optionProbeRef.current) return;
-    player.setVolume(Math.round(volume * 100));
-    if (muted || forceMuted) player.mute();
+    const level = youtubeAudioLevel(volume, outputGain, muted || forceMuted);
+    player.setVolume(level.percent);
+    if (level.mute) player.mute();
     else player.unMute();
-  }, [volume, muted, forceMuted, ready]);
+  }, [volume, muted, forceMuted, ready, outputGain]);
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current);
