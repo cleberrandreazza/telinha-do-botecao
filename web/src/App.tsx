@@ -74,6 +74,7 @@ import {
   type NativeStreamReport,
 } from './lib/diagnostics/export';
 import type { StreamResolution } from './components/ResolutionControl';
+import { isDiagnosticsRecording } from './lib/diagnostics/recording';
 import type { StreamFrameRate } from './components/StreamSettings';
 import { describeSwitchError, type DisplaySource } from './lib/sourceSwitch';
 import type { StreamConfig } from './lib/webrtc';
@@ -2966,7 +2967,7 @@ export default function App() {
       schemaVersion: 1,
       app: 'Telinha do Botecão',
       generatedAt: new Date(generatedAt).toISOString(),
-      collectionEnabled: true,
+      collectionEnabled: isDiagnosticsRecording(),
       recordCount: manifestRecords.length,
       records: manifestRecords,
       correlation: {
