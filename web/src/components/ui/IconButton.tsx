@@ -1,5 +1,6 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import Icon from './Icon';
+import { HoverHint, type HoverHintPlacement } from '../HoverHint';
 
 /**
  * Botão só com ícone. `label` é obrigatório (vira aria-label e dica).
@@ -34,27 +35,36 @@ interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 
   size?: IconButtonSize;
   /** Conteúdo extra sobreposto (ex.: contador de não lidas). */
   badge?: ReactNode;
-  /** Mostra o `title` nativo como dica (padrão: sim). */
+  /** Mostra a dica do app (HoverHint) com o `label` ao passar o mouse (padrão: sim). Nunca o `title` nativo. */
   showTitle?: boolean;
+  /** Lado da dica. */
+  hintPlacement?: HoverHintPlacement;
+  /** Classes do contorno da dica: posicionamento (absolute, margens) vai aqui, não no botão. */
+  wrapperClassName?: string;
 }
 
 const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { icon, label, variant = 'ghost', size = 'md', badge, showTitle = true, className = '', type = 'button', ...rest },
+  { icon, label, variant = 'ghost', size = 'md', badge, showTitle = true, hintPlacement = 'bottom', wrapperClassName = '', className = '', type = 'button', ...rest },
   ref,
 ) {
   const s = SIZE[size];
-  return (
+  const button = (
     <button
       ref={ref}
       type={type}
       aria-label={label}
-      title={showTitle ? label : undefined}
       className={`relative inline-flex items-center justify-center shrink-0 cursor-pointer select-none transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.94] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100 ${VARIANT[variant]} ${s.box} ${className}`}
       {...rest}
     >
       <Icon name={icon} size={s.icon} />
       {badge}
     </button>
+  );
+  if (!showTitle) return wrapperClassName ? <span className={wrapperClassName}>{button}</span> : button;
+  return (
+    <HoverHint hint={label} placement={hintPlacement} className={`shrink-0 ${wrapperClassName}`}>
+      {button}
+    </HoverHint>
   );
 });
 

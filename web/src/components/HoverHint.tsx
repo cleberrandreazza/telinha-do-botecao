@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 export const HOVER_HINT_GAP_PX = 10;
 const VIEWPORT_MARGIN = 8;
 
-type HoverHintPlacement = 'top' | 'bottom';
+export type HoverHintPlacement = 'top' | 'bottom';
 type HoverHintAlign = 'center' | 'start' | 'end';
 
 export interface HoverHintProps {

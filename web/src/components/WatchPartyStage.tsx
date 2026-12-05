@@ -344,7 +344,14 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
     const showingDetail = view.name === 'detail';
     return (
       <div className="relative h-full w-full">
-        <div className={showingDetail ? 'pointer-events-none invisible absolute inset-0 overflow-hidden' : 'h-full'} aria-hidden={showingDetail}>
+        {/* Abrir o detalhe empurra a listagem: ela sai para a esquerda com fade enquanto o detalhe
+            entra pela direita. A visibilidade só some no fim da transição (nada de corte seco). */}
+        <div
+          className={showingDetail
+            ? 'pointer-events-none invisible absolute inset-0 -translate-x-10 overflow-hidden opacity-0 transition-[opacity,transform,visibility] duration-300 ease-out motion-reduce:translate-x-0'
+            : 'h-full'}
+          aria-hidden={showingDetail}
+        >
           <PartyNewSession
             key={browseEpoch}
             suspended={showingDetail}

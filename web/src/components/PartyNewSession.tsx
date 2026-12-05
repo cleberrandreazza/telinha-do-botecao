@@ -8,6 +8,7 @@ import { posterThumb } from '../lib/party/posterThumb';
 import { isTrendingMoviesName, isTrendingSeriesName, trendingHero, withoutHeroItems } from '../lib/party/trendingHero';
 import { useEnterAnimation, type EnterDirection } from '../lib/motion';
 import PartyHeader from './PartyHeader';
+import ScrollRail from './ui/ScrollRail';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
@@ -33,7 +34,7 @@ const ACCEPT = 'video/*,.mkv,.mp4,.webm,.mov,.m4v';
 /** Títulos por fileira na lista. O catálogo inteiro abre no botão da fileira. */
 const RAIL_LIMIT = 30;
 /** Profundidade de cada tela: ir mais fundo entra pela direita, voltar entra pela esquerda. */
-const SCREEN_DEPTH = { home: 0, catalog: 1, category: 2, search: 2 } as const;
+const SCREEN_DEPTH = { home: 0, catalog: 1, category: 2 } as const;
 
 // content-visibility recorta o que sai da caixa (contém a pintura): a seção ocupa a largura toda,
 // com o mesmo recuo por dentro, para a faixa de ponta a ponta e as setas não serem cortadas.
@@ -63,6 +64,8 @@ export function Poster({ item, className = '' }: { item: PluginItem; className?:
   );
 }
 
+type BrowseKind = 'all' | 'movie' | 'series';
+
 interface CatalogRow {
   key: string;
   /** Nome do catálogo, sem o addon. */
@@ -84,15 +87,20 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
     () => plugins.flatMap(({ key, plugin }) => (plugin.catalogs?.length ? catalogRows(key, plugin) : [])),
     [plugins],
   );
-  const [screen, setScreen] = useState<'home' | 'catalog' | 'category' | 'search'>(initialScreen);
+  const [screen, setScreen] = useState<'home' | 'catalog' | 'category'>(initialScreen);
   const [categoryKey, setCategoryKey] = useState<string | null>(null);
   const [continueItems, setContinueItems] = useState<ContinueWatchingEntry[]>(() => loadContinueWatching());
   const [featuredIndex, setFeaturedIndex] = useState(0);
   const [query, setQuery] = useState('');
-  const [searchKind, setSearchKind] = useState<'movie' | 'series'>('movie');
-  const [searchCatalogKey, setSearchCatalogKey] = useState<string | null>(null);
-  const [searchGenre, setSearchGenre] = useState('');
+  // Busca escondida atrás da lupa: o campo só aparece quando a pessoa pede.
+  const [searchOpen, setSearchOpen] = useState(false);
+  // Abas da home, como nos streamings: tudo, só filmes ou só séries. As categorias seguem a aba.
+  const [browse, setBrowse] = useState<BrowseKind>('all');
   const [rows, setRows] = useState<Record<string, { items: PluginItem[]; loading: boolean; error: string | null; exhausted: boolean }>>({});
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  // Abrir o catálogo de novo pede as fileiras outra vez (o addon pode ter novidades).
+  const [reloadToken, setReloadToken] = useState(0);
   const [catalogBoot, setCatalogBoot] = useState(false);
   const bootToken = useRef(0);
   const [picked, setPicked] = useState<File | null>(null);
@@ -115,11 +123,37 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   const movieCatalogs = catalogs.filter((catalog) => catalog.kind === 'movie');
   const seriesCatalogs = catalogs.filter((catalog) => catalog.kind === 'series');
   const otherCatalogs = catalogs.filter((catalog) => catalog.kind === 'other');
-  const searchPool = [...(searchKind === 'series' ? seriesCatalogs : movieCatalogs), ...otherCatalogs];
-  const searchCatalog = searchPool.find((catalog) => catalog.key === searchCatalogKey) ?? searchPool[0] ?? null;
-  const visible = screen === 'search' ? (searchCatalog ? [searchCatalog] : []) : catalogs;
-  const shown = screen === 'home' ? [] : visible;
+  const bothKinds = movieCatalogs.length > 0 && seriesCatalogs.length > 0;
+  const browseCatalogs = browse === 'movie' ? movieCatalogs : browse === 'series' ? seriesCatalogs : catalogs;
+  const term = query.trim();
+  const searching = screen === 'catalog' && term.length > 0;
+  // Resultados da busca: o primeiro catálogo de cada tipo que aceita busca, na aba atual.
+  // A chave leva o termo, para cada busca ter a própria linha e as fileiras da home ficarem intactas.
+  const searchTargets = useMemo<CatalogRow[]>(() => {
+    if (!term) return [];
+    const kinds: Array<'movie' | 'series'> = browse === 'all' ? ['movie', 'series'] : [browse];
+    const targets = kinds.flatMap((kind) => {
+      const catalog = catalogs.find((candidate) => candidate.kind === kind && candidate.supportsSearch);
+      return catalog ? [{ catalog, label: kind === 'series' ? 'Séries' : 'Filmes' }] : [];
+    });
+    if (targets.length === 0 && browse === 'all') {
+      const other = catalogs.find((candidate) => candidate.supportsSearch);
+      if (other) targets.push({ catalog: other, label: other.name });
+    }
+    return targets.map(({ catalog, label }) => ({
+      ...catalog,
+      key: `busca:${term}:${catalog.key}`,
+      title: `${label} para “${term}”`,
+      load: (input?: PartyCatalogQuery) => catalog.load({ ...input, query: term }),
+    }));
+  }, [catalogs, browse, term]);
   const category = catalogs.find((catalog) => catalog.key === categoryKey) ?? null;
+  const visible = browseCatalogs;
+  const shown = screen === 'home'
+    ? []
+    : searching
+      ? searchTargets
+      : category && !browseCatalogs.includes(category) ? [...browseCatalogs, category] : browseCatalogs;
   const shownKey = shown.map((catalog) => catalog.key).join('\n');
 
   useEffect(() => {
@@ -139,14 +173,20 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
 
   useEffect(() => {
     let cancelled = false;
-    setRows(Object.fromEntries(shown.map((catalog) => [catalog.key, { items: [], loading: true, error: null, exhausted: false }])));
+    // Só busca o que ainda não chegou: trocar de aba ou fechar a busca não recarrega as fileiras.
+    const pending = shown.filter((catalog) => {
+      const row = rowsRef.current[catalog.key];
+      return !row || row.loading || row.error;
+    });
+    if (pending.length === 0) return undefined;
+    setRows((prev) => ({
+      ...prev,
+      ...Object.fromEntries(pending.map((catalog) => [catalog.key, { items: [], loading: true, error: null, exhausted: false }])),
+    }));
     const timer = window.setTimeout(() => {
-      for (const catalog of shown) {
+      for (const catalog of pending) {
         catalog
-          .load({
-            ...(screen === 'search' && query.trim() ? { query } : {}),
-            ...(screen === 'search' && searchGenre ? { genre: searchGenre } : {}),
-          })
+          .load()
           .then((items) => !cancelled && setRows((prev) => ({ ...prev, [catalog.key]: { items, loading: false, error: null, exhausted: false } })))
           .catch((reason: unknown) => {
             if (cancelled) return;
@@ -154,14 +194,14 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
             setRows((prev) => ({ ...prev, [catalog.key]: { items: [], loading: false, error: message, exhausted: false } }));
           });
       }
-    }, query ? 400 : 0);
+    }, searching ? 400 : 0);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
     // shown entra por shownKey para não refazer a busca a cada render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shownKey, query, searchGenre, screen]);
+  }, [shownKey, screen, reloadToken]);
 
   useEffect(() => {
     if (!catalogBoot || screen !== 'catalog') return;
@@ -194,6 +234,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
       }
       return next;
     });
+    setReloadToken((value) => value + 1);
   }
 
   const urlValid = /^https?:\/\/\S+/i.test(url.trim());
@@ -247,13 +288,13 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   const trendingMovies = catalogs.find((catalog) => catalog.kind === 'movie' && isTrendingMoviesName(catalog.name)) ?? null;
   const trendingSeries = catalogs.find((catalog) => catalog.kind === 'series' && isTrendingSeriesName(catalog.name)) ?? null;
   const featuredPicks = useMemo(() => {
-    const movies = trendingMovies ? rows[trendingMovies.key]?.items ?? [] : [];
-    const series = trendingSeries ? rows[trendingSeries.key]?.items ?? [] : [];
+    const movies = trendingMovies && browse !== 'series' ? rows[trendingMovies.key]?.items ?? [] : [];
+    const series = trendingSeries && browse !== 'movie' ? rows[trendingSeries.key]?.items ?? [] : [];
     return trendingHero(movies, series).flatMap((entry) => {
       const catalog = entry.lane === 'movie' ? trendingMovies : trendingSeries;
       return catalog ? [{ catalog, item: entry.item }] : [];
     });
-  }, [rows, trendingMovies, trendingSeries]);
+  }, [rows, trendingMovies, trendingSeries, browse]);
   const featured = featuredPicks[Math.min(featuredIndex, Math.max(featuredPicks.length - 1, 0))];
 
 
@@ -265,25 +306,22 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
 
   return (
     <div ref={screenRoot} className="relative flex h-full w-full flex-col overflow-hidden">
-      <div className="px-6 pt-8 md:px-10">
+      <div className="relative z-10 px-6 pb-3 pt-8 md:px-10">
         <PartyHeader
-          backTo={screen === 'category' || screen === 'search' ? 'Filmes' : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}
-          trail={screen === 'category' || screen === 'search'
-            ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão', 'Filmes']
+          backTo={screen === 'category' ? (bothKinds ? 'Filmes e séries' : 'Filmes') : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}
+          trail={screen === 'category'
+            ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão', bothKinds ? 'Filmes e séries' : 'Filmes']
             : screen === 'catalog' ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão'] : ['Watch party']}
-          title={screen === 'category' ? (category?.name ?? 'Catálogo') : screen === 'search' ? 'Buscar' : screen === 'catalog' ? 'Filmes' : queueMode ? 'Adicionar conteúdo' : 'Nova sessão'}
+          title={screen === 'category' ? (category?.name ?? 'Catálogo') : screen === 'catalog' ? (bothKinds ? 'Filmes e séries' : 'Filmes') : queueMode ? 'Adicionar conteúdo' : 'Nova sessão'}
           onBack={() => {
-            if (screen === 'search') {
-              setQuery('');
-              setScreen('catalog');
-              return;
-            }
             if (screen === 'category') {
               setScreen('catalog');
               setCategoryKey(null);
               return;
             }
             if (screen === 'catalog') {
+              setQuery('');
+              setSearchOpen(false);
               bootToken.current += 1;
               setCatalogBoot(false);
               setScreen('home');
@@ -293,17 +331,20 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
           }}
         >
         {screen === 'catalog' && catalogs.length > 0 && (
-          <button
-            type="button"
-            aria-label="Buscar"
-            onClick={() => {
-              setQuery('');
-              setScreen('search');
+          <SearchToggle
+            open={searchOpen}
+            value={query}
+            placeholder={browse === 'series' ? 'Buscar séries' : browse === 'movie' ? 'Buscar filmes' : 'Buscar filmes e séries'}
+            onOpen={() => setSearchOpen(true)}
+            onChange={(value) => {
+              setQuery(value);
+              catalogScroll.current?.scrollTo({ top: 0 });
             }}
-            className="grid h-11 w-11 place-items-center rounded-full bg-surface-container-high text-on-surface hover:bg-surface-container-highest"
-          >
-            <Icon name="search" size={20} />
-          </button>
+            onClose={() => {
+              setQuery('');
+              setSearchOpen(false);
+            }}
+          />
         )}
         {!queueMode && <input
           ref={inputRef}
@@ -320,6 +361,34 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
           }}
         />}
         </PartyHeader>
+        {screen === 'catalog' && catalogs.length > 0 && (
+          <nav aria-label="Navegar no catálogo" className="mt-4 flex flex-wrap items-center gap-2">
+            {bothKinds && ([['all', 'Início'], ['movie', 'Filmes'], ['series', 'Séries']] as const).map(([kind, label]) => (
+              <button
+                key={kind}
+                type="button"
+                aria-pressed={browse === kind}
+                onClick={() => {
+                  setBrowse(kind);
+                  setFeaturedIndex(0);
+                  catalogScroll.current?.scrollTo({ top: 0 });
+                }}
+                className={`rounded-full px-4 py-1.5 text-label font-semibold transition-colors duration-quick ${browse === kind ? 'bg-on-surface text-surface' : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'}`}
+              >
+                {label}
+              </button>
+            ))}
+            <CategoryMenu
+              groups={browse === 'all'
+                ? [{ label: 'Filmes', items: movieCatalogs }, { label: 'Séries', items: seriesCatalogs }, { label: 'Outros', items: otherCatalogs }]
+                : [{ label: browse === 'series' ? 'Séries' : 'Filmes', items: browseCatalogs }]}
+              onPick={(catalog) => {
+                setCategoryKey(catalog.key);
+                setScreen('category');
+              }}
+            />
+          </nav>
+        )}
       </div>
 
       <div className="relative min-h-0 flex-1">
@@ -459,7 +528,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
           onMore={() => {
             const row = rows[category.key];
             if (!row || row.loading) return Promise.resolve();
-            return category.load({ query, skip: row.items.length }).then((extra) => {
+            return category.load({ skip: row.items.length }).then((extra) => {
               setRows((prev) => {
                 const current = prev[category.key];
                 if (!current) return prev;
@@ -474,60 +543,15 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
         />
       )}
 
-      {(screen === 'catalog' || screen === 'search') && (
+      {screen === 'catalog' && (
       <>
-      {screen === 'search' && (
-        <form className="mt-5" onSubmit={(event) => event.preventDefault()}>
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={searchKind === 'series' ? 'Buscar séries' : 'Buscar filmes'}
-            aria-label="Buscar"
-            autoFocus
-            className="h-11 w-full rounded-full border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
-          />
-        </form>
-      )}
-      {screen === 'search' && catalogs.length > 0 && (
-        <div className="mt-4 flex flex-col gap-2">
-          <p className="text-label font-semibold text-on-surface-variant">Categorias</p>
-          {movieCatalogs.length > 0 && seriesCatalogs.length > 0 && (
-            <div className="flex gap-2">
-              <CategoryChip pressed={searchKind === 'movie'} onClick={() => { setSearchKind('movie'); setSearchCatalogKey(null); setSearchGenre(''); }}>Filmes</CategoryChip>
-              <CategoryChip pressed={searchKind === 'series'} onClick={() => { setSearchKind('series'); setSearchCatalogKey(null); setSearchGenre(''); }}>Séries</CategoryChip>
-            </div>
-          )}
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {searchPool.map((catalog) => (
-              <CategoryChip
-                key={catalog.key}
-                pressed={catalog.key === searchCatalog?.key}
-                onClick={() => { setSearchCatalogKey(catalog.key); setSearchGenre(''); }}
-              >
-                {catalog.name}
-              </CategoryChip>
-            ))}
-          </div>
-          {searchCatalog && searchCatalog.genres.length > 0 && (
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              <CategoryChip pressed={!searchGenre} onClick={() => setSearchGenre('')}>Todos</CategoryChip>
-              {searchCatalog.genres.map((genre) => (
-                <CategoryChip key={genre} pressed={searchGenre === genre} onClick={() => setSearchGenre(searchGenre === genre ? '' : genre)}>
-                  {genre}
-                </CategoryChip>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
       {plugins.length === 0 && (
         <p className="mt-6 text-body text-on-surface-variant">Nenhum plugin instalado. Instale um nas configurações, ou use um arquivo ou link.</p>
       )}
-      {screen === 'search' && query.trim() && visible.length === 0 && plugins.length > 0 && (
-        <p className="mt-6 text-body text-on-surface-variant">Nenhum catálogo instalado aceita busca. Tente outro termo ou escolha um catálogo sem filtro.</p>
+      {searching && searchTargets.length === 0 && plugins.length > 0 && (
+        <p className="mt-6 text-body text-on-surface-variant">Nenhum catálogo instalado aceita busca.</p>
       )}
-      {screen === 'catalog' && featured && (
+      {screen === 'catalog' && !searching && featured && (
         <FeaturedCarousel
           items={featuredPicks.map((pick) => pick.item)}
           index={Math.min(featuredIndex, featuredPicks.length - 1)}
@@ -535,10 +559,10 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
           onOpen={() => openCatalogItem(featured.catalog.plugin, featured.item)}
         />
       )}
-      {screen === 'catalog' && !featured && catalogBoot && (trendingMovies || trendingSeries) && (
+      {screen === 'catalog' && !searching && !featured && catalogBoot && (trendingMovies || trendingSeries) && (
         <div aria-hidden className="relative -mx-6 mt-4 aspect-video max-h-[72vh] min-h-72 shrink-0 animate-pulse bg-surface-container md:-mx-10" />
       )}
-      {screen === 'catalog' && continueItems.length > 0 && (
+      {screen === 'catalog' && !searching && browse === 'all' && continueItems.length > 0 && (
         <section className="mt-6">
           <h2 className="text-callout font-semibold text-on-surface">Continuar assistindo</h2>
           <PosterRail label="Continuar assistindo" count={continueItems.length}>
@@ -552,20 +576,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
           </PosterRail>
         </section>
       )}
-      {screen === 'search' && searchCatalog && (
-        <ul className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-3 gap-y-5">
-          {(rows[searchCatalog.key]?.items ?? []).map((item, index) => (
-            <PosterTile key={`${searchCatalog.key}:${item.id}`} item={item} index={index} onOpen={() => openCatalogItem(searchCatalog.plugin, item)} />
-          ))}
-          {rows[searchCatalog.key]?.loading && <PosterSkeletons count={12} />}
-        </ul>
-      )}
-      {screen === 'search' && searchCatalog && rows[searchCatalog.key] && !rows[searchCatalog.key]?.loading && !rows[searchCatalog.key]?.error && rows[searchCatalog.key]?.items.length === 0 && (
-        <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
-      )}
-      {screen === 'search' && searchCatalog && rows[searchCatalog.key]?.error && (
-        <p role="alert" className="mt-3 text-label text-red-200">{rows[searchCatalog.key]?.error}</p>
-      )}
       {screen === 'catalog' && shown.map((catalog) => {
         const row = rows[catalog.key];
         const railItems = homeRailItems(catalog, row?.items ?? []);
@@ -573,19 +583,19 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
           <section key={catalog.key} className="-mx-6 mt-6 px-6 md:-mx-10 md:px-10" style={OFFSCREEN_SECTION}>
             <div className="flex items-center gap-3">
               <h2 className="min-w-0 flex-1 truncate text-callout font-semibold text-on-surface">
-                {query ? `Resultados em ${catalog.title}` : catalog.title}
+                {catalog.title}
               </h2>
-              <button
+              {!searching && <button
                 type="button"
                 aria-label={`Abrir ${catalog.name}`}
                 onClick={() => {
                   setCategoryKey(catalog.key);
                   setScreen('category');
                 }}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-surface-container text-on-surface hover:bg-surface-container-high"
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-surface-container text-on-surface hover:bg-surface-container-high"
               >
                 <Icon name="chevron_right" size={18} />
-              </button>
+              </button>}
             </div>
             {row?.error && <p role="alert" className="mt-2 text-label text-red-200">{row.error}</p>}
             {row && !row.loading && !row.error && row.items.length === 0 && (
@@ -611,56 +621,18 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
 }
 
 function PosterRail({ label, count, children }: { label: string; count: number; children: ReactNode }) {
-  const scroller = useRef<HTMLUListElement>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
-
-  useEffect(() => {
-    const node = scroller.current;
-    if (!node) return;
-    const measure = () => {
-      const max = node.scrollWidth - node.clientWidth;
-      const left = node.scrollLeft > 4;
-      const right = max - node.scrollLeft > 4;
-      setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    node.addEventListener('scroll', measure, { passive: true });
-    return () => {
-      observer.disconnect();
-      node.removeEventListener('scroll', measure);
-    };
-  }, [count]);
-
-  function move(direction: -1 | 1) {
-    const node = scroller.current;
-    if (!node) return;
-    node.scrollBy({ left: direction * Math.max(node.clientWidth * 0.85, 160), behavior: 'smooth' });
-  }
-
-  const button = 'absolute top-[42%] z-10 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-black/75 text-white shadow-modal transition-[opacity,transform] duration-200 hover:scale-105 hover:bg-black animate-fade-in';
-  const fade = 'pointer-events-none absolute inset-y-0 z-[5] w-16 transition-opacity duration-300';
-  // A faixa vai de ponta a ponta da tela (sem cortar pôster na margem) e tem folga em cima e
-  // embaixo para o pôster subir no hover sem ser recortado pela rolagem.
+  // A faixa vai de ponta a ponta da tela (sem cortar pôster na margem).
   return (
-    <div className="relative -mx-6 -mb-4 mt-1 md:-mx-10">
-      <ul ref={scroller} className="flex scroll-px-6 gap-3 overflow-x-auto scroll-smooth px-6 pb-7 pt-3 md:scroll-px-10 md:px-10 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {children}
-      </ul>
-      <div aria-hidden className={`${fade} left-0 bg-gradient-to-r from-background to-transparent ${edges.left ? 'opacity-100' : 'opacity-0'}`} />
-      <div aria-hidden className={`${fade} right-0 bg-gradient-to-l from-background to-transparent ${edges.right ? 'opacity-100' : 'opacity-0'}`} />
-      {edges.left && (
-        <button type="button" aria-label={`Anterior em ${label}`} onClick={() => move(-1)} className={`${button} left-3`}>
-          <Icon name="chevron_left" size={22} />
-        </button>
-      )}
-      {edges.right && (
-        <button type="button" aria-label={`Próximo em ${label}`} onClick={() => move(1)} className={`${button} right-3`}>
-          <Icon name="chevron_right" size={22} />
-        </button>
-      )}
-    </div>
+    <ScrollRail
+      label={label}
+      count={count}
+      className="-mx-6 -mb-4 mt-1 md:-mx-10"
+      trackClassName="scroll-px-6 gap-3 px-6 pb-7 pt-3 md:scroll-px-10 md:px-10"
+      arrowLeft="left-6 md:left-10"
+      arrowRight="right-6 md:right-10"
+    >
+      {children}
+    </ScrollRail>
   );
 }
 
@@ -876,19 +848,6 @@ function catalogKind(key: string): CatalogRow['kind'] {
   return 'other';
 }
 
-function CategoryChip({ pressed, onClick, children }: { pressed: boolean; onClick: () => void; children: string }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={pressed}
-      onClick={onClick}
-      className={`shrink-0 rounded-full px-3 py-1 text-label font-semibold ${pressed ? 'bg-white text-black' : 'bg-surface-container text-on-surface hover:bg-surface-container-high'}`}
-    >
-      {children}
-    </button>
-  );
-}
-
 function catalogRows(key: string, plugin: PartyPlugin): CatalogRow[] {
   if (plugin.catalogs?.length) {
     return plugin.catalogs.map((catalog) => ({
@@ -914,4 +873,136 @@ function catalogRows(key: string, plugin: PartyPlugin): CatalogRow[] {
     genres: [],
     load: (input) => plugin.search(input?.query ?? ''),
   }];
+}
+
+/**
+ * Lupa do cabeçalho. Fechada é só o ícone; ao clicar vira o campo (abre para a esquerda e já
+ * recebe o foco). Esc, o X ou sair do campo vazio fecham de volta.
+ */
+function SearchToggle({ open, value, placeholder, onOpen, onChange, onClose }: {
+  open: boolean;
+  value: string;
+  placeholder: string;
+  onOpen: () => void;
+  onChange: (value: string) => void;
+  onClose: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    if (!open) {
+      setWide(false);
+      return undefined;
+    }
+    const frame = requestAnimationFrame(() => setWide(true));
+    input.current?.focus();
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  if (!open) {
+    return (
+      <button
+        type="button"
+        aria-label="Buscar"
+        onClick={onOpen}
+        className="grid h-11 w-11 place-items-center rounded-full bg-surface-container-high text-on-surface transition-colors duration-quick hover:bg-surface-container-highest"
+      >
+        <Icon name="search" size={20} />
+      </button>
+    );
+  }
+  return (
+    <form
+      role="search"
+      onSubmit={(event) => event.preventDefault()}
+      className={`flex h-11 items-center gap-2 overflow-hidden rounded-full border border-line bg-surface-container-high pl-3.5 pr-1 transition-[width] duration-300 ease-out ${wide ? 'w-[min(24rem,55vw)]' : 'w-11'}`}
+    >
+      <Icon name="search" size={18} className="shrink-0 text-on-surface-variant" />
+      <input
+        ref={input}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') onClose();
+        }}
+        onBlur={() => {
+          if (!value.trim()) onClose();
+        }}
+        placeholder={placeholder}
+        aria-label="Buscar"
+        className="min-w-0 flex-1 bg-transparent text-body text-on-surface outline-none placeholder:text-subtle"
+      />
+      <button
+        type="button"
+        aria-label="Fechar busca"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onClose}
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface"
+      >
+        <Icon name="close" size={18} />
+      </button>
+    </form>
+  );
+}
+
+/** "Categorias" como nos streamings: abre a lista dos catálogos da aba, em colunas. */
+function CategoryMenu({ groups, onPick }: { groups: Array<{ label: string; items: CatalogRow[] }>; onPick: (catalog: CatalogRow) => void }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const filled = groups.filter((group) => group.items.length > 0);
+  useEffect(() => {
+    if (!open) return undefined;
+    const outside = (event: MouseEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+  if (filled.length === 0) return null;
+  return (
+    <div ref={root} className="relative">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => setOpen((value) => !value)}
+        className={`flex items-center gap-1 rounded-full border px-4 py-1.5 text-label font-semibold transition-colors duration-quick ${open ? 'border-on-surface text-on-surface' : 'border-line text-on-surface-variant hover:border-line-strong hover:text-on-surface'}`}
+      >
+        Categorias
+        <Icon name="expand_more" size={16} className={`transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div role="menu" className="absolute left-0 top-full z-30 mt-2 max-h-[60vh] w-[min(40rem,85vw)] animate-pop-in overflow-auto rounded-2xl border border-line bg-surface-container/95 p-4 shadow-modal backdrop-blur-xl">
+          {filled.map((group) => (
+            <div key={group.label} className="mb-3 last:mb-0">
+              {filled.length > 1 && <p className="mb-1.5 px-2 text-caption font-semibold uppercase tracking-wide text-subtle">{group.label}</p>}
+              <div className="grid grid-cols-2 gap-x-2 sm:grid-cols-3">
+                {group.items.map((catalog) => (
+                  <button
+                    key={catalog.key}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false);
+                      onPick(catalog);
+                    }}
+                    className="truncate rounded-lg px-2 py-1.5 text-left text-label text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
+                    title={catalog.name}
+                  >
+                    {catalog.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }

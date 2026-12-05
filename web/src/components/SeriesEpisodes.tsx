@@ -1,5 +1,6 @@
 import { episodeDate, episodeRating, episodeRuntime, seasonName, seasonNumbers, type SeriesEpisode } from '../lib/party/titleShape';
 import { posterThumb } from '../lib/party/posterThumb';
+import ScrollRail from './ui/ScrollRail';
 
 interface SeriesEpisodesProps {
   episodes: SeriesEpisode[];
@@ -21,46 +22,48 @@ export default function SeriesEpisodes({ episodes, poster, season, episodeId, on
     <div className="mt-6 flex flex-col gap-5">
       <div>
         <p className="text-title font-semibold text-on-surface">Temporadas</p>
-        <div className="mt-3 flex gap-3 overflow-x-auto pb-1">
+        <ScrollRail label="Temporadas" count={seasons.length} className="-mx-1 mt-1" trackClassName="gap-3 px-1 pb-3 pt-2" arrowTop="top-[6.5rem]" fades={false}>
           {seasons.map((number) => {
             const cover = episodes.find((episode) => episode.season === number && episode.seasonPoster)?.seasonPoster || poster;
             const selected = number === season;
             return (
+              <li key={number} className="w-32 shrink-0">
               <button
-                key={number}
                 type="button"
                 aria-pressed={selected}
                 onClick={() => onSeason(number)}
-                className="w-32 shrink-0 text-center"
+                className="group block w-full text-center"
               >
-                <span className={`block overflow-hidden rounded-lg bg-surface-container ${selected ? 'ring-2 ring-white' : 'ring-1 ring-white/15'}`}>
+                <span className={`block overflow-hidden rounded-lg bg-surface-container transition-transform duration-300 ease-out group-hover:-translate-y-1 ${selected ? 'ring-2 ring-white' : 'ring-1 ring-white/15'}`}>
                   {cover ? (
                     <img src={posterThumb(cover)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="aspect-[2/3] w-full object-cover" />
                   ) : (
                     <span className="flex aspect-[2/3] w-full items-center justify-center text-caption text-on-surface-variant">{number === 0 ? 'Esp.' : `T${number}`}</span>
                   )}
                 </span>
-                <span className={`mt-2 block text-label ${selected ? 'font-semibold text-white' : 'text-on-surface-variant'}`}>{seasonName(number)}</span>
+                <span className={`mt-2 block truncate text-label ${selected ? 'font-semibold text-white' : 'text-on-surface-variant'}`}>{seasonName(number)}</span>
               </button>
+              </li>
             );
           })}
-        </div>
+        </ScrollRail>
       </div>
-      <div className="flex gap-4 overflow-x-auto pb-2">
+      <ScrollRail label="Episódios" count={visible.length} className="-mx-1 -mt-2" trackClassName="gap-4 px-1 pb-4 pt-3" arrowTop="top-[7.5rem]" fades={false}>
         {visible.map((episode) => {
           const selected = episode.id === episodeId;
           const runtime = episodeRuntime(episode.runtime);
           const rating = episodeRating(episode.rating);
           const date = episodeDate(episode.released);
           return (
+            <li key={episode.id} className="w-96 shrink-0">
             <button
-              key={episode.id}
               type="button"
               aria-pressed={selected}
               onClick={() => onEpisode(episode.id)}
-              className="w-96 shrink-0 text-left"
+              title={episode.title}
+              className="group block w-full text-left"
             >
-              <span className={`relative block overflow-hidden rounded-2xl bg-surface-container ${selected ? 'ring-2 ring-white' : ''}`}>
+              <span className={`relative block overflow-hidden rounded-2xl bg-surface-container transition-[transform,box-shadow] duration-300 ease-out group-hover:-translate-y-1 group-hover:shadow-float ${selected ? 'ring-2 ring-white' : ''}`}>
                 {episode.thumbnail ? (
                   <img src={episode.thumbnail} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="aspect-video w-full object-cover" />
                 ) : (
@@ -71,7 +74,7 @@ export default function SeriesEpisodes({ episodes, poster, season, episodeId, on
                 </span>
               </span>
               <span className="mt-3 block px-1">
-                <span className="line-clamp-2 block text-title font-bold text-white">{episode.title}</span>
+                <span className="block truncate text-title font-bold text-white">{episode.title}</span>
                 {(runtime || rating || date) && (
                   <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-white/75">
                     {runtime ? <span>{runtime}</span> : null}
@@ -86,9 +89,10 @@ export default function SeriesEpisodes({ episodes, poster, season, episodeId, on
                 )}
               </span>
             </button>
+            </li>
           );
         })}
-      </div>
+      </ScrollRail>
     </div>
   );
 }

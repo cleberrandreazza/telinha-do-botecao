@@ -131,6 +131,10 @@ fn window_source(
     }
     let mut title = window_title(hwnd);
     let app_name = executable_name(pid);
+    // Peças do Windows que nunca são fonte, nem com "Mostrar todas as janelas".
+    if always_hidden(&window_class(hwnd), &app_name) {
+        return None;
+    }
     if show_all {
         if title.trim().is_empty() {
             title = if app_name.is_empty() { window_class(hwnd) } else { app_name.clone() };
@@ -216,6 +220,26 @@ fn window_class(hwnd: HWND) -> String {
         return String::new();
     }
     String::from_utf16_lossy(&buf[..n as usize])
+}
+
+/// Fora da lista em qualquer modo: área de trabalho (explorer "Program Manager"), barras de
+/// tarefas, teclado/IME e processos do shell. Pelo executável, para valer em qualquer idioma.
+fn always_hidden(class_name: &str, app_name: &str) -> bool {
+    const CLASSES: &[&str] = &["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+    const APPS: &[&str] = &[
+        "textinputhost.exe",
+        "taskmgr.exe",
+        "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "lockapp.exe",
+        "ctfmon.exe",
+        "widgets.exe",
+        "systemsettingsbroker.exe",
+    ];
+    let app_l = app_name.trim().to_lowercase();
+    CLASSES.contains(&class_name) || APPS.contains(&app_l.as_str())
 }
 
 fn is_shell_class(class_name: &str) -> bool {
@@ -384,6 +408,16 @@ pub async fn list_capture_sources(show_all: Option<bool>) -> Result<Vec<CaptureS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pecas_do_windows_ficam_fora_mesmo_com_todas_as_janelas() {
+        assert!(always_hidden("Progman", "explorer.exe"));
+        assert!(always_hidden("Shell_TrayWnd", "explorer.exe"));
+        assert!(always_hidden("Windows.UI.Core.CoreWindow", "TextInputHost.exe"));
+        assert!(always_hidden("TaskManagerWindow", "Taskmgr.exe"));
+        assert!(!always_hidden("CabinetWClass", "explorer.exe"));
+        assert!(!always_hidden("UnrealWindow", "game.exe"));
+    }
 
     #[test]
     fn protected_window_without_exe_name_stays_listed() {

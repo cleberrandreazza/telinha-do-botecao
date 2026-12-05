@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
+import { HoverHint } from './HoverHint';
 import {
   listCaptureSources,
   type CaptureSource,
@@ -102,6 +104,22 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
               Telas
             </TabButton>
           </div>
+          {tab === 'window' && (
+            <HoverHint hint="Use se o jogo não aparecer na lista" placement="bottom" className="ml-2">
+              <label className="flex cursor-pointer items-center gap-2 text-label text-overlay/80">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showAll}
+                  onClick={() => setShowAll((value) => !value)}
+                  className={switchTrackClass(showAll, 'sm')}
+                >
+                  <span className={switchKnobClass(showAll, 'sm')} />
+                </button>
+                Mostrar todas as janelas
+              </label>
+            </HoverHint>
+          )}
           <button
             type="button"
             onClick={() => void refresh()}
@@ -111,17 +129,6 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
             {loading ? 'Atualizando…' : 'Atualizar'}
           </button>
         </div>
-        {tab === 'window' && (
-          <label className="flex items-center gap-2 border-b border-overlay/10 bg-background px-4 pb-3 text-label text-overlay/70">
-            <input
-              type="checkbox"
-              checked={showAll}
-              onChange={(event) => setShowAll(event.target.checked)}
-              className="accent-primary-container"
-            />
-            Mostrar todas as janelas (use se o jogo não aparecer na lista)
-          </label>
-        )}
 
         <div className="min-h-0 flex-1 overflow-y-auto bg-surface-container-low p-4">
           {error && (

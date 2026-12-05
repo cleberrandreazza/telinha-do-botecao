@@ -462,7 +462,8 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
         label="Voltar"
         size="lg"
         onClick={goBack}
-        className="!absolute left-6 top-6 z-40 bg-black/45 !text-white hover:bg-black/65 md:left-12"
+        wrapperClassName="!absolute left-6 top-6 z-40 md:left-12"
+        className="bg-black/45 !text-white hover:bg-black/65"
       />
     </div>
   );
