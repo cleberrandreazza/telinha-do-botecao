@@ -279,8 +279,20 @@ pub fn join_room_message(
     message.to_string()
 }
 
-pub fn start_sharing_message() -> String {
-    json!({"type": "start-sharing"}).to_string()
+static DIAGNOSTIC_ID_SEQUENCE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+fn diagnostic_id(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = DIAGNOSTIC_ID_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}-{nanos:x}-{:x}-{sequence:x}", std::process::id())
+}
+
+pub fn start_sharing_message(transmission_id: &str) -> String {
+    json!({"type": "start-sharing", "transmissionId": transmission_id}).to_string()
 }
 
 pub fn heartbeat_message() -> String {
@@ -729,14 +741,20 @@ pub fn serve_room(
     send_text(&mut socket, join_room_message(code, nickname, password, client_id))?;
     let (joined, peer_id, already) = wait_joined(&mut socket, code)?;
     eprintln!("[encode-poc] sala {joined} peer={peer_id}");
-    send_text(&mut socket, start_sharing_message())?;
+    let transmission_id = diagnostic_id("tx");
+    send_text(&mut socket, start_sharing_message(&transmission_id))?;
     let waiting = Incoming::RoomJoined {
         code: joined.clone(),
         peer_id: peer_id.clone(),
         peers: already,
     };
     for peer in offer_peers(&waiting) {
-        let _ = to_rtc.send(ToRtc::Watch { peer, transmission_id: None, link_id: None });
+        let link_id = diagnostic_id("link");
+        let _ = to_rtc.send(ToRtc::Watch {
+            peer,
+            transmission_id: Some(transmission_id.clone()),
+            link_id: Some(link_id),
+        });
     }
     arm_host_to_rtc(&to_rtc);
     arm_timeout(&socket, Some(READ_SLICE));
@@ -761,7 +779,8 @@ pub fn serve(
     eprintln!(
         "[encode-poc] chat e peer-telemetry entram na sala. relay-plan, canal telinha-relay e relay-fanout ficam de fora: o host não é relay nem fica atrás de um."
     );
-    send_text(&mut socket, start_sharing_message())?;
+    let transmission_id = diagnostic_id("tx");
+    send_text(&mut socket, start_sharing_message(&transmission_id))?;
     arm_host_to_rtc(&to_rtc);
     arm_timeout(&socket, Some(READ_SLICE));
     thread::spawn(move || run_socket(socket, to_rtc, from_rtc));
@@ -1065,7 +1084,7 @@ mod tests {
         assert!(open.get("clientId").is_none());
 
         assert_eq!(
-            serde_json::from_str::<Value>(&start_sharing_message()).unwrap()["type"],
+            serde_json::from_str::<Value>(&start_sharing_message("tx-test")).unwrap()["type"],
             "start-sharing"
         );
         assert_eq!(
