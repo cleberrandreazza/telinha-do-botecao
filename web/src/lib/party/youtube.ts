@@ -198,6 +198,25 @@ export function youtubeAtLiveEdge(current: number, duration: number, gap = YOUTU
   return duration > 0 && current >= 0 && duration - current <= gap;
 }
 
+/** Folga antes do fim da live: o fim exato ainda não tem trecho baixado e só carrega. */
+export const YOUTUBE_LIVE_EDGE_MARGIN_S = 4;
+/** Intervalo mínimo entre correções automáticas de posição numa live. */
+export const YOUTUBE_LIVE_RESEEK_COOLDOWN_MS = 8_000;
+
+/** Para onde pular quando a sala segue a borda: um pouco antes do fim, onde o vídeo já existe. */
+export function youtubeLiveEdgeTarget(duration: number): number {
+  return Math.max(0, duration - YOUTUBE_LIVE_EDGE_MARGIN_S);
+}
+
+/**
+ * Pode corrigir a posição da live agora? Não enquanto carrega (cada pulo recomeça o carregamento)
+ * nem logo depois de outro pulo. Sem isso, uma travada vira um laço: pula para a borda, carrega,
+ * a borda anda, pula de novo a cada meio segundo.
+ */
+export function youtubeLiveMayReseek(input: { buffering: boolean; sinceLastSeekMs: number }): boolean {
+  return !input.buffering && input.sinceLastSeekMs >= YOUTUBE_LIVE_RESEEK_COOLDOWN_MS;
+}
+
 /** A sala pediu a borda da live, não um ponto antigo do replay. */
 export function youtubeRoomFollowsLiveEdge(expected: number, duration: number, gap = YOUTUBE_LIVE_SYNC_GAP_S): boolean {
   return youtubeAtLiveEdge(expected, duration, gap);

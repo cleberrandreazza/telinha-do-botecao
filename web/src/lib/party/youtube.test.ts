@@ -111,3 +111,18 @@ test('oEmbed vira o título e o ID fica de fora da tela', () => {
   assert.equal(youtubeDisplayTitle(`YouTube · ${ID}`, ID), YOUTUBE_UNTITLED);
   assert.equal(youtubeDisplayTitle('Trailer', ID), 'Trailer');
 });
+
+test('live: corrige a posição só fora do carregamento e com intervalo entre pulos', async () => {
+  const { youtubeLiveMayReseek, YOUTUBE_LIVE_RESEEK_COOLDOWN_MS } = await import('./youtube.ts');
+  assert.equal(youtubeLiveMayReseek({ buffering: true, sinceLastSeekMs: 60_000 }), false);
+  assert.equal(youtubeLiveMayReseek({ buffering: false, sinceLastSeekMs: 500 }), false);
+  assert.equal(youtubeLiveMayReseek({ buffering: false, sinceLastSeekMs: YOUTUBE_LIVE_RESEEK_COOLDOWN_MS }), true);
+});
+
+test('live: o pulo para a borda fica um pouco antes do fim', async () => {
+  const { youtubeLiveEdgeTarget, youtubeAtLiveEdge, YOUTUBE_LIVE_EDGE_MARGIN_S } = await import('./youtube.ts');
+  assert.equal(youtubeLiveEdgeTarget(1000), 1000 - YOUTUBE_LIVE_EDGE_MARGIN_S);
+  assert.equal(youtubeLiveEdgeTarget(2), 0);
+  // Quem cai ali ainda conta como ao vivo: não dispara outro pulo.
+  assert.equal(youtubeAtLiveEdge(youtubeLiveEdgeTarget(1000), 1000), true);
+});

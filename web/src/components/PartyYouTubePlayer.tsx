@@ -7,6 +7,8 @@ import {
   youtubeEmbedUrl,
   youtubeLiveShouldTakeEdge,
   youtubeRoomFollowsLiveEdge,
+  youtubeLiveEdgeTarget,
+  youtubeLiveMayReseek,
 } from '../lib/party/youtube';
 import { isTauriDesktop } from '../lib/utils';
 import {
@@ -230,6 +232,8 @@ export default function PartyYouTubePlayer({
   const captionSizeRef = useRef(captionSize);
   const liveBootRef = useRef(false);
   const liveEdgeHoldRef = useRef(false);
+  /** Último pulo de posição numa live: correções automáticas esperam um intervalo entre si. */
+  const lastLiveSeekRef = useRef(0);
   const liveRef = useRef(false);
   const optionProbeRef = useRef(false);
   const optionProbeStartedRef = useRef(false);
@@ -256,13 +260,19 @@ export default function PartyYouTubePlayer({
     const currentTime = player.getCurrentTime() || 0;
     const room = partyRef.current;
     const expected = expectedPosition(room, serverNow(), duration);
+    const buffering = api ? player.getPlayerState() === api.PlayerState.BUFFERING : false;
+    const mayReseek = () => youtubeLiveMayReseek({ buffering, sinceLastSeekMs: Date.now() - lastLiveSeekRef.current });
+    const seekLive = (to: number) => {
+      player.seekTo(to, true);
+      lastObservedRef.current = to;
+      lastLiveSeekRef.current = Date.now();
+    };
     if (!liveBootRef.current) {
       if (duration <= 0) return true;
       liveBootRef.current = true;
       if (youtubeLiveShouldTakeEdge({ live: true, booted: false, duration, position: room.position, expected })) {
         liveEdgeHoldRef.current = true;
-        player.seekTo(duration, true);
-        lastObservedRef.current = duration;
+        seekLive(youtubeLiveEdgeTarget(duration));
         player.playVideo();
         onControl(true, duration);
         return true;
@@ -272,10 +282,7 @@ export default function PartyYouTubePlayer({
       if (youtubeRoomFollowsLiveEdge(expected, duration) || youtubeAtLiveEdge(room.position, duration)) {
         liveEdgeHoldRef.current = false;
       } else {
-        if (!youtubeAtLiveEdge(currentTime, duration)) {
-          player.seekTo(duration, true);
-          lastObservedRef.current = duration;
-        }
+        if (!youtubeAtLiveEdge(currentTime, duration) && mayReseek()) seekLive(youtubeLiveEdgeTarget(duration));
         if (api && player.getPlayerState() !== api.PlayerState.PLAYING) player.playVideo();
         return true;
       }
@@ -283,13 +290,9 @@ export default function PartyYouTubePlayer({
     const state = player.getPlayerState();
     if (room.playing) {
       if (youtubeRoomFollowsLiveEdge(expected, duration)) {
-        if (!youtubeAtLiveEdge(currentTime, duration)) {
-          player.seekTo(duration, true);
-          lastObservedRef.current = duration;
-        }
-      } else if (Math.abs(currentTime - expected) > SEEK_THRESHOLD_S) {
-        player.seekTo(expected, true);
-        lastObservedRef.current = expected;
+        if (!youtubeAtLiveEdge(currentTime, duration) && mayReseek()) seekLive(youtubeLiveEdgeTarget(duration));
+      } else if (Math.abs(currentTime - expected) > SEEK_THRESHOLD_S && mayReseek()) {
+        seekLive(expected);
       }
       if (api && state !== api.PlayerState.PLAYING) player.playVideo();
     } else if (api && state !== api.PlayerState.PAUSED && state !== api.PlayerState.CUED) {
@@ -565,9 +568,10 @@ export default function PartyYouTubePlayer({
     const edge = player.getDuration() || 0;
     if (edge <= 0) return;
     liveEdgeHoldRef.current = true;
-    player.seekTo(edge, true);
+    player.seekTo(youtubeLiveEdgeTarget(edge), true);
     player.playVideo();
     lastObservedRef.current = edge;
+    lastLiveSeekRef.current = Date.now();
     setScrub(null);
     onControl(true, edge);
   };
@@ -578,7 +582,8 @@ export default function PartyYouTubePlayer({
     const target = toEdge ? length : value;
     liveEdgeHoldRef.current = toEdge;
     setScrub(null);
-    playerRef.current?.seekTo(target, true);
+    if (live) lastLiveSeekRef.current = Date.now();
+    playerRef.current?.seekTo(toEdge ? youtubeLiveEdgeTarget(target) : target, true);
     lastObservedRef.current = target;
     if (toEdge) playerRef.current?.playVideo();
     onControl(toEdge ? true : partyRef.current.playing, target);
