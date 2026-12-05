@@ -211,7 +211,7 @@ pub fn validate_signal_url(url: &str) -> Result<(), String> {
 
 /// O que a thread do str0m precisa fazer por causa de uma mensagem do servidor.
 pub enum ToRtc {
-    Watch { peer: String },
+    Watch { peer: String, transmission_id: Option<String>, link_id: Option<String> },
     Answer {
         peer: String,
         sdp: String,
@@ -232,8 +232,8 @@ pub enum ToRtc {
 
 /// Offer e candidato que a thread do str0m devolve para o WebSocket.
 pub enum FromRtc {
-    Offer { peer: String, sdp: String },
-    Ice { peer: String, mid: String, candidate: String },
+    Offer { peer: String, sdp: String, transmission_id: Option<String>, link_id: Option<String> },
+    Ice { peer: String, mid: String, candidate: String, link_id: Option<String> },
 }
 
 pub fn hello_message() -> String {
@@ -287,21 +287,23 @@ pub fn heartbeat_message() -> String {
     json!({"type": "heartbeat"}).to_string()
 }
 
-pub fn offer_message(peer: &str, sdp: &str) -> String {
+pub fn offer_message(peer: &str, sdp: &str, transmission_id: Option<&str>, link_id: Option<&str>) -> String {
     let sinal = super::sinal_trace::next();
     super::sinal_trace::log("host", sinal, &format!("offer enviada peer={peer}"));
-    json!({
+    let mut message = json!({
         "type": "offer",
         "to": peer,
         "sinal": sinal,
         "sdp": { "type": "offer", "sdp": sdp }
-    })
-    .to_string()
+    });
+    if let Some(id) = transmission_id { message["transmissionId"] = json!(id); }
+    if let Some(id) = link_id { message["linkId"] = json!(id); }
+    message.to_string()
 }
 
 /// `linkRole` é o papel de quem recebe. Nós somos o sender, então o site aplica no receiver.
-pub fn ice_message(peer: &str, mid: &str, candidate: &str) -> String {
-    json!({
+pub fn ice_message(peer: &str, mid: &str, candidate: &str, link_id: Option<&str>) -> String {
+    let mut message = json!({
         "type": "ice-candidate",
         "to": peer,
         "candidate": {
@@ -310,8 +312,9 @@ pub fn ice_message(peer: &str, mid: &str, candidate: &str) -> String {
             "sdpMLineIndex": 0
         },
         "linkRole": "receiver"
-    })
-    .to_string()
+    });
+    if let Some(id) = link_id { message["linkId"] = json!(id); }
+    message.to_string()
 }
 
 #[derive(Debug)]
@@ -320,7 +323,7 @@ pub enum Incoming {
     RoomJoined { code: String, peer_id: String, peers: Vec<String> },
     /// Entrada na sala: preview imediato, sem offer (o espectador pede com `stream-requested`).
     PeerJoined { peer: String },
-    Watch { peer: String },
+    Watch { peer: String, transmission_id: Option<String>, link_id: Option<String> },
     Answer { peer: String, sdp: String },
     Ice { peer: String, candidate: String },
     Left { peer: String },
@@ -388,6 +391,8 @@ pub fn parse_incoming(text: &str) -> Incoming {
             match from {
                 Some(peer) => Incoming::Watch {
                     peer: peer.to_string(),
+                    transmission_id: value.get("transmissionId").and_then(Value::as_str).filter(|id| id.len() <= 128).map(str::to_string),
+                    link_id: value.get("linkId").and_then(Value::as_str).filter(|id| id.len() <= 128).map(str::to_string),
                 },
                 None => Incoming::Ignore,
             }
@@ -591,7 +596,7 @@ fn joined_peer_id(value: &Value) -> Option<&str> {
 /// Peers que devem receber offer. A própria entrada (`peer_id` do room-joined) fica de fora.
 pub(crate) fn offer_peers(message: &Incoming) -> Vec<String> {
     match message {
-        Incoming::Watch { peer } => vec![peer.clone()],
+        Incoming::Watch { peer, .. } => vec![peer.clone()],
         Incoming::RoomJoined { peer_id, peers, .. } => peers
             .iter()
             .filter(|peer| peer.as_str() != peer_id.as_str())
@@ -694,11 +699,11 @@ fn pump_app_preview() {
 fn pump_app(app: &AppHandle, from_rtc: &Receiver<FromRtc>) -> Result<(), ()> {
     loop {
         match from_rtc.try_recv() {
-            Ok(FromRtc::Offer { peer, sdp }) => {
-                app.emit(APP_SIGNAL_EVENT, offer_message(&peer, &sdp)).map_err(|_| ())?;
+            Ok(FromRtc::Offer { peer, sdp, transmission_id, link_id }) => {
+                app.emit(APP_SIGNAL_EVENT, offer_message(&peer, &sdp, transmission_id.as_deref(), link_id.as_deref())).map_err(|_| ())?;
             }
-            Ok(FromRtc::Ice { peer, mid, candidate }) => {
-                app.emit(APP_SIGNAL_EVENT, ice_message(&peer, &mid, &candidate))
+            Ok(FromRtc::Ice { peer, mid, candidate, link_id }) => {
+                app.emit(APP_SIGNAL_EVENT, ice_message(&peer, &mid, &candidate, link_id.as_deref()))
                     .map_err(|_| ())?;
             }
             Err(TryRecvError::Empty) => return Ok(()),
@@ -731,7 +736,7 @@ pub fn serve_room(
         peers: already,
     };
     for peer in offer_peers(&waiting) {
-        let _ = to_rtc.send(ToRtc::Watch { peer });
+        let _ = to_rtc.send(ToRtc::Watch { peer, transmission_id: None, link_id: None });
     }
     arm_host_to_rtc(&to_rtc);
     arm_timeout(&socket, Some(READ_SLICE));
@@ -925,6 +930,14 @@ fn dispatch(text: &str, to_rtc: &Sender<ToRtc>, unanswered: &mut HashSet<String>
         }
     }
     let incoming = parse_incoming(text);
+    if let Incoming::Watch { peer, transmission_id, link_id } = &incoming {
+        let _ = to_rtc.send(ToRtc::Watch {
+            peer: peer.clone(),
+            transmission_id: transmission_id.clone(),
+            link_id: link_id.clone(),
+        });
+        return;
+    }
     let offers = offer_peers(&incoming);
     if !offers.is_empty() {
         for peer in offers {
@@ -986,11 +999,11 @@ fn pump_out(
     }
     loop {
         match from_rtc.try_recv() {
-            Ok(FromRtc::Offer { peer, sdp }) => {
-                send_text(socket, offer_message(&peer, &sdp)).map_err(|_| ())?;
+            Ok(FromRtc::Offer { peer, sdp, transmission_id, link_id }) => {
+                send_text(socket, offer_message(&peer, &sdp, transmission_id.as_deref(), link_id.as_deref())).map_err(|_| ())?;
             }
-            Ok(FromRtc::Ice { peer, mid, candidate }) => {
-                send_text(socket, ice_message(&peer, &mid, &candidate)).map_err(|_| ())?;
+            Ok(FromRtc::Ice { peer, mid, candidate, link_id }) => {
+                send_text(socket, ice_message(&peer, &mid, &candidate, link_id.as_deref())).map_err(|_| ())?;
             }
             Err(TryRecvError::Empty) => return Ok(()),
             Err(TryRecvError::Disconnected) => return Err(()),
@@ -1060,7 +1073,7 @@ mod tests {
             "heartbeat"
         );
 
-        let offer: Value = serde_json::from_str(&offer_message("p2", "v=0\r\n")).unwrap();
+        let offer: Value = serde_json::from_str(&offer_message("p2", "v=0\r\n", None, None)).unwrap();
         assert_eq!(offer["type"], "offer");
         assert_eq!(offer["to"], "p2");
         assert_eq!(offer["sdp"]["type"], "offer");
@@ -1068,7 +1081,7 @@ mod tests {
         assert!(offer.get("purpose").is_none());
 
         let ice: Value =
-            serde_json::from_str(&ice_message("p2", "0", "candidate:1 1 udp 1 1.2.3.4 9 typ host"))
+            serde_json::from_str(&ice_message("p2", "0", "candidate:1 1 udp 1 1.2.3.4 9 typ host", None))
                 .unwrap();
         assert_eq!(ice["type"], "ice-candidate");
         assert_eq!(ice["to"], "p2");
