@@ -1573,8 +1573,37 @@ export default function App() {
     }
   };
 
-  const handleStopSharing = () => {
+  const archiveNativeDiagnostics = useCallback(async (reason: string) => {
+    if (!isTauriDesktop() || !isDiagnosticsRecording()) return;
+    try {
+      const report = await invoke<NativeStreamReport | null>('native_stream_stats');
+      if (!report?.viewers?.length) return;
+      const capturedAt = Date.now();
+      for (const viewer of report.viewers) {
+        if (!viewer.transmissionId || !viewer.linkId) continue;
+        const finalRecord = {
+          kind: 'native-stream-checkpoint',
+          role: 'sender',
+          transmissionId: viewer.transmissionId,
+          linkId: viewer.linkId,
+          capturedAt,
+          reason,
+          nativeStream: sanitize({ ...report, viewers: [viewer] }),
+        };
+        await archiveDiagnosticReport(
+          finalRecord,
+          reason,
+          `native-final:${viewer.linkId}:${capturedAt}`,
+        );
+      }
+    } catch {
+      // A pipeline may have already stopped; no final native snapshot is available.
+    }
+  }, []);
+
+  const handleStopSharing = async () => {
     if (nativeActiveRef.current) {
+      await archiveNativeDiagnostics('transmissao-encerrada');
       nativeActiveRef.current = false;
       rtcRef.current?.setNativeHost(false);
       void invoke('stop_native_transmission').catch(() => {});
@@ -1592,10 +1621,11 @@ export default function App() {
     }
   };
 
-  const handleLeaveRoom = () => {
+  const handleLeaveRoom = async () => {
     // Saída manual de uma sala seguida: o modo não puxa de volta até o canal de voz mudar.
     if (followedCodeRef.current && followedCodeRef.current === roomCodeRef.current) followSuppressedRef.current = followedCodeRef.current;
     if (nativeActiveRef.current) {
+      await archiveNativeDiagnostics('sala-encerrada');
       nativeActiveRef.current = false;
       rtcRef.current?.setNativeHost(false);
       void invoke('stop_native_transmission').catch(() => {});
@@ -2490,6 +2520,7 @@ export default function App() {
     if (!code) return;
     const wasSharing = isSharingRef.current;
     if (nativeActiveRef.current) {
+      void archiveNativeDiagnostics('sinalizacao-desconectada');
       nativeActiveRef.current = false;
       void invoke('stop_native_transmission').catch(() => {});
     }
@@ -2803,6 +2834,7 @@ export default function App() {
       }));
       stops.push(await listen<string | boolean>('native-share-ended', (event) => {
         if (!nativeActiveRef.current) return;
+        void archiveNativeDiagnostics('captura-nativa-encerrada');
         // Texto no payload: a live caiu por erro (encoder, GPU). true: a janela compartilhada fechou.
         const failure = typeof event.payload === 'string' ? event.payload.trim() : '';
         nativeActiveRef.current = false;
