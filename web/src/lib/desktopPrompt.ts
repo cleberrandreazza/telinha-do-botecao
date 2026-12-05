@@ -1,6 +1,7 @@
 /** Executável da última release publicada no GitHub. */
+// O GitHub publica o asset como Telinha.do.Botecao.exe (troca espaço por ponto e tira o acento).
 export const DESKTOP_APP_DOWNLOAD_URL =
-  'https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha%20do%20Botec%C3%A3o.exe';
+  'https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha.do.Botecao.exe';
 
 export const DESKTOP_APP_BENEFIT =
   'Transmissão nativa 1080p/60fps, áudio isolado por programa e rede P2P inteligente.';

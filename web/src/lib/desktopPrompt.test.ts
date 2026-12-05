@@ -15,7 +15,7 @@ const desktop = (id: string) => ({ id, isDesktop: true });
 test('o download aponta para o executável da última release', () => {
   assert.equal(
     DESKTOP_APP_DOWNLOAD_URL,
-    'https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha%20do%20Botec%C3%A3o.exe',
+    'https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha.do.Botecao.exe',
   );
 });
 
