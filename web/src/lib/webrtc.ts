@@ -1046,7 +1046,7 @@ export class WebRTCManager {
     for (const monitor of this.monitors.values()) {
       if (monitor.isRecording) {
         const report = monitor.exportReport();
-        void archiveDiagnosticReport(report, 'coleta-desativada', `active:${report.sessionId}:${report.connectionId}`);
+        void archiveDiagnosticReport(report, 'coleta-desativada', `active:${report.sessionId}:${report.connectionId}:${monitor.recordingArchiveId}`);
       }
       monitor.stopRecording();
     }
