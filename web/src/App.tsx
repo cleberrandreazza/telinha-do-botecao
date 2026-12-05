@@ -2970,7 +2970,7 @@ export default function App() {
       recordCount: manifestRecords.length,
       records: manifestRecords,
       correlation: {
-        screenShare: 'sessionId é local ao aplicativo; transmissionId/linkId compartilhados ainda não estão disponíveis em todas as rotas de sinalização.',
+        screenShare: 'transmissionId é criado por transmissão; linkId é compartilhado entre as duas pontas de cada conexão. sessionId continua identificando a instalação local.',
         watchParty: 'partyId e linkId identificam a sala e a conexão P2P; playbackId identifica o arquivo pelo manifesto.',
       },
       limitations: [
