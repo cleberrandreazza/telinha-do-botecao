@@ -1062,13 +1062,25 @@ export class WebRTCManager {
     return reports;
   }
 
-  /** Após salvar o ZIP, inicia uma nova janela de coleta para as conexões ainda abertas. */
-  resetActiveDiagnosticsAfterExport(): void {
-    for (const monitor of this.monitors.values()) {
-      if (monitor.isRecording && !monitor.isStopped) monitor.startRecording();
+  /**
+   * Fecha uma janela de coleta de cada conexão ativa antes de montar o ZIP.
+   * O checkpoint é persistido antes de iniciar o próximo segmento; cancelar ou
+   * falhar na exportação não perde a janela que acabou de ser fechada.
+   */
+  async checkpointActiveDiagnosticsForExport(): Promise<void> {
+    if (!isDiagnosticsRecording()) return;
+    const active = [...this.monitors.values()].filter((monitor) => monitor.isRecording && !monitor.isStopped);
+    for (const monitor of active) {
+      const report = monitor.exportReport();
+      const archiveId = `active:${report.sessionId}:${report.connectionId}:${monitor.recordingArchiveId}`;
+      const savedId = await archiveDiagnosticReport(report, 'checkpoint', archiveId);
+      if (!savedId) {
+        throw new Error('Não foi possível guardar um dos registros ativos no armazenamento local. Nenhum registro foi descartado.');
+      }
+      monitor.startRecording();
     }
-    this.timeline.setRecording(isDiagnosticsRecording());
-    if (isDiagnosticsRecording()) this.timeline.setViewerCountSilently(this.activeViewerCount());
+    this.timeline.setRecording(true);
+    this.timeline.setViewerCountSilently(this.activeViewerCount());
   }
 
   // ── Handlers de sinalização ──
