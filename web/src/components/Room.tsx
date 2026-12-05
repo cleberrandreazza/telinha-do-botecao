@@ -45,6 +45,7 @@ import { PartyThumb, sessionArt } from './PartySessions';
 import StageHome from './StageHome';
 import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
 import type { PartySnapshot } from '../lib/party/partyTypes';
+import type { KickScope, KickTargets } from './KickMenu';
 import { DEFAULT_STAGE_VIEW, type StageView } from '../lib/stageMode';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 /** Profundidade de cada tela do palco: ir mais fundo entra pela direita, voltar entra pela esquerda. */
@@ -134,6 +135,11 @@ interface RoomProps {
   onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
   /** Watch party da sala (estado e ações). Ausente: o modo Watch party some do palco. */
   party?: { snapshot: PartySnapshot; actions: WatchPartyActions };
+  /** Sou dono da sala: posso remover pessoas dela. */
+  roomOwner?: boolean;
+  onKickFromRoom?: (peerId: string, minutes: number) => void;
+  /** Quem criou uma sessão remove gente dela. */
+  onKickFromParty?: (partyId: string, peerId: string, minutes: number) => void;
   voiceChannels?: VoiceChannelInfo[];
   onCreateVoiceChannel?: (name: string) => void;
   onJoinVoiceChannel?: (channelId: string | null) => void;
@@ -197,6 +203,9 @@ export default function Room({
   onCommsAppAudioMuted,
   onPeerVoiceVolumeChange,
   party,
+  roomOwner = false,
+  onKickFromRoom,
+  onKickFromParty,
   voiceChannels = [],
   onCreateVoiceChannel,
   onJoinVoiceChannel,
@@ -678,6 +687,26 @@ export default function Room({
     return youtubeDisplayTitle(stored);
   };
   const myVoiceChannelName = myVoiceChannel ? channelTitle(myVoiceChannel) : null;
+
+  // Remover pessoas: o dono da sala tira da sala; quem criou uma sessão tira dela.
+  const ownedParties = (party?.snapshot.parties ?? []).filter((item) => item.createdById === myPeerId);
+  const partyOf = (peerId: string) => ownedParties.find((item) => item.participants.includes(peerId)) ?? null;
+  const kickTargetsFor = (peerId: string): KickTargets | null => {
+    const owned = partyOf(peerId);
+    if (!roomOwner && !owned) return null;
+    return {
+      room: roomOwner,
+      party: owned ? { partyId: owned.partyId, label: partyEventTitle(owned) } : null,
+    };
+  };
+  const handleKick = (peerId: string, scope: KickScope, minutes: number) => {
+    if (scope === 'room') {
+      onKickFromRoom?.(peerId, minutes);
+      return;
+    }
+    const owned = partyOf(peerId);
+    if (owned) onKickFromParty?.(owned.partyId, peerId, minutes);
+  };
   const chatLocked = !chatAvailable;
 
   return (
@@ -717,6 +746,8 @@ export default function Room({
             onRenameVoiceChannel={onRenameVoiceChannel}
             channelTitle={channelTitle}
             onLeaveRoom={onLeaveRoom}
+            kickTargetsFor={kickTargetsFor}
+            onKick={handleKick}
           />
         </div>
 

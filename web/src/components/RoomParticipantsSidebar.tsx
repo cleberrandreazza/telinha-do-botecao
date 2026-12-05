@@ -9,6 +9,7 @@ import { voicePercentToGain } from '../lib/voiceSettings';
 import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
 
 import Icon from './ui/Icon';
+import KickMenu, { type KickScope, type KickTargets } from './KickMenu';
 import IconButton from './ui/IconButton';
 export interface PeerStreamMeta {
   resolution?: string | null;
@@ -23,6 +24,9 @@ export function comparePeersByNameAndId(a: PeerInfo, b: PeerInfo): number {
 }
 
 interface RoomParticipantsSidebarProps {
+  /** O que o dono (da sala ou de uma sessão) pode fazer com cada pessoa. Ausente: ninguém remove. */
+  kickTargetsFor?: (peerId: string) => KickTargets | null;
+  onKick?: (peerId: string, scope: KickScope, minutes: number) => void;
   /** O painel de voz está mais alto (miniatura da transmissão): reserva mais espaço no fim da lista. */
   dockTall?: boolean;
   myPeerId: string;
@@ -367,6 +371,7 @@ interface LiveHoverPopoverProps {
   onVoiceVolumeChange?: (peerId: string, percent: number) => void;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
+  footer?: React.ReactNode;
 }
 
 function LiveHoverPopover({
@@ -382,6 +387,7 @@ function LiveHoverPopover({
   onVoiceVolumeChange,
   onPointerEnter,
   onPointerLeave,
+  footer,
 }: LiveHoverPopoverProps) {
   const { ref, top, arrowTop } = usePopoverPlacement(anchorRect);
   const left = anchorRect.right + POPOVER_GAP;
@@ -438,6 +444,7 @@ function LiveHoverPopover({
             Assistir live
           </button>
         ) : null}
+        {footer}
       </div>
     </div>,
     document.body,
@@ -451,6 +458,7 @@ interface VoiceHoverPopoverProps {
   onVoiceVolumeChange?: (peerId: string, percent: number) => void;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
+  footer?: React.ReactNode;
 }
 
 function VoiceHoverPopover({
@@ -460,6 +468,7 @@ function VoiceHoverPopover({
   onVoiceVolumeChange,
   onPointerEnter,
   onPointerLeave,
+  footer,
 }: VoiceHoverPopoverProps) {
   const { ref, top, arrowTop } = usePopoverPlacement(anchorRect);
   const left = anchorRect.right + POPOVER_GAP;
@@ -493,6 +502,7 @@ function VoiceHoverPopover({
           </div>
         </div>
         <VoiceVolumeSlider peerId={peer.id} value={voicePercent} onChange={onVoiceVolumeChange} />
+        {footer}
       </div>
     </div>,
     document.body,
@@ -615,6 +625,8 @@ export default function RoomParticipantsSidebar({
   onRenameVoiceChannel,
   channelTitle,
   onLeaveRoom,
+  kickTargetsFor,
+  onKick,
 }: RoomParticipantsSidebarProps) {
   const [renamingChannelId, setRenamingChannelId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -802,6 +814,20 @@ export default function RoomParticipantsSidebar({
 
   const voicePercentFor = (peerId: string) => peerVoiceVolumes[peerId] ?? 100;
 
+  const kickTargets = hoveredPeer && hoveredPeer.id !== myPeerId ? kickTargetsFor?.(hoveredPeer.id) ?? null : null;
+  const kickFooter = hoveredPeer && kickTargets && onKick ? (
+    <KickMenu
+      key={hoveredPeer.id}
+      nickname={hoveredPeer.nickname}
+      targets={kickTargets}
+      onKick={(scope, minutes) => {
+        onKick(hoveredPeer.id, scope, minutes);
+        setHoverPeerId(null);
+        setAnchorRect(null);
+      }}
+    />
+  ) : null;
+
   const hoverPopover =
     hoveredPeer && anchorRect ? (
       hoveredIsSelf ? (
@@ -829,6 +855,7 @@ export default function RoomParticipantsSidebar({
           onVoiceVolumeChange={onPeerVoiceVolumeChange}
           onPointerEnter={clearCloseTimer}
           onPointerLeave={scheduleClose}
+          footer={kickFooter}
         />
       ) : hoveredPeer.id !== myPeerId ? (
         <VoiceHoverPopover
@@ -838,6 +865,7 @@ export default function RoomParticipantsSidebar({
           onVoiceVolumeChange={onPeerVoiceVolumeChange}
           onPointerEnter={clearCloseTimer}
           onPointerLeave={scheduleClose}
+          footer={kickFooter}
         />
       ) : null
     ) : null;

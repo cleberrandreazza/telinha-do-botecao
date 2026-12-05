@@ -143,6 +143,8 @@ export type ClientMessage =
   | { type: 'party-join'; partyId: string }
   | { type: 'party-leave'; partyId: string }
   | { type: 'party-end'; partyId: string }
+  | { type: 'party-kick'; partyId: string; peerId: string; minutes: number }
+  | { type: 'room-kick'; peerId: string; minutes: number }
   | { type: 'party-queue-add'; partyId: string; source: PartySource; position?: 'next' | 'end' }
   | { type: 'party-queue-remove'; partyId: string; itemId: string }
   | { type: 'party-queue-move'; partyId: string; itemId: string; toIndex: number }
@@ -159,6 +161,8 @@ export type ServerMessage =
   | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean; roomOwner?: boolean }
   | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean }
   | { type: 'left-room' }
+  | { type: 'room-kicked'; minutes: number; by?: string }
+  | { type: 'party-kicked'; partyId: string; minutes: number; by?: string }
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }

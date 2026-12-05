@@ -2,7 +2,7 @@ import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { SignalingClient } from './lib/signaling';
 import { viewerCanWatchStream } from './lib/streamAudience';
 import { ensureIceServers } from './lib/icePolicy';
-import { PartyController } from './lib/party/partyController';
+import { PartyController, kickWaitLabel } from './lib/party/partyController';
 import { captureVideoPoster } from './lib/party/partyPoster';
 import { EMPTY_PARTY_MEDIA, EMPTY_PARTY_SNAPSHOT, type PartySnapshot, type PartySource, type PartyStartOptions, type PartyState } from './lib/party/partyTypes';
 import { isYouTubeUrl, loadYouTubeTitle, titleNeedsYouTubeLookup, youtubePartySource, youtubePosterUrl } from './lib/party/youtube';
@@ -295,6 +295,9 @@ export default function App() {
   // ── Estado da sala ──
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
+  /** Dono da sala: expulsa (com ou sem prazo). */
+  const [roomOwner, setRoomOwner] = useState(false);
+  const roomKickedRef = useRef<(message: string) => void>(() => {});
   const [linkedCode, setLinkedCode] = useState<string | null>(null);
   /** Sala que pediu senha numa entrada por link: o Home mostra o campo de senha. */
   const [passwordCode, setPasswordCode] = useState<string | null>(null);
@@ -844,6 +847,7 @@ export default function App() {
         };
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || msg.hasPassword || pendingSecretRef.current));
+        setRoomOwner(true);
         setMyPeerId(msg.peerId);
         setPeers([selfPeer]);
         setScreen('room');
@@ -873,6 +877,7 @@ export default function App() {
           voiceChannelId: msg.voiceChannelId ?? null,
         };
         joinedCodeRef.current = msg.code;
+        setRoomOwner(Boolean(msg.roomOwner));
         const peersWithSelf = (msg.peers.some((p: PeerInfo) => p.id === msg.peerId)
           ? msg.peers
           : [...msg.peers, selfJoined]).map((peer) => ({
@@ -1086,6 +1091,12 @@ export default function App() {
         break;
       }
 
+      case 'room-kicked': {
+        const wait = msg.minutes > 0 ? ` Você pode voltar em ${kickWaitLabel(msg.minutes)}.` : '';
+        roomKickedRef.current(`${msg.by ?? 'O dono da sala'} removeu você da sala.${wait}`);
+        break;
+      }
+
       case 'left-room':
         resetRoom();
         break;
@@ -1190,6 +1201,8 @@ export default function App() {
         break;
 
       case 'error':
+        // Erros da watch party ficam com o controlador dela; não derrubam a sala.
+        if (msg.code?.startsWith('party-')) break;
         if (msg.code === 'UPDATE_REQUIRED' && isTauriDesktop()) {
           requireDesktopUpdateRef.current();
           setConnecting(false);
@@ -1619,6 +1632,31 @@ export default function App() {
     destroyParty();
     resetRoom();
   };
+
+  // Expulso: o servidor já tirou da sala, então não manda leave-room (o left-room de volta
+  // limparia o aviso). Encerra a transmissão nativa e volta para o início com o motivo.
+  roomKickedRef.current = (message: string) => {
+    if (nativeActiveRef.current) {
+      nativeActiveRef.current = false;
+      rtcRef.current?.setNativeHost(false);
+      void invoke('stop_native_transmission').catch(() => {});
+    }
+    setShareNotice(null);
+    setShareReason(null);
+    clearRoomSession();
+    rtcRef.current?.destroy();
+    destroyParty();
+    resetRoom();
+    setError(message);
+  };
+
+  const handleKickFromRoom = useCallback((peerId: string, minutes: number) => {
+    signalRef.current?.send({ type: 'room-kick', peerId, minutes });
+  }, []);
+
+  const handleKickFromParty = useCallback((partyId: string, peerId: string, minutes: number) => {
+    signalRef.current?.send({ type: 'party-kick', partyId, peerId, minutes });
+  }, []);
 
   useEffect(() => {
     if (shareNotice !== NATIVE_SHARE_LABEL || !isTauriDesktop()) {
@@ -2202,6 +2240,7 @@ export default function App() {
     setScreen('home');
     setRoomCode('');
     setRoomPrivate(false);
+    setRoomOwner(false);
     pendingSecretRef.current = false;
     setMyPeerId('');
     setPeers([]);
@@ -2405,6 +2444,7 @@ export default function App() {
     setChatMessages([]);
     setVoiceChannels(mock.voiceChannels);
     setPartySnapshot(mock.party);
+    setRoomOwner(true);
     setScreen('room');
 
     // ?mock&share — simula que você está transmitindo (preview local)
@@ -3070,6 +3110,9 @@ export default function App() {
           getSenderSnapshots={getSenderSnapshots}
           exportSenderDiagnostics={exportSenderDiagnostics}
           party={{ snapshot: partySnapshot, actions: partyActions }}
+          roomOwner={roomOwner}
+          onKickFromRoom={handleKickFromRoom}
+          onKickFromParty={handleKickFromParty}
           voiceChannels={voiceChannels}
           onCreateVoiceChannel={handleCreateVoiceChannel}
           onJoinVoiceChannel={handleJoinVoiceChannel}

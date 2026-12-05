@@ -33,6 +33,13 @@ interface PendingHost {
 }
 
 /** Quem fala com o servidor (estado compartilhado) e com o swarm (arquivo). */
+/** "5 min", "1 hora", "24 horas". */
+export function kickWaitLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  return hours === 1 ? '1 hora' : `${hours} horas`;
+}
+
 export class PartyController {
   private readonly signal: SignalingClient;
   private readonly getMyPeerId: () => string;
@@ -517,6 +524,19 @@ export class PartyController {
   // ── Servidor ───────────────────────────────────────────
 
   private onSignal(msg: ServerMessage) {
+    if (msg.type === 'party-kicked') {
+      if (this.currentId !== msg.partyId) return;
+      this.resetLocal();
+      const wait = msg.minutes > 0 ? ` Você pode voltar em ${kickWaitLabel(msg.minutes)}.` : '';
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: `${msg.by ?? 'Quem criou a sessão'} removeu você da sessão.${wait}` });
+      return;
+    }
+    if (msg.type === 'error' && msg.code === 'party-banned') {
+      // Entrada recusada: desfaz a entrada otimista e mostra o prazo.
+      if (this.snapshot.joined) this.resetLocal();
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: msg.message });
+      return;
+    }
     if (msg.type === 'error' && msg.code === 'party-queue') {
       this.update({ queueError: msg.message });
       return;

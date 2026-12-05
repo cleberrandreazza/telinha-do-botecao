@@ -61,6 +61,7 @@ import {
   roomNickname,
   roomNoticePayload,
 } from './room-presence.mjs';
+import { addBan, banRemainingMs, formatBanWait, partyBans, sanitizeKickMinutes } from './moderation.mjs';
 import { encoderFor, readEncoder, relaySpeaker, signalDestination, visibleHost } from './native-host.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
@@ -418,7 +419,7 @@ function clearWatchingSharerForViewers(room, sharerId) {
   }
 }
 
-function removeFromRoom(peer) {
+function removeFromRoom(peer, { kicked = false } = {}) {
   if (!peer.roomCode) return;
   const room = rooms.get(peer.roomCode);
   if (!room) return;
@@ -433,7 +434,8 @@ function removeFromRoom(peer) {
   const from = peer.id;
   const clientId = peer.clientId || null;
   const leftChannel = peer.voiceChannelId || null;
-  if (!peer.encoder && leftChannel) {
+  // Expulso não guarda lugar no canal: o lugar é para quem caiu ou deu F5.
+  if (!peer.encoder && leftChannel && !kicked) {
     holdVoiceSeat(room, peer, Date.now(), ROOM_EMPTY_GRACE_MS);
     scheduleVoiceHoldExpiry(room);
   }
@@ -647,6 +649,13 @@ wss.on('connection', (ws) => {
         if (room.password && room.password !== msg.password) {
           send(ws, { type: 'error', message: 'Senha incorreta.' });
           return;
+        }
+        {
+          const wait = banRemainingMs(room.bans, { id: peer.id, clientId: readClientId(msg.clientId) }, Date.now());
+          if (wait > 0) {
+            send(ws, { type: 'error', code: 'room-banned', message: `Você foi removido desta sala. Pode voltar em ${formatBanWait(wait)}.` });
+            return;
+          }
         }
         // sai de sala anterior
         removeFromRoom(peer);
@@ -1016,6 +1025,13 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party) return;
+        if (msg.type === 'party-join') {
+          const wait = banRemainingMs(room.partyBans?.get(party.partyId), peer, Date.now());
+          if (wait > 0) {
+            send(ws, { type: 'error', code: 'party-banned', message: `Você foi removido desta sessão. Pode voltar em ${formatBanWait(wait)}.` });
+            return;
+          }
+        }
         if (msg.type === 'party-join' && party.audience === 'channel') {
           const channel = findChannelByKind(room, 'party', party.partyId);
           if (!channel || peer.voiceChannelId !== channel.id) return;
@@ -1147,6 +1163,7 @@ wss.on('connection', (ws) => {
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party || !peerOwnsParty(party, peer)) return;
         room.parties.delete(msg.partyId);
+        room.partyBans?.delete(msg.partyId);
         const released = releasePartyChannel(room, msg.partyId);
         sendPartyState(room);
         if (released) broadcastVoice(room);
@@ -1277,8 +1294,62 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         if (!room) return;
         const requested = typeof msg.channelId === 'string' ? msg.channelId : null;
+        const target = requested ? room.voiceChannels?.get(requested) : null;
+        if (target?.kind === 'party' && target.partyId) {
+          const wait = banRemainingMs(room.partyBans?.get(target.partyId), peer, Date.now());
+          if (wait > 0) {
+            send(ws, { type: 'error', code: 'party-banned', message: `Você foi removido desta sessão. Pode voltar em ${formatBanWait(wait)}.` });
+            return;
+          }
+        }
         movePeerToChannel(room, peer, requested);
         syncVoiceMove(room, peer);
+        break;
+      }
+
+      // ── Expulsar da sala (só o dono) ──
+      case 'room-kick': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const target = room?.peers.get(msg.peerId);
+        const minutes = sanitizeKickMinutes(msg.minutes);
+        if (!room || !target || target.encoder || target.id === peer.id || minutes === null) return;
+        if (!peerOwnsRoom(room, peer)) return;
+        if (!room.bans) room.bans = new Map();
+        addBan(room.bans, target, minutes, Date.now());
+        // O app de quem sai leva junto a transmissão nativa (conexão separada de encoder).
+        for (const other of [...room.peers.values()]) {
+          if (other.encoder && other.encoderHostId === target.id) {
+            send(other.ws, { type: 'room-kicked', minutes });
+            removeFromRoom(other, { kicked: true });
+            other.roomCode = null;
+          }
+        }
+        send(target.ws, { type: 'room-kicked', minutes, by: peer.nickname || 'O dono da sala' });
+        removeFromRoom(target, { kicked: true });
+        target.roomCode = null;
+        console.log(`[sala] ${peer.roomCode}: ${target.nickname} removido por ${peer.nickname} (${minutes} min)`);
+        break;
+      }
+
+      // ── Expulsar da sessão de watch party (só quem criou) ──
+      case 'party-kick': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        const target = room?.peers.get(msg.peerId);
+        const minutes = sanitizeKickMinutes(msg.minutes);
+        if (!room || !party || !target || target.id === peer.id || minutes === null) return;
+        if (!peerOwnsParty(party, peer)) return;
+        addBan(partyBans(room, party.partyId), target, minutes, Date.now());
+        room.parties.set(party.partyId, withParticipant(party, target.id, false));
+        const channel = findChannelByKind(room, 'party', party.partyId);
+        send(target.ws, { type: 'party-kicked', partyId: party.partyId, minutes, by: peer.nickname || 'Quem criou a sessão' });
+        sendPartyState(room);
+        if (channel && target.voiceChannelId === channel.id) {
+          movePeerToChannel(room, target, null);
+          syncVoiceMove(room, target);
+        }
         break;
       }
 
