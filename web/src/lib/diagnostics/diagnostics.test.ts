@@ -3,7 +3,7 @@ import { deepEqual, equal, ok } from 'node:assert/strict';
 import { AdaptiveBitrateController, evaluateAbr, initialAbrState, outboundFpsForAbr, senderMinBitrate } from './abr.ts';
 import { classifyDiagnosis, diagnosisSummary } from './classify.ts';
 import { detectEvents } from './events.ts';
-import { CLOSED_SENDER_LIMIT, DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, nativeStreamRows, parseBrowser, retainClosedSender, sanitize, statsExportFilename, type ClosedSenderConnection, type NativeStreamReport } from './export.ts';
+import { CLOSED_SENDER_LIMIT, DIAGNOSTICS_SCHEMA_VERSION, buildHostEnvelope, buildReport, nativeStreamRows, parseBrowser, retainClosedSender, sanitize, statsExportFilename, createDiagnosticsZip, type ClosedSenderConnection, type NativeStreamReport } from './export.ts';
 import { formatMeasuredFps, pipelineFps } from './format.ts';
 import { selectNetwork } from './ice.ts';
 import { avgMsPerFrame, bitrateFromBytes, diffCounter, lossPercent, perSecond, rmsFromEnergy } from './math.ts';
@@ -1186,4 +1186,35 @@ test('o app sugere telinha-stats com horário seguro para o nome do arquivo', ()
   const name = statsExportFilename(new Date('2026-11-28T11:50:00.123Z'));
   equal(name, 'telinha-stats-2026-11-28T11-50-00-123Z.json');
   ok(!name.includes(':'));
+});
+
+
+test('createDiagnosticsZip writes a valid ZIP directory for JSON entries', () => {
+  const zip = createDiagnosticsZip([
+    { name: 'manifest.json', content: '{"count":1}' },
+    { name: 'conexoes/001-host.json', content: '{"role":"sender"}' },
+  ]);
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const u16 = (offset: number) => view.getUint16(offset, true);
+  const u32 = (offset: number) => view.getUint32(offset, true);
+  const eocd = zip.byteLength - 22;
+
+  equal(u32(0), 0x04034b50);
+  equal(u32(eocd), 0x06054b50);
+  equal(u16(eocd + 8), 2);
+  equal(u16(eocd + 10), 2);
+
+  const centralOffset = u32(eocd + 16);
+  equal(u32(centralOffset), 0x02014b50);
+  const decoder = new TextDecoder();
+  const firstNameLength = u16(centralOffset + 28);
+  equal(decoder.decode(zip.subarray(centralOffset + 46, centralOffset + 46 + firstNameLength)), 'manifest.json');
+
+  const firstExtraLength = u16(centralOffset + 30);
+  const firstCommentLength = u16(centralOffset + 32);
+  const nextEntry = centralOffset + 46 + firstNameLength + firstExtraLength + firstCommentLength;
+  equal(u32(nextEntry), 0x02014b50);
+  const secondNameLength = u16(nextEntry + 28);
+  equal(decoder.decode(zip.subarray(nextEntry + 46, nextEntry + 46 + secondNameLength)), 'conexoes/001-host.json');
+  equal(u32(u32(nextEntry + 42)), 0x04034b50);
 });
