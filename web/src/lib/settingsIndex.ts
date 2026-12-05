@@ -2,7 +2,7 @@
  * Índice das Configurações: seções do menu lateral e o que cada opção chama, para a busca.
  * `anchor` é o `data-setting` do elemento que recebe o foco e o destaque.
  */
-export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'integrations' | 'party' | 'app';
+export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'integrations' | 'party' | 'app' | 'diagnostics';
 
 export interface SectionDef {
   id: SectionId;
@@ -24,6 +24,7 @@ export const SECTIONS: SectionDef[] = [
   { id: 'integrations', label: 'Integrações', icon: 'link', description: 'Conta e atividade no Discord.' },
   { id: 'party', label: 'Watch party', icon: 'theaters', description: 'Plugins de catálogo para escolher filmes.' },
   { id: 'app', label: 'Aplicativo', icon: 'settings', description: 'Inicialização com o Windows e bandeja.', desktopOnly: true },
+  { id: 'diagnostics', label: 'Diagnóstico', icon: 'monitoring', description: 'Exportar os registros das conexões e transmissões.' },
 ];
 
 export interface SettingItem {
@@ -63,6 +64,7 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'party-plugins', section: 'party', title: 'Plugins do Watch party', keywords: 'catálogo filmes instalar remover manifest addon stremio language region', },
   { anchor: 'autostart', section: 'app', title: 'Iniciar com o Windows', keywords: 'bandeja tray inicialização minimizado logon', desktopOnly: true },
   { anchor: 'close-to-tray', section: 'app', title: 'Minimizar para a bandeja ao fechar', keywords: 'bandeja tray fechar x esconder janela', desktopOnly: true },
+  { anchor: 'export-logs', section: 'diagnostics', title: 'Exportar logs', keywords: 'diagnóstico relatório json transmissão conexão webrtc fps bitrate áudio rede' },
 ];
 
 export function normalizeSearch(text: string): string {
