@@ -1472,6 +1472,7 @@ export default function App() {
   }, [handleSwitchSource, syncNativeStreamPreference]);
 
   const handleNativeSwitch = async (request: NativeShareRequest) => {
+    lastNativeRequestRef.current = request;
     setShowDesktopPicker(false);
     try {
       await invoke('switch_native_capture', {
@@ -1483,7 +1484,31 @@ export default function App() {
     }
   };
 
+  // Último pedido da transmissão nativa: se ela cair no meio da live, a mesma fonte segue no modo compatível.
+  const lastNativeRequestRef = useRef<NativeShareRequest | null>(null);
+  const nativeFallbackRef = useRef<(reason: string) => void>(() => {});
+  nativeFallbackRef.current = (reason: string) => {
+    const request = lastNativeRequestRef.current;
+    const fail = () => setStreamerNotice(`Sua live caiu: ${reason}. Compartilhe de novo para voltar.`);
+    if (!request) {
+      fail();
+      return;
+    }
+    void (async () => {
+      try {
+        const stream = await openNativeCapture(request);
+        setShareNotice(COMPATIBLE_SHARE_LABEL);
+        setShareReason(reason);
+        setStreamerNotice(`A transmissão nativa caiu: ${reason}. A live seguiu no modo compatível (VP9).`);
+        void handleStartSharing(streamConfigForShare(request), stream);
+      } catch {
+        fail();
+      }
+    })();
+  };
+
   const handleNativeStart = async (request: NativeShareRequest) => {
+    lastNativeRequestRef.current = request;
     clearNativePipelineError();
     nativeActiveRef.current = true;
     rtcRef.current?.setNativeHost(true);
@@ -2256,6 +2281,10 @@ export default function App() {
         const code = joinedCodeRef.current;
         if (code) {
           saveRoomSession({ code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
+        }
+        if (failure && isCompatibleFallback(failure)) {
+          nativeFallbackRef.current(failure.replace(/^modo-compativel:\s*/i, ''));
+          return;
         }
         setStreamerNotice(
           failure
