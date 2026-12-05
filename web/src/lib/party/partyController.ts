@@ -70,6 +70,15 @@ export class PartyController {
 
   getSnapshot = (): PartySnapshot => this.snapshot;
 
+  /** Métricas P2P ativas da Watch Party para o pacote de diagnóstico. */
+  getActiveDiagnostics(): Record<string, unknown>[] {
+    return this.swarm.getActiveDiagnostics();
+  }
+
+  resetDiagnosticsAfterExport(): void {
+    this.swarm.resetDiagnosticsAfterExport();
+  }
+
   /** Relógio do servidor agora, em ms. */
   serverNow = (): number => Date.now() + this.offsetMs;
 
