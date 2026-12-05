@@ -2935,6 +2935,7 @@ export default function App() {
   const getSenderSnapshots = useCallback(() => rtcRef.current?.getSenderSnapshots() ?? [], []);
   const exportDiagnosticLogs = useCallback(async (): Promise<'saved' | 'downloaded' | 'cancelled' | 'cleanup-failed'> => {
     const generatedAt = Date.now();
+    const collectionEnabledAtExport = isDiagnosticsRecording();
     const date = new Date(generatedAt).toISOString().replace(/[:.]/g, '-');
     const filename = `telinha-diagnosticos-${date}.zip`;
 
@@ -3014,7 +3015,7 @@ export default function App() {
 
     let nativeStream: NativeStreamReport | null = null;
     let nativePipelineError: string | null = null;
-    if (isTauriDesktop() && isDiagnosticsRecording()) {
+    if (isTauriDesktop() && collectionEnabledAtExport) {
       try {
         nativeStream = await invoke<NativeStreamReport | null>('native_stream_stats');
       } catch {
@@ -3045,7 +3046,7 @@ export default function App() {
       schemaVersion: 1,
       app: 'Telinha do Botecão',
       generatedAt: new Date(generatedAt).toISOString(),
-      collectionEnabled: isDiagnosticsRecording(),
+      collectionEnabled: collectionEnabledAtExport,
       recordCount: manifestRecords.length,
       records: manifestRecords,
       correlation: {
@@ -3055,6 +3056,7 @@ export default function App() {
       limitations: [
         'A Watch Party registra tráfego do swarm P2P de arquivos. Vídeos URL/YouTube são carregados diretamente por cada participante e não entram nas métricas de rede WebRTC.',
         'Os registros descrevem apenas esta instalação; cruze os arquivos de cada participante para comparar os dois lados.',
+        'Relatórios de versões antigas ou conexões criadas antes da negociação dos identificadores podem ter transmissionId/linkId nulos.',
       ],
     };
     files.unshift({ name: 'manifest.json', content: JSON.stringify(manifest, null, 2) });
