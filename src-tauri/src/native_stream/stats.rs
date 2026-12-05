@@ -431,6 +431,8 @@ mod tests {
             },
             vec![ViewerReport {
                 viewer: 1,
+                transmission_id: None,
+                link_id: None,
                 queue_ms: None,
                 rtt_ms: None,
                 loss: None,
