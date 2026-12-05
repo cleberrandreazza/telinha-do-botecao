@@ -8,17 +8,18 @@ export interface PeerPingRow {
   ms: number;
 }
 
+// Cores fixas de sinal (verde/amarelo/vermelho): não seguem o tema, para o ping ler igual em todos.
 const TONE_TEXT = {
-  good: 'text-primary',
-  warn: 'text-tertiary',
-  bad: 'text-red-300',
+  good: 'text-emerald-400',
+  warn: 'text-amber-400',
+  bad: 'text-red-400',
   idle: 'text-subtle',
 } as const;
 
 const TONE_BAR = {
-  good: 'bg-primary',
-  warn: 'bg-tertiary',
-  bad: 'bg-red-300',
+  good: 'bg-emerald-400',
+  warn: 'bg-amber-400',
+  bad: 'bg-red-400',
   idle: 'bg-subtle',
 } as const;
 
@@ -59,16 +60,13 @@ export default function PingMeter({
   const rows = [...peerPings].sort((a, b) => b.ms - a.ms);
 
   const content = (
-    <div className="flex min-w-[160px] flex-col gap-1.5">
-      <p className="text-caption font-semibold text-on-surface">
-        {avgMs != null ? `Média até ${rows.length === 1 ? '1 pessoa' : `${rows.length} pessoas`}: ${ping}` : 'Ping'}
-      </p>
+    <div className="flex min-w-[96px] max-w-[200px] flex-col">
       {rows.length > 0 ? (
-        <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+        <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
           {rows.map((row) => (
-            <li key={row.id} className="flex min-w-0 items-center justify-between gap-3 text-label text-on-surface">
+            <li key={row.id} className="flex min-w-0 items-center justify-between gap-3 text-caption text-on-surface">
               <span className="min-w-0 truncate">{row.nickname}</span>
-              <span className="shrink-0 font-label-mono text-on-surface-variant">{formatPing(row.ms)}</span>
+              <span className={`shrink-0 font-label-mono ${TONE_TEXT[classifyPing(row.ms).tone]}`}>{formatPing(row.ms)}</span>
             </li>
           ))}
         </ul>
