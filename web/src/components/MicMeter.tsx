@@ -46,8 +46,10 @@ export default function MicMeter({ level, active, threshold = null, onThresholdC
   const trackRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
 
+  // Subida do pico: na hora em que o nível passa dele.
+  const levelRef = useRef(clamped);
+  levelRef.current = clamped;
   useEffect(() => {
-    const now = performance.now();
     const state = peakRef.current;
     if (!active) {
       state.value = 0;
@@ -56,18 +58,26 @@ export default function MicMeter({ level, active, threshold = null, onThresholdC
     }
     if (clamped >= state.value) {
       state.value = clamped;
-      state.at = now;
+      state.at = performance.now();
       setPeak(clamped);
-      return;
     }
-    const idle = now - state.at - PEAK_HOLD_MS;
-    if (idle > 0) {
-      const fallen = Math.max(clamped, state.value - (idle / 1000) * PEAK_FALL_PER_S);
+  }, [clamped, active]);
+  // Queda do pico por relógio próprio: o teste só manda nível novo quando ele muda, então em
+  // silêncio nada chegava e o pico ficava congelado no último ponto alto.
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = window.setInterval(() => {
+      const state = peakRef.current;
+      const now = performance.now();
+      const idle = now - state.at - PEAK_HOLD_MS;
+      if (idle <= 0 || state.value <= levelRef.current) return;
+      const fallen = Math.max(levelRef.current, state.value - (idle / 1000) * PEAK_FALL_PER_S);
       state.value = fallen;
       state.at = now - PEAK_HOLD_MS;
       setPeak(fallen);
-    }
-  }, [clamped, active]);
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [active]);
 
   const pct = Math.round(clamped * 1000) / 10;
   const peakPct = Math.round(peak * 1000) / 10;
@@ -97,6 +107,8 @@ export default function MicMeter({ level, active, threshold = null, onThresholdC
       onPointerMove={adjustable ? (e) => { if (dragging.current) setFromPointer(e); } : undefined}
       onPointerUp={adjustable ? (e) => { dragging.current = false; e.currentTarget.releasePointerCapture(e.pointerId); } : undefined}
       onPointerCancel={adjustable ? () => { dragging.current = false; } : undefined}
+      // O Windows pode tirar o arraste (alt+tab, janela por cima): sem isto a alça ficava presa ao mouse.
+      onLostPointerCapture={adjustable ? () => { dragging.current = false; } : undefined}
     >
       <div
         role="meter"

@@ -514,10 +514,24 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
       const buf = new Float32Array(analyser.fftSize);
       let lastPaint = 0;
       let shown = -1;
+      const track = stream.getAudioTracks()[0];
+      // O Windows pode desligar o microfone (troca de dispositivo, outro programa com uso
+      // exclusivo): o teste para e avisa, em vez de deixar a barra parada.
+      track?.addEventListener('ended', () => {
+        if (testStreamRef.current !== stream) return;
+        stopMicTest();
+        setMicError('O microfone parou de enviar áudio. Confira o dispositivo e teste de novo.');
+      });
+      let lastResume = 0;
       const tick = (now: number) => {
         // ~30 quadros por segundo, e só repinta se o nível mudou: não disputa a thread de áudio.
         if (now - lastPaint >= 33) {
           lastPaint = now;
+          // Áudio suspenso pelo sistema (o analisador só devolve zero): retoma, no máximo 1x/s.
+          if (ctx.state !== 'running' && ctx.state !== 'closed' && now - lastResume > 1000) {
+            lastResume = now;
+            void ctx.resume().catch(() => undefined);
+          }
           analyser.getFloatTimeDomainData(buf);
           let sum = 0;
           for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
