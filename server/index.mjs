@@ -853,7 +853,10 @@ wss.on('connection', (ws) => {
       case 'start-sharing': {
         if (!peer.roomCode) return;
         peer.isSharing = true;
-        peer.transmissionId = randomBytes(16).toString('hex');
+        const requestedTransmissionId = typeof msg.transmissionId === 'string' ? msg.transmissionId.trim() : '';
+        peer.transmissionId = /^[a-zA-Z0-9_-]{1,128}$/.test(requestedTransmissionId)
+          ? requestedTransmissionId
+          : randomBytes(16).toString('hex');
         peer.streamAudience = msg.audience === 'channel' ? 'channel' : 'room';
         const room = rooms.get(peer.roomCode);
         if (!room) break;
