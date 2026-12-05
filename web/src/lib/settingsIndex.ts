@@ -23,7 +23,7 @@ export const SECTIONS: SectionDef[] = [
   { id: 'appearance', label: 'Aparência', icon: 'tune', description: 'Tema e cores do app.' },
   { id: 'party', label: 'Watch party', icon: 'theaters', description: 'Plugins de catálogo para escolher filmes.' },
   { id: 'app', label: 'Aplicativo', icon: 'settings', description: 'Inicialização com o Windows e bandeja.', desktopOnly: true },
-  { id: 'diagnostics', label: 'Diagnóstico', icon: 'monitoring', description: 'Controlar a coleta local e exportar os diagnósticos.' },
+  { id: 'diagnostics', label: 'Diagnóstico', icon: 'activity', description: 'Controlar a coleta local e exportar os diagnósticos.' },
 ];
 
 export interface SettingItem {
@@ -62,6 +62,7 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'close-to-tray', section: 'app', title: 'Minimizar para a bandeja ao fechar', keywords: 'bandeja tray fechar x esconder janela', desktopOnly: true },
   { anchor: 'diagnostics-recording', section: 'diagnostics', title: 'Coleta de registros', keywords: 'ativar desativar gravar coletar logs diagnóstico automático' },
   { anchor: 'export-logs', section: 'diagnostics', title: 'Exportar logs ZIP', keywords: 'diagnóstico relatório zip json transmissão conexão webrtc fps bitrate áudio rede' },
+  { anchor: 'delete-logs', section: 'diagnostics', title: 'Apagar registros', keywords: 'diagnóstico apagar limpar excluir deletar registros logs' },
 ];
 
 export function normalizeSearch(text: string): string {

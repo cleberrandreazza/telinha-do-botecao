@@ -1222,14 +1222,14 @@ test('createDiagnosticsZip writes a valid ZIP directory for JSON entries', () =>
 
 test('diagnostics collection preference toggles independently of the panel', () => {
   resetDiagnosticsRecordingForTests();
-  equal(isDiagnosticsRecording(), true);
+  equal(isDiagnosticsRecording(), false);
   const changes: boolean[] = [];
   const unsubscribe = onDiagnosticsRecordingChange((enabled) => changes.push(enabled));
-  setDiagnosticsRecording(false);
-  equal(isDiagnosticsRecording(), false);
   setDiagnosticsRecording(true);
   equal(isDiagnosticsRecording(), true);
-  deepEqual(changes, [false, true]);
+  setDiagnosticsRecording(false);
+  equal(isDiagnosticsRecording(), false);
+  deepEqual(changes, [true, false]);
   unsubscribe();
   resetDiagnosticsRecordingForTests();
 });

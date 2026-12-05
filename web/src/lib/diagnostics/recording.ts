@@ -11,10 +11,10 @@ const listeners = new Set<Listener>();
 function readInitialPreference(): boolean {
   try {
     const value = localStorage.getItem(STORAGE_KEY);
-    // Coleta ativada por padrão para não perder uma sessão antes da primeira configuração.
-    return value === null ? true : value === 'true';
+    // Desligada por padrão: só coleta quem ligar em Configurações > Diagnóstico.
+    return value === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -53,8 +53,8 @@ if (typeof window !== 'undefined') {
   });
 }
 
-/** Só para testes: volta ao padrão ativado. */
+/** Só para testes: volta ao padrão (desligada). */
 export function resetDiagnosticsRecordingForTests(): void {
-  enabled = true;
+  enabled = false;
   listeners.clear();
 }

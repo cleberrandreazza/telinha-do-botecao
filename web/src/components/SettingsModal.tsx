@@ -9,6 +9,7 @@ import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib
 import { loadProfile, saveProfile } from '../lib/profile';
 import AvatarPicker from './AvatarPicker';
 import { migrateAudioMode, type AudioMode } from '../lib/diagnostics/audio';
+import { deleteArchivedDiagnosticReports, readArchivedDiagnosticReports } from '../lib/diagnostics/export';
 import { isDiagnosticsRecording, onDiagnosticsRecordingChange, setDiagnosticsRecording } from '../lib/diagnostics/recording';
 import { nativeStreamEnabled, nativeStreamToStore } from '../lib/nativeStreamSetting';
 import { DEFAULT_SOUND_VOLUMES, normalizeSoundVolumes, resolveEventSounds, setSoundVolumes, setSoundsEnabled, type SoundVolumes } from '../lib/sounds';
@@ -213,6 +214,8 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
   const [diagnosticsRecording, setDiagnosticsRecordingState] = useState(() => isDiagnosticsRecording());
   const [exportingLogs, setExportingLogs] = useState(false);
+  const [confirmDeleteLogs, setConfirmDeleteLogs] = useState(false);
+  const [deletingLogs, setDeletingLogs] = useState(false);
   const [exportLogsFeedback, setExportLogsFeedback] = useState('');
   useEffect(() => onDiagnosticsRecordingChange(setDiagnosticsRecordingState), []);
 
@@ -273,6 +276,24 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
       setExportLogsFeedback(error instanceof Error ? error.message : 'Não foi possível exportar os registros.');
     } finally {
       setExportingLogs(false);
+    }
+  };
+
+  const handleDeleteLogs = async () => {
+    if (deletingLogs) return;
+    setDeletingLogs(true);
+    setExportLogsFeedback('');
+    try {
+      const records = await readArchivedDiagnosticReports();
+      await deleteArchivedDiagnosticReports(records.map((record) => record.id));
+      setExportLogsFeedback(records.length
+        ? `${records.length === 1 ? '1 registro apagado' : `${records.length} registros apagados`} deste computador.`
+        : 'Não havia registros salvos.');
+    } catch (error) {
+      setExportLogsFeedback(error instanceof Error ? error.message : 'Não foi possível apagar os registros.');
+    } finally {
+      setDeletingLogs(false);
+      setConfirmDeleteLogs(false);
     }
   };
 
@@ -574,11 +595,25 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                         <span className="font-body-md text-body text-on-surface font-medium">Exportar registros</span>
                         <span className="text-caption text-on-surface-variant">Cria um ZIP com os relatórios armazenados e as conexões ainda abertas. A limpeza só acontece depois que o arquivo é salvo.</span>
                       </div>
-                      <div>
-                        <Button variant="primary" icon="download" onClick={() => void handleExportLogs()} disabled={exportingLogs}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="primary" icon="download" onClick={() => void handleExportLogs()} disabled={exportingLogs || deletingLogs}>
                           {exportingLogs ? 'Preparando ZIP…' : 'Exportar logs ZIP'}
                         </Button>
+                        <Button variant="ghost" icon="delete" data-setting="delete-logs" onClick={() => setConfirmDeleteLogs(true)} disabled={exportingLogs || confirmDeleteLogs}>
+                          Apagar registros
+                        </Button>
                       </div>
+                      {confirmDeleteLogs && (
+                        <div role="alertdialog" aria-label="Apagar registros" className="flex items-center justify-between gap-3 rounded-lg border border-red-400/30 bg-red-500/[0.06] px-3 py-2 animate-pop-in">
+                          <span className="min-w-0 truncate text-label text-on-surface">Apagar todos os registros salvos?</span>
+                          <div className="flex shrink-0 gap-1.5">
+                            <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteLogs(false)} disabled={deletingLogs}>Cancelar</Button>
+                            <Button variant="danger" size="sm" icon="delete" onClick={() => void handleDeleteLogs()} disabled={deletingLogs}>
+                              {deletingLogs ? 'Apagando…' : 'Apagar'}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                       {exportLogsFeedback && <p role="status" className="text-caption text-on-surface-variant">{exportLogsFeedback}</p>}
                     </div>
                   </>

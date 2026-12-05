@@ -4,7 +4,7 @@ import {
   Maximize, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog, Moon,
   PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, Pencil, PictureInPicture2, Play, Plus, Proportions, RefreshCw, Scaling,
   ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SkipForward, SlidersHorizontal, TriangleAlert, Users, Video, VideoOff, Volume,
-  Volume1, Volume2, VolumeX, X, type LucideIcon,
+  Volume1, Volume2, VolumeX, X, Trash2, UserMinus, type LucideIcon,
 } from 'lucide-react';
 
 /**
@@ -13,6 +13,8 @@ import {
  */
 const ICONS: Record<string, LucideIcon> = {
   activity: Activity,
+  delete: Trash2,
+  person_remove: UserMinus,
   add: Plus,
   attach_file: Paperclip,
   badge: IdCard,
