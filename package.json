@@ -12,6 +12,7 @@
     "build": "cd web && npm run build",
     "test": "npm test --prefix web",
     "test:load": "node scripts/load-test.mjs",
+    "test:relay": "node scripts/viewer-bot/relay-bot.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --no-bundle"
   },
