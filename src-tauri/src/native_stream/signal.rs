@@ -1115,7 +1115,11 @@ mod tests {
             other => panic!("room-joined virou {other:?}"),
         }
         match parse_incoming(r#"{"type":"stream-requested","from":"p2","nickname":"Ana","transmissionId":"tx-1","linkId":"ln-1"}"#) {
-            Incoming::Watch { peer, .. } => assert_eq!(peer, "p2"),
+            Incoming::Watch { peer, transmission_id, link_id } => {
+                assert_eq!(peer, "p2");
+                assert_eq!(transmission_id.as_deref(), Some("tx-1"));
+                assert_eq!(link_id.as_deref(), Some("ln-1"));
+            }
             other => panic!("{other:?}"),
         }
         match parse_incoming(
