@@ -71,6 +71,7 @@ import {
   archiveDiagnosticReport,
   createDiagnosticsZip,
   deleteArchivedDiagnosticReports,
+  flushDiagnosticArchiveWrites,
   readArchivedDiagnosticReports,
   sanitize,
   type NativeStreamReport,
@@ -2966,6 +2967,7 @@ export default function App() {
       }
     }
 
+    await flushDiagnosticArchiveWrites();
     const archived = await readArchivedDiagnosticReports();
     const activeRtc = rtcRef.current?.getActiveDiagnosticReports() ?? [];
     const activeParty = partyRef.current?.getActiveDiagnostics() ?? [];
