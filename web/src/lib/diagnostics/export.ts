@@ -471,3 +471,181 @@ export function reportFilename(role: string, connectionId: string, when = new Da
   const shortId = connectionId.slice(0, 8) || 'conn';
   return `telinha-diagnostico-${role}-${shortId}-${stamp}.json`;
 }
+
+
+/** Registro fechado salvo localmente até a próxima exportação confirmada. */
+export interface ArchivedDiagnosticRecord {
+  id: string;
+  recordedAt: number;
+  reason: string;
+  report: DiagnosticReport;
+}
+
+const ARCHIVE_DB = 'telinha-diagnostics';
+const ARCHIVE_DB_VERSION = 1;
+const ARCHIVE_STORE = 'records';
+const ARCHIVE_LIMIT = 300;
+
+function openDiagnosticsArchive(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(ARCHIVE_DB, ARCHIVE_DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(ARCHIVE_STORE)) {
+        db.createObjectStore(ARCHIVE_STORE, { keyPath: 'id' });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Não consegui abrir o arquivo local de diagnósticos.'));
+  });
+}
+
+function diagnosticRecordId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `diag-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Guarda relatórios fechados no armazenamento local do navegador/WebView. */
+export async function archiveDiagnosticReport(
+  report: DiagnosticReport,
+  reason: string,
+): Promise<string | null> {
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openDiagnosticsArchive();
+    if (!db) return null;
+    const record: ArchivedDiagnosticRecord = {
+      id: diagnosticRecordId(),
+      recordedAt: Date.now(),
+      reason: reason.slice(0, 80),
+      report,
+    };
+    await new Promise<void>((resolve, reject) => {
+      const tx = db!.transaction(ARCHIVE_STORE, 'readwrite');
+      tx.objectStore(ARCHIVE_STORE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Falha ao gravar diagnóstico.'));
+      tx.onabort = () => reject(tx.error ?? new Error('Gravação de diagnóstico cancelada.'));
+    });
+    const all = await readArchivedDiagnosticReports();
+    if (all.length > ARCHIVE_LIMIT) {
+      await deleteArchivedDiagnosticReports(all.slice(0, all.length - ARCHIVE_LIMIT).map((item) => item.id));
+    }
+    return record.id;
+  } catch (error) {
+    console.warn('[diagnostics] não foi possível persistir o relatório', error);
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+export async function readArchivedDiagnosticReports(): Promise<ArchivedDiagnosticRecord[]> {
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openDiagnosticsArchive();
+    if (!db) return [];
+    const records = await new Promise<ArchivedDiagnosticRecord[]>((resolve, reject) => {
+      const tx = db!.transaction(ARCHIVE_STORE, 'readonly');
+      const request = tx.objectStore(ARCHIVE_STORE).getAll();
+      request.onsuccess = () => resolve(request.result as ArchivedDiagnosticRecord[]);
+      request.onerror = () => reject(request.error ?? new Error('Falha ao ler diagnósticos.'));
+    });
+    return records.sort((a, b) => a.recordedAt - b.recordedAt);
+  } finally {
+    db?.close();
+  }
+}
+
+export async function deleteArchivedDiagnosticReports(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openDiagnosticsArchive();
+    if (!db) throw new Error('Armazenamento local indisponível.');
+    await new Promise<void>((resolve, reject) => {
+      const tx = db!.transaction(ARCHIVE_STORE, 'readwrite');
+      const store = tx.objectStore(ARCHIVE_STORE);
+      for (const id of ids) store.delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Falha ao limpar diagnósticos exportados.'));
+      tx.onabort = () => reject(tx.error ?? new Error('Limpeza de diagnósticos cancelada.'));
+    });
+  } finally {
+    db?.close();
+  }
+}
+
+export interface DiagnosticsZipFile {
+  name: string;
+  content: string | Uint8Array;
+}
+
+function zipCrc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function zipU16(value: number): Uint8Array {
+  const bytes = new Uint8Array(2);
+  new DataView(bytes.buffer).setUint16(0, value, true);
+  return bytes;
+}
+
+function zipU32(value: number): Uint8Array {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
+  return bytes;
+}
+
+function zipJoin(parts: Uint8Array[]): Uint8Array {
+  const result = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+  let offset = 0;
+  for (const part of parts) {
+    result.set(part, offset);
+    offset += part.byteLength;
+  }
+  return result;
+}
+
+/** ZIP STORE: arquivo padrão, sem compressão, sem dependência npm. */
+export function createDiagnosticsZip(files: DiagnosticsZipFile[]): Uint8Array {
+  if (!files.length) throw new Error('Não há arquivos para incluir no ZIP.');
+  const encoder = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const safeName = file.name.replace(/^[/\\]+/, '').replace(/\\/g, '/');
+    const name = encoder.encode(safeName);
+    const data = typeof file.content === 'string' ? encoder.encode(file.content) : file.content;
+    if (name.byteLength > 0xffff || data.byteLength > 0xffffffff) {
+      throw new Error(`Arquivo grande demais para ZIP: ${safeName}`);
+    }
+    const crc = zipCrc32(data);
+    const localHeader = zipJoin([
+      zipU32(0x04034b50), zipU16(20), zipU16(0x0800), zipU16(0), zipU16(0), zipU16(0),
+      zipU32(crc), zipU32(data.byteLength), zipU32(data.byteLength), zipU16(name.byteLength), zipU16(0), name,
+    ]);
+    localParts.push(localHeader, data);
+    centralParts.push(zipJoin([
+      zipU32(0x02014b50), zipU16(20), zipU16(20), zipU16(0x0800), zipU16(0), zipU16(0), zipU16(0),
+      zipU32(crc), zipU32(data.byteLength), zipU32(data.byteLength), zipU16(name.byteLength),
+      zipU16(0), zipU16(0), zipU16(0), zipU32(0), zipU32(offset), name,
+    ]));
+    offset += localHeader.byteLength + data.byteLength;
+  }
+  const localData = zipJoin(localParts);
+  const centralDirectory = zipJoin(centralParts);
+  const end = zipJoin([
+    zipU32(0x06054b50), zipU16(0), zipU16(0), zipU16(files.length), zipU16(files.length),
+    zipU32(centralDirectory.byteLength), zipU32(localData.byteLength), zipU16(0),
+  ]);
+  return zipJoin([localData, centralDirectory, end]);
+}
