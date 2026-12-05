@@ -2064,10 +2064,24 @@ export default function App() {
 
   const myVoiceChannelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
   const prevVoiceChannelRef = useRef<string | null | undefined>(undefined);
+  // A troca de canal roda fora do ciclo do handleStopSharing (callback memoizado): sempre a versão atual.
+  const stopSharingRef = useRef<() => Promise<void>>(async () => {});
+  stopSharingRef.current = handleStopSharing;
   useEffect(() => {
     const previous = prevVoiceChannelRef.current;
     prevVoiceChannelRef.current = myVoiceChannelId;
     if (previous === undefined || previous === myVoiceChannelId) return;
+    // A live pertence ao canal: sair dele encerra a transmissão. Trocar de canal também encerra quando
+    // a live é só para o canal (o público ficou no anterior); live para a sala inteira segue.
+    if (previous && isSharingRef.current) {
+      const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
+      if (myVoiceChannelId === null || me?.streamAudience === 'channel') {
+        void stopSharingRef.current();
+        setStreamerNotice(myVoiceChannelId === null
+          ? 'Você saiu do canal de voz e a transmissão foi encerrada.'
+          : 'Você trocou de canal e a transmissão, que era só para o canal anterior, foi encerrada.');
+      }
+    }
     rtcRef.current?.setRoomCamEnabled(false);
     setStreamPreviews((prev) => {
       let changed = false;
