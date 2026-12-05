@@ -8,6 +8,7 @@ import {
   uniqueIceCandidates,
 } from './icePolicy';
 import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIceStall';
+import { initialMediaWatch, stepMediaWatch, type MediaWatchState } from './receiverMediaWatchdog';
 import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './diagnostics/recording';
 import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
 import { logSinal, readSinal, stampSinal } from './sinalTrace';
@@ -323,6 +324,9 @@ export class WebRTCManager {
   private rtcIce: RTCConfiguration | null = null;
   private readonly receiverStallTimers = new Map<string, number>();
   private readonly receiverStallAnnounced = new Set<string>();
+  /** Vigia de mídia parada no meio da live (ver `receiverMediaWatchdog`). */
+  private readonly mediaWatch = new Map<string, MediaWatchState>();
+  private mediaWatchTimer: number | null = null;
   private readonly senderOfferTurn = new Map<string, Promise<void>>();
   private readonly chatFileBridge: ChatFileBridge;
   private readonly roomComms: RoomCommsManager;
@@ -341,6 +345,52 @@ export class WebRTCManager {
     this.stopRecordingListener = onDiagnosticsRecordingChange((recording) => this.applyDiagnosticsRecording(recording));
     this.chatFileBridge = new ChatFileBridge(signal);
     this.roomComms = new RoomCommsManager(signal);
+    if (typeof window !== 'undefined') {
+      this.mediaWatchTimer = window.setInterval(() => void this.checkReceiverMedia(), 2000);
+    }
+  }
+
+  /**
+   * Live que parou de chegar com a conexão ainda "connected": nem vídeo nem áudio há 8 s.
+   * Pede uma conexão nova ao transmissor (o mesmo caminho do botão Reconectar).
+   */
+  private async checkReceiverMedia() {
+    const now = Date.now();
+    for (const key of [...this.mediaWatch.keys()]) {
+      if (!this.connections.has(key)) this.mediaWatch.delete(key);
+    }
+    for (const [key, pc] of [...this.connections]) {
+      const parsed = parseLinkKey(key);
+      if (parsed?.role !== 'receiver' || this.awaitingRelayParentOffer.has(parsed.peerId)) continue;
+      let videoPackets = 0;
+      let audioPackets = 0;
+      try {
+        const report = await pc.getStats();
+        report.forEach((stat) => {
+          if (stat.type !== 'inbound-rtp') return;
+          const packets = Number((stat as { packetsReceived?: number }).packetsReceived ?? 0);
+          if ((stat as { kind?: string }).kind === 'video') videoPackets += packets;
+          else if ((stat as { kind?: string }).kind === 'audio') audioPackets += packets;
+        });
+      } catch {
+        continue;
+      }
+      if (this.connections.get(key) !== pc) continue;
+      const sample = { at: now, ice: pc.iceConnectionState, videoPackets, audioPackets };
+      const previous = this.mediaWatch.get(key);
+      if (!previous) {
+        this.mediaWatch.set(key, initialMediaWatch(sample));
+        continue;
+      }
+      const { state, reconnect } = stepMediaWatch(previous, sample);
+      this.mediaWatch.set(key, state);
+      if (reconnect) {
+        console.warn(`[WebRTC] live de ${parsed.peerId} parou de chegar (vídeo e áudio) com a conexão ativa: reconectando`);
+        // A conexão nova começa do zero e só volta a ser vigiada depois que o áudio fluir nela.
+        this.mediaWatch.delete(key);
+        this.reconnectReceiver(parsed.peerId);
+      }
+    }
   }
 
   registerChatFile(fileId: string, file: File) {
@@ -1015,6 +1065,9 @@ export class WebRTCManager {
   }
 
   destroy() {
+    if (this.mediaWatchTimer !== null) window.clearInterval(this.mediaWatchTimer);
+    this.mediaWatchTimer = null;
+    this.mediaWatch.clear();
     this.stopScreenShare();
     this.stopListening();
     // Encerramento da sessão: fecha os dois papéis de todos os peers.

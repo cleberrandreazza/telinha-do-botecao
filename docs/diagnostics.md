@@ -117,6 +117,8 @@ ESCALA só existe em quem compartilha, porque só esse navegador sabe quantas co
 
 O receptor não inventa o FPS codificado do outro lado. Se a recepção cai sem perda nem jitter, a categoria é RECEPÇÃO e o texto diz que a causa pode estar em quem transmite.
 
+Recuperação automática (fora do diagnóstico, em `receiverMediaWatchdog.ts`): a cada 2 s o receptor soma `packetsReceived` dos `inbound-rtp` de vídeo e de áudio. Se o áudio já chegou nessa conexão e, com o ICE em `connected` ou `completed`, nem vídeo nem áudio avançam por 8 s, ele pede uma conexão nova ao transmissor (o mesmo caminho do Reconectar), no máximo uma vez a cada 30 s. Só vídeo parado não conta: o transmissor nativo não manda quadro com a tela parada, mas o áudio segue com silêncio. Live sem áudio nenhum não é vigiada.
+
 Eventos registrados, com cooldown de 10 segundos para não repetir o mesmo aviso: queda de FPS, mais perda, mais jitter, salto de RTT, menos frames codificados, mais descartes, congelamento, troca de rota ICE, reconexão ou mudança de estado da conexão, mudança do diagnóstico e alteração de bitrate do ABR.
 
 ## Painel
