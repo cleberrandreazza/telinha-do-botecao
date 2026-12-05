@@ -669,12 +669,12 @@ export function createDiagnosticsZip(files: DiagnosticsZipFile[]): Uint8Array {
     }
     const crc = zipCrc32(data);
     const localHeader = zipJoin([
-      zipU32(0x04034b50), zipU16(20), zipU16(0x0800), zipU16(0), zipU16(0), zipU16(0),
+      zipU32(0x04034b50), zipU16(20), zipU16(0x0800), zipU16(0), zipU16(0), zipU16(0x21),
       zipU32(crc), zipU32(data.byteLength), zipU32(data.byteLength), zipU16(name.byteLength), zipU16(0), name,
     ]);
     localParts.push(localHeader, data);
     centralParts.push(zipJoin([
-      zipU32(0x02014b50), zipU16(20), zipU16(20), zipU16(0x0800), zipU16(0), zipU16(0), zipU16(0),
+      zipU32(0x02014b50), zipU16(20), zipU16(20), zipU16(0x0800), zipU16(0), zipU16(0), zipU16(0x21),
       zipU32(crc), zipU32(data.byteLength), zipU32(data.byteLength), zipU16(name.byteLength),
       zipU16(0), zipU16(0), zipU16(0), zipU16(0), zipU32(0), zipU32(offset), name,
     ]));
