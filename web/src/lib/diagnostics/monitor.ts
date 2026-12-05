@@ -92,6 +92,7 @@ export class ConnectionMonitor {
   private recording = false;
   private recordingStartedAt: number | null = null;
   private lastArchiveAt = 0;
+  private recordingSegmentId = newId();
   private history: MetricSample[] = [];
   private playbackHistory: PlaybackSample[] = [];
   private events: DiagEvent[] = [];
@@ -176,12 +177,18 @@ export class ConnectionMonitor {
     return this.recording;
   }
 
+  /** Identifica este período contínuo de coleta para não sobrescrever períodos anteriores. */
+  get recordingArchiveId(): string {
+    return this.recordingSegmentId;
+  }
+
   /** Começa um histórico novo para exportação. O que havia antes não existe mais. */
   startRecording() {
     if (this.stopped) return;
     this.clearRecording();
     this.recording = true;
     this.recordingStartedAt = this.now();
+    this.recordingSegmentId = newId();
     this.lastArchiveAt = this.recordingStartedAt;
   }
 
@@ -430,7 +437,7 @@ export class ConnectionMonitor {
         void archiveDiagnosticReport(
           report,
           'checkpoint',
-          `active:${report.sessionId}:${report.connectionId}`,
+          `active:${report.sessionId}:${report.connectionId}:${this.recordingSegmentId}`,
         );
       }
     } catch {
