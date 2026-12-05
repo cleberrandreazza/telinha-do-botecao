@@ -406,15 +406,33 @@ async function startNativeShare(page) {
 
 async function joinExistingRoom(page, nickname, roomCode) {
   await dismissStartupModals(page);
-  const nicknameField = page.getByLabel(NICKNAME_LABEL);
-  await nicknameField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
-  await nicknameField.fill(nickname);
+  // Reutiliza ou atualiza o apelido salvo; o input não existe quando o perfil
+  // já está confirmado na Home ("Entrando como ...").
+  await fillNickname(page, nickname);
   const codeField = page.getByLabel('Código da sala').or(page.getByLabel('Entrar numa sala')).or(page.getByPlaceholder('ABC-DEF'));
   await codeField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   const normalized = roomCode.replace(/[-\s]/g, '').toUpperCase();
   await codeField.fill(normalized);
   await page.getByRole('button', { name: /^Entrar( na Sala)?$/i }).click();
   await waitForRoomReady(page, nickname);
+}
+
+/**
+ * A transmissão da sala temporária fica vinculada ao canal de voz do host.
+ * O espectador precisa entrar no mesmo canal para ver a live no palco.
+ */
+async function joinVoiceChannelByName(page, channelName, profileId) {
+  const channel = page.getByRole('button', { name: channelName, exact: true });
+  await channel.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  if ((await channel.getAttribute('aria-pressed')) !== 'true') {
+    await channel.click();
+  }
+  await page.waitForFunction((name) => (
+    [...document.querySelectorAll('button[aria-pressed]')].some((button) => (
+      button.textContent?.trim() === name && button.getAttribute('aria-pressed') === 'true'
+    ))
+  ), channelName, { timeout: JOIN_WAIT_MS });
+  console.log(`[relay-bot] ${profileId}: entrou no canal ${channelName}`);
 }
 
 /** A sala abre na lista de opções do palco; as lives ficam atrás do cartão "Lives". */
@@ -689,10 +707,12 @@ async function runIsolated() {
     await startNativeShare(hostPage);
 
     await joinExistingRoom(p2Page, 'qa-p2', roomCode);
+    await joinVoiceChannelByName(p2Page, 'Canal do qa-host', 'p2');
     await watchActiveLive(p2Page);
     await waitUntilVideoLive(p2Page, 'p2');
 
     await joinExistingRoom(p3Page, 'qa-p3', roomCode);
+    await joinVoiceChannelByName(p3Page, 'Canal do qa-host', 'p3');
     await watchActiveLive(p3Page);
     await waitUntilVideoLive(p3Page, 'p3');
   } catch (error) {
