@@ -323,9 +323,31 @@ const NICKNAME_LABEL = /Seu apelido|Como te chamam/;
 
 async function fillNickname(page, nickname) {
   await dismissStartupModals(page);
+
+  // Perfis TELINHA_PROFILE preservam localStorage entre execuções. Quando já há
+  // apelido salvo, Home mostra "Entrando como ..." e esconde o input. Reutiliza
+  // o valor correto; só abre "Trocar apelido" quando o perfil tem outro nome.
+  const savedNickname = page.locator('p').filter({ hasText: /^Entrando como\\s+/ }).first();
+  const savedNicknameVisible = await savedNickname.isVisible().catch(() => false);
+
+  if (savedNicknameVisible) {
+    const currentText = (await savedNickname.innerText()).replace(/^Entrando como\\s*/i, '').trim();
+    if (currentText === nickname) return;
+
+    await page.getByRole('button', { name: 'Trocar apelido' }).click();
+  }
+
   const field = page.getByLabel(NICKNAME_LABEL);
   await field.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   await field.fill(nickname);
+  await field.press('Enter');
+
+  // O Enter chama confirmNickname(), salva o perfil e volta a exibir o chip.
+  await savedNickname.waitFor({ state: 'visible', timeout: 5000 });
+  const confirmedText = (await savedNickname.innerText()).replace(/^Entrando como\\s*/i, '').trim();
+  if (confirmedText !== nickname) {
+    throw new Error(`Apelido do perfil não foi confirmado: esperado "${nickname}", recebido "${confirmedText}".`);
+  }
 }
 
 async function createRoom(page) {
