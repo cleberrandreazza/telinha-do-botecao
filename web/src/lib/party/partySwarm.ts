@@ -198,13 +198,22 @@ export class PartySwarm {
     this.stopRecordingListener();
   }
 
-  getActiveDiagnostics(): Record<string, unknown>[] {
-    if (!this.session || !isDiagnosticsRecording()) return [];
-    return [...this.links.values()].map((link) => this.diagnosticReport(this.session!, link, 'exportacao')).filter(Boolean);
-  }
-
-  resetDiagnosticsAfterExport() {
-    for (const link of this.links.values()) this.resetLinkCounters(link);
+  /**
+   * Persiste os contadores de cada link antes de zerá-los para a próxima janela.
+   * Assim, cancelar o ZIP ou falhar ao salvá-lo não descarta bytes/pieces acumulados.
+   */
+  async checkpointDiagnosticsForExport(): Promise<void> {
+    const session = this.session;
+    if (!session || !isDiagnosticsRecording()) return;
+    for (const link of this.links.values()) {
+      const archiveId = `active-party:${link.linkId}:${link.collectionStartedAt}`;
+      const report = this.diagnosticReport(session, link, 'checkpoint');
+      const savedId = await archiveDiagnosticReport(report, 'checkpoint', archiveId);
+      if (!savedId) {
+        throw new Error('Não foi possível guardar os registros da Watch Party no armazenamento local. Nenhum registro foi descartado.');
+      }
+      this.resetLinkCounters(link);
+    }
   }
 
   private onDiagnosticsRecordingChange(enabled: boolean) {
