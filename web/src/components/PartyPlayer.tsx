@@ -26,6 +26,8 @@ import Select from './ui/Select';
 import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
+import PartyPlayToggle from './PartyPlayToggle';
+import { usePartyToggleGate } from '../lib/party/partySteer';
 import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
 
@@ -67,6 +69,8 @@ interface PartyPlayerProps {
   onEnd: () => void;
   /** Só quem criou o evento encerra para a sala. */
   canEnd?: boolean;
+  /** Quem conduz o vídeo: avança, volta e muda a velocidade. Os demais só pausam/tocam, com intervalo. */
+  canSteer?: boolean;
   /** Arte do addon enquanto o torrent abre e quando o vídeo está pausado. */
   cinema?: { background?: string; logo?: string; description?: string };
   /** Texto sob o logo enquanto o arquivo ainda não tem endereço local. */
@@ -89,6 +93,7 @@ export default function PartyPlayer({
   onLeave,
   onEnd,
   canEnd = false,
+  canSteer = true,
   cinema,
   openingLabel = null,
   onOpenEpisodes,
@@ -549,14 +554,17 @@ export default function PartyPlayer({
   }, []);
 
   const playbackReady = Boolean(src) && !openingLabel && duration > 0 && bufferReady;
+  const gate = usePartyToggleGate(canSteer);
+  const takeToggle = gate.take;
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video || !playbackReady) return;
+    if (!takeToggle()) return;
     const next = !partyRef.current.playing;
     if (next) tryPlay();
     else video.pause();
     onControl(next, video.currentTime);
-  }, [onControl, playbackReady, tryPlay]);
+  }, [onControl, playbackReady, takeToggle, tryPlay]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -578,7 +586,7 @@ export default function PartyPlayer({
   const commitSeek = (value: number) => {
     const video = videoRef.current;
     setScrub(null);
-    if (!video) return;
+    if (!video || !canSteer) return;
     video.currentTime = value;
     onControl(partyRef.current.playing, value);
   };
@@ -791,12 +799,7 @@ export default function PartyPlayer({
         }`}
       >
         {playbackReady ? (
-          <PlayerButton
-            icon={party.playing ? 'pause' : 'play_arrow'}
-            label={party.playing ? 'Pausar para todos' : 'Tocar para todos'}
-            large
-            onClick={togglePlay}
-          />
+          <PartyPlayToggle playing={party.playing} cooldownLeft={gate.left} onToggle={togglePlay} />
         ) : (
           <button
             type="button"
@@ -812,12 +815,12 @@ export default function PartyPlayer({
         </span>
         <input
           type="range"
-          aria-label="Posição do vídeo"
+          aria-label={canSteer ? 'Posição do vídeo' : 'Posição do vídeo (só quem criou a sessão avança ou volta)'}
           min={0}
           max={duration || 0}
           step={0.1}
           value={Math.min(shown, duration || 0)}
-          disabled={!duration}
+          disabled={!duration || !canSteer}
           onChange={(event) => setScrub(Number(event.target.value))}
           onPointerUp={(event) => commitSeek(Number((event.target as HTMLInputElement).value))}
           onKeyUp={(event) => {
@@ -825,7 +828,7 @@ export default function PartyPlayer({
               commitSeek(Number((event.target as HTMLInputElement).value));
             }
           }}
-          className="min-w-0 flex-1 accent-emerald-400"
+          className="min-w-0 flex-1 accent-emerald-400 disabled:cursor-default"
         />
         {subtitleOptions.length > 0 && (
           <Button
@@ -898,7 +901,7 @@ export default function PartyPlayer({
             )}
           </div>
         )}
-        <div className="relative shrink-0">
+        {canSteer && <div className="relative shrink-0">
           <Button variant={speedOpen ? 'secondary' : 'ghost'} size="sm" onClick={() => setSpeedOpen((open) => !open)}>{playbackRate}x</Button>
           {speedOpen && (
             <div className="absolute bottom-12 right-0 z-30 grid min-w-28 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
@@ -907,7 +910,7 @@ export default function PartyPlayer({
               ))}
             </div>
           )}
-        </div>
+        </div>}
         {onOpenEpisodes && (
           <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />
         )}

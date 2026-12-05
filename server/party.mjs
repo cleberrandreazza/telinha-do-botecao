@@ -14,6 +14,9 @@ export const PARTY_MAX_POSITION = 24 * 60 * 60;
 export const PARTY_PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 /** Intervalo mínimo entre comandos do mesmo peer (anti-flood). */
 export const PARTY_MIN_CONTROL_GAP_MS = 60;
+/** Quem só assiste pode pausar/tocar, mas com intervalo: impede flood de play/pause na sala.
+ *  Um pouco menor que o do cliente (5 s) para a diferença de relógio não recusar um clique liberado. */
+export const PARTY_VIEWER_TOGGLE_GAP_MS = 4500;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX40 = /^[0-9a-f]{40}$/;
@@ -215,6 +218,33 @@ export function withParticipant(party, peerId, present) {
 export function canManagePartyQueue(party, peerId) {
   if (!party || !peerId) return false;
   return party.hostId === peerId || party.createdById === peerId;
+}
+
+/** Posição da sala agora, a partir do último comando. */
+export function partyPositionAt(party, now) {
+  if (!party) return 0;
+  const rate = party.playbackRate ?? 1;
+  const elapsed = party.playing ? Math.max(0, (now - (party.serverTs || now)) / 1000) * rate : 0;
+  return clampPosition((party.position || 0) + elapsed);
+}
+
+/**
+ * Comando de quem só assiste: só troca play/pausa, nunca posição nem velocidade, e respeita o
+ * intervalo. Devolve a mensagem ajustada, ou null quando deve ser ignorada.
+ */
+export function viewerControl(party, msg, { lastToggleAt = -Infinity, now }) {
+  if (!party || typeof msg?.playing !== 'boolean') return null;
+  if (msg.playing === party.playing) return null;
+  if (now - lastToggleAt < PARTY_VIEWER_TOGGLE_GAP_MS) return null;
+  return { ...msg, position: partyPositionAt(party, now), playbackRate: party.playbackRate ?? 1 };
+}
+
+/** Quem conduz o vídeo (avança, volta, velocidade): o criador; se ele saiu da sessão, o host. */
+export function canSteerParty(party, peer) {
+  if (!party || !peer) return false;
+  if (peerOwnsParty(party, peer)) return true;
+  const creatorHere = party.createdById && party.participants.includes(party.createdById);
+  return !creatorHere && party.hostId === peer.id;
 }
 
 /** Quem abriu o evento. O clientId segura isso quando a pessoa sai e volta com outro id. */

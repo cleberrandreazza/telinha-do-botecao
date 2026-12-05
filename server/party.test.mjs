@@ -4,6 +4,8 @@ import {
   addPartyQueueItem,
   advancePartyQueue,
   applyControl,
+  canSteerParty,
+  viewerControl,
   clearPartyQueue,
   clampPosition,
   clampPlaybackRate,
@@ -387,4 +389,27 @@ test('tocar agora escolhe o item, remove da fila e preserva os demais', () => {
   assert.equal(playPartyQueueItem(party, { itemId: 'q2', expectedSeq: 1 }, {
     byId: 'p2', byName: 'Bia', now: 20,
   }), null);
+});
+
+test('quem só assiste pausa e toca com intervalo, sem mudar posição nem velocidade', () => {
+  const base = createParty({ partyId: 'v1', source: { kind: 'url', title: 't', url: 'https://x.test/' }, byId: 'p1', byName: 'Ana', now: 1000 });
+  const playing = applyControl(base, { partyId: 'v1', playing: true, position: 10, playbackRate: 1.5 }, { byId: 'p1', byName: 'Ana', now: 1000 });
+  // Seek de quem assiste (mesmo estado de play): ignorado.
+  assert.equal(viewerControl(playing, { partyId: 'v1', playing: true, position: 500 }, { now: 3000 }), null);
+  // Pausa: a posição vem da sala (10 + 2 s × 1.5), não do cliente.
+  const pause = viewerControl(playing, { partyId: 'v1', playing: false, position: 500, playbackRate: 2 }, { now: 3000 });
+  assert.equal(pause.position, 13);
+  assert.equal(pause.playbackRate, 1.5);
+  // Dentro do intervalo: recusado; depois dele: aceito.
+  assert.equal(viewerControl(playing, { partyId: 'v1', playing: false, position: 0 }, { lastToggleAt: 3000, now: 5000 }), null);
+  assert.ok(viewerControl(playing, { partyId: 'v1', playing: false, position: 0 }, { lastToggleAt: 3000, now: 7600 }));
+});
+
+test('só o criador conduz; se ele saiu da sessão, o host assume', () => {
+  const party = { partyId: 'c', createdById: 'p1', hostId: 'p1', participants: ['p1', 'p2'] };
+  assert.equal(canSteerParty(party, { id: 'p1' }), true);
+  assert.equal(canSteerParty(party, { id: 'p2' }), false);
+  const left = { ...party, hostId: 'p2', participants: ['p2', 'p3'] };
+  assert.equal(canSteerParty(left, { id: 'p2' }), true);
+  assert.equal(canSteerParty(left, { id: 'p3' }), false);
 });

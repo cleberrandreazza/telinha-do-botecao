@@ -27,6 +27,8 @@ import Select from './ui/Select';
 import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
+import PartyPlayToggle from './PartyPlayToggle';
+import { usePartyToggleGate } from '../lib/party/partySteer';
 
 interface YouTubePlayerApi {
   playVideo(): void;
@@ -187,6 +189,8 @@ interface PartyYouTubePlayerProps {
   onEnd: () => void;
   /** Só quem criou o evento encerra para a sala. */
   canEnd?: boolean;
+  /** Quem conduz o vídeo: avança, volta, velocidade e "ao vivo". Os demais só pausam/tocam, com intervalo. */
+  canSteer?: boolean;
 }
 
 /** Adaptador do IFrame Player API. O vídeo é carregado diretamente pelo YouTube em cada cliente. */
@@ -199,6 +203,7 @@ export default function PartyYouTubePlayer({
   onLeave,
   onEnd,
   canEnd = false,
+  canSteer = true,
 }: PartyYouTubePlayerProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -564,9 +569,11 @@ export default function PartyYouTubePlayer({
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  const gate = usePartyToggleGate(canSteer);
   const togglePlay = () => {
     const player = playerRef.current;
     if (!player) return;
+    if (!gate.take()) return;
     const next = !partyRef.current.playing;
     const position = player.getCurrentTime() || 0;
     if (!next) liveEdgeHoldRef.current = false;
@@ -577,7 +584,7 @@ export default function PartyYouTubePlayer({
 
   const jumpToLive = () => {
     const player = playerRef.current;
-    if (!player) return;
+    if (!player || !canSteer) return;
     const edge = player.getDuration() || 0;
     if (edge <= 0) return;
     liveEdgeHoldRef.current = true;
@@ -590,6 +597,10 @@ export default function PartyYouTubePlayer({
   };
 
   const commitSeek = (value: number) => {
+    if (!canSteer) {
+      setScrub(null);
+      return;
+    }
     const length = playerRef.current?.getDuration() || duration;
     const toEdge = live && youtubeAtLiveEdge(value, length);
     const target = toEdge ? length : value;
@@ -663,12 +674,7 @@ export default function PartyYouTubePlayer({
       </div>
 
       <div className="flex shrink-0 items-center gap-3 border-t border-line bg-surface/95 px-3 py-2">
-        <PlayerButton
-          icon={party.playing ? 'pause' : 'play_arrow'}
-          label={party.playing ? 'Pausar para todos' : 'Tocar para todos'}
-          large
-          onClick={togglePlay}
-        />
+        <PartyPlayToggle playing={party.playing} cooldownLeft={gate.left} onToggle={togglePlay} />
         {live && !liveSynced && (
           <span className="w-16 shrink-0 text-center text-label tabular-nums text-on-surface-variant">{formatClock(shown)}</span>
         )}
@@ -684,7 +690,7 @@ export default function PartyYouTubePlayer({
           max={barMax}
           step={0.1}
           value={barValue}
-          disabled={!ready || !duration}
+          disabled={!ready || !duration || !canSteer}
           onChange={(event) => setScrub(Number(event.target.value))}
           onPointerUp={(event) => commitSeek(Number((event.target as HTMLInputElement).value))}
           onKeyUp={(event) => {
@@ -692,10 +698,12 @@ export default function PartyYouTubePlayer({
               commitSeek(Number((event.target as HTMLInputElement).value));
             }
           }}
-          className="min-w-0 flex-1 accent-primary"
+          className="min-w-0 flex-1 accent-primary disabled:cursor-default"
         />
         {live && (liveSynced ? (
           <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-live px-2 text-micro font-bold tracking-wide text-white">AO VIVO</span>
+        ) : !canSteer ? (
+          <span className="inline-flex h-5 shrink-0 items-center rounded-full border border-line px-2 text-micro font-bold tracking-wide text-on-surface-variant">AO VIVO</span>
         ) : (
           <button
             type="button"
@@ -705,7 +713,7 @@ export default function PartyYouTubePlayer({
             AO VIVO
           </button>
         ))}
-        {!live && availableRates.length > 1 && (
+        {!live && canSteer && availableRates.length > 1 && (
           <div className="relative shrink-0">
             <Button variant={speedOpen ? 'secondary' : 'ghost'} size="sm" onClick={() => setSpeedOpen((open) => !open)}>{playbackRate}x</Button>
             {speedOpen && (

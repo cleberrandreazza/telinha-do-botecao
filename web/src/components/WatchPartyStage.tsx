@@ -1,3 +1,4 @@
+import { canSteerParty } from '../lib/party/partySteer';
 import { useEffect, useRef, useState } from 'react';
 import { rememberContinueWatching } from '../lib/party/continueWatching';
 import { bindPartyCatalog, episodeItem, partyCatalog } from '../lib/party/partyCatalog';
@@ -208,6 +209,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 onLeave={leaveSession}
                 onEnd={actions.end}
                 canEnd={(party.createdById ?? party.hostId) === myPeerId}
+                canSteer={canSteerParty(party, myPeerId)}
               />
             ) : (
               <PartyPlayer
@@ -222,6 +224,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 onLeave={leaveSession}
                 onEnd={actions.end}
                 canEnd={(party.createdById ?? party.hostId) === myPeerId}
+                canSteer={canSteerParty(party, myPeerId)}
                 cinema={{
                   background: party.background || catalog?.shape?.background || catalog?.item.background,
                   logo: party.logo || catalog?.shape?.logo || catalog?.item.logo,

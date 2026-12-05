@@ -70,6 +70,8 @@ import {
   addPartyQueueItem,
   advancePartyQueue,
   applyControl,
+  canSteerParty,
+  viewerControl,
   clearPartyQueue,
   canManagePartyQueue,
   claimPartyCreators,
@@ -996,9 +998,13 @@ wss.on('connection', (ws) => {
         if (!room || !party) return;
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
-        const next = applyControl(party, msg, { byId: peer.id, byName: peer.nickname || 'Anônimo', now });
+        const steer = canSteerParty(party, peer);
+        const command = steer ? msg : viewerControl(party, msg, { lastToggleAt: peer.lastPartyToggleAt ?? -Infinity, now });
+        if (!command) return;
+        const next = applyControl(party, command, { byId: peer.id, byName: peer.nickname || 'Anônimo', now });
         if (!next) return;
         peer.lastPartyAt = now;
+        if (!steer) peer.lastPartyToggleAt = now;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
         break;
