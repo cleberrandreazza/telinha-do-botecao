@@ -478,7 +478,7 @@ export interface ArchivedDiagnosticRecord {
   id: string;
   recordedAt: number;
   reason: string;
-  report: DiagnosticReport;
+  report: unknown;
 }
 
 const ARCHIVE_DB = 'telinha-diagnostics';
@@ -509,7 +509,7 @@ function diagnosticRecordId(): string {
 
 /** Guarda relatórios fechados no armazenamento local do navegador/WebView. */
 export async function archiveDiagnosticReport(
-  report: DiagnosticReport,
+  report: unknown,
   reason: string,
 ): Promise<string | null> {
   let db: IDBDatabase | null = null;
