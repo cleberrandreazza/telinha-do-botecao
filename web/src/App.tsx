@@ -2992,7 +2992,8 @@ export default function App() {
         ? entry.report as Record<string, unknown>
         : {};
       const party = report.kind === 'watch-party-swarm';
-      const folder = party ? 'watch-party' : 'conexoes';
+      const native = report.kind === 'native-stream-checkpoint';
+      const folder = party ? 'watch-party' : native ? 'transmissao' : 'conexoes';
       const suffix = String(index + 1).padStart(3, '0');
       const filename = `${folder}/${suffix}-${entry.id.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
       files.push({ name: filename, content: JSON.stringify({
@@ -3005,7 +3006,7 @@ export default function App() {
         id: entry.id,
         recordedAt: entry.recordedAt,
         reason: entry.reason,
-        kind: party ? 'watch-party-swarm' : String(report.role ?? 'webrtc'),
+        kind: party ? 'watch-party-swarm' : native ? 'native-stream-checkpoint' : String(report.role ?? 'webrtc'),
       });
     });
 
@@ -3081,7 +3082,18 @@ export default function App() {
     // Só confirma a limpeza depois que o seletor nativo/gravador do navegador fechou com sucesso.
     let cleanupSucceeded = true;
     try {
-      await deleteArchivedDiagnosticReports(archived.map((item) => item.id));
+      // Não apaga um checkpoint que tenha sido atualizado enquanto o ZIP era escrito.
+      const latest = await readArchivedDiagnosticReports();
+      const latestById = new Map(latest.map((item) => [item.id, item]));
+      const unchangedIds = archived
+        .filter((snapshot) => {
+          const current = latestById.get(snapshot.id);
+          return !!current
+            && current.recordedAt === snapshot.recordedAt
+            && JSON.stringify(current.report) === JSON.stringify(snapshot.report);
+        })
+        .map((item) => item.id);
+      await deleteArchivedDiagnosticReports(unchangedIds);
     } catch (error) {
       cleanupSucceeded = false;
       console.warn('[diagnostics] ZIP salvo, mas não foi possível limpar a fila local.', error);
