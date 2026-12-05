@@ -284,8 +284,10 @@ export class PartySwarm {
       });
       const selected = pair as (RTCStats & { currentRoundTripTime?: number; localCandidateId?: string; remoteCandidateId?: string }) | undefined;
       if (!selected) return;
-      const local = stats.get(selected.localCandidateId ?? '') as (RTCIceCandidateStats & { protocol?: string }) | undefined;
-      const remote = stats.get(selected.remoteCandidateId ?? '') as (RTCIceCandidateStats & { protocol?: string }) | undefined;
+      // RTCIceCandidateStats não está no lib DOM desta versão do TypeScript: só os campos usados.
+      type CandidateStats = RTCStats & { candidateType?: string; protocol?: string };
+      const local = stats.get(selected.localCandidateId ?? '') as CandidateStats | undefined;
+      const remote = stats.get(selected.remoteCandidateId ?? '') as CandidateStats | undefined;
       link.network = {
         rttMs: typeof selected.currentRoundTripTime === 'number' ? selected.currentRoundTripTime * 1000 : null,
         localCandidateType: local?.candidateType ?? null,

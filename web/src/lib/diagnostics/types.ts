@@ -419,6 +419,9 @@ export interface DiagEvent {
 
 export interface DiagnosticsSnapshot {
   sessionId: string;
+  /** Transmissão e enlace compartilhados entre quem envia e quem recebe (correlação dos relatórios). */
+  transmissionId?: string | null;
+  linkId?: string | null;
   collectedFrom: number;
   streamConfig: StreamConfigSnapshot | null;
   adaptiveState: string | null;

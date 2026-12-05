@@ -70,13 +70,9 @@ export class PartyController {
 
   getSnapshot = (): PartySnapshot => this.snapshot;
 
-  /** Métricas P2P ativas da Watch Party para o pacote de diagnóstico. */
-  getActiveDiagnostics(): Record<string, unknown>[] {
-    return this.swarm.getActiveDiagnostics();
-  }
-
-  resetDiagnosticsAfterExport(): void {
-    this.swarm.resetDiagnosticsAfterExport();
+  /** Fecha as janelas P2P ativas da Watch Party em checkpoints antes de montar o ZIP de diagnóstico. */
+  checkpointDiagnosticsForExport(): Promise<void> {
+    return this.swarm.checkpointDiagnosticsForExport();
   }
 
   /** Relógio do servidor agora, em ms. */

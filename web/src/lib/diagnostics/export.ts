@@ -332,6 +332,8 @@ function sanitizeValue(value: unknown): unknown {
 
 export function buildReport(input: {
   sessionId: string;
+  /** Período de coleta (liga/desliga do diagnóstico); relatórios antigos vêm como 'legacy'. */
+  recordingSegmentId?: string | null;
   transmissionId?: string | null;
   linkId?: string | null;
   collectedFrom: number;
