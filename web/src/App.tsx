@@ -3031,32 +3031,22 @@ export default function App() {
       }
     }
 
+    // Fecha as janelas ativas em checkpoints persistidos e inicia novos segmentos
+    // antes de construir o ZIP. Se a pessoa cancelar ou o salvamento falhar, os
+    // checkpoints continuam na fila local e a coleta nova segue normalmente.
+    await Promise.all([
+      rtcRef.current?.checkpointActiveDiagnosticsForExport() ?? Promise.resolve(),
+      partyRef.current?.checkpointDiagnosticsForExport() ?? Promise.resolve(),
+    ]);
     await flushDiagnosticArchiveWrites();
     const archived = await readArchivedDiagnosticReports();
-    const activeRtc = rtcRef.current?.getActiveDiagnosticReports() ?? [];
-    const activeParty = partyRef.current?.getActiveDiagnostics() ?? [];
-    const activeCheckpointIds = new Set([
-      ...activeRtc.map((report) => `active:${report.sessionId}:${report.connectionId}:${report.recordingSegmentId}`),
-      ...activeParty.map((report) => `active-party:${String(report.linkId)}:${String(report.collectedFrom)}`),
-    ]);
-    const pendingArchived = archived.filter((item) => (
-      item.reason !== 'checkpoint' || !activeCheckpointIds.has(item.id)
-    ));
-    const entries: Array<{ id: string; recordedAt: number; reason: string; report: unknown }> = [
-      ...pendingArchived.map((item) => ({ id: item.id, recordedAt: item.recordedAt, reason: item.reason, report: item.report })),
-      ...activeRtc.map((report, index) => ({
-        id: `active-rtc-${index}-${report.connectionId}`,
-        recordedAt: generatedAt,
-        reason: 'conexao-ativa',
-        report,
-      })),
-      ...activeParty.map((report, index) => ({
-        id: `active-party-${index}-${String(report.linkId ?? index)}`,
-        recordedAt: generatedAt,
-        reason: 'watch-party-ativa',
-        report,
-      })),
-    ];
+    const entries: Array<{ id: string; recordedAt: number; reason: string; report: unknown }> =
+      archived.map((item) => ({
+        id: item.id,
+        recordedAt: item.recordedAt,
+        reason: item.reason,
+        report: item.report,
+      }));
 
     const files: { name: string; content: string }[] = [];
     const manifestRecords: { file: string; id: string; recordedAt: number; reason: string; kind: string }[] = [];
@@ -3180,8 +3170,6 @@ export default function App() {
       cleanupSucceeded = false;
       console.warn('[diagnostics] ZIP salvo, mas não foi possível limpar a fila local.', error);
     }
-    rtcRef.current?.resetActiveDiagnosticsAfterExport();
-    partyRef.current?.resetDiagnosticsAfterExport();
     return cleanupSucceeded ? 'saved' : 'cleanup-failed';
   }, []);
 
