@@ -8,6 +8,7 @@ import { formatMeasuredFps, pipelineFps } from './format.ts';
 import { selectNetwork } from './ice.ts';
 import { avgMsPerFrame, bitrateFromBytes, diffCounter, lossPercent, perSecond, rmsFromEnergy } from './math.ts';
 import { ConnectionMonitor, LIVE_WINDOW } from './monitor.ts';
+import { isDiagnosticsRecording, onDiagnosticsRecordingChange, resetDiagnosticsRecordingForTests, setDiagnosticsRecording } from './recording.ts';
 import { buildSample, emptyCounters } from './parse.ts';
 import { PlaybackMonitor, type PlaybackVideo, type VideoFrameMetadataLike } from './playback.ts';
 import type { InboundMetrics, MetricSample, OutboundMetrics, PlaybackSample, StatsReportLike } from './types.ts';
@@ -1217,4 +1218,18 @@ test('createDiagnosticsZip writes a valid ZIP directory for JSON entries', () =>
   const secondNameLength = u16(nextEntry + 28);
   equal(decoder.decode(zip.subarray(nextEntry + 46, nextEntry + 46 + secondNameLength)), 'conexoes/001-host.json');
   equal(u32(u32(nextEntry + 42)), 0x04034b50);
+});
+
+test('diagnostics collection preference toggles independently of the panel', () => {
+  resetDiagnosticsRecordingForTests();
+  equal(isDiagnosticsRecording(), true);
+  const changes: boolean[] = [];
+  const unsubscribe = onDiagnosticsRecordingChange((enabled) => changes.push(enabled));
+  setDiagnosticsRecording(false);
+  equal(isDiagnosticsRecording(), false);
+  setDiagnosticsRecording(true);
+  equal(isDiagnosticsRecording(), true);
+  deepEqual(changes, [false, true]);
+  unsubscribe();
+  resetDiagnosticsRecordingForTests();
 });
