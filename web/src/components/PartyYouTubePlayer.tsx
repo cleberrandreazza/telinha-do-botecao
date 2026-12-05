@@ -91,15 +91,6 @@ declare global {
 
 let apiPromise: Promise<YouTubeNamespace> | null = null;
 
-const YOUTUBE_END_BAND_S = 30;
-const YOUTUBE_END_FULL_S = 8;
-/** Título, nome do canal e “Assista no YouTube”. */
-const YOUTUBE_CHROME_TOP = 80;
-/** Relógio nativo, logo e marca do canal. */
-const YOUTUBE_CHROME_BOTTOM = 108;
-
-type EndShield = 'off' | 'band' | 'full';
-
 const VOLUME_KEY = 'botecao-party-volume';
 const CAPTION_SIZE_KEY = 'botecao-party-caption-size';
 const CAPTION_LANG_KEY = 'botecao-party-caption-lang';
@@ -138,23 +129,6 @@ function clipYouTubeFrame(frame: HTMLIFrameElement) {
   frame.style.height = '100%';
   frame.style.border = '0';
   frame.style.zIndex = '0';
-}
-
-function fittedVideoBox(width: number, height: number): { left: number; top: number; width: number; height: number } | null {
-  if (width < 8 || height < 8) return null;
-  const ratio = 16 / 9;
-  let boxWidth = width;
-  let boxHeight = boxWidth / ratio;
-  if (boxHeight > height) {
-    boxHeight = height;
-    boxWidth = boxHeight * ratio;
-  }
-  return {
-    left: (width - boxWidth) / 2,
-    top: (height - boxHeight) / 2,
-    width: boxWidth,
-    height: boxHeight,
-  };
 }
 
 function loadYouTubeApi(): Promise<YouTubeNamespace> {
@@ -241,8 +215,6 @@ export default function PartyYouTubePlayer({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [showingVideo, setShowingVideo] = useState(false);
   const [live, setLive] = useState(false);
-  const [endShield, setEndShield] = useState<EndShield>('off');
-  const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
   const [volume, setVolume] = useState(() => readStoredNumber(VOLUME_KEY, 1, 0, 1));
   const [muted, setMuted] = useState(false);
   const [captionSize, setCaptionSize] = useState(() => readStoredNumber(CAPTION_SIZE_KEY, 0, -1, 3));
@@ -524,15 +496,6 @@ export default function PartyYouTubePlayer({
       if (nextDuration > 0 && nextDuration !== duration) setDuration(nextDuration);
       setCurrent(nextCurrent);
       const broadcast = youtubeBroadcastIsLive(player.getVideoData?.());
-      const remaining = nextDuration > 0 ? nextDuration - nextCurrent : Infinity;
-      const shield: EndShield = broadcast
-        ? 'off'
-        : nextDuration > 1 && remaining <= YOUTUBE_END_FULL_S
-          ? 'full'
-          : nextDuration > YOUTUBE_END_FULL_S && remaining <= YOUTUBE_END_BAND_S
-            ? 'band'
-            : 'off';
-      setEndShield(shield);
       if (broadcast) {
         alignLive(player);
         return;
@@ -553,16 +516,6 @@ export default function PartyYouTubePlayer({
     }, 500);
     return () => window.clearInterval(timer);
   }, [alignLive, duration, ready, serverNow, onControl]);
-
-  useEffect(() => {
-    const node = frameRef.current;
-    if (!node) return;
-    const measure = () => setFrameSize({ width: node.clientWidth, height: node.clientHeight });
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     if (!ready || optionProbeStartedRef.current) return;
@@ -637,7 +590,6 @@ export default function PartyYouTubePlayer({
   const barValue = live && liveSynced ? barMax : Math.min(shown, barMax);
   const playbackRate = party.playbackRate ?? 1;
   const coverYouTube = !showingVideo;
-  const videoBox = fittedVideoBox(frameSize.width, frameSize.height);
   const effectiveMuted = muted || forceMuted;
 
   return (
@@ -680,40 +632,8 @@ export default function PartyYouTubePlayer({
             <span className="text-body font-semibold">Toque para entrar na sincronia</span>
           </button>
         )}
-        {!coverYouTube && !error && videoBox && endShield !== 'full' && (
-          <>
-            <div
-              className="pointer-events-none absolute z-20 bg-black"
-              style={{ left: videoBox.left, top: videoBox.top, width: videoBox.width, height: YOUTUBE_CHROME_TOP }}
-            />
-            <div
-              className="pointer-events-none absolute z-20 bg-black"
-              style={{
-                left: videoBox.left,
-                top: videoBox.top + videoBox.height - YOUTUBE_CHROME_BOTTOM,
-                width: videoBox.width,
-                height: YOUTUBE_CHROME_BOTTOM,
-              }}
-            />
-          </>
-        )}
-        {endShield === 'band' && !coverYouTube && !error && videoBox && (
-          <div
-            className="pointer-events-none absolute z-20 bg-black"
-            style={{
-              left: videoBox.left,
-              top: videoBox.top + videoBox.height * 0.45,
-              width: videoBox.width,
-              height: videoBox.height * 0.55,
-            }}
-          />
-        )}
-        {endShield === 'full' && !coverYouTube && !error && videoBox && (
-          <div
-            className="pointer-events-none absolute z-20 bg-black"
-            style={{ left: videoBox.left, top: videoBox.top, width: videoBox.width, height: videoBox.height }}
-          />
-        )}
+        {/* Sem retângulos pretos por cima do vídeo: eram posicionados pela imagem, não pelas bordas do
+            iframe onde fica a interface do YouTube, então cobriam a cena e deixavam título e logo à mostra. */}
         {error && (
           <>
             <div className="absolute inset-0 z-10 bg-black" />

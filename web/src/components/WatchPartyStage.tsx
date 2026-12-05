@@ -193,8 +193,9 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
       // Sem fade no YouTube: o iframe mede a própria visibilidade e, com opacidade animada por cima,
       // pode se achar coberto e mostrar a interface dele (título, "Mais vídeos").
       <div className={`relative h-full w-full ${party.source.kind === 'youtube' ? '' : 'animate-fade-in'}`}>
-        <div className="h-full w-full overflow-y-auto">
-        <div className="flex h-full min-h-full w-full flex-col bg-background">
+        {/* Sem contêiner com rolagem em volta do player: no WebView2 o vídeo dentro de área rolável
+            era pintado pela metade (faixas pretas cortando a cena). */}
+        <div className="flex h-full w-full flex-col bg-background">
           <div className="relative min-h-0 flex-1">
             {party.source.kind === 'youtube' ? (
               <PartyYouTubePlayer
@@ -263,8 +264,6 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
               setQueueBrowseOpen(true);
             }}
           />
-        </div>
-        <div className="h-24 shrink-0" aria-hidden />
         </div>
         {queueBrowseOpen && (
           <div
