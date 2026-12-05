@@ -71,6 +71,7 @@ import {
   createDiagnosticsZip,
   deleteArchivedDiagnosticReports,
   readArchivedDiagnosticReports,
+  sanitize,
   type NativeStreamReport,
 } from './lib/diagnostics/export';
 import type { StreamResolution } from './components/ResolutionControl';
@@ -2944,7 +2945,7 @@ export default function App() {
 
     let nativeStream: NativeStreamReport | null = null;
     let nativePipelineError: string | null = null;
-    if (isTauriDesktop()) {
+    if (isTauriDesktop() && isDiagnosticsRecording()) {
       try {
         nativeStream = await invoke<NativeStreamReport | null>('native_stream_stats');
       } catch {
@@ -2959,7 +2960,7 @@ export default function App() {
     if (nativeStream || nativePipelineError) {
       files.push({
         name: 'transmissao/pipeline-nativa.json',
-        content: JSON.stringify({ nativeStream, nativePipelineError }, null, 2),
+        content: JSON.stringify({ nativeStream: sanitize(nativeStream), nativePipelineError: sanitize(nativePipelineError) }, null, 2),
       });
     }
 
@@ -3036,14 +3037,16 @@ export default function App() {
     }
 
     // Só confirma a limpeza depois que o seletor nativo/gravador do navegador fechou com sucesso.
+    let cleanupSucceeded = true;
     try {
       await deleteArchivedDiagnosticReports(archived.map((item) => item.id));
     } catch (error) {
+      cleanupSucceeded = false;
       console.warn('[diagnostics] ZIP salvo, mas não foi possível limpar a fila local.', error);
     }
     rtcRef.current?.resetActiveDiagnosticsAfterExport();
     partyRef.current?.resetDiagnosticsAfterExport();
-    return 'saved';
+    return cleanupSucceeded ? 'saved' : 'cleanup-failed';
   }, []);
 
   const exportSenderDiagnostics = useCallback(() => {
