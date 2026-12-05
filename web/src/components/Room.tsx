@@ -759,7 +759,7 @@ export default function Room({
           <div className="relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden">
             <div ref={stageScreenRef} className="absolute inset-0">
             {stageView === 'home' ? (
-              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 lg:bottom-0">
                 <StageHome
                   liveCount={publicLives.length}
                   parties={visibleParties}
@@ -769,7 +769,7 @@ export default function Room({
                 />
               </div>
             ) : party && stageView === 'party' ? (
-              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 lg:bottom-0">
                 <WatchPartyStage
                   snapshot={{ ...party.snapshot, parties: visibleParties }}
                   actions={party.actions}
@@ -780,7 +780,7 @@ export default function Room({
                 />
               </div>
             ) : stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length > 0 ? (
-              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0">
+              <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 lg:bottom-0">
                 <LiveLobby lives={publicLives} onWatch={handleWatch} onBack={() => setStageView('home')} />
               </div>
             ) : showSoloPreview && previewPeer ? (

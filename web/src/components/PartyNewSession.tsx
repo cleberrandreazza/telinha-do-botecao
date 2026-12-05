@@ -32,12 +32,13 @@ interface PartyNewSessionProps {
 const ACCEPT = 'video/*,.mkv,.mp4,.webm,.mov,.m4v';
 /** Títulos por fileira na lista. O catálogo inteiro abre no botão da fileira. */
 const RAIL_LIMIT = 30;
-/** Fileira e item fora da tela não são desenhados (o navegador reserva só o espaço). */
 /** Profundidade de cada tela: ir mais fundo entra pela direita, voltar entra pela esquerda. */
 const SCREEN_DEPTH = { home: 0, catalog: 1, category: 2, search: 2 } as const;
 
+// content-visibility recorta o que sai da caixa (contém a pintura): a seção ocupa a largura toda,
+// com o mesmo recuo por dentro, para a faixa de ponta a ponta e as setas não serem cortadas.
+// Os pôsteres da grade ficam sem isso: o pôster sobe no hover e a sombra seria recortada.
 const OFFSCREEN_SECTION = { contentVisibility: 'auto', containIntrinsicSize: 'auto 300px' } as const;
-const OFFSCREEN_TILE = { contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' } as const;
 
 export function Poster({ item, className = '' }: { item: PluginItem; className?: string }) {
   const [broken, setBroken] = useState(false);
@@ -535,7 +536,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
         />
       )}
       {screen === 'catalog' && !featured && catalogBoot && (trendingMovies || trendingSeries) && (
-        <div aria-hidden className="relative -mx-6 mt-4 aspect-[2.2/1] max-h-[460px] min-h-64 shrink-0 animate-pulse bg-surface-container md:-mx-10" />
+        <div aria-hidden className="relative -mx-6 mt-4 aspect-video max-h-[72vh] min-h-72 shrink-0 animate-pulse bg-surface-container md:-mx-10" />
       )}
       {screen === 'catalog' && continueItems.length > 0 && (
         <section className="mt-6">
@@ -569,7 +570,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
         const row = rows[catalog.key];
         const railItems = homeRailItems(catalog, row?.items ?? []);
         return (
-          <section key={catalog.key} className="mt-6" style={OFFSCREEN_SECTION}>
+          <section key={catalog.key} className="-mx-6 mt-6 px-6 md:-mx-10 md:px-10" style={OFFSCREEN_SECTION}>
             <div className="flex items-center gap-3">
               <h2 className="min-w-0 flex-1 truncate text-callout font-semibold text-on-surface">
                 {query ? `Resultados em ${catalog.title}` : catalog.title}
@@ -643,8 +644,8 @@ function PosterRail({ label, count, children }: { label: string; count: number; 
   // A faixa vai de ponta a ponta da tela (sem cortar pôster na margem) e tem folga em cima e
   // embaixo para o pôster subir no hover sem ser recortado pela rolagem.
   return (
-    <div className="relative -mx-6 mt-1 md:-mx-10">
-      <ul ref={scroller} className="flex scroll-px-6 gap-3 overflow-x-auto scroll-smooth px-6 pb-3 pt-3 md:scroll-px-10 md:px-10 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="relative -mx-6 -mb-4 mt-1 md:-mx-10">
+      <ul ref={scroller} className="flex scroll-px-6 gap-3 overflow-x-auto scroll-smooth px-6 pb-7 pt-3 md:scroll-px-10 md:px-10 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {children}
       </ul>
       <div aria-hidden className={`${fade} left-0 bg-gradient-to-r from-background to-transparent ${edges.left ? 'opacity-100' : 'opacity-0'}`} />
@@ -732,11 +733,17 @@ const HERO_SLIDE_MS = 8000;
  */
 function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[]; index: number; onPick: (index: number) => void; onOpen: () => void }) {
   const [paused, setPaused] = useState(false);
+  // O slide que está saindo continua o movimento durante o fade; sem isso ele "pula" de volta.
+  const shownIndex = useRef(index);
+  const leavingIndex = useRef<number | null>(null);
+  if (shownIndex.current !== index) {
+    leavingIndex.current = shownIndex.current;
+    shownIndex.current = index;
+  }
   const item = items[index];
   const count = items.length;
   if (!item) return null;
   const go = (delta: number) => onPick((index + delta + count) % count);
-  const arrow = 'grid h-8 w-8 place-items-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-colors duration-200 hover:bg-black/80';
   return (
     <section
       aria-roledescription="carrossel"
@@ -747,11 +754,12 @@ function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[
       onBlurCapture={() => setPaused(false)}
       className="group/hero relative -mx-6 mt-4 shrink-0 animate-fade-in overflow-hidden md:-mx-10"
     >
-      <div className="relative aspect-[2.2/1] max-h-[460px] min-h-64 w-full bg-surface-container">
+      <div className="relative aspect-video max-h-[72vh] min-h-72 w-full bg-surface-container">
         {items.map((entry, slide) => {
           const image = entry.background || entry.poster;
           if (!image) return null;
           const active = slide === index;
+          const moving = active || slide === leavingIndex.current;
           return (
             <img
               key={entry.id}
@@ -760,8 +768,8 @@ function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[
               aria-hidden
               decoding="async"
               referrerPolicy="no-referrer"
-              className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-700 ease-out will-change-transform ${active ? 'opacity-100' : 'opacity-0'}`}
-              style={active ? { animation: `hero-settle ${HERO_SLIDE_MS + 1000}ms ease-out both` } : undefined}
+              className={`absolute inset-0 h-full w-full object-cover object-[center_22%] transition-opacity duration-700 ease-out will-change-transform ${active ? 'opacity-100' : 'opacity-0'}`}
+              style={moving ? { animation: `${slide % 2 ? 'hero-drift-left' : 'hero-drift-right'} ${HERO_SLIDE_MS + 1500}ms linear both` } : undefined}
             />
           );
         })}
@@ -783,11 +791,7 @@ function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[
         </div>
         {count > 1 && (
           <>
-            {/* Setas junto dos pontos: no meio do slide elas cobriam o texto do destaque. */}
             <div className="absolute bottom-4 right-6 z-10 flex items-center gap-1.5 md:right-10">
-              <button type="button" aria-label="Destaque anterior" onClick={() => go(-1)} className={`${arrow} mr-1`}>
-                <Icon name="chevron_left" size={18} />
-              </button>
               {items.map((entry, dot) => (
                 <button
                   key={entry.id}
@@ -808,9 +812,6 @@ function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[
                   )}
                 </button>
               ))}
-              <button type="button" aria-label="Próximo destaque" onClick={() => go(1)} className={`${arrow} ml-1`}>
-                <Icon name="chevron_right" size={18} />
-              </button>
             </div>
           </>
         )}
@@ -860,7 +861,7 @@ function CategoryGrid({ catalog, row, onOpenItem, onMore }: {
       )}
       <ul className="mt-5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-3 gap-y-5">
         {row?.items.map((item, index) => (
-          <PosterTile key={`${catalog.key}:${item.id}`} item={item} index={index} style={OFFSCREEN_TILE} onOpen={() => onOpenItem(catalog.plugin, item)} />
+          <PosterTile key={`${catalog.key}:${item.id}`} item={item} index={index} onOpen={() => onOpenItem(catalog.plugin, item)} />
         ))}
         {(row?.loading || loadingMore) && <PosterSkeletons count={loadingMore ? 6 : 18} />}
       </ul>
