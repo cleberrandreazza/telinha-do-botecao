@@ -3027,9 +3027,17 @@ export default function App() {
       }
     }
     if (nativeStream || nativePipelineError) {
+      const nativeFile = 'transmissao/pipeline-nativa.json';
       files.push({
-        name: 'transmissao/pipeline-nativa.json',
+        name: nativeFile,
         content: JSON.stringify({ nativeStream: sanitize(nativeStream), nativePipelineError: sanitize(nativePipelineError) }, null, 2),
+      });
+      manifestRecords.push({
+        file: nativeFile,
+        id: `native-pipeline-${generatedAt}`,
+        recordedAt: generatedAt,
+        reason: 'snapshot-da-exportacao',
+        kind: 'native-stream-pipeline',
       });
     }
 
