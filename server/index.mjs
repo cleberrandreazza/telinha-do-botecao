@@ -994,6 +994,8 @@ wss.on('connection', (ws) => {
         const relay = { type: msg.type, from: msg.purpose === 'party-swarm' ? peer.id : relaySpeaker(peer) };
         if (msg.sdp) relay.sdp = msg.sdp;
         if (msg.candidate) relay.candidate = msg.candidate;
+        const linkId = typeof msg.linkId === 'string' ? msg.linkId.slice(0, 128) : '';
+        if (linkId) relay.linkId = linkId;
         // Papel da conexão: 'sender' ou 'receiver' valem; qualquer outro valor
         // é descartado e o cliente cai no fallback (aplicar em todas as
         // conexões daquele peer, sem derrubar nenhuma).
