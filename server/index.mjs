@@ -65,6 +65,7 @@ import { addBan, banRemainingMs, formatBanWait, partyBans, sanitizeKickMinutes }
 import { encoderFor, readEncoder, relaySpeaker, signalDestination, visibleHost } from './native-host.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
+import { createDiscordOAuthHandler } from './discord-oauth.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
 import {
   PARTY_MIN_CONTROL_GAP_MS,
@@ -507,9 +508,11 @@ function removeFromRoom(peer, { kicked = false } = {}) {
 }
 
 // ── HTTP server ─────────────────────────────────────────
+const handleDiscordOAuth = createDiscordOAuthHandler();
 const httpServer = createServer(async (req, res) => {
   // health check
   const requestPath = (req.url || '').split('?')[0];
+  if (await handleDiscordOAuth(req, res, requestPath)) return;
   if (requestPath === '/api/link-preview') {
     await handleLinkPreviewRequest(req, res);
     return;
