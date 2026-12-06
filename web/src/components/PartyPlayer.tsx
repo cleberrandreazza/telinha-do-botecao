@@ -1,5 +1,5 @@
 import Hls from 'hls.js';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { expectedPosition, formatClock, planBufferedPlayback, spansFromBuffered } from '../lib/party/partyClock';
 import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, type FileAudioTrack } from '../lib/party/audioTracks';
 import { partyLocalAudioFlags, partyLocalSubtitle } from '../lib/party/partyLocal';
@@ -23,7 +23,7 @@ import {
 } from '../lib/party/playbackSource';
 import Button from './ui/Button';
 import Select from './ui/Select';
-import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
+import { EndSessionControl, LeaveSessionButton, SessionTopActions } from './PartySessionExit';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import PartyPlayToggle from './PartyPlayToggle';
@@ -71,6 +71,8 @@ interface PartyPlayerProps {
   canEnd?: boolean;
   /** Quem conduz o vídeo: avança, volta e muda a velocidade. Os demais só pausam/tocam, com intervalo. */
   canSteer?: boolean;
+  /** Botões extras do canto superior direito (Convidar). */
+  topActions?: ReactNode;
   /** Arte do addon enquanto o torrent abre e quando o vídeo está pausado. */
   cinema?: { background?: string; logo?: string; description?: string };
   /** Texto sob o logo enquanto o arquivo ainda não tem endereço local. */
@@ -94,6 +96,7 @@ export default function PartyPlayer({
   onEnd,
   canEnd = false,
   canSteer = true,
+  topActions,
   cinema,
   openingLabel = null,
   onOpenEpisodes,
@@ -741,7 +744,12 @@ export default function PartyPlayer({
 
         </div>
 
-        {canEnd && (showChrome || confirmEnd) && <EndSessionControl onEnd={onEnd} onOpenChange={setConfirmEnd} />}
+        {(canEnd || topActions) && (showChrome || confirmEnd) && (
+          <SessionTopActions>
+            {topActions}
+            {canEnd && <EndSessionControl onEnd={onEnd} onOpenChange={setConfirmEnd} />}
+          </SessionTopActions>
+        )}
 
         {audioOpen && shownAudio.length > 0 && (
           <div className="absolute inset-0 z-30 flex items-end justify-center p-3" onClick={() => setAudioOpen(false)}>

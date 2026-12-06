@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import Button from './ui/Button';
 
 /** Sair: vale para qualquer pessoa e só tira você da sessão. Fica na barra de controles. */
@@ -14,6 +14,11 @@ export function LeaveSessionButton({ onLeave }: { onLeave: () => void }) {
  * Encerrar: só quem criou a sessão vê. Fica no canto de cima, longe do Sair,
  * e pede confirmação porque derruba a sessão de todo mundo.
  */
+/** Canto superior direito do player: Convidar e, para quem criou, Encerrar para todos. */
+export function SessionTopActions({ children }: { children: ReactNode }) {
+  return <div className="pointer-events-auto absolute right-4 top-4 z-40 flex items-start gap-2">{children}</div>;
+}
+
 export function EndSessionControl({ onEnd, onOpenChange }: { onEnd: () => void; onOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = useState(false);
   const toggle = (next: boolean) => {
@@ -21,7 +26,7 @@ export function EndSessionControl({ onEnd, onOpenChange }: { onEnd: () => void; 
     onOpenChange?.(next);
   };
   return (
-    <div className="pointer-events-auto absolute right-4 top-4 z-40">
+    <div className="relative">
       <Button variant="danger" size="sm" icon="stop_circle" aria-expanded={open} onClick={() => toggle(!open)}>
         Encerrar para todos
       </Button>

@@ -195,6 +195,8 @@ Os valores abaixo vêm de `web/tailwind.config.js`; os tons legacy continuam pre
 | 2026-12-05 | Live aberta tem voltar no canto ("Palco / Lives", some com os controles, escondido em tela cheia); fora da tela da live ela segue num mini player 16:9 no canto inferior direito, por cima do Palco, das Lives e da watch party: clique volta à tela cheia, X fecha todas | Pedido do usuário: vendo uma live não dava para ver as outras lives nem as sessões |
 | 2026-12-05 | Várias lives abertas: grade quase quadrada (2 → lado a lado, 3–4 → 2×2, 5–9 → 3×3) no palco e no mini; o mini mostra "alex e mais 2" | Pedido do usuário: aceitar mais de 2 lives |
 | 2026-12-05 | Entrar numa sessão nova da watch party fecha as lives abertas; voltar para a sessão em que já estava não fecha | Pedido do usuário |
+| 2026-12-05 | Sessão começou (primeira pessoa entrou, como no "Iniciar agora"): toda a sala recebe o cartão "Fulano começou… Quer entrar?", com ou sem canal de voz; sessão "Só o canal" segue avisando só o canal | Pedido do usuário: sem criar canal ninguém era avisado |
+| 2026-12-05 | Botão Convidar no topo do player, para todos que estão na sessão: janela com abas Canal de voz (um canal, com quantas pessoas de fora) e Pessoas (caixas com nome e canal); resultado em aviso de 4 s; servidor limita a um convite a cada 5 s | Pedido do usuário |
 ### Open questions
 - Nenhuma no momento. Próximas telas do escopo: Chat + participantes (detalhes), Home, Configurações/stats/seletor de fonte.
 

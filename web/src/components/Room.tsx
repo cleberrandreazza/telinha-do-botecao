@@ -330,8 +330,33 @@ export default function Room({
       partyId: linkedPartyId,
       art: sessionArt(linkedParty, 'card'),
       blocked: partyBlockedHere(linkedParty.source, isTauriDesktop()),
+      message: 'Quer se juntar a esta sessão?',
+      channelId: null as string | null,
+      received: false,
     }
     : null;
+  // Convite que chegou pelo servidor: a sessão começou ou alguém chamou de propósito.
+  const receivedInvite = party?.snapshot.invite ?? null;
+  const receivedParty = receivedInvite
+    ? party?.snapshot.parties.find((item) => item.partyId === receivedInvite.partyId) ?? null
+    : null;
+  const alreadyInReceivedParty = Boolean(
+    receivedInvite && party?.snapshot.joined && party.snapshot.party?.partyId === receivedInvite.partyId,
+  );
+  const inviteCard = partyInvite ?? (receivedInvite && receivedParty && !alreadyInReceivedParty
+    ? {
+      key: `invite:${receivedInvite.partyId}:${receivedInvite.at}`,
+      title: partyEventTitle(receivedParty),
+      partyId: receivedInvite.partyId,
+      art: sessionArt(receivedParty, 'card'),
+      blocked: partyBlockedHere(receivedParty.source, isTauriDesktop()),
+      message: receivedInvite.auto
+        ? `${receivedInvite.byName} começou esta sessão. Quer entrar?`
+        : `${receivedInvite.byName} chamou você para esta sessão.`,
+      channelId: receivedInvite.channelId ?? null,
+      received: true,
+    }
+    : null);
   useEffect(() => {
     if (dismissedInviteKey && dismissedInviteKey !== partyInviteKey) setDismissedInviteKey(null);
   }, [dismissedInviteKey, partyInviteKey]);
@@ -850,6 +875,8 @@ export default function Room({
                   forceMuted={appAudioMuted}
                   onBack={() => setStageView('home')}
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
+                  roomPeers={peers}
+                  voiceChannels={voiceChannels}
                 />
               </div>
             ) : stageScreen === 'lobby' ? (
@@ -998,25 +1025,34 @@ export default function Room({
             />
           )}
 
-          {partyInvite && (
-            <div key={partyInvite.key} className="absolute right-4 top-4 z-30 w-[min(92%,26rem)]">
+          {inviteCard && (
+            <div key={inviteCard.key} className="absolute right-4 top-4 z-30 w-[min(92%,26rem)]">
               <InviteNotice
                 icon="theaters"
-                media={partyInvite.art.length ? <PartyThumb sources={partyInvite.art} className="absolute inset-0 h-full w-full object-cover" /> : undefined}
-                title={partyInvite.title}
-                message={partyInvite.blocked ? DESKTOP_ONLY_PARTY_MESSAGE : 'Quer se juntar a esta sessão?'}
-                actionLabel={partyInvite.blocked ? 'Baixar o app' : 'Entrar'}
+                media={inviteCard.art.length ? <PartyThumb sources={inviteCard.art} className="absolute inset-0 h-full w-full object-cover" /> : undefined}
+                title={inviteCard.title}
+                message={inviteCard.blocked ? DESKTOP_ONLY_PARTY_MESSAGE : inviteCard.message}
+                actionLabel={inviteCard.blocked ? 'Baixar o app' : 'Entrar'}
                 onAction={() => {
-                  if (partyInvite.blocked) {
+                  const close = () => {
+                    if (inviteCard.received) party?.actions.dismissInvite();
+                    else setDismissedInviteKey(inviteCard.key);
+                  };
+                  if (inviteCard.blocked) {
                     window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener');
-                    setDismissedInviteKey(partyInvite.key);
+                    close();
                     return;
                   }
-                  if (partyInvite.partyId) party?.actions.join(partyInvite.partyId);
+                  // Sessão só do canal: entra no canal antes, senão o servidor recusa a entrada.
+                  if (inviteCard.channelId && inviteCard.channelId !== myVoiceChannelId) onJoinVoiceChannel?.(inviteCard.channelId);
+                  if (inviteCard.partyId) party?.actions.join(inviteCard.partyId);
                   setStageView('party');
-                  setDismissedInviteKey(partyInvite.key);
+                  close();
                 }}
-                onDismiss={() => setDismissedInviteKey(partyInvite.key)}
+                onDismiss={() => {
+                  if (inviteCard.received) party?.actions.dismissInvite();
+                  else setDismissedInviteKey(inviteCard.key);
+                }}
                 timeoutMs={20_000}
               />
             </div>

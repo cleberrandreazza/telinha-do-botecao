@@ -633,6 +633,14 @@ export default function App() {
     playQueueItem: (itemId) => partyRef.current?.playQueueItem(itemId),
     queueEnded: (expectedSeq, position) => partyRef.current?.queueEnded(expectedSeq, position),
     clearQueueError: () => partyRef.current?.clearQueueError(),
+    invite: (target) => partyRef.current?.invite(target),
+    dismissInvite: () => {
+      if (isMockMode()) {
+        setPartySnapshot((current) => ({ ...current, invite: null }));
+        return;
+      }
+      partyRef.current?.dismissInvite();
+    },
     dismissError: () => partyRef.current?.dismissError(),
     serverNow: () => partyRef.current?.serverNow() ?? Date.now(),
     };

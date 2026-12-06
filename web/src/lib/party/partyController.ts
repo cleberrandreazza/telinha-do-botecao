@@ -342,6 +342,18 @@ export class PartyController {
     this.update({ queueError: null });
   }
 
+  /** Convida um canal de voz inteiro ou pessoas escolhidas para a sessão em que estou. */
+  invite(target: { channelId: string } | { peerIds: string[] }): void {
+    const party = this.snapshot.party;
+    if (!party || !this.snapshot.joined) return;
+    this.signal.send({ type: 'party-invite', partyId: party.partyId, ...target });
+  }
+
+  /** Fecha o cartão de convite recebido. */
+  dismissInvite(): void {
+    if (this.snapshot.invite) this.update({ invite: null });
+  }
+
   nextQueue(position = 0): void {
     const party = this.snapshot.party;
     if (!party) return;
@@ -524,6 +536,23 @@ export class PartyController {
   // ── Servidor ───────────────────────────────────────────
 
   private onSignal(msg: ServerMessage) {
+    if (msg.type === 'party-invite') {
+      // Já estou nessa sessão: o convite não serve para nada.
+      if (this.snapshot.joined && this.currentId === msg.partyId) return;
+      this.update({
+        invite: { partyId: msg.partyId, byName: msg.byName, auto: msg.auto, channelId: msg.channelId, at: Date.now() },
+      });
+      return;
+    }
+    if (msg.type === 'party-invite-sent') {
+      this.update({ inviteResult: { partyId: msg.partyId, count: msg.count, at: Date.now() } });
+      return;
+    }
+    if (msg.type === 'error' && msg.code === 'party-invite') {
+      const partyId = this.snapshot.party?.partyId ?? '';
+      this.update({ inviteResult: { partyId, count: null, message: msg.message, at: Date.now() } });
+      return;
+    }
     if (msg.type === 'party-kicked') {
       if (this.currentId !== msg.partyId) return;
       this.resetLocal();

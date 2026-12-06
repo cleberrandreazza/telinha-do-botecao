@@ -144,6 +144,8 @@ export type ClientMessage =
   | { type: 'party-leave'; partyId: string }
   | { type: 'party-end'; partyId: string }
   | { type: 'party-kick'; partyId: string; peerId: string; minutes: number }
+  /** Convite manual: um canal de voz inteiro ou pessoas escolhidas. */
+  | { type: 'party-invite'; partyId: string; channelId?: string; peerIds?: string[] }
   | { type: 'room-kick'; peerId: string; minutes: number }
   | { type: 'party-queue-add'; partyId: string; source: PartySource; position?: 'next' | 'end' }
   | { type: 'party-queue-remove'; partyId: string; itemId: string }
@@ -163,6 +165,9 @@ export type ServerMessage =
   | { type: 'left-room' }
   | { type: 'room-kicked'; minutes: number; by?: string }
   | { type: 'party-kicked'; partyId: string; minutes: number; by?: string }
+  /** Convite para uma sessão. `auto`: a sessão acabou de começar. `channelId`: sessão só do canal. */
+  | { type: 'party-invite'; partyId: string; byName: string; auto: boolean; channelId?: string }
+  | { type: 'party-invite-sent'; partyId: string; count: number }
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }

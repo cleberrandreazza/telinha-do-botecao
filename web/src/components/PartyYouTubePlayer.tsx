@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { expectedPosition, formatClock, SEEK_THRESHOLD_S } from '../lib/party/partyClock';
 import type { PartyState } from '../lib/party/partyTypes';
 import {
@@ -24,7 +24,7 @@ import {
 } from '../lib/party/youtubeControls';
 import Button from './ui/Button';
 import Select from './ui/Select';
-import { EndSessionControl, LeaveSessionButton } from './PartySessionExit';
+import { EndSessionControl, LeaveSessionButton, SessionTopActions } from './PartySessionExit';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import PartyPlayToggle from './PartyPlayToggle';
@@ -191,6 +191,8 @@ interface PartyYouTubePlayerProps {
   canEnd?: boolean;
   /** Quem conduz o vídeo: avança, volta, velocidade e "ao vivo". Os demais só pausam/tocam, com intervalo. */
   canSteer?: boolean;
+  /** Botões extras do canto superior direito (Convidar). */
+  topActions?: ReactNode;
 }
 
 /** Adaptador do IFrame Player API. O vídeo é carregado diretamente pelo YouTube em cada cliente. */
@@ -204,6 +206,7 @@ export default function PartyYouTubePlayer({
   onEnd,
   canEnd = false,
   canSteer = true,
+  topActions,
 }: PartyYouTubePlayerProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -625,7 +628,12 @@ export default function PartyYouTubePlayer({
     <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
       <div ref={frameRef} className="relative min-h-0 flex-1">
         <div ref={mountRef} className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-black" />
-        {canEnd && <EndSessionControl onEnd={onEnd} onOpenChange={setConfirmEnd} />}
+        {(canEnd || topActions) && (
+          <SessionTopActions>
+            {topActions}
+            {canEnd && <EndSessionControl onEnd={onEnd} onOpenChange={setConfirmEnd} />}
+          </SessionTopActions>
+        )}
         {!coverYouTube && !error && (
           <button
             type="button"

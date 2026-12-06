@@ -247,6 +247,44 @@ export function canSteerParty(party, peer) {
   return !creatorHere && party.hostId === peer.id;
 }
 
+/** Intervalo mínimo entre convites manuais do mesmo peer (contra spam). */
+export const PARTY_INVITE_GAP_MS = 5000;
+/** Teto de pessoas por convite. */
+export const PARTY_INVITE_MAX_TARGETS = 64;
+
+/**
+ * Quem recebe o convite de uma sessão: gente da sala que ainda não está nela, sem quem convida
+ * nem o encoder nativo. `channelId` restringe a um canal de voz; `peerIds`, a pessoas escolhidas;
+ * sem os dois, a sala toda (o aviso de que a sessão começou).
+ */
+export function partyInviteTargets(party, peers, { senderId = null, channelId = null, peerIds = null } = {}) {
+  if (!party) return [];
+  const inside = new Set(party.participants || []);
+  const wanted = Array.isArray(peerIds) ? new Set(peerIds.filter((id) => typeof id === 'string')) : null;
+  const targets = [];
+  for (const peer of peers) {
+    if (!peer?.id || peer.id === senderId || peer.encoder || inside.has(peer.id)) continue;
+    if (channelId && (peer.voiceChannelId || null) !== channelId) continue;
+    if (wanted && !wanted.has(peer.id)) continue;
+    targets.push(peer.id);
+    if (targets.length >= PARTY_INVITE_MAX_TARGETS) break;
+  }
+  return targets;
+}
+
+/** Quem está na sessão convida; quem a conduz também, mesmo de fora. */
+export function canInviteToParty(party, peer) {
+  if (!party || !peer) return false;
+  return (party.participants || []).includes(peer.id) || canSteerParty(party, peer);
+}
+
+/** A sessão começa quando a primeira pessoa entra: é a hora de avisar a sala (uma vez por sessão). */
+export function partyJoinAnnounces(partyBefore, joining) {
+  if (!partyBefore || !joining) return false;
+  if (partyBefore.audience === 'channel') return false;
+  return (partyBefore.participants || []).length === 0;
+}
+
 /** Quem abriu o evento. O clientId segura isso quando a pessoa sai e volta com outro id. */
 export function peerOwnsParty(party, peer) {
   if (!party || !peer) return false;

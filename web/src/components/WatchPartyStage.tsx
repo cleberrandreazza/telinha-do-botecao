@@ -18,6 +18,10 @@ import PartyQueuePanel from './PartyQueuePanel';
 import PartySessions from './PartySessions';
 import PartySessionSetup, { type PendingSessionStart } from './PartySessionSetup';
 import { formatWarning } from '../lib/party/partyFormats';
+import { inviteResultLabel } from '../lib/party/partyInvite';
+import type { PeerInfo, VoiceChannelInfo } from '../lib/types';
+import PartyInviteDialog from './PartyInviteDialog';
+import Icon from './ui/Icon';
 
 export interface WatchPartyActions {
   startFile: (file: File, options?: PartyStartOptions) => void;
@@ -37,6 +41,9 @@ export interface WatchPartyActions {
   playQueueItem: (itemId: string) => void;
   queueEnded: (expectedSeq: number, position: number) => void;
   clearQueueError: () => void;
+  /** Convida um canal de voz inteiro ou pessoas escolhidas para a sessão em que estou. */
+  invite: (target: { channelId: string } | { peerIds: string[] }) => void;
+  dismissInvite: () => void;
   dismissError: () => void;
   serverNow: () => number;
 }
@@ -50,6 +57,9 @@ interface WatchPartyStageProps {
   onBack: () => void;
   /** Abre Configurações > Watch party. */
   onOpenSettings?: () => void;
+  /** Gente e canais de voz da sala, para o Convidar. */
+  roomPeers?: readonly PeerInfo[];
+  voiceChannels?: readonly VoiceChannelInfo[];
 }
 
 type View = { name: 'list' } | { name: 'new' } | { name: 'detail'; plugin: PartyPlugin; item: PluginItem };
@@ -71,8 +81,22 @@ function ProgressBar({ value }: { value: number }) {
 }
 
 /** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
-export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings }: WatchPartyStageProps) {
+export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], voiceChannels = [] }: WatchPartyStageProps) {
   const { party, joined, media, parties } = snapshot;
+  // Convite manual: a janela fica fora do player (o canto do player some com os controles parados).
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteSentAt, setInviteSentAt] = useState(0);
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
+  const inviteResult = snapshot.inviteResult;
+  useEffect(() => {
+    if (!inviteResult || inviteResult.at < inviteSentAt) return undefined;
+    setInviteNotice(inviteResultLabel(inviteResult));
+    const timer = window.setTimeout(() => setInviteNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [inviteResult, inviteSentAt]);
+  useEffect(() => {
+    if (!joined) setInviteOpen(false);
+  }, [joined]);
   const [view, setView] = useState<View>({ name: 'list' });
   // Tela anterior, para a lista de sessões entrar pelo lado certo quando se volta da nova sessão.
   const previousView = useRef(view.name);
@@ -189,6 +213,17 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
     }
     const catalog = partyCatalog(party.partyId);
     const canManage = party.createdById === myPeerId || party.hostId === myPeerId;
+    const inviteButton = (
+      <Button
+        variant="secondary"
+        size="sm"
+        icon="group"
+        onClick={() => setInviteOpen(true)}
+        className="!border-white/25 !bg-black/50 !text-white backdrop-blur-md hover:!bg-black/70"
+      >
+        Convidar
+      </Button>
+    );
     const hasEpisodes = catalog?.shape?.kind === 'series' && catalog.shape.episodes.length > 0;
     return (
       // Sem fade no YouTube: o iframe mede a própria visibilidade e, com opacidade animada por cima,
@@ -210,6 +245,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 onEnd={actions.end}
                 canEnd={(party.createdById ?? party.hostId) === myPeerId}
                 canSteer={canSteerParty(party, myPeerId)}
+                topActions={inviteButton}
               />
             ) : (
               <PartyPlayer
@@ -225,6 +261,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 onEnd={actions.end}
                 canEnd={(party.createdById ?? party.hostId) === myPeerId}
                 canSteer={canSteerParty(party, myPeerId)}
+                topActions={inviteButton}
                 cinema={{
                   background: party.background || catalog?.shape?.background || catalog?.item.background,
                   logo: party.logo || catalog?.shape?.logo || catalog?.item.logo,
@@ -235,6 +272,25 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 onOpenSources={catalog && canManage ? () => setLibrarySheet('sources') : undefined}
                 onNext={canManage && (party.queue?.length ?? 0) > 0 ? actions.nextQueue : undefined}
               />
+            )}
+            {inviteOpen && (
+              <PartyInviteDialog
+                party={party}
+                myPeerId={myPeerId}
+                peers={roomPeers}
+                channels={voiceChannels}
+                onSend={(target) => {
+                  setInviteSentAt(Date.now());
+                  actions.invite(target);
+                }}
+                onClose={() => setInviteOpen(false)}
+              />
+            )}
+            {inviteNotice && (
+              <div role="status" className="pointer-events-none absolute left-1/2 top-4 z-50 flex max-w-[90%] -translate-x-1/2 animate-fade-in items-center gap-2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 shadow-modal backdrop-blur-xl">
+                <Icon name="check_circle" size={16} className="shrink-0 text-primary" />
+                <span className="text-label leading-snug text-on-surface">{inviteNotice}</span>
+              </div>
             )}
             {librarySheet && catalog && (
               <PartyPlaybackSheets

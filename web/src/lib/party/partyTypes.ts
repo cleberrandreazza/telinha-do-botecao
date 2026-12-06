@@ -112,6 +112,27 @@ export interface PartyMedia {
   subtitles: PartySubtitle[];
 }
 
+/** Convite recebido para uma sessão (cartão "Quer entrar?"). */
+export interface PartyInviteNotice {
+  partyId: string;
+  byName: string;
+  /** A sessão acabou de começar (aviso para a sala); senão alguém convidou de propósito. */
+  auto: boolean;
+  /** Sessão só do canal: entrar passa por este canal de voz. */
+  channelId?: string;
+  /** Quando chegou (ms locais): convites repetidos viram cartões novos. */
+  at: number;
+}
+
+/** Resultado do último convite enviado por esta pessoa. */
+export interface PartyInviteResult {
+  partyId: string;
+  /** Quantas pessoas receberam; null quando o servidor recusou. */
+  count: number | null;
+  message?: string;
+  at: number;
+}
+
 export interface PartySnapshot {
   /** Todas as sessões abertas na sala. */
   parties: PartyState[];
@@ -121,6 +142,10 @@ export interface PartySnapshot {
   joined: boolean;
   media: PartyMedia;
   queueError?: string | null;
+  /** Último convite recebido. */
+  invite?: PartyInviteNotice | null;
+  /** Último convite enviado. */
+  inviteResult?: PartyInviteResult | null;
 }
 
 export const EMPTY_PARTY_MEDIA: PartyMedia = {

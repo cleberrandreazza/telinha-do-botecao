@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  partyInviteTargets,
+  canInviteToParty,
+  partyJoinAnnounces,
   addPartyQueueItem,
   advancePartyQueue,
   applyControl,
@@ -412,4 +415,29 @@ test('só o criador conduz; se ele saiu da sessão, o host assume', () => {
   const left = { ...party, hostId: 'p2', participants: ['p2', 'p3'] };
   assert.equal(canSteerParty(left, { id: 'p2' }), true);
   assert.equal(canSteerParty(left, { id: 'p3' }), false);
+});
+
+test('convite vai para quem está fora da sessão, por canal ou por pessoa', () => {
+  const party = { partyId: 'i1', createdById: 'p1', hostId: 'p1', participants: ['p1', 'p2'], audience: 'room' };
+  const peers = [
+    { id: 'p1', voiceChannelId: 'vc1' },
+    { id: 'p2', voiceChannelId: 'vc1' },
+    { id: 'p3', voiceChannelId: 'vc1' },
+    { id: 'p4', voiceChannelId: 'vc2' },
+    { id: 'enc', voiceChannelId: 'vc1', encoder: true },
+    { id: 'p5', voiceChannelId: null },
+  ];
+  assert.deepEqual(partyInviteTargets(party, peers, { senderId: 'p2' }), ['p3', 'p4', 'p5']);
+  assert.deepEqual(partyInviteTargets(party, peers, { senderId: 'p2', channelId: 'vc1' }), ['p3']);
+  assert.deepEqual(partyInviteTargets(party, peers, { senderId: 'p2', peerIds: ['p5', 'p1', 'nope'] }), ['p5']);
+  assert.deepEqual(partyInviteTargets(null, peers), []);
+});
+
+test('quem está na sessão convida; a sala é avisada quando a primeira pessoa entra', () => {
+  const party = { partyId: 'i2', createdById: 'p1', hostId: 'p1', participants: ['p1', 'p2'], audience: 'room' };
+  assert.equal(canInviteToParty(party, { id: 'p2' }), true);
+  assert.equal(canInviteToParty(party, { id: 'p9' }), false);
+  assert.equal(partyJoinAnnounces({ ...party, participants: [] }, { id: 'p1' }), true);
+  assert.equal(partyJoinAnnounces(party, { id: 'p3' }), false);
+  assert.equal(partyJoinAnnounces({ ...party, participants: [], audience: 'channel' }, { id: 'p1' }), false);
 });
