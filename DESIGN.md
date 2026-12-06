@@ -197,6 +197,7 @@ Os valores abaixo vêm de `web/tailwind.config.js`; os tons legacy continuam pre
 | 2026-12-05 | Entrar numa sessão nova da watch party fecha as lives abertas; voltar para a sessão em que já estava não fecha | Pedido do usuário |
 | 2026-12-05 | Sessão começou (primeira pessoa entrou, como no "Iniciar agora"): toda a sala recebe o cartão "Fulano começou… Quer entrar?", com ou sem canal de voz; sessão "Só o canal" segue avisando só o canal | Pedido do usuário: sem criar canal ninguém era avisado |
 | 2026-12-05 | Botão Convidar no topo do player, para todos que estão na sessão: janela com abas Canal de voz (um canal, com quantas pessoas de fora) e Pessoas (caixas com nome e canal); resultado em aviso de 4 s; servidor limita a um convite a cada 5 s | Pedido do usuário |
+| 2026-12-05 | Destaque dos filmes: zoom do fundo mais forte (1,02 → 1,24 com deslize), troca em fade de 1,2 s, texto do slide que sai sobe e apaga e o novo entra em cascata (logo, linha, sinopse, botão); logo cresce devagar; "Ver detalhes" em pílula com sombra; rolar a lista dá parallax (fundo a 30% da rolagem, texto sobe e apaga). Segue mesmo com "menos movimento" no sistema | Pedido do usuário |
 ### Open questions
 - Nenhuma no momento. Próximas telas do escopo: Chat + participantes (detalhes), Home, Configurações/stats/seletor de fonte.
 

@@ -554,6 +554,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
           index={Math.min(featuredIndex, featuredPicks.length - 1)}
           onPick={(index) => setFeaturedIndex(index)}
           onOpen={() => openCatalogItem(featured.catalog.plugin, featured.item)}
+          scrollRef={catalogScroll}
         />
       )}
       {screen === 'catalog' && !searching && !featured && catalogBoot && (trendingMovies || trendingSeries) && (
@@ -697,11 +698,21 @@ function PosterSkeletons({ count, className = '' }: { count: number; className?:
 const HERO_SLIDE_MS = 8000;
 
 /**
- * Destaques em carrossel: os fundos trocam em fade com um leve zoom, o texto sobe a cada slide e a
- * barra do ponto ativo mostra o tempo até o próximo. Mouse ou foco em cima pausam a troca.
+ * Destaques em carrossel: os fundos trocam num fade longo com zoom e deslize (Ken Burns), o texto
+ * do slide que sai sobe e some enquanto o do próximo entra em cascata (logo, linha, sinopse, botão)
+ * e a barra do ponto ativo mostra o tempo até o próximo. Mouse ou foco em cima pausam a troca.
+ * Rolar a lista dá parallax: o fundo anda mais devagar que a página e o texto sobe e apaga.
  */
-function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[]; index: number; onPick: (index: number) => void; onOpen: () => void }) {
+function FeaturedCarousel({ items, index, onPick, onOpen, scrollRef }: {
+  items: PluginItem[];
+  index: number;
+  onPick: (index: number) => void;
+  onOpen: () => void;
+  /** Lista que rola, para o parallax. */
+  scrollRef?: React.RefObject<HTMLElement | null>;
+}) {
   const [paused, setPaused] = useState(false);
+  const heroRef = useRef<HTMLElement>(null);
   // O slide que está saindo continua o movimento durante o fade; sem isso ele "pula" de volta.
   const shownIndex = useRef(index);
   const leavingIndex = useRef<number | null>(null);
@@ -709,12 +720,36 @@ function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[
     leavingIndex.current = shownIndex.current;
     shownIndex.current = index;
   }
+
+  // Parallax: a posição da rolagem vira uma variável CSS no próprio elemento (sem render do React).
+  useEffect(() => {
+    const scroller = scrollRef?.current;
+    const hero = heroRef.current;
+    if (!scroller || !hero) return undefined;
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      hero.style.setProperty('--hero-scroll', String(Math.min(Math.max(scroller.scrollTop, 0), hero.offsetHeight)));
+    };
+    const onScroll = () => {
+      if (!frame) frame = window.requestAnimationFrame(apply);
+    };
+    apply();
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener('scroll', onScroll);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [scrollRef]);
+
   const item = items[index];
   const count = items.length;
   if (!item) return null;
+  const leaving = leavingIndex.current !== null && leavingIndex.current !== index ? items[leavingIndex.current] : undefined;
   const go = (delta: number) => onPick((index + delta + count) % count);
   return (
     <section
+      ref={heroRef}
       aria-roledescription="carrossel"
       aria-label="Destaques"
       onMouseEnter={() => setPaused(true)}
@@ -724,68 +759,109 @@ function FeaturedCarousel({ items, index, onPick, onOpen }: { items: PluginItem[
       className="group/hero relative -mx-6 mt-4 shrink-0 animate-fade-in overflow-hidden md:-mx-10"
     >
       <div className="relative aspect-video max-h-[72vh] min-h-72 w-full bg-surface-container">
-        {items.map((entry, slide) => {
-          const image = entry.background || entry.poster;
-          if (!image) return null;
-          const active = slide === index;
-          const moving = active || slide === leavingIndex.current;
-          return (
-            <img
-              key={entry.id}
-              src={image}
-              alt=""
-              aria-hidden
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className={`absolute inset-0 h-full w-full object-cover object-[center_22%] transition-opacity duration-700 ease-out will-change-transform ${active ? 'opacity-100' : 'opacity-0'}`}
-              style={moving ? { animation: `${slide % 2 ? 'hero-drift-left' : 'hero-drift-right'} ${HERO_SLIDE_MS + 1500}ms linear both` } : undefined}
-            />
-          );
-        })}
+        {/* Mais alto que o destaque para cima: o parallax desce o fundo sem abrir uma faixa vazia. */}
+        <div className="hero-parallax-back absolute inset-x-0 -top-[30%] bottom-0">
+          {items.map((entry, slide) => {
+            const image = entry.background || entry.poster;
+            if (!image) return null;
+            const active = slide === index;
+            const moving = active || slide === leavingIndex.current;
+            return (
+              <img
+                key={entry.id}
+                src={image}
+                alt=""
+                aria-hidden
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className={`hero-anim absolute inset-0 h-full w-full object-cover object-[center_30%] transition-opacity duration-[1200ms] ease-in-out will-change-transform ${active ? 'opacity-100' : 'opacity-0'}`}
+                style={moving ? { animation: `${slide % 2 ? 'hero-drift-left' : 'hero-drift-right'} ${HERO_SLIDE_MS + 2000}ms linear both` } : undefined}
+              />
+            );
+          })}
+        </div>
         <div className="absolute inset-0 bg-gradient-to-r from-black via-black/55 to-black/10" />
-        <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-background to-transparent" />
-        <div key={item.id} className="absolute inset-0 flex animate-rise-in flex-col justify-end p-6 md:justify-center md:p-10">
-          {item.logo ? (
-            <img src={item.logo} alt={item.title} referrerPolicy="no-referrer" className="max-h-28 max-w-md object-contain object-left" />
-          ) : (
-            <h2 className="max-w-xl text-hero font-bold text-white">{item.title}</h2>
+        <div className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-background via-background/40 to-transparent" />
+        <div className="hero-parallax-front absolute inset-0">
+          {leaving && (
+            <div key={`out-${leaving.id}`} aria-hidden className="hero-anim hero-text-out pointer-events-none absolute inset-0 flex flex-col justify-end p-6 md:justify-center md:p-10">
+              <HeroText item={leaving} onOpen={onOpen} />
+            </div>
           )}
-          <p className="mt-3 flex flex-wrap gap-x-3 text-label font-semibold text-white/85">
-            {item.year ? <span>{item.year}</span> : null}
-            {isSeriesType(item.stremio?.type) ? <span>Série</span> : item.stremio?.type === 'movie' ? <span>Filme</span> : null}
-            {item.genres?.length ? <span>{item.genres.slice(0, 3).join(' · ')}</span> : null}
-          </p>
-          {item.description ? <p className="mt-3 line-clamp-3 max-w-xl text-label leading-relaxed text-white/75">{item.description}</p> : null}
-          <Button variant="primary" size="lg" icon="info" onClick={onOpen} className="mt-5 w-fit">Ver detalhes</Button>
+          <div key={item.id} className="absolute inset-0 flex flex-col justify-end p-6 md:justify-center md:p-10">
+            <HeroText item={item} onOpen={onOpen} entering />
+          </div>
         </div>
         {count > 1 && (
-          <>
-            <div className="absolute bottom-4 right-6 z-10 flex items-center gap-1.5 md:right-10">
-              {items.map((entry, dot) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  aria-label={`Destaque ${dot + 1}: ${entry.title}`}
-                  aria-pressed={dot === index}
-                  onClick={() => onPick(dot)}
-                  className={`relative h-1.5 overflow-hidden rounded-full transition-[width,background-color] duration-300 ${dot === index ? 'w-8 bg-white/35' : 'w-1.5 bg-white/45 hover:bg-white/70'}`}
-                >
-                  {dot === index && (
-                    <span
-                      key={`fill-${index}`}
-                      aria-hidden
-                      onAnimationEnd={() => go(1)}
-                      className="hero-timer absolute inset-0 origin-left bg-white"
-                      style={{ animation: `hero-fill ${HERO_SLIDE_MS}ms linear forwards`, animationPlayState: paused ? 'paused' : 'running' }}
-                    />
-                  )}
-                </button>
-              ))}
-            </div>
-          </>
+          <div className="absolute bottom-4 right-6 z-10 flex items-center gap-1.5 md:right-10">
+            {items.map((entry, dot) => (
+              <button
+                key={entry.id}
+                type="button"
+                aria-label={`Destaque ${dot + 1}: ${entry.title}`}
+                aria-pressed={dot === index}
+                onClick={() => onPick(dot)}
+                className={`relative h-1.5 overflow-hidden rounded-full transition-[width,background-color] duration-300 ${dot === index ? 'w-8 bg-white/35' : 'w-1.5 bg-white/45 hover:bg-white/70'}`}
+              >
+                {dot === index && (
+                  <span
+                    key={`fill-${index}`}
+                    aria-hidden
+                    onAnimationEnd={() => go(1)}
+                    className="hero-timer absolute inset-0 origin-left bg-white"
+                    style={{ animation: `hero-fill ${HERO_SLIDE_MS}ms linear forwards`, animationPlayState: paused ? 'paused' : 'running' }}
+                  />
+                )}
+              </button>
+            ))}
+          </div>
         )}
       </div>
     </section>
+  );
+}
+
+/** Logo (ou título), linha de ano · tipo · gêneros, sinopse e botão. Ao entrar, cada parte chega em sequência. */
+function HeroText({ item, onOpen, entering = false }: { item: PluginItem; onOpen: () => void; entering?: boolean }) {
+  const step = (delayMs: number, name = 'hero-in'): CSSProperties | undefined =>
+    entering ? { animation: `${name} 700ms cubic-bezier(0.16, 1, 0.3, 1) ${delayMs}ms both` } : undefined;
+  const enter = entering ? 'hero-anim' : '';
+  return (
+    <>
+      <div className={enter} style={step(250, 'hero-logo-in')}>
+        {item.logo ? (
+          <img
+            src={item.logo}
+            alt={item.title}
+            referrerPolicy="no-referrer"
+            className={`max-h-28 max-w-md origin-left object-contain object-left drop-shadow-[0_4px_18px_rgba(0,0,0,0.55)] ${entering ? 'hero-anim' : ''}`}
+            style={entering ? { animation: `hero-logo-breathe ${HERO_SLIDE_MS}ms ease-out 950ms both` } : undefined}
+          />
+        ) : (
+          <h2 className="max-w-xl text-hero font-bold text-white">{item.title}</h2>
+        )}
+      </div>
+      <p className={`mt-4 flex flex-wrap gap-x-3 text-label font-semibold text-white/90 ${enter}`} style={step(420)}>
+        {item.year ? <span>{item.year}</span> : null}
+        {isSeriesType(item.stremio?.type) ? <span>Série</span> : item.stremio?.type === 'movie' ? <span>Filme</span> : null}
+        {item.genres?.length ? <span>{item.genres.slice(0, 3).join(' · ')}</span> : null}
+      </p>
+      {item.description ? (
+        <p className={`mt-3 line-clamp-3 max-w-xl text-body leading-relaxed text-white/80 ${enter}`} style={step(540)}>{item.description}</p>
+      ) : null}
+      <div className={`mt-6 ${enter}`} style={step(660)}>
+        <Button
+          variant="primary"
+          size="lg"
+          icon="info"
+          onClick={onOpen}
+          tabIndex={entering ? undefined : -1}
+          className="rounded-full px-7 shadow-float"
+        >
+          Ver detalhes
+        </Button>
+      </div>
+    </>
   );
 }
 
