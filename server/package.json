@@ -8,7 +8,7 @@
     "start": "node index.mjs",
     "dev": "node index.mjs",
     "test": "node --test relay-protocol.test.mjs party.test.mjs room-presence.test.mjs native-host.test.mjs client-version.test.mjs voice-channels.test.mjs moderation.test.mjs release-note.test.mjs",
-    "build": "node --check index.mjs && node --check relay-protocol.mjs && node --check room-presence.mjs && node --check native-host.mjs && node --check client-version.mjs"
+    "build": "node --check index.mjs && node --check discord-oauth.mjs && node --check relay-protocol.mjs && node --check room-presence.mjs && node --check native-host.mjs && node --check client-version.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"
