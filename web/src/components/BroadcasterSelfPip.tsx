@@ -94,7 +94,7 @@ export default function BroadcasterSelfPip({
         className="relative w-full rounded-xl border border-line-strong bg-background overflow-hidden animate-pop-in"
       >
         {picture}
-        <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">
+        <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">
           ● Sua tela
         </span>
         <div className="absolute right-1.5 top-1.5 flex gap-1">

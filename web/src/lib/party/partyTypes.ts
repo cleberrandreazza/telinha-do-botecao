@@ -7,7 +7,16 @@ export interface PartySubtitle {
 /** Fonte do vídeo da watch party. Sempre algo que alguém da sala trouxe: não há catálogo. */
 export type PartySource =
   | { kind: 'url'; title: string; url: string }
-  | { kind: 'youtube'; title: string; videoId: string }
+  | {
+      kind: 'youtube';
+      title: string;
+      videoId: string;
+      /** Link no formato de live (`/live/`, não um VOD). Qualquer pessoa da sessão pode iniciar. */
+      live?: true;
+      /** Prova do formato, só no envio. O servidor confere e não guarda o link. */
+      url?: string;
+    }
+  | { kind: 'vimeo'; title: string; videoId: string; hash?: string }
   | {
       kind: 'file';
       title: string;
@@ -53,6 +62,25 @@ export interface PartyStartOptions {
   audience?: 'room' | 'channel';
   /** false: cria a sessão e deixa na lista (pausada) sem entrar nela. Ausente ou true entra. */
   joinNow?: boolean;
+  /** Quem está na sessão pode tocar, pausar e buscar. Padrão: desligado. */
+  viewersCanPlay?: boolean;
+  /** Quem está na sessão pode adicionar, tirar e reordenar a fila. Padrão: desligado. */
+  viewersCanQueue?: boolean;
+  /** Administradores escolhidos entre quem está na sala. O anfitrião não entra aqui. */
+  admins?: PartyAdmin[];
+}
+
+/** Administrador da sessão. Estar na lista já dá os poderes do anfitrião, menos encerrar. */
+export interface PartyAdmin {
+  peerId: string;
+  /** Só o servidor guarda. O cliente recebe a lista sem isso. */
+  clientId?: string;
+}
+
+/** Expulsão gravada na sessão. `until` null é banimento até a sessão acabar. */
+export interface PartyKick {
+  peerId: string;
+  until: number | null;
 }
 
 /** Estado da party, guardado e repetido pelo servidor de sinalização. */
@@ -72,10 +100,14 @@ export interface PartyState {
   voiceChannel?: boolean;
   /** `channel`: só quem está no canal de voz desta sessão vê o evento. Ausente é público. */
   audience?: 'room' | 'channel';
+  /** Canal em que a sessão "só o canal" vale. Pode ser o canal atual ou um criado para o evento. */
+  channelId?: string;
   /** Sobe a cada play, pause ou seek. Quem chega com número menor perdeu a corrida. */
   seq: number;
   source: PartySource;
   playing: boolean;
+  /** O vídeo chegou ao fim. A sala espera tocar de novo ou passar para o próximo. */
+  ended?: boolean;
   /** Velocidade compartilhada (0.25x a 2x). */
   playbackRate?: number;
   /** Posição (segundos) no instante `serverTs`. */
@@ -87,6 +119,14 @@ export interface PartyState {
   hostId: string;
   /** Quem abriu o evento. Só essa pessoa encerra. */
   createdById?: string;
+  /** Administradores. Os mesmos poderes do anfitrião, menos encerrar a sessão. */
+  admins?: PartyAdmin[];
+  /** Viewers da sessão podem tocar, pausar e buscar. Ausente vale como desligado. */
+  viewersCanPlay?: boolean;
+  /** Viewers da sessão podem adicionar, tirar e reordenar a fila. Ausente vale como desligado. */
+  viewersCanQueue?: boolean;
+  /** Expulsões e banimentos desta sessão. */
+  kicks?: PartyKick[];
   participants: string[];
   /** Próximas fontes; o item atual continua em source. */
   queue?: PartyQueueItem[];

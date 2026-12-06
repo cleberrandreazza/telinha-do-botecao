@@ -79,7 +79,7 @@ export default function SeriesEpisodes({ episodes, poster, season, episodeId, on
                   <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-white/75">
                     {runtime ? <span>{runtime}</span> : null}
                     {rating ? (
-                      <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-flex items-center gap-2">
                         <span className="rounded bg-[#f5c518] px-1 py-0.5 text-micro font-black leading-none text-black">IMDb</span>
                         <span className="font-semibold text-white">{rating}</span>
                       </span>

@@ -1,6 +1,6 @@
 import { SOUND_KINDS, SOUND_LABELS, previewSound, type SoundKind, type SoundVolumes } from '../lib/sounds';
-import { percentToGain, volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
 import IconButton from './ui/IconButton';
+import VolumeSlider from './ui/VolumeSlider';
 
 interface SoundVolumesBoxProps {
   /** Aberto quando "Sons de eventos" está ligado. */
@@ -29,28 +29,25 @@ export default function SoundVolumesBox({ open, volumes, onChange }: SoundVolume
           {SOUND_KINDS.map((kind: SoundKind) => {
             const value = volumes[kind];
             return (
-              <div key={kind} className="grid grid-cols-[minmax(0,7.5rem)_1fr_2.75rem_1.75rem] items-center gap-3">
-                <label htmlFor={`sound-volume-${kind}`} className="text-label text-on-surface truncate">
-                  {SOUND_LABELS[kind]}
-                </label>
-                <input
+              <div key={kind} className="grid grid-cols-[minmax(0,7.5rem)_1fr_1.75rem] items-center gap-3">
+                <span className="truncate text-label text-on-surface">{SOUND_LABELS[kind]}</span>
+                <VolumeSlider
                   id={`sound-volume-${kind}`}
-                  type="range"
+                  label={SOUND_LABELS[kind]}
                   min={0}
                   max={200}
                   step={5}
                   value={value}
                   disabled={!open}
                   tabIndex={open ? 0 : -1}
-                  onChange={(e) => onChange({ ...volumes, [kind]: Number(e.target.value) })}
+                  className="min-w-0 w-full"
+                  inputClassName="w-full"
+                  onChange={(next) => onChange({ ...volumes, [kind]: next })}
                   onPointerUp={() => previewSound(kind, value)}
-                  onKeyUp={(e) => {
-                    if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') previewSound(kind, value);
+                  onKeyUp={(event) => {
+                    if (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End') previewSound(kind, value);
                   }}
-                  className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
-                  style={{ background: volumeSliderTrackStyle(percentToGain(value), 2) }}
                 />
-                <span className="text-caption font-label-mono text-on-surface-variant text-right tabular-nums">{value}%</span>
                 <IconButton
                   icon="play_arrow"
                   label={`Ouvir: ${SOUND_LABELS[kind]}`}

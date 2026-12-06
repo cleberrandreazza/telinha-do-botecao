@@ -6,6 +6,7 @@ import { episodeDate, episodeHeading, seasonNumbers, type SeriesEpisode } from '
 import type { PluginSource } from '../lib/party/plugins';
 import PartySourceList from './PartySourceList';
 import Icon from './ui/Icon';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 
 interface PartyPlaybackSheetsProps {
   mode: 'episodes' | 'sources';
@@ -70,7 +71,7 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
             <h2 className="text-title font-semibold text-on-surface">{mode === 'episodes' ? 'Episódios' : 'Fontes'}</h2>
             {picked ? <p className="truncate text-label text-on-surface-variant">{episodeHeading(picked)}</p> : null}
           </div>
-          <button type="button" onClick={onClose} className="rounded-full px-3 py-1.5 text-label text-on-surface hover:bg-surface-container">
+          <button type="button" onClick={onClose} className="rounded-full px-3 py-2 text-label text-on-surface hover:bg-surface-container">
             Fechar
           </button>
         </header>
@@ -125,7 +126,7 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-            {error && <p role="alert" className="mb-2 text-label text-red-200">{error}</p>}
+            {error && <FeedbackBanner tone="error" message={error} className="mb-2" />}
             {sources == null && (
               <p className="flex items-center gap-2 py-8 text-label text-on-surface-variant">
                 <Icon name="sync" size={18} className="animate-spin" />

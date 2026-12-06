@@ -20,10 +20,91 @@ export const PARTY_VIEWER_TOGGLE_GAP_MS = 4500;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX40 = /^[0-9a-f]{40}$/;
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const VIMEO_VIDEO_ID = /^[0-9]{6,12}$/;
+const VIMEO_HASH = /^[A-Za-z0-9]{8,32}$/;
 const MAX_SUBTITLES = 80;
+const YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+  'youtu.be',
+  'www.youtu.be',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+]);
+
+function youtubeUrl(value) {
+  if (typeof value !== 'string' || value.length > PARTY_MAX_URL) return null;
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (!YOUTUBE_HOSTS.has(url.hostname.toLowerCase())) return null;
+  return url;
+}
+
+/** Link no formato de live. VOD em /watch?v= ou youtu.be/ID não entra. */
+export function isYouTubeLiveStyleUrl(value) {
+  const url = youtubeUrl(value);
+  if (!url) return false;
+  const segments = url.pathname.split('/').filter(Boolean).map((part) => {
+    try {
+      return decodeURIComponent(part).toLowerCase();
+    } catch {
+      return part.toLowerCase();
+    }
+  });
+  if (segments.some((part) => part === 'live' || part === 'live_stream')) return true;
+  const liveFlag = (url.searchParams.get('live') ?? '').trim().toLowerCase();
+  if (liveFlag && liveFlag !== '0' && liveFlag !== 'false' && liveFlag !== 'no') return true;
+  const feature = (url.searchParams.get('feature') ?? '').trim().toLowerCase();
+  return feature === 'live' || feature === 'live_stream';
+}
+
+function youtubeVideoIdFromUrl(value) {
+  const url = youtubeUrl(value);
+  if (!url) return '';
+  const host = url.hostname.toLowerCase();
+  let candidate = '';
+  if (host === 'youtu.be' || host === 'www.youtu.be') {
+    const parts = url.pathname.split('/').filter(Boolean);
+    const head = (parts[0] ?? '').toLowerCase();
+    candidate = head === 'live' || head === 'live_stream' ? (parts[1] ?? '') : (parts[0] ?? '');
+  } else if (url.pathname === '/watch') {
+    candidate = url.searchParams.get('v') ?? '';
+  } else {
+    const segments = url.pathname.split('/').filter(Boolean);
+    if (segments.length >= 2 && ['embed', 'shorts', 'live', 'v'].includes(segments[0].toLowerCase())) {
+      candidate = segments[1] ?? '';
+    }
+  }
+  return VIDEO_ID.test(candidate) ? candidate : '';
+}
 
 function cleanText(value, max) {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
+}
+
+/** Arquivo que o player já abre. A mesma lista está em web/src/lib/party/playableLink.ts. */
+const DIRECT_MEDIA_EXT = /\.(?:mp4|m4v|webm|mov|m3u8)$/i;
+
+/** Link http(s) de MP4, M4V, WebM, MOV ou HLS. Página sem essa extensão não entra. */
+export function isDirectPlayableMediaUrl(value) {
+  if (typeof value !== 'string' || value.length > PARTY_MAX_URL) return false;
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  if (url.username || url.password) return false;
+  return DIRECT_MEDIA_EXT.test(url.pathname.replace(/\/+$/, ''));
 }
 
 /** Valida a fonte enviada por um cliente. Devolve a fonte limpa ou null. */
@@ -42,12 +123,22 @@ export function sanitizePartySource(raw) {
     }
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
     if (parsed.username || parsed.password) return null;
+    if (!isDirectPlayableMediaUrl(parsed.toString())) return null;
     return { kind: 'url', title, url: parsed.toString() };
   }
   if (raw.kind === 'youtube') {
     const videoId = typeof raw.videoId === 'string' ? raw.videoId.trim() : '';
-    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
-    return { kind: 'youtube', title, videoId };
+    if (!VIDEO_ID.test(videoId)) return null;
+    const proof = typeof raw.url === 'string' ? raw.url : '';
+    const live = isYouTubeLiveStyleUrl(proof) && youtubeVideoIdFromUrl(proof) === videoId;
+    return live ? { kind: 'youtube', title, videoId, live: true } : { kind: 'youtube', title, videoId };
+  }
+  if (raw.kind === 'vimeo') {
+    const videoId = typeof raw.videoId === 'string' ? raw.videoId.trim() : '';
+    if (!VIMEO_VIDEO_ID.test(videoId)) return null;
+    const hash = typeof raw.hash === 'string' ? raw.hash.trim() : '';
+    if (hash && !VIMEO_HASH.test(hash)) return null;
+    return hash ? { kind: 'vimeo', title, videoId, hash } : { kind: 'vimeo', title, videoId };
   }
   if (raw.kind === 'file') {
     const size = Number(raw.size);
@@ -62,6 +153,7 @@ export function sanitizePartySource(raw) {
   if (raw.kind === 'stream') {
     const url = httpUrl(raw.url);
     if (raw.url && !url) return null;
+    if (url && !isDirectPlayableMediaUrl(url)) return null;
     const infoHash = typeof raw.infoHash === 'string' && raw.infoHash ? raw.infoHash.toLowerCase() : '';
     if (infoHash && !HEX40.test(infoHash)) return null;
     if (!url && !infoHash) return null;
@@ -146,7 +238,7 @@ export function clampPosition(value) {
 }
 
 /** Cria o estado de uma party nova, parada no começo. Alguém aperta play para sair. */
-export function createParty({ partyId, source, byId, byName, now, name = '', poster = '', background = '', logo = '', overview = '', createdByClientId = null, voiceChannel = true, audience = 'room' }) {
+export function createParty({ partyId, source, byId, byName, now, name = '', poster = '', background = '', logo = '', overview = '', createdByClientId = null, voiceChannel = true, audience = 'room', joinNow = true, admins = undefined, adminPeerIds = undefined, adminClientIds = undefined, viewersCanPlay = false, viewersCanQueue = false }) {
   const eventName = typeof name === 'string' ? name : '';
   const eventPoster = typeof poster === 'string' ? poster : '';
   const eventBackground = typeof background === 'string' ? background : '';
@@ -164,7 +256,7 @@ export function createParty({ partyId, source, byId, byName, now, name = '', pos
     ...(eventBackground ? { background: eventBackground } : {}),
     ...(eventLogo ? { logo: eventLogo } : {}),
     ...(eventOverview ? { overview: eventOverview } : {}),
-    voiceChannel: voiceChannel !== false || eventAudience === 'channel',
+    voiceChannel: voiceChannel !== false,
     audience: eventAudience,
     playing: false,
     playbackRate: 1,
@@ -173,11 +265,19 @@ export function createParty({ partyId, source, byId, byName, now, name = '', pos
     byId,
     byName,
     hostId: byId,
-    participants: [byId],
+    // Sem "Iniciar agora" a sessão nasce vazia. Arquivo local sempre inclui quem cria (é a fonte).
+    participants: joinNow !== false || source?.kind === 'file' ? [byId] : [],
     queue: [],
     queueSeq: 0,
     currentQueueItemId: null,
+    viewersCanPlay: viewersCanPlay === true,
+    viewersCanQueue: viewersCanQueue === true,
+    ...adminFields(sanitizePartyAdmins(admins, { hostId: byId, allowedIds: adminPeerIds, clientIds: adminClientIds })),
   };
+}
+
+function adminFields(admins) {
+  return admins.length ? { admins } : {};
 }
 
 /** Aplica play/pause/seek. Devolve o novo estado, ou null se o comando não vale. */
@@ -188,6 +288,7 @@ export function applyControl(party, msg, { byId, byName, now }) {
     ...party,
     seq: party.seq + 1,
     playing: msg.playing,
+    ended: false,
     playbackRate: clampPlaybackRate(msg.playbackRate ?? party.playbackRate ?? 1),
     position: clampPosition(msg.position),
     serverTs: now,
@@ -214,10 +315,18 @@ export function withParticipant(party, peerId, present) {
   return { ...party, participants, hostId };
 }
 
-/** Quem criou o evento continua podendo mexer na fila mesmo se o host antigo sumiu. */
+/** Quem troca o vídeo, pula e toca agora: anfitrião, host da sessão ou administrador. */
 export function canManagePartyQueue(party, peerId) {
   if (!party || !peerId) return false;
-  return party.hostId === peerId || party.createdById === peerId;
+  if (party.hostId === peerId || party.createdById === peerId) return true;
+  return Boolean(partyAdmin(party, peerId));
+}
+
+/** Adicionar, tirar e reordenar. Com a flag, qualquer pessoa da sessão. */
+export function canEditPartyQueue(party, peerId) {
+  if (!party || !peerId) return false;
+  if (canManagePartyQueue(party, peerId)) return true;
+  return party.viewersCanQueue === true && Array.isArray(party.participants) && party.participants.includes(peerId);
 }
 
 /** Posição da sala agora, a partir do último comando. */
@@ -239,10 +348,12 @@ export function viewerControl(party, msg, { lastToggleAt = -Infinity, now }) {
   return { ...msg, position: partyPositionAt(party, now), playbackRate: party.playbackRate ?? 1 };
 }
 
-/** Quem conduz o vídeo (avança, volta, velocidade): o criador; se ele saiu da sessão, o host. */
+/** Play, pause e seek: anfitrião, administrador, viewer se a sessão liberou, ou o host se o criador saiu. */
 export function canSteerParty(party, peer) {
   if (!party || !peer) return false;
   if (peerOwnsParty(party, peer)) return true;
+  if (peer.id && partyAdmin(party, peer.id)) return true;
+  if (party.viewersCanPlay === true && peer.id && party.participants?.includes(peer.id)) return true;
   const creatorHere = party.createdById && party.participants.includes(party.createdById);
   return !creatorHere && party.hostId === peer.id;
 }
@@ -253,17 +364,36 @@ export const PARTY_INVITE_GAP_MS = 5000;
 export const PARTY_INVITE_MAX_TARGETS = 64;
 
 /**
+ * Sessão de canal só aparece para quem está no canal dela. O anfitrião sempre vê.
+ * Ausente não esconde uma sessão da sala inteira.
+ */
+function peerCanSeeParty(party, peer, channels) {
+  if (!party || !peer) return false;
+  if (peer.id && party.createdById === peer.id) return true;
+  if (party.audience !== 'channel') return true;
+  const voiceChannelId = peer.voiceChannelId || null;
+  if (!voiceChannelId) return false;
+  if (party.channelId) return voiceChannelId === party.channelId;
+  if (!Array.isArray(channels)) return false;
+  const channel = channels.find((item) => item?.id === voiceChannelId);
+  return Boolean(channel && channel.kind === 'party' && channel.partyId === party.partyId);
+}
+
+/**
  * Quem recebe o convite de uma sessão: gente da sala que ainda não está nela, sem quem convida
- * nem o encoder nativo. `channelId` restringe a um canal de voz; `peerIds`, a pessoas escolhidas;
+ * nem o encoder nativo, sem expulsos ou banidos, e só quem consegue ver a sessão.
+ * `channelId` restringe a um canal de voz; `peerIds`, a pessoas escolhidas;
  * sem os dois, a sala toda (o aviso de que a sessão começou).
  */
-export function partyInviteTargets(party, peers, { senderId = null, channelId = null, peerIds = null } = {}) {
+export function partyInviteTargets(party, peers, { senderId = null, channelId = null, peerIds = null, now = Date.now(), channels = null } = {}) {
   if (!party) return [];
   const inside = new Set(party.participants || []);
   const wanted = Array.isArray(peerIds) ? new Set(peerIds.filter((id) => typeof id === 'string')) : null;
   const targets = [];
   for (const peer of peers) {
     if (!peer?.id || peer.id === senderId || peer.encoder || inside.has(peer.id)) continue;
+    if (partyKickWaitMs(party, peer, now) > 0) continue;
+    if (!peerCanSeeParty(party, peer, channels)) continue;
     if (channelId && (peer.voiceChannelId || null) !== channelId) continue;
     if (wanted && !wanted.has(peer.id)) continue;
     targets.push(peer.id);
@@ -272,10 +402,11 @@ export function partyInviteTargets(party, peers, { senderId = null, channelId = 
   return targets;
 }
 
-/** Quem está na sessão convida; quem a conduz também, mesmo de fora. */
+/** Só o anfitrião e os administradores convidam. Quem só assiste, não. */
 export function canInviteToParty(party, peer) {
-  if (!party || !peer) return false;
-  return (party.participants || []).includes(peer.id) || canSteerParty(party, peer);
+  if (!party || !peer?.id) return false;
+  if (peerOwnsParty(party, peer)) return true;
+  return Boolean(partyAdmin(party, peer.id));
 }
 
 /** A sessão começa quando a primeira pessoa entra: é a hora de avisar a sala (uma vez por sessão). */
@@ -283,6 +414,137 @@ export function partyJoinAnnounces(partyBefore, joining) {
   if (!partyBefore || !joining) return false;
   if (partyBefore.audience === 'channel') return false;
   return (partyBefore.participants || []).length === 0;
+}
+
+/**
+ * Quem pode tirar o vídeo do pause. Anfitrião e administrador.
+ * Sem a flag da sessão, um viewer comum não inicia vídeo normal.
+ * Live do YouTube continua aberta para quem já está na sessão.
+ * Com "Podem controlar o play/pause", quem está na sessão também inicia.
+ */
+export function canStartPartyPlayback(party, peer) {
+  if (!party || !peer?.id) return false;
+  if (peerOwnsParty(party, peer)) return true;
+  if (partyAdmin(party, peer.id)) return true;
+  if (!Array.isArray(party.participants) || !party.participants.includes(peer.id)) return false;
+  if (party.source?.kind === 'youtube' && party.source.live === true) return true;
+  return party.viewersCanPlay === true;
+}
+
+/** Encerrar a sessão é só de quem criou. Administrador não entra. */
+export function canEndParty(party, peer) {
+  return peerOwnsParty(party, peer);
+}
+
+export const PARTY_ADMIN_LIMIT = 24;
+/** Expulsão da sessão: prazo em minutos. Banimento não entra aqui. */
+export const PARTY_KICK_MINUTES = [1, 5, 10, 30, 60];
+
+export function partyAdmin(party, peerId) {
+  if (!party || !peerId || !Array.isArray(party.admins)) return null;
+  return party.admins.find((admin) => admin?.peerId === peerId) ?? null;
+}
+
+/** Anfitrião ou administrador. Encerrar a sessão não entra aqui. */
+export function canKickPartyViewer(party, peerId) {
+  if (!party || !peerId) return false;
+  if (party.createdById === peerId) return true;
+  return Boolean(partyAdmin(party, peerId));
+}
+
+/** Anfitrião ou administrador podem mudar as duas flags dos viewers. */
+export function canEditPartyAccess(party, peer) {
+  if (!party || !peer) return false;
+  if (peerOwnsParty(party, peer)) return true;
+  return Boolean(peer.id && partyAdmin(party, peer.id));
+}
+
+export function applyPartyAccess(party, patch) {
+  if (!party || !patch || typeof patch !== 'object') return null;
+  const viewersCanPlay = typeof patch.viewersCanPlay === 'boolean' ? patch.viewersCanPlay : party.viewersCanPlay === true;
+  const viewersCanQueue = typeof patch.viewersCanQueue === 'boolean' ? patch.viewersCanQueue : party.viewersCanQueue === true;
+  if (viewersCanPlay === (party.viewersCanPlay === true) && viewersCanQueue === (party.viewersCanQueue === true)) return party;
+  return { ...party, viewersCanPlay, viewersCanQueue };
+}
+
+/**
+ * Administradores da sessão. Estar na lista já dá os poderes do anfitrião, menos encerrar.
+ * O anfitrião não entra. Só ids permitidos (quem está na sala, ou um admin que ficou de fora).
+ */
+export function sanitizePartyAdmins(raw, { hostId = '', allowedIds = null, clientIds = null } = {}) {
+  if (!Array.isArray(raw)) return [];
+  const allowed = allowedIds instanceof Set ? allowedIds : null;
+  const clients = clientIds instanceof Map ? clientIds : null;
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const peerId = typeof item === 'string' ? item : (item && typeof item.peerId === 'string' ? item.peerId : '');
+    if (!peerId || peerId === hostId || seen.has(peerId)) continue;
+    if (allowed && !allowed.has(peerId)) continue;
+    seen.add(peerId);
+    const fromItem = item && typeof item === 'object' && typeof item.clientId === 'string' ? item.clientId : '';
+    const clientId = clients?.get(peerId) || fromItem;
+    out.push(clientId ? { peerId, clientId } : { peerId });
+    if (out.length >= PARTY_ADMIN_LIMIT) break;
+  }
+  return out;
+}
+
+/** Troca a lista inteira. Quem não vem no pedido deixa de ser administrador. */
+export function assignPartyAdmins(party, raw, allowedIds, clientIds = null) {
+  if (!party) return null;
+  return {
+    ...party,
+    admins: sanitizePartyAdmins(raw, { hostId: party.createdById || '', allowedIds, clientIds }),
+  };
+}
+
+/** `ban` dura a sessão. Minutos só os prazos oferecidos. */
+export function readPartyKick(msg) {
+  if (!msg || typeof msg !== 'object') return null;
+  if (msg.ban === true || Number(msg.minutes) === -1) return { ban: true, minutes: 0 };
+  const minutes = Number(msg.minutes);
+  if (!PARTY_KICK_MINUTES.includes(minutes)) return null;
+  return { ban: false, minutes };
+}
+
+/** Guarda a expulsão na própria sessão. `until` null é banimento. */
+export function applyPartyKick(party, target, { ban, minutes, now }) {
+  if (!party || !target?.id) return party;
+  const kicks = (Array.isArray(party.kicks) ? party.kicks : []).filter((kick) => {
+    if (kick?.peerId === target.id) return false;
+    if (target.clientId && kick?.clientId && kick.clientId === target.clientId) return false;
+    return true;
+  });
+  kicks.push({
+    peerId: target.id,
+    ...(target.clientId ? { clientId: target.clientId } : {}),
+    until: ban ? null : now + minutes * 60_000,
+  });
+  return { ...party, kicks };
+}
+
+/** Tira prazos vencidos. Banimento fica. A mesma referência volta quando nada mudou. */
+export function prunePartyKicks(party, now) {
+  if (!party || !Array.isArray(party.kicks) || party.kicks.length === 0) return party;
+  const kicks = party.kicks.filter((kick) => kick?.until == null || kick.until > now);
+  if (kicks.length === party.kicks.length) return party;
+  return { ...party, kicks };
+}
+
+/** Milissegundos até poder voltar. Infinity = banido até a sessão acabar. 0 = livre. */
+export function partyKickWaitMs(party, peer, now) {
+  const kicks = Array.isArray(party?.kicks) ? party.kicks : [];
+  let wait = 0;
+  for (const kick of kicks) {
+    const same = (peer?.id && kick?.peerId === peer.id)
+      || (peer?.clientId && kick?.clientId && kick.clientId === peer.clientId);
+    if (!same) continue;
+    if (kick.until == null) return Number.POSITIVE_INFINITY;
+    const left = Number(kick.until) - now;
+    if (left > wait) wait = left;
+  }
+  return wait > 0 ? wait : 0;
 }
 
 /** Quem abriu o evento. O clientId segura isso quando a pessoa sai e volta com outro id. */
@@ -297,9 +559,27 @@ export function peerOwnsParty(party, peer) {
   return false;
 }
 
+/** O clientId devolve o lugar de administrador quando a pessoa volta com outro id. */
+export function claimPartyAdmin(party, peer) {
+  if (!party || !peer?.id || !peer.clientId || !Array.isArray(party.admins)) return false;
+  const index = party.admins.findIndex((admin) => admin?.clientId && admin.clientId === peer.clientId);
+  if (index < 0 || party.admins[index].peerId === peer.id) return false;
+  const next = party.admins.map((admin, i) => (i === index ? { ...admin, peerId: peer.id } : admin));
+  const seen = new Set();
+  party.admins = next.filter((admin) => {
+    if (!admin?.peerId || seen.has(admin.peerId)) return false;
+    seen.add(admin.peerId);
+    return true;
+  });
+  return true;
+}
+
 export function claimPartyCreators(room, peer) {
   if (!room?.parties) return;
-  for (const party of room.parties.values()) peerOwnsParty(party, peer);
+  for (const party of room.parties.values()) {
+    peerOwnsParty(party, peer);
+    claimPartyAdmin(party, peer);
+  }
 }
 
 export const MAX_PARTIES_PER_ROOM = 6;
@@ -307,13 +587,31 @@ export const MAX_PARTIES_PER_ROOM = 6;
 /** Sessões enviadas aos clientes: participantes que já saíram da sala não contam. */
 export function publicParties(parties, livePeerIds) {
   if (!parties) return [];
+  const now = Date.now();
   return [...parties.values()].map((party) => {
-    const { createdByClientId, ...rest } = party;
+    const { createdByClientId, kicks, admins, ...rest } = party;
+    const visible = visibleKicks(kicks, now);
+    const publicAdmins = Array.isArray(admins)
+      ? admins.filter((admin) => admin?.peerId).map((admin) => ({ peerId: admin.peerId }))
+      : [];
     return {
       ...rest,
+      ...(publicAdmins.length ? { admins: publicAdmins } : {}),
+      ...(visible ? { kicks: visible } : {}),
       participants: party.participants.filter((id) => livePeerIds.has(id)),
     };
   });
+}
+
+function visibleKicks(kicks, now) {
+  if (!Array.isArray(kicks)) return null;
+  const visible = [];
+  for (const kick of kicks) {
+    if (!kick || typeof kick.peerId !== 'string') continue;
+    if (kick.until != null && !(Number(kick.until) > now)) continue;
+    visible.push({ peerId: kick.peerId, until: kick.until ?? null });
+  }
+  return visible;
 }
 
 export const PARTY_QUEUE_LIMIT = 50;
@@ -347,6 +645,26 @@ export function clearPartyQueue(party) {
   return { ...party, queue: [], queueSeq: (party.queueSeq ?? 0) + 1 };
 }
 
+/**
+ * O vídeo chegou ao fim. A sala para nesse ponto e a fila fica.
+ * Quem está na sessão escolhe tocar de novo ou passar para o próximo.
+ * Vários clientes podem reportar o mesmo fim; só o primeiro vale.
+ */
+export function finishPartyPlayback(party, msg, { byId, byName, now }) {
+  if (!party || !Number.isInteger(msg.expectedSeq) || msg.expectedSeq !== party.seq) return null;
+  if (!party.participants.includes(byId)) return null;
+  return {
+    ...party,
+    seq: party.seq + 1,
+    playing: false,
+    ended: true,
+    position: clampPosition(msg.position),
+    serverTs: now,
+    byId,
+    byName,
+  };
+}
+
 /** Avança uma única vez por sequência; vários clientes podem reportar o mesmo fim. */
 export function advancePartyQueue(party, msg, { byId, byName, now }) {
   if (!party || !Number.isInteger(msg.expectedSeq) || msg.expectedSeq !== party.seq) return null;
@@ -358,6 +676,7 @@ export function advancePartyQueue(party, msg, { byId, byName, now }) {
     seq: party.seq + 1,
     source: next ? next.source : party.source,
     playing: Boolean(next),
+    ended: false,
     playbackRate: 1,
     position: next ? 0 : clampPosition(msg.position),
     serverTs: now,
@@ -379,6 +698,7 @@ export function replacePartySource(party, source, { byId, byName, now, overview 
     source,
     ...(nextOverview ? { overview: nextOverview } : {}),
     playing: false,
+    ended: false,
     playbackRate: 1,
     position: 0,
     serverTs: now,
@@ -401,6 +721,7 @@ export function playPartyQueueItem(party, msg, { byId, byName, now }) {
     seq: party.seq + 1,
     source: item.source,
     playing: true,
+    ended: false,
     playbackRate: 1,
     position: 0,
     serverTs: now,

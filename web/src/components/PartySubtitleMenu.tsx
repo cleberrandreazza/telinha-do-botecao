@@ -58,7 +58,7 @@ export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onC
                   className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-label ${browsedRow ? 'bg-inverse-surface text-inverse-on-surface' : playing ? 'bg-surface-container text-on-surface' : 'text-on-surface hover:bg-surface-container'}`}
                 >
                   <span className="min-w-0 truncate">{group.name}</span>
-                  <span className={`grid h-6 min-w-6 shrink-0 place-items-center rounded-full px-1.5 text-caption tabular-nums ${browsedRow ? 'bg-inverse-on-surface/15 text-inverse-on-surface' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                  <span className={`grid h-6 min-w-6 shrink-0 place-items-center rounded-full px-2 text-caption tabular-nums ${browsedRow ? 'bg-inverse-on-surface/15 text-inverse-on-surface' : 'bg-surface-container-high text-on-surface-variant'}`}>
                     {group.tracks.length}
                   </span>
                 </button>

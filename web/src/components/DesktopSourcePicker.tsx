@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import { HoverHint } from './HoverHint';
 import {
   listCaptureSources,
@@ -131,11 +132,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto bg-surface-container-low p-4">
-          {error && (
-            <p className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-label text-amber-100" role="status">
-              {error}
-            </p>
-          )}
+          {error && <FeedbackBanner tone="error" message={error} className="mb-3" />}
           {loading && visible.length === 0 ? (
             <p className="py-16 text-center text-body text-overlay/50">Buscando miniaturas…</p>
           ) : visible.length === 0 ? (
@@ -183,9 +180,12 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
         </div>
 
         {selected?.minimized && (
-          <p className="border-t border-overlay/10 bg-amber-500/10 px-4 py-2 text-label text-amber-100" role="status">
-            Essa janela está minimizada. Depois de clicar em Transmitir, volte para ela em até 15 segundos para a imagem começar.
-          </p>
+          <div className="border-t border-overlay/10 px-4 py-3">
+            <FeedbackBanner
+              tone="warning"
+              message="Essa janela está minimizada. Depois de clicar em Transmitir, volte para ela em até 15 segundos para a imagem começar."
+            />
+          </div>
         )}
         <div className="flex flex-wrap items-center gap-3 border-t border-overlay/10 bg-background px-4 py-3">
           <Segmented

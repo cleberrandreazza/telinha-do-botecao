@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isYouTubeUrl, parseYouTubeVideoId, titleExposesYouTubeId, titleFromYouTubeOEmbed, titleNeedsYouTubeLookup, youtubeAtLiveEdge, youtubeBroadcastIsLive, youtubeDisplayTitle, youtubeEmbedHost, youtubeEmbedUrl, youtubeLiveHead, youtubeLiveShouldTakeEdge, youtubePartySource, youtubePosterUrl, youtubeRoomFollowsLiveEdge, youtubeThumbSources, youtubeVideoIdFromPoster, YOUTUBE_UNTITLED } from './youtube.ts';
+import { canStartPartyPlayback } from './partyStart.ts';
+import { isYouTubeLiveStyleUrl, isYouTubeUrl, parseYouTubeVideoId, titleExposesYouTubeId, titleFromYouTubeOEmbed, titleNeedsYouTubeLookup, youtubeAtLiveEdge, youtubeBroadcastIsLive, youtubeDisplayTitle, youtubeEmbedHost, youtubeEmbedUrl, youtubeLiveHead, youtubeLiveShouldTakeEdge, youtubePartySource, youtubePosterUrl, youtubeRoomFollowsLiveEdge, youtubeThumbSources, youtubeVideoIdFromPoster, YOUTUBE_UNTITLED } from './youtube.ts';
 
 const ID = 'dQw4w9WgXcQ';
 
@@ -28,6 +29,72 @@ test('parseYouTubeVideoId recusa playlists, IDs inválidos e domínios falsos', 
   ]) {
     assert.equal(parseYouTubeVideoId(url), null, url);
   }
+});
+
+test('link de live do YouTube não trata VOD, arquivo nem MP4 como ao vivo', () => {
+  for (const url of [
+    `https://www.youtube.com/live/${ID}`,
+    `https://youtube.com/live/${ID}?feature=share`,
+    `https://m.youtube.com/live/${ID}`,
+    'https://www.youtube.com/@canal/live',
+    `https://www.youtube.com/watch?v=${ID}&live=1`,
+    `https://www.youtube.com/watch?v=${ID}&feature=live`,
+    `https://youtu.be/live/${ID}`,
+    `https://youtu.be/${ID}?live=1`,
+  ]) {
+    assert.equal(isYouTubeLiveStyleUrl(url), true, url);
+  }
+  for (const url of [
+    `https://www.youtube.com/watch?v=${ID}`,
+    `https://youtube.com/watch?feature=share&v=${ID}`,
+    `https://youtu.be/${ID}`,
+    `https://youtu.be/${ID}?si=abc`,
+    `https://m.youtube.com/shorts/${ID}`,
+    `https://www.youtube.com/embed/${ID}`,
+    `https://www.youtube.com/watch?v=${ID}&live=0`,
+    `https://www.youtube.com/watch?v=${ID}&live=false`,
+    'https://cdn.test/jogo.mp4',
+    'https://example.com/live/jogo.mp4',
+  ]) {
+    assert.equal(isYouTubeLiveStyleUrl(url), false, url);
+  }
+  assert.equal(parseYouTubeVideoId(`https://youtu.be/live/${ID}`), ID);
+  const live = youtubePartySource(`https://youtube.com/live/${ID}`, 'Jogo');
+  assert.equal(live?.live, true);
+  assert.equal(live?.videoId, ID);
+  assert.equal(live?.url, `https://youtube.com/live/${ID}`);
+  assert.equal(youtubePartySource(`https://www.youtube.com/watch?v=${ID}`, 'Jogo')?.live, undefined);
+  assert.equal(youtubePartySource(`https://youtu.be/${ID}`)?.live, undefined);
+});
+
+test('só quem criou inicia; live do YouTube libera quem está na sessão', () => {
+  const vod = {
+    createdById: 'ana',
+    participants: ['ana', 'bia'],
+    source: { kind: 'url' as const, title: 'jogo.mp4', url: 'https://cdn.test/jogo.mp4' },
+  };
+  assert.equal(canStartPartyPlayback(vod, 'ana'), true);
+  assert.equal(canStartPartyPlayback(vod, 'bia'), false);
+  assert.equal(canStartPartyPlayback(vod, ''), false);
+  const youtube = {
+    createdById: 'ana',
+    participants: ['ana', 'bia'],
+    source: { kind: 'youtube' as const, title: 'Vídeo', videoId: ID },
+  };
+  assert.equal(canStartPartyPlayback(youtube, 'bia'), false);
+  const live = {
+    createdById: 'ana',
+    participants: ['ana', 'bia'],
+    source: { kind: 'youtube' as const, title: 'Ao vivo', videoId: ID, live: true as const },
+  };
+  assert.equal(canStartPartyPlayback(live, 'bia'), true);
+  assert.equal(canStartPartyPlayback(live, 'caio'), false);
+  const file = {
+    createdById: 'ana',
+    participants: ['bia'],
+    source: { kind: 'file' as const, title: 'filme.mp4', size: 1, pieceSize: 1, mimeType: 'video/mp4', manifestHash: 'ab' },
+  };
+  assert.equal(canStartPartyPlayback(file, 'bia'), false);
 });
 
 test('identifica domínio YouTube mesmo quando o link é playlist', () => {

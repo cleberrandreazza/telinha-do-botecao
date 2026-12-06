@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-/** Duração da animação de saída das modais (ms). Mantenha igual a `fast` no tailwind.config.js. */
-export const MODAL_EXIT_MS = 180;
+/** Duração da animação de saída das modais (ms). Igual ao fade + escala de 200 ms. */
+export const MODAL_EXIT_MS = 200;
 
 /**
  * Fecha a modal depois de tocar a animação de saída.

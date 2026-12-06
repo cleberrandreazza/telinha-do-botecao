@@ -1,0 +1,32 @@
+---
+description: Regras de animação Motion para o Telinha do Botecão (web/) alinhadas ao DESIGN.md e AGENTS.md
+globs: ["web/**/*.tsx", "web/**/*.ts"]
+alwaysApply: true
+---
+
+# Contexto & Regras do Repositório (AGENTS.md + DESIGN.md)
+- **Identidade:** Tema escuro com acento verde esmeralda (`#4edea3` / `#10b981`) e ícones exclusivamente **Lucide** via `ui/Icon`. Ignore a seção "Redesign v2 — macOS" (pausada) e siga a Seção 8 ("Refinamento da UI atual") do `DESIGN.md`.
+- **Stack:** SPA em React 18 + TypeScript estrito (`web/src/lib/types.ts`) + Vite 6 + Tailwind CSS 3 + Tauri v2. Nunca use `"use client"`.
+- **Importação:** Use sempre `import { m, AnimatePresence, LazyMotion, domAnimation, MotionConfig } from "motion/react"` (nunca `"framer-motion"`).
+- **Web vs Desktop:** Respeite a separação `isTauriDesktop()`; animações não podem degradar a experiência na web nem disputar GPU/CPU com captura nativa, encode ou relay P2P no desktop.
+- **Validação (@QA):** Toda alteração no frontend deve manter `npm test` e `npm run build` passando dentro de `web/` (use `http://localhost:3000/?mock` para validar estados do player sem transmissão real).
+
+# Performance & Vídeo P2P (Crítico)
+- O app reproduz vídeo (`video.js`), YouTube iframe e WebRTC em tempo real. Nunca use `transition-all` e nunca anime propriedades de layout (`width`, `height`, `top`, `left`, `margin`).
+- Anime **exclusivamente** propriedades compostas na GPU: `transform` (`x`, `y`, `scale`, `rotate`), `opacity` e `clipPath`.
+- Use `<LazyMotion features={domAnimation}>` e `<m.div>` para manter o bundle leve.
+- **Restrição YouTube:** Nunca sobreponha animações de transição diretamente por cima do `<iframe>` do YouTube (o iframe não aceita animação por cima).
+
+# Coreografia & Direção de Movimento (DESIGN.md Seção 8)
+- **Nenhuma troca de tela seca:** Toda entrada de tela usa fade + deslocamento suave (padrão `280ms` com curva única do sistema ou `ease: [0.2, 0, 0, 1]`).
+- **Navegação direcional:**
+  - Avançar (ex.: Palco → Lives → Assistir, ou abrir detalhe do título): a nova tela entra pela direita (`x: 16 -> 0`) enquanto a anterior sai para a esquerda com fade.
+  - Voltar / Fechar: entra pela esquerda (`x: -16 -> 0`).
+- **Painéis, Gavetas e Modais:**
+  - Chat, painel de fontes (à direita) e gaveta da barra lateral minimizada entram deslizando (`x`).
+  - Modais e diálogos entram com `fade + scale` (`scale: 0.96 -> 1`).
+- **Carrossel de Destaque & Catálogo:**
+  - Destaque: zoom lento contínuo no fundo (`scale: 1.02 -> 1.24`), troca em fade de `1.2s`, texto antigo sobe e apaga enquanto o novo entra em cascata (logo → linha → sinopse → botão) e parallax sutil na rolagem.
+  - Pôsteres nas fileiras (`ui/ScrollRail`): entrada em sequência (*stagger* curto) e elevação sutil no hover sem cortar o card.
+- **Acessibilidade (`prefers-reduced-motion`):**
+  - Envolva o app em `<MotionConfig reducedMotion="user">`. Exceção explícita do `DESIGN.md`: a animação do carrossel de destaque dos filmes continua ativa mesmo com redução de movimento no sistema.

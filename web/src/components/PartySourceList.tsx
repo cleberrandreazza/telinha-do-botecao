@@ -161,7 +161,7 @@ function SourceCard({ entry, provider, picked, opening, desktopOnly = false, onP
         <span className="mt-2 flex flex-wrap items-center gap-1" aria-label={`Idiomas: ${languages.join(', ')}`}>
           <Icon name="translate" size={13} className="mr-0.5 text-subtle" />
           {languages.slice(0, LANGUAGE_LIMIT).map((language) => (
-            <span key={language} className="rounded border border-line px-1.5 text-micro font-semibold leading-4 text-on-surface-variant">{language}</span>
+            <span key={language} className="rounded border border-line px-2 text-micro font-semibold leading-4 text-on-surface-variant">{language}</span>
           ))}
           {extraLanguages > 0 && <span className="text-micro text-subtle">+{extraLanguages}</span>}
         </span>
@@ -176,7 +176,7 @@ function FilterChip({ pressed, onClick, count, children }: { pressed: boolean; o
       type="button"
       aria-pressed={pressed}
       onClick={onClick}
-      className={`inline-flex h-8 max-w-[11rem] shrink-0 items-center gap-1.5 rounded-full px-3 text-label font-semibold transition-colors duration-quick ${
+      className={`inline-flex h-8 max-w-[11rem] shrink-0 items-center gap-2 rounded-full px-3 text-label font-semibold transition-colors duration-quick ${
         pressed ? 'bg-on-surface text-background' : 'bg-surface-container-high text-on-surface hover:bg-surface-container-highest'
       }`}
     >
@@ -201,7 +201,7 @@ export function SourceCardSkeleton() {
     <div aria-hidden className="rounded-2xl border border-line-soft bg-surface-container p-3">
       <div className="h-4 w-20 animate-pulse rounded bg-surface-container-highest" />
       <div className="mt-2 h-3 w-full animate-pulse rounded bg-surface-container-high" />
-      <div className="mt-1.5 h-3 w-2/3 animate-pulse rounded bg-surface-container-high" />
+      <div className="mt-2 h-3 w-2/3 animate-pulse rounded bg-surface-container-high" />
       <div className="mt-3 h-3 w-1/2 animate-pulse rounded bg-surface-container-high" />
     </div>
   );

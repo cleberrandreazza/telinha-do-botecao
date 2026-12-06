@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { loadVoiceSettings, saveVoiceSettings, voicePercentToGain, type VoiceSettings } from '../lib/voiceSettings';
-import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
+import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
+import VolumeSlider from './ui/VolumeSlider';
 import { HoverHint } from './HoverHint';
 import Icon from './ui/Icon';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
@@ -139,7 +139,6 @@ function QuickPopover({
   const volume = input ? settings.inputVolume : settings.outputVolume;
   const volumeLabel = input ? 'Volume de entrada' : 'Volume de saída';
   const deviceTitle = input ? 'Dispositivo de entrada' : 'Dispositivo de saída';
-  const gain = voicePercentToGain(volume);
   const options = [{ deviceId: 'default', label: 'Padrão do sistema' }, ...devices.filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications')];
 
   return (
@@ -169,7 +168,7 @@ function QuickPopover({
                   role="option"
                   aria-selected={active}
                   onClick={() => { patch(input ? { inputDeviceId: d.deviceId } : { outputDeviceId: d.deviceId }); setView('main'); }}
-                  className={`w-full flex items-center gap-2 min-h-9 px-3 py-1.5 rounded-lg text-body text-left cursor-pointer transition-colors duration-quick ease-out ${
+                  className={`w-full flex items-center gap-2 min-h-9 px-3 py-2 rounded-lg text-body text-left cursor-pointer transition-colors duration-quick ease-out ${
                     active ? 'text-primary bg-primary-container/10' : 'text-on-surface hover:bg-overlay/[0.06]'
                   }`}
                 >
@@ -195,19 +194,14 @@ function QuickPopover({
           </button>
 
           <div className="px-3 py-2">
-            <div className="flex items-center justify-between pb-2">
-              <label htmlFor={`${id}-vol`} className="text-body font-medium text-on-surface">{volumeLabel}</label>
-              <span className="text-caption font-label-mono text-on-surface-variant">{volume}%</span>
-            </div>
-            <input
+            <VolumeSlider
               id={`${id}-vol`}
-              type="range"
+              layout="stack"
+              label={volumeLabel}
               min={0}
               max={200}
               value={volume}
-              onChange={(e) => patch(input ? { inputVolume: Number(e.target.value) } : { outputVolume: Number(e.target.value) })}
-              className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
-              style={{ background: volumeSliderTrackStyle(gain, 2) }}
+              onChange={(next) => patch(input ? { inputVolume: next } : { outputVolume: next })}
             />
           </div>
 
@@ -312,7 +306,7 @@ export function CameraQuickPanel({
                   role="option"
                   aria-selected={active}
                   onClick={() => { patch({ videoDeviceId: d.deviceId }); setView('main'); }}
-                  className={`w-full flex items-center gap-2 min-h-9 px-3 py-1.5 rounded-lg text-body text-left cursor-pointer transition-colors duration-quick ease-out ${
+                  className={`w-full flex items-center gap-2 min-h-9 px-3 py-2 rounded-lg text-body text-left cursor-pointer transition-colors duration-quick ease-out ${
                     active ? 'text-primary bg-primary-container/10' : 'text-on-surface hover:bg-overlay/[0.06]'
                   }`}
                 >

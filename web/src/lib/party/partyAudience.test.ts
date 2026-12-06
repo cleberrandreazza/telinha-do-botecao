@@ -20,3 +20,17 @@ test('sessão de canal só aparece para quem está nesse canal', () => {
   assert.equal(canSeeParty(party, null, channels), false);
   assert.equal(canSeeParty({ partyId: 'pt1' }, null, channels), true);
 });
+
+test('sessão presa a um canal de voz comum aparece para quem está nele', () => {
+  const party = { partyId: 'pt2', audience: 'channel' as const, channelId: 'vc-geral' };
+  assert.equal(canSeeParty(party, 'vc-geral', channels), true);
+  assert.equal(canSeeParty(party, 'vc-filme', channels), false);
+  assert.equal(canSeeParty(party, null, channels), false);
+});
+
+test('quem criou a sessão vê ela mesmo fora do canal', () => {
+  const party = { partyId: 'pt2', audience: 'channel' as const, channelId: 'vc-filme', createdById: 'ana' };
+  assert.equal(canSeeParty(party, 'vc-geral', channels, 'ana'), true);
+  assert.equal(canSeeParty(party, null, channels, 'ana'), true);
+  assert.equal(canSeeParty(party, 'vc-geral', channels, 'bia'), false);
+});

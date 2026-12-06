@@ -24,15 +24,17 @@ export function mockViewerId(index: number): string {
   return `mock-v-${index}`;
 }
 
-/** Canal de voz do ?mock, com duas pessoas. */
+/** Canal de voz do ?mock. O Matheus fica aqui; o Lucas tem o canal dele. */
 export const MOCK_VOICE_CHANNEL_ID = 'vc-mock-geral';
+/** Canal do Lucas no ?mock, para duas lives abertas terem conversas diferentes. */
+export const MOCK_LUCAS_CHANNEL_ID = 'vc-mock-lucas';
 /** Canal do evento de watch party, listado abaixo do de voz. */
 export const MOCK_PARTY_CHANNEL_ID = 'vc-mock-party';
 /** Canal Ausente do ?mock, com uma pessoa. */
 export const MOCK_AWAY_CHANNEL_ID = 'vc-mock-away';
 export const MOCK_PARTY_ID = 'party-mock';
 
-const MOCK_VOICE_MEMBER_IDS = [mockBroadcasterId(0), mockBroadcasterId(1)] as const;
+const MOCK_VOICE_MEMBER_IDS = [mockBroadcasterId(0)] as const;
 const MOCK_PARTY_MEMBER_IDS = [mockViewerId(0), mockViewerId(1), mockViewerId(2)] as const;
 const MOCK_AWAY_MEMBER_IDS = [mockViewerId(3)] as const;
 
@@ -167,6 +169,7 @@ export function generateMockData(): MockData {
   const partyMemberIds = new Set<string>(MOCK_PARTY_MEMBER_IDS);
   const awayMemberIds = new Set<string>(MOCK_AWAY_MEMBER_IDS);
   const channelFor = (peerId: string): string | undefined => {
+    if (peerId === mockBroadcasterId(1)) return MOCK_LUCAS_CHANNEL_ID;
     if (voiceMemberIds.has(peerId)) return MOCK_VOICE_CHANNEL_ID;
     if (partyMemberIds.has(peerId)) return MOCK_PARTY_CHANNEL_ID;
     if (awayMemberIds.has(peerId)) return MOCK_AWAY_CHANNEL_ID;
@@ -314,6 +317,7 @@ export function generateMockData(): MockData {
   });
   const voiceChannels: VoiceChannelInfo[] = [
     { id: MOCK_VOICE_CHANNEL_ID, name: 'Geral', kind: 'voice', ownerId: myPeerId },
+    { id: MOCK_LUCAS_CHANNEL_ID, name: 'Lucas', kind: 'voice', ownerId: mockBroadcasterId(1) },
     { id: MOCK_PARTY_CHANNEL_ID, name: partyTitle, kind: 'party', partyId: MOCK_PARTY_ID, ownerId: myPeerId },
     { id: MOCK_AWAY_CHANNEL_ID, name: 'Ausente', kind: 'away' },
   ];
@@ -349,6 +353,7 @@ export function primeMockBroadcasters(
  */
 export function generateMockChatMessages(): ChatMessage[] {
   const now = Date.now();
+  const channelId = MOCK_VOICE_CHANNEL_ID;
   return [
     {
       id: 'mock-chat-1',
@@ -356,6 +361,7 @@ export function generateMockChatMessages(): ChatMessage[] {
       nickname: 'Matheus',
       text: 'Bora ver o jogo? Já tô abrindo aqui.',
       ts: now - 4 * 60 * 1000,
+      channelId,
     },
     {
       id: 'mock-chat-2',
@@ -363,6 +369,7 @@ export function generateMockChatMessages(): ChatMessage[] {
       nickname: 'Carol',
       text: 'Tô no da Lucas, imagem boa.',
       ts: now - 3 * 60 * 1000,
+      channelId: MOCK_LUCAS_CHANNEL_ID,
     },
     {
       id: 'mock-chat-3',
@@ -370,6 +377,7 @@ export function generateMockChatMessages(): ChatMessage[] {
       nickname: 'Thiago',
       text: 'Aqui na do Matheus tá lisinha, na do Bia deu uns travões.',
       ts: now - 95 * 1000,
+      channelId,
     },
     {
       id: 'mock-chat-4',
@@ -377,6 +385,7 @@ export function generateMockChatMessages(): ChatMessage[] {
       nickname: 'Você (Dev)',
       text: 'Testando o chat da sala — até já!',
       ts: now - 30 * 1000,
+      channelId,
     },
   ];
 }
@@ -390,10 +399,11 @@ export interface MockChatEcho {
   clientId?: string;
   imageDataUrl?: string;
   attachment?: ChatMessage['attachment'];
+  channelId?: string | null;
 }
 
 export function simulateMockChatEcho(
-  message: Pick<ChatMessage, 'from' | 'nickname' | 'text' | 'clientId' | 'imageDataUrl' | 'attachment'>,
+  message: Pick<ChatMessage, 'from' | 'nickname' | 'text' | 'clientId' | 'imageDataUrl' | 'attachment' | 'channelId'>,
   onEcho: (echo: MockChatEcho) => void,
   delayMs: number = 600,
 ): () => void {
@@ -407,6 +417,7 @@ export function simulateMockChatEcho(
       clientId: message.clientId,
       imageDataUrl: message.imageDataUrl,
       attachment: message.attachment,
+      channelId: message.channelId,
     });
   }, delayMs);
   return () => clearTimeout(timer);

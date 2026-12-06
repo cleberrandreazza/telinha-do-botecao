@@ -14,6 +14,7 @@ import { loadPartyTorrentSettings, savePartyTorrentSettings, type PartyTorrentSe
 import type { StremioInstalled } from '../lib/party/stremio/types';
 import { isTauriDesktop } from '../lib/utils';
 import Button from './ui/Button';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import Select from './ui/Select';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 
@@ -277,7 +278,7 @@ export default function PartyPluginsSection() {
           </div>
         </form>
       )}
-      {error && <p role="alert" className="text-label text-red-200">{error}</p>}
+      {error && <FeedbackBanner tone="error" message={error} />}
     </div>
     </div>
   );

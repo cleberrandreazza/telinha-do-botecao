@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CHAT_MAX_LENGTH, continuesChatGroup, formatChatTime, isOwnMessage, sanitizeChatText } from './chat.ts';
+import { CHAT_MAX_LENGTH, continuesChatGroup, formatChatTime, isOwnMessage, mergeChatHistory, messagesForChannel, sanitizeChatText } from './chat.ts';
 
 test('texto vazio ou só com espaços fica vazio', () => {
   assert.equal(sanitizeChatText(''), '');
@@ -102,4 +102,29 @@ test('mensagens seguidas da mesma pessoa, em até 5 minutos, viram um grupo', ()
   assert.equal(continuesChatGroup(base, { ...next, notice: 'leave' }), false);
   // Sem clientId: o apelido decide.
   assert.equal(continuesChatGroup({ ...base, clientId: undefined }, { ...next, clientId: undefined }), true);
+});
+
+test('o chat da live mostra só o canal dela e o do assento ainda vê o aviso sem canal', () => {
+  const messages = [
+    { id: '1', channelId: 'a', text: 'a' },
+    { id: '2', channelId: 'b', text: 'b' },
+    { id: '3', text: 'entrou' },
+  ];
+  assert.deepEqual(messagesForChannel(messages, 'a').map((message) => message.id), ['1']);
+  assert.deepEqual(messagesForChannel(messages, 'a', true).map((message) => message.id), ['1', '3']);
+  assert.deepEqual(messagesForChannel(messages, null), []);
+});
+
+test('histórico de um canal não apaga o da outra live', () => {
+  const prev = [
+    { id: 'a1', channelId: 'a', text: 'velho' },
+    { id: 'b1', channelId: 'b', text: 'fica' },
+    { id: 'p', channelId: 'a', text: 'pendente', pending: true },
+    { id: 'n', text: 'entrou' },
+  ];
+  const next = mergeChatHistory(prev, [{ id: 'a2', text: 'novo' }], 'a');
+  assert.deepEqual(next.map((message) => message.id), ['a2', 'b1', 'p', 'n']);
+  assert.equal(next[0]?.channelId, 'a');
+  const leftSeat = mergeChatHistory(prev, [], null);
+  assert.deepEqual(leftSeat.map((message) => message.id), ['a1', 'b1', 'p']);
 });

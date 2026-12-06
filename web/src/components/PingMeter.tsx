@@ -86,7 +86,7 @@ export default function PingMeter({
         </span>
       ) : (
         <div tabIndex={0} className="min-w-0 rounded-md" aria-label={`${quality.label}. ${ping}`}>
-          <p className={`flex items-center gap-1.5 text-label font-semibold whitespace-nowrap ${TONE_TEXT[quality.tone]}`}>
+          <p className={`flex items-center gap-2 text-label font-semibold whitespace-nowrap ${TONE_TEXT[quality.tone]}`}>
             <Bars level={quality.level} tone={quality.tone} />
             {quality.label}
           </p>

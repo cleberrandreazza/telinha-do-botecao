@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { peekDesktopPrefs, readDesktopPrefs, writeDesktopPrefs, type DesktopPrefs, type DesktopPrefsPatch } from '../lib/desktopPrefs';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 
 function PrefRow({
   anchor,
@@ -91,7 +92,7 @@ export default function DesktopAppSection() {
           Disponível no app instalado. No modo de desenvolvimento estas opções ficam desligadas.
         </p>
       )}
-      {error && <p role="alert" className="text-caption leading-snug text-red-300">{error}</p>}
+      {error && <FeedbackBanner tone="error" message={error} />}
       <p className="text-caption leading-snug text-on-surface-variant">Estas opções valem na hora, sem precisar de Salvar.</p>
     </>
   );

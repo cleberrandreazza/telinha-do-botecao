@@ -1,17 +1,17 @@
 import type { ReactNode } from 'react';
 import type { PeerInfo } from '../lib/types';
-import { gainToPercent, volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
 import { useRelayTopology } from '../lib/relayStatus';
 import AvatarFace from './AvatarFace';
 import { HoverHint } from './HoverHint';
-
 import Icon from './ui/Icon';
+import { PlayerButton } from './ui/PlayerButton';
+import { PlayerControlsBar } from './ui/PlayerControlsBar';
+
+export { PlayerButton } from './ui/PlayerButton';
+
 /**
- * Barra inferior do player, no arranjo do YouTube.
- *
- * Esquerda: reproduzir e volume (o slider abre ao lado do alto-falante).
- * Direita: relay IA (se houver), quem assiste, zoom, estatísticas e, por último, tela cheia.
- * O preview e a grade usam a mesma barra; cada um só liga os botões que tem.
+ * Controles da live em cima da barra única (`PlayerControlsBar`).
+ * Zoom, audiência e diagnóstico entram como extras; o desenho da barra não mora aqui.
  */
 
 /** Níveis de zoom: 100% → 125% → 150% → 175% → 200%. */
@@ -29,6 +29,8 @@ interface StreamControlsProps {
   volumeGainMax?: number;
   /** Liga/desliga o áudio (o volume continua o último escolhido). Sem ele, não há botão de som. */
   onToggleMute?: () => void;
+  /** `<video>` desta live. O enquadramento começa em Ajustar. */
+  fitVideo?: HTMLVideoElement | null;
   /** A imagem está pausada? */
   paused: boolean;
   onTogglePause: () => void;
@@ -55,13 +57,13 @@ interface StreamControlsProps {
   onStopWatching?: () => void;
   /** Encerra a própria transmissão (só no preview). */
   onStopSharing?: () => void;
-  /** Fecha o player (só no modo 1 tela). */
-  onClose?: () => void;
   /** Badge ● AO VIVO • apelido, no grupo esquerdo. */
   showLiveBadge?: boolean;
-  /** Modo teatro: recolhe sidebars da sala. */
+  /** Modo teatro: recolhe a lista e o chat da sala. */
   onToggleTheater?: () => void;
   theater?: boolean;
+  /** Leva a grade inteira para o mini player. Um controle só, na barra de baixo. */
+  onPip?: () => void;
   /** Esconde play/pause (player sob demanda usa só Parar de assistir). */
   hidePlayback?: boolean;
   /** Espectadores desta live (contagem + lista no hover). */
@@ -79,6 +81,7 @@ export default function StreamControls({
   onVolumeChange,
   volumeGainMax = 1,
   onToggleMute,
+  fitVideo = null,
   paused,
   onTogglePause,
   zoom = 1,
@@ -93,240 +96,137 @@ export default function StreamControls({
   settingsPanel,
   onStopWatching,
   onStopSharing,
-  onClose,
   showLiveBadge = false,
   onToggleTheater,
   theater = false,
+  onPip,
   hidePlayback = false,
   audienceViewers,
 }: StreamControlsProps) {
   const topology = useRelayTopology();
-  const isMuted = muted || volume <= 0;
-  const volumeIcon = isMuted
-    ? 'volume_off'
-    : volumeGainMax > 1 && volume > 1
-      ? 'campaign'
-      : volume < 0.5
-        ? 'volume_down'
-        : 'volume_up';
   const zoomIndex = Math.max(0, ZOOM_LEVELS.findIndex((level) => level === zoom));
   const lastIndex = ZOOM_LEVELS.length - 1;
-  const shownGain = isMuted ? 0 : volume;
-  const sliderMaxPercent = Math.round(volumeGainMax * 100);
-  const sliderStep = volumeGainMax > 1 ? 5 : 0.05;
-  const sliderValue = volumeGainMax > 1
-    ? gainToPercent(shownGain)
-    : shownGain;
-  const sliderMin = volumeGainMax > 1 ? 0 : 0;
-  const sliderMax = volumeGainMax > 1 ? sliderMaxPercent : 1;
-  const boosted = volumeGainMax > 1 && shownGain > 1;
+  const hasVolume = Boolean(onToggleMute && onVolumeChange);
 
   return (
-    <div data-player-controls className="flex w-full min-w-0 flex-col justify-end">
-      {settingsActive && settingsPanel && (
+    <PlayerControlsBar
+      isLive
+      playing={!paused}
+      showPlay={!hidePlayback}
+      onTogglePlay={onTogglePause}
+      playLabel={paused ? `Reproduzir transmissão de ${nickname}` : `Pausar transmissão de ${nickname}`}
+      showFit
+      fitVideo={fitVideo}
+      top={settingsActive && settingsPanel ? (
         <div className="mb-2 mr-2 max-h-[min(40rem,75vh)] min-h-0 self-end overflow-y-auto">
           {settingsPanel}
         </div>
-      )}
-
-      <div className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2">
-        <div className="flex shrink-0 items-center gap-2">
-          {!hidePlayback && (
-            <ControlButton
-              icon={paused ? 'play_arrow' : 'pause'}
-              title={paused ? 'Reproduzir' : 'Pausar'}
-              ariaLabel={paused ? `Reproduzir transmissão de ${nickname}` : `Pausar transmissão de ${nickname}`}
-              onClick={onTogglePause}
-              large
-            />
-          )}
-
+      ) : undefined}
+      volume={hasVolume ? {
+        muted,
+        value: volume,
+        gainMax: volumeGainMax,
+        label: `Volume de ${nickname}`,
+        muteLabel: `Silenciar áudio de ${nickname}`,
+        unmuteLabel: `Ativar áudio de ${nickname}`,
+        onToggleMute: onToggleMute!,
+        onChange: onVolumeChange!,
+      } : undefined}
+      fullscreen={onToggleFullscreen ? { active: fullscreen, onToggle: onToggleFullscreen } : undefined}
+      extras={(
+        <>
           {onStopWatching && (
-            <ControlButton
+            <PlayerButton
               icon="stop_circle"
-              title="Parar de assistir"
-              ariaLabel={`Parar de assistir a transmissão de ${nickname}`}
+              label={`Parar de assistir a transmissão de ${nickname}`}
               onClick={onStopWatching}
-              large
             />
           )}
-
-          {onToggleMute && onVolumeChange && (
-            <div className="group/volume flex items-center">
-              <ControlButton
-                icon={volumeIcon}
-                title={isMuted ? 'Ativar áudio' : 'Silenciar'}
-                ariaLabel={isMuted ? `Ativar áudio de ${nickname}` : `Silenciar áudio de ${nickname}`}
-                onClick={onToggleMute}
-              />
-              <div
-                className={`hidden max-w-0 overflow-visible opacity-0 transition duration-fast ease-out sm:block group-hover:opacity-100 group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 ${
- volumeGainMax > 1
- ? 'group-hover:max-w-[11rem] group-hover/volume:max-w-[11rem] group-focus-within/volume:max-w-[11rem]'
- : 'group-hover:max-w-28 group-hover/volume:max-w-28 group-focus-within/volume:max-w-28'
- }`}
-              >
-                <div
-                  className={`mx-2 flex items-center gap-2 py-0.5 ${
- volumeGainMax > 1 ? 'min-w-[10.25rem]' : 'min-w-[4.75rem]'
- }`}
-                >
-                  <input
-                    type="range"
-                    min={sliderMin}
-                    max={sliderMax}
-                    step={sliderStep}
-                    value={sliderValue}
-                    onChange={(event) => {
-                      const raw = Number(event.target.value);
-                      onVolumeChange(volumeGainMax > 1 ? raw / 100 : raw);
-                    }}
-                    aria-valuetext={volumeGainMax > 1 ? `${gainToPercent(shownGain)}%` : undefined}
-                    aria-label={`Volume de ${nickname}`}
-                    className={`volume-slider block shrink-0 cursor-pointer appearance-none rounded-full ${
- volumeGainMax > 1 ? 'w-[5.5rem]' : 'w-16'
- }`}
-                    style={{
-                      background: volumeGainMax > 1
-                        ? volumeSliderTrackStyle(shownGain, volumeGainMax)
-                        : `linear-gradient(to right, rgb(16, 185, 129) ${shownGain * 100}%, rgba(255,255,255,0.35) ${shownGain * 100}%)`,
-                    }}
-                  />
-                  {volumeGainMax > 1 && (
-                    <span
-                      className={`min-w-[2.25rem] text-right font-label-mono text-micro font-semibold leading-none ${
- boosted ? 'text-amber-300' : 'text-white/85'
- }`}
-                    >
-                      {gainToPercent(shownGain)}%
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-        </div>
-
-        <div className="flex min-w-0 items-center justify-end gap-2">
           {showLiveBadge && (
-            <div className="hidden xl:flex shrink-0 items-center gap-2 px-2 h-8 rounded-lg bg-black/35 border border-white/10 max-w-[9rem]">
-              <span className="w-1.5 h-1.5 rounded-full bg-red-500 motion-safe:animate-pulse shrink-0" aria-hidden />
-              <span className="text-micro font-semibold uppercase text-white/90 shrink-0">Ao vivo</span>
-              <span className="text-caption text-white truncate">{nickname}</span>
+            <div className="hidden h-8 max-w-[9rem] shrink-0 items-center gap-2 rounded-lg border border-white/10 bg-black/35 px-2 xl:flex">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500 motion-safe:animate-pulse" aria-hidden />
+              <span className="shrink-0 text-micro font-semibold uppercase text-white/90">Ao vivo</span>
+              <span className="truncate text-caption text-white">{nickname}</span>
             </div>
           )}
-
           {topology.mode === 'ai-relay' && (
-            <HoverHint hint={topology.text} className="hidden md:flex shrink-0" placement="top">
-              <div className="flex shrink-0 items-center rounded-lg border border-violet-300/25 bg-violet-500/15 px-2 py-0.5 whitespace-nowrap">
-                <span className="text-micro font-semibold uppercase tracking-wider text-violet-100 whitespace-nowrap">
+            <HoverHint hint={topology.text} className="hidden shrink-0 md:flex" placement="top">
+              <div className="flex shrink-0 items-center whitespace-nowrap rounded-lg border border-violet-300/25 bg-violet-500/15 px-2 py-0.5">
+                <span className="whitespace-nowrap text-micro font-semibold uppercase tracking-wider text-violet-100">
                   Via Nó Relay IA
                 </span>
               </div>
             </HoverHint>
           )}
-
           {audienceViewers && audienceViewers.length > 0 ? (
             <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="shrink-0" />
           ) : null}
-
           {onZoomChange && (
             <div className="flex shrink-0 items-center">
-              <ControlButton
+              <PlayerButton
                 icon="remove"
-                title="Diminuir zoom"
-                ariaLabel="Diminuir zoom"
-                onClick={() => onZoomChange(ZOOM_LEVELS[Math.max(0, zoomIndex - 1)])}
+                label="Diminuir zoom"
                 disabled={zoomIndex === 0}
+                onClick={() => onZoomChange(ZOOM_LEVELS[Math.max(0, zoomIndex - 1)]!)}
               />
               <HoverHint hint="Voltar ao 100%">
                 <button
                   type="button"
                   onClick={() => onZoomChange(1)}
                   aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
-                  className="inline-flex h-8 min-w-10 shrink-0 items-center justify-center rounded-lg px-0.5 font-label-mono text-caption font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:ring-2 focus-visible:ring-white/70"
+                  className="inline-flex h-8 min-w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg px-0.5 font-label-mono text-caption font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70"
                 >
                   {zoomPercent(zoom)}
                 </button>
               </HoverHint>
-              <ControlButton
+              <PlayerButton
                 icon="add"
-                title="Aumentar zoom"
-                ariaLabel="Aumentar zoom"
-                onClick={() => onZoomChange(ZOOM_LEVELS[Math.min(lastIndex, zoomIndex + 1)])}
+                label="Aumentar zoom"
                 disabled={zoomIndex === lastIndex}
+                onClick={() => onZoomChange(ZOOM_LEVELS[Math.min(lastIndex, zoomIndex + 1)]!)}
               />
             </div>
           )}
-
           {onShowStats && (
-            <ControlButton
+            <PlayerButton
               icon="info"
-              title="Estatísticas"
+              label="Estatísticas"
               ariaLabel={`Estatísticas da transmissão de ${nickname}`}
+              variant={statsActive ? 'active' : 'ghost'}
               onClick={onShowStats}
-              active={statsActive}
             />
           )}
-
           {onShowSettings && (
             <div className="relative">
-              <ControlButton
+              <PlayerButton
                 icon="settings"
-                title="Configurações"
+                label="Configurações"
                 ariaLabel="Configurações da transmissão"
+                variant={settingsActive ? 'active' : 'ghost'}
                 onClick={onShowSettings}
-                active={settingsActive}
               />
               {settingsNotice && (
                 <span className="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-amber-400" />
               )}
             </div>
           )}
-
+          {onPip && (
+            <PlayerButton icon="picture_in_picture_alt" label="Abrir mini player" onClick={onPip} />
+          )}
           {onToggleTheater && (
-            <ControlButton
+            <PlayerButton
               icon={theater ? 'view_sidebar' : 'theaters'}
-              title={theater ? 'Sair do modo teatro' : 'Modo teatro'}
-              ariaLabel={theater ? 'Sair do modo teatro' : 'Modo teatro'}
+              label={theater ? 'Sair do modo teatro' : 'Modo teatro'}
+              variant={theater ? 'active' : 'ghost'}
               onClick={onToggleTheater}
-              active={theater}
             />
           )}
-
           {onStopSharing && (
-            <ControlButton
-              icon="stop_screen_share"
-              title="Parar transmissão"
-              ariaLabel="Parar transmissão"
-              onClick={onStopSharing}
-              danger
-            />
+            <PlayerButton icon="stop_screen_share" label="Parar transmissão" onClick={onStopSharing} />
           )}
-
-          {onToggleFullscreen && (
-            <ControlButton
-              icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
-              title={fullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-              ariaLabel={fullscreen ? 'Sair da tela cheia' : 'Tela cheia da transmissão'}
-              onClick={onToggleFullscreen}
-              active={fullscreen}
-            />
-          )}
-
-          {onClose && (
-            <ControlButton
-              icon="close"
-              title="Fechar transmissão"
-              ariaLabel="Fechar transmissão"
-              onClick={onClose}
-              danger
-            />
-          )}
-        </div>
-      </div>
-    </div>
+        </>
+      )}
+    />
   );
 }
 
@@ -374,72 +274,5 @@ function StreamAudienceStrip({
         <span className="hidden text-white/65 sm:inline">assistindo</span>
       </button>
     </HoverHint>
-  );
-}
-
-function ControlButton({
-  icon,
-  title,
-  ariaLabel,
-  onClick,
-  active,
-  danger,
-  disabled,
-  large,
-}: {
-  icon: string;
-  title: string;
-  ariaLabel: string;
-  onClick: () => void;
-  active?: boolean;
-  danger?: boolean;
-  disabled?: boolean;
-  large?: boolean;
-}) {
-  return (
-    <HoverHint hint={title} zIndexClass="z-[120]">
-      <button
-        type="button"
-        onClick={onClick}
-        aria-label={ariaLabel}
-        disabled={disabled}
-        className={`${large ? 'h-10 w-10' : 'h-9 w-9'} flex items-center justify-center rounded-full cursor-pointer transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.94] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:active:scale-100 ${
- danger
- ? 'text-white/90 hover:bg-white/10 hover:text-white'
- : active
- ? 'bg-white/15 text-white'
- : 'text-white/90 hover:bg-white/10 hover:text-white'
- }`}
-      >
-        <Icon name={icon} size={large ? 24 : 20} />
-      </button>
-    </HoverHint>
-  );
-}
-
-/**
- * Botão da barra do player no padrão das lives (redondo, branco, sem fundo).
- * Aceita as mesmas props do IconButton para trocar um pelo outro sem mexer na chamada.
- */
-export function PlayerButton({ icon, label, variant, onClick, disabled, large, className: _className }: {
-  icon: string;
-  label: string;
-  variant?: string;
-  onClick?: () => void;
-  disabled?: boolean;
-  large?: boolean;
-  size?: string;
-  className?: string;
-}) {
-  return (
-    <ControlButton
-      icon={icon}
-      title={label}
-      ariaLabel={label}
-      onClick={() => onClick?.()}
-      active={variant === 'active'}
-      disabled={disabled}
-      large={large}
-    />
   );
 }

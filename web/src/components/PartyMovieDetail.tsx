@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useEnterAnimation } from '../lib/motion';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { AnimatePresence, m } from 'motion/react';
+import { slideMotion } from './motionSurfaces';
 import { pluginSourceDesktopOnly } from '../lib/party/browserSupport';
 import { isTauriDesktop } from '../lib/utils';
 import {
@@ -13,6 +14,7 @@ import { stagePartyCatalog } from '../lib/party/partyCatalog';
 import { episodeCode, episodeHeading, episodeRuntime, isSeriesType, seasonNumbers, type SeriesEpisode, type TitleShape } from '../lib/party/titleShape';
 import SeriesEpisodes from './SeriesEpisodes';
 import PartySourceList, { SourceCardSkeleton } from './PartySourceList';
+import { friendlyCopy } from '../lib/friendlyMessage';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
@@ -39,9 +41,6 @@ function playbackTarget(item: PluginItem, kind: TitleShape['kind'], episode: Ser
 
 /** Detalhe do título. A lista de torrents só abre no play. */
 export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
-  // Abrir o detalhe é avançar: a tela entra pela direita, como as outras da watch party.
-  const screenRoot = useRef<HTMLDivElement>(null);
-  useEnterAnimation(screenRoot, [], true, 'forward');
   const [sources, setSources] = useState<DiscoveredPlaybackSource[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(-1);
@@ -74,6 +73,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   const warmedDiscovery = warmed && 'sources' in warmed ? warmed : null;
   const visibleSources = loadedFor === sourceScope ? sources : (sourcesOpen && warmedDiscovery ? warmedDiscovery.sources : null);
   const visibleError = loadedFor === sourceScope ? error : (sourcesOpen && warmed && 'error' in warmed ? warmed.error : null);
+  const sourceProblem = visibleError ? friendlyCopy(visibleError) : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -290,7 +290,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
   );
 
   return (
-    <div ref={screenRoot} className="absolute inset-0 overflow-hidden bg-background">
+    <div className="absolute inset-0 overflow-hidden bg-background">
       {hero && (
         <img
           key={hero}
@@ -325,9 +325,9 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
                     {year ? <span>{year}</span> : null}
                     {kind === 'series' && seasonCount > 0 ? <span>{seasonCount === 1 ? '1 temporada' : `${seasonCount} temporadas`}</span> : null}
                     {kind !== 'series' && runtime ? <span>{runtime}</span> : null}
-                    {shape?.ageRating ? <span className="rounded border border-on-surface/50 px-1.5 text-label font-bold leading-5">{shape.ageRating}</span> : null}
+                    {shape?.ageRating ? <span className="rounded border border-on-surface/50 px-2 text-label font-bold leading-5">{shape.ageRating}</span> : null}
                     {shape?.imdbRating ? (
-                      <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-flex items-center gap-2">
                         <span className="rounded bg-[#f5c518] px-1 text-micro font-black leading-4 text-black">IMDb</span>
                         {shape.imdbRating}
                       </span>
@@ -401,10 +401,13 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
           </div>
         </div>
 
+        <AnimatePresence>
         {sourcesOpen && showSources && (
-          <aside
+          <m.aside
+            {...slideMotion('right')}
+            key="sources"
             aria-label="Escolha a fonte"
-            className="relative flex w-full shrink-0 animate-slide-in-right flex-col border-t border-line bg-surface-container-low p-4 md:my-4 md:mr-4 md:h-[calc(100%-2rem)] md:w-[26rem] md:rounded-3xl md:border md:shadow-modal"
+            className="relative flex w-full shrink-0 flex-col border-t border-line bg-surface-container-low p-4 md:my-4 md:mr-4 md:h-[calc(100%-2rem)] md:w-[26rem] md:rounded-3xl md:border md:shadow-modal"
           >
             <div className="mb-3 flex shrink-0 items-start justify-between gap-3">
               <div className="min-w-0">
@@ -415,7 +418,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
             </div>
 
             {visibleError ? (
-              <PanelMessage icon="warning" title="Não deu para buscar as fontes" text={visibleError}>
+              <PanelMessage icon="error" title={sourceProblem?.rewritten ? sourceProblem.title : 'Não deu para buscar as fontes'} text={sourceProblem?.body ?? ''}>
                 <Button variant="secondary" icon="sync" onClick={refreshSources}>Tentar de novo</Button>
               </PanelMessage>
             ) : searching ? (
@@ -430,7 +433,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
               <PanelMessage
                 icon="search"
                 title="Nenhuma fonte encontrada"
-                text="Nenhum addon instalado trouxe um arquivo que toque aqui. Tente atualizar ou instale um addon com streams para este tipo de título."
+                text="Nenhum complemento trouxe um vídeo compatível. Tente atualizar ou escolha outro."
               >
                 <Button variant="secondary" icon="sync" onClick={refreshSources}>Atualizar</Button>
               </PanelMessage>
@@ -445,17 +448,18 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
                   <span className="flex-1">{failedAddons === 1 ? '1 addon não trouxe fontes' : `${failedAddons} addons não trouxeram fontes`}</span>
                   <Icon name="expand_more" size={14} />
                 </summary>
-                <ul className="mt-2 flex flex-col gap-1.5 text-caption">
+                <ul className="mt-2 flex flex-col gap-2 text-caption">
                   {visibleErrors.map((entry, index) => (
                     <li key={`${entry.provider}:${index}`} className="[overflow-wrap:anywhere]">
-                      <span className="font-semibold text-on-surface">{entry.provider}{entry.count > 1 ? ` (×${entry.count})` : ''}:</span> {entry.message}
+                      <span className="font-semibold text-on-surface">{entry.provider}{entry.count > 1 ? ` (×${entry.count})` : ''}:</span> {friendlyCopy(entry.message).body}
                     </li>
                   ))}
                 </ul>
               </details>
             )}
-          </aside>
+          </m.aside>
         )}
+        </AnimatePresence>
       </div>
       <IconButton
         icon="arrow_back"

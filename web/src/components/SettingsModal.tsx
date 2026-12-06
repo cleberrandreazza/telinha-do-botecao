@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { m } from 'motion/react';
+import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import VoiceSettingsTab from './VoiceSettingsTab';
 import ThemeSettingsTab from './ThemeSettingsTab';
 import DesktopAppSection from './DesktopAppSection';
@@ -19,6 +21,7 @@ import { isTauriDesktop } from '../lib/utils';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
 import Button from './ui/Button';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import { useModalClose } from '../lib/useModalClose';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 const STORAGE_KEY = 'botecao-settings';
@@ -303,11 +306,22 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const switchKnob = (on: boolean) => switchKnobClass(on);
 
   return (
-    <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-container-lowest/80 backdrop-blur-md ${closing ? 'animate-fade-out' : 'animate-fade-in'}`}
+    <m.div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-container-lowest/80 backdrop-blur-md"
+      variants={modalBackdrop}
+      initial="closed"
+      animate={closing ? 'closed' : 'open'}
+      transition={MODAL_TRANSITION}
       onClick={(e) => { if (e.target === e.currentTarget) requestClose(); }}
     >
-      <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className={`relative w-full max-w-3xl h-[min(90vh,680px)] rounded-2xl bg-surface-container-low border border-line shadow-modal flex flex-col overflow-hidden ${closing ? 'animate-pop-out' : 'animate-pop-in'}`}>
+      <m.div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        variants={modalPanel}
+        transition={MODAL_TRANSITION}
+        className="relative w-full max-w-3xl h-[min(90vh,680px)] rounded-2xl bg-surface-container-low border border-line shadow-modal flex flex-col overflow-hidden"
+      >
         <div className="shrink-0 flex items-center gap-3 px-6 h-panel-head">
           <div className="flex items-center gap-2 text-on-surface shrink-0">
             <Icon name="tune" size={20} className="text-primary" />
@@ -342,7 +356,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onClick={() => goToSection(sec.id)}
-                  className={`flex items-center gap-2.5 shrink-0 h-9 px-3 rounded-lg text-body font-medium text-left cursor-pointer whitespace-nowrap transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.98] ${
+                  className={`flex items-center gap-3 shrink-0 h-9 px-3 rounded-lg text-body font-medium text-left cursor-pointer whitespace-nowrap transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.98] ${
                     active ? 'bg-primary/15 text-primary' : 'text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface'
                   }`}
                 >
@@ -364,7 +378,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                     key={`${item.anchor}-${item.title}`}
                     type="button"
                     onClick={() => openResult(item)}
-                    className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-left bg-surface-container/60 border border-outline-variant/30 hover:border-primary/50 cursor-pointer transition-[border-color,background-color] duration-quick ease-out"
+                    className="flex items-center gap-3 px-3 py-3 rounded-xl text-left bg-surface-container/60 border border-outline-variant/30 hover:border-primary/50 cursor-pointer transition-[border-color,background-color] duration-quick ease-out"
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block text-body font-medium text-on-surface truncate">{item.title}</span>
@@ -606,7 +620,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                       {confirmDeleteLogs && (
                         <div role="alertdialog" aria-label="Apagar registros" className="flex items-center justify-between gap-3 rounded-lg border border-red-400/30 bg-red-500/[0.06] px-3 py-2 animate-pop-in">
                           <span className="min-w-0 truncate text-label text-on-surface">Apagar todos os registros salvos?</span>
-                          <div className="flex shrink-0 gap-1.5">
+                          <div className="flex shrink-0 gap-2">
                             <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteLogs(false)} disabled={deletingLogs}>Cancelar</Button>
                             <Button variant="danger" size="sm" icon="delete" onClick={() => void handleDeleteLogs()} disabled={deletingLogs}>
                               {deletingLogs ? 'Apagando…' : 'Apagar'}
@@ -614,7 +628,11 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                           </div>
                         </div>
                       )}
-                      {exportLogsFeedback && <p role="status" className="text-caption text-on-surface-variant">{exportLogsFeedback}</p>}
+                      {exportLogsFeedback && (
+                        /não foi possível|falhou|Erro/i.test(exportLogsFeedback)
+                          ? <FeedbackBanner tone="error" message={exportLogsFeedback} />
+                          : <p role="status" className="text-caption text-on-surface-variant">{exportLogsFeedback}</p>
+                      )}
                     </div>
                   </>
                 )}
@@ -635,7 +653,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
           <Button variant="ghost" onClick={requestClose}>Cancelar</Button>
           <Button variant="primary" icon="check" onClick={handleSave}>Salvar</Button>
         </div>
-      </div>
-    </div>
+      </m.div>
+    </m.div>
   );
 }

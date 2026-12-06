@@ -5,7 +5,7 @@ import Icon from './ui/Icon';
 interface StageHomeProps {
   liveCount: number;
   parties: PartyState[];
-  /** A pessoa já está numa sessão (volta direto para ela). */
+  /** A pessoa já está numa sessão. O cartão abre a lista mesmo assim. */
   inParty: boolean;
   onOpen: (view: Exclude<StageView, 'home'>) => void;
   hasParty: boolean;
@@ -52,9 +52,7 @@ export default function StageHome({
         <button
           type="button"
           onClick={() => onOpen('party')}
-          className={`flex gap-4 rounded-2xl border p-5 text-left transition-colors duration-quick hover:bg-surface-container-high ${
-            hasParty ? 'border-primary/50 bg-surface-container' : 'border-line bg-surface-container hover:border-line-strong'
-          }`}
+          className="flex gap-4 rounded-2xl border border-line bg-surface-container p-5 text-left transition-colors duration-quick hover:border-line-strong hover:bg-surface-container-high"
         >
           <span className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-surface-container-highest">
             <Icon name="theaters" size={26} />
@@ -70,7 +68,7 @@ export default function StageHome({
               }`}
             >
               {inParty
-                ? 'Você está numa sessão · voltar'
+                ? 'Você está numa sessão'
                 : parties.length > 0
                   ? `${parties.length} ${parties.length === 1 ? 'sessão aberta' : 'sessões abertas'}`
                   : 'Nenhuma sessão aberta'}

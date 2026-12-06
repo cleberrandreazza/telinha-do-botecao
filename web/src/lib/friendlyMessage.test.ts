@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { friendlyCopy } from './friendlyMessage.ts';
+
+test('formato incompatível vira título e explicação simples', () => {
+  const copy = friendlyCopy('Este formato não toca aqui. Prefira MP4 (H.264/AAC), WebM ou HLS.');
+  assert.equal(copy.title, 'Não foi possível reproduzir este vídeo');
+  assert.equal(copy.body, 'Este arquivo ou link não é compatível. Tente outro link ou arquivo MP4.');
+  assert.equal(copy.body.includes('H.264'), false);
+  assert.equal(copy.body.includes('HLS'), false);
+});
+
+test('aviso de arquivo arriscado não cita codec', () => {
+  const copy = friendlyCopy('Vídeo HEVC/x265 ou 10-bit pode não tocar. Prefira H.264 (MP4) ou WebM.');
+  assert.equal(copy.title, 'Não foi possível reproduzir este vídeo');
+  assert.equal(copy.body.includes('HEVC'), false);
+});
+
+test('rota P2P não aparece para quem assiste', () => {
+  const copy = friendlyCopy('O navegador bloqueou a rota P2P direta (candidatos locais) ou o TURN não alocou.');
+  assert.equal(copy.title, 'A imagem não chegou');
+  assert.equal(copy.body.includes('TURN'), false);
+  assert.equal(copy.tone, 'warning');
+});
+
+test('addon sem fonte não pede arquivo MP4', () => {
+  const copy = friendlyCopy('Nenhuma fonte em MP4, WebM, HLS ou infoHash nesse addon.');
+  assert.equal(copy.title, 'Nenhuma fonte disponível');
+  assert.equal(copy.body.includes('MP4'), false);
+});
+
+test('torrent sem link pede o app desktop', () => {
+  const copy = friendlyCopy('A fonte não trouxe URL HTTP(S) nem um infoHash BitTorrent válido.');
+  assert.equal(copy.title, 'Esta fonte precisa do aplicativo');
+  assert.equal(copy.body.includes('infoHash'), false);
+});
+
+test('frase curta e humana permanece', () => {
+  const copy = friendlyCopy('Digite seu apelido para entrar.');
+  assert.equal(copy.rewritten, false);
+  assert.equal(copy.body, 'Digite seu apelido para entrar.');
+});
+
+test('stack trace não chega na tela', () => {
+  const copy = friendlyCopy('TypeError: play failed\n    at StreamViewer (video.ts:10:4)');
+  assert.equal(copy.body.includes('TypeError'), false);
+  assert.equal(copy.body.includes('StreamViewer'), false);
+});

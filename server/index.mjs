@@ -34,6 +34,7 @@ import {
 import {
   canWatchStream,
   channelHistory,
+  chatRecipientIds,
   claimVoiceHold,
   aloneInVoiceChannel,
   createVoiceChannel,
@@ -42,10 +43,17 @@ import {
   ensureAwayChannel,
   ensurePartyChannel,
   findChannelByKind,
+  partyAudienceChannel,
+  peerVoiceRoom,
   releasePartyChannel,
+  liveChatChannelId,
+  rememberWatch,
+  resolveChatChannel,
+  forgetWatch,
   expireVoiceHolds,
   holdVoiceSeat,
   listChannels,
+  watchedSharerIds,
   adoptChannelOwnership,
   movePeerToChannel,
   peerOwnsChannel,
@@ -65,14 +73,23 @@ import { addBan, banRemainingMs, formatBanWait, partyBans, sanitizeKickMinutes }
 import { encoderFor, readEncoder, relaySpeaker, signalDestination, visibleHost } from './native-host.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
+import { handleYouTubeStoryboardRequest } from './youtube-storyboard.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
 import {
   PARTY_MIN_CONTROL_GAP_MS,
   addPartyQueueItem,
   advancePartyQueue,
+  finishPartyPlayback,
   applyControl,
+  applyPartyKick,
+  assignPartyAdmins,
   canSteerParty,
-  viewerControl,
+  canStartPartyPlayback,
+  canKickPartyViewer,
+  partyKickWaitMs,
+  partyPositionAt,
+  prunePartyKicks,
+  readPartyKick,
   canInviteToParty,
   partyInviteTargets,
   partyJoinAnnounces,
@@ -80,6 +97,10 @@ import {
   PARTY_INVITE_MAX_TARGETS,
   clearPartyQueue,
   canManagePartyQueue,
+  canEditPartyQueue,
+  canEditPartyAccess,
+  applyPartyAccess,
+  partyAdmin,
   claimPartyCreators,
   createParty,
   MAX_PARTIES_PER_ROOM,
@@ -299,18 +320,11 @@ function scheduleVoiceHoldExpiry(room) {
   if (typeof room.voiceHoldTimer.unref === 'function') room.voiceHoldTimer.unref();
 }
 
-function sendChannelHistory(room, peer) {
+function sendChannelHistory(room, peer, channelId = undefined) {
   if (!peer?.ws || peer.encoder) return;
+  const scope = channelId === undefined ? (peer.voiceChannelId || null) : channelId;
   const history = Array.isArray(room.history) ? room.history : [];
-  send(peer.ws, { type: 'chat-history', messages: channelHistory(history, peer.voiceChannelId || null) });
-}
-
-function sendToVoiceChannel(room, channelId, msg) {
-  for (const other of room.peers.values()) {
-    if (other.encoder) continue;
-    if ((other.voiceChannelId || null) !== channelId) continue;
-    send(other.ws, msg);
-  }
+  send(peer.ws, { type: 'chat-history', channelId: scope, messages: channelHistory(history, scope) });
 }
 
 function syncVoiceMove(room, peer) {
@@ -323,23 +337,59 @@ function syncVoiceMove(room, peer) {
 /** Quem estava assistindo uma live restrita ao canal sai dela ao mudar de canal. O preview continua na sala. */
 function releaseBlockedViewers(room) {
   for (const watcher of room.peers.values()) {
-    if (!watcher.watchingSharerId || watcher.encoder) continue;
-    const sharer = room.peers.get(watcher.watchingSharerId);
-    if (!sharer || canWatchStream(sharer, watcher)) continue;
-    watcher.watchingSharerId = null;
-    broadcast(room, { type: 'peer-updated', peer: publicPeer(watcher) });
-    const dest = encoderFor(room.peers, sharer.id) || sharer;
-    send(dest.ws, { type: 'stop-watching', from: watcher.id });
-    send(watcher.ws, {
-      type: 'stream-channel-blocked',
-      sharerId: sharer.id,
-      message: 'Essa transmissão é só para quem está no mesmo canal de voz.',
-    });
+    if (watcher.encoder) continue;
+    for (const sharerId of watchedSharerIds(watcher)) {
+      const sharer = room.peers.get(sharerId);
+      if (!sharer || canWatchStream(sharer, watcher)) continue;
+      forgetWatch(watcher, sharerId);
+      broadcast(room, { type: 'peer-updated', peer: publicPeer(watcher) });
+      const dest = encoderFor(room.peers, sharer.id) || sharer;
+      send(dest.ws, { type: 'stop-watching', from: watcher.id });
+      send(watcher.ws, {
+        type: 'stream-channel-blocked',
+        sharerId: sharer.id,
+        message: 'Essa transmissão é só para quem está no mesmo canal de voz.',
+      });
+    }
   }
 }
 
 let nextPartyId = 1;
 let nextPartyQueueItemId = 1;
+
+function roomMemberIds(room, exceptId = '') {
+  const ids = new Set();
+  for (const other of room.peers.values()) {
+    if (!other.encoder && other.id !== exceptId) ids.add(other.id);
+  }
+  return ids;
+}
+
+function roomClientIds(room) {
+  const ids = new Map();
+  for (const other of room.peers.values()) {
+    if (!other.encoder && other.clientId) ids.set(other.id, other.clientId);
+  }
+  return ids;
+}
+
+/** Prazo da expulsão gravada na sessão, ou do mapa antigo. Infinity = banido até a sessão acabar. */
+function partyReturnWait(room, party, peer, now) {
+  const pruned = prunePartyKicks(party, now);
+  if (pruned !== party) room.parties.set(party.partyId, pruned);
+  const stored = partyKickWaitMs(pruned, peer, now);
+  const legacy = banRemainingMs(room.partyBans?.get(party.partyId), peer, now);
+  return Math.max(stored, legacy);
+}
+
+function denyPartyReturn(ws, wait) {
+  if (!(wait > 0)) return false;
+  const message = Number.isFinite(wait)
+    ? `Você foi removido desta sessão. Pode voltar em ${formatBanWait(wait)}.`
+    : 'Você foi banido desta sessão e não pode voltar enquanto ela existir.';
+  send(ws, { type: 'error', code: 'party-banned', message });
+  return true;
+}
 
 /** Envia as sessões de watch party da sala a todos, ou só a `only`. */
 function sendPartyState(room, only = null) {
@@ -418,8 +468,8 @@ function announceArrival(room, peer) {
 
 function clearWatchingSharerForViewers(room, sharerId) {
   for (const watcher of room.peers.values()) {
-    if (watcher.watchingSharerId !== sharerId) continue;
-    watcher.watchingSharerId = null;
+    if (watcher.encoder || !watchedSharerIds(watcher).has(sharerId)) continue;
+    forgetWatch(watcher, sharerId);
     broadcast(room, { type: 'peer-updated', peer: publicPeer(watcher) });
   }
 }
@@ -514,6 +564,10 @@ const httpServer = createServer(async (req, res) => {
     await handleLinkPreviewRequest(req, res);
     return;
   }
+  if (requestPath === '/api/youtube-storyboard') {
+    await handleYouTubeStoryboardRequest(req, res);
+    return;
+  }
   if (requestPath === '/stats' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ ...presenceSnapshot(), activeRooms: activeRoomCount() }));
@@ -536,12 +590,21 @@ const httpServer = createServer(async (req, res) => {
 // maxPayload: SDP e ICE cabem em poucos KB; o teto maior permite foto do chat.
 const wss = new WebSocketServer({ server: httpServer, maxPayload: CHAT_WS_MAX_PAYLOAD });
 
+function inviteVoiceChannels(room) {
+  if (!room?.voiceChannels) return [];
+  return [...room.voiceChannels.values()].map((channel) => ({
+    id: channel.id,
+    kind: channel.kind,
+    partyId: channel.partyId,
+  }));
+}
+
 /**
  * Convite de uma sessão da watch party. Sessão "Só o canal" leva o canal junto: o Entrar põe a
  * pessoa nele antes de entrar na sessão.
  */
 function sendPartyInvite(room, party, from, targetIds, auto) {
-  const channel = party.audience === 'channel' ? findChannelByKind(room, 'party', party.partyId) : null;
+  const channel = partyAudienceChannel(room, party);
   for (const id of targetIds) {
     const dest = room.peers.get(id);
     if (!dest?.ws) continue;
@@ -585,6 +648,7 @@ wss.on('connection', (ws) => {
     camOn: false,
     speaking: false,
     watchingSharerId: null,
+    watchingSharerIds: new Set(),
     voiceChannelId: null,
     streamAudience: 'room',
   };
@@ -726,10 +790,7 @@ wss.on('connection', (ws) => {
         if (!Array.isArray(room.history)) room.history = [];
         adoptChannelOwnership(room, peer);
         send(ws, { type: 'voice-channels', channels: listChannels(room) });
-        send(ws, {
-          type: 'chat-history',
-          messages: channelHistory(room.history, peer.voiceChannelId || null),
-        });
+        sendChannelHistory(room, peer);
         if (restoredChannel) {
           broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
           broadcastVoice(room);
@@ -890,6 +951,16 @@ wss.on('connection', (ws) => {
       }
 
       // ── Chat da sala ──
+      case 'chat-sync': {
+        if (!peer.roomCode || typeof msg.channelId !== 'string') return;
+        const room = rooms.get(peer.roomCode);
+        if (!room) return;
+        const channelId = resolveChatChannel(peer, room, msg.channelId);
+        if (!channelId) return;
+        sendChannelHistory(room, peer, channelId);
+        break;
+      }
+
       case 'chat-message': {
         if (!peer.roomCode) return;
         const room = rooms.get(peer.roomCode);
@@ -899,7 +970,7 @@ wss.on('connection', (ws) => {
         const imageDataUrl = readChatImageDataUrl(msg.imageDataUrl);
         const attachment = readChatFileAttachment(msg.attachment);
         if (!text && !imageDataUrl && !attachment) return;
-        const channelId = peer.voiceChannelId || null;
+        const channelId = resolveChatChannel(peer, room, msg.channelId);
         if (!channelId) return;
         if (!Array.isArray(room.history)) room.history = [];
 
@@ -950,7 +1021,11 @@ wss.on('connection', (ws) => {
         if (entry.avatarUrl) payload.avatarUrl = entry.avatarUrl;
         if (entry.imageDataUrl) payload.imageDataUrl = entry.imageDataUrl;
         if (entry.attachment) payload.attachment = entry.attachment;
-        sendToVoiceChannel(room, channelId, payload);
+        payload.channelId = channelId;
+        for (const id of chatRecipientIds(room, channelId)) {
+          const other = room.peers.get(id);
+          if (other?.ws) send(other.ws, payload);
+        }
         break;
       }
 
@@ -1002,6 +1077,9 @@ wss.on('connection', (ws) => {
           return;
         }
         const audience = sanitizePartyAudience(msg.audience);
+        const sitting = peerVoiceRoom(room, peer);
+        const voiceChannel = msg.voiceChannel !== false || (audience === 'channel' && !sitting);
+        const joinNow = msg.joinNow !== false || source.kind === 'file';
         const party = createParty({
           partyId: `pt${nextPartyId++}`,
           source,
@@ -1014,13 +1092,29 @@ wss.on('connection', (ws) => {
           logo: sanitizePartyPoster(msg.logo),
           overview: sanitizePartyOverview(msg.overview),
           createdByClientId: peer.clientId || null,
-          voiceChannel: msg.voiceChannel !== false,
+          voiceChannel,
           audience,
+          joinNow,
+          admins: msg.admins,
+          adminPeerIds: roomMemberIds(room, peer.id),
+          adminClientIds: roomClientIds(room),
+          viewersCanPlay: msg.viewersCanPlay === true,
+          viewersCanQueue: msg.viewersCanQueue === true,
         });
+        if (voiceChannel) {
+          const channel = ensurePartyChannel(room, peer, party.partyId, party.name || source.title, joinNow);
+          if (channel) party.channelId = channel.id;
+        } else if (audience === 'channel' && sitting) {
+          party.channelId = sitting.id;
+        }
         room.parties.set(party.partyId, party);
         peer.lastPartyAt = Date.now();
         sendPartyState(room);
-        if (party.voiceChannel && ensurePartyChannel(room, peer, party.partyId, party.name || source.title)) syncVoiceMove(room, peer);
+        if (voiceChannel && party.channelId) {
+          // Sem "Iniciar agora" o canal aparece na lista e quem criou continua no canal em que já estava.
+          if (joinNow) syncVoiceMove(room, peer);
+          else broadcastVoice(room);
+        }
         break;
       }
 
@@ -1031,13 +1125,19 @@ wss.on('connection', (ws) => {
         if (!room || !party) return;
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
+        if (msg.playing === true && party.playing !== true && !canStartPartyPlayback(party, peer)) return;
         const steer = canSteerParty(party, peer);
-        const command = steer ? msg : viewerControl(party, msg, { lastToggleAt: peer.lastPartyToggleAt ?? -Infinity, now });
+        // Quem não conduz não pausa nem busca. A exceção da live só inicia.
+        const starting = !steer && msg.playing === true && party.playing !== true && canStartPartyPlayback(party, peer);
+        const command = steer
+          ? msg
+          : starting
+            ? { ...msg, position: partyPositionAt(party, now), playbackRate: party.playbackRate ?? 1 }
+            : null;
         if (!command) return;
         const next = applyControl(party, command, { byId: peer.id, byName: peer.nickname || 'Anônimo', now });
         if (!next) return;
         peer.lastPartyAt = now;
-        if (!steer) peer.lastPartyToggleAt = now;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
         break;
@@ -1049,25 +1149,23 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party) return;
-        if (msg.type === 'party-join') {
-          const wait = banRemainingMs(room.partyBans?.get(party.partyId), peer, Date.now());
-          if (wait > 0) {
-            send(ws, { type: 'error', code: 'party-banned', message: `Você foi removido desta sessão. Pode voltar em ${formatBanWait(wait)}.` });
-            return;
-          }
-        }
+        if (msg.type === 'party-join' && denyPartyReturn(ws, partyReturnWait(room, party, peer, Date.now()))) return;
         if (msg.type === 'party-join' && party.audience === 'channel') {
-          const channel = findChannelByKind(room, 'party', party.partyId);
+          const channel = partyAudienceChannel(room, party);
           if (!channel || peer.voiceChannelId !== channel.id) return;
         }
-        room.parties.set(party.partyId, withParticipant(party, peer.id, msg.type === 'party-join'));
+        const current = room.parties.get(party.partyId) ?? party;
+        room.parties.set(party.partyId, withParticipant(current, peer.id, msg.type === 'party-join'));
         sendPartyState(room);
         // A sessão começou (primeira pessoa entrou): a sala inteira recebe o convite, uma vez.
         if (msg.type === 'party-join' && partyJoinAnnounces(party, peer)) {
           if (!room.announcedParties) room.announcedParties = new Set();
           if (!room.announcedParties.has(party.partyId)) {
             room.announcedParties.add(party.partyId);
-            const targets = partyInviteTargets(room.parties.get(party.partyId), [...room.peers.values()], { senderId: peer.id });
+            const targets = partyInviteTargets(room.parties.get(party.partyId), [...room.peers.values()], {
+              senderId: peer.id,
+              channels: inviteVoiceChannels(room),
+            });
             sendPartyInvite(room, party, peer, targets, true);
           }
         }
@@ -1082,6 +1180,10 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party || !party.participants.includes(peer.id)) return;
+        if (!canEditPartyQueue(party, peer.id)) {
+          send(ws, { type: 'error', message: 'Você não pode mexer na fila desta sessão.', code: 'party-queue' });
+          return;
+        }
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
         const source = sanitizePartySource(msg.source);
@@ -1113,7 +1215,11 @@ wss.on('connection', (ws) => {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
-        if (!room || !party || !party.participants.includes(peer.id) || !canManagePartyQueue(party, peer.id)) return;
+        if (!room || !party || !party.participants.includes(peer.id)) return;
+        if (!canEditPartyQueue(party, peer.id)) {
+          send(ws, { type: 'error', message: 'Você não pode mexer na fila desta sessão.', code: 'party-queue' });
+          return;
+        }
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
         let next = null;
@@ -1178,11 +1284,14 @@ wss.on('connection', (ws) => {
         // O avanço automático é protegido por expectedSeq; vários clientes podem
         // reportar o mesmo fim e somente o primeiro comando será aplicado.
         if (msg.type === 'party-queue-next' && now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
-        const next = advancePartyQueue(
-          party,
-          { expectedSeq: msg.expectedSeq, position: msg.position },
-          { byId: peer.id, byName: peer.nickname || 'Anônimo', now },
-        );
+        const finish = {
+          expectedSeq: msg.expectedSeq,
+          position: msg.position,
+        };
+        const actor = { byId: peer.id, byName: peer.nickname || 'Anônimo', now };
+        const next = msg.type === 'party-queue-ended'
+          ? finishPartyPlayback(party, finish, actor)
+          : advancePartyQueue(party, finish, actor);
         if (!next) return;
         if (msg.type === 'party-queue-next') peer.lastPartyAt = now;
         room.parties.set(party.partyId, next);
@@ -1239,11 +1348,11 @@ wss.on('connection', (ws) => {
           });
           return;
         }
-        if (!peer.isDesktop && peer.watchingSharerId !== sharer.id) {
+        if (!peer.isDesktop && !watchedSharerIds(peer).has(sharer.id)) {
           let webViewers = 0;
           for (const p of room.peers.values()) {
-            if (p.isDesktop) continue;
-            if (p.watchingSharerId === sharer.id) webViewers += 1;
+            if (p.isDesktop || p.encoder) continue;
+            if (watchedSharerIds(p).has(sharer.id)) webViewers += 1;
           }
           if (webViewers >= MAX_WEB_VIEWERS_PER_STREAM) {
             send(ws, {
@@ -1256,7 +1365,7 @@ wss.on('connection', (ws) => {
             return;
           }
         }
-        peer.watchingSharerId = sharer.id;
+        rememberWatch(peer, sharer.id);
         broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
         const dest = encoderFor(room.peers, sharer.id) || sharer;
         const linkId = randomBytes(16).toString('hex');
@@ -1267,6 +1376,13 @@ wss.on('connection', (ws) => {
           transmissionId: sharer.transmissionId ?? dest.transmissionId ?? undefined,
           linkId,
         });
+        const voiceChannel = sharer.voiceChannelId ? room.voiceChannels?.get(sharer.voiceChannelId) : null;
+        const liveChannel = voiceChannel && voiceChannel.kind !== 'away' ? voiceChannel.id : null;
+        if (liveChannel && liveChannel !== (peer.voiceChannelId || null)) {
+          sendChannelHistory(room, peer, liveChannel);
+        } else if (!liveChannel) {
+          sendChannelHistory(room, peer, liveChatChannelId(sharer.id));
+        }
         break;
       }
 
@@ -1276,8 +1392,8 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const sharer = room.peers.get(msg.sharerId);
         if (!sharer) return;
-        if (peer.watchingSharerId === sharer.id) {
-          peer.watchingSharerId = null;
+        if (watchedSharerIds(peer).has(sharer.id)) {
+          forgetWatch(peer, sharer.id);
           broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
         }
         const dest = encoderFor(room.peers, sharer.id) || sharer;
@@ -1329,11 +1445,11 @@ wss.on('connection', (ws) => {
         const requested = typeof msg.channelId === 'string' ? msg.channelId : null;
         const target = requested ? room.voiceChannels?.get(requested) : null;
         if (target?.kind === 'party' && target.partyId) {
-          const wait = banRemainingMs(room.partyBans?.get(target.partyId), peer, Date.now());
-          if (wait > 0) {
-            send(ws, { type: 'error', code: 'party-banned', message: `Você foi removido desta sessão. Pode voltar em ${formatBanWait(wait)}.` });
-            return;
-          }
+          const session = room.parties?.get(target.partyId);
+          const wait = session
+            ? partyReturnWait(room, session, peer, Date.now())
+            : banRemainingMs(room.partyBans?.get(target.partyId), peer, Date.now());
+          if (denyPartyReturn(ws, wait)) return;
         }
         movePeerToChannel(room, peer, requested);
         syncVoiceMove(room, peer);
@@ -1365,24 +1481,61 @@ wss.on('connection', (ws) => {
         break;
       }
 
-      // ── Expulsar da sessão de watch party (só quem criou) ──
       case 'party-invite': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
-        if (!room || !party || !canInviteToParty(party, peer)) return;
-        const channelId = typeof msg.channelId === 'string' ? msg.channelId : null;
-        const peerIds = Array.isArray(msg.peerIds) ? msg.peerIds.slice(0, PARTY_INVITE_MAX_TARGETS) : null;
-        if (!channelId && !peerIds) return;
+        if (!room || !party) return;
         const now = Date.now();
+        if (!canInviteToParty(party, peer)) {
+          if (now - (peer.lastPartyInviteAt || 0) < PARTY_INVITE_GAP_MS) return;
+          peer.lastPartyInviteAt = now;
+          send(ws, { type: 'error', code: 'party-invite', message: 'Só o anfitrião e os administradores podem convidar.' });
+          return;
+        }
         if (now - (peer.lastPartyInviteAt || 0) < PARTY_INVITE_GAP_MS) {
           send(ws, { type: 'error', code: 'party-invite', message: 'Espere alguns segundos para convidar de novo.' });
           return;
         }
+        const channelId = typeof msg.channelId === 'string' ? msg.channelId : null;
+        const peerIds = Array.isArray(msg.peerIds) ? msg.peerIds.slice(0, PARTY_INVITE_MAX_TARGETS) : null;
+        if (!channelId && !peerIds) return;
         peer.lastPartyInviteAt = now;
-        const targets = partyInviteTargets(party, [...room.peers.values()], { senderId: peer.id, channelId, peerIds });
+        const targets = partyInviteTargets(party, [...room.peers.values()], {
+          senderId: peer.id,
+          channelId,
+          peerIds,
+          now,
+          channels: inviteVoiceChannels(room),
+        });
         sendPartyInvite(room, party, peer, targets, false);
         send(ws, { type: 'party-invite-sent', partyId: party.partyId, count: targets.length });
+        break;
+      }
+
+      case 'party-access': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party || !canEditPartyAccess(party, peer)) return;
+        const next = applyPartyAccess(party, msg);
+        if (!next || next === party) return;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-admins': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party || !peerOwnsParty(party, peer)) return;
+        const allowed = roomMemberIds(room, party.createdById || peer.id);
+        for (const admin of party.admins || []) if (admin?.peerId) allowed.add(admin.peerId);
+        const next = assignPartyAdmins(party, msg.admins, allowed, roomClientIds(room));
+        if (!next) return;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
         break;
       }
 
@@ -1391,18 +1544,31 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         const target = room?.peers.get(msg.peerId);
-        const minutes = sanitizeKickMinutes(msg.minutes);
-        if (!room || !party || !target || target.id === peer.id || minutes === null) return;
-        if (!peerOwnsParty(party, peer)) return;
-        addBan(partyBans(room, party.partyId), target, minutes, Date.now());
-        room.parties.set(party.partyId, withParticipant(party, target.id, false));
+        const order = readPartyKick(msg);
+        if (!room || !party || !target || target.encoder || target.id === peer.id || !order) return;
+        const host = peerOwnsParty(party, peer);
+        if (!host && !canKickPartyViewer(party, peer.id)) return;
+        if (peerOwnsParty(party, target)) return;
+        if (!host && partyAdmin(party, target.id)) return;
+        const now = Date.now();
+        if (!order.ban) addBan(partyBans(room, party.partyId), target, order.minutes, now);
+        const kicked = withParticipant(applyPartyKick(party, target, { ...order, now }), target.id, false);
+        room.parties.set(party.partyId, kicked);
         const channel = findChannelByKind(room, 'party', party.partyId);
-        send(target.ws, { type: 'party-kicked', partyId: party.partyId, minutes, by: peer.nickname || 'Quem criou a sessão' });
+        send(target.ws, {
+          type: 'party-kicked',
+          partyId: party.partyId,
+          minutes: order.ban ? -1 : order.minutes,
+          ...(order.ban ? { ban: true } : {}),
+          by: peer.nickname || (host ? 'O anfitrião' : 'Um administrador'),
+        });
         sendPartyState(room);
         if (channel && target.voiceChannelId === channel.id) {
           movePeerToChannel(room, target, null);
           syncVoiceMove(room, target);
         }
+        const action = order.ban ? 'banido' : `expulso (${order.minutes} min)`;
+        console.log(`[sessão] ${party.partyId}: ${target.nickname || target.id} ${action} por ${peer.nickname || peer.id}`);
         break;
       }
 

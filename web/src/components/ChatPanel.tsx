@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { m } from 'motion/react';
+import { slideMotion } from './motionSurfaces';
 import { createPortal } from 'react-dom';
 import type { ChatMessage, ChatOutgoing } from '../lib/types';
 import { CHAT_MAX_LENGTH, continuesChatGroup, formatChatTime, isOwnMessage } from '../lib/chat';
@@ -10,6 +12,7 @@ import { CHAT_FILE_MAX_BYTES, generateChatFileId } from '../lib/chatFileProtocol
 import ChatMessageBody from './ChatMessageBody';
 import { colorFromString } from '../lib/profile';
 import AvatarFace from './AvatarFace';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
 
@@ -37,6 +40,7 @@ interface ChatPanelProps {
   onSend: (payload: ChatOutgoing) => void;
   onDownloadFile?: (message: ChatMessage) => void;
   open: boolean;
+  /** Some com a coluna no desktop, ou fecha o painel no celular. */
   onClose: () => void;
   /** Reenvia uma mensagem que ficou sem o eco do servidor. */
   onRetry?: (message: ChatMessage) => void;
@@ -69,6 +73,12 @@ interface ChatPanelProps {
   /** Sem canal de voz o chat fica fechado. */
   chatLocked?: boolean;
   channelLabel?: string | null;
+  /** Troca de conversa: cola a lista no fim. */
+  threadKey?: string;
+  /** Seletor acima do chat, quando há mais de uma live. */
+  leading?: ReactNode;
+  /** Texto do campo quando o chat está fechado. */
+  lockedPlaceholder?: string;
   broadcasterPip?: {
     open: boolean;
     onClose: () => void;
@@ -95,7 +105,6 @@ export default function ChatPanel({
   onSend,
   onDownloadFile,
   open,
-  onClose,
   onRetry,
   roomCode,
   hideRoomCode = false,
@@ -115,6 +124,9 @@ export default function ChatPanel({
   chatUnread = 0,
   chatLocked = false,
   channelLabel = null,
+  threadKey,
+  leading = null,
+  lockedPlaceholder,
   broadcasterPip,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
@@ -146,6 +158,14 @@ export default function ChatPanel({
       setShowNewMessages(true);
     }
   }, [messages]);
+
+  // Outra live (ou outro canal) começa pelo fim, mesmo se a anterior estava rolada para cima.
+  useEffect(() => {
+    const list = listRef.current;
+    atBottomRef.current = true;
+    if (list) list.scrollTop = list.scrollHeight;
+    setShowNewMessages(false);
+  }, [threadKey]);
 
   // Mensagem pendente é descartada ao fechar o painel
   useEffect(() => {
@@ -271,9 +291,11 @@ export default function ChatPanel({
 
   if (!open && !column) return null;
 
+  const slide = slideMotion('right');
+
   if (column && collapsed) {
     return (
-      <aside key="rail" className="w-full h-full flex flex-col items-center border-l border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
+      <m.aside {...slide} key="rail" className="w-full h-full flex flex-col items-center border-l border-line bg-surface/95 backdrop-blur-xl min-h-0">
         <button
           type="button"
           onClick={() => onCollapsedChange?.(false)}
@@ -287,7 +309,7 @@ export default function ChatPanel({
             </span>
           )}
         </button>
-      </aside>
+      </m.aside>
     );
   }
 
@@ -312,11 +334,11 @@ export default function ChatPanel({
   };
 
   const asideClass = column
-    ? 'relative w-80 min-w-80 h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden animate-fade-in'
-    : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-80 lg:shrink-0 lg:my-3 lg:mr-3 bg-surface/95 backdrop-blur-2xl border border-line rounded-2xl shadow-modal flex flex-col min-h-0 overflow-hidden animate-slide-in-right';
+    ? 'relative w-80 min-w-80 h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden'
+    : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-80 lg:shrink-0 lg:my-3 lg:mr-3 bg-surface/95 backdrop-blur-2xl border border-line rounded-2xl shadow-modal flex flex-col min-h-0 overflow-hidden';
 
   return (
-    <aside key={column ? 'column' : 'overlay'} className={asideClass}>
+    <m.aside {...slide} key={column ? 'column' : 'overlay'} className={asideClass}>
       {/* ── Topo ── */}
       <div className="h-panel-head flex items-center justify-between px-3 border-b border-line-soft shrink-0 gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -325,10 +347,10 @@ export default function ChatPanel({
             {channelLabel ? `Chat · ${channelLabel}` : 'Chat da sala'}
           </span>
         </div>
-        {column ? (
-          <IconButton icon="dock_to_right" label="Recolher chat" onClick={() => onCollapsedChange?.(true)} size="sm" />
-        ) : (
-          <IconButton icon="close" label="Fechar o chat" onClick={onClose} size="sm" />
+        {column && (
+          <div className="flex items-center gap-0.5 shrink-0">
+            <IconButton icon="dock_to_right" label="Recolher chat" onClick={() => onCollapsedChange?.(true)} size="sm" />
+          </div>
         )}
       </div>
       {!dockChrome && showDesktopCta && (
@@ -416,7 +438,7 @@ export default function ChatPanel({
               return (
                 <div
                   key={message.id}
-                  className={`group relative -mx-1.5 flex gap-2.5 rounded-md px-1.5 py-px hover:bg-white/[0.03] ${message.failed ? 'opacity-60' : ''}`}
+                  className={`group relative -mx-2 flex gap-3 rounded-md px-2 py-px hover:bg-white/[0.03] ${message.failed ? 'opacity-60' : ''}`}
                 >
                   <span className="w-8 shrink-0 pt-0.5 text-right text-micro font-label-mono text-outline opacity-0 group-hover:opacity-100 transition-opacity">
                     {time}
@@ -432,7 +454,7 @@ export default function ChatPanel({
             return (
               <div
                 key={message.id}
-                className={`group -mx-1.5 mt-2.5 first:mt-0 flex gap-2.5 rounded-md px-1.5 py-0.5 hover:bg-white/[0.03] ${message.failed ? 'opacity-60' : ''}`}
+                className={`group -mx-2 mt-3 first:mt-0 flex gap-3 rounded-md px-2 py-0.5 hover:bg-white/[0.03] ${message.failed ? 'opacity-60' : ''}`}
               >
                 <span className="pt-0.5">
                   <AvatarFace
@@ -476,7 +498,7 @@ export default function ChatPanel({
         </button>
       )}
 
-      {/* ── Rodapé: prévia + campo + envio ── */}
+      {/* ── Rodapé: canal, prévia, campo e envio ── */}
       <div className="border-t border-line-soft p-3 shrink-0">
         {broadcasterPip?.open ? (
           <BroadcasterSelfPip
@@ -489,7 +511,7 @@ export default function ChatPanel({
             fallbackFrame={broadcasterPip.fallbackFrame}
           />
         ) : null}
-        <div className="relative flex min-w-0">
+        <div className="relative flex min-w-0 flex-col">
           <input
             ref={imageInputRef}
             type="file"
@@ -522,6 +544,7 @@ export default function ChatPanel({
               if (file) sendFileAttachment(file);
             }}
           />
+          {leading}
           <div className="relative flex flex-1 min-w-0 min-h-[44px] items-center gap-3 px-3 py-3 rounded-xl border border-line-soft bg-surface-container/70 focus-within:border-primary/50 transition-colors">
             {gifPickerOpen ? (
               <ChatGifPicker
@@ -608,7 +631,7 @@ export default function ChatPanel({
               onPaste={onPaste}
               maxLength={CHAT_MAX_LENGTH}
               rows={1}
-              placeholder={chatLocked ? 'Entre em um canal de voz para conversar' : 'Manda uma mensagem...'}
+              placeholder={chatLocked ? (lockedPlaceholder ?? 'Entre em um canal de voz para conversar') : 'Manda uma mensagem...'}
               aria-label="Mensagem"
               disabled={chatLocked}
               className="block flex-1 min-w-0 min-h-0 resize-none overflow-y-auto max-h-32 bg-transparent border-0 py-0 leading-6 text-body text-on-surface placeholder:text-outline focus:outline-none"
@@ -634,9 +657,7 @@ export default function ChatPanel({
             </span>
           </div>
         )}
-        {attachError ? (
-          <p className="text-micro text-error mt-1">{attachError}</p>
-        ) : null}
+        {attachError ? <FeedbackBanner tone="error" message={attachError} className="mt-2" /> : null}
       </div>
 
       {lightboxSrc
@@ -665,6 +686,6 @@ export default function ChatPanel({
             document.body,
           )
         : null}
-    </aside>
+    </m.aside>
   );
 }

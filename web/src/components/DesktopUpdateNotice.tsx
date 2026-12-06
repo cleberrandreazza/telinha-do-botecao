@@ -1,5 +1,8 @@
 
-import Icon from './ui/Icon';interface DesktopUpdateNoticeProps {
+import Icon from './ui/Icon';
+import { FeedbackBanner } from './ui/FeedbackBanner';
+
+interface DesktopUpdateNoticeProps {
   currentVersion: string;
   version: string | null;
   installing: boolean;
@@ -53,7 +56,7 @@ export default function DesktopUpdateNotice({
         )}
         {error && (
           <div className="mt-4 flex flex-col items-start gap-3">
-            <p className="text-body leading-snug text-amber-200">{error}</p>
+            <FeedbackBanner tone="error" message={error} />
             <button
               type="button"
               onClick={onRetry}

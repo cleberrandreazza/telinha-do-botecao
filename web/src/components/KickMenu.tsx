@@ -12,12 +12,22 @@ export interface KickTargets {
 
 export type KickScope = 'room' | 'party';
 
-const DURATIONS: { minutes: number; label: string }[] = [
+const ROOM_DURATIONS: { minutes: number; label: string }[] = [
   { minutes: 0, label: 'Só remover' },
   { minutes: 5, label: '5 min' },
   { minutes: 30, label: '30 min' },
   { minutes: 60, label: '1 hora' },
   { minutes: 1440, label: '24 horas' },
+];
+
+/** Sessão de visualização: prazo ou banimento até a sessão acabar (`minutes` -1). */
+const PARTY_DURATIONS: { minutes: number; label: string }[] = [
+  { minutes: 1, label: '1 minuto' },
+  { minutes: 5, label: '5 minutos' },
+  { minutes: 10, label: '10 minutos' },
+  { minutes: 30, label: '30 minutos' },
+  { minutes: 60, label: '1 hora' },
+  { minutes: -1, label: 'Banir' },
 ];
 
 /**
@@ -34,6 +44,8 @@ export default function KickMenu({ nickname, targets, onKick }: {
   const [minutes, setMinutes] = useState(0);
   if (!targets.room && !targets.party) return null;
   const effectiveScope: KickScope = scope === 'party' && !targets.party ? 'room' : scope === 'room' && !targets.room ? 'party' : scope;
+  const durations = effectiveScope === 'party' ? PARTY_DURATIONS : ROOM_DURATIONS;
+  const selectedMinutes = durations.some((option) => option.minutes === minutes) ? minutes : durations[0].minutes;
   const placeLabel = effectiveScope === 'room' ? 'da sala' : 'da sessão';
 
   if (!open) {
@@ -41,7 +53,7 @@ export default function KickMenu({ nickname, targets, onKick }: {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-label font-medium text-on-surface-variant transition-colors duration-quick hover:bg-red-500/10 hover:text-red-300"
+        className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-label font-medium text-on-surface-variant transition-colors duration-quick hover:bg-red-500/10 hover:text-red-300"
       >
         <Icon name="person_remove" size={16} />
         Remover…
@@ -50,7 +62,7 @@ export default function KickMenu({ nickname, targets, onKick }: {
   }
 
   return (
-    <div className="flex flex-col gap-2.5 rounded-lg border border-line bg-surface-container/60 p-2.5 animate-pop-in">
+    <div className="flex flex-col gap-3 rounded-lg border border-line bg-surface-container/60 p-3 animate-pop-in">
       {targets.room && targets.party && (
         <div role="radiogroup" aria-label="Remover de onde" className="grid grid-cols-2 gap-1 rounded-lg bg-overlay/[0.05] p-0.5">
           {([['room', 'Sala'], ['party', 'Sessão']] as const).map(([value, label]) => (
@@ -73,15 +85,15 @@ export default function KickMenu({ nickname, targets, onKick }: {
         <p className="truncate text-caption text-on-surface-variant">{targets.party.label}</p>
       )}
       <div role="radiogroup" aria-label="Tempo sem poder voltar" className="flex flex-wrap gap-1">
-        {DURATIONS.map((option) => (
+        {durations.map((option) => (
           <button
             key={option.minutes}
             type="button"
             role="radio"
-            aria-checked={minutes === option.minutes}
+            aria-checked={selectedMinutes === option.minutes}
             onClick={() => setMinutes(option.minutes)}
             className={`whitespace-nowrap rounded-full border px-2 py-0.5 text-caption font-medium transition-colors duration-quick ${
-              minutes === option.minutes
+              selectedMinutes === option.minutes
                 ? 'border-red-400/60 bg-red-500/15 text-red-200'
                 : 'border-line text-on-surface-variant hover:text-on-surface'
             }`}
@@ -91,21 +103,23 @@ export default function KickMenu({ nickname, targets, onKick }: {
         ))}
       </div>
       <p className="text-caption text-on-surface-variant">
-        {minutes === 0
-          ? `${nickname} sai ${placeLabel} e pode voltar na hora.`
-          : `${nickname} sai ${placeLabel} e só volta depois do prazo.`}
+        {selectedMinutes < 0
+          ? `${nickname} sai da sessão e não volta até ela acabar.`
+          : selectedMinutes === 0
+            ? `${nickname} sai ${placeLabel} e pode voltar na hora.`
+            : `${nickname} sai ${placeLabel} e só volta depois do prazo.`}
       </p>
-      <div className="flex justify-end gap-1.5">
+      <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>Cancelar</Button>
         <Button
           variant="danger"
           size="sm"
           onClick={() => {
             setOpen(false);
-            onKick(effectiveScope, minutes);
+            onKick(effectiveScope, selectedMinutes);
           }}
         >
-          Remover
+          {selectedMinutes < 0 ? 'Banir' : effectiveScope === 'party' ? 'Expulsar' : 'Remover'}
         </Button>
       </div>
     </div>

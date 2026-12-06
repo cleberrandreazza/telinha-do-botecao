@@ -21,7 +21,8 @@ const CREDENTIAL_MESSAGE = 'A URL não pode trazer usuário ou senha.';
 
 export function isHlsUrl(url: string): boolean {
   try {
-    return new URL(url).pathname.toLowerCase().endsWith('.m3u8');
+    const parsed = new URL(url);
+    return `${parsed.pathname}${parsed.search}`.toLowerCase().includes('.m3u8');
   } catch {
     return false;
   }

@@ -1,6 +1,8 @@
-import Hls from 'hls.js';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import 'video.js/dist/video-js.css';
 import { expectedPosition, formatClock, planBufferedPlayback, spansFromBuffered } from '../lib/party/partyClock';
+import { displayedPlaybackTime } from '../lib/party/pendingSeek';
+import { usePendingSeek } from '../lib/party/usePendingSeek';
 import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, type FileAudioTrack } from '../lib/party/audioTracks';
 import { partyLocalAudioFlags, partyLocalSubtitle } from '../lib/party/partyLocal';
 import { presentSubtitles, subtitleLanguageName } from '../lib/party/subtitleLabels';
@@ -8,7 +10,9 @@ import { isTauriDesktop } from '../lib/utils';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { splitWatchTitle } from '../lib/party/titleShape';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
-import { createElementVolumeGraph, STREAM_VIEWER_GAIN_MAX, volumeSliderTrackStyle, type StreamVolumeGraph } from '../lib/streamVolumeGraph';
+import { createElementVolumeGraph, STREAM_VIEWER_GAIN_MAX, type StreamVolumeGraph } from '../lib/streamVolumeGraph';
+import { PlayerControlsBar } from './ui/PlayerControlsBar';
+import { PlayerErrorState } from './ui/PlayerErrorState';
 import {
   describeHlsFailure,
   filePlaybackError,
@@ -21,23 +25,32 @@ import {
   vetPlaybackUrl,
   type HlsFailure,
 } from '../lib/party/playbackSource';
+import {
+  createPartyVideo,
+  hlsPlaylistIsLive,
+  manifestSubtitles,
+  partySource,
+  partyVhs,
+  partyVideoElement,
+  readQualityLevels,
+  selectAudioTrack,
+  selectManifestSubtitle,
+  selectQualityLevel,
+  type PartyVideoPlayer,
+} from '../lib/party/partyVideoEngine';
 import Button from './ui/Button';
 import Select from './ui/Select';
-import { EndSessionControl, LeaveSessionButton, SessionTopActions } from './PartySessionExit';
+import { SessionPlayerHeader } from './PartySessionExit';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import PartyPlayToggle from './PartyPlayToggle';
+import PartyPlaybackEnded, { usePlaybackFinished } from './PartyPlaybackEnded';
 import { usePartyToggleGate } from '../lib/party/partySteer';
 import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
 
 const VOLUME_KEY = 'botecao-party-volume';
 const SYNC_INTERVAL_MS = 500;
-const VIDEO_FITS = [
-  { label: 'Ajustar', icon: 'fit_screen', className: 'object-contain' },
-  { label: 'Preencher', icon: 'crop', className: 'object-cover' },
-  { label: 'Esticar', icon: 'aspect_ratio', className: 'object-fill' },
-] as const;
 
 function loadVolume(): number {
   try {
@@ -69,8 +82,10 @@ interface PartyPlayerProps {
   onEnd: () => void;
   /** Só quem criou o evento encerra para a sala. */
   canEnd?: boolean;
-  /** Quem conduz o vídeo: avança, volta e muda a velocidade. Os demais só pausam/tocam, com intervalo. */
+  /** Quem conduz o vídeo: avança, volta e muda a velocidade. Os demais só pausam, com intervalo. */
   canSteer?: boolean;
+  /** Quem pode tirar a sessão do pause. Os demais não iniciam a reprodução. */
+  canStart?: boolean;
   /** Botões extras do canto superior direito (Convidar). */
   topActions?: ReactNode;
   /** Arte do addon enquanto o torrent abre e quando o vídeo está pausado. */
@@ -82,7 +97,7 @@ interface PartyPlayerProps {
   onNext?: () => void;
 }
 
-/** <video> sem controles nativos: tudo que muda play, pausa ou posição passa pela sala. */
+/** Video.js toca o arquivo e o HLS. A barra, os menus e o fim do vídeo continuam os do app. */
 export default function PartyPlayer({
   party,
   src,
@@ -96,6 +111,7 @@ export default function PartyPlayer({
   onEnd,
   canEnd = false,
   canSteer = true,
+  canStart = true,
   topActions,
   cinema,
   openingLabel = null,
@@ -104,19 +120,17 @@ export default function PartyPlayer({
   onNext,
 }: PartyPlayerProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const partyRef = useRef(party);
   const prevPartyRef = useRef<PartyState | null>(null);
   const endedSentRef = useRef(false);
   const [duration, setDuration] = useState(0);
   const [current, setCurrent] = useState(0);
-  const [scrub, setScrub] = useState<number | null>(null);
   const [volume, setVolume] = useState(loadVolume);
   const [muted, setMuted] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
   const [playError, setPlayError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [confirmEnd, setConfirmEnd] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [subtitleIndex, setSubtitleIndex] = useState(-1);
   const subtitleOptions = useMemo(() => presentSubtitles(media.subtitles), [media.subtitles]);
@@ -135,9 +149,14 @@ export default function PartyPlayer({
   const [filePick, setFilePick] = useState<number | null>(null);
   const [hlsAudioTracks, setHlsAudioTracks] = useState<FileAudioTrack[]>([]);
   const [hlsAudioIndex, setHlsAudioIndex] = useState(-1);
-  const hlsRef = useRef<Hls | null>(null);
+  const mountRef = useRef<HTMLDivElement>(null);
+  const playerRef = useRef<PartyVideoPlayer | null>(null);
+  const [engineReady, setEngineReady] = useState(false);
+  const applyStateRef = useRef<() => void>(() => {});
+  const onQueueEndedRef = useRef(onQueueEnded);
+  onQueueEndedRef.current = onQueueEnded;
   const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
-  const [fitIndex, setFitIndex] = useState(0);
+  const [fitVideo, setFitVideo] = useState<HTMLVideoElement | null>(null);
   const [pictureReady, setPictureReady] = useState(false);
   // Controles por cima do vídeo, como no player das lives: somem parados e voltam ao mexer o mouse.
   const [chromeIdle, setChromeIdle] = useState(false);
@@ -156,7 +175,19 @@ export default function PartyPlayer({
   }, [armChrome]);
   const [bufferReady, setBufferReady] = useState(false);
   partyRef.current = party;
-  const fit = VIDEO_FITS[fitIndex] ?? VIDEO_FITS[0];
+  const playbackEnd = usePlaybackFinished(party);
+  const {
+    pendingSeekTime,
+    isSeeking,
+    preview: previewSeek,
+    commit: commitSeekTime,
+    cancel: cancelSeek,
+    observe,
+    holdRoomSync,
+    noteRoomAnchor,
+  } = usePendingSeek();
+  const serverNowRef = useRef(serverNow);
+  serverNowRef.current = serverNow;
 
   const tryPlay = useCallback(() => {
     const video = videoRef.current;
@@ -167,7 +198,19 @@ export default function PartyPlayer({
   // Aplica o estado da sala ao vídeo (play, pause e salto).
   const followRoom = useCallback((video: HTMLVideoElement) => {
     const state = partyRef.current;
+    if (playbackEnd.replayingRef.current) return;
+    if (!state.playing && (state.ended || playbackEnd.localRef.current)) {
+      if (!video.paused && !video.ended) video.pause();
+      return;
+    }
     const expected = expectedPosition(state, serverNow(), video.duration);
+    observe(video.currentTime, expected);
+    if (holdRoomSync(expected)) {
+      if (state.playing) {
+        if (video.paused && !video.ended) tryPlay();
+      } else if (!video.paused) video.pause();
+      return;
+    }
     const decision = planBufferedPlayback(
       video.currentTime - expected,
       state.playing,
@@ -189,13 +232,89 @@ export default function PartyPlayer({
     } else if (!video.paused) {
       video.pause();
     }
-  }, [serverNow, tryPlay]);
+  }, [holdRoomSync, observe, playbackEnd.localRef, serverNow, tryPlay]);
 
   const applyState = useCallback(() => {
     const video = videoRef.current;
     if (!video || video.readyState < 1) return;
     followRoom(video);
   }, [followRoom]);
+
+  applyStateRef.current = applyState;
+
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+    const player = createPartyVideo(mount);
+    playerRef.current = player;
+    let gone = false;
+    const useVideo = () => {
+      const node = partyVideoElement(player);
+      if (!node) return null;
+      if (videoRef.current !== node) {
+        videoRef.current = node;
+        if (!gone) setFitVideo(node);
+      }
+      return node;
+    };
+    player.ready(() => {
+      if (gone) return;
+      useVideo();
+      setEngineReady(true);
+    });
+    const onMeta = () => {
+      useVideo();
+      const length = player.duration() ?? Number.NaN;
+      if (Number.isFinite(length)) setDuration(length);
+      setPlayError((current) => (current === HLS_LIVE_MESSAGE ? current : null));
+      applyStateRef.current();
+    };
+    const paintTime = (reported: number, settled = false) => {
+      const length = player.duration() || 0;
+      const expected = expectedPosition(partyRef.current, serverNowRef.current(), length);
+      if (observe(reported, expected, settled)) setCurrent(reported);
+    };
+    const onTime = () => paintTime(player.currentTime() || 0);
+    const onPlaying = () => {
+      setNeedsGesture(false);
+      setPictureReady(true);
+      paintTime(player.currentTime() || 0, true);
+    };
+    const onEnded = () => {
+      playbackEnd.mark();
+      if (endedSentRef.current || partyRef.current.ended) return;
+      endedSentRef.current = true;
+      onQueueEndedRef.current(partyRef.current.seq, player.duration() || player.currentTime() || 0);
+    };
+    const onSeeked = () => {
+      endedSentRef.current = false;
+      paintTime(player.currentTime() || 0, true);
+    };
+    const onBuffer = () => {
+      const node = useVideo();
+      if (node) setBufferReady(mediaBuffered(node));
+    };
+    player.on('loadedmetadata', onMeta);
+    player.on('timeupdate', onTime);
+    player.on('playing', onPlaying);
+    player.on('ended', onEnded);
+    player.on('seeked', onSeeked);
+    player.on('progress', onBuffer);
+    player.on('canplay', onBuffer);
+    player.on('waiting', onBuffer);
+    return () => {
+      gone = true;
+      setEngineReady(false);
+      setFitVideo(null);
+      if (!player.isDisposed()) player.dispose();
+      playerRef.current = null;
+      videoRef.current = null;
+    };
+  }, [observe, playbackEnd.mark]);
+
+  useEffect(() => {
+    noteRoomAnchor(party.position);
+  }, [noteRoomAnchor, party.position, party.seq]);
 
   useEffect(() => {
     applyState();
@@ -227,13 +346,13 @@ export default function PartyPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!engineReady || !video) return;
     volumeGraphRef.current = createElementVolumeGraph(video);
     return () => {
       volumeGraphRef.current?.destroy();
       volumeGraphRef.current = null;
     };
-  }, []);
+  }, [engineReady]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -262,171 +381,143 @@ export default function PartyPlayer({
     setSettingsOpen(false);
   }, [src]);
 
-  // HLS entra no mesmo <video>. Play, pausa e seek continuam nos efeitos da sala.
+  // O Video.js abre o arquivo e o HLS. Play, pausa e seek continuam nos efeitos da sala.
   useEffect(() => {
+    const player = playerRef.current;
     const video = videoRef.current;
-    if (!video || !src) return;
-    let hls: Hls | null = null;
+    if (!engineReady || !player || !video || !src) return;
     let stopped = false;
     let recoveries = 0;
-    let triedNative = false;
-    let triedHls = false;
-    let mode: 'file' | 'native-hls' | 'hlsjs' = 'file';
     const allowLocal = isConsciousLocalUrl(src);
     const blocked = { message: '' };
-
-    const destroyHls = () => {
-      if (!hls) return;
-      hls.destroy();
-      hls = null;
-    };
+    const hls = isHlsUrl(src);
     const fail = (message: string) => {
       if (!stopped) setPlayError(message);
     };
-    const failureOf = (type: string): HlsFailure => {
-      if (type === Hls.ErrorTypes.NETWORK_ERROR) return 'network';
-      if (type === Hls.ErrorTypes.MEDIA_ERROR) return 'media';
-      if (type === Hls.ErrorTypes.MUX_ERROR) return 'mux';
+    const failureOf = (code: number | undefined): HlsFailure => {
+      if (code === 2) return 'network';
+      if (code === 3) return 'media';
       return 'other';
     };
-    const playFile = (nativeHls: boolean) => {
-      destroyHls();
-      mode = nativeHls ? 'native-hls' : 'file';
-      if (nativeHls) triedNative = true;
-      video.src = src;
-    };
-    const playHlsJs = () => {
-      destroyHls();
-      if (!Hls.isSupported()) {
-        if (video.canPlayType('application/vnd.apple.mpegurl')) playFile(true);
-        else fail(HLS_UNSUPPORTED_MESSAGE);
-        return;
+    const onRequest = (options: { uri?: string }) => {
+      const uri = options.uri || '';
+      if (!uri || uri.startsWith('blob:')) return options;
+      const verdict = vetPlaybackUrl(uri, allowLocal);
+      if (!verdict.ok) {
+        blocked.message = verdict.message;
+        throw new Error(verdict.message);
       }
-      mode = 'hlsjs';
-      triedHls = true;
-      video.removeAttribute('src');
-      const instance = new Hls({
-        enableWorker: false,
-        lowLatencyMode: false,
-        xhrSetup: (xhr, requestUrl) => {
-          xhr.withCredentials = false;
-          const verdict = vetPlaybackUrl(requestUrl, allowLocal);
-          if (!verdict.ok) {
-            blocked.message = verdict.message;
-            throw new Error(verdict.message);
-          }
-        },
-      });
-      hls = instance;
-      hlsRef.current = instance;
-      instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_event, data) => {
-        if (stopped) return;
-        const tracks = data.subtitleTracks.map((track, index) => ({
-          index,
-          label: track.name || track.lang || `Legenda ${index + 1}`,
-        }));
-        setHlsSubtitleTracks(tracks);
-        setHlsSubtitleIndex(instance.subtitleTrack);
-      });
-      instance.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event, data) => {
-        if (stopped) return;
-        setHlsAudioTracks(data.audioTracks.map((track) => listedAudio(track.lang || 'und', track.name || '')));
-        setHlsAudioIndex(instance.audioTrack);
-      });
-      instance.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_event, data) => {
-        if (!stopped) setHlsAudioIndex(data.id);
-      });
-      instance.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (stopped) return;
-        setQualityLevels(instance.levels.map((level, index) => ({
-          index,
-          label: level.height ? `${level.height}p` : `${Math.round(level.bitrate / 1000)} kbps`,
-        })));
-        setQualityIndex(-1);
-      });
-      instance.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal || stopped) return;
-        if (blocked.message) {
-          destroyHls();
-          fail(blocked.message);
-          return;
-        }
-        const failure = failureOf(data.type);
-        const step = hlsRecovery(failure, recoveries);
-        if (step === 'retry-network') {
-          recoveries += 1;
-          instance.startLoad();
-          return;
-        }
-        if (step === 'retry-media') {
-          recoveries += 1;
-          instance.recoverMediaError();
-          return;
-        }
-        destroyHls();
-        if (!triedNative && video.canPlayType('application/vnd.apple.mpegurl')) {
-          playFile(true);
-          return;
-        }
-        fail(describeHlsFailure(failure, data.response?.code));
-      });
-      instance.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
-        if (!data.details.live || stopped) return;
-        destroyHls();
-        fail(HLS_LIVE_MESSAGE);
-      });
-      instance.attachMedia(video);
-      instance.loadSource(src);
+      return options;
     };
-    const onVideoError = () => {
-      if (stopped) return;
-      if (mode === 'native-hls' && !triedHls && Hls.isSupported()) {
-        playHlsJs();
-        return;
-      }
-      if (mode === 'hlsjs') return;
-      const local = isConsciousLocalUrl(src);
-      if (local && video.error?.code === 2 && recoveries < 4) {
-        recoveries += 1;
-        const at = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-        window.setTimeout(() => {
-          if (stopped) return;
-          video.src = src;
-          video.load();
-          const resume = () => {
-            if (Number.isFinite(at)) video.currentTime = at;
-            video.removeEventListener('loadedmetadata', resume);
-          };
-          video.addEventListener('loadedmetadata', resume);
-        }, 800);
-        return;
-      }
-      fail(filePlaybackError(video.error?.code));
-    };
+    const vhs = partyVhs(player);
+    vhs?.xhr.onRequest(onRequest);
+    if (hls || src.startsWith('http://127.0.0.1:')) video.crossOrigin = 'anonymous';
+    else video.removeAttribute('crossorigin');
 
+    const publishLevels = () => {
+      if (!stopped) setQualityLevels(readQualityLevels(player));
+    };
+    const levels = player.qualityLevels?.();
+    levels?.on('addqualitylevel', publishLevels);
+    const publishAudio = () => {
+      if (stopped || !hls) return;
+      const tracks = Array.from(player.audioTracks() as unknown as ArrayLike<{ language?: string; label?: string; enabled: boolean }>);
+      const next: ReturnType<typeof listedAudio>[] = [];
+      let active = -1;
+      tracks.forEach((track, index) => {
+        if (!track) return;
+        next.push(listedAudio(track.language || 'und', track.label || ''));
+        if (track.enabled) active = index;
+      });
+      setHlsAudioTracks(next);
+      setHlsAudioIndex(active);
+    };
+    const publishCaptions = () => {
+      if (!stopped && hls) setHlsSubtitleTracks(manifestSubtitles(player));
+    };
+    player.audioTracks().addEventListener('addtrack', publishAudio);
+    player.audioTracks().addEventListener('change', publishAudio);
+    player.textTracks().addEventListener('addtrack', publishCaptions);
+    const onLoaded = () => {
+      if (stopped || !hls || !hlsPlaylistIsLive(player)) return;
+      player.pause();
+      fail(HLS_LIVE_MESSAGE);
+    };
+    let promotedHls = false;
+    const reloadAt = (at: number) => {
+      player.error(null);
+      player.src(promotedHls ? { src, type: 'application/x-mpegURL' } : partySource(src));
+      player.one('loadedmetadata', () => {
+        if (Number.isFinite(at) && at > 0) player.currentTime(at);
+      });
+    };
+    const onError = () => {
+      if (stopped) return;
+      if (blocked.message) {
+        fail(blocked.message);
+        return;
+      }
+      const code = player.error()?.code ?? video.error?.code ?? null;
+      // Addon HTTP sem extensão: o player nativo recusa a playlist. Uma tentativa como HLS resolve.
+      if (!hls && !promotedHls && code === 4) {
+        promotedHls = true;
+        player.error(null);
+        player.src({ src, type: 'application/x-mpegURL' });
+        return;
+      }
+      if (hls || promotedHls) {
+        if (promotedHls && code === 4) {
+          fail(filePlaybackError(4));
+          return;
+        }
+        const failure = failureOf(code ?? undefined);
+        const step = hlsRecovery(failure, recoveries);
+        if (step === 'retry-network' || step === 'retry-media') {
+          recoveries += 1;
+          reloadAt(player.currentTime() || 0);
+          return;
+        }
+        if (code === 4) {
+          fail(HLS_UNSUPPORTED_MESSAGE);
+          return;
+        }
+        fail(describeHlsFailure(failure));
+        return;
+      }
+      if (allowLocal && code === 2 && recoveries < 4) {
+        recoveries += 1;
+        reloadAt(player.currentTime() || 0);
+        return;
+      }
+      fail(filePlaybackError(code));
+    };
+    player.on('loadedmetadata', onLoaded);
+    player.on('error', onError);
     setPlayError(null);
     setHlsSubtitleTracks([]);
     setHlsSubtitleIndex(-1);
+    setQualityLevels([]);
+    setQualityIndex(-1);
     endedSentRef.current = false;
-    video.addEventListener('error', onVideoError);
-    if (!isHlsUrl(src)) playFile(false);
-    else playHlsJs();
+    player.src(partySource(src));
 
     return () => {
       stopped = true;
-      video.removeEventListener('error', onVideoError);
-      destroyHls();
-      hlsRef.current = null;
+      vhs?.xhr.offRequest(onRequest);
+      levels?.off('addqualitylevel', publishLevels);
+      player.audioTracks().removeEventListener('addtrack', publishAudio);
+      player.audioTracks().removeEventListener('change', publishAudio);
+      player.textTracks().removeEventListener('addtrack', publishCaptions);
+      player.off('loadedmetadata', onLoaded);
+      player.off('error', onError);
       setQualityLevels([]);
       setQualityIndex(-1);
       setHlsSubtitleTracks([]);
       setHlsSubtitleIndex(-1);
       setHlsAudioTracks([]);
       setHlsAudioIndex(-1);
-      video.removeAttribute('src');
-      video.load();
     };
-  }, [src]);
+  }, [engineReady, src]);
 
   useEffect(() => {
     setFileTracks([]);
@@ -440,7 +531,7 @@ export default function PartyPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!engineReady || !video) return;
     const refreshAudioTracks = () => {
       const tracks = (video as HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { id?: string; label?: string; language?: string; enabled: boolean } } }).audioTracks;
       if (!tracks) { setAudioTracks([]); return; }
@@ -459,7 +550,7 @@ export default function PartyPlayer({
       video.removeEventListener('loadedmetadata', refreshAudioTracks);
       video.removeEventListener('loadeddata', refreshAudioTracks);
     };
-  }, [src]);
+  }, [engineReady, src]);
 
   useEffect(() => {
     setSubtitleIndex(-1);
@@ -512,19 +603,26 @@ export default function PartyPlayer({
   }, [subtitleIndex, subtitleOptions]);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    const apply = () => {
-      const tracks = video.textTracks;
-      for (let index = 0; index < tracks.length; index += 1) {
-        const track = tracks[index];
-        if (track) track.mode = subtitleIndex >= 0 && index === 0 ? 'showing' : 'disabled';
-      }
+    const player = playerRef.current;
+    if (!player || !engineReady) return;
+    const chosen = renderedSubtitles[0];
+    if (!chosen) return;
+    const added = player.addRemoteTextTrack({
+      kind: 'subtitles',
+      src: chosen.url,
+      srclang: trackLang(chosen.lang),
+      label: chosen.label || chosen.lang || 'Legenda',
+      mode: 'showing',
+    }, false);
+    const textTrack = (added as unknown as HTMLTrackElement).track as (TextTrack & { partyExternal?: boolean }) | null;
+    if (textTrack) {
+      textTrack.partyExternal = true;
+      textTrack.mode = 'showing';
+    }
+    return () => {
+      player.removeRemoteTextTrack(added);
     };
-    apply();
-    video.textTracks.addEventListener('addtrack', apply);
-    return () => video.textTracks.removeEventListener('addtrack', apply);
-  }, [subtitleIndex, src, renderedSubtitles]);
+  }, [engineReady, renderedSubtitles]);
 
   useEffect(() => {
     setPictureReady(false);
@@ -533,7 +631,7 @@ export default function PartyPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!engineReady || !video) return;
     const mark = () => setBufferReady(mediaBuffered(video));
     mark();
     video.addEventListener('progress', mark);
@@ -548,7 +646,7 @@ export default function PartyPlayer({
       video.removeEventListener('timeupdate', mark);
       video.removeEventListener('waiting', mark);
     };
-  }, [src]);
+  }, [engineReady, src]);
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current);
@@ -562,12 +660,23 @@ export default function PartyPlayer({
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video || !playbackReady) return;
-    if (!takeToggle()) return;
+    if (partyRef.current.ended || playbackEnd.localRef.current) {
+      if (!canStart || !takeToggle()) return;
+      playbackEnd.beginReplay();
+      endedSentRef.current = false;
+      commitSeekTime(0);
+      video.currentTime = 0;
+      tryPlay();
+      onControl(true, 0);
+      return;
+    }
     const next = !partyRef.current.playing;
+    if (next ? !canStart : !canSteer) return;
+    if (!takeToggle()) return;
     if (next) tryPlay();
     else video.pause();
     onControl(next, video.currentTime);
-  }, [onControl, playbackReady, takeToggle, tryPlay]);
+  }, [canStart, canSteer, commitSeekTime, onControl, playbackEnd.localRef, playbackReady, takeToggle, tryPlay]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -588,19 +697,23 @@ export default function PartyPlayer({
 
   const commitSeek = (value: number) => {
     const video = videoRef.current;
-    setScrub(null);
-    if (!video || !canSteer) return;
+    if (!video || !canSteer) {
+      cancelSeek();
+      return;
+    }
+    commitSeekTime(value);
     video.currentTime = value;
     onControl(partyRef.current.playing, value);
   };
 
-  const shown = scrub ?? current;
+  const shown = displayedPlaybackTime(current, null, isSeeking ? pendingSeekTime : null);
   const effectiveMuted = muted || forceMuted;
   const watchCopy = splitWatchTitle(party.source.title);
   const showOpening = Boolean(openingLabel);
-  const showPausedInfo = !party.playing && !showOpening && !needsGesture;
-  const showChrome = !chromeIdle || chromeHeld || !party.playing || settingsOpen || speedOpen || audioOpen || subtitlesOpen || confirmEnd || Boolean(playError);
+  const showPausedInfo = !party.playing && !showOpening && !needsGesture && !playbackEnd.showing;
+  const showChrome = !chromeIdle || chromeHeld || isSeeking || !party.playing || settingsOpen || speedOpen || audioOpen || subtitlesOpen || Boolean(playError);
   const playbackRate = party.playbackRate ?? 1;
+  const playbackLocked = party.playing ? !canSteer : !canStart;
   const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
   const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
   const audioIndex = fileTracks.length
@@ -615,23 +728,22 @@ export default function PartyPlayer({
     if (fileTracks.length) {
       const flags = audioSwitchFlags(fileTracks, index);
       if (!flags) return;
-      const video = videoRef.current;
+      const player = playerRef.current;
       void partyLocalAudioFlags(flags).then(() => {
         setFilePick(index);
-        if (!video) return;
-        const time = video.currentTime;
-        const resume = () => {
-          if (Number.isFinite(time) && time > 0) video.currentTime = time;
+        if (!player) return;
+        const time = player.currentTime() || 0;
+        player.one('loadedmetadata', () => {
+          if (time > 0) player.currentTime(time);
           if (partyRef.current.playing) tryPlay();
-        };
-        video.addEventListener('loadedmetadata', resume, { once: true });
-        video.src = `${src.split('?')[0]}?a=${index}`;
+        });
+        player.src(partySource(`${src.split('?')[0]}?a=${index}`));
       }).catch(() => undefined);
       return;
     }
     if (hlsAudioTracks.length) {
-      const hls = hlsRef.current;
-      if (hls) hls.audioTrack = index;
+      const player = playerRef.current;
+      if (player) selectAudioTrack(player, index);
       setHlsAudioIndex(index);
       return;
     }
@@ -651,41 +763,25 @@ export default function PartyPlayer({
       }}
       className={`relative h-full w-full overflow-hidden bg-black ${showChrome ? '' : 'cursor-none'}`}
     >
+      <SessionPlayerHeader
+        title={partyEventTitle(party)}
+        onBack={onLeave}
+        canEnd={canEnd}
+        onEnd={onEnd}
+        actions={topActions}
+        hidden={fullscreen}
+      />
       <div className="absolute inset-0">
         {cinema?.background && !pictureReady && (
           <img src={cinema.background} alt="" referrerPolicy="no-referrer" className="pointer-events-none absolute inset-0 h-full w-full object-cover" />
         )}
-        <video
-          ref={videoRef}
-          crossOrigin={isHlsUrl(src) || src.startsWith('http://127.0.0.1:') ? 'anonymous' : undefined}
-          playsInline
-          className={`relative z-[1] h-full w-full bg-black ${playbackReady ? 'cursor-pointer' : ''} ${fit.className}`}
+        <div
+          ref={mountRef}
           onClick={() => {
             if (playbackReady) togglePlay();
           }}
-          onLoadedMetadata={(event) => {
-            setDuration(event.currentTarget.duration);
-            setPlayError(null);
-            applyState();
-          }}
-          onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
-          onPlaying={() => {
-            setNeedsGesture(false);
-            setPictureReady(true);
-          }}
-          onEnded={(event) => {
-            if (endedSentRef.current) return;
-            endedSentRef.current = true;
-            onQueueEnded(partyRef.current.seq, event.currentTarget.duration);
-          }}
-          onSeeked={() => {
-            endedSentRef.current = false;
-          }}
-        >
-          {renderedSubtitles.map((track, index) => (
-            <track key={`${track.url}:${index}`} kind="subtitles" src={track.url} srcLang={trackLang(track.lang)} label={track.label || track.lang} />
-          ))}
-        </video>
+          className={`party-videojs-mount relative z-[1] h-full w-full bg-black ${playbackReady && !playbackLocked ? 'cursor-pointer' : ''}`}
+        />
 
         {showOpening && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/45 px-8 text-center">
@@ -722,34 +818,7 @@ export default function PartyPlayer({
           </button>
         )}
 
-        {playError && (
-          <div role="alert" className="absolute inset-x-4 top-16 z-20 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-center text-body text-amber-100 shadow-modal">
-            {playError}
-          </div>
-        )}
-
-        <div className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-4 bg-gradient-to-b from-black/70 via-black/30 to-transparent px-5 pb-12 pt-4 transition-opacity duration-medium ${showChrome ? 'opacity-100' : 'opacity-0'}`}>
-          <div className="min-w-0">
-            <p className="truncate text-lg font-semibold text-white drop-shadow" title={partyEventTitle(party)}>{partyEventTitle(party)}</p>
-            <p className="mt-1 text-xs text-white/70">
-              {party.participants.length} assistindo
-              {party.source.kind === 'youtube' ? ' · YouTube' : ''}
-              {party.source.kind === 'stream' ? ' · Stream' : ''}
-              {party.source.kind === 'url' ? ' · Link direto' : ''}
-              {party.source.kind === 'file' && media.links > 0
-                ? ` · ${media.links} ${media.links === 1 ? 'par P2P' : 'pares P2P'}`
-                : ''}
-            </p>
-          </div>
-
-        </div>
-
-        {(canEnd || topActions) && (showChrome || confirmEnd) && (
-          <SessionTopActions>
-            {topActions}
-            {canEnd && <EndSessionControl onEnd={onEnd} onOpenChange={setConfirmEnd} />}
-          </SessionTopActions>
-        )}
+        {playError && <PlayerErrorState message={playError} />}
 
         {audioOpen && shownAudio.length > 0 && (
           <div className="absolute inset-0 z-30 flex items-end justify-center p-3" onClick={() => setAudioOpen(false)}>
@@ -787,75 +856,117 @@ export default function PartyPlayer({
           </div>
         )}
 
+        {playbackEnd.showing && (
+          <PartyPlaybackEnded
+            canReplay={canStart}
+            canNext={Boolean(onNext)}
+            onReplay={togglePlay}
+            onNext={onNext}
+          />
+        )}
+
         {toast && (
-          <div role="status" className="absolute left-1/2 top-14 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal">
+          <div role="status" className="absolute left-1/2 top-28 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal">
             {toast}
           </div>
         )}
       </div>
 
       <div
-        data-player-controls
         onMouseEnter={() => setChromeHeld(true)}
         onMouseLeave={() => setChromeHeld(false)}
         onFocus={() => setChromeHeld(true)}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
         }}
-        className={`player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-center gap-3 px-4 pb-3 pt-6 text-white transition-opacity duration-medium ${
+        className={`player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${
           showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
-        {playbackReady ? (
-          <PartyPlayToggle playing={party.playing} cooldownLeft={gate.left} onToggle={togglePlay} />
-        ) : (
-          <button
-            type="button"
-            disabled
-            aria-label="Carregando o vídeo"
-            className="inline-flex h-10 w-10 shrink-0 cursor-not-allowed items-center justify-center rounded-full text-white/90"
-          >
-            <Icon name="progress_activity" size={22} className="animate-spin" />
-          </button>
-        )}
-        <span className="w-24 shrink-0 text-center text-xs tabular-nums text-white/70">
-          {formatClock(shown)} / {formatClock(duration)}
-        </span>
-        <input
-          type="range"
-          aria-label={canSteer ? 'Posição do vídeo' : 'Posição do vídeo (só quem criou a sessão avança ou volta)'}
-          min={0}
-          max={duration || 0}
-          step={0.1}
-          value={Math.min(shown, duration || 0)}
-          disabled={!duration || !canSteer}
-          onChange={(event) => setScrub(Number(event.target.value))}
-          onPointerUp={(event) => commitSeek(Number((event.target as HTMLInputElement).value))}
-          onKeyUp={(event) => {
-            if (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End') {
-              commitSeek(Number((event.target as HTMLInputElement).value));
-            }
+        <PlayerControlsBar
+          playing={party.playing}
+          onTogglePlay={togglePlay}
+          currentTime={shown}
+          duration={duration}
+          showFit
+          fitVideo={fitVideo}
+          play={playbackReady ? (
+            <PartyPlayToggle
+              playing={party.playing}
+              cooldownLeft={playbackLocked ? 0 : gate.left}
+              onToggle={togglePlay}
+              disabled={playbackLocked}
+              disabledLabel="Só o anfitrião ou um administrador controla o play/pause"
+            />
+          ) : (
+            <button
+              type="button"
+              disabled
+              aria-label="Carregando o vídeo"
+              className="inline-flex h-9 w-9 shrink-0 cursor-not-allowed items-center justify-center rounded-full text-white/90"
+            >
+              <Icon name="progress_activity" size={20} className="animate-spin" />
+            </button>
+          )}
+          seek={{
+            value: shown,
+            max: duration || 0,
+            disabled: !duration || !canSteer,
+            label: canSteer ? 'Posição do vídeo' : 'Posição do vídeo (só quem criou a sessão avança ou volta)',
+            onPreview: previewSeek,
+            onCommit: commitSeek,
           }}
-          className="min-w-0 flex-1 accent-emerald-400 disabled:cursor-default"
-        />
-        {subtitleOptions.length > 0 && (
-          <Button
-            variant={subtitlesOpen ? 'primary' : 'secondary'}
-            size="sm"
-            iconRight="expand_more"
-            aria-expanded={subtitlesOpen}
-            aria-haspopup="dialog"
-            onClick={() => {
-              setAudioOpen(false);
-              setSettingsOpen(false);
-              setSpeedOpen(false);
-              setSubtitlesOpen((open) => !open);
-            }}
-          >
-            <span className="block max-w-[9.5rem] truncate">
-              {subtitleIndex >= 0 ? subtitleLanguageName(subtitleOptions[subtitleIndex]?.lang ?? '') : 'Legendas'}
-            </span>
-          </Button>
+          volume={{
+            muted: effectiveMuted,
+            value: volume,
+            gainMax: STREAM_VIEWER_GAIN_MAX,
+            label: 'Volume (só para você)',
+            muteLabel: 'Silenciar (só para você)',
+            unmuteLabel: 'Ligar o som (só para você)',
+            onToggleMute: () => setMuted((value) => !value),
+            onChange: (next) => {
+              setVolume(next);
+              setMuted(false);
+              saveVolume(next);
+            },
+          }}
+          fullscreen={{
+            active: fullscreen,
+            onToggle: () => {
+              if (document.fullscreenElement) void document.exitFullscreen();
+              else void wrapRef.current?.requestFullscreen();
+            },
+          }}
+          extras={(
+            <>
+        {(subtitleOptions.length > 0 || hlsSubtitleTracks.length > 0) && (
+          <div className="relative shrink-0">
+            <PlayerButton
+              icon="closed_caption"
+              label={
+                subtitleIndex >= 0
+                  ? `Legendas: ${subtitleLanguageName(subtitleOptions[subtitleIndex]?.lang ?? '')}`
+                  : hlsSubtitleIndex >= 0
+                    ? `Legendas: ${hlsSubtitleTracks.find((track) => track.index === hlsSubtitleIndex)?.label ?? 'Ativadas'}`
+                    : 'Legendas'
+              }
+              variant={subtitlesOpen || subtitleIndex >= 0 || hlsSubtitleIndex >= 0 ? 'active' : 'ghost'}
+              onClick={() => {
+                setAudioOpen(false);
+                setSettingsOpen(false);
+                setSpeedOpen(false);
+                setSubtitlesOpen((open) => !open);
+              }}
+            />
+            {subtitlesOpen && subtitleOptions.length === 0 && hlsSubtitleTracks.length > 0 && (
+              <div className="absolute bottom-12 right-0 z-30 grid min-w-44 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
+                <button type="button" onClick={() => { const player = playerRef.current; if (player) selectManifestSubtitle(player, -1); setHlsSubtitleIndex(-1); setSubtitlesOpen(false); }} className={`rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${hlsSubtitleIndex < 0 ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>Desativadas</button>
+                {hlsSubtitleTracks.map((track) => (
+                  <button key={track.index} type="button" onClick={() => { const player = playerRef.current; if (player) selectManifestSubtitle(player, track.index); setHlsSubtitleIndex(track.index); setSubtitlesOpen(false); }} className={`rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${hlsSubtitleIndex === track.index ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>{track.label}</button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
         {shownAudio.length > 0 && (
           <Button
@@ -874,37 +985,19 @@ export default function PartyPlayer({
             <span className="block max-w-[9.5rem] truncate">{audioLabel}</span>
           </Button>
         )}
-        {true && (
+        {qualityLevels.length > 1 && (
           <div className="relative shrink-0">
-            <PlayerButton icon="settings" label="Configurações de reprodução" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => { setSubtitlesOpen(false); setAudioOpen(false); setSettingsOpen((open) => !open); }} />
+            <PlayerButton icon="settings" label="Qualidade" variant={settingsOpen ? 'active' : 'ghost'} onClick={() => { setSubtitlesOpen(false); setAudioOpen(false); setSettingsOpen((open) => !open); }} />
             {settingsOpen && (
               <div className="absolute bottom-12 right-0 z-30 grid min-w-56 gap-3 rounded-xl border border-line bg-surface p-3 shadow-modal">
-                {hlsSubtitleTracks.length === 0 && qualityLevels.length <= 1 && (
-                  <p className="text-caption text-on-surface-variant">Esta fonte não disponibilizou opções adicionais de qualidade.</p>
-                )}
-                {hlsSubtitleTracks.length > 0 && (
-                  <label className="grid gap-1 text-caption text-on-surface-variant">Legendas da transmissão
-                    <Select size="sm" placement="top" value={String(hlsSubtitleIndex)} options={[{ value: '-1', label: 'Desativadas' }, ...hlsSubtitleTracks.map((track) => ({ value: String(track.index), label: track.label }))]} onChange={(value) => {
-                      const next = Number(value);
-                      const hls = hlsRef.current;
-                      if (hls) {
-                        hls.subtitleTrack = next;
-                        hls.subtitleDisplay = next >= 0;
-                      }
-                      setHlsSubtitleIndex(next);
-                    }} />
-                  </label>
-                )}
-                {qualityLevels.length > 1 && (
-                  <label className="grid gap-1 text-caption text-on-surface-variant">Qualidade
-                    <Select size="sm" placement="top" value={String(qualityIndex)} options={[{ value: '-1', label: 'Automática' }, ...qualityLevels.map((level) => ({ value: String(level.index), label: level.label }))]} onChange={(value) => {
-                      const next = Number(value);
-                      const instance = hlsRef.current;
-                      if (instance) instance.currentLevel = next;
-                      setQualityIndex(next);
-                    }} />
-                  </label>
-                )}
+                <label className="grid gap-1 text-caption text-on-surface-variant">Qualidade
+                  <Select size="sm" placement="top" value={String(qualityIndex)} options={[{ value: '-1', label: 'Automática' }, ...qualityLevels.map((level) => ({ value: String(level.index), label: level.label }))]} onChange={(value) => {
+                    const next = Number(value);
+                    const player = playerRef.current;
+                    if (player) selectQualityLevel(player, next);
+                    setQualityIndex(next);
+                  }} />
+                </label>
               </div>
             )}
           </div>
@@ -928,44 +1021,9 @@ export default function PartyPlayer({
         {onNext && (
           <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />
         )}
-        <PlayerButton
-          icon={fit.icon}
-          label={`Enquadramento: ${fit.label}`}
-          variant="ghost"
-          onClick={() => setFitIndex((index) => (index + 1) % VIDEO_FITS.length)}
+            </>
+          )}
         />
-        <PlayerButton
-          icon={effectiveMuted || volume === 0 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
-          label={effectiveMuted ? 'Ligar o som (só para você)' : 'Silenciar (só para você)'}
-          variant="ghost"
-          onClick={() => setMuted((value) => !value)}
-        />
-        <input
-          type="range"
-          aria-label="Volume (só para você)"
-          min={0}
-          max={STREAM_VIEWER_GAIN_MAX}
-          step={0.05}
-          value={effectiveMuted ? 0 : volume}
-          onChange={(event) => {
-            const next = Number(event.target.value);
-            setVolume(next);
-            setMuted(false);
-            saveVolume(next);
-          }}
-          style={{ background: volumeSliderTrackStyle(effectiveMuted ? 0 : volume, STREAM_VIEWER_GAIN_MAX) }}
-          className="h-1 w-24 shrink-0 cursor-pointer appearance-none rounded-full"
-        />
-        <PlayerButton
-          icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
-          label={fullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-          variant="ghost"
-          onClick={() => {
-            if (document.fullscreenElement) void document.exitFullscreen();
-            else void wrapRef.current?.requestFullscreen();
-          }}
-        />
-        <LeaveSessionButton onLeave={onLeave} />
       </div>
     </div>
   );

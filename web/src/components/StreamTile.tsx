@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import StreamControls, { ZOOM_LEVELS } from './StreamControls';
+import { PlayerErrorState } from './ui/PlayerErrorState';
 import StatsPanel from './StatsPanel';
 import { useZoomPan } from '../lib/useZoomPan';
 import {
@@ -82,7 +83,12 @@ export default function StreamTile({
   onTogglePause,
 }: StreamTileProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [fitVideo, setFitVideo] = useState<HTMLVideoElement | null>(null);
+  const setVideoElement = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    setFitVideo(node);
+  }, []);
   const [internalZoom, setInternalZoom] = useState(1);
   const [showStats, setShowStats] = useState(false);
   const [tileFullscreen, setTileFullscreen] = useState(false);
@@ -354,7 +360,7 @@ export default function StreamTile({
       {/* O vídeo do tile é mudo por padrão; o som de cada transmissor é
           ligado no próprio tile (ver o botão de volume no rodapé). */}
       <video
-        ref={videoRef}
+        ref={setVideoElement}
         autoPlay
         playsInline
         muted={muted}
@@ -384,17 +390,17 @@ export default function StreamTile({
           touchAction: currentZoom > 1 ? 'none' : undefined,
           cursor: currentZoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
         }}
-        className={`${
- currentZoom <= 1 ? 'max-w-full max-h-full w-auto h-auto' : 'w-full h-full'
- } object-contain bg-black ${
+        className={`absolute inset-0 h-full w-full bg-black ${
  dragging ? '' : 'transition-transform duration-fast ease-out'
  }`}
       />
 
       {pictureWarn && (
-        <div className="absolute left-2 right-2 top-2 z-20 rounded-lg bg-black/80 px-2 py-1 text-caption text-amber-100">
-          Imagem decodificada, mas não apresentada. Desligue a transmissão nativa para o modo compatível.
-        </div>
+        <PlayerErrorState
+          compact
+          icon="error"
+          message="Imagem decodificada, mas não apresentada. Desligue a transmissão nativa para o modo compatível."
+        />
       )}
 
       {/* Badge do transmissor (topo-esquerdo) */}
@@ -427,6 +433,7 @@ export default function StreamTile({
           volume={volume}
           onVolumeChange={onVolumeChange}
           onToggleMute={onToggleMute}
+          fitVideo={fitVideo}
           paused={paused}
           onTogglePause={onTogglePause}
           zoom={currentZoom}

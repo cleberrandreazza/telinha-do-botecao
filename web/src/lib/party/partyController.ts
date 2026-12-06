@@ -13,6 +13,7 @@ import {
   EMPTY_PARTY_SNAPSHOT,
   type PartyMedia,
   type PartySnapshot,
+  type PartyAdmin,
   type PartySource,
   type PartyStartOptions,
   type PartyState,
@@ -21,7 +22,11 @@ import {
 import { PartySwarm } from './partySwarm';
 import { buildManifest, manifestDigest, type PartyManifest } from './manifest';
 import { PARTY_PIECE_BYTES } from './swarmProtocol';
-import { isYouTubeUrl, loadYouTubeTitle, parseYouTubeVideoId, titleNeedsYouTubeLookup, youtubePartySource } from './youtube';
+import { isDirectPlayableMediaUrl, PLAYABLE_LINK_ERROR } from './playableLink';
+import { isVimeoUrl, loadVimeoMeta, titleNeedsVimeoLookup, VIMEO_LINK_ERROR, vimeoPartySource } from './vimeo';
+import { canStartPartyPlayback } from './partyStart';
+import { canManagePartyQueue, canSteerParty, isPartyStaff } from './partySteer';
+import { isYouTubeUrl, loadYouTubeTitle, titleNeedsYouTubeLookup, youtubePartySource } from './youtube';
 
 type FileSource = Extract<PartySource, { kind: 'file' }>;
 type StreamSource = Extract<PartySource, { kind: 'stream' }>;
@@ -53,6 +58,12 @@ export class PartyController {
   private awaitingOwnStart = false;
   /** A sessão que estou criando abre comigo dentro ("Iniciar agora") ou fica só na lista. */
   private ownStartJoins = true;
+  /** Sem "Iniciar agora": avisa para devolver a pessoa ao canal de voz de onde ela saiu. */
+  private readonly onStayOut?: (partyId: string) => void;
+  /** Entrou nesta sessão. O assento de voz ainda é o de antes do servidor puxar. */
+  private readonly onEnter?: (partyId: string) => void;
+  /** Sai só desta sessão (a seta). Encerrar para todos e expulsão não passam aqui. */
+  private readonly onLeave?: (partyId: string) => void;
   private startToken = 0;
   /** Invalida a geração de thumb de uma abertura que já foi substituída. */
   private posterToken = 0;
@@ -65,9 +76,16 @@ export class PartyController {
   /** A pessoa que apertou play escolheu um IP local de propósito. Convidados ficam em false. */
   private localOptIn = false;
 
-  constructor(signal: SignalingClient, getMyPeerId: () => string) {
+  constructor(signal: SignalingClient, getMyPeerId: () => string, hooks?: {
+    onStayOut?: (partyId: string) => void;
+    onEnter?: (partyId: string) => void;
+    onLeave?: (partyId: string) => void;
+  }) {
     this.signal = signal;
     this.getMyPeerId = getMyPeerId;
+    this.onStayOut = hooks?.onStayOut;
+    this.onEnter = hooks?.onEnter;
+    this.onLeave = hooks?.onLeave;
     this.swarm = new PartySwarm(signal, getMyPeerId);
     this.unsub = signal.onMessage((msg) => this.onSignal(msg));
   }
@@ -146,9 +164,22 @@ export class PartyController {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: 'Cole o link de um vídeo do YouTube. Playlists ainda não são suportadas.' });
       return;
     }
+    const vimeo = vimeoPartySource(parsed.toString(), title);
+    if (vimeo) {
+      void this.openParty(vimeo, options);
+      return;
+    }
+    if (isVimeoUrl(parsed.toString())) {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: VIMEO_LINK_ERROR });
+      return;
+    }
     const pasted = vetPlaybackUrl(parsed.toString(), true);
     if (!pasted.ok) {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: pasted.message });
+      return;
+    }
+    if (!isDirectPlayableMediaUrl(parsed.toString())) {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: PLAYABLE_LINK_ERROR });
       return;
     }
     const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
@@ -164,13 +195,25 @@ export class PartyController {
    * (servidor local, sem reencode e sem upload). A sala só sincroniza o estado.
    */
   startPlayback(source: PluginSource, title: string, options?: PartyStartOptions): void {
+    const fromUrl = source.url ? youtubePartySource(source.url, title) : null;
     const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId) ? source.ytId : '';
-    const youtube = youtubeId
-      ? { kind: 'youtube' as const, title: title.trim().slice(0, 120) || 'YouTube', videoId: youtubeId }
-      : source.url ? youtubePartySource(source.url, title) : null;
+    const youtube = fromUrl
+      ?? (youtubeId
+        ? { kind: 'youtube' as const, title: title.trim().slice(0, 120) || 'YouTube', videoId: youtubeId }
+        : null);
     if (youtube) {
       this.localOptIn = false;
       void this.openParty(youtube, options);
+      return;
+    }
+    const vimeo = source.url ? vimeoPartySource(source.url, title) : null;
+    if (vimeo) {
+      this.localOptIn = false;
+      void this.openParty(vimeo, options);
+      return;
+    }
+    if (source.url && isVimeoUrl(source.url)) {
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: VIMEO_LINK_ERROR });
       return;
     }
     if (source.url && isYouTubeUrl(source.url)) {
@@ -188,7 +231,8 @@ export class PartyController {
     const infoHash = /^[0-9a-f]{40}$/i.test(source.infoHash ?? '') ? source.infoHash!.toLowerCase() : '';
     const subtitles = vttSubtitles(source.subtitles);
     const fileIdx = Number.isInteger(source.fileIdx) && (source.fileIdx ?? 0) >= 0 ? source.fileIdx! : 0;
-    const useStream = Boolean(infoHash) || subtitles.length > 0 || isTauriDesktop();
+    const directFile = Boolean(source.url) && isDirectPlayableMediaUrl(source.url);
+    const useStream = Boolean(infoHash) || subtitles.length > 0 || isTauriDesktop() || !directFile;
     if (!useStream) {
       this.startUrl(source.url, title, options);
       return;
@@ -249,9 +293,23 @@ export class PartyController {
       this.update({ queueError: 'Cole o link de um vídeo do YouTube. Playlists ainda não são suportadas.' });
       return;
     }
+    const vimeo = vimeoPartySource(parsed.toString(), title);
+    if (vimeo) {
+      this.update({ queueError: null });
+      void this.enqueueVimeo(party.partyId, vimeo, position);
+      return;
+    }
+    if (isVimeoUrl(parsed.toString())) {
+      this.update({ queueError: VIMEO_LINK_ERROR });
+      return;
+    }
     const verdict = vetPlaybackUrl(parsed.toString(), false);
     if (!verdict.ok) {
       this.update({ queueError: verdict.message });
+      return;
+    }
+    if (!isDirectPlayableMediaUrl(parsed.toString())) {
+      this.update({ queueError: PLAYABLE_LINK_ERROR });
       return;
     }
     const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
@@ -275,16 +333,25 @@ export class PartyController {
   addPlaybackToQueue(source: PluginSource, title: string, position: 'next' | 'end' = 'end'): void {
     const party = this.snapshot.party;
     if (!party || !this.snapshot.joined) return;
-    const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId)
-      ? source.ytId
-      : source.url ? parseYouTubeVideoId(source.url) : null;
-    if (youtubeId) {
+    const fromUrl = source.url ? youtubePartySource(source.url, title) : null;
+    const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId) ? source.ytId : '';
+    if (fromUrl || youtubeId) {
       this.update({ queueError: null });
-      void this.enqueueYouTube(party.partyId, {
+      void this.enqueueYouTube(party.partyId, fromUrl ?? {
         kind: 'youtube',
         title: title.trim().slice(0, 120) || 'YouTube',
         videoId: youtubeId,
       }, position);
+      return;
+    }
+    const queuedVimeo = source.url ? vimeoPartySource(source.url, title) : null;
+    if (queuedVimeo) {
+      this.update({ queueError: null });
+      void this.enqueueVimeo(party.partyId, queuedVimeo, position);
+      return;
+    }
+    if (source.url && isVimeoUrl(source.url)) {
+      this.update({ queueError: VIMEO_LINK_ERROR });
       return;
     }
     const infoHash = /^[0-9a-f]{40}$/i.test(source.infoHash ?? '') ? source.infoHash!.toLowerCase() : '';
@@ -342,10 +409,24 @@ export class PartyController {
     this.update({ queueError: null });
   }
 
-  /** Convida um canal de voz inteiro ou pessoas escolhidas para a sessão em que estou. */
+  /** O anfitrião troca a lista de administradores da sessão aberta. */
+  setAdmins(admins: PartyAdmin[]): void {
+    const party = this.snapshot.party;
+    if (!party || party.createdById !== this.getMyPeerId()) return;
+    this.signal.send({ type: 'party-admins', partyId: party.partyId, admins });
+  }
+
+  /** Anfitrião e administradores ligam ou desligam o que os viewers podem fazer. */
+  setAccess(patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean }): void {
+    const party = this.snapshot.party;
+    if (!party || !isPartyStaff(party, this.getMyPeerId())) return;
+    this.signal.send({ type: 'party-access', partyId: party.partyId, ...patch });
+  }
+
+  /** Convida um canal de voz inteiro ou pessoas escolhidas. Só anfitrião e administradores. */
   invite(target: { channelId: string } | { peerIds: string[] }): void {
     const party = this.snapshot.party;
-    if (!party || !this.snapshot.joined) return;
+    if (!party || !this.snapshot.joined || !isPartyStaff(party, this.getMyPeerId())) return;
     this.signal.send({ type: 'party-invite', partyId: party.partyId, ...target });
   }
 
@@ -380,7 +461,7 @@ export class PartyController {
 
   playQueueItem(itemId: string): void {
     const party = this.snapshot.party;
-    if (!party || (party.hostId !== this.getMyPeerId() && party.createdById !== this.getMyPeerId())) return;
+    if (!party || !canManagePartyQueue(party, this.getMyPeerId())) return;
     this.signal.send({
       type: 'party-queue-play',
       partyId: party.partyId,
@@ -412,22 +493,45 @@ export class PartyController {
     });
   }
 
+  private async enqueueVimeo(
+    partyId: string,
+    source: Extract<PartySource, { kind: 'vimeo' }>,
+    position: 'next' | 'end',
+  ): Promise<void> {
+    const meta = titleNeedsVimeoLookup(source.title) ? await loadVimeoMeta(source.videoId, source.hash) : null;
+    if (this.snapshot.party?.partyId !== partyId || !this.snapshot.joined) return;
+    this.signal.send({
+      type: 'party-queue-add',
+      partyId,
+      source: meta ? { ...source, title: meta.title } : source,
+      position,
+    });
+  }
+
   private async openParty(source: PartySource, options?: PartyStartOptions, preview?: File | string): Promise<void> {
     const token = ++this.posterToken;
+    if (this.snapshot.media.status === 'error') this.setMedia(EMPTY_PARTY_MEDIA);
     // Arquivo local: quem cria é a fonte dos pedaços e precisa ficar na sessão.
     this.ownStartJoins = options?.joinNow !== false || source.kind === 'file';
     let titled = source;
+    let fetchedPoster = '';
     if (source.kind === 'youtube' && titleNeedsYouTubeLookup(source.title, source.videoId)) {
       titled = { ...source, title: await loadYouTubeTitle(source.videoId) };
       if (token !== this.posterToken) return;
     }
+    if (source.kind === 'vimeo' && (titleNeedsVimeoLookup(source.title) || !options?.poster?.trim())) {
+      const meta = await loadVimeoMeta(source.videoId, source.hash);
+      if (token !== this.posterToken) return;
+      if (titleNeedsVimeoLookup(source.title)) titled = { ...source, title: meta.title };
+      fetchedPoster = meta.poster;
+    }
     const name = typeof options?.name === 'string' ? options.name.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120) : '';
-    let poster = options?.poster?.trim() || partyPosterForSource(titled);
+    let poster = options?.poster?.trim() || fetchedPoster || partyPosterForSource(titled);
     let background = options?.background?.trim() || '';
     let logo = options?.logo?.trim() || '';
     let overview = options?.overview?.trim().replace(/[\u0000-\u001f]/g, ' ').slice(0, 400) || '';
     if (!poster && preview) {
-      if (this.snapshot.media.status !== 'preparing') {
+      if (this.ownStartJoins && this.snapshot.media.status !== 'preparing') {
         this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'preparing', progress: 0 });
       }
       try {
@@ -449,8 +553,12 @@ export class PartyController {
       ...(background ? { background } : {}),
       ...(logo ? { logo } : {}),
       ...(overview ? { overview } : {}),
-      voiceChannel: options?.voiceChannel !== false || options?.audience === 'channel',
+      voiceChannel: options?.voiceChannel !== false,
       audience: options?.audience === 'channel' ? 'channel' : 'room',
+      joinNow: this.ownStartJoins,
+      viewersCanPlay: options?.viewersCanPlay === true,
+      viewersCanQueue: options?.viewersCanQueue === true,
+      ...(options?.admins?.length ? { admins: options.admins } : {}),
     });
     this.armStartTimeout();
   }
@@ -477,10 +585,11 @@ export class PartyController {
     if (partyBlockedHere(party.source, isTauriDesktop())) return;
     if (this.currentId === party.partyId && this.snapshot.joined) return;
     if (this.currentId) this.leave();
+    this.onEnter?.(party.partyId);
     this.currentId = party.partyId;
     this.signal.send({ type: 'party-join', partyId: party.partyId });
     this.update({ joined: true, party, queueError: null });
-    if (party.source.kind === 'youtube') {
+    if (party.source.kind === 'youtube' || party.source.kind === 'vimeo') {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: null });
       return;
     }
@@ -513,18 +622,26 @@ export class PartyController {
 
   leave(): void {
     const party = this.snapshot.party;
+    const partyId = party?.partyId ?? this.currentId;
+    if (partyId) this.onLeave?.(partyId);
     if (party) this.signal.send({ type: 'party-leave', partyId: party.partyId });
     this.resetLocal();
   }
 
   end(): void {
     const party = this.snapshot.party;
-    if (party) this.signal.send({ type: 'party-end', partyId: party.partyId });
+    if (!party || party.createdById !== this.getMyPeerId()) return;
+    this.signal.send({ type: 'party-end', partyId: party.partyId });
   }
 
   control(playing: boolean, position: number, playbackRate?: number): void {
     const party = this.snapshot.party;
     if (!party) return;
+    const me = this.getMyPeerId();
+    const steer = canSteerParty(party, me);
+    const liveStart = !steer && playing && party.playing !== true && canStartPartyPlayback(party, me);
+    if (!steer && !liveStart) return;
+    if (playing && party.playing !== true && !canStartPartyPlayback(party, me)) return;
     this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position, playbackRate: playbackRate ?? party.playbackRate ?? 1 });
   }
 
@@ -556,8 +673,10 @@ export class PartyController {
     if (msg.type === 'party-kicked') {
       if (this.currentId !== msg.partyId) return;
       this.resetLocal();
-      const wait = msg.minutes > 0 ? ` Você pode voltar em ${kickWaitLabel(msg.minutes)}.` : '';
-      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: `${msg.by ?? 'Quem criou a sessão'} removeu você da sessão.${wait}` });
+      const banned = msg.ban === true || msg.minutes < 0;
+      const wait = !banned && msg.minutes > 0 ? ` Você pode voltar em ${kickWaitLabel(msg.minutes)}.` : '';
+      const detail = banned ? 'baniu você desta sessão.' : `removeu você da sessão.${wait}`;
+      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: `${msg.by ?? 'O anfitrião'} ${detail}` });
       return;
     }
     if (msg.type === 'error' && msg.code === 'party-banned') {
@@ -571,6 +690,9 @@ export class PartyController {
       return;
     }
     if (msg.type === 'error' && msg.code === 'party-source') {
+      // A abertura falhou: cancela a espera para o aviso genérico de 8 s não cobrir o motivo.
+      this.awaitingOwnStart = false;
+      this.startToken += 1;
       this.pendingHost = null;
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: msg.message });
       return;
@@ -582,6 +704,7 @@ export class PartyController {
 
   private onParties(parties: PartyState[]) {
     const me = this.getMyPeerId();
+    const knownIds = new Set(this.snapshot.parties.map((item) => item.partyId));
     const current = this.currentId ? parties.find((item) => item.partyId === this.currentId) ?? null : null;
     if (this.currentId && !current) {
       // a sessão em que eu estava foi encerrada
@@ -606,7 +729,7 @@ export class PartyController {
     }
 
     if (this.awaitingOwnStart && !this.snapshot.joined) {
-      const mine = parties.find((item) => item.byId === me && item.seq === 1 && item.participants.includes(me));
+      const mine = parties.find((item) => item.byId === me && !knownIds.has(item.partyId));
       const host = this.pendingHost;
       if (mine && host && mine.source.kind === 'file' && mine.source.manifestHash === host.source.manifestHash) {
         this.awaitingOwnStart = false;
@@ -615,11 +738,13 @@ export class PartyController {
         this.attachHost(mine, host);
         return;
       }
-      if (mine && !host && (mine.source.kind === 'url' || mine.source.kind === 'stream' || mine.source.kind === 'youtube')) {
+      if (mine && (mine.source.kind === 'url' || mine.source.kind === 'stream' || mine.source.kind === 'youtube' || mine.source.kind === 'vimeo')) {
         this.awaitingOwnStart = false;
         if (!this.ownStartJoins) {
-          // Sem "Iniciar agora": a sessão fica na lista, pausada, e eu saio dos participantes.
-          this.signal.send({ type: 'party-leave', partyId: mine.partyId });
+          // Sem "Iniciar agora": a sessão fica na lista. Se o servidor ainda me colocou dentro, saio.
+          // O canal de voz novo também não me leva: quem chama devolve ao canal anterior.
+          this.onStayOut?.(mine.partyId);
+          if (mine.participants.includes(me)) this.signal.send({ type: 'party-leave', partyId: mine.partyId });
           this.setMedia(EMPTY_PARTY_MEDIA);
           return;
         }
@@ -641,7 +766,7 @@ export class PartyController {
     // próxima segue mesmo assim: antes a sessão ficava presa em "baixando" (até no YouTube).
     await partyLocalStop().catch(() => undefined);
     if (generation !== this.playbackGen) return;
-    if (source.kind === 'youtube') {
+    if (source.kind === 'youtube' || source.kind === 'vimeo') {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: null });
       return;
     }
@@ -766,6 +891,7 @@ export class PartyController {
   }
 
   private attachHost(party: PartyState, host: PendingHost) {
+    this.onEnter?.(party.partyId);
     this.pendingHost = null;
     this.update({ joined: true });
     this.revokeUrl();
@@ -830,13 +956,15 @@ function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
   return presentSubtitles(out);
 }
 
-function pluginStream(source: PluginSource, title: string): StreamSource | { kind: 'youtube'; title: string; videoId: string } | null {
-  const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId)
-    ? source.ytId
-    : source.url ? parseYouTubeVideoId(source.url) : null;
+function pluginStream(source: PluginSource, title: string): StreamSource | Extract<PartySource, { kind: 'youtube' | 'vimeo' }> | null {
+  const fromUrl = source.url ? youtubePartySource(source.url, title) : null;
+  if (fromUrl) return fromUrl;
+  const youtubeId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId) ? source.ytId : '';
   if (youtubeId) {
     return { kind: 'youtube', title: title.trim().slice(0, 120) || 'YouTube', videoId: youtubeId };
   }
+  const vimeo = source.url ? vimeoPartySource(source.url, title) : null;
+  if (vimeo) return vimeo;
   const infoHash = /^[0-9a-f]{40}$/i.test(source.infoHash ?? '') ? source.infoHash!.toLowerCase() : '';
   let url = '';
   try {

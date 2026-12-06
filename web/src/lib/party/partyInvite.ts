@@ -1,11 +1,53 @@
-/** Quem dá para convidar: gente da sala que ainda não está na sessão (sem você). */
-export function inviteCandidates<P extends { id: string }>(
+import { canSeeParty, type PartyAudience } from './partyAudience.ts';
+
+/** Contexto para tirar da lista quem não consegue entrar nesta sessão. */
+export interface InviteEligibility {
+  partyId: string;
+  audience?: PartyAudience;
+  channelId?: string;
+  createdById?: string;
+  kicks?: readonly { peerId: string; until: number | null }[];
+  channels?: readonly { id: string; kind: string; partyId?: string }[];
+  now?: number;
+}
+
+function kickBlocks(kicks: InviteEligibility['kicks'], peerId: string, now: number): boolean {
+  if (!kicks) return false;
+  for (const kick of kicks) {
+    if (kick.peerId !== peerId) continue;
+    if (kick.until == null || kick.until > now) return true;
+  }
+  return false;
+}
+
+/**
+ * Quem dá para convidar: gente da sala que ainda não está na sessão (sem você),
+ * que não está expulsa ou banida, e que consegue ver a sessão.
+ * Ausente não esconde ninguém de uma sessão da sala. O anfitrião sempre vê a de canal.
+ */
+export function inviteCandidates<P extends { id: string; voiceChannelId?: string | null }>(
   peers: readonly P[],
   participants: readonly string[],
   myPeerId: string,
+  eligibility?: InviteEligibility,
 ): P[] {
   const inside = new Set(participants);
-  return peers.filter((peer) => peer.id !== myPeerId && !inside.has(peer.id));
+  const now = eligibility?.now ?? Date.now();
+  const channels = [...(eligibility?.channels ?? [])];
+  const party = eligibility
+    ? {
+        partyId: eligibility.partyId,
+        audience: eligibility.audience,
+        channelId: eligibility.channelId,
+        createdById: eligibility.createdById,
+      }
+    : null;
+  return peers.filter((peer) => {
+    if (!peer.id || peer.id === myPeerId || inside.has(peer.id)) return false;
+    if (kickBlocks(eligibility?.kicks, peer.id, now)) return false;
+    if (party && !canSeeParty(party, peer.voiceChannelId, channels, peer.id)) return false;
+    return true;
+  });
 }
 
 /** Quantas pessoas de cada canal de voz receberiam o convite. */

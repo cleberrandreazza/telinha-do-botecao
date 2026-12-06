@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { captionVisualChoices, normalizeCaptionTracks, qualityLabel } from './youtubeControls.ts';
+import { captionVisualChoices, normalizeCaptionTracks, qualityIsHd, qualityLabel, youtubeQualityBounds } from './youtubeControls.ts';
 
 test('idiomas de legenda repetidos ficam de fora', () => {
   assert.deepEqual(normalizeCaptionTracks([
@@ -19,6 +19,18 @@ test('qualidade usa o nome curto que o YouTube oferece', () => {
   assert.equal(qualityLabel('hd1080'), '1080p');
   assert.equal(qualityLabel('hd720'), '720p');
   assert.equal(qualityLabel('custom'), 'custom');
+  assert.equal(qualityIsHd('hd720'), true);
+  assert.equal(qualityIsHd('hd2160'), true);
+  assert.equal(qualityIsHd('large'), false);
+  assert.equal(qualityIsHd('default'), false);
+});
+
+test('a faixa de qualidade trava o nível pedido e solta no automático', () => {
+  const available = ['hd1080', 'hd720', 'large', 'medium', 'small'];
+  assert.deepEqual(youtubeQualityBounds('hd720', available), { min: 'hd720', max: 'hd720' });
+  assert.deepEqual(youtubeQualityBounds('default', available), { min: 'small', max: 'hd1080' });
+  assert.deepEqual(youtubeQualityBounds('inexistente', available), { min: 'small', max: 'hd1080' });
+  assert.deepEqual(youtubeQualityBounds('hd1080', []), { min: 'small', max: 'highres' });
 });
 
 test('preferências visuais só entram quando o player informa o valor', () => {

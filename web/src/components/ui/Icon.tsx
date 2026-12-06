@@ -1,5 +1,5 @@
 import {
-  Activity, AppWindow, ArrowLeft, ChevronLeft, ChevronRight, Search, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Clapperboard,
+  Activity, AlertCircle, AppWindow, ArrowLeft, ChevronLeft, ChevronRight, Search, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Captions, Clapperboard, Film,
   Cloud, CloudOff, Copy, Crop, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, Folder, HardDrive, IdCard, Image, ImagePlay, Languages, Info, Layers, LayoutGrid, Link, LoaderCircle, Lock, LogIn, LogOut,
   Maximize, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog, Moon,
   PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, Pencil, PictureInPicture2, Play, Plus, Proportions, RefreshCw, Scaling,
@@ -23,6 +23,7 @@ const ICONS: Record<string, LucideIcon> = {
   check: Check,
   check_circle: CircleCheck,
   close: X,
+  closed_caption: Captions,
   aspect_ratio: Proportions,
   cloud: Cloud,
   cloud_off: CloudOff,
@@ -87,6 +88,8 @@ const ICONS: Record<string, LucideIcon> = {
   volume_off: VolumeX,
   volume_up: Volume2,
   warning: TriangleAlert,
+  error: AlertCircle,
+  movie: Film,
   more_horiz: Ellipsis,
   headset: Headphones,
   headset_off: HeadphoneOff,

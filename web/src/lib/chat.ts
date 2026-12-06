@@ -87,3 +87,36 @@ export function continuesChatGroup(prev: GroupableMessage | undefined, next: Gro
   const sameAuthor = prev.clientId && next.clientId ? prev.clientId === next.clientId : prev.nickname === next.nickname;
   return sameAuthor && next.ts - prev.ts >= 0 && next.ts - prev.ts <= CHAT_GROUP_WINDOW_MS;
 }
+
+/**
+ * Mensagens de um canal de voz. `includeUnscoped` mantém aviso de entrada e saída
+ * (sem canal) no chat de quem está sentado nesse canal.
+ */
+export function messagesForChannel<T extends { channelId?: string | null }>(
+  messages: readonly T[],
+  channelId: string | null | undefined,
+  includeUnscoped = false,
+): T[] {
+  if (!channelId) return [];
+  return messages.filter((message) => message.channelId === channelId || (includeUnscoped && !message.channelId));
+}
+
+/**
+ * O histórico de um canal substitui só esse canal. Sem canal no envelope
+ * (servidor antigo), a lista inteira é o histórico.
+ */
+export function mergeChatHistory<T extends { channelId?: string | null; pending?: boolean }>(
+  prev: readonly T[],
+  incoming: readonly T[],
+  channelId?: string | null,
+): T[] {
+  const scope = channelId || incoming.find((message) => message.channelId)?.channelId || null;
+  const stamped = scope
+    ? incoming.map((message) => (message.channelId ? message : { ...message, channelId: scope }))
+    : [...incoming];
+  // Sem canal (saiu do assento, ou servidor antigo com lista vazia): não apaga
+  // o fio de uma live que a pessoa ainda está assistindo.
+  if (!scope) return incoming.length === 0 ? prev.filter((message) => Boolean(message.channelId)) : stamped;
+  const rest = prev.filter((message) => !(message.channelId === scope && !message.pending));
+  return [...stamped, ...rest];
+}

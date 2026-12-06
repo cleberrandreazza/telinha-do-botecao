@@ -1,18 +1,21 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { AnimatePresence } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ChatMessage, ChatOutgoing, PeerInfo, StreamInfo, VoiceChannelInfo } from '../lib/types';
 import { detectScreenShareSupport, readScreenShareEnvironment } from '../lib/screenShare';
-import { DEFAULT_LIVE_STREAM_GAIN } from '../lib/streamVolumeGraph';
+import { DEFAULT_LIVE_STREAM_GAIN, clampStreamGain } from '../lib/streamVolumeGraph';
 import StreamViewer from './StreamViewer';
 import StatsPanel from './StatsPanel';
 import ChatPanel from './ChatPanel';
 import type { StreamResolution } from './ResolutionControl';
 import type { StreamFrameRate } from './StreamSettings';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import { SHARE_SLOTS_FULL_NOTICE, areShareSlotsFull } from '../lib/grid';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from '../lib/diagnostics/index';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
+import { messagesForChannel } from '../lib/chat';
 import { chatIsVisible, loadRoomPanels, saveRoomPanels, WIDE_ROOM_QUERY } from '../lib/roomPanels';
 import RoomParticipantsSidebar, {
   comparePeersByNameAndId,
@@ -28,7 +31,7 @@ import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import StreamPreviewStage from './StreamPreviewStage';
 import LiveLobby from './LiveLobby';
 import { DESKTOP_ONLY_PARTY_MESSAGE, partyBlockedHere } from '../lib/party/browserSupport';
-import { useEnterAnimation, type EnterDirection } from '../lib/motion';
+import ScreenTransition, { useScreenDirection } from './ScreenTransition';
 import type { SectionId } from '../lib/settingsIndex';
 import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
 import { isTauriDesktop } from '../lib/utils';
@@ -39,17 +42,30 @@ import { placeholderReceiverStreamForMount } from '../lib/receiverStream';
 import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
+import AvatarFace from './AvatarFace';
 import Icon from './ui/Icon';
+import Select from './ui/Select';
+import Button from './ui/Button';
 import IconButton from './ui/IconButton';
 import InviteNotice from './InviteNotice';
 import { PartyThumb, sessionArt } from './PartySessions';
+import PartyHeader from './PartyHeader';
 import StageHome from './StageHome';
-import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
+import WatchPartyStage, { type PartyStageEntry, type WatchPartyActions } from './WatchPartyStage';
+import { canKickPartyViewer, isPartyAdmin } from '../lib/party/partySteer';
 import type { PartySnapshot } from '../lib/party/partyTypes';
 import type { KickScope, KickTargets } from './KickMenu';
 import { DEFAULT_STAGE_VIEW, type StageView } from '../lib/stageMode';
 import { liveGridColumns, miniLiveLabel, partyJoinClosesLives } from '../lib/liveMini';
-import { useMorphAnimation } from '../lib/motion';
+import {
+  documentPictureInPicture,
+  initialPipGain,
+  isLivePipElement,
+  livePipSize,
+  preparePipDocument,
+  type PipPoint,
+} from '../lib/livePip';
+import LivePipFrame from './LivePipFrame';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 /** Profundidade de cada tela do palco: ir mais fundo entra pela direita, voltar entra pela esquerda. */
 const STAGE_DEPTH = { home: 0, party: 1, lobby: 1, empty: 1, preview: 2, watch: 2 } as const;
@@ -69,16 +85,161 @@ function stageSlotShellClass(slotCount: number) {
 const STAGE_GRID_COLS = { 1: 'md:grid-cols-1', 2: 'md:grid-cols-2', 3: 'md:grid-cols-3', 4: 'md:grid-cols-4' } as const;
 const MINI_GRID_COLS = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' } as const;
 
-function stageSlotsLayoutClass(slotCount: number, mini: boolean) {
+const PIP_GRID_ROWS = { 1: 'grid-rows-1', 2: 'grid-rows-2', 3: 'grid-rows-3', 4: 'grid-rows-4' } as const;
+
+function stageSlotsLayoutClass(slotCount: number, mini: boolean, fill = false) {
   const columns = liveGridColumns(slotCount);
+  if (mini && fill) {
+    const rows = Math.min(4, Math.max(1, Math.ceil(slotCount / columns))) as 1 | 2 | 3 | 4;
+    return `grid h-full min-h-0 w-full ${MINI_GRID_COLS[columns]} ${PIP_GRID_ROWS[rows]} gap-px`;
+  }
   if (mini) return `grid ${MINI_GRID_COLS[columns]} gap-px w-full`;
   if (slotCount <= 1) return 'w-full h-full min-h-0 flex items-center justify-center';
   return `grid grid-cols-1 ${STAGE_GRID_COLS[columns]} gap-[2px] w-full max-h-full my-auto`;
 }
 
-/** Mini player: a live segue tocando no canto enquanto a pessoa vê o Palco, as lives ou a watch party. */
-const MINI_LIVE_FRAME =
-  'absolute right-4 bottom-24 z-30 w-[45%] max-w-[22rem] overflow-hidden rounded-xl border border-line bg-black shadow-modal lg:bottom-4';
+/** Lives do palco: acrescentar, tirar e mudar a ordem. Fechar não solta as transmissões. */
+function StageLivesDialog({
+  stage,
+  available,
+  onAdd,
+  onRemove,
+  onMove,
+  onClose,
+}: {
+  stage: PeerInfo[];
+  available: PeerInfo[];
+  onAdd: (peerId: string) => void;
+  onRemove: (peerId: string) => void;
+  onMove: (peerId: string, direction: -1 | 1) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="stage-lives-title"
+        onClick={(event) => event.stopPropagation()}
+        className="flex max-h-[min(40rem,85vh)] w-full max-w-md animate-pop-in flex-col overflow-hidden rounded-3xl border border-line bg-surface shadow-modal"
+      >
+        <div className="flex items-start gap-3 border-b border-line-soft p-5">
+          <div className="min-w-0 flex-1">
+            <h2 id="stage-lives-title" className="text-title font-semibold text-on-surface">Lives no palco</h2>
+            <p className="mt-1 text-caption text-on-surface-variant">Quem está nesta tela, e quem ainda pode entrar.</p>
+          </div>
+          <IconButton icon="close" label="Fechar" size="sm" onClick={onClose} />
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <section aria-labelledby="stage-lives-current">
+            <h3 id="stage-lives-current" className="px-2 pb-1 text-micro font-bold uppercase tracking-wider text-outline">No palco</h3>
+            {stage.length === 0 ? (
+              <p className="px-2 py-6 text-center text-body text-on-surface-variant">Nenhuma live no palco.</p>
+            ) : (
+              <ul className="grid gap-1">
+                {stage.map((peer, index) => {
+                  const name = peer.nickname || 'Anônimo';
+                  return (
+                    <li key={peer.id} className="flex items-center gap-2 rounded-xl px-2 py-2">
+                      <AvatarFace nickname={peer.nickname} avatarUrl={peer.avatarUrl} className="h-8 w-8 shrink-0 rounded-full" />
+                      <span className="min-w-0 flex-1 truncate text-label font-semibold text-on-surface">{name}</span>
+                      <IconButton
+                        icon="expand_less"
+                        label={`Subir ${name}`}
+                        size="sm"
+                        disabled={index === 0}
+                        onClick={() => onMove(peer.id, -1)}
+                      />
+                      <IconButton
+                        icon="expand_more"
+                        label={`Descer ${name}`}
+                        size="sm"
+                        disabled={index === stage.length - 1}
+                        onClick={() => onMove(peer.id, 1)}
+                      />
+                      <IconButton icon="close" label={`Remover ${name} do palco`} size="sm" onClick={() => onRemove(peer.id)} />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+          <section aria-labelledby="stage-lives-available" className="mt-4 border-t border-line-soft pt-3">
+            <h3 id="stage-lives-available" className="px-2 pb-1 text-micro font-bold uppercase tracking-wider text-outline">Ao vivo agora</h3>
+            {available.length === 0 ? (
+              <p className="px-2 py-6 text-center text-body text-on-surface-variant">Ninguém mais está ao vivo agora.</p>
+            ) : (
+              <ul className="grid gap-1">
+                {available.map((peer) => (
+                  <li key={peer.id}>
+                    <button
+                      type="button"
+                      onClick={() => onAdd(peer.id)}
+                      className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left hover:bg-surface-container-high"
+                    >
+                      <AvatarFace nickname={peer.nickname} avatarUrl={peer.avatarUrl} className="h-8 w-8 shrink-0 rounded-full" />
+                      <span className="min-w-0 flex-1 truncate text-label font-semibold text-on-surface">{peer.nickname || 'Anônimo'}</span>
+                      <span className="inline-flex shrink-0 items-center gap-2 text-caption font-semibold text-on-surface-variant">
+                        <span className="h-1.5 w-1.5 rounded-full bg-live" aria-hidden />
+                        Ao vivo
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Canal de voz em que a live conversa. Ausente e Ausente não têm chat. */
+function openVoiceChatChannel(
+  peer: PeerInfo | null | undefined,
+  channels: readonly VoiceChannelInfo[],
+): VoiceChannelInfo | null {
+  const id = peer?.voiceChannelId ?? null;
+  if (!id) return null;
+  const channel = channels.find((item) => item.id === id);
+  if (!channel || channel.kind === 'away') return null;
+  return channel;
+}
+
+/** Lives abertas no palco. Cada opção é o apelido; o fio da conversa é o canal de voz dessa live. */
+function LiveChatPicker({
+  options,
+  value,
+  onChange,
+}: {
+  options: { id: string; label: string }[];
+  value: string;
+  onChange: (id: string) => void;
+}) {
+  if (options.length < 2) return null;
+  return (
+    <div className="mb-2 flex flex-col gap-2">
+      <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Canal</span>
+      <Select
+        size="sm"
+        placement="top"
+        ariaLabel="Canal"
+        value={value}
+        options={options.map((option) => ({ value: option.id, label: option.label }))}
+        onChange={onChange}
+      />
+    </div>
+  );
+}
 
 interface RoomProps {
   code: string;
@@ -106,7 +267,9 @@ interface RoomProps {
   exportSenderDiagnostics?: () => void;
   chatMessages?: ChatMessage[];
   myClientId?: string;
-  onSendChat?: (payload: ChatOutgoing) => void;
+  onSendChat?: (payload: ChatOutgoing, channelId?: string | null) => void;
+  /** Pede o histórico do fio da live ou do evento. */
+  onSyncChat?: (channelId: string) => void;
   onRetryChat?: (message: ChatMessage) => void;
   onDownloadChatFile?: (message: ChatMessage) => void;
   chatUnread?: number;
@@ -185,6 +348,7 @@ export default function Room({
   chatMessages = [],
   myClientId,
   onSendChat,
+  onSyncChat,
   onRetryChat,
   onDownloadChatFile,
   chatUnread = 0,
@@ -225,6 +389,11 @@ export default function Room({
   onRenameVoiceChannel,
 }: RoomProps) {
   const [stageView, setStageView] = useState<StageView>(DEFAULT_STAGE_VIEW);
+  const [partyEntry, setPartyEntry] = useState<PartyStageEntry>({ seq: 0, mode: 'list' });
+  const openPartyStage = (mode: PartyStageEntry['mode']) => {
+    setPartyEntry((current) => ({ seq: current.seq + 1, mode }));
+    setStageView('party');
+  };
   const [dismissedInviteKey, setDismissedInviteKey] = useState<string | null>(null);
   const prevWatchedCount = useRef(0);
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
@@ -238,10 +407,26 @@ export default function Room({
   const [chatCollapsed, setChatCollapsed] = useState(() => loadRoomPanels().chatCollapsed);
   const [theaterMode, setTheaterMode] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  /** Coluna fechada de vez ao sair da live ou do evento. Recolher continua sendo só a faixa estreita. */
+  const [chatDismissed, setChatDismissed] = useState(false);
+  /** Player do evento na tela. A lista e Nova sessão avisam falso. */
+  const [eventPlayerOpen, setEventPlayerOpen] = useState(false);
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
   const [appAudioMuted, setAppAudioMuted] = useState(false);
   const duckingFactor = roomComms?.attenuationFactor ?? 1;
   const [watchedPeerIds, setWatchedPeerIds] = useState<string[]>([]);
+  /** Live cujo chat está aberto quando há mais de uma no palco. */
+  const [liveChatPeerId, setLiveChatPeerId] = useState<string | null>(null);
+  const [eventChatPick, setEventChatPick] = useState<string | null>(null);
+  const [addLiveOpen, setAddLiveOpen] = useState(false);
+  /** Voltar da live não cria o mini player. O PiP é que pede a miniatura. */
+  const [hideLiveMini, setHideLiveMini] = useState(false);
+  const [pipWindow, setPipWindow] = useState<Window | null>(null);
+  const [pipOpening, setPipOpening] = useState(false);
+  const [pipLevel, setPipLevel] = useState(DEFAULT_LIVE_STREAM_GAIN);
+  const [pipMuted, setPipMuted] = useState(false);
+  const [pipPosition, setPipPosition] = useState<PipPoint | null>(null);
+  const [pipFullscreen, setPipFullscreen] = useState(false);
   const [previewPeerId, setPreviewPeerId] = useState<string | null>(null);
   const initialStagePreviewConsumedRef = useRef(false);
   const [peerStreamMeta, setPeerStreamMeta] = useState<Record<string, PeerStreamMeta>>({});
@@ -255,6 +440,10 @@ export default function Room({
   const canSelfPip = isSharing && (nativePipMode || Boolean(localStream));
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const pipHostRef = useRef<HTMLDivElement | null>(null);
+  const pipWindowRef = useRef<Window | null>(null);
+  const pipOpeningRef = useRef(false);
+  const viewedStageRef = useRef<StageView>('home');
   const mouseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -280,11 +469,12 @@ export default function Room({
 
   // No computador o chat fica na coluna lateral; no celular, no painel por cima.
   // Os dois contam como "aberto" para zerar e não somar não lidas.
-  // Fora de um canal de voz, e em Ausente, o chat nem é montado.
+  // chatAvailable é o assento de voz (não Ausente): a dock e o envio da sessão.
+  // O menu do chat não segue o assento — só a live cheia ou o evento.
   const myVoiceChannelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
   const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
   const chatAvailable = myVoiceChannel != null && myVoiceChannel.kind !== 'away';
-  const visibleParties = (party?.snapshot.parties ?? []).filter((item) => canSeeParty(item, myVoiceChannelId, voiceChannels));
+  const visibleParties = (party?.snapshot.parties ?? []).filter((item) => canSeeParty(item, myVoiceChannelId, voiceChannels, myPeerId));
   const youtubeTitleIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of party?.snapshot.parties ?? []) {
@@ -360,11 +550,6 @@ export default function Room({
   useEffect(() => {
     if (dismissedInviteKey && dismissedInviteKey !== partyInviteKey) setDismissedInviteKey(null);
   }, [dismissedInviteKey, partyInviteKey]);
-  const chatVisible = chatAvailable && chatIsVisible(wideRoom, chatRailCollapsed, chatOpen);
-  useEffect(() => {
-    onChatOpenChange?.(chatVisible);
-  }, [chatVisible, onChatOpenChange]);
-
   useEffect(() => {
     onCommsAppAudioMuted?.(appAudioMuted);
   }, [appAudioMuted, onCommsAppAudioMuted]);
@@ -401,13 +586,18 @@ export default function Room({
   );
   const stageSlotCount = watchedPeerIds.length;
 
-  // Abrir uma live (pela lista "Na sala" ou pelas Lives) leva o palco para ela, em tela cheia.
+  // A primeira live (lista da sala ou Lives) abre o palco. As seguintes só entram pelo botão do cabeçalho.
   // Fechar a última live na tela cheia volta para a lista de lives.
   useEffect(() => {
     if (watchedPeerIds.length > prevWatchedCount.current) setStageView('watch');
     else if (watchedPeerIds.length === 0) setStageView((view) => (view === 'watch' ? 'lives' : view));
     prevWatchedCount.current = watchedPeerIds.length;
   }, [watchedPeerIds.length]);
+  useEffect(() => {
+    setLiveChatPeerId((current) => (
+      current && watchedPeerIds.includes(current) ? current : (watchedPeerIds[0] ?? null)
+    ));
+  }, [watchedPeerIds]);
 
   const myStreamAudience = useMemo(
     () => collectStreamViewers(peers, myPeerId, myPeerId, watchedPeerIds),
@@ -601,6 +791,37 @@ export default function Room({
     setVolumeByPeer((prev) => ({ ...prev, [peerId]: level }));
   }, []);
 
+  /** Um slider para todas as lives que estão dentro do PiP. */
+  const setLivePipGain = useCallback((level: number) => {
+    const gain = clampStreamGain(level);
+    setPipLevel(gain);
+    setPipMuted(gain <= 0);
+    setVolumeByPeer((prev) => {
+      const next = { ...prev };
+      for (const id of watchedPeerIds) next[id] = gain;
+      return next;
+    });
+  }, [watchedPeerIds]);
+
+  const togglePipMute = useCallback(() => {
+    if (pipMuted) {
+      if (pipLevel <= 0) setLivePipGain(DEFAULT_LIVE_STREAM_GAIN);
+      else setPipMuted(false);
+      return;
+    }
+    setPipMuted(true);
+  }, [pipMuted, pipLevel, setLivePipGain]);
+
+  const onPipFullscreen = useCallback((active: boolean) => setPipFullscreen(active), []);
+
+  /** Abre a coluna ao entrar no detalhe. Não mexe no teatro de quem já está no palco. */
+  const openDetailChat = useCallback(() => {
+    setChatDismissed(false);
+    setChatCollapsed(false);
+    setChatOpen(true);
+    setTheaterMode(false);
+  }, []);
+
   const handleWatch = useCallback(
     (peerId: string) => {
       if (peerId === myPeerId) return;
@@ -621,10 +842,47 @@ export default function Room({
     [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, consumeInitialStagePreview],
   );
 
+  /** Na lista, entrar troca a seleção. Não empilha: empilhar continua no botão do palco. */
+  const enterLiveFromList = useCallback(
+    (peerId: string) => {
+      if (peerId === myPeerId) return;
+      const peer = peers.find((p) => p.id === peerId);
+      if (!peer?.isSharing) return;
+      const mine = peers.find((item) => item.id === myPeerId);
+      if (!viewerCanWatchStream(peer, mine?.voiceChannelId)) return;
+      if (blockedSharers.has(peerId)) return;
+
+      installAudioUnlock();
+      consumeInitialStagePreview();
+      const dropping = watchedPeerIds.filter((id) => id !== peerId);
+      for (const id of dropping) onStreamRemoved?.(id);
+      if (!watchedPeerIds.includes(peerId)) onRequestStream?.(peerId);
+      setWatchedPeerIds([peerId]);
+      setVolumeByPeer((prev) => {
+        const next: Record<string, number> = {};
+        next[peerId] = prev[peerId] ?? DEFAULT_LIVE_STREAM_GAIN;
+        return next;
+      });
+      setHideLiveMini(true);
+      setStageView('watch');
+      openDetailChat();
+    },
+    [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, onStreamRemoved, consumeInitialStagePreview, openDetailChat],
+  );
+
+  /** Fecha a conversa da live: a coluna some e a seleção do fio também. O assento de voz fica. */
+  const leaveLiveChat = useCallback(() => {
+    setLiveChatPeerId(null);
+    setChatDismissed(true);
+    setChatCollapsed(true);
+    setChatOpen(false);
+  }, []);
+
   const handleStopWatchingPeer = useCallback(
     (peerId: string) => {
       consumeInitialStagePreview();
       const nextWatched = watchedPeerIds.filter((id) => id !== peerId);
+      if (nextWatched.length === 0) leaveLiveChat();
       setWatchedPeerIds(nextWatched);
       setVolumeByPeer((prev) => {
         if (!(peerId in prev)) return prev;
@@ -634,11 +892,114 @@ export default function Room({
       });
       onStreamRemoved?.(peerId);
     },
-    [onStreamRemoved, watchedPeerIds, consumeInitialStagePreview],
+    [onStreamRemoved, watchedPeerIds, consumeInitialStagePreview, leaveLiveChat],
   );
+
+  /** A ordem de watchedPeerIds é a ordem da grade. */
+  const moveWatchedPeer = useCallback((peerId: string, direction: -1 | 1) => {
+    setWatchedPeerIds((prev) => {
+      const index = prev.indexOf(peerId);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= prev.length) return prev;
+      const next = prev.slice();
+      const moved = next[index];
+      if (moved === undefined) return prev;
+      next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  }, []);
+
+  /** Volta para a lista sem miniatura e sem soltar as transmissões. O PiP é que abre o mini player. */
+  const backToLives = useCallback(() => {
+    setAddLiveOpen(false);
+    leaveLiveChat();
+    const active = document.fullscreenElement;
+    if (active && !isLivePipElement(active)) void document.exitFullscreen();
+    setHideLiveMini(true);
+    setStageView('lives');
+  }, [leaveLiveChat]);
+
+  const releaseDocumentPip = useCallback((pip: Window) => {
+    const host = pipHostRef.current;
+    if (host && host.isConnected && host.ownerDocument !== document) {
+      document.body.appendChild(host);
+      host.remove();
+    }
+    if (pipWindowRef.current === pip) pipWindowRef.current = null;
+    pipOpeningRef.current = false;
+    setPipWindow(null);
+    setPipOpening(false);
+    // Fechar a janela no palco (voltar) não esconde a live. Fechar a janela fora do palco some com a miniatura.
+    if (viewedStageRef.current !== 'watch') setHideLiveMini(true);
+  }, []);
+
+  /**
+   * Abre o mini player da grade. Prefere uma janela de verdade (Document PiP);
+   * se o navegador não tiver ou recusar, o painel flutua dentro da página.
+   * O requestWindow precisa do clique, senão o browser recusa.
+   */
+  const minimizeLives = useCallback(() => {
+    setAddLiveOpen(false);
+    const active = document.fullscreenElement;
+    if (active && !isLivePipElement(active)) void document.exitFullscreen();
+    setHideLiveMini(false);
+    setStageView('lives');
+
+    if (pipWindowRef.current && !pipWindowRef.current.closed) {
+      pipWindowRef.current.focus();
+      return;
+    }
+    if (pipOpeningRef.current) return;
+
+    const start = initialPipGain(watchedPeerIds.map((id) => volumeByPeer[id] ?? DEFAULT_LIVE_STREAM_GAIN));
+    setPipLevel(start);
+    setPipMuted(false);
+    setVolumeByPeer((prev) => {
+      const next = { ...prev };
+      for (const id of watchedPeerIds) next[id] = start;
+      return next;
+    });
+
+    const api = documentPictureInPicture();
+    if (!api) {
+      setPipWindow(null);
+      setPipOpening(false);
+      return;
+    }
+
+    pipOpeningRef.current = true;
+    setPipOpening(true);
+    const names = watchedPeerIds.map((id) => peers.find((peer) => peer.id === id)?.nickname ?? 'Transmissão');
+    const size = livePipSize(Math.max(1, watchedPeerIds.length), window.innerWidth);
+    void api.requestWindow({ width: size.width, height: Math.max(240, size.height) })
+      .then((pip) => {
+        if (pipWindowRef.current && pipWindowRef.current !== pip && !pipWindowRef.current.closed) {
+          pip.close();
+          return;
+        }
+        try {
+          preparePipDocument(pip.document, miniLiveLabel(names) || 'Live');
+        } catch {
+          // A janela segue mesmo sem o CSS do app.
+        }
+        pip.addEventListener('pagehide', () => releaseDocumentPip(pip), { once: true });
+        pipWindowRef.current = pip;
+        pipOpeningRef.current = false;
+        setPipWindow(pip);
+        setPipOpening(false);
+      })
+      .catch(() => {
+        pipWindowRef.current = null;
+        pipOpeningRef.current = false;
+        setPipWindow(null);
+        setPipOpening(false);
+      });
+  }, [peers, releaseDocumentPip, volumeByPeer, watchedPeerIds]);
 
   const stopWatchingAll = useCallback(() => {
     if (watchedPeerIds.length === 0) return;
+    leaveLiveChat();
     consumeInitialStagePreview();
     const closing = watchedPeerIds;
     setWatchedPeerIds([]);
@@ -648,7 +1009,16 @@ export default function Room({
       return next;
     });
     for (const peerId of closing) onStreamRemoved?.(peerId);
-  }, [watchedPeerIds, onStreamRemoved, consumeInitialStagePreview]);
+  }, [watchedPeerIds, onStreamRemoved, consumeInitialStagePreview, leaveLiveChat]);
+
+  /** Home a partir das Lives solta as selecionadas. Voltar para a lista não solta. */
+  const backHomeFromLives = useCallback(() => {
+    setAddLiveOpen(false);
+    setHideLiveMini(true);
+    if (watchedPeerIds.length > 0) stopWatchingAll();
+    else setLiveChatPeerId(null);
+    setStageView('home');
+  }, [stopWatchingAll, watchedPeerIds.length]);
 
   // Entrar numa sessão nova da watch party deixa as lives antigas para trás.
   const joinedSessionId = party?.snapshot.joined ? party.snapshot.party?.partyId ?? null : null;
@@ -657,6 +1027,12 @@ export default function Room({
     const previous = prevJoinedSessionRef.current;
     prevJoinedSessionRef.current = joinedSessionId;
     if (partyJoinClosesLives(previous, joinedSessionId)) stopWatchingAll();
+    // Sair da sessão fecha a conversa que estava aberta nela. O canal de voz, se for o caso, o App devolve.
+    if (previous && !joinedSessionId) {
+      setChatDismissed(true);
+      setChatCollapsed(true);
+      setChatOpen(false);
+    }
   }, [joinedSessionId, stopWatchingAll]);
 
   const previewPeer = previewPeerId ? peers.find((p) => p.id === previewPeerId) ?? null : null;
@@ -670,9 +1046,31 @@ export default function Room({
   const watching = watchedPeerIds.length > 0;
   /** Sem watch party na sala, o modo some e o palco cai nas lives. */
   const view: StageView = stageView === 'party' && !party ? 'lives' : stageView;
+  viewedStageRef.current = view;
   const liveFull = watching && view === 'watch';
-  /** A live aberta continua tocando no canto enquanto a pessoa navega pelo palco. */
-  const liveMini = watching && !liveFull;
+  /** Mini player só no PiP (ou ao sair do palco por outro caminho). Voltar esconde a live sem miniatura. */
+  const liveMini = watching && !liveFull && !hideLiveMini;
+  const liveShown = liveFull || liveMini;
+  useEffect(() => {
+    if (liveShown) return;
+    const pip = pipWindowRef.current;
+    if (!pip || pip.closed) return;
+    pip.close();
+  }, [liveShown]);
+  /** Um cabeçalho para o palco inteiro, com uma live ou várias. Some na tela cheia da sala. */
+  const showLiveHeader = liveFull && !isRoomFullscreen;
+  useEffect(() => {
+    if (!liveFull) setAddLiveOpen(false);
+  }, [liveFull]);
+  const detailChatOpen = liveFull || eventPlayerOpen;
+  const detailChatWasOpen = useRef(false);
+  useEffect(() => {
+    if (detailChatOpen && !detailChatWasOpen.current) openDetailChat();
+    detailChatWasOpen.current = detailChatOpen;
+  }, [detailChatOpen, openDetailChat]);
+  useEffect(() => {
+    if (view === 'watch') setHideLiveMini(false);
+  }, [view]);
   const stageScreen: StageScreen =
     view === 'home' ? 'home'
       : view === 'party' ? 'party'
@@ -680,22 +1078,39 @@ export default function Room({
           : publicLives.length > 0 ? 'lobby'
             : showSoloPreview && previewPeer ? 'preview'
               : 'empty';
+  /** Na lista, qualquer live abre. No palco cheio, outra live só entra pelo botão Adicionar. */
   const openWatchedOrWatch = useCallback((peerId: string) => {
-    if (watchedPeerIds.includes(peerId)) setStageView('watch');
-    else handleWatch(peerId);
-  }, [watchedPeerIds, handleWatch]);
+    const onStage = stageView === 'watch' && watchedPeerIds.length > 0;
+    if (watchedPeerIds.includes(peerId)) {
+      setHideLiveMini(true);
+      setStageView('watch');
+      openDetailChat();
+      return;
+    }
+    if (onStage) return;
+    enterLiveFromList(peerId);
+  }, [stageView, watchedPeerIds, enterLiveFromList, openDetailChat]);
   const watchedNames = watchedPeerIds.map((id) => peers.find((p) => p.id === id)?.nickname ?? 'Transmissão');
-  const liveFrameRef = useRef<HTMLDivElement>(null);
-  useMorphAnimation(liveFrameRef, liveMini, watching);
-  const stageScreenRef = useRef<HTMLDivElement>(null);
-  const lastStageDepth = useRef<number | null>(null);
-  useEnterAnimation(stageScreenRef, [stageScreen], stageScreen !== 'party', (): EnterDirection => {
-    const depth = STAGE_DEPTH[stageScreen];
-    const previous = lastStageDepth.current;
-    lastStageDepth.current = depth;
-    if (previous === null) return 'up';
-    return depth < previous ? 'back' : 'forward';
-  });
+  const stageLives = watchedPeerIds.map((id) => (
+    peers.find((peer) => peer.id === id) ?? { id, nickname: 'Transmissão', isSharing: true }
+  ));
+  const addableLives = peers
+    .filter((peer) =>
+      peer.isSharing
+      && peer.id !== myPeerId
+      && !watchedPeerIds.includes(peer.id)
+      && !blockedSharers.has(peer.id)
+      && viewerCanWatchStream(peer, myVoiceChannelId),
+    )
+    .sort(comparePeersByNameAndId);
+  const liveStageTitle = stageSlotCount > 1 ? 'Lives' : (watchedNames[0] ?? 'Transmissão');
+  const liveStageTrail = stageSlotCount > 1 ? ['Home'] : ['Home', 'Lives'];
+  const pipFill = liveMini && (pipWindow != null || pipFullscreen);
+  const stageDirection = useScreenDirection(STAGE_DEPTH[stageScreen]);
+  const joinedKind = party?.snapshot.joined ? party.snapshot.party?.source.kind : undefined;
+  const stageEmbed = joinedKind === 'youtube' || joinedKind === 'vimeo';
+  // Player de iframe: a troca do palco não desliza o ancestral do <iframe>.
+  const stagePlain = stageScreen === 'party' && stageEmbed && (eventPlayerOpen || partyEntry.mode === 'session');
 
   const selectedSender =
     senderSnapshots.find((item) => item.sample.connectionId === senderConnectionId) ??
@@ -704,9 +1119,10 @@ export default function Room({
 
   useEffect(() => {
     const onFs = () => {
-      const active = document.fullscreenElement !== null;
-      setIsRoomFullscreen(active);
-      document.body.classList.toggle('fullscreen-ui', active);
+      const active = document.fullscreenElement;
+      const roomFs = active !== null && !isLivePipElement(active);
+      setIsRoomFullscreen(roomFs);
+      document.body.classList.toggle('fullscreen-ui', roomFs);
     };
     document.addEventListener('fullscreenchange', onFs);
     return () => {
@@ -763,15 +1179,19 @@ export default function Room({
   };
   const myVoiceChannelName = myVoiceChannel ? channelTitle(myVoiceChannel) : null;
 
-  // Remover pessoas: o dono da sala tira da sala; quem criou uma sessão tira dela.
-  const ownedParties = (party?.snapshot.parties ?? []).filter((item) => item.createdById === myPeerId);
-  const partyOf = (peerId: string) => ownedParties.find((item) => item.participants.includes(peerId)) ?? null;
+  // Remover pessoas: o dono da sala tira da sala; anfitrião e administrador com o poder tiram da sessão.
+  const partyOf = (peerId: string) => (party?.snapshot.parties ?? []).find((item) => (
+    item.participants.includes(peerId)
+    && item.createdById !== peerId
+    && canKickPartyViewer(item, myPeerId)
+    && (item.createdById === myPeerId || !isPartyAdmin(item, peerId))
+  )) ?? null;
   const kickTargetsFor = (peerId: string): KickTargets | null => {
-    const owned = partyOf(peerId);
-    if (!roomOwner && !owned) return null;
+    const session = partyOf(peerId);
+    if (!roomOwner && !session) return null;
     return {
       room: roomOwner,
-      party: owned ? { partyId: owned.partyId, label: partyEventTitle(owned) } : null,
+      party: session ? { partyId: session.partyId, label: partyEventTitle(session) } : null,
     };
   };
   const handleKick = (peerId: string, scope: KickScope, minutes: number) => {
@@ -779,10 +1199,92 @@ export default function Room({
       onKickFromRoom?.(peerId, minutes);
       return;
     }
-    const owned = partyOf(peerId);
-    if (owned) onKickFromParty?.(owned.partyId, peerId, minutes);
+    const session = partyOf(peerId);
+    if (session) onKickFromParty?.(session.partyId, peerId, minutes);
   };
-  const chatLocked = !chatAvailable;
+  // Chat só no palco cheio da live e no player do evento. Home, listas,
+  // Nova sessão, o canal de voz sozinho e o mini player não abrem coluna.
+  const liveDetailChat = liveFull;
+  const eventDetailChat = stageScreen === 'party' && eventPlayerOpen;
+  const showChatColumn = liveDetailChat || eventDetailChat;
+  // Teatro recolhe o chat no palco da live também, no mesmo critério da sidebar.
+  const chatColumnCollapsed = chatRailCollapsed;
+  const selectedLiveId = liveChatPeerId && watchedPeerIds.includes(liveChatPeerId)
+    ? liveChatPeerId
+    : (watchedPeerIds[0] ?? null);
+  const selectedLivePeer = peers.find((peer) => peer.id === selectedLiveId) ?? null;
+  const seatChannel = myVoiceChannel && myVoiceChannel.kind !== 'away' ? myVoiceChannel : null;
+  const seatChannelId = seatChannel?.id ?? null;
+  const streamerChannel = liveDetailChat ? openVoiceChatChannel(selectedLivePeer, voiceChannels) : null;
+  // Sem canal de voz, a live ainda conversa: o fio é dela, não o assento de quem assiste.
+  const liveThreadId = liveDetailChat && selectedLiveId && !streamerChannel ? `live:${selectedLiveId}` : null;
+  const liveChatChannelId = streamerChannel?.id ?? liveThreadId;
+  const eventParty = eventDetailChat && party?.snapshot.joined ? party.snapshot.party ?? null : null;
+  const eventVoice = eventParty?.channelId
+    ? voiceChannels.find((channel) => channel.id === eventParty.channelId && channel.kind !== 'away') ?? null
+    : null;
+  const eventChatChannelId = eventParty ? (eventVoice?.id ?? `party:${eventParty.partyId}`) : null;
+  // No evento, o seletor é o chat do próprio evento e o canal de voz em que a pessoa está.
+  // Outros eventos e canais em que ela não está não entram.
+  const eventSeatOption = seatChannel && seatChannel.kind === 'voice' && seatChannel.id !== eventChatChannelId
+    ? [{ id: seatChannel.id, label: channelTitle(seatChannel) }]
+    : [];
+  const eventChatOptions = eventParty && eventChatChannelId
+    ? [
+      { id: eventChatChannelId, label: partyEventTitle(eventParty) },
+      ...eventSeatOption,
+    ]
+    : [];
+  const selectedEventChatId = eventChatPick && eventChatOptions.some((option) => option.id === eventChatPick)
+    ? eventChatPick
+    : eventChatChannelId;
+  const detailChannelId = liveDetailChat ? liveChatChannelId : eventDetailChat ? selectedEventChatId : null;
+  const visibleChatMessages = detailChannelId
+    ? messagesForChannel(
+      chatMessages,
+      detailChannelId,
+      Boolean(liveDetailChat && streamerChannel && streamerChannel.id === seatChannelId),
+    )
+    : messagesForChannel(chatMessages, seatChannelId, true);
+  const outgoingChatChannel = detailChannelId ?? seatChannelId;
+  const chatChannelLabel = liveDetailChat
+    ? (selectedLivePeer?.nickname?.trim() || (streamerChannel ? channelTitle(streamerChannel) : null))
+    : eventDetailChat
+      ? (eventChatOptions.find((option) => option.id === selectedEventChatId)?.label ?? (eventParty ? partyEventTitle(eventParty) : null))
+      : myVoiceChannelName;
+  const liveChatOptions = watchedPeerIds.map((id) => ({
+    id,
+    label: peers.find((peer) => peer.id === id)?.nickname?.trim() || 'Transmissão',
+  }));
+  const liveChatLeading = liveDetailChat && liveChatOptions.length > 1 ? (
+    <LiveChatPicker options={liveChatOptions} value={selectedLiveId ?? ''} onChange={setLiveChatPeerId} />
+  ) : eventDetailChat ? (
+    <LiveChatPicker options={eventChatOptions} value={selectedEventChatId ?? ''} onChange={setEventChatPick} />
+  ) : null;
+  const chatLocked = detailChannelId != null ? false : !chatAvailable;
+  const chatThreadKey = liveDetailChat
+    ? (selectedLiveId ?? 'live')
+    : eventDetailChat
+      ? (selectedEventChatId ?? eventParty?.partyId ?? 'event')
+      : (seatChannelId ?? 'seat');
+  useEffect(() => {
+    if (!detailChannelId || detailChannelId === seatChannelId) return;
+    onSyncChat?.(detailChannelId);
+  }, [detailChannelId, seatChannelId, onSyncChat]);
+  const chatVisible = showChatColumn
+    && !(wideRoom && chatDismissed)
+    && chatIsVisible(wideRoom, chatColumnCollapsed, chatOpen);
+  const ensureLivePipHost = () => {
+    if (!pipHostRef.current) {
+      const host = document.createElement('div');
+      host.dataset.livePipHost = '';
+      pipHostRef.current = host;
+    }
+    return pipHostRef.current;
+  };
+  useEffect(() => {
+    onChatOpenChange?.(chatVisible);
+  }, [chatVisible, onChatOpenChange]);
 
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
@@ -804,6 +1306,7 @@ export default function Room({
               if (!collapsed) setTheaterMode(false);
             }}
             watchingPeerIds={watchedPeerIds}
+            watchStageOpen={liveFull}
             peerStreamMeta={peerStreamMeta}
             onWatch={openWatchedOrWatch}
             onStopWatching={handleStopWatchingPeer}
@@ -816,6 +1319,9 @@ export default function Room({
             peerVoiceVolumes={roomComms?.peerVoiceVolumes}
             onPeerVoiceVolumeChange={onPeerVoiceVolumeChange}
             voiceChannels={voiceChannels}
+            events={visibleParties.map((item) => ({ partyId: item.partyId, title: partyEventTitle(item) }))}
+            onCreateEvent={() => openPartyStage('new')}
+            onOpenEvent={() => openPartyStage('list')}
             onCreateVoiceChannel={onCreateVoiceChannel}
             onJoinVoiceChannel={onJoinVoiceChannel}
             onRenameVoiceChannel={onRenameVoiceChannel}
@@ -828,19 +1334,11 @@ export default function Room({
 
         <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden relative">
           {isSharing && audioNotice && (
-            <div
-              role="alert"
-              className="shrink-0 mb-2 flex items-start gap-3 rounded-xl border border-amber-300/70 bg-amber-500 px-3 py-3 text-body font-semibold leading-snug text-amber-950"
-            >
-              <Icon name="volume_off" size={20} className="shrink-0" />
-              <p className="min-w-0">{audioNotice}</p>
-            </div>
+            <FeedbackBanner tone="warning" message={audioNotice} className="mb-2 shrink-0" />
           )}
 
           {streamLimitNotice && (
-            <p className="shrink-0 mb-2 text-center text-label text-amber-200 px-2" role="status">
-              {streamLimitNotice}
-            </p>
+            <FeedbackBanner tone="warning" message={streamLimitNotice} className="mb-2 shrink-0" />
           )}
 
           {showDesktopCta && (
@@ -854,8 +1352,13 @@ export default function Room({
             </div>
           )}
 
-          <div className="relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden">
-            <div ref={stageScreenRef} className="absolute inset-0">
+          <div className={`relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden${showLiveHeader ? ' flex flex-col pb-20' : ''}`}>
+            <ScreenTransition
+              screenKey={stageScreen}
+              direction={stageDirection}
+              plain={stagePlain}
+              className={`absolute inset-0 overflow-hidden${stageScreen === 'watch' ? ' pointer-events-none z-20' : ''}`}
+            >
             {stageScreen === 'home' ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 lg:bottom-0">
                 <StageHome
@@ -863,7 +1366,10 @@ export default function Room({
                   parties={visibleParties}
                   inParty={Boolean(party?.snapshot.joined)}
                   hasParty={visibleParties.length > 0}
-                  onOpen={setStageView}
+                  onOpen={(next) => {
+                    if (next === 'party') openPartyStage('list');
+                    else setStageView(next);
+                  }}
                 />
               </div>
             ) : stageScreen === 'party' && party ? (
@@ -877,6 +1383,15 @@ export default function Room({
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                   roomPeers={peers}
                   voiceChannels={voiceChannels}
+                  entry={partyEntry}
+                  onPlayerOpenChange={(open) => {
+                    setEventPlayerOpen(open);
+                    if (!open) {
+                      setPartyEntry((current) => (
+                        current.mode === 'session' ? { ...current, mode: 'list' } : current
+                      ));
+                    }
+                  }}
                 />
               </div>
             ) : stageScreen === 'lobby' ? (
@@ -885,42 +1400,75 @@ export default function Room({
                   lives={publicLives}
                   watchingIds={watchedPeerIds}
                   onWatch={openWatchedOrWatch}
-                  onBack={() => setStageView('home')}
+                  onBack={backHomeFromLives}
                 />
               </div>
             ) : stageScreen === 'preview' && previewPeer ? (
-              <div className={STAGE_VIEWPORT}>
-                <StreamPreviewStage
-                  peer={previewPeer}
-                  preview={streamPreviews[previewPeer.id] ?? null}
-                  viewerCount={collectStreamViewers(peers, previewPeer.id, myPeerId, watchedPeerIds).length}
-                  canWatch={viewerCanWatchStream(previewPeer, myVoiceChannelId)}
-                  onWatch={() => handleWatch(previewPeer.id)}
-                />
+              <div className="absolute inset-x-0 top-0 bottom-20 flex min-h-0 flex-col px-6 pb-6 md:px-10 lg:bottom-0">
+                <PartyHeader backTo="Home" onBack={backHomeFromLives} trail={['Home']} title="Lives" />
+                <div className="flex min-h-0 flex-1 items-center justify-center">
+                  <StreamPreviewStage
+                    peer={previewPeer}
+                    preview={streamPreviews[previewPeer.id] ?? null}
+                    viewerCount={collectStreamViewers(peers, previewPeer.id, myPeerId, watchedPeerIds).length}
+                    canWatch={viewerCanWatchStream(previewPeer, myVoiceChannelId)}
+                    onWatch={() => handleWatch(previewPeer.id)}
+                  />
+                </div>
               </div>
             ) : stageScreen === 'empty' ? (
-              <div className={`${STAGE_VIEWPORT} flex items-center justify-center bg-background`}>
-                <p className="text-body text-subtle">
-                  {watching ? 'Nenhuma outra live aberta na sala' : 'Nenhuma transmissão aberta'}
-                </p>
+              <div className="absolute inset-x-0 top-0 bottom-20 flex min-h-0 flex-col bg-background px-6 pb-6 md:px-10 lg:bottom-0">
+                <PartyHeader backTo="Home" onBack={backHomeFromLives} trail={['Home']} title="Lives" />
+                <div className="flex flex-1 items-center justify-center">
+                  <p className="text-body text-subtle">
+                    {watching ? 'Nenhuma outra live aberta na sala' : 'Nenhuma transmissão aberta'}
+                  </p>
+                </div>
               </div>
             ) : null}
-            </div>
+            </ScreenTransition>
 
-            {/* Fora da troca de telas: trocar entre tela cheia e mini não remonta o player da live. */}
-            {watching && (
-              <div ref={liveFrameRef} className={liveMini ? MINI_LIVE_FRAME : STAGE_VIEWPORT}>
-                <div className={stageSlotsLayoutClass(stageSlotCount, liveMini)}>
-                {watchedPeerIds.map((peerId, index) => {
+            {showLiveHeader && (
+              <div className="relative z-30 shrink-0 px-6 md:px-10">
+                <PartyHeader backTo="Lives" onBack={backToLives} trail={liveStageTrail} title={liveStageTitle}>
+                  <Button variant="primary" icon="add" onClick={() => setAddLiveOpen(true)}>Adicionar</Button>
+                </PartyHeader>
+              </div>
+            )}
+
+            {/* Fora da troca de telas: o mesmo nó de vídeo vai para o palco ou para a janela PiP. */}
+            {liveShown && (
+              <LivePipFrame
+                host={ensureLivePipHost()}
+                mini={liveMini}
+                opening={pipOpening}
+                pipWindow={pipWindow}
+                count={stageSlotCount}
+                position={pipPosition}
+                onPosition={setPipPosition}
+                label={miniLiveLabel(watchedNames)}
+                gain={pipLevel}
+                muted={pipMuted}
+                onGain={setLivePipGain}
+                onToggleMute={togglePipMute}
+                onClose={stopWatchingAll}
+                onExpand={() => setStageView('watch')}
+                onFullscreenChange={onPipFullscreen}
+                stageClassName={showLiveHeader ? 'relative z-10 flex min-h-0 w-full flex-1 flex-col items-center justify-center' : STAGE_VIEWPORT}
+              >
+                <div className={stageSlotsLayoutClass(stageSlotCount, liveMini, pipFill)}>
+                {watchedPeerIds.map((peerId) => {
                   void receiverStreamEpoch[peerId];
                   const active = remoteStreams.find((s) => s.peerId === peerId);
                   const playback =
                     getReceiverStream?.(peerId) ?? active?.stream ?? null;
                   const peer = peers.find((p) => p.id === peerId);
                   const displayName = active?.nickname ?? peer?.nickname ?? 'Transmissão';
-                  const slotClass = liveMini
-                    ? 'relative w-full aspect-video overflow-hidden bg-black'
-                    : stageSlotShellClass(stageSlotCount);
+                  const slotClass = !liveMini
+                    ? stageSlotShellClass(stageSlotCount)
+                    : pipFill
+                      ? 'relative h-full min-h-0 w-full overflow-hidden bg-black'
+                      : 'relative w-full aspect-video overflow-hidden bg-black';
                   const stageStream = playback ?? placeholderReceiverStreamForMount();
                   return (
                     <div key={peerId} className={`${slotClass} animate-fade-in`}>
@@ -939,7 +1487,7 @@ export default function Room({
                         audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)}
                         onClose={() => handleStopWatchingPeer(peerId)}
                         mouseInactive={mouseInactive}
-                        volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor}
+                        volume={((liveMini && pipMuted) ? 0 : (volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN)) * duckingFactor}
                         onVolumeChange={(level) => setPeerVolume(peerId, level)}
                         subscribeStats={
                           subscribeStats ? (cb) => subscribeStats(peerId, cb) : undefined
@@ -962,56 +1510,16 @@ export default function Room({
                           onReconnectStream ? () => onReconnectStream(peerId) : undefined
                         }
                         compact={liveMini}
-                        onBack={index === 0 && !isRoomFullscreen ? () => setStageView('lives') : undefined}
+                        showNickname={stageSlotCount > 1}
+                        onPip={minimizeLives}
                       />
                     </div>
                   );
                 })}
                 </div>
-                {liveMini && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setStageView('watch')}
-                      aria-label={`Voltar para a live de ${miniLiveLabel(watchedNames)}`}
-                      className="group absolute inset-0 z-30 cursor-pointer bg-gradient-to-b from-black/60 via-transparent to-transparent"
-                    >
-                      <span className="absolute left-2 top-2 flex max-w-[calc(100%-3rem)] items-center gap-1.5 rounded-md bg-black/60 px-2 py-0.5 text-left">
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-live" aria-hidden />
-                        <span className="truncate text-caption font-semibold text-white">{miniLiveLabel(watchedNames)}</span>
-                      </span>
-                      <span
-                        aria-hidden
-                        className="absolute inset-0 m-auto flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-visible:opacity-100"
-                      >
-                        <Icon name="fullscreen" size={18} />
-                      </span>
-                    </button>
-                    <div className="absolute right-1.5 top-1.5 z-40">
-                      <IconButton
-                        icon="close"
-                        label={watchedPeerIds.length > 1 ? 'Fechar as lives' : 'Fechar a live'}
-                        variant="surface"
-                        size="sm"
-                        hintPlacement="top"
-                        onClick={stopWatchingAll}
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
+              </LivePipFrame>
             )}
           </div>
-
-          {view === 'lives' && (stageScreen === 'empty' || stageScreen === 'preview') && (
-            <button
-              type="button"
-              onClick={() => setStageView('home')}
-              className="absolute left-3 top-3 z-20 rounded-lg border border-line bg-surface/90 px-3 py-1 text-label text-on-surface-variant backdrop-blur-md hover:text-on-surface"
-            >
-              ← Palco
-            </button>
-          )}
 
           {roomComms && (
             <WebcamStrip
@@ -1046,7 +1554,7 @@ export default function Room({
                   // Sessão só do canal: entra no canal antes, senão o servidor recusa a entrada.
                   if (inviteCard.channelId && inviteCard.channelId !== myVoiceChannelId) onJoinVoiceChannel?.(inviteCard.channelId);
                   if (inviteCard.partyId) party?.actions.join(inviteCard.partyId);
-                  setStageView('party');
+                  openPartyStage('session');
                   close();
                 }}
                 onDismiss={() => {
@@ -1066,26 +1574,14 @@ export default function Room({
           )}
 
           {isSharing && (streamerNotice || captureReason) && (
-            <div
-              className={`absolute left-1/2 -translate-x-1/2 z-30 max-w-[min(92%,40rem)] flex items-start gap-2 px-3 py-3 rounded-xl backdrop-blur-xl shadow-modal border ${
- streamerNoticeInformative
- ? 'top-3 bg-surface/95 border-outline-variant/50'
- : 'top-3 bg-amber-950/90 border-amber-500/40'
- }`}
-              role="status"
-            >
-              <Icon
-                name={streamerNoticeInformative ? 'info' : 'warning'}
-                size={16}
-                className={`mt-0.5 ${streamerNoticeInformative ? 'text-on-surface-variant' : 'text-amber-300'}`}
-              />
-              <span className="text-label text-on-surface leading-snug">
-                {streamerNotice
-                  ?? (captureReason
-                    ? `A transmissão nativa não pôde ser usada (${captureReason}). O app continua no modo compatível (VP9).`
-                    : null)}
-              </span>
-            </div>
+            <FeedbackBanner
+              tone="warning"
+              className="absolute left-3 top-3 z-30"
+              message={
+                streamerNotice
+                  ?? `A transmissão nativa não pôde ser usada (${captureReason ?? ''}). O app continua no modo compatível (VP9).`
+              }
+            />
           )}
 
           {showSenderStats && (
@@ -1110,12 +1606,20 @@ export default function Room({
           )}
 
 
-          {chatAvailable && (
+          {showChatColumn && (
           <button
             type="button"
-            className="lg:hidden fixed bottom-20 right-3 z-50 w-11 h-11 rounded-full bg-surface-container-high border border-line-strong flex items-center justify-center text-on-surface shadow-modal"
-            onClick={() => setChatOpen((o) => !o)}
-            aria-label={chatOpen ? 'Fechar chat' : 'Abrir chat'}
+            className={`${chatDismissed ? '' : 'lg:hidden '}fixed bottom-20 right-3 z-[60] w-11 h-11 rounded-full bg-surface-container-high border border-line-strong flex items-center justify-center text-on-surface shadow-modal`}
+            onClick={() => {
+              if (wideRoom && chatDismissed) {
+                setChatDismissed(false);
+                setTheaterMode(false);
+                setChatCollapsed(false);
+                return;
+              }
+              setChatOpen((open) => !open);
+            }}
+            aria-label={(!wideRoom && chatOpen) ? 'Fechar chat' : 'Abrir chat'}
           >
             <Icon name="chat" />
             {!chatOpen && chatUnread > 0 && (
@@ -1127,27 +1631,29 @@ export default function Room({
           )}
         </main>
 
-        {chatAvailable && (
+        {showChatColumn && !chatDismissed && (
         <div
-          className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden transition-[width] duration-medium ease-out ${
-            chatRailCollapsed ? 'w-14' : 'w-80'
+          className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden ${
+            chatColumnCollapsed ? 'w-14' : 'w-80'
           }`}
         >
+          <AnimatePresence initial={false}>
           <ChatPanel
-            messages={chatMessages}
+            key={chatColumnCollapsed ? 'chat-rail' : 'chat-column'}
+            messages={visibleChatMessages}
             myPeerId={myPeerId}
             myClientId={myClientId}
             myNickname={nickname}
-            onSend={(payload) => onSendChat?.(payload)}
+            onSend={(payload) => onSendChat?.(payload, outgoingChatChannel)}
             onDownloadFile={onDownloadChatFile}
             onRetry={onRetryChat}
             open
-            onClose={() => setChatCollapsed(true)}
+            onClose={() => setChatDismissed(true)}
             roomCode={code}
             hideRoomCode={hideRoomCode}
             onLeaveRoom={onLeaveRoom}
             column
-            collapsed={chatRailCollapsed}
+            collapsed={chatColumnCollapsed}
             onCollapsedChange={(collapsed) => {
               if (collapsed) {
                 setChatCollapsed(true);
@@ -1159,20 +1665,24 @@ export default function Room({
             dockChrome
             chatUnread={chatUnread}
             chatLocked={chatLocked}
-            channelLabel={myVoiceChannelName}
+            channelLabel={chatChannelLabel}
+            threadKey={chatThreadKey}
+            leading={liveChatLeading}
           />
+          </AnimatePresence>
         </div>
         )}
 
-        {chatAvailable && chatOpen && (
-          <div className="lg:hidden">
+        <AnimatePresence>
+        {showChatColumn && chatOpen && (
+          <div key="chat-overlay" className="lg:hidden">
             <ChatPanel
-              messages={chatMessages}
+              messages={visibleChatMessages}
               myPeerId={myPeerId}
               myClientId={myClientId}
               myNickname={nickname}
-              onSend={(payload) => onSendChat?.(payload)}
-            onDownloadFile={onDownloadChatFile}
+              onSend={(payload) => onSendChat?.(payload, outgoingChatChannel)}
+              onDownloadFile={onDownloadChatFile}
               onRetry={onRetryChat}
               open={chatOpen}
               onClose={() => setChatOpen(false)}
@@ -1189,10 +1699,13 @@ export default function Room({
               onDismissDesktopHint={() => setDesktopHintDismissed(true)}
               chatUnread={chatUnread}
               chatLocked={chatLocked}
-              channelLabel={myVoiceChannelName}
+              channelLabel={chatChannelLabel}
+              threadKey={chatThreadKey}
+              leading={liveChatLeading}
             />
           </div>
         )}
+        </AnimatePresence>
       </div>
 
       {/* Painel de voz (canto inferior esquerdo, modelo Discord) */}
@@ -1257,6 +1770,17 @@ export default function Room({
           nativeFrame={nativePipFrame}
           nativeMode={nativePipMode}
           fallbackFrame={streamPreviews[myPeerId] ?? null}
+        />
+      )}
+
+      {addLiveOpen && liveFull && (
+        <StageLivesDialog
+          stage={stageLives}
+          available={addableLives}
+          onAdd={handleWatch}
+          onRemove={handleStopWatchingPeer}
+          onMove={moveWatchedPeer}
+          onClose={() => setAddLiveOpen(false)}
         />
       )}
 

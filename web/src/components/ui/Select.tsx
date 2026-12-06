@@ -45,7 +45,7 @@ export default function Select({ value, options, onChange, ariaLabel, size = 'md
     };
   }, [open]);
 
-  const box = size === 'sm' ? 'h-8 px-2.5 text-label rounded-lg' : 'h-10 px-3 text-body rounded-xl';
+  const box = size === 'sm' ? 'h-8 px-3 text-label rounded-lg' : 'h-10 px-3 text-body rounded-xl';
 
   return (
     <div ref={rootRef} className={`relative min-w-0 ${className}`}>

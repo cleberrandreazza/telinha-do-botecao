@@ -12,6 +12,7 @@ mod party_guard;
 mod party_local;
 mod system_idle;
 mod updater;
+mod youtube_storyboard;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -81,6 +82,7 @@ pub fn run() {
             party_local::party_pick_torrent_dir,
             party_local::party_open_torrent_dir,
             party_local::party_clear_torrent_cache,
+            youtube_storyboard::youtube_storyboard_spec,
         ])
         .setup(move |app| {
             use tauri::Manager;

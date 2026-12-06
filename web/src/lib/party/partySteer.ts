@@ -4,15 +4,54 @@ import type { PartyState } from './partyTypes';
 /** Intervalo entre play/pausa de quem só assiste. O servidor aplica a mesma regra (4,5 s). */
 export const PARTY_VIEWER_TOGGLE_COOLDOWN_MS = 5000;
 
+type PartyPowers = Pick<PartyState, 'createdById' | 'hostId' | 'participants' | 'admins' | 'viewersCanPlay' | 'viewersCanQueue'>;
+
+/** Anfitrião ou administrador. O host temporário, se o criador saiu, não entra. */
+export function isPartyStaff(party: Pick<PartyState, 'createdById' | 'admins'>, peerId: string): boolean {
+  if (!peerId) return false;
+  return party.createdById === peerId || isPartyAdmin(party, peerId);
+}
+
+export function isPartyAdmin(party: Pick<PartyState, 'admins'>, peerId: string): boolean {
+  return Boolean(peerId && party.admins?.some((admin) => admin.peerId === peerId));
+}
+
+/** Só quem criou a sessão encerra para todo mundo. */
+export function canEndParty(party: Pick<PartyState, 'createdById'>, myPeerId: string): boolean {
+  return Boolean(myPeerId) && party.createdById === myPeerId;
+}
+
 /**
- * Quem conduz o vídeo (avança, volta, velocidade): quem criou a sessão; se ele saiu dela, o host.
- * Espelha `canSteerParty` do servidor, que é quem decide de verdade.
+ * Play, pause e seek. Anfitrião, administrador, ou viewer se a sessão liberou.
+ * Se quem criou saiu, o host da sessão ainda conduz.
+ * Espelha `canSteerParty` do servidor.
  */
-export function canSteerParty(party: Pick<PartyState, 'createdById' | 'hostId' | 'participants'>, myPeerId: string): boolean {
+export function canSteerParty(party: PartyPowers, myPeerId: string): boolean {
   if (!myPeerId) return false;
-  if (party.createdById === myPeerId) return true;
+  if (party.createdById === myPeerId || isPartyAdmin(party, myPeerId)) return true;
+  if (party.viewersCanPlay === true && party.participants.includes(myPeerId)) return true;
   const creatorHere = Boolean(party.createdById && party.participants.includes(party.createdById));
   return !creatorHere && party.hostId === myPeerId;
+}
+
+/** Trocar o vídeo, pular e tocar agora: anfitrião, host ou administrador da fila. */
+export function canManagePartyQueue(party: PartyPowers, myPeerId: string): boolean {
+  if (!myPeerId) return false;
+  if (party.createdById === myPeerId || party.hostId === myPeerId) return true;
+  return isPartyAdmin(party, myPeerId);
+}
+
+/** Adicionar, tirar e reordenar. Com a flag, qualquer pessoa da sessão. */
+export function canEditPartyQueue(party: PartyPowers, myPeerId: string): boolean {
+  if (!myPeerId) return false;
+  if (canManagePartyQueue(party, myPeerId)) return true;
+  return party.viewersCanQueue === true && party.participants.includes(myPeerId);
+}
+
+/** Expulsar ou banir da sessão. Encerrar continua só com o anfitrião. */
+export function canKickPartyViewer(party: Pick<PartyState, 'createdById' | 'admins'>, myPeerId: string): boolean {
+  if (!myPeerId) return false;
+  return party.createdById === myPeerId || isPartyAdmin(party, myPeerId);
 }
 
 /**

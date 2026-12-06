@@ -208,6 +208,39 @@ test('addon com stream oferece MP4, WebM e HLS, e descarta infoHash curto', asyn
   assert.deepEqual(sources.map((source) => source.type), ['mp4', 'hls']);
 });
 
+test('addon aceita stream HTTP sem extensão e extrai infoHash de magnet', async () => {
+  const hash = 'cd'.repeat(20);
+  const withStream = parseStremioManifest({
+    ...manifest,
+    resources: [...manifest.resources, 'stream'],
+  });
+  if (!withStream) throw new Error('manifest');
+  const plugin = createStremioPartyPlugin({
+    kind: 'stremio',
+    url: 'https://stream.test/manifest.json',
+    manifest: withStream,
+    config: { language: 'en-US', region: 'US' },
+  });
+  const sources = await plugin.sources(
+    { id: 'movie:tt1', title: 'A', stremio: { type: 'movie', id: 'tt1' } },
+    async (url) => ({
+      ok: true,
+      json: async () => url.includes('/stream/')
+        ? {
+            streams: [
+              { url: 'https://proxy.test/stream/abc123', title: '1080p' },
+              { url: `magnet:?xt=urn:btih:${hash}&dn=filme`, title: 'Torrent' },
+              { externalUrl: 'https://example.test/watch', title: 'página' },
+            ],
+          }
+        : { meta: { id: 'tt1', type: 'movie', name: 'A', behaviorHints: { defaultVideoId: 'tt1' } } },
+    }),
+  );
+  assert.deepEqual(sources.map((source) => source.url), ['https://proxy.test/stream/abc123', '']);
+  assert.equal(sources[1]?.infoHash, hash);
+  assert.equal(sources[0]?.type, 'mp4');
+});
+
 test('infoHash de 40 hex e legenda vtt entram na fonte', async () => {
   const hash = 'ab'.repeat(20);
   const withStream = parseStremioManifest({

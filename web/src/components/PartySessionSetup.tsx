@@ -1,8 +1,12 @@
 import { useRef, useState } from 'react';
+import { m } from 'motion/react';
+import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { imageFileToPoster } from '../lib/party/partyPoster';
-import type { PartyStartOptions } from '../lib/party/partyTypes';
+import type { PartyAdmin, PartyStartOptions } from '../lib/party/partyTypes';
+import { PartyAdminPicker } from './PartyAdminsDialog';
 import Button from './ui/Button';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import IconButton from './ui/IconButton';
 
 export interface PendingSessionStart {
@@ -26,10 +30,27 @@ const KIND_LABEL: Record<PendingSessionStart['kind'], string> = {
 };
 
 /** Último passo de todos os fluxos (filme, arquivo e link): confirma como a sessão abre. */
-export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pending: PendingSessionStart; onCancel: () => void; onConfirm: (joinNow: boolean) => void }) {
+export default function PartySessionSetup({
+  pending,
+  inVoiceChannel = false,
+  peers = [],
+  onCancel,
+  onConfirm,
+}: {
+  pending: PendingSessionStart;
+  /** Já está num canal de voz (Ausente não conta). "Só o canal" usa esse canal. */
+  inVoiceChannel?: boolean;
+  /** Gente da sala, fora o anfitrião, para virar administrador. */
+  peers?: readonly { id: string; nickname: string }[];
+  onCancel: () => void;
+  onConfirm: (joinNow: boolean) => void;
+}) {
   const [name, setName] = useState('');
   const [poster, setPoster] = useState('');
-  // Desligado por padrão: canal de voz só quando a pessoa pede (ou escolhe "Só o canal").
+  const [admins, setAdmins] = useState<PartyAdmin[]>([]);
+  const [viewersCanPlay, setViewersCanPlay] = useState(false);
+  const [viewersCanQueue, setViewersCanQueue] = useState(false);
+  // Desligado por padrão. Fora de um canal, "Só o canal" liga e trava este interruptor.
   const [voiceChannel, setVoiceChannel] = useState(false);
   const [audience, setAudience] = useState<'room' | 'channel'>('room');
   // Desligado: a sessão vai para a lista e espera. Arquivo local sempre entra (quem cria é a fonte).
@@ -37,25 +58,40 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
   const joinNow = startNow || pending.kind === 'file';
   const thumbRef = useRef<HTMLInputElement>(null);
   const cover = poster || pending.art;
+  const mustCreateVoice = !inVoiceChannel && audience === 'channel';
+  const voiceOn = voiceChannel || mustCreateVoice;
 
   function confirm() {
     const clean = name.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120);
     pending.start({
       ...(clean ? { name: clean } : {}),
       ...(poster ? { poster } : {}),
-      voiceChannel: voiceChannel || audience === 'channel',
+      voiceChannel: voiceOn,
       audience,
       joinNow,
+      viewersCanPlay,
+      viewersCanQueue,
+      ...(admins.length ? { admins } : {}),
     });
     onConfirm(joinNow);
   }
 
   return (
-    <div className="absolute inset-0 z-50 flex animate-fade-in items-center justify-center bg-black/70 p-4" onClick={onCancel}>
-      <form
+    <m.div
+      className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      variants={modalBackdrop}
+      initial="closed"
+      animate="open"
+      exit="closed"
+      transition={MODAL_TRANSITION}
+      onClick={onCancel}
+    >
+      <m.form
         role="dialog"
         aria-modal="true"
         aria-labelledby="party-setup-title"
+        variants={modalPanel}
+        transition={MODAL_TRANSITION}
         onClick={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault();
@@ -64,7 +100,7 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
         onKeyDown={(event) => {
           if (event.key === 'Escape') onCancel();
         }}
-        className="w-full max-w-lg animate-pop-in overflow-hidden rounded-3xl border border-line bg-surface shadow-modal"
+        className="w-full max-w-lg overflow-hidden rounded-3xl border border-line bg-surface shadow-modal"
       >
         <div className="flex items-start gap-4 border-b border-line-soft p-5">
           {cover ? (
@@ -80,11 +116,9 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
           <IconButton icon="close" label="Cancelar" size="sm" onClick={onCancel} />
         </div>
 
-        <div className="grid gap-4 p-5">
-          {pending.warning && (
-            <p role="status" className="rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">{pending.warning}</p>
-          )}
-          <label className="grid gap-1.5">
+        <div className="grid max-h-[min(70vh,40rem)] gap-4 overflow-y-auto p-5">
+          {pending.warning && <FeedbackBanner tone="warning" message={pending.warning} />}
+          <label className="grid gap-2">
             <span className="text-label text-on-surface-variant">Nome do evento (opcional)</span>
             <input
               autoFocus
@@ -124,22 +158,25 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
             <button
               type="button"
               role="switch"
-              aria-checked={voiceChannel || audience === 'channel'}
+              aria-checked={voiceOn}
               onClick={() => {
-                const next = !(voiceChannel || audience === 'channel');
-                setVoiceChannel(next);
-                if (!next) setAudience('room');
+                if (mustCreateVoice) {
+                  setVoiceChannel(false);
+                  setAudience('room');
+                  return;
+                }
+                setVoiceChannel((value) => !value);
               }}
-              className={switchTrackClass(voiceChannel || audience === 'channel')}
+              className={switchTrackClass(voiceOn)}
             >
-              <span className={switchKnobClass(voiceChannel || audience === 'channel')} />
+              <span className={switchKnobClass(voiceOn)} />
             </button>
           </label>
           <fieldset className="grid grid-cols-2 gap-2">
             <legend className="sr-only">Quem vê a sessão</legend>
             {([
               ['room', 'Toda a sala', 'Aparece para todo mundo'],
-              ['channel', 'Só o canal', 'Só quem está no canal de voz'],
+              ['channel', 'Só o canal', inVoiceChannel ? 'Só quem está no seu canal de voz' : 'Só quem está no canal de voz'],
             ] as const).map(([value, label, hint]) => (
               <button
                 key={value}
@@ -147,9 +184,9 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
                 aria-pressed={audience === value}
                 onClick={() => {
                   setAudience(value);
-                  if (value === 'channel') setVoiceChannel(true);
+                  if (value === 'channel' && !inVoiceChannel) setVoiceChannel(true);
                 }}
-                className={`rounded-xl border px-3 py-2.5 text-left transition-colors duration-quick ${
+                className={`rounded-xl border px-3 py-3 text-left transition-colors duration-quick ${
                   audience === value
                     ? 'border-primary bg-primary/10'
                     : 'border-line bg-surface-container hover:bg-surface-container-high'
@@ -159,6 +196,34 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
                 <span className="block text-caption text-on-surface-variant">{hint}</span>
               </button>
             ))}
+          </fieldset>
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-body text-on-surface">
+            <span>
+              Podem controlar o play/pause
+              <span className="block text-caption text-on-surface-variant">Quem está na sessão pode tocar, pausar e buscar no vídeo.</span>
+            </span>
+            <button type="button" role="switch" aria-checked={viewersCanPlay} onClick={() => setViewersCanPlay((value) => !value)} className={switchTrackClass(viewersCanPlay)}>
+              <span className={switchKnobClass(viewersCanPlay)} />
+            </button>
+          </label>
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-body text-on-surface">
+            <span>
+              Podem controlar a fila
+              <span className="block text-caption text-on-surface-variant">Quem está na sessão pode adicionar, tirar e reordenar.</span>
+            </span>
+            <button type="button" role="switch" aria-checked={viewersCanQueue} onClick={() => setViewersCanQueue((value) => !value)} className={switchTrackClass(viewersCanQueue)}>
+              <span className={switchKnobClass(viewersCanQueue)} />
+            </button>
+          </label>
+          <fieldset className="grid gap-2">
+            <legend className="text-label text-on-surface-variant">Administradores</legend>
+            <p className="text-caption text-on-surface-variant">Os mesmos poderes que você, menos encerrar a sessão.</p>
+            <PartyAdminPicker
+              peers={peers}
+              admins={admins}
+              onChange={setAdmins}
+              emptyLabel="Ninguém mais na sala agora. Dá para incluir administradores com a sessão aberta."
+            />
           </fieldset>
           {pending.kind !== 'file' && (
             <label className="flex cursor-pointer items-center justify-between gap-3 text-body text-on-surface">
@@ -185,7 +250,7 @@ export default function PartySessionSetup({ pending, onCancel, onConfirm }: { pe
           <Button variant="ghost" onClick={onCancel}>Cancelar</Button>
           <Button type="submit" variant="primary" icon={joinNow ? 'play_arrow' : 'check'}>{joinNow ? 'Abrir e entrar' : 'Criar sessão'}</Button>
         </div>
-      </form>
-    </div>
+      </m.form>
+    </m.div>
   );
 }

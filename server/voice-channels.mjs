@@ -1,5 +1,8 @@
 /** Canais de voz da sala. Não há canal fixo. Voz e Ausente somem quando esvaziam (respeitando a vaga de quem está reconectando); o de watch party só some quando o evento é encerrado. */
 
+import { banRemainingMs } from './moderation.mjs';
+import { partyKickWaitMs } from './party.mjs';
+
 export const AWAY_CHANNEL_NAME = 'Ausente';
 export const MAX_VOICE_CHANNELS = 20;
 export const MAX_VOICE_CHANNEL_NAME = 32;
@@ -194,11 +197,11 @@ export function peerOwnsRoom(room, peer) {
   return false;
 }
 
-/** Troca o nome de um canal de voz ou de watch party. Ausente não muda. */
+/** Troca o nome de um canal de voz. Evento e Ausente não mudam. */
 export function renameVoiceChannel(room, channelId, name) {
   ensureVoiceRoom(room);
   const channel = room.voiceChannels.get(channelId);
-  if (!channel || channel.kind === 'away') return null;
+  if (!channel || channel.kind === 'away' || channel.kind === 'party') return null;
   const clean = sanitizeChannelName(name);
   if (!clean) return null;
   channel.name = clean;
@@ -216,9 +219,22 @@ export function movePeerToChannel(room, peer, channelId) {
   const next = channelId && room.voiceChannels.has(channelId) ? channelId : null;
   const previous = peer.voiceChannelId || null;
   if (previous === next) return { moved: false, channelId: next, removedChannelId: null };
+  if (next && partyVoiceBlocked(room, peer, next)) {
+    return { moved: false, channelId: previous, removedChannelId: null, blocked: true };
+  }
   peer.voiceChannelId = next;
   const removed = previous && deleteChannelIfEmpty(room, previous) ? previous : null;
   return { moved: true, channelId: next, removedChannelId: removed };
+}
+
+/** Expulso ou banido não entra no canal de voz da sessão. */
+function partyVoiceBlocked(room, peer, channelId) {
+  const channel = room.voiceChannels?.get(channelId);
+  if (!channel || channel.kind !== 'party' || !channel.partyId) return false;
+  const now = Date.now();
+  const session = room.parties?.get(channel.partyId);
+  if (session && partyKickWaitMs(session, peer, now) > 0) return true;
+  return banRemainingMs(room.partyBans?.get(channel.partyId), peer, now) > 0;
 }
 
 export function ensureAwayChannel(room, peer) {
@@ -229,7 +245,27 @@ export function ensureAwayChannel(room, peer) {
   return channel;
 }
 
-export function ensurePartyChannel(room, peer, partyId, title) {
+/** Canal de voz de verdade. Ausente e quem está fora de canal não contam. */
+export function peerVoiceRoom(room, peer) {
+  const id = peer?.voiceChannelId || null;
+  if (!id) return null;
+  ensureVoiceRoom(room);
+  const channel = room.voiceChannels.get(id);
+  if (!channel || channel.kind === 'away') return null;
+  return channel;
+}
+
+/** Canal em que uma sessão "só o canal" aparece e aceita entrada. */
+export function partyAudienceChannel(room, party) {
+  if (!party || party.audience !== 'channel') return null;
+  ensureVoiceRoom(room);
+  if (party.channelId && room.voiceChannels.has(party.channelId)) {
+    return room.voiceChannels.get(party.channelId);
+  }
+  return findChannelByKind(room, 'party', party.partyId);
+}
+
+export function ensurePartyChannel(room, peer, partyId, title, move = true) {
   let channel = findChannelByKind(room, 'party', partyId);
   if (!channel) {
     channel = createVoiceChannel(room, {
@@ -241,7 +277,8 @@ export function ensurePartyChannel(room, peer, partyId, title) {
     });
   }
   if (!channel) return null;
-  movePeerToChannel(room, peer, channel.id);
+  // Sem "Iniciar agora" o canal existe, mas quem criou continua onde estava.
+  if (move !== false) movePeerToChannel(room, peer, channel.id);
   return channel;
 }
 
@@ -274,4 +311,141 @@ export function canWatchStream(sharer, viewer) {
 export function channelHistory(history, channelId) {
   if (!channelId || !Array.isArray(history)) return [];
   return history.filter((entry) => entry && entry.channelId === channelId);
+}
+
+/** Ids das lives que esta pessoa está assistindo (o último também fica em `watchingSharerId`). */
+export function watchedSharerIds(peer) {
+  const ids = new Set(peer?.watchingSharerIds instanceof Set ? peer.watchingSharerIds : []);
+  if (peer?.watchingSharerId) ids.add(peer.watchingSharerId);
+  return ids;
+}
+
+/** Marca mais uma live aberta. `watchingSharerId` continua sendo a última, para o restante da sala. */
+export function rememberWatch(peer, sharerId) {
+  if (!peer || !sharerId) return;
+  if (!(peer.watchingSharerIds instanceof Set)) peer.watchingSharerIds = new Set();
+  peer.watchingSharerIds.add(sharerId);
+  peer.watchingSharerId = sharerId;
+}
+
+/** Tira uma live da lista. Se era a última anunciada, assume outra que ainda está aberta. */
+export function forgetWatch(peer, sharerId) {
+  if (!peer) return;
+  if (peer.watchingSharerIds instanceof Set) peer.watchingSharerIds.delete(sharerId);
+  if (peer.watchingSharerId !== sharerId) return;
+  const next = peer.watchingSharerIds instanceof Set ? peer.watchingSharerIds.values().next().value : undefined;
+  peer.watchingSharerId = next ?? null;
+}
+
+/** A pessoa assiste alguma live de quem está neste canal. */
+export function watchesChannel(peer, room, channelId) {
+  if (!peer || !channelId || !room?.peers) return false;
+  for (const sharerId of watchedSharerIds(peer)) {
+    const sharer = room.peers.get(sharerId);
+    if (sharer && (sharer.voiceChannelId || null) === channelId) return true;
+  }
+  return false;
+}
+
+/** Fio da live quando quem transmite não está num canal de voz. */
+export function liveChatChannelId(sharerId) {
+  return `live:${sharerId}`;
+}
+
+/** Fio do evento quando a sessão não tem canal de voz próprio. */
+export function partyChatChannelId(partyId) {
+  return `party:${partyId}`;
+}
+
+function prefixedId(channelId, prefix) {
+  if (typeof channelId !== 'string' || !channelId.startsWith(prefix)) return null;
+  const id = channelId.slice(prefix.length);
+  return id || null;
+}
+
+function liveChatSharerId(channelId) {
+  return prefixedId(channelId, 'live:');
+}
+
+function partyChatPartyId(channelId) {
+  return prefixedId(channelId, 'party:');
+}
+
+function partiesOf(room, peerId) {
+  if (!room?.parties || !peerId) return [];
+  const found = [];
+  for (const party of room.parties.values()) {
+    if (Array.isArray(party.participants) && party.participants.includes(peerId)) found.push(party);
+  }
+  return found;
+}
+
+function inParty(peer, room, partyId) {
+  const party = room?.parties?.get(partyId);
+  return Boolean(party && peer?.id && party.participants?.includes(peer.id));
+}
+
+/** Participante do evento cujo canal de voz é este, mesmo sentado em outro lugar. */
+function watchesPartyChannel(peer, room, channelId) {
+  if (!channelId) return false;
+  return partiesOf(room, peer?.id).some((party) => party.channelId === channelId);
+}
+
+/** Quem transmite e quem está assistindo essa live podem falar nesse fio. */
+function canUseLiveChat(peer, sharerId) {
+  if (!peer || !sharerId) return false;
+  if (peer.id === sharerId) return true;
+  return watchedSharerIds(peer).has(sharerId);
+}
+
+/**
+ * Canal da mensagem. Sem pedido, vale o assento.
+ * Um canal explícito diferente do assento só vale se a pessoa assiste uma live de lá.
+ * `live:<id>` é o fio da transmissão sem canal de voz.
+ * `party:<id>` é o fio do evento sem canal de voz. O canal do evento também vale para quem participa e não está sentado nele.
+ * Outro canal de voz só vale para quem está sentado nele. Pedido inválido não cai no assento: a mensagem é descartada.
+ */
+export function resolveChatChannel(peer, room, requested) {
+  const seat = peer?.voiceChannelId || null;
+  const asked = typeof requested === 'string' ? requested.trim() : '';
+  const liveSharer = liveChatSharerId(asked);
+  if (liveSharer) return canUseLiveChat(peer, liveSharer) ? asked : null;
+  const partyId = partyChatPartyId(asked);
+  if (partyId) return inParty(peer, room, partyId) ? asked : null;
+  if (!asked || asked === seat) return seat;
+  const askedChannel = room?.voiceChannels?.get?.(asked);
+  if (!askedChannel || askedChannel.kind === 'away') return null;
+  if (watchesChannel(peer, room, asked) || watchesPartyChannel(peer, room, asked)) return asked;
+  return null;
+}
+
+/** Quem recebe o chat deste canal: quem está sentado e quem assiste uma live de lá. */
+export function chatRecipientIds(room, channelId) {
+  if (!channelId || !room?.peers) return [];
+  const liveSharer = liveChatSharerId(channelId);
+  if (liveSharer) {
+    const ids = [];
+    for (const other of room.peers.values()) {
+      if (other.encoder) continue;
+      if (canUseLiveChat(other, liveSharer)) ids.push(other.id);
+    }
+    return ids;
+  }
+  const partyId = partyChatPartyId(channelId);
+  if (partyId) {
+    const ids = [];
+    for (const other of room.peers.values()) {
+      if (other.encoder) continue;
+      if (inParty(other, room, partyId)) ids.push(other.id);
+    }
+    return ids;
+  }
+  const ids = [];
+  for (const other of room.peers.values()) {
+    if (other.encoder) continue;
+    if ((other.voiceChannelId || null) === channelId || watchesChannel(other, room, channelId) || watchesPartyChannel(other, room, channelId)) {
+      ids.push(other.id);
+    }
+  }
+  return ids;
 }

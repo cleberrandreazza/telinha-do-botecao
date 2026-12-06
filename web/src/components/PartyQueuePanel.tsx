@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { canEditPartyQueue, canManagePartyQueue } from '../lib/party/partySteer';
 import type { PartyQueueItem, PartyState } from '../lib/party/partyTypes';
 import { youtubeDisplayTitle } from '../lib/party/youtube';
 import Button from './ui/Button';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import IconButton from './ui/IconButton';
 
 interface PartyQueuePanelProps {
@@ -20,6 +22,7 @@ interface PartyQueuePanelProps {
 
 function sourceLabel(item: PartyQueueItem): string {
   if (item.source.kind === 'youtube') return 'YouTube';
+  if (item.source.kind === 'vimeo') return 'Vimeo';
   if (item.source.kind === 'stream') return 'Vídeo / Addon';
   return 'Link';
 }
@@ -39,7 +42,8 @@ export default function PartyQueuePanel({
 }: PartyQueuePanelProps) {
   const [expanded, setExpanded] = useState(false);
   const queue = party.queue ?? [];
-  const isHost = party.hostId === myPeerId || party.createdById === myPeerId;
+  const canRun = canManagePartyQueue(party, myPeerId);
+  const canEdit = canEditPartyQueue(party, myPeerId);
 
   return (
     <section className="shrink-0 border-t border-line bg-surface">
@@ -54,21 +58,25 @@ export default function PartyQueuePanel({
           <span>Fila da sala</span>
           <span className="rounded-full bg-surface-container-high px-2 py-0.5 text-caption tabular-nums">{queue.length}</span>
         </button>
-        {isHost && queue.length > 0 && (
+        {canRun && queue.length > 0 && (
           <Button size="sm" variant="ghost" onClick={onNext}>Pular para próximo</Button>
         )}
-        {isHost && queue.length > 0 && (
+        {canEdit && queue.length > 0 && (
           <Button size="sm" variant="ghost" onClick={onClear}>Limpar</Button>
         )}
-        <Button size="sm" variant="primary" icon="add" disabled={queue.length >= 50} onClick={() => { onClearError(); onBrowseAddons(); }}>
-          Selecionar conteúdo
-        </Button>
+        {canEdit && (
+          <Button size="sm" variant="primary" icon="add" disabled={queue.length >= 50} onClick={() => { onClearError(); onBrowseAddons(); }}>
+            Selecionar conteúdo
+          </Button>
+        )}
       </div>
-      {error && <p role="alert" className="px-3 pb-2 text-caption text-red-300">{error}</p>}
+      {error && <FeedbackBanner tone="error" message={error} className="mx-3 mb-2" />}
       {expanded && (
         <div className="max-h-64 animate-fade-in overflow-y-auto border-t border-line px-3 py-3">
           {queue.length === 0 ? (
-            <p className="py-5 text-center text-label text-on-surface-variant">A fila está vazia. Use “Selecionar conteúdo” para escolher o próximo vídeo.</p>
+            <p className="py-5 text-center text-label text-on-surface-variant">
+              {canEdit ? 'A fila está vazia. Use “Selecionar conteúdo” para escolher o próximo vídeo.' : 'A fila está vazia.'}
+            </p>
           ) : (
             <ol className="mt-3 flex flex-col gap-1">
               {queue.map((item, index) => {
@@ -80,12 +88,12 @@ export default function PartyQueuePanel({
                     <p className="truncate text-label font-semibold text-on-surface" title={label}>{label}</p>
                     <p className="text-caption text-on-surface-variant">{sourceLabel(item)} · adicionado por {item.addedByName}</p>
                   </div>
-                  {isHost && (
+                  {(canEdit || canRun) && (
                     <div className="flex shrink-0 items-center gap-1">
-                      <IconButton icon="play_arrow" label={`Tocar agora: ${label}`} size="sm" onClick={() => onPlayNow(item.id)} />
-                      <IconButton icon="expand_less" label="Subir" size="sm" disabled={index === 0} onClick={() => onMove(item.id, index - 1)} />
-                      <IconButton icon="expand_more" label="Descer" size="sm" disabled={index === queue.length - 1} onClick={() => onMove(item.id, index + 1)} />
-                      <IconButton icon="close" label={`Remover ${label}`} size="sm" onClick={() => onRemove(item.id)} />
+                      {canRun && <IconButton icon="play_arrow" label={`Tocar agora: ${label}`} size="sm" onClick={() => onPlayNow(item.id)} />}
+                      {canEdit && <IconButton icon="expand_less" label="Subir" size="sm" disabled={index === 0} onClick={() => onMove(item.id, index - 1)} />}
+                      {canEdit && <IconButton icon="expand_more" label="Descer" size="sm" disabled={index === queue.length - 1} onClick={() => onMove(item.id, index + 1)} />}
+                      {canEdit && <IconButton icon="close" label={`Remover ${label}`} size="sm" onClick={() => onRemove(item.id)} />}
                     </div>
                   )}
                 </li>
@@ -94,7 +102,11 @@ export default function PartyQueuePanel({
             </ol>
           )}
           <p className="mt-2 text-caption text-subtle">
-            Todos podem adicionar à fila. Só o anfitrião pode reorganizar ou remover itens. Vídeos e anúncios continuam sendo carregados diretamente de suas fontes.
+            {canRun
+              ? 'Você pode organizar a fila e tocar um item agora.'
+              : canEdit
+                ? 'Você pode adicionar, tirar e reordenar. Tocar agora fica com o anfitrião e os administradores.'
+                : 'Só o anfitrião e os administradores mexem na fila.'}
           </p>
         </div>
       )}

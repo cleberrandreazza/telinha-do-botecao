@@ -4,6 +4,8 @@ import { loadProfile, saveProfile } from '../lib/profile';
 import { codeFromPastedText } from '../lib/roomLink';
 import { DesktopDownloadModal } from './DesktopAppPrompt';
 
+import Button from './ui/Button';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import Icon from './ui/Icon';
 
 interface HomeProps {
@@ -180,7 +182,7 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
         {/* Marca */}
         <header className={`flex flex-col items-center text-center gap-3 ${twoColumns ? 'lg:items-start lg:text-left lg:self-end' : ''}`}>
           <div className="relative">
-            <div className="w-[52px] h-[52px] rounded-2xl bg-gradient-to-br from-[#141620] to-[#0a0c10] border border-emerald-500/30 flex items-center justify-center shadow-float shadow-emerald-950/40">
+            <div className="w-[52px] h-[52px] rounded-2xl bg-gradient-to-br from-surface-container-high to-surface-container-lowest border border-emerald-500/30 flex items-center justify-center shadow-float shadow-emerald-950/40">
               <svg
                 className="w-7 h-7 text-emerald-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.5)]"
                 fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75}
@@ -238,9 +240,7 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
                 className={`${INPUT} ${fieldError?.field === 'nickname' ? 'border-red-400 focus:border-red-400 focus:ring-red-500/20' : 'border-overlay/10 focus:border-primary-container focus:ring-primary-container/20'}`}
               />
               {fieldError?.field === 'nickname' ? (
-                <p id="home-nickname-error" role="alert" className="text-label text-red-300 pt-1">
-                  {fieldError.message}
-                </p>
+                <FeedbackBanner id="home-nickname-error" tone="error" message={fieldError.message} className="mt-1" />
               ) : (
                 <p id="home-nickname-hint" className="text-caption text-subtle pt-1">
                   {savedNickname ? 'Enter para confirmar.' : 'Só na primeira vez. Depois a gente lembra.'}
@@ -249,7 +249,7 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
             </div>
           ) : (
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-3 min-w-0">
                 {avatarUrl ? (
                   <img src={avatarUrl} alt="" className="w-8 h-8 rounded-full object-cover shrink-0" />
                 ) : (
@@ -273,13 +273,7 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
 
           {/* Erro geral (senha já tem o seu aviso, junto do campo) */}
           {error && !needsPassword && (
-            <div
-              role="alert"
-              aria-live="polite"
-              className="p-3 bg-red-900/30 border border-red-700/50 rounded-xl text-red-300 text-body"
-            >
-              {error}
-            </div>
+            <FeedbackBanner tone="error" message={error} />
           )}
 
           {/* ── Entrar: código ou link, Enter entra ── */}
@@ -287,7 +281,7 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
             <label htmlFor="join-code" className={LABEL}>
               Entrar numa sala
             </label>
-            <div className="flex gap-2.5">
+            <div className="flex gap-3">
               <input
                 id="join-code"
                 ref={codeInputRef}
@@ -311,18 +305,12 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
                 aria-invalid={fieldError?.field === 'code' ? true : undefined}
                 className={`${INPUT} flex-1 min-w-0 ${fieldError?.field === 'code' ? 'border-red-400 focus:border-red-400 focus:ring-red-500/20' : 'border-overlay/10 focus:border-amber-400 focus:ring-amber-400/20'} text-amber-400 font-mono font-bold tracking-wider uppercase placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:tracking-normal`}
               />
-              <button
-                type="submit"
-                disabled={connecting}
-                className="shrink-0 w-28 h-12 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-500 text-slate-950 font-bold rounded-xl transition duration-fast active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed"
-              >
+              <Button type="submit" variant="primary" size="lg" disabled={connecting} className="shrink-0">
                 {connecting && pendingAction === 'join' ? 'Entrando...' : 'Entrar'}
-              </button>
+              </Button>
             </div>
             {fieldError?.field === 'code' ? (
-              <p id="join-code-error" role="alert" className="text-label text-red-300 pt-1">
-                {fieldError.message}
-              </p>
+              <FeedbackBanner id="join-code-error" tone="error" message={fieldError.message} className="mt-1" />
             ) : (
               <p id="join-code-hint" className="text-caption text-subtle pt-1">
                 Colou um link? A gente tira o código dele.
@@ -331,11 +319,11 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
 
             {/* Senha só aparece quando a sala pede */}
             {needsPassword && (
-              <div className="mt-2 p-3.5 rounded-xl bg-amber-500/[0.06] border border-amber-500/25 space-y-2.5 animate-fade-in">
-                <p role="alert" className="flex items-center gap-2 text-body text-amber-200">
-                  <Icon name="lock" size={14} />
-                  {joinPasswordTried ? 'Senha incorreta. Tente de novo.' : 'Essa sala tem senha. Digite para entrar.'}
-                </p>
+              <div className="mt-2 space-y-3">
+                <FeedbackBanner
+                  tone="warning"
+                  message={joinPasswordTried ? 'Senha incorreta. Tente de novo.' : 'Essa sala tem senha. Digite para entrar.'}
+                />
                 <label htmlFor="join-password" className="sr-only">Senha da sala</label>
                 <input
                   id="join-password"
@@ -357,7 +345,7 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
           </div>
 
           {/* ── Criar: um clique; senha só se pedir ── */}
-          <form onSubmit={handleCreate} noValidate className="flex flex-col gap-2.5">
+          <form onSubmit={handleCreate} noValidate className="flex flex-col gap-3">
             {createWithPassword && (
               <div className="space-y-2 animate-fade-in">
                 <label htmlFor="create-password" className={LABEL}>
@@ -374,29 +362,29 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
                 />
               </div>
             )}
-            <button
+            <Button
               type="submit"
+              variant="primary"
+              size="lg"
+              fullWidth
               disabled={connecting}
-              className="w-full h-12 bg-gradient-to-r from-primary-container to-primary-container hover:from-primary-container-hover hover:to-primary-container-hover disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-500 text-slate-950 font-bold px-5 rounded-xl shadow-glow transition duration-fast active:scale-[0.99] flex items-center justify-center gap-2 group cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
+              iconRight={connecting && pendingAction === 'create' ? undefined : 'chevron_right'}
             >
-              <span>{connecting && pendingAction === 'create' ? 'Criando...' : createWithPassword ? 'Criar sala com senha' : 'Criar sala nova'}</span>
-              {!(connecting && pendingAction === 'create') && (
-                <svg className="w-4 h-4 stroke-[2.5] transition-transform duration-fast group-hover:translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              )}
-            </button>
-            <button
+              {connecting && pendingAction === 'create' ? 'Criando...' : createWithPassword ? 'Criar sala com senha' : 'Criar sala nova'}
+            </Button>
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
+              className="self-center"
+              icon={createWithPassword ? 'close' : 'lock'}
               onClick={() => {
                 setCreateWithPassword((v) => !v);
                 setCreatePassword('');
               }}
-              className="self-center inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-caption font-medium text-subtle hover:text-on-surface cursor-pointer transition-colors"
             >
-              <Icon name={createWithPassword ? 'close' : 'lock'} size={13} />
               {createWithPassword ? 'Criar sem senha' : 'Criar com senha'}
-            </button>
+            </Button>
           </form>
         </section>
 

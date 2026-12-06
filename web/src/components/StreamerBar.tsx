@@ -2,6 +2,7 @@ import { SOURCE_OPTIONS, sourceLabel, type DisplaySource } from '../lib/sourceSw
 import ResolutionControl, { type StreamResolution } from './ResolutionControl';
 import { FRAMERATES, type StreamFrameRate } from './StreamSettings';
 import { HoverHint } from './HoverHint';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 
 interface StreamerBarProps {
   /** Superfície capturada de verdade ("browser"/"window"/"monitor") ou null. */
@@ -68,19 +69,7 @@ export default function StreamerBar({
   return (
     <div className="flex flex-col gap-2 items-stretch w-[min(24rem,calc(100vw-2rem))]">
       {/* Falha: faixa âmbar. Aviso da captura: faixa neutra, não é defeito. */}
-      {notice && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`px-3 py-2 rounded-lg border text-caption leading-snug ${
- informative
- ? 'bg-surface-container/80 border-outline-variant/30 text-on-surface-variant'
- : 'bg-amber-500/10 border-amber-500/20 text-amber-200/90'
- }`}
-        >
-          {notice}
-        </div>
-      )}
+      {notice && <FeedbackBanner tone="warning" message={notice} />}
 
       <div className="flex flex-col gap-4 rounded-2xl bg-surface-container-low border border-surface-container-highest p-3 shadow-modal">
         {/* ── Trocar conteúdo ── */}

@@ -19,9 +19,11 @@ import {
 import { globalShortcutForPttCode } from '../lib/globalPtt';
 import { isTauriDesktop } from '../lib/utils';
 import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
+import VolumeSlider from './ui/VolumeSlider';
 
 import Icon from './ui/Icon';
 import Button from './ui/Button';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import MicMeter, { levelFromRms, meterStatus } from './MicMeter';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 interface VoiceSettingsTabProps {
@@ -115,7 +117,7 @@ function SegmentedRow<T extends string | number>({
               role="radio"
               aria-checked={active}
               onClick={() => onChange(opt.value)}
-              className={`h-7 min-w-[52px] px-2.5 rounded-md text-label font-semibold cursor-pointer transition-[background-color,color] duration-quick ease-out ${
+              className={`h-7 min-w-[52px] px-3 rounded-md text-label font-semibold cursor-pointer transition-[background-color,color] duration-quick ease-out ${
                 active ? 'bg-primary-container text-on-primary' : 'text-on-surface-variant hover:text-on-surface'
               }`}
             >
@@ -183,7 +185,7 @@ function TestCardHeader({
       </div>
       <div className="flex items-center gap-3 shrink-0">
         {live && (
-          <span className="flex items-center gap-1.5 text-caption font-semibold uppercase tracking-wider text-red-300">
+          <span className="flex items-center gap-2 text-caption font-semibold uppercase tracking-wider text-red-300">
             <span className="relative flex h-2 w-2" aria-hidden>
               <span className="absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-60 animate-ping motion-reduce:animate-none" />
               <span className="relative inline-flex h-2 w-2 rounded-full bg-red-400" />
@@ -207,12 +209,7 @@ function TestCardHeader({
 }
 
 function TestError({ text }: { text: string }) {
-  return (
-    <p role="alert" className="flex items-start gap-2 text-label leading-snug text-red-300">
-      <Icon name="warning" size={14} className="mt-0.5" />
-      <span>{text}</span>
-    </p>
-  );
+  return <FeedbackBanner tone="error" message={text} />;
 }
 
 function DevicePicker({
@@ -580,16 +577,20 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
       </div>
 
       <div data-setting="volumes" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <PercentSlider
+        <VolumeSlider
+          layout="stack"
           label="Volume do Microfone"
-          value={settings.inputVolume}
+          min={0}
           max={200}
+          value={settings.inputVolume}
           onChange={(inputVolume) => onChange({ ...settings, inputVolume })}
         />
-        <PercentSlider
+        <VolumeSlider
+          layout="stack"
           label="Volume de Saída"
-          value={settings.outputVolume}
+          min={0}
           max={200}
+          value={settings.outputVolume}
           onChange={(outputVolume) => onChange({ ...settings, outputVolume })}
         />
       </div>
@@ -615,7 +616,7 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
             {micTesting ? micStatus.text : 'Fale algo: a barra mostra o nível e você se ouve na saída escolhida.'}
           </p>
         )}
-        <div className="flex flex-col gap-1.5 pt-3 border-t border-line-soft">
+        <div className="flex flex-col gap-2 pt-3 border-t border-line-soft">
           <ToggleRow
             label="Ajustar sensibilidade automaticamente"
             checked={settings.sensitivityAuto}

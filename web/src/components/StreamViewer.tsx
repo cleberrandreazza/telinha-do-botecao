@@ -1,7 +1,9 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
 import StatsPanel from './StatsPanel';
-import StreamControls, { ZOOM_LEVELS } from './StreamControls';
+import StreamControls, { PlayerButton, ZOOM_LEVELS } from './StreamControls';
+import { FeedbackBanner } from './ui/FeedbackBanner';
+import { PlayerErrorState } from './ui/PlayerErrorState';
 import { useZoomPan } from '../lib/useZoomPan';
 import {
   PlaybackMonitor,
@@ -27,7 +29,6 @@ import {
 } from '../lib/streamVolumeGraph';
 import { isTauriDesktop } from '../lib/utils';
 import Icon from './ui/Icon';
-import IconButton from './ui/IconButton';
 
 interface StreamViewerProps {
   stream: MediaStream;
@@ -48,8 +49,10 @@ interface StreamViewerProps {
   onReconnect?: () => void;
   /** Mini player por cima das listas: só o vídeo e os avisos, sem controles nem etiqueta. */
   compact?: boolean;
-  /** Voltar para a lista de lives. Só a primeira live do palco recebe. */
-  onBack?: () => void;
+  /** Apelido sobre o vídeo. Com uma live só, o cabeçalho do palco já mostra o nome. */
+  showNickname?: boolean;
+  /** Leva a grade inteira para o mini player. Um controle só, na barra de baixo. */
+  onPip?: () => void;
 }
 
 export default function StreamViewer({
@@ -69,9 +72,11 @@ export default function StreamViewer({
   onToggleTheater,
   theater,
   compact = false,
-  onBack,
+  showNickname = true,
+  onPip,
 }: StreamViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [fitVideo, setFitVideo] = useState<HTMLVideoElement | null>(null);
   const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
   const volumeRef = useRef(volume);
   volumeRef.current = volume;
@@ -128,6 +133,7 @@ export default function StreamViewer({
 
   const setVideoElement = useCallback((node: HTMLVideoElement | null) => {
     videoRef.current = node;
+    setFitVideo(node);
     if (!node || !stream) return;
     if (isTauriDesktop()) {
       node.srcObject = new MediaStream(stream.getTracks());
@@ -666,6 +672,7 @@ export default function StreamViewer({
       volume={volume}
       onVolumeChange={commitVolume}
       onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
+      fitVideo={fitVideo}
       paused={isPaused}
       onTogglePause={togglePause}
       zoom={zoom}
@@ -674,9 +681,9 @@ export default function StreamViewer({
       onToggleFullscreen={toggleFullscreen}
       onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
       statsActive={showStats}
-      onClose={handleClose}
       onToggleTheater={onToggleTheater}
       theater={theater}
+      onPip={onPip}
     />
   );
 
@@ -716,21 +723,21 @@ export default function StreamViewer({
             touchAction: zoom > 1 ? 'none' : undefined,
             cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
           }}
-          className={`w-full h-full object-contain bg-black rounded-none transition-opacity ${
+          className={`w-full h-full bg-black rounded-none transition-opacity ${
  isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
  } ${dragging ? '' : 'transition-transform duration-fast ease-out'}`}
         />
 
-      {pictureWarn && (
-        <div className={`absolute z-30 border border-amber-400/40 bg-black/80 text-amber-100 ${compact ? 'inset-x-2 top-2 rounded-lg px-2 py-1 text-caption line-clamp-3' : 'left-3 right-3 top-3 rounded-xl px-3 py-2 text-body'}`}>
-          A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Peça para quem transmite parar e compartilhar de novo.
-        </div>
-      )}
-
-      {p2pBlocked && (
-        <div className={`absolute z-30 border border-amber-400/50 bg-black/90 text-amber-100 text-center shadow-modal ${compact ? 'inset-x-2 top-2 rounded-lg px-2 py-1 text-caption line-clamp-3' : 'inset-x-4 top-16 rounded-xl px-4 py-3 text-body'}`}>
-          {isTauriDesktop() ? P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE : P2P_ROUTE_BLOCKED_MESSAGE}
-        </div>
+      {(pictureWarn || p2pBlocked) && (
+        <PlayerErrorState
+          compact={compact}
+          icon="error"
+          message={
+            p2pBlocked
+              ? (isTauriDesktop() ? P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE : P2P_ROUTE_BLOCKED_MESSAGE)
+              : 'A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Peça para quem transmite parar e compartilhar de novo.'
+          }
+        />
       )}
 
       {/* Carregando: só a mensagem, sem animação pesada sobre o vídeo */}
@@ -764,22 +771,34 @@ export default function StreamViewer({
         </div>
       )}
 
-      {!compact && (
+      {!compact && showNickname && (
         <div
           onMouseEnter={() => setChromeHeld(true)}
           onMouseLeave={() => setChromeHeld(false)}
-          className={`absolute top-3 left-3 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-2 transition-opacity duration-medium ${showChrome ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+          className={`absolute top-3 left-3 z-10 flex items-center gap-2 transition-opacity duration-medium max-w-[calc(100%-4.25rem)] ${showChrome ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
         >
-          {onBack && !isFullscreen && (
-            <IconButton icon="arrow_back" label="Voltar para Lives" variant="surface" size="lg" onClick={onBack} />
-          )}
           <div className="flex min-w-0 flex-col rounded-lg border border-outline-variant/30 bg-surface/80 px-3 py-1 backdrop-blur-md">
-            {onBack && !isFullscreen && <span className="truncate text-caption text-subtle">Palco / Lives</span>}
             <span className="flex min-w-0 items-center gap-2">
               <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-primary animate-pulse" />
               <span className="truncate text-label font-body text-on-surface font-medium">{nickname}</span>
             </span>
           </div>
+        </div>
+      )}
+
+      {!compact && (
+        <div
+          onMouseEnter={() => setChromeHeld(true)}
+          onMouseLeave={() => setChromeHeld(false)}
+          onFocus={() => setChromeHeld(true)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
+          }}
+          className={`player-chrome absolute top-3 right-3 z-30 flex items-center gap-1 transition-opacity duration-medium ${
+            showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
+          }`}
+        >
+          <PlayerButton icon="close" label="Fechar transmissão" onClick={handleClose} />
         </div>
       )}
 
@@ -792,11 +811,7 @@ export default function StreamViewer({
           >
             Ativar áudio
           </button>
-          {playError && (
-            <span className="max-w-sm text-center text-caption text-white bg-black/80 border border-white/10 rounded-lg px-2 py-1">
-              {playError}
-            </span>
-          )}
+          {playError && <FeedbackBanner tone="warning" message={playError} className="mt-2" />}
         </div>
       )}
 

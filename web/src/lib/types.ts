@@ -1,4 +1,4 @@
-import type { PartySource, PartyState } from './party/partyTypes';
+import type { PartyAdmin, PartySource, PartyState } from './party/partyTypes';
 // ── Peers & Room ───────────────────────────────────────
 export interface PeerInfo {
   id: string;
@@ -108,6 +108,8 @@ export interface ChatMessage {
   downloadProgress?: number;
   downloadActive?: boolean;
   downloadError?: string;
+  /** Canal de voz desta conversa. Ausente em aviso de entrada/saída e em cliente antigo. */
+  channelId?: string | null;
 }
 
 export type ChatOutgoing =
@@ -132,18 +134,20 @@ export type ClientMessage =
   /** `linkRole` diz em que papel o candidato deve ser aplicado (ver lib/links.ts). `relay` é só o datachannel de fanout. */
   | { type: 'ice-candidate'; to: string; candidate: RTCIceCandidateInit; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string }
   | { type: 'comms-state'; micMuted?: boolean; deafened?: boolean; camOn?: boolean; speaking?: boolean }
-  | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
+  | { type: 'chat-message'; text: string; clientId?: string; imageDataUrl?: string; attachment?: ChatFileAttachment; channelId?: string }
   | { type: 'voice-channel-create'; name: string }
   | { type: 'voice-channel-join'; channelId: string | null }
   | { type: 'voice-channel-rename'; channelId: string; name: string }
   | { type: 'voice-away' }
-  | { type: 'party-start'; source: PartySource; name?: string; poster?: string; background?: string; logo?: string; overview?: string; voiceChannel?: boolean; audience?: 'room' | 'channel' }
+  | { type: 'party-start'; source: PartySource; name?: string; poster?: string; background?: string; logo?: string; overview?: string; voiceChannel?: boolean; audience?: 'room' | 'channel'; joinNow?: boolean; admins?: PartyAdmin[]; viewersCanPlay?: boolean; viewersCanQueue?: boolean }
   | { type: 'party-replace-source'; partyId: string; source: PartySource; overview?: string }
   | { type: 'party-control'; partyId: string; playing: boolean; position: number; playbackRate?: number }
   | { type: 'party-join'; partyId: string }
   | { type: 'party-leave'; partyId: string }
   | { type: 'party-end'; partyId: string }
-  | { type: 'party-kick'; partyId: string; peerId: string; minutes: number }
+  | { type: 'party-admins'; partyId: string; admins: PartyAdmin[] }
+  | { type: 'party-access'; partyId: string; viewersCanPlay?: boolean; viewersCanQueue?: boolean }
+  | { type: 'party-kick'; partyId: string; peerId: string; minutes: number; ban?: boolean }
   /** Convite manual: um canal de voz inteiro ou pessoas escolhidas. */
   | { type: 'party-invite'; partyId: string; channelId?: string; peerIds?: string[] }
   | { type: 'room-kick'; peerId: string; minutes: number }
@@ -154,6 +158,7 @@ export type ClientMessage =
   | { type: 'party-queue-next'; partyId: string; expectedSeq: number; position: number }
   | { type: 'party-queue-play'; partyId: string; itemId: string; expectedSeq: number }
   | { type: 'party-queue-ended'; partyId: string; expectedSeq: number; position: number }
+  | { type: 'chat-sync'; channelId: string }
   | { type: 'heartbeat' }
   | ({ type: 'peer-telemetry' } & PeerTelemetryReport)
   | ({ type: 'relay-plan' } & RelayPlanReport);
@@ -164,7 +169,7 @@ export type ServerMessage =
   | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean }
   | { type: 'left-room' }
   | { type: 'room-kicked'; minutes: number; by?: string }
-  | { type: 'party-kicked'; partyId: string; minutes: number; by?: string }
+  | { type: 'party-kicked'; partyId: string; minutes: number; by?: string; ban?: boolean }
   /** Convite para uma sessão. `auto`: a sessão acabou de começar. `channelId`: sessão só do canal. */
   | { type: 'party-invite'; partyId: string; byName: string; auto: boolean; channelId?: string }
   | { type: 'party-invite-sent'; partyId: string; count: number }
@@ -184,9 +189,9 @@ export type ServerMessage =
   /** `linkRole` propagado pelo servidor; ausente significa "sem papel definido". */
   | { type: 'ice-candidate'; from: string; candidate: RTCIceCandidateInit; to?: string; linkRole?: 'sender' | 'receiver' | 'relay'; purpose?: 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string }
   | { type: 'peer-comms-state'; peerId: string; micMuted: boolean; deafened?: boolean; camOn: boolean; speaking: boolean }
-  | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string; imageDataUrl?: string; attachment?: ChatFileAttachment }
+  | { type: 'chat-message'; from: string; nickname: string; text: string; ts: number; clientId?: string; avatarUrl?: string; imageDataUrl?: string; attachment?: ChatFileAttachment; channelId?: string | null }
   | { type: 'room-notice'; id: string; from: string; nickname: string; text: string; ts: number; notice: 'join' | 'leave'; clientId?: string }
-  | { type: 'chat-history'; messages: ChatMessage[] }
+  | { type: 'chat-history'; messages: ChatMessage[]; channelId?: string | null }
   | { type: 'error'; message: string; code?: string }
   | { type: 'presence-stats'; total: number; web: number; desktop: number }
   | { type: 'parties-state'; parties: PartyState[]; serverNow: number }

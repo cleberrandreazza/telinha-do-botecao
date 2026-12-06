@@ -126,7 +126,7 @@ export default function StatsPanel({
     <div
       ref={panelRef}
       style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
-      className="bg-black/85 backdrop-blur-xl border border-overlay/10 rounded-xl p-3 shadow-modal text-caption font-label-mono text-[#dbdee1] flex flex-col gap-2 min-w-[250px] max-w-[340px] max-h-[min(72vh,580px)] overflow-y-auto"
+      className="bg-black/85 backdrop-blur-xl border border-overlay/10 rounded-xl p-3 shadow-modal text-caption font-label-mono text-on-surface flex flex-col gap-2 min-w-[250px] max-w-[340px] max-h-[min(72vh,580px)] overflow-y-auto"
     >
       <div className="flex items-center justify-between gap-3 pb-1 border-b border-overlay/10 touch-none select-none">
         <HoverHint hint="Arrastar" className="min-w-0 flex-1">

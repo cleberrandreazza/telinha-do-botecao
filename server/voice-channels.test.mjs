@@ -11,11 +11,18 @@ import {
   emptyVoiceChannelNamed,
   ensureAwayChannel,
   ensurePartyChannel,
+  partyAudienceChannel,
+  peerVoiceRoom,
   expireVoiceHolds,
   releasePartyChannel,
   holdVoiceSeat,
   listChannels,
+  liveChatChannelId,
+  partyChatChannelId,
   movePeerToChannel,
+  chatRecipientIds,
+  rememberWatch,
+  resolveChatChannel,
   adoptChannelOwnership,
   peerOwnsChannel,
   peerOwnsRoom,
@@ -82,6 +89,15 @@ test('encerrar o evento remove o canal', () => {
   assert.equal(room.voiceHolds.has('client-ana'), false);
   assert.equal(releasePartyChannel(room, 'pt1'), null);
   assert.equal(releasePartyChannel(room, 'outra'), null);
+});
+
+test('canal do evento pode nascer sem puxar quem criou', () => {
+  const ana = { id: 'a', voiceChannelId: 'vc-geral' };
+  const room = roomWith(ana);
+  const channel = ensurePartyChannel(room, ana, 'pt1', 'Lista', false);
+  assert.equal(channel?.kind, 'party');
+  assert.equal(ana.voiceChannelId, 'vc-geral');
+  assert.equal(listChannels(room).some((item) => item.id === channel.id), true);
 });
 
 test('ausente é um canal só e some quando o último sai', () => {
@@ -195,10 +211,81 @@ test('renomear canal troca o nome e não mexe em Ausente', () => {
   const away = ensureAwayChannel(room, ana);
   assert.equal(renameVoiceChannel(room, away.id, 'Outro'), null);
   assert.equal(away.name, AWAY_CHANNEL_NAME);
+  const event = ensurePartyChannel(room, ana, 'pt1', 'Odisseia');
+  assert.equal(renameVoiceChannel(room, event.id, 'Outro filme'), null);
+  assert.equal(event.name, 'Odisseia');
+});
+
+test('chat da live segue o canal de quem transmite sem tirar a pessoa do assento', () => {
+  const sharer = { id: 's', voiceChannelId: null };
+  const viewer = { id: 'v', voiceChannelId: null };
+  const seated = { id: 'o', voiceChannelId: null };
+  const room = roomWith(sharer, viewer, seated);
+  const channel = createVoiceChannel(room, { name: 'Geral' });
+  movePeerToChannel(room, sharer, channel.id);
+  movePeerToChannel(room, seated, channel.id);
+  rememberWatch(viewer, sharer.id);
+
+  assert.equal(resolveChatChannel(viewer, room, channel.id), channel.id);
+  assert.equal(resolveChatChannel(viewer, room, 'canal-que-nao-existe'), null);
+  assert.equal(resolveChatChannel(seated, room, null), channel.id);
+  assert.equal(resolveChatChannel({ id: 'x', voiceChannelId: null }, room, channel.id), null);
+  assert.deepEqual(chatRecipientIds(room, channel.id).sort(), ['o', 's', 'v']);
+});
+
+test('live sem canal de voz tem fio próprio para quem assiste e para quem transmite', () => {
+  const sharer = { id: 'bia', voiceChannelId: null };
+  const viewer = { id: 'v', voiceChannelId: null };
+  const outsider = { id: 'o', voiceChannelId: null };
+  const room = roomWith(sharer, viewer, outsider);
+  rememberWatch(viewer, sharer.id);
+  const thread = liveChatChannelId(sharer.id);
+
+  assert.equal(resolveChatChannel(viewer, room, thread), thread);
+  assert.equal(resolveChatChannel(sharer, room, thread), thread);
+  assert.equal(resolveChatChannel(outsider, room, thread), null);
+  assert.deepEqual(chatRecipientIds(room, thread).sort(), ['bia', 'v']);
+});
+
+test('participante do evento conversa no fio do evento mesmo fora de um canal', () => {
+  const viewer = { id: 'v', voiceChannelId: null };
+  const outsider = { id: 'o', voiceChannelId: null };
+  const room = roomWith(viewer, outsider);
+  const channel = createVoiceChannel(room, { name: 'Duna' });
+  room.parties = new Map([
+    ['pt1', { partyId: 'pt1', channelId: channel.id, participants: ['v'] }],
+  ]);
+
+  assert.equal(resolveChatChannel(viewer, room, channel.id), channel.id);
+  assert.equal(resolveChatChannel(outsider, room, channel.id), null);
+  const thread = partyChatChannelId('pt1');
+  assert.equal(resolveChatChannel(viewer, room, thread), thread);
+  assert.equal(resolveChatChannel(outsider, room, thread), null);
+  assert.deepEqual(chatRecipientIds(room, channel.id), ['v']);
+  assert.deepEqual(chatRecipientIds(room, thread), ['v']);
+  const geral = createVoiceChannel(room, { name: 'Geral' });
+  assert.equal(resolveChatChannel(viewer, room, geral.id), null);
+  viewer.voiceChannelId = geral.id;
+  assert.equal(resolveChatChannel(viewer, room, geral.id), geral.id);
+  assert.equal(resolveChatChannel(viewer, room, channel.id), channel.id);
 });
 
 test('nome vazio não cria canal', () => {
   const room = roomWith({ id: 'a' });
   assert.equal(createVoiceChannel(room, { name: '   ' }), null);
   assert.deepEqual(listChannels(room), []);
+});
+
+test('quem já está num canal não precisa de canal novo para a sessão só do canal', () => {
+  const ana = { id: 'a', voiceChannelId: null };
+  const room = roomWith(ana);
+  const voice = createVoiceChannel(room, { name: 'Mesa' });
+  movePeerToChannel(room, ana, voice.id);
+  assert.equal(peerVoiceRoom(room, ana)?.id, voice.id);
+  const party = { partyId: 'pt1', audience: 'channel', channelId: voice.id };
+  assert.equal(partyAudienceChannel(room, party)?.id, voice.id);
+  assert.equal(partyAudienceChannel(room, { partyId: 'pt1', audience: 'room', channelId: voice.id }), null);
+  const away = ensureAwayChannel(room, ana);
+  assert.equal(away.kind, 'away');
+  assert.equal(peerVoiceRoom(room, ana), null);
 });

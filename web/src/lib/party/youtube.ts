@@ -39,7 +39,9 @@ export function parseYouTubeVideoId(value: string): string | null {
   const host = url.hostname.toLowerCase();
   let candidate = '';
   if (host === 'youtu.be' || host === 'www.youtu.be') {
-    candidate = url.pathname.split('/').filter(Boolean)[0] ?? '';
+    const parts = url.pathname.split('/').filter(Boolean);
+    const head = parts[0]?.toLowerCase() ?? '';
+    candidate = head === 'live' || head === 'live_stream' ? (parts[1] ?? '') : (parts[0] ?? '');
   } else if (url.pathname === '/watch') {
     candidate = url.searchParams.get('v') ?? '';
   } else {
@@ -49,6 +51,35 @@ export function parseYouTubeVideoId(value: string): string | null {
     }
   }
   return VIDEO_ID.test(candidate) ? candidate : null;
+}
+
+/**
+ * Link no formato de live do YouTube. Não vale para VOD: `/watch?v=` e `youtu.be/ID`
+ * comuns continuam vídeo normal. Entra `/live/ID`, canal `/live`, `youtu.be/live/ID`
+ * e o mesmo vídeo quando o próprio link marca `live` (query ou `feature`).
+ */
+export function isYouTubeLiveStyleUrl(value: string): boolean {
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  if (!YOUTUBE_HOSTS.has(url.hostname.toLowerCase())) return false;
+  const segments = url.pathname.split('/').filter(Boolean).map((part) => {
+    try {
+      return decodeURIComponent(part).toLowerCase();
+    } catch {
+      return part.toLowerCase();
+    }
+  });
+  if (segments.some((part) => part === 'live' || part === 'live_stream')) return true;
+  const liveFlag = (url.searchParams.get('live') ?? '').trim().toLowerCase();
+  if (liveFlag && liveFlag !== '0' && liveFlag !== 'false' && liveFlag !== 'no') return true;
+  const feature = (url.searchParams.get('feature') ?? '').trim().toLowerCase();
+  return feature === 'live' || feature === 'live_stream';
 }
 
 /**
@@ -112,6 +143,15 @@ export function youtubePartySource(url: string, title?: string): Extract<PartySo
   if (!videoId) return null;
   const cleanTitle = typeof title === 'string' ? title.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120) : '';
   const safe = cleanTitle && !titleExposesYouTubeId(cleanTitle, videoId) ? cleanTitle : YOUTUBE_UNTITLED;
+  let canonical = '';
+  try {
+    canonical = new URL(url.trim()).toString();
+  } catch {
+    canonical = '';
+  }
+  if (canonical && isYouTubeLiveStyleUrl(canonical)) {
+    return { kind: 'youtube', title: safe, videoId, live: true, url: canonical };
+  }
   return { kind: 'youtube', title: safe, videoId };
 }
 

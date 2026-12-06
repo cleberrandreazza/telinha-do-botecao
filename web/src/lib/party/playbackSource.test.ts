@@ -35,6 +35,7 @@ test('classifica metadata, link-local, rede privada e IP público', () => {
 test('HLS não usa o gateway e MP4 no desktop usa', () => {
   const hls = 'https://cdn.example/master.m3u8?token=1';
   assert.equal(isHlsUrl(hls), true);
+  assert.equal(isHlsUrl('https://cdn.example/play?src=master.m3u8'), true);
   assert.equal(isHlsUrl('https://cdn.example/filme.mp4'), false);
   assert.deepEqual(planStreamOpen(hls, true, false), { action: 'direct', src: hls });
   assert.deepEqual(planStreamOpen('https://cdn.example/filme.webm', true, false), { action: 'gateway', allowLocal: false });

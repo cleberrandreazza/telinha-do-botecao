@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { isDesktopVisualPaused } from '../lib/desktopVisualPause';
 import { useDesktopVisualPaused } from '../lib/useHeldVisualUpdate';
@@ -38,7 +38,12 @@ interface LocalPreviewProps {
  */
 export default function LocalPreview({ stream, nickname, onStopSharing, settings, notice = false, onShowStats, statsActive = false, holdPaused = false, className, resolution, frameRate }: LocalPreviewProps) {
   const controlsRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [fitVideo, setFitVideo] = useState<HTMLVideoElement | null>(null);
+  const setVideoElement = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    setFitVideo(node);
+  }, []);
   const [paused, setPaused] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const visualPaused = useDesktopVisualPaused();
@@ -109,10 +114,10 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
     >
       <div className="relative flex-1 min-h-0 overflow-hidden bg-black">
         <video
-          ref={videoRef}
+          ref={setVideoElement}
           playsInline
           muted
-          className="w-full h-full object-contain bg-black"
+          className="w-full h-full bg-black"
           onClick={(event) => event.preventDefault()}
           onPlay={() => {
             if (pausedRef.current || holdPausedRef.current || isDesktopVisualPaused()) videoRef.current?.pause();
@@ -142,6 +147,7 @@ export default function LocalPreview({ stream, nickname, onStopSharing, settings
               nickname={nickname}
               paused={paused}
               onTogglePause={togglePaused}
+              fitVideo={fitVideo}
               onShowStats={onShowStats}
               statsActive={statsActive}
               onShowSettings={() => setSettingsOpen((open) => !open)}

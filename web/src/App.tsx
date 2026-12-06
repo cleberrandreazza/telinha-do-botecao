@@ -3,9 +3,11 @@ import { SignalingClient } from './lib/signaling';
 import { viewerCanWatchStream } from './lib/streamAudience';
 import { ensureIceServers } from './lib/icePolicy';
 import { PartyController, kickWaitLabel } from './lib/party/partyController';
+import { voiceSeatAfterSessionLeave } from './lib/party/partyLeave';
 import { seedDefaultAddons } from './lib/party/plugins';
 import { captureVideoPoster } from './lib/party/partyPoster';
 import { EMPTY_PARTY_MEDIA, EMPTY_PARTY_SNAPSHOT, type PartySnapshot, type PartySource, type PartyStartOptions, type PartyState } from './lib/party/partyTypes';
+import { isVimeoUrl, loadVimeoMeta, titleNeedsVimeoLookup, VIMEO_LINK_ERROR, vimeoPartySource } from './lib/party/vimeo';
 import { isYouTubeUrl, loadYouTubeTitle, titleNeedsYouTubeLookup, youtubePartySource, youtubePosterUrl } from './lib/party/youtube';
 import type { WatchPartyActions } from './components/WatchPartyStage';
 import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
@@ -33,7 +35,7 @@ import type {
   ServerMessage,
   VoiceChannelInfo,
 } from './lib/types';
-import { sanitizeChatText, isOwnMessage } from './lib/chat';
+import { mergeChatHistory, sanitizeChatText, isOwnMessage } from './lib/chat';
 import { triggerBlobDownload } from './lib/chatFileProtocol';
 import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled, voicePresenceSounds } from './lib/sounds';
 import type { SectionId } from './lib/settingsIndex';
@@ -254,23 +256,26 @@ function findOptimisticIndex(list: ChatMessage[], incoming: ChatMessage): number
   );
 }
 
-function buildChatSignalPayload(payload: ChatOutgoing, clientId: string): ClientMessage | null {
+function buildChatSignalPayload(payload: ChatOutgoing, clientId: string, channelId?: string | null): ClientMessage | null {
   const text = sanitizeChatText(payload.kind === 'text' ? payload.text : payload.text);
+  const withChannel = <T extends ClientMessage>(message: T): T => (
+    channelId ? { ...message, channelId } : message
+  );
   if (payload.kind === 'text') {
     if (!text) return null;
-    return { type: 'chat-message', text, clientId };
+    return withChannel({ type: 'chat-message', text, clientId });
   }
   if (payload.kind === 'image') {
     if (!payload.imageDataUrl) return null;
-    return { type: 'chat-message', text, imageDataUrl: payload.imageDataUrl, clientId };
+    return withChannel({ type: 'chat-message', text, imageDataUrl: payload.imageDataUrl, clientId });
   }
   if (!text && !payload.attachment) return null;
-  return {
+  return withChannel({
     type: 'chat-message',
     text,
     clientId,
     attachment: payload.attachment,
-  };
+  });
 }
 
 /** Cancela o timer de "sem eco do servidor" de uma mensagem otimista. */
@@ -366,6 +371,22 @@ export default function App() {
   const [voiceChannels, setVoiceChannels] = useState<VoiceChannelInfo[]>([]);
   const voiceChannelsRef = useRef<VoiceChannelInfo[]>([]);
   voiceChannelsRef.current = voiceChannels;
+  const myVoiceChannelIdRef = useRef<string | null>(null);
+  /** Canal de voz antes de criar uma sessão sem "Iniciar agora". */
+  const voiceSeatBeforePartyRef = useRef<string | null>(null);
+  /** Canal em que a pessoa estava ao entrar em cada sessão, antes do servidor puxar para o canal do evento. */
+  const seatBeforePartyJoinRef = useRef<Map<string, string | null>>(new Map());
+  /** Destino já escolhido numa saída, para a entrada seguinte não ler o canal que ainda não atualizou. */
+  const carrySeatRef = useRef<{ channelId: string | null } | null>(null);
+  const rememberPartyJoinSeatRef = useRef<(partyId: string) => void>(() => {});
+  const restorePartyVoiceRef = useRef<(partyId: string | null) => void>(() => {});
+  /** Sessão recém-criada que não pode puxar a pessoa para o canal dela. */
+  const stayOutPartyIdRef = useRef<string | null>(null);
+  const stayOutHookRef = useRef<(partyId: string) => void>(() => {});
+  /** Já pedi para voltar ao canal anterior, para não repetir o pedido a cada aviso. */
+  const stayOutReturnSentRef = useRef<string | null>(null);
+  /** O histórico que chega junto com o puxão é do canal novo: descarta essa leva. */
+  const stayOutDropHistoryRef = useRef(false);
   /**
    * Identificador estável do navegador (sessionStorage). Ele sobrevive ao F5
    * — o `peerId` do servidor não — e é o que permite reconhecer as próprias
@@ -399,6 +420,8 @@ export default function App() {
   const mockSelfRef = useRef({ id: '', name: 'Você' });
   mockSelfRef.current = { id: myPeerId, name: nickname || 'Você' };
   const [partySnapshot, setPartySnapshot] = useState<PartySnapshot>(EMPTY_PARTY_SNAPSHOT);
+  const partySnapshotRef = useRef(partySnapshot);
+  partySnapshotRef.current = partySnapshot;
   const partyJoinedRef = useRef(false);
   partyJoinedRef.current = partySnapshot.joined;
   const partyActions = useMemo<WatchPartyActions>(() => {
@@ -409,17 +432,26 @@ export default function App() {
       const poster = options?.poster?.trim() || (source.kind === 'youtube' ? youtubePosterUrl(source.videoId) ?? '' : '');
       const background = options?.background?.trim() || '';
       const audience = options?.audience === 'channel' ? 'channel' : 'room';
-      const voiceChannel = options?.voiceChannel !== false || audience === 'channel';
+      const sitting = voiceChannelsRef.current.find((channel) => channel.id === myVoiceChannelIdRef.current);
+      const inVoice = Boolean(sitting && sitting.kind !== 'away');
+      const voiceChannel = options?.voiceChannel === true || (audience === 'channel' && !inVoice);
       const partyId = `party-mock-${Date.now()}`;
+      const createdId = voiceChannel ? `vc-${partyId}` : undefined;
+      const channelId = audience === 'channel' ? (createdId ?? sitting?.id) : undefined;
+      // Arquivo local sempre entra: quem cria é a fonte. Sem "Iniciar agora", a sessão só vai para a lista.
+      const staysOut = options?.joinNow === false && source.kind !== 'file';
       const session: PartyState = {
         partyId,
         seq: 1,
-        source,
+        source: source.kind === 'youtube'
+          ? { kind: 'youtube', title: source.title, videoId: source.videoId, ...(source.live ? { live: true } : {}) }
+          : source,
         ...(name ? { name } : {}),
         ...(poster ? { poster } : {}),
         ...(background ? { background } : {}),
         voiceChannel,
         audience,
+        ...(channelId ? { channelId } : {}),
         playing: false,
         playbackRate: 1,
         position: 0,
@@ -428,7 +460,10 @@ export default function App() {
         byName,
         hostId: me,
         createdById: me,
-        participants: [me],
+        viewersCanPlay: options?.viewersCanPlay === true,
+        viewersCanQueue: options?.viewersCanQueue === true,
+        ...(options?.admins?.length ? { admins: options.admins } : {}),
+        participants: staysOut || !me ? [] : [me],
         queue: [],
         queueSeq: 0,
         currentQueueItemId: null,
@@ -441,15 +476,22 @@ export default function App() {
       setPartySnapshot((current) => ({
         ...current,
         parties: [...current.parties, session],
-        party: session,
-        joined: true,
-        media: { ...EMPTY_PARTY_MEDIA, status: 'ready', src: mediaSrc },
+        ...(staysOut ? { media: current.media.status === 'error' ? EMPTY_PARTY_MEDIA : current.media } : {
+          party: session,
+          joined: true,
+          media: { ...EMPTY_PARTY_MEDIA, status: 'ready', src: mediaSrc },
+        }),
       }));
-      if (!voiceChannel || !me) return;
-      const channelId = `vc-${partyId}`;
+      if (!staysOut) {
+        const previous = partySnapshotRef.current.joined ? partySnapshotRef.current.party?.partyId ?? null : null;
+        if (previous && previous !== partyId) restorePartyVoiceRef.current(previous);
+        rememberPartyJoinSeatRef.current(partyId);
+      }
+      if (!voiceChannel || !me || !createdId) return;
       const channelName = (name || source.title).replace(/\s+/g, ' ').trim().slice(0, 32) || 'Watch party';
-      setVoiceChannels((current) => [...current, { id: channelId, name: channelName, kind: 'party', partyId, ownerId: me }]);
-      setPeers((current) => current.map((peer) => (peer.id === me ? { ...peer, voiceChannelId: channelId } : peer)));
+      setVoiceChannels((current) => [...current, { id: createdId, name: channelName, kind: 'party', partyId, ownerId: me }]);
+      if (staysOut) return;
+      setPeers((current) => current.map((peer) => (peer.id === me ? { ...peer, voiceChannelId: createdId } : peer)));
     };
     const failMockParty = (error: string) => {
       setPartySnapshot((current) => ({
@@ -477,6 +519,22 @@ export default function App() {
       }
       if (isYouTubeUrl(parsed.toString())) {
         failMockParty('Cole o link de um vídeo do YouTube. Playlists ainda não são suportadas.');
+        return;
+      }
+      const vimeo = vimeoPartySource(parsed.toString(), title);
+      if (vimeo) {
+        void (async () => {
+          const meta = titleNeedsVimeoLookup(vimeo.title) || !options?.poster?.trim()
+            ? await loadVimeoMeta(vimeo.videoId, vimeo.hash)
+            : null;
+          const titled = meta && titleNeedsVimeoLookup(vimeo.title) ? { ...vimeo, title: meta.title } : vimeo;
+          const nextOptions = meta?.poster && !options?.poster?.trim() ? { ...options, poster: meta.poster } : options;
+          beginMockParty(titled, nextOptions);
+        })();
+        return;
+      }
+      if (isVimeoUrl(parsed.toString())) {
+        failMockParty(VIMEO_LINK_ERROR);
         return;
       }
       const fallback = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() ?? '') || parsed.hostname;
@@ -517,10 +575,12 @@ export default function App() {
     },
     startPlayback: (source, title, options) => {
       if (isMockMode()) {
+        const fromUrl = source.url ? youtubePartySource(source.url, title) : null;
         const videoId = source.ytId && /^[A-Za-z0-9_-]{11}$/.test(source.ytId) ? source.ytId : '';
-        const youtube = videoId
-          ? { kind: 'youtube' as const, title: title.trim().slice(0, 120) || 'YouTube', videoId }
-          : source.url ? youtubePartySource(source.url, title) : null;
+        const youtube = fromUrl
+          ?? (videoId
+            ? { kind: 'youtube' as const, title: title.trim().slice(0, 120) || 'YouTube', videoId }
+            : null);
         if (youtube) {
           void (async () => {
             const resolved = titleNeedsYouTubeLookup(youtube.title, youtube.videoId)
@@ -537,28 +597,47 @@ export default function App() {
       partyRef.current?.startPlayback(source, title, options);
     },
     join: (partyId) => {
+      stayOutPartyIdRef.current = null;
+      stayOutReturnSentRef.current = null;
+      stayOutDropHistoryRef.current = false;
       if (isMockMode()) {
+        const previous = partySnapshotRef.current.joined ? partySnapshotRef.current.party?.partyId ?? null : null;
+        if (previous && previous !== partyId) restorePartyVoiceRef.current(previous);
+        rememberPartyJoinSeatRef.current(partyId);
+        const me = mockSelfRef.current.id;
+        const channel = voiceChannelsRef.current.find((item) => item.kind === 'party' && item.partyId === partyId);
         setPartySnapshot((current) => {
           const session = current.parties.find((item) => item.partyId === partyId);
           if (!session) return current;
-          const me = mockSelfRef.current.id;
-          const participants = session.participants.includes(me)
+          const participants = !me || session.participants.includes(me)
             ? session.participants
             : [...session.participants, me];
           const next = { ...session, participants };
+          const direct = next.source.kind === 'url' || next.source.kind === 'stream'
+            ? next.source.url
+            : next.source.kind === 'youtube' || next.source.kind === 'vimeo'
+              ? null
+              : undefined;
           return {
             ...current,
             parties: current.parties.map((item) => (item.partyId === partyId ? next : item)),
             party: next,
             joined: true,
+            media: direct === undefined
+              ? current.media
+              : { ...EMPTY_PARTY_MEDIA, status: 'ready', src: direct },
           };
         });
+        if (channel && me) {
+          setPeers((current) => current.map((peer) => (peer.id === me ? { ...peer, voiceChannelId: channel.id } : peer)));
+        }
         return;
       }
       partyRef.current?.join(partyId);
     },
     leave: () => {
       if (isMockMode()) {
+        restorePartyVoiceRef.current(partySnapshotRef.current.party?.partyId ?? null);
         setPartySnapshot((current) => ({
           ...current,
           party: null,
@@ -634,6 +713,45 @@ export default function App() {
     queueEnded: (expectedSeq, position) => partyRef.current?.queueEnded(expectedSeq, position),
     clearQueueError: () => partyRef.current?.clearQueueError(),
     invite: (target) => partyRef.current?.invite(target),
+    setAdmins: (admins) => {
+      if (isMockMode()) {
+        setPartySnapshot((current) => {
+          const session = current.party;
+          if (!session || session.createdById !== mockSelfRef.current.id) return current;
+          const next = { ...session, admins };
+          return {
+            ...current,
+            party: next,
+            parties: current.parties.map((item) => (item.partyId === next.partyId ? next : item)),
+          };
+        });
+        return;
+      }
+      partyRef.current?.setAdmins(admins);
+    },
+    setAccess: (patch) => {
+      if (isMockMode()) {
+        setPartySnapshot((current) => {
+          const session = current.party;
+          if (!session) return current;
+          const me = mockSelfRef.current.id;
+          const staff = session.createdById === me || session.admins?.some((admin) => admin.peerId === me);
+          if (!staff) return current;
+          const next = {
+            ...session,
+            ...(typeof patch.viewersCanPlay === 'boolean' ? { viewersCanPlay: patch.viewersCanPlay } : {}),
+            ...(typeof patch.viewersCanQueue === 'boolean' ? { viewersCanQueue: patch.viewersCanQueue } : {}),
+          };
+          return {
+            ...current,
+            party: next,
+            parties: current.parties.map((item) => (item.partyId === next.partyId ? next : item)),
+          };
+        });
+        return;
+      }
+      partyRef.current?.setAccess(patch);
+    },
     dismissInvite: () => {
       if (isMockMode()) {
         setPartySnapshot((current) => ({ ...current, invite: null }));
@@ -940,6 +1058,22 @@ export default function App() {
 
       case 'peer-updated': {
         const next = { ...msg.peer, avatarUrl: peerAvatarSrc(msg.peer.avatarUrl) };
+        const stayingOut = stayOutPartyIdRef.current;
+        if (next.id === myPeerIdRef.current && stayingOut) {
+          const seat = voiceSeatBeforePartyRef.current;
+          const landed = voiceChannelsRef.current.find((channel) => channel.id === next.voiceChannelId);
+          const pulledIntoEvent = (next.voiceChannelId ?? null) !== seat
+            && (!landed || (landed.kind === 'party' && landed.partyId === stayingOut));
+          if (pulledIntoEvent) {
+            // O canal do evento pode nascer sem a pessoa passar por ele. A tela fica no canal atual.
+            next.voiceChannelId = seat;
+            stayOutDropHistoryRef.current = true;
+            if (stayOutReturnSentRef.current !== stayingOut) {
+              stayOutReturnSentRef.current = stayingOut;
+              signalRef.current?.send({ type: 'voice-channel-join', channelId: seat });
+            }
+          }
+        }
         const previous = peersRef.current.find((peer) => peer.id === next.id);
         if (previous) {
           playVoiceChannelSound(previous.voiceChannelId, next.voiceChannelId, voiceChannelsRef.current);
@@ -1135,6 +1269,7 @@ export default function App() {
           avatarUrl: peerAvatarSrc(msg.avatarUrl),
           imageDataUrl: msg.imageDataUrl,
           attachment: msg.attachment,
+          channelId: msg.channelId,
         };
         // O broadcast não devolve `id`: a mensagem otimista é casada por
         // from + ts + text e substituída pelo eco do servidor. O casamento é
@@ -1150,7 +1285,7 @@ export default function App() {
           const index = findOptimisticIndex(prev, entry);
           if (index === -1) return appendChat(prev, entry);
           const next = [...prev];
-          next[index] = { ...entry, id: next[index].id };
+          next[index] = { ...entry, id: next[index].id, channelId: entry.channelId ?? next[index].channelId };
           return next;
         });
         // Mensagem chegando com o painel fechado conta como não lida
@@ -1175,10 +1310,16 @@ export default function App() {
 
       case 'chat-history': {
         // Histórico do canal de voz atual. Fora de um canal a lista vem vazia.
-        setChatMessages(msg.messages.slice(-CHAT_HISTORY_MAX).map((message) => ({
+        // Sem "Iniciar agora", o servidor antigo manda o histórico do canal novo antes de devolver a pessoa.
+        if (stayOutDropHistoryRef.current) {
+          stayOutDropHistoryRef.current = false;
+          break;
+        }
+        const incoming = msg.messages.slice(-CHAT_HISTORY_MAX).map((message) => ({
           ...message,
           avatarUrl: peerAvatarSrc(message.avatarUrl),
-        })));
+        }));
+        setChatMessages((prev) => mergeChatHistory(prev, incoming, msg.channelId));
         break;
       }
 
@@ -1279,7 +1420,11 @@ export default function App() {
       const rtc = new WebRTCManager(signal, handleNewStream, handleStreamEnd);
       void ensureIceServers();
       rtc.startListening();
-      const party = new PartyController(signal, () => myPeerIdRef.current);
+      const party = new PartyController(signal, () => myPeerIdRef.current, {
+        onStayOut: (partyId) => stayOutHookRef.current(partyId),
+        onEnter: (partyId) => rememberPartyJoinSeatRef.current(partyId),
+        onLeave: (partyId) => restorePartyVoiceRef.current(partyId),
+      });
       party.subscribe(() => setPartySnapshot(party.getSnapshot()));
 
       // Listen to signaling messages for room management
@@ -1664,7 +1809,13 @@ export default function App() {
   }, []);
 
   const handleKickFromParty = useCallback((partyId: string, peerId: string, minutes: number) => {
-    signalRef.current?.send({ type: 'party-kick', partyId, peerId, minutes });
+    signalRef.current?.send({
+      type: 'party-kick',
+      partyId,
+      peerId,
+      minutes,
+      ...(minutes < 0 ? { ban: true } : {}),
+    });
   }, []);
 
   useEffect(() => {
@@ -2071,6 +2222,85 @@ export default function App() {
   }, []);
 
   const myVoiceChannelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
+  myVoiceChannelIdRef.current = myVoiceChannelId;
+  rememberPartyJoinSeatRef.current = (partyId) => {
+    const seats = seatBeforePartyJoinRef.current;
+    if (seats.has(partyId)) return;
+    const carry = carrySeatRef.current;
+    const channelId = carry ? carry.channelId : myVoiceChannelIdRef.current;
+    if (carry) carrySeatRef.current = null;
+    seats.set(partyId, channelId);
+  };
+  restorePartyVoiceRef.current = (partyId) => {
+    if (!partyId) return;
+    const seats = seatBeforePartyJoinRef.current;
+    if (!seats.has(partyId)) return;
+    const seatBeforeJoin = seats.get(partyId) ?? null;
+    seats.delete(partyId);
+    const currentId = myVoiceChannelIdRef.current;
+    const current = voiceChannelsRef.current.find((channel) => channel.id === currentId) ?? null;
+    const eventChannel = voiceChannelsRef.current.find((channel) => channel.kind === 'party' && channel.partyId === partyId) ?? null;
+    const decision = voiceSeatAfterSessionLeave({
+      sessionId: partyId,
+      current: current
+        ? { id: current.id, kind: current.kind, partyId: current.partyId ?? null }
+        : null,
+      seatBeforeJoin,
+      eventChannelId: eventChannel?.id ?? null,
+    });
+    if (decision.action === 'stay') return;
+    const requested = decision.channelId;
+    const target = requested
+      ? voiceChannelsRef.current.find((channel) => channel.id === requested) ?? null
+      : null;
+    const destination = target && target.kind !== 'away' ? target.id : null;
+    const ticket = { channelId: destination };
+    carrySeatRef.current = ticket;
+    queueMicrotask(() => {
+      if (carrySeatRef.current === ticket) carrySeatRef.current = null;
+    });
+    // Manda mesmo se o assento local já for esse: o puxão da sessão pode estar na frente na fila.
+    if (destination) {
+      handleJoinVoiceChannel(destination);
+      return;
+    }
+    const away = voiceChannelsRef.current.find((channel) => channel.kind === 'away');
+    if (away) {
+      handleJoinVoiceChannel(away.id);
+      return;
+    }
+    if (!isMockMode()) signalRef.current?.send({ type: 'voice-away' });
+  };
+  stayOutHookRef.current = (partyId) => {
+    // O aviso da sessão chega antes da troca de canal: este ainda é o lugar de onde a pessoa saiu.
+    voiceSeatBeforePartyRef.current = myVoiceChannelIdRef.current;
+    stayOutPartyIdRef.current = partyId;
+    window.setTimeout(() => {
+      if (stayOutPartyIdRef.current === partyId) {
+        stayOutPartyIdRef.current = null;
+        stayOutReturnSentRef.current = null;
+        stayOutDropHistoryRef.current = false;
+      }
+    }, 2500);
+  };
+  useEffect(() => {
+    const partyId = stayOutPartyIdRef.current;
+    if (!partyId || isMockMode()) return;
+    const channel = voiceChannels.find((item) => item.kind === 'party' && item.partyId === partyId);
+    if (!channel || myVoiceChannelId !== channel.id) return;
+    const back = voiceSeatBeforePartyRef.current;
+    stayOutPartyIdRef.current = null;
+    if (back === channel.id) return;
+    signalRef.current?.send({ type: 'voice-channel-join', channelId: back });
+  }, [voiceChannels, myVoiceChannelId]);
+  const joinedPartyId = partySnapshot.joined ? partySnapshot.party?.partyId ?? null : null;
+  const prevJoinedPartyIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = prevJoinedPartyIdRef.current;
+    prevJoinedPartyIdRef.current = joinedPartyId;
+    // Expulsão e "encerrar" não passam pelo leave: esquece o assento guardado para a próxima entrada.
+    if (previous && !joinedPartyId) seatBeforePartyJoinRef.current.delete(previous);
+  }, [joinedPartyId]);
   const prevVoiceChannelRef = useRef<string | null | undefined>(undefined);
   // A troca de canal roda fora do ciclo do handleStopSharing (callback memoizado): sempre a versão atual.
   const stopSharingRef = useRef<() => Promise<void>>(async () => {});
@@ -2118,11 +2348,17 @@ export default function App() {
     signalRef.current?.send({ type: 'voice-channel-rename', channelId, name: clean });
   }, []);
 
+  const handleSyncChat = useCallback((channelId: string) => {
+    if (!channelId || isMockMode()) return;
+    signalRef.current?.send({ type: 'chat-sync', channelId });
+  }, []);
+
   const handleSendChat = useCallback(
-    (payload: ChatOutgoing) => {
+    (payload: ChatOutgoing, channelId?: string | null) => {
       const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
-      if (!me?.voiceChannelId) return;
-      const signalPayload = buildChatSignalPayload(payload, myClientIdRef.current);
+      const target = (typeof channelId === 'string' && channelId) || me?.voiceChannelId || null;
+      if (!target) return;
+      const signalPayload = buildChatSignalPayload(payload, myClientIdRef.current, target);
       if (!signalPayload) return;
 
       if (payload.kind === 'file') {
@@ -2138,14 +2374,15 @@ export default function App() {
         ts: Date.now(),
         clientId: myClientIdRef.current,
         pending: true,
+        channelId: target,
         ...(payload.kind === 'image' ? { imageDataUrl: payload.imageDataUrl } : {}),
         ...(payload.kind === 'file' ? { attachment: payload.attachment } : {}),
       };
       setChatMessages((prev) => appendChat(prev, entry));
-      if (signalRef.current) {
-        signalRef.current.send(signalPayload);
-      } else if (isMockMode()) {
+      if (isMockMode()) {
         simulateMockChatEcho(entry, (echo) => handleSignalMessage(echo));
+      } else if (signalRef.current) {
+        signalRef.current.send(signalPayload);
       }
       scheduleChatPending(entry.id);
     },
@@ -2217,6 +2454,7 @@ export default function App() {
         ts: Date.now(),
         clientId: myClientIdRef.current,
         pending: true,
+        ...(message.channelId ? { channelId: message.channelId } : {}),
         ...(message.imageDataUrl ? { imageDataUrl: message.imageDataUrl } : {}),
         ...(message.attachment ? { attachment: message.attachment } : {}),
       };
@@ -2224,11 +2462,11 @@ export default function App() {
         const without = prev.filter((m) => m.id !== message.id);
         return appendChat(without, entry);
       });
-      const signalPayload = buildChatSignalPayload(payload, myClientIdRef.current);
-      if (signalRef.current && signalPayload) {
-        signalRef.current.send(signalPayload);
-      } else if (isMockMode()) {
+      const signalPayload = buildChatSignalPayload(payload, myClientIdRef.current, message.channelId);
+      if (isMockMode()) {
         simulateMockChatEcho(entry, (echo) => handleSignalMessage(echo));
+      } else if (signalRef.current && signalPayload) {
+        signalRef.current.send(signalPayload);
       }
       scheduleChatPending(entry.id);
     },
@@ -3134,6 +3372,7 @@ export default function App() {
           chatMessages={chatMessages}
           myClientId={myClientId}
           onSendChat={handleSendChat}
+          onSyncChat={handleSyncChat}
           onRetryChat={handleRetryChat}
           onDownloadChatFile={handleDownloadChatFile}
           chatUnread={chatUnread}

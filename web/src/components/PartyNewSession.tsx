@@ -1,15 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CONTINUE_WATCHING_EVENT, loadContinueWatching, type ContinueWatchingEntry } from '../lib/party/continueWatching';
 import { formatWarning } from '../lib/party/partyFormats';
+import { isPlayablePartyLink, PLAYABLE_LINK_ERROR } from '../lib/party/playableLink';
 import type { PartyStartOptions } from '../lib/party/partyTypes';
 import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin, type PartyCatalogQuery, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
 import { isSeriesType } from '../lib/party/titleShape';
 import { posterThumb } from '../lib/party/posterThumb';
 import { isTrendingMoviesName, isTrendingSeriesName, trendingHero, withoutHeroItems } from '../lib/party/trendingHero';
-import { useEnterAnimation, type EnterDirection } from '../lib/motion';
+import { MotionConfig } from 'motion/react';
+import ScreenTransition, { useScreenDirection } from './ScreenTransition';
 import PartyHeader from './PartyHeader';
 import ScrollRail from './ui/ScrollRail';
 import Button from './ui/Button';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
 
@@ -109,16 +112,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   const [url, setUrl] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const catalogScroll = useRef<HTMLDivElement>(null);
-  const screenRoot = useRef<HTMLDivElement>(null);
-  const lastDepth = useRef<number | null>(null);
-  const wasSuspended = useRef(suspended);
-  useEnterAnimation(screenRoot, [screen, suspended], !suspended, (): EnterDirection => {
-    const depth = SCREEN_DEPTH[screen];
-    const back = (wasSuspended.current && !suspended) || (lastDepth.current !== null && depth < lastDepth.current);
-    lastDepth.current = depth;
-    wasSuspended.current = suspended;
-    return back ? 'back' : 'forward';
-  });
+  const direction = useScreenDirection(SCREEN_DEPTH[screen]);
   const savedScroll = useRef(0);
   const movieCatalogs = catalogs.filter((catalog) => catalog.kind === 'movie');
   const seriesCatalogs = catalogs.filter((catalog) => catalog.kind === 'series');
@@ -237,12 +231,14 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
     setReloadToken((value) => value + 1);
   }
 
-  const urlValid = /^https?:\/\/\S+/i.test(url.trim());
+  const trimmedUrl = url.trim();
+  const playable = isPlayablePartyLink(trimmedUrl);
+  const linkError = trimmedUrl && !playable ? PLAYABLE_LINK_ERROR : null;
   const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && links.length > 0);
 
   function addLink() {
-    if (!urlValid) return;
-    const next = url.trim();
+    if (!playable) return;
+    const next = trimmedUrl;
     setLinks((prev) => (prev.includes(next) ? prev : [...prev, next]));
     setUrl('');
   }
@@ -261,9 +257,10 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
     if (!ready) return;
     if (choice === 'file' && picked) onPickFile(picked);
     else if (choice === 'link') {
-      if (links.length === 0) return;
-      if (onPickUrls) onPickUrls(links);
-      else if (links[0]) onPickUrl(links[0]);
+      const next = links.filter((link) => isPlayablePartyLink(link));
+      if (next.length === 0) return;
+      if (onPickUrls) onPickUrls(next);
+      else if (next[0]) onPickUrl(next[0]);
     }
   }
 
@@ -273,7 +270,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   }
 
   useLayoutEffect(() => {
-    if (suspended) return undefined;
+    if (suspended || screen !== 'catalog') return undefined;
     const node = catalogScroll.current;
     if (!node) return undefined;
     const top = savedScroll.current;
@@ -282,7 +279,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
       if (catalogScroll.current) catalogScroll.current.scrollTop = top;
     });
     return () => cancelAnimationFrame(frame);
-  }, [suspended]);
+  }, [suspended, screen]);
 
   const warning = picked ? formatWarning(picked.name) : null;
   const trendingMovies = catalogs.find((catalog) => catalog.kind === 'movie' && isTrendingMoviesName(catalog.name)) ?? null;
@@ -305,8 +302,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   }
 
   return (
-    <div ref={screenRoot} className="relative flex h-full w-full flex-col overflow-hidden">
-      <div className="relative z-10 px-6 pb-3 pt-8 md:px-10">
+    <ScreenTransition screenKey={screen} direction={direction}>
+    <div className="relative flex h-full w-full flex-col overflow-hidden">
+      <div className="relative z-10 px-6 pb-3 md:px-10">
         <PartyHeader
           backTo={screen === 'category' ? (bothKinds ? 'Filmes e séries' : 'Filmes') : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}
           trail={screen === 'category'
@@ -373,7 +371,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                   setFeaturedIndex(0);
                   catalogScroll.current?.scrollTo({ top: 0 });
                 }}
-                className={`rounded-full px-4 py-1.5 text-label font-semibold transition-colors duration-quick ${browse === kind ? 'bg-on-surface text-surface' : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'}`}
+                className={`rounded-full px-4 py-2 text-label font-semibold transition-colors duration-quick ${browse === kind ? 'bg-on-surface text-surface' : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'}`}
               >
                 {label}
               </button>
@@ -383,6 +381,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                 ? [{ label: 'Filmes', items: movieCatalogs }, { label: 'Séries', items: seriesCatalogs }, { label: 'Outros', items: otherCatalogs }]
                 : [{ label: browse === 'series' ? 'Séries' : 'Filmes', items: browseCatalogs }]}
               onPick={(catalog) => {
+                savedScroll.current = catalogScroll.current?.scrollTop ?? 0;
                 setCategoryKey(catalog.key);
                 setScreen('category');
               }}
@@ -395,9 +394,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
       <div ref={catalogScroll} data-catalog-scroll className="flex h-full flex-col overflow-auto px-6 pb-6 md:px-10">
 
       {screen !== 'home' && error && (
-        <p role="alert" className="mt-3 rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
-          {error}
-        </p>
+        <FeedbackBanner tone="error" message={error} className="mt-3" />
       )}
 
       {screen === 'home' && (
@@ -445,33 +442,36 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                   <p className="mt-1 text-caption text-subtle">
                     O arquivo fica no seu computador e é repartido entre quem entrar, então o seu upload não cresce com o tamanho da sala.
                   </p>
-                  {warning && (
-                    <p role="status" className="mt-2 rounded-lg border border-amber-400/40 bg-amber-950/60 px-3 py-2 text-label text-amber-100">
-                      {warning}
-                    </p>
-                  )}
+                  {warning && <FeedbackBanner tone="warning" message={warning} className="mt-2" />}
                 </div>
                 <IconButton icon="edit" label="Trocar arquivo" size="sm" onClick={() => inputRef.current?.click()} />
                 <IconButton icon="close" label="Remover arquivo" size="sm" onClick={() => { setPicked(null); setChoice(null); }} />
               </div>
             )}
             {choice === 'link' && (
-              <div className="flex animate-fade-in gap-2">
-                <input
-                  autoFocus
-                  value={url}
-                  onChange={(event) => setUrl(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && urlValid) {
-                      event.preventDefault();
-                      addLink();
-                    }
-                  }}
-                  placeholder={queueMode ? 'https://youtu.be/… ou link direto de vídeo' : 'https://…/filme.mp4 (link direto de MP4 ou WebM)'}
-                  aria-label="Link direto do vídeo"
-                  className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle"
-                />
-                <Button variant="secondary" icon="add" disabled={!urlValid} onClick={addLink} className="!h-10 !rounded-xl">Adicionar</Button>
+              <div className="flex animate-fade-in flex-col gap-2">
+                <div className="flex gap-2">
+                  <input
+                    autoFocus
+                    value={url}
+                    onChange={(event) => setUrl(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && playable) {
+                        event.preventDefault();
+                        addLink();
+                      }
+                    }}
+                    placeholder={queueMode ? 'https://youtu.be/…, vimeo.com/… ou link direto' : 'https://…/filme.mp4, YouTube ou Vimeo'}
+                    aria-label="Link direto do vídeo"
+                    aria-invalid={linkError ? true : undefined}
+                    aria-describedby={linkError ? 'party-link-error' : undefined}
+                    className={`h-10 min-w-0 flex-1 rounded-xl border bg-surface-container px-4 text-body text-on-surface placeholder:text-subtle ${linkError ? 'border-red-400/60' : 'border-line'}`}
+                  />
+                  <Button variant="secondary" icon="add" disabled={!playable} onClick={addLink} className="!h-10 !rounded-xl">Adicionar</Button>
+                </div>
+                {linkError && (
+                  <FeedbackBanner id="party-link-error" tone="error" message={linkError} />
+                )}
               </div>
             )}
             {choice === 'link' && links.length > 0 && (
@@ -479,7 +479,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                 <p className="px-1 pb-2 text-label font-semibold text-on-surface">
                   Ordem da sessão <span className="font-normal text-subtle">{queueMode ? '· entram na fila da sala, nesta ordem' : '· o primeiro abre a sessão, os outros entram na fila da sala'}</span>
                 </p>
-                <ol className="flex flex-col gap-1.5">
+                <ol className="flex flex-col gap-2">
                   {links.map((link, index) => (
                     <li key={link} className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2">
                       <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-caption font-bold ${index === 0 && !queueMode ? 'bg-primary-container text-on-primary' : 'bg-surface-container-highest text-on-surface-variant'}`}>{index + 1}</span>
@@ -504,13 +504,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                 </ol>
               </div>
             )}
-            {error && (
-              <p role="alert" className="rounded-lg border border-red-400/40 bg-red-950/50 px-3 py-2 text-label text-red-200">
-                {error}
-              </p>
-            )}
+            {error && <FeedbackBanner tone="error" message={error} />}
             <div className="flex items-center justify-end gap-3">
-              {!ready && <span className="text-label text-subtle">{choice === 'link' ? (urlValid ? 'Adicione o link para continuar' : 'Cole o link para continuar') : choice === 'file' ? 'Escolha o arquivo para continuar' : 'Escolha de onde vem o vídeo'}</span>}
+              {!ready && !(choice === 'link' && linkError) && <span className="text-label text-subtle">{choice === 'link' ? (playable ? 'Adicione o link para continuar' : 'Cole o link para continuar') : choice === 'file' ? 'Escolha o arquivo para continuar' : 'Escolha de onde vem o vídeo'}</span>}
               <Button type="submit" variant="primary" size="lg" icon={queueMode ? 'add' : 'check'} disabled={!ready}>{queueMode ? 'Adicionar à fila' : 'Confirmar'}</Button>
             </div>
           </form>
@@ -554,7 +550,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
           index={Math.min(featuredIndex, featuredPicks.length - 1)}
           onPick={(index) => setFeaturedIndex(index)}
           onOpen={() => openCatalogItem(featured.catalog.plugin, featured.item)}
-          scrollRef={catalogScroll}
         />
       )}
       {screen === 'catalog' && !searching && !featured && catalogBoot && (trendingMovies || trendingSeries) && (
@@ -587,6 +582,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                 type="button"
                 aria-label={`Abrir ${catalog.name}`}
                 onClick={() => {
+                  savedScroll.current = catalogScroll.current?.scrollTop ?? 0;
                   setCategoryKey(catalog.key);
                   setScreen('category');
                 }}
@@ -595,7 +591,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                 <Icon name="chevron_right" size={18} />
               </button>}
             </div>
-            {row?.error && <p role="alert" className="mt-2 text-label text-red-200">{row.error}</p>}
+            {row?.error && <FeedbackBanner tone="error" message={row.error} className="mt-2" />}
             {row && !row.loading && !row.error && row.items.length === 0 && (
               <p className="mt-3 text-label text-on-surface-variant">Nada encontrado.</p>
             )}
@@ -615,6 +611,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
       {catalogBoot && screen === 'catalog' && <span role="status" className="sr-only">Carregando filmes…</span>}
       </div>
     </div>
+    </ScreenTransition>
   );
 }
 
@@ -688,31 +685,30 @@ function PosterSkeletons({ count, className = '' }: { count: number; className?:
         <li key={`skeleton-${index}`} aria-hidden className={className}>
           <div className="aspect-[2/3] w-full animate-pulse rounded-xl bg-surface-container-high" style={{ animationDelay: `${index * 80}ms` }} />
           <div className="mt-2 h-3.5 w-4/5 animate-pulse rounded bg-surface-container-high" />
-          <div className="mt-1.5 h-3 w-1/3 animate-pulse rounded bg-surface-container-high" />
+          <div className="mt-2 h-3 w-1/3 animate-pulse rounded bg-surface-container-high" />
         </li>
       ))}
     </>
   );
 }
 
-const HERO_SLIDE_MS = 8000;
+const HERO_SLIDE_MS = 5000;
 
 /**
  * Destaques em carrossel: os fundos trocam num fade longo com zoom e deslize (Ken Burns), o texto
  * do slide que sai sobe e some enquanto o do próximo entra em cascata (logo, linha, sinopse, botão)
- * e a barra do ponto ativo mostra o tempo até o próximo. Mouse ou foco em cima pausam a troca.
- * Rolar a lista dá parallax: o fundo anda mais devagar que a página e o texto sobe e apaga.
+ * e a barra do ponto ativo mostra o tempo até o próximo. Ponteiro ou foco em "Ver detalhes" pausam a troca.
  */
-function FeaturedCarousel({ items, index, onPick, onOpen, scrollRef }: {
+function FeaturedCarousel({ items, index, onPick, onOpen }: {
   items: PluginItem[];
   index: number;
   onPick: (index: number) => void;
   onOpen: () => void;
-  /** Lista que rola, para o parallax. */
-  scrollRef?: React.RefObject<HTMLElement | null>;
 }) {
   const [paused, setPaused] = useState(false);
-  const heroRef = useRef<HTMLElement>(null);
+  const pausedRef = useRef(false);
+  const hold = useRef({ hover: false, focus: false });
+  const detailsRef = useRef<HTMLButtonElement>(null);
   // O slide que está saindo continua o movimento durante o fade; sem isso ele "pula" de volta.
   const shownIndex = useRef(index);
   const leavingIndex = useRef<number | null>(null);
@@ -721,79 +717,81 @@ function FeaturedCarousel({ items, index, onPick, onOpen, scrollRef }: {
     shownIndex.current = index;
   }
 
-  // Parallax: a posição da rolagem vira uma variável CSS no próprio elemento (sem render do React).
-  useEffect(() => {
-    const scroller = scrollRef?.current;
-    const hero = heroRef.current;
-    if (!scroller || !hero) return undefined;
-    let frame = 0;
-    const apply = () => {
-      frame = 0;
-      hero.style.setProperty('--hero-scroll', String(Math.min(Math.max(scroller.scrollTop, 0), hero.offsetHeight)));
-    };
-    const onScroll = () => {
-      if (!frame) frame = window.requestAnimationFrame(apply);
-    };
-    apply();
-    scroller.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      scroller.removeEventListener('scroll', onScroll);
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, [scrollRef]);
+  const setDetailsHold = (source: 'hover' | 'focus', active: boolean) => {
+    hold.current[source] = active;
+    const next = hold.current.hover || hold.current.focus;
+    pausedRef.current = next;
+    setPaused(next);
+  };
 
   const item = items[index];
+  // Troca de slide desmonta o botão. Relê hover e foco no botão novo para o timer não ficar preso.
+  useEffect(() => {
+    const button = detailsRef.current;
+    const hover = Boolean(button?.matches(':hover'));
+    const focus = Boolean(button && document.activeElement === button);
+    hold.current.hover = hover;
+    hold.current.focus = focus;
+    const next = hover || focus;
+    pausedRef.current = next;
+    setPaused((current) => (current === next ? current : next));
+  }, [index, item?.id]);
+
   const count = items.length;
   if (!item) return null;
   const leaving = leavingIndex.current !== null && leavingIndex.current !== index ? items[leavingIndex.current] : undefined;
   const go = (delta: number) => onPick((index + delta + count) % count);
   return (
+    <MotionConfig reducedMotion="never">
     <section
-      ref={heroRef}
       aria-roledescription="carrossel"
       aria-label="Destaques"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
-      onBlurCapture={() => setPaused(false)}
       className="group/hero relative -mx-6 mt-4 shrink-0 animate-fade-in overflow-hidden md:-mx-10"
     >
       <div className="relative aspect-video max-h-[72vh] min-h-72 w-full bg-surface-container">
-        {/* Mais alto que o destaque para cima: o parallax desce o fundo sem abrir uma faixa vazia. */}
-        <div className="hero-parallax-back absolute inset-x-0 -top-[30%] bottom-0">
+        <div className="absolute inset-x-0 -top-[30%] bottom-0 overflow-hidden">
           {items.map((entry, slide) => {
             const image = entry.background || entry.poster;
             if (!image) return null;
             const active = slide === index;
             const moving = active || slide === leavingIndex.current;
+            const drift = slide % 2 ? 'hero-drift-left' : 'hero-drift-right';
             return (
-              <img
+              <div
                 key={entry.id}
-                src={image}
-                alt=""
                 aria-hidden
-                decoding="async"
-                referrerPolicy="no-referrer"
-                className={`hero-anim absolute inset-0 h-full w-full object-cover object-[center_30%] transition-opacity duration-[1200ms] ease-in-out will-change-transform ${active ? 'opacity-100' : 'opacity-0'}`}
-                style={moving ? { animation: `${slide % 2 ? 'hero-drift-left' : 'hero-drift-right'} ${HERO_SLIDE_MS + 2000}ms linear both` } : undefined}
-              />
+                className={`absolute inset-0 transition-opacity duration-[1200ms] ease-in-out ${active ? 'opacity-100' : 'opacity-0'}`}
+              >
+                <div
+                  className="hero-anim absolute inset-0 will-change-transform"
+                  style={moving ? { animation: `${drift} ${HERO_SLIDE_MS}ms linear both` } : undefined}
+                >
+                  <img
+                    src={image}
+                    alt=""
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 h-full w-full object-cover object-[center_30%]"
+                  />
+                </div>
+              </div>
             );
           })}
         </div>
         <div className="absolute inset-0 bg-gradient-to-r from-black via-black/55 to-black/10" />
         <div className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-background via-background/40 to-transparent" />
-        <div className="hero-parallax-front absolute inset-0">
+        <div className="absolute inset-0">
           {leaving && (
             <div key={`out-${leaving.id}`} aria-hidden className="hero-anim hero-text-out pointer-events-none absolute inset-0 flex flex-col justify-end p-6 md:justify-center md:p-10">
               <HeroText item={leaving} onOpen={onOpen} />
             </div>
           )}
           <div key={item.id} className="absolute inset-0 flex flex-col justify-end p-6 md:justify-center md:p-10">
-            <HeroText item={item} onOpen={onOpen} entering />
+            <HeroText item={item} onOpen={onOpen} entering detailsRef={detailsRef} onDetailsHold={setDetailsHold} />
           </div>
         </div>
         {count > 1 && (
-          <div className="absolute bottom-4 right-6 z-10 flex items-center gap-1.5 md:right-10">
+          <div className="absolute bottom-4 right-6 z-10 flex items-center gap-2 md:right-10">
             {items.map((entry, dot) => (
               <button
                 key={entry.id}
@@ -807,7 +805,10 @@ function FeaturedCarousel({ items, index, onPick, onOpen, scrollRef }: {
                   <span
                     key={`fill-${index}`}
                     aria-hidden
-                    onAnimationEnd={() => go(1)}
+                    onAnimationEnd={(event) => {
+                      if (event.animationName !== 'hero-fill' || pausedRef.current) return;
+                      go(1);
+                    }}
                     className="hero-timer absolute inset-0 origin-left bg-white"
                     style={{ animation: `hero-fill ${HERO_SLIDE_MS}ms linear forwards`, animationPlayState: paused ? 'paused' : 'running' }}
                   />
@@ -818,11 +819,18 @@ function FeaturedCarousel({ items, index, onPick, onOpen, scrollRef }: {
         )}
       </div>
     </section>
+    </MotionConfig>
   );
 }
 
 /** Logo (ou título), linha de ano · tipo · gêneros, sinopse e botão. Ao entrar, cada parte chega em sequência. */
-function HeroText({ item, onOpen, entering = false }: { item: PluginItem; onOpen: () => void; entering?: boolean }) {
+function HeroText({ item, onOpen, entering = false, detailsRef, onDetailsHold }: {
+  item: PluginItem;
+  onOpen: () => void;
+  entering?: boolean;
+  detailsRef?: React.RefObject<HTMLButtonElement>;
+  onDetailsHold?: (source: 'hover' | 'focus', active: boolean) => void;
+}) {
   const step = (delayMs: number, name = 'hero-in'): CSSProperties | undefined =>
     entering ? { animation: `${name} 700ms cubic-bezier(0.16, 1, 0.3, 1) ${delayMs}ms both` } : undefined;
   const enter = entering ? 'hero-anim' : '';
@@ -851,11 +859,16 @@ function HeroText({ item, onOpen, entering = false }: { item: PluginItem; onOpen
       ) : null}
       <div className={`mt-6 ${enter}`} style={step(660)}>
         <Button
+          ref={entering ? detailsRef : undefined}
           variant="primary"
           size="lg"
           icon="info"
           onClick={onOpen}
           tabIndex={entering ? undefined : -1}
+          onMouseEnter={entering ? () => onDetailsHold?.('hover', true) : undefined}
+          onMouseLeave={entering ? () => onDetailsHold?.('hover', false) : undefined}
+          onFocus={entering ? () => onDetailsHold?.('focus', true) : undefined}
+          onBlur={entering ? () => onDetailsHold?.('focus', false) : undefined}
           className="rounded-full px-7 shadow-float"
         >
           Ver detalhes
@@ -900,7 +913,7 @@ function CategoryGrid({ catalog, row, onOpenItem, onMore }: {
 
   return (
     <section className="mt-2">
-      {row?.error && <p role="alert" className="mt-4 text-label text-red-200">{row.error}</p>}
+      {row?.error && <FeedbackBanner tone="error" message={row.error} className="mt-4" />}
       {row && !row.loading && !row.error && row.items.length === 0 && (
         <p className="mt-4 text-label text-on-surface-variant">Nada encontrado.</p>
       )}
@@ -987,7 +1000,7 @@ function SearchToggle({ open, value, placeholder, onOpen, onChange, onClose }: {
     <form
       role="search"
       onSubmit={(event) => event.preventDefault()}
-      className={`flex h-11 items-center gap-2 overflow-hidden rounded-full border border-line bg-surface-container-high pl-3.5 pr-1 transition-[width] duration-300 ease-out ${wide ? 'w-[min(24rem,55vw)]' : 'w-11'}`}
+      className={`flex h-11 items-center gap-2 overflow-hidden rounded-full border border-line bg-surface-container-high pl-3 pr-1 transition-[width] duration-300 ease-out ${wide ? 'w-[min(24rem,55vw)]' : 'w-11'}`}
     >
       <Icon name="search" size={18} className="shrink-0 text-on-surface-variant" />
       <input
@@ -1045,7 +1058,7 @@ function CategoryMenu({ groups, onPick }: { groups: Array<{ label: string; items
         aria-expanded={open}
         aria-haspopup="menu"
         onClick={() => setOpen((value) => !value)}
-        className={`flex items-center gap-1 rounded-full border px-4 py-1.5 text-label font-semibold transition-colors duration-quick ${open ? 'border-on-surface text-on-surface' : 'border-line text-on-surface-variant hover:border-line-strong hover:text-on-surface'}`}
+        className={`flex items-center gap-1 rounded-full border px-4 py-2 text-label font-semibold transition-colors duration-quick ${open ? 'border-on-surface text-on-surface' : 'border-line text-on-surface-variant hover:border-line-strong hover:text-on-surface'}`}
       >
         Categorias
         <Icon name="expand_more" size={16} className={`transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
@@ -1054,7 +1067,7 @@ function CategoryMenu({ groups, onPick }: { groups: Array<{ label: string; items
         <div role="menu" className="absolute left-0 top-full z-30 mt-2 max-h-[60vh] w-[min(40rem,85vw)] animate-pop-in overflow-auto rounded-2xl border border-line bg-surface-container/95 p-4 shadow-modal backdrop-blur-xl">
           {filled.map((group) => (
             <div key={group.label} className="mb-3 last:mb-0">
-              {filled.length > 1 && <p className="mb-1.5 px-2 text-caption font-semibold uppercase tracking-wide text-subtle">{group.label}</p>}
+              {filled.length > 1 && <p className="mb-2 px-2 text-caption font-semibold uppercase tracking-wide text-subtle">{group.label}</p>}
               <div className="grid grid-cols-2 gap-x-2 sm:grid-cols-3">
                 {group.items.map((catalog) => (
                   <button
@@ -1065,7 +1078,7 @@ function CategoryMenu({ groups, onPick }: { groups: Array<{ label: string; items
                       setOpen(false);
                       onPick(catalog);
                     }}
-                    className="truncate rounded-lg px-2 py-1.5 text-left text-label text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
+                    className="truncate rounded-lg px-2 py-2 text-left text-label text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
                     title={catalog.name}
                   >
                     {catalog.name}

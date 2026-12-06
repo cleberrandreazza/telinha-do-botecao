@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { LazyMotion, MotionConfig, domAnimation } from 'motion/react';
 import App from './App';
 import { installExternalLinkOpener } from './lib/externalUrl';
 import { isTauriDesktop } from './lib/utils';
@@ -101,6 +102,11 @@ watchSystemTheme(() => loadThemePreference());
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <LazyMotion features={domAnimation}>
+      {/* O carrossel de destaque continua em CSS (.hero-anim), também com menos movimento. */}
+      <MotionConfig reducedMotion="user">
+        <App />
+      </MotionConfig>
+    </LazyMotion>
   </React.StrictMode>,
 );

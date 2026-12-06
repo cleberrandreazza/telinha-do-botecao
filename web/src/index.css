@@ -216,33 +216,9 @@ body.fullscreen-ui.mouse-inactive *::after {
   cursor: none !important;
 }
 
-/* ═══════════════════════════════════════════
-   Fundo dos controles do player
-   Degradê alto e em vários pontos (sem faixa marcada), para o texto e os
-   ícones ficarem legíveis em cena clara sem escurecer a live inteira.
-   ═══════════════════════════════════════════ */
+/* Sombra só no texto dos controles. O fundo do vídeo fica limpo, sem degradê. */
 .player-scrim {
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.55);
-}
-/* O degradê passa da barra para cima, mas não recebe clique: o vídeo
-   acima dos controles continua clicável. O z-index do container isola a camada. */
-.player-scrim::before {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  bottom: 0;
-  height: calc(100% + 3rem);
-  z-index: -1;
-  pointer-events: none;
-  background: linear-gradient(
-    to top,
-    rgb(0 0 0 / 0.78) 0%,
-    rgb(0 0 0 / 0.62) 20%,
-    rgb(0 0 0 / 0.42) 42%,
-    rgb(0 0 0 / 0.22) 64%,
-    rgb(0 0 0 / 0.08) 84%,
-    rgb(0 0 0 / 0) 100%
-  );
 }
 
 /* ═══════════════════════════════════════════
@@ -257,12 +233,12 @@ body.fullscreen-ui.mouse-inactive *::after {
 /* Fundo de cada slide: aproxima devagar e desliza de lado (Ken Burns). Os slides alternam
    o sentido, para a troca não parecer o mesmo movimento repetido. */
 @keyframes hero-drift-right {
-  from { transform: scale(1.02) translate3d(-2%, 1%, 0); }
-  to { transform: scale(1.24) translate3d(2%, -1.5%, 0); }
+  from { transform: scale(1.01) translate3d(-1%, 0.5%, 0); }
+  to { transform: scale(1.13) translate3d(1%, -0.75%, 0); }
 }
 @keyframes hero-drift-left {
-  from { transform: scale(1.02) translate3d(2%, 1%, 0); }
-  to { transform: scale(1.24) translate3d(-2%, -1.5%, 0); }
+  from { transform: scale(1.01) translate3d(1%, 0.5%, 0); }
+  to { transform: scale(1.13) translate3d(-1%, -0.75%, 0); }
 }
 
 /* Texto do destaque: o do slide novo entra em cascata, o do que sai sobe e apaga. */
@@ -283,14 +259,6 @@ body.fullscreen-ui.mouse-inactive *::after {
   to { opacity: 0; transform: translate3d(0, -14px, 0); }
 }
 .hero-text-out { animation: hero-out 420ms cubic-bezier(0.4, 0, 1, 1) both; }
-
-/* Parallax ao rolar a lista: o fundo desce a 30% da rolagem (anda mais devagar que a página),
-   o texto sobe um pouco e apaga. --hero-scroll vem do script, em px sem unidade. */
-.hero-parallax-back { transform: translate3d(0, calc(var(--hero-scroll, 0) * 0.3px), 0); will-change: transform; }
-.hero-parallax-front {
-  transform: translate3d(0, calc(var(--hero-scroll, 0) * -0.15px), 0);
-  opacity: calc(1 - var(--hero-scroll, 0) / 480);
-}
 
 /* Tempo para aceitar um convite: a barra esvazia. É um prazo, não decoração,
    por isso fica fora do "menos movimento" (senão o convite sumiria na hora). */
@@ -323,6 +291,12 @@ body.fullscreen-ui.mouse-inactive *::after {
   border: none;
   border-radius: 0;
   background: #000;
+}
+
+/* Em tela cheia o cabeçalho da sessão some: o vídeo ocupa a tela. */
+:fullscreen [data-session-player-header],
+:-webkit-full-screen [data-session-player-header] {
+  display: none !important;
 }
 .video-container video {
   width: 100%;
@@ -362,7 +336,8 @@ body.fullscreen-ui.mouse-inactive *::after {
   border-radius: 50%;
   background: rgb(var(--c-primary-container));
   cursor: pointer;
-  border: 2px solid #fff;
+  border: 2px solid rgb(var(--c-surface-container-lowest));
+  box-shadow: 0 0 0 1px rgb(var(--c-outline-variant) / 0.6);
   box-sizing: border-box;
 }
 .volume-slider::-moz-range-track {
@@ -376,15 +351,56 @@ body.fullscreen-ui.mouse-inactive *::after {
   height: 12px;
   border-radius: 50%;
   background: rgb(var(--c-primary-container));
-  border: 2px solid #fff;
+  border: 2px solid rgb(var(--c-surface-container-lowest));
+  box-shadow: 0 0 0 1px rgb(var(--c-outline-variant) / 0.6);
   cursor: pointer;
   box-sizing: border-box;
+}
+
+/* O input nativo só recebe o arraste. A faixa e o botão são desenhados à parte:
+   no WebKit o trilho transparente some, e no Vimeo o botão subia para o vídeo. */
+.player-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+}
+.player-seek:disabled {
+  cursor: default;
+}
+.player-seek::-webkit-slider-runnable-track,
+.player-seek::-moz-range-track {
+  height: 100%;
+  background: transparent;
+  border: none;
+}
+.player-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+}
+.player-seek::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: none;
 }
 
 /* Todo range segue o tema: a cor de destaque vale também para o knob nativo (accent-color) e
    para os sliders com `appearance-none` (faixa desenhada por gradiente inline). */
 input[type='range'] {
   accent-color: rgb(var(--c-primary-container));
+}
+input[type='range']:not(:disabled),
+input[type='range']:not(:disabled)::-webkit-slider-thumb,
+input[type='range']:not(:disabled)::-moz-range-thumb {
+  cursor: pointer;
 }
 input[type='range'].appearance-none::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -485,8 +501,93 @@ html[data-theme='light'] :is(.text-violet-100, .text-violet-300, .text-violet-10
 /* Destaque da sessão: a imagem aproxima devagar e volta. Fica depois do Tailwind para valer. */
 @keyframes slow-zoom {
   from { transform: scale(1); }
-  to { transform: scale(1.14); }
+  to { transform: scale(1.07); }
 }
 .animate-slow-zoom {
   animation: slow-zoom 18s ease-in-out infinite alternate;
+}
+
+/* Player do Vimeo na sessão. Mesmo recorte do YouTube: título, logo e compartilhar
+   saem do quadro. Convidar, Encerrar e Voltar ficam fora destas classes. */
+.party-vimeo-frame {
+  --party-vimeo-crop-top: max(4.5rem, 7%);
+  --party-vimeo-crop-bottom: max(3.5rem, 6%);
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  contain: paint;
+  background: #000;
+  pointer-events: none;
+}
+
+.party-vimeo-frame > iframe,
+iframe.party-vimeo-iframe {
+  position: absolute !important;
+  top: calc(-1 * var(--party-vimeo-crop-top)) !important;
+  right: auto !important;
+  bottom: auto !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: calc(100% + var(--party-vimeo-crop-top) + var(--party-vimeo-crop-bottom)) !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: 0 !important;
+  pointer-events: none !important;
+  z-index: 0 !important;
+}
+
+.party-vimeo-mask {
+  position: absolute;
+  z-index: 12;
+  pointer-events: auto;
+}
+
+.party-vimeo-mask-top {
+  top: 0;
+  left: 5.5rem;
+  right: 22rem;
+  height: 2.75rem;
+  background: linear-gradient(to bottom, #000 0.35rem, rgb(0 0 0 / 0.92) 0.85rem, transparent 2.75rem);
+}
+
+.party-vimeo-mask-brand {
+  right: 0;
+  bottom: 0;
+  width: min(28rem, 58%);
+  height: 4.75rem;
+  background: linear-gradient(to top, #000 0, #000 1.65rem, rgb(0 0 0 / 0.94) 2.6rem, transparent 4.75rem);
+}
+
+.party-videojs-mount,
+.party-videojs-mount .video-js,
+.party-videojs-mount .vjs-tech {
+  width: 100%;
+  height: 100%;
+}
+.party-videojs-mount .video-js {
+  background: transparent;
+}
+.party-videojs-mount .vjs-control-bar,
+.party-videojs-mount .vjs-big-play-button,
+.party-videojs-mount .vjs-loading-spinner,
+.party-videojs-mount .vjs-error-display,
+.party-videojs-mount .vjs-modal-dialog,
+.party-videojs-mount .vjs-text-track-settings,
+.party-videojs-mount .vjs-title-bar,
+.party-videojs-mount .vjs-poster {
+  display: none !important;
+}
+.party-videojs-mount .vjs-text-track-display {
+  pointer-events: none;
+  bottom: 4.5rem;
+}
+
+.party-vimeo-mask-corner {
+  left: 0;
+  bottom: 0;
+  width: 3.25rem;
+  height: 3.25rem;
+  background: linear-gradient(to top, #000 0, #000 1.15rem, transparent 3.25rem);
 }

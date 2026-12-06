@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, m } from 'motion/react';
+import { slideMotion } from './motionSurfaces';
 import type { PeerInfo, StreamPreviewSnapshot, VoiceChannelInfo } from '../lib/types';
 import { HoverHint } from './HoverHint';
 import AvatarFace from './AvatarFace';
 import { viewerCanWatchStream } from '../lib/streamAudience';
 import { youtubeDisplayTitle } from '../lib/party/youtube';
-import { voicePercentToGain } from '../lib/voiceSettings';
-import { volumeSliderTrackStyle } from '../lib/streamVolumeGraph';
+import VolumeSlider from './ui/VolumeSlider';
 
 import Icon from './ui/Icon';
 import KickMenu, { type KickScope, type KickTargets } from './KickMenu';
@@ -37,6 +38,8 @@ interface RoomParticipantsSidebarProps {
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
   watchingPeerIds: string[];
+  /** Palco cheio aberto. Na lista, dá para entrar numa live mesmo com outra já selecionada. */
+  watchStageOpen?: boolean;
   peerStreamMeta?: Record<string, PeerStreamMeta>;
   streamPreviews?: Record<string, StreamPreviewSnapshot>;
   resolveHoverStreamPreview?: (peerId: string) => StreamPreviewSnapshot | null;
@@ -54,6 +57,12 @@ interface RoomParticipantsSidebarProps {
   onRenameVoiceChannel?: (channelId: string, name: string) => void;
   /** Nome mostrado no lugar do ID do YouTube, quando o canal ainda guarda esse fallback. */
   channelTitle?: (channel: VoiceChannelInfo) => string;
+  /** Sessões de watch party visíveis para esta pessoa. */
+  events?: { partyId: string; title: string }[];
+  /** Abre a criação de um evento. */
+  onCreateEvent?: () => void;
+  /** Abre a lista do evento no palco. */
+  onOpenEvent?: (partyId: string) => void;
   onLeaveRoom?: () => void;
 }
 
@@ -167,8 +176,16 @@ function CommsIcons({ peer, showCam }: { peer: PeerInfo; showCam: boolean }) {
   return (
     <span className="flex shrink-0 items-center justify-end gap-1 text-on-surface-variant">
       {showCam && peer.camOn && <Icon name="videocam" size={14} />}
-      {muted && <Icon name="mic_off" size={14} className="text-on-surface" title="Microfone mutado" />}
-      {peer.deafened === true && <Icon name="headset_off" size={14} className="text-on-surface" title="Não está ouvindo" />}
+      {muted && (
+        <HoverHint hint="Microfone mutado">
+          <Icon name="mic_off" size={14} className="text-on-surface" title="Microfone mutado" />
+        </HoverHint>
+      )}
+      {peer.deafened === true && (
+        <HoverHint hint="Não está ouvindo">
+          <Icon name="headset_off" size={14} className="text-on-surface" title="Não está ouvindo" />
+        </HoverHint>
+      )}
     </span>
   );
 }
@@ -338,23 +355,15 @@ function VoiceVolumeSlider({
   onChange?: (peerId: string, percent: number) => void;
 }) {
   if (!onChange) return null;
-  const gain = voicePercentToGain(value);
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex justify-between items-center gap-2">
-        <span className="text-micro font-bold uppercase tracking-wider text-outline">Volume da Voz</span>
-        <span className="text-micro font-label-mono text-on-surface-variant">{value}%</span>
-      </div>
-      <input
-        type="range"
-        min={0}
-        max={200}
-        value={value}
-        onChange={(e) => onChange(peerId, Number(e.target.value))}
-        className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
-        style={{ background: volumeSliderTrackStyle(gain, 2) }}
-      />
-    </div>
+    <VolumeSlider
+      layout="stack"
+      label="Volume da Voz"
+      min={0}
+      max={200}
+      value={value}
+      onChange={(next) => onChange(peerId, next)}
+    />
   );
 }
 
@@ -367,6 +376,8 @@ interface LiveHoverPopoverProps {
   onWatch: (peerId: string) => void;
   onStopWatching: (peerId: string) => void;
   canWatch?: boolean;
+  /** Falso quando o palco já tem lives: acrescentar fica só no botão do cabeçalho. */
+  allowAdd?: boolean;
   voicePercent: number;
   onVoiceVolumeChange?: (peerId: string, percent: number) => void;
   onPointerEnter: () => void;
@@ -383,6 +394,7 @@ function LiveHoverPopover({
   onWatch,
   onStopWatching,
   canWatch = true,
+  allowAdd = true,
   voicePercent,
   onVoiceVolumeChange,
   onPointerEnter,
@@ -435,7 +447,7 @@ function LiveHoverPopover({
           >
             Parar de assistir
           </button>
-        ) : canWatch ? (
+        ) : canWatch && allowAdd ? (
           <button
             type="button"
             onClick={() => onWatch(peer.id)}
@@ -609,6 +621,7 @@ export default function RoomParticipantsSidebar({
   collapsed,
   onCollapsedChange,
   watchingPeerIds,
+  watchStageOpen,
   peerStreamMeta = {},
   streamPreviews = {},
   onWatch,
@@ -624,6 +637,9 @@ export default function RoomParticipantsSidebar({
   onJoinVoiceChannel,
   onRenameVoiceChannel,
   channelTitle,
+  events = [],
+  onCreateEvent,
+  onOpenEvent,
   onLeaveRoom,
   kickTargetsFor,
   onKick,
@@ -633,6 +649,7 @@ export default function RoomParticipantsSidebar({
   const renameCancelRef = useRef(false);
   const watchingSet = useMemo(() => new Set(watchingPeerIds), [watchingPeerIds]);
   const isWatching = useCallback((peerId: string) => watchingSet.has(peerId), [watchingSet]);
+  const stageOpen = watchStageOpen ?? watchingPeerIds.length > 0;
   const [hoverPeerId, setHoverPeerId] = useState<string | null>(null);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const anchorByPeer = useRef<Map<string, HTMLElement>>(new Map());
@@ -851,6 +868,7 @@ export default function RoomParticipantsSidebar({
           onWatch={onWatch}
           onStopWatching={onStopWatching}
           canWatch={viewerCanWatchStream(hoveredPeer, selfPeer.voiceChannelId)}
+          allowAdd={!stageOpen}
           voicePercent={voicePercentFor(hoveredPeer.id)}
           onVoiceVolumeChange={onPeerVoiceVolumeChange}
           onPointerEnter={clearCloseTimer}
@@ -886,10 +904,10 @@ export default function RoomParticipantsSidebar({
         <button
           key={peer.id}
           type="button"
-          disabled={!live || self}
+          disabled={!live || self || (live && !watching && stageOpen)}
           onClick={() => {
             if (watching) onStopWatching(peer.id);
-            else onWatch(peer.id);
+            else if (!stageOpen) onWatch(peer.id);
             close();
           }}
           className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-label text-on-surface enabled:hover:bg-overlay/[0.06] disabled:cursor-default"
@@ -897,7 +915,7 @@ export default function RoomParticipantsSidebar({
           <PersonAvatar peer={peer} size="sm" showStatusDot={live} />
           <span className="min-w-0 flex-1 truncate">{peer.nickname}{self ? ' (você)' : ''}</span>
           {live && (
-            <span className={`shrink-0 rounded px-1.5 text-micro font-bold ${watching ? 'bg-surface-container-highest text-on-surface' : 'bg-red-500 text-white'}`}>
+            <span className={`shrink-0 rounded px-2 text-micro font-bold ${watching ? 'bg-surface-container-highest text-on-surface' : 'bg-red-500 text-white'}`}>
               {watching ? 'ASSISTINDO' : 'AO VIVO'}
             </span>
           )}
@@ -911,9 +929,10 @@ export default function RoomParticipantsSidebar({
         <div key={channel.id} className="mb-1">
           <button
             type="button"
-            disabled={joined}
+            disabled={joined && icon !== 'theaters'}
             onClick={() => {
-              onJoinVoiceChannel?.(channel.id);
+              if (!joined) onJoinVoiceChannel?.(channel.id);
+              if (icon === 'theaters' && channel.partyId) onOpenEvent?.(channel.partyId);
               close();
             }}
             className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label transition-colors duration-quick ${joined ? 'bg-overlay/[0.06] text-on-surface' : 'text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface'}`}
@@ -948,10 +967,32 @@ export default function RoomParticipantsSidebar({
                 ? livePeers.map((peer) => personRow(peer, close))
                 : <p className="px-2 py-2 text-label text-on-surface-variant">Ninguém transmitindo agora.</p>)}
             </RailFlyout>
-            <RailFlyout icon="theaters" label="Watch party" badge={partyList.length}>
-              {(close) => (partyList.length > 0
-                ? partyList.map((channel) => channelBlock(channel, close, 'theaters'))
-                : <p className="px-2 py-2 text-label text-on-surface-variant">Nenhuma sessão com canal aberta.</p>)}
+            <RailFlyout icon="theaters" label="Eventos" badge={partyList.length + events.filter((event) => !partyList.some((channel) => channel.partyId === event.partyId)).length}>
+              {(close) => {
+                const loose = events.filter((event) => !partyList.some((channel) => channel.partyId === event.partyId));
+                if (partyList.length === 0 && loose.length === 0) {
+                  return <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum evento aberto.</p>;
+                }
+                return (
+                  <>
+                    {partyList.map((channel) => channelBlock(channel, close, 'theaters'))}
+                    {loose.map((event) => (
+                      <button
+                        key={event.partyId}
+                        type="button"
+                        onClick={() => {
+                          onOpenEvent?.(event.partyId);
+                          close();
+                        }}
+                        className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface"
+                      >
+                        <Icon name="theaters" size={16} className="shrink-0" />
+                        <span className="min-w-0 flex-1 truncate">{event.title}</span>
+                      </button>
+                    ))}
+                  </>
+                );
+              }}
             </RailFlyout>
           </nav>
         </aside>
@@ -1004,7 +1045,7 @@ export default function RoomParticipantsSidebar({
             </HoverHint>
           </div>
           <div className="flex flex-col gap-0.5">
-              {voiceChannels.filter((channel) => channel.kind !== 'away').map((channel) => {
+              {voiceChannels.filter((channel) => channel.kind === 'voice').map((channel) => {
                 const members = participants.filter((peer) => peer.voiceChannelId === channel.id);
                 const joined = selfPeer.voiceChannelId === channel.id;
                 const renaming = renamingChannelId === channel.id;
@@ -1107,12 +1148,99 @@ export default function RoomParticipantsSidebar({
                   );
                 })}
           </div>
+
+          <div className="mt-3 flex items-center gap-1 px-2 py-1">
+            <span className="min-w-0 flex-1 truncate text-caption font-semibold uppercase tracking-wider text-on-surface-variant">
+              Eventos
+            </span>
+            <HoverHint hint="Criar evento" placement="bottom" align="end">
+              <button
+                type="button"
+                aria-label="Criar evento"
+                onClick={() => onCreateEvent?.()}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface"
+              >
+                <Icon name="add" size={16} />
+              </button>
+            </HoverHint>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {voiceChannels.filter((channel) => channel.kind === 'party').map((channel) => {
+              const members = participants.filter((peer) => peer.voiceChannelId === channel.id);
+              const joined = selfPeer.voiceChannelId === channel.id;
+              const title = channelTitle?.(channel) || youtubeDisplayTitle(channel.name);
+              return (
+                <div key={channel.id} className="flex flex-col">
+                  <button
+                    type="button"
+                    aria-pressed={joined}
+                    onClick={() => {
+                      if (!joined) onJoinVoiceChannel?.(channel.id);
+                      if (channel.partyId) onOpenEvent?.(channel.partyId);
+                    }}
+                    className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label transition-colors duration-quick ease-out ${
+                      joined ? 'bg-overlay/10 text-on-surface' : 'text-on-surface-variant hover:bg-overlay/[0.04]'
+                    }`}
+                  >
+                    <Icon name="theaters" size={15} className="shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">{title}</span>
+                  </button>
+                  {members.length > 0 && (
+                    <ul className="ml-4 flex flex-col">
+                      {members.map((peer) => participantRow(peer))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+            {events.filter((event) => !voiceChannels.some((channel) => channel.kind === 'party' && channel.partyId === event.partyId)).map((event) => (
+              <button
+                key={event.partyId}
+                type="button"
+                onClick={() => onOpenEvent?.(event.partyId)}
+                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label text-on-surface-variant transition-colors duration-quick ease-out hover:bg-overlay/[0.04]"
+              >
+                <Icon name="theaters" size={15} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{event.title}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </aside>
       {hoverPopover}
     </>
   );
 }
+function RailDrawer({
+  label,
+  rect,
+  onEnter,
+  onLeave,
+  children,
+}: {
+  label: string;
+  rect: DOMRect;
+  onEnter: () => void;
+  onLeave: () => void;
+  children: ReactNode;
+}) {
+  return createPortal(
+    <m.div
+      {...slideMotion('left')}
+      role="dialog"
+      aria-label={label}
+      onMouseEnter={onEnter}
+      onMouseLeave={onLeave}
+      style={{ left: rect.right + 10, top: Math.max(8, Math.min(rect.top - 8, window.innerHeight - 380)) }}
+      className="fixed z-[60] max-h-[70vh] w-64 overflow-y-auto rounded-2xl border border-line bg-surface/95 p-2 shadow-float backdrop-blur-xl"
+    >
+      <p className="px-2 pb-1 pt-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">{label}</p>
+      {children}
+    </m.div>,
+    document.body,
+  );
+}
+
 /**
  * Ícone da barra minimizada com contador. Passar o mouse, focar ou clicar abre um painel ao lado,
  * por cima do palco (portal: o container da barra corta o que sai dele).
@@ -1172,20 +1300,19 @@ function RailFlyout({ icon, label, badge, tone = 'neutral', children }: {
           </span>
         )}
       </button>
-      {open && rect && createPortal(
-        <div
-          role="dialog"
-          aria-label={label}
-          onMouseEnter={show}
-          onMouseLeave={hide}
-          style={{ left: rect.right + 10, top: Math.max(8, Math.min(rect.top - 8, window.innerHeight - 380)) }}
-          className="fixed z-[60] max-h-[70vh] w-64 animate-pop-in overflow-y-auto rounded-2xl border border-line bg-surface/95 p-2 shadow-float backdrop-blur-xl"
-        >
-          <p className="px-2 pb-1 pt-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">{label}</p>
-          {children(close)}
-        </div>,
-        document.body,
-      )}
+      <AnimatePresence>
+        {open && rect && (
+          <RailDrawer
+            key={label}
+            label={label}
+            rect={rect}
+            onEnter={show}
+            onLeave={hide}
+          >
+            {children(close)}
+          </RailDrawer>
+        )}
+      </AnimatePresence>
     </>
   );
 }

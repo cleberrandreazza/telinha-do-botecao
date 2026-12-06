@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { giphyConfigured, searchChatGifs, type ChatGifHit } from '../lib/chatGifSearch';
 
 import Icon from './ui/Icon';
+import { FeedbackBanner } from './ui/FeedbackBanner';
 interface ChatGifPickerProps {
   busy: boolean;
   onClose: () => void;
@@ -78,7 +79,7 @@ export default function ChatGifPicker({ busy, onClose, onPickUrl, onPickFile }: 
           Defina <code className="text-micro">VITE_GIPHY_API_KEY</code> para buscar online ou escolha um arquivo <code className="text-micro">.gif</code> local.
         </p>
       ) : null}
-      {error ? <p className="px-3 py-2 text-caption text-error">{error}</p> : null}
+      {error ? <FeedbackBanner tone="error" message={error} className="mx-3 mb-2" /> : null}
       <div className="grid grid-cols-3 auto-rows-[76px] gap-2 max-h-60 overflow-y-auto p-2 min-w-0">
         {loading && hits.length === 0 ? (
           <p className="col-span-3 text-center text-caption text-outline py-4">Buscando…</p>

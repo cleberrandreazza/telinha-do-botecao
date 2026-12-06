@@ -11,11 +11,15 @@ interface PartyHeaderProps {
   children?: ReactNode;
 }
 
-/** Cabeçalho das telas da watch party: voltar redondo, trilha discreta e o título da tela. */
+/**
+ * Cabeçalho das telas da watch party: voltar redondo, trilha discreta e o título da tela.
+ * Fica grudado no topo do scroll. O pai usa px-6 (md:px-10); a margem negativa puxa a faixa
+ * até a borda para o conteúdo não passar pelos lados.
+ */
 export default function PartyHeader({ backTo, onBack, trail = [], title, children }: PartyHeaderProps) {
   return (
-    <header className="flex min-h-11 items-center gap-3">
-      <IconButton icon="arrow_back" label={`Voltar para ${backTo}`} variant="surface" size="lg" onClick={onBack} />
+    <header className="sticky top-0 z-20 -mx-6 flex min-h-11 shrink-0 items-center gap-3 bg-background/95 px-6 pt-8 pb-[20px] backdrop-blur md:-mx-10 md:px-10">
+      <IconButton icon="arrow_back" label={`Voltar para ${backTo}`} showTitle={false} variant="surface" size="lg" onClick={onBack} />
       <div className="min-w-0 flex-1">
         {trail.length > 0 && (
           <nav aria-label="Caminho" className="truncate text-caption text-subtle">

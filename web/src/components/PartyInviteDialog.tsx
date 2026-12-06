@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
+import { m } from 'motion/react';
+import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import type { PartyState } from '../lib/party/partyTypes';
 import { channelInviteCounts, inviteCandidates } from '../lib/party/partyInvite';
 import { partyEventTitle } from '../lib/party/partyPoster';
+import { isPartyStaff } from '../lib/party/partySteer';
 import type { PeerInfo, VoiceChannelInfo } from '../lib/types';
 import AvatarFace from './AvatarFace';
 import Button from './ui/Button';
@@ -31,10 +34,17 @@ export default function PartyInviteDialog({ party, myPeerId, peers, channels, on
   const [channelId, setChannelId] = useState<string | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
 
-  // Quem entra na sessão com a janela aberta sai da lista na hora.
+  // Quem entra na sessão, foi expulso ou não vê o evento sai da lista na hora.
   const candidates = useMemo(
-    () => inviteCandidates(peers, party.participants, myPeerId),
-    [peers, party.participants, myPeerId],
+    () => inviteCandidates(peers, party.participants, myPeerId, {
+      partyId: party.partyId,
+      audience: party.audience,
+      channelId: party.channelId,
+      createdById: party.createdById,
+      kicks: party.kicks,
+      channels,
+    }),
+    [peers, party, myPeerId, channels],
   );
   const counts = useMemo(
     () => channelInviteCounts(channels.map((channel) => channel.id), candidates),
@@ -69,14 +79,26 @@ export default function PartyInviteDialog({ party, myPeerId, peers, channels, on
     });
   };
 
+  if (!isPartyStaff(party, myPeerId)) return null;
+
   return (
-    <div className="absolute inset-0 z-50 flex animate-fade-in items-center justify-center bg-black/70 p-4" onClick={onClose}>
-      <div
+    <m.div
+      className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      variants={modalBackdrop}
+      initial="closed"
+      animate="open"
+      exit="closed"
+      transition={MODAL_TRANSITION}
+      onClick={onClose}
+    >
+      <m.div
         role="dialog"
         aria-modal="true"
         aria-label="Convidar para a sessão"
+        variants={modalPanel}
+        transition={MODAL_TRANSITION}
         onClick={(event) => event.stopPropagation()}
-        className="flex max-h-full w-full max-w-md animate-pop-in flex-col overflow-hidden rounded-3xl border border-line bg-surface shadow-modal"
+        className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl border border-line bg-surface shadow-modal"
       >
         <div className="px-5 pt-5">
           <h2 className="text-title font-semibold text-on-surface">Convidar para a sessão</h2>
@@ -105,13 +127,11 @@ export default function PartyInviteDialog({ party, myPeerId, peers, channels, on
         </div>
 
         <div className="mt-3 min-h-56 flex-1 overflow-auto px-5 pb-2">
-          {candidates.length === 0 ? (
-            <p className="py-8 text-center text-body text-on-surface-variant">Todo mundo da sala já está na sessão.</p>
-          ) : tab === 'channel' ? (
+          {tab === 'channel' ? (
             channels.length === 0 ? (
               <p className="py-8 text-center text-body text-on-surface-variant">A sala ainda não tem canais de voz. Escolha pessoas.</p>
             ) : (
-              <ul className="grid gap-1.5" role="radiogroup" aria-label="Canal de voz">
+              <ul className="grid gap-2" role="radiogroup" aria-label="Canal de voz">
                 {channels.map((channel) => {
                   const count = counts[channel.id] ?? 0;
                   const selected = channelId === channel.id;
@@ -123,7 +143,7 @@ export default function PartyInviteDialog({ party, myPeerId, peers, channels, on
                         aria-checked={selected}
                         disabled={count === 0}
                         onClick={() => setChannelId(channel.id)}
-                        className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors duration-quick disabled:cursor-not-allowed disabled:opacity-45 ${
+                        className={`flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left transition-colors duration-quick disabled:cursor-not-allowed disabled:opacity-45 ${
                           selected ? 'border-primary bg-primary/10' : 'border-line bg-surface-container hover:bg-surface-container-high'
                         }`}
                       >
@@ -136,6 +156,8 @@ export default function PartyInviteDialog({ party, myPeerId, peers, channels, on
                 })}
               </ul>
             )
+          ) : candidates.length === 0 ? (
+            <p className="py-8 text-center text-body text-on-surface-variant">Todo mundo da sala já está na sessão.</p>
           ) : (
             <ul className="grid gap-1" aria-label="Pessoas">
               {candidates.map((peer) => {
@@ -169,7 +191,7 @@ export default function PartyInviteDialog({ party, myPeerId, peers, channels, on
             {total > 0 ? `Enviar convite (${total})` : 'Enviar convite'}
           </Button>
         </div>
-      </div>
-    </div>
+      </m.div>
+    </m.div>
   );
 }

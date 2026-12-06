@@ -3,6 +3,7 @@ import { splitLiveLobby } from '../lib/liveLobby';
 import AvatarFace from './AvatarFace';
 import PartyHeader from './PartyHeader';
 import StreamPreviewStage from './StreamPreviewStage';
+import ThumbLoader, { noteDecodedThumb, useThumbPhase } from './ThumbLoader';
 import Button from './ui/Button';
 
 export interface LobbyLive {
@@ -24,27 +25,40 @@ function viewers(count: number): string {
   return count === 1 ? '1 assistindo' : `${count} assistindo`;
 }
 
+/** Prévia do destaque. Gira até o quadro chegar; se falhar, fica só o fundo do cartão. */
+function LivePreviewCover({ src }: { src: string | undefined }) {
+  const { phase, onLoad, onError } = useThumbPhase(src);
+  return (
+    <>
+      {src && phase !== 'failed' && (
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          ref={(node) => noteDecodedThumb(node, onLoad)}
+          onLoad={onLoad}
+          onError={onError}
+          className={`absolute inset-0 h-full w-full animate-slow-zoom object-cover${phase === 'ready' ? '' : ' invisible'}`}
+        />
+      )}
+      {phase === 'loading' && <ThumbLoader label="Carregando prévia" className="z-10" />}
+    </>
+  );
+}
+
 /** Lives da sala no mesmo padrão da watch party: a mais assistida em destaque e as outras abaixo, sem repetir. */
 export default function LiveLobby({ lives, onWatch, onBack, watchingIds = [] }: LiveLobbyProps) {
   const { featured, rest } = splitLiveLobby(lives);
   return (
-    <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
-      <PartyHeader backTo="Palco" onBack={onBack} trail={['Palco']} title="Lives" />
+    <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 md:px-10">
+      <PartyHeader backTo="Home" onBack={onBack} trail={['Home']} title="Lives" />
 
       {featured && (
         <section className="relative mt-5 flex aspect-video max-h-[62vh] w-full flex-col justify-end overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/60 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
-          {featured.preview?.dataUrl && (
-            <img
-              key={`${featured.peer.id}:hero`}
-              src={featured.preview.dataUrl}
-              alt=""
-              draggable={false}
-              className="absolute inset-0 h-full w-full object-cover"
-            />
-          )}
+          <LivePreviewCover key={`${featured.peer.id}:hero`} src={featured.preview?.dataUrl} />
           <div className="absolute inset-0 bg-gradient-to-r from-background/90 via-background/60 to-background/10" />
           <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-background/80 to-transparent" />
-          <div className="relative max-w-xl">
+          <div className="relative z-20 max-w-xl">
             <p className="inline-flex items-center gap-2 text-caption font-semibold uppercase tracking-wide text-on-surface-variant">
               <span className="h-2 w-2 rounded-full bg-live" aria-hidden />
               Ao vivo · em destaque na sala
@@ -58,10 +72,7 @@ export default function LiveLobby({ lives, onWatch, onBack, watchingIds = [] }: 
               />
               <h2 className="min-w-0 truncate text-hero font-bold text-on-surface">{featured.peer.nickname}</h2>
             </div>
-            <p className="mt-2 text-body text-on-surface-variant">
-              {featured.preview?.fps != null && Number.isFinite(featured.preview.fps) ? `${Math.round(featured.preview.fps)} fps · ` : ''}
-              {viewers(featured.viewerCount)}
-            </p>
+            <p className="mt-2 text-body text-on-surface-variant">{viewers(featured.viewerCount)}</p>
             <Button variant="primary" size="lg" icon="play_arrow" className="mt-6 rounded-full px-8" onClick={() => onWatch(featured.peer.id)}>
               {watchingIds.includes(featured.peer.id) ? 'Assistindo · voltar' : 'Assistir'}
             </Button>
@@ -75,9 +86,9 @@ export default function LiveLobby({ lives, onWatch, onBack, watchingIds = [] }: 
             <h2 className="text-callout font-semibold text-on-surface">Outras lives</h2>
             <span className="rounded-full bg-surface-container-highest px-3 py-0.5 text-caption font-semibold text-on-surface-variant">{rest.length}</span>
           </div>
-          <ul className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-4">
+          <ul className="mt-3 columns-2 gap-3 sm:columns-3 lg:columns-4 xl:columns-5">
             {rest.map((live) => (
-              <li key={live.peer.id}>
+              <li key={live.peer.id} className="mb-3 break-inside-avoid">
                 <StreamPreviewStage
                   layout="card"
                   peer={live.peer}

@@ -1,3 +1,4 @@
+import { friendlyCopy } from '../lib/friendlyMessage';
 import { formatCode } from '../lib/utils';
 
 import Icon from './ui/Icon';
@@ -50,7 +51,7 @@ export default function Reconnecting({
             </h1>
 
             <p className="mt-2 font-body-md text-body text-on-surface-variant">
-              {message || 'Ela pode ter sido encerrada ou o servidor caiu.'}
+              {message ? friendlyCopy(message).body : 'Ela pode ter sido encerrada ou a conexão caiu.'}
             </p>
 
             <div className="mt-6 flex flex-col sm:flex-row gap-2 w-full justify-center">

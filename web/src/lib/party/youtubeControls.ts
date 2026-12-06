@@ -47,8 +47,36 @@ export interface CaptionVisualChoice {
   step?: number;
 }
 
+/** Do menor para o maior. O YouTube devolve a lista ao contrário. */
+const QUALITY_ORDER = ['tiny', 'small', 'medium', 'large', 'hd720', 'hd1080', 'hd1440', 'hd2160', 'highres'] as const;
+
 export function qualityLabel(level: string): string {
   return QUALITY_LABEL[level] ?? level;
+}
+
+/** 720p para cima. O selo HD segue a qualidade que o vídeo está tocando, não o rótulo do menu. */
+export function qualityIsHd(level: string | null | undefined): boolean {
+  if (!level) return false;
+  const rank = QUALITY_ORDER.indexOf(level as (typeof QUALITY_ORDER)[number]);
+  return rank >= QUALITY_ORDER.indexOf('hd720');
+}
+
+/**
+ * Faixa que o player aceita. Automático abre do menor ao maior nível disponível.
+ * Uma escolha fixa trava os dois lados no mesmo nível: `setPlaybackQuality` sozinho o YouTube ignora.
+ */
+/** Maior primeiro, como a lista de qualidade do YouTube. */
+export function qualityMenuLevels(available: readonly string[]): string[] {
+  return [...QUALITY_ORDER].reverse().filter((level) => available.includes(level));
+}
+
+export function youtubeQualityBounds(choice: string, available: readonly string[]): { min: string; max: string } {
+  const ordered = QUALITY_ORDER.filter((level) => available.includes(level));
+  if (!ordered.length) return { min: 'small', max: 'highres' };
+  if (!choice || choice === 'default' || choice === 'auto' || !ordered.includes(choice as (typeof QUALITY_ORDER)[number])) {
+    return { min: ordered[0], max: ordered[ordered.length - 1] };
+  }
+  return { min: choice, max: choice };
 }
 
 export function normalizeCaptionTracks(raw: unknown): CaptionTrackChoice[] {
