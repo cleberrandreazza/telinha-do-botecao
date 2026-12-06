@@ -111,7 +111,7 @@ DISCORD_BOT_TOKEN=
 
 - [x] Experimental branch created from `main`.
 - [ ] OAuth application credentials configured by project owner.
-- [ ] OAuth identity + guild preview implemented.
+- [x] Server-side OAuth identity + guild preview routes implemented (needs Discord app credentials and runtime test).
 - [ ] Test bot installed in disposable guild.
 - [ ] Native Telinha community/chat integration implemented.
 - [ ] Independence test passed.
