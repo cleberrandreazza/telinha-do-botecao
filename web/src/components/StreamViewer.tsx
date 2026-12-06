@@ -27,6 +27,7 @@ import {
 } from '../lib/streamVolumeGraph';
 import { isTauriDesktop } from '../lib/utils';
 import Icon from './ui/Icon';
+import IconButton from './ui/IconButton';
 
 interface StreamViewerProps {
   stream: MediaStream;
@@ -45,6 +46,10 @@ interface StreamViewerProps {
   theater?: boolean;
   stagePeerId?: string;
   onReconnect?: () => void;
+  /** Mini player por cima das listas: só o vídeo e os avisos, sem controles nem etiqueta. */
+  compact?: boolean;
+  /** Voltar para a lista de lives. Só a primeira live do palco recebe. */
+  onBack?: () => void;
 }
 
 export default function StreamViewer({
@@ -63,6 +68,8 @@ export default function StreamViewer({
   forceMuted = false,
   onToggleTheater,
   theater,
+  compact = false,
+  onBack,
 }: StreamViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const volumeGraphRef = useRef<StreamVolumeGraph | null>(null);
@@ -677,14 +684,14 @@ export default function StreamViewer({
     <div
       ref={containerRef}
       style={containerStyle}
-      tabIndex={0}
-      onKeyDown={handleKeyDown}
+      tabIndex={compact ? -1 : 0}
+      onKeyDown={compact ? undefined : handleKeyDown}
       onMouseMove={armChrome}
       onMouseLeave={() => {
         setChromeHeld(false);
         if (!isPaused) setChromeIdle(true);
       }}
-      onDoubleClick={onStageDoubleClick}
+      onDoubleClick={compact ? undefined : onStageDoubleClick}
       aria-label="Player da live assistida"
       className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60 transition-opacity duration-fast ease-out ${
  crtState === 'turning-on' ? 'animate-fade-in' : ''
@@ -715,13 +722,13 @@ export default function StreamViewer({
         />
 
       {pictureWarn && (
-        <div className="absolute left-3 right-3 top-3 z-30 rounded-xl border border-amber-400/40 bg-black/80 px-3 py-2 text-body text-amber-100">
+        <div className={`absolute z-30 border border-amber-400/40 bg-black/80 text-amber-100 ${compact ? 'inset-x-2 top-2 rounded-lg px-2 py-1 text-caption line-clamp-3' : 'left-3 right-3 top-3 rounded-xl px-3 py-2 text-body'}`}>
           A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Peça para quem transmite parar e compartilhar de novo.
         </div>
       )}
 
       {p2pBlocked && (
-        <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-amber-400/50 bg-black/90 px-4 py-3 text-body text-amber-100 text-center shadow-modal">
+        <div className={`absolute z-30 border border-amber-400/50 bg-black/90 text-amber-100 text-center shadow-modal ${compact ? 'inset-x-2 top-2 rounded-lg px-2 py-1 text-caption line-clamp-3' : 'inset-x-4 top-16 rounded-xl px-4 py-3 text-body'}`}>
           {isTauriDesktop() ? P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE : P2P_ROUTE_BLOCKED_MESSAGE}
         </div>
       )}
@@ -729,15 +736,22 @@ export default function StreamViewer({
       {/* Carregando: só a mensagem, sem animação pesada sobre o vídeo */}
       {isLoading && !p2pBlocked && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black animate-fade-in">
-          <div className="flex flex-col items-center gap-3 text-center px-6">
-            <Icon name="sync" size={24} className="text-primary animate-spin" />
-            <h3 className="font-headline-md text-title font-semibold text-on-surface">Conectando à transmissão…</h3>
-            <p className="text-body text-on-surface-variant">{nickname}</p>
-          </div>
+          {compact ? (
+            <div className="flex min-w-0 items-center gap-2 px-3 text-caption text-on-surface-variant">
+              <Icon name="sync" size={14} className="shrink-0 text-primary animate-spin" />
+              <span className="truncate">Conectando…</span>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-3 text-center px-6">
+              <Icon name="sync" size={24} className="text-primary animate-spin" />
+              <h3 className="font-headline-md text-title font-semibold text-on-surface">Conectando à transmissão…</h3>
+              <p className="text-body text-on-surface-variant">{nickname}</p>
+            </div>
+          )}
         </div>
       )}
 
-      {showStats && (
+      {showStats && !compact && (
         <div className="absolute top-16 right-4 z-30">
           <StatsPanel
             snapshot={snapshot}
@@ -750,12 +764,24 @@ export default function StreamViewer({
         </div>
       )}
 
-      <div
-        className={`absolute top-3 left-3 px-3 py-1 rounded-lg bg-surface/80 backdrop-blur-md border border-outline-variant/30 flex items-center gap-2 z-10 transition-opacity duration-medium ${showChrome ? 'opacity-100' : 'opacity-0'}`}
-      >
-        <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-        <span className="text-label font-body text-on-surface font-medium">{nickname}</span>
-      </div>
+      {!compact && (
+        <div
+          onMouseEnter={() => setChromeHeld(true)}
+          onMouseLeave={() => setChromeHeld(false)}
+          className={`absolute top-3 left-3 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-2 transition-opacity duration-medium ${showChrome ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+        >
+          {onBack && !isFullscreen && (
+            <IconButton icon="arrow_back" label="Voltar para Lives" variant="surface" size="lg" onClick={onBack} />
+          )}
+          <div className="flex min-w-0 flex-col rounded-lg border border-outline-variant/30 bg-surface/80 px-3 py-1 backdrop-blur-md">
+            {onBack && !isFullscreen && <span className="truncate text-caption text-subtle">Palco / Lives</span>}
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-primary animate-pulse" />
+              <span className="truncate text-label font-body text-on-surface font-medium">{nickname}</span>
+            </span>
+          </div>
+        </div>
+      )}
 
       {audioBlocked && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1">
@@ -774,7 +800,7 @@ export default function StreamViewer({
         </div>
       )}
 
-      <div
+      {!compact && <div
         onMouseEnter={() => setChromeHeld(true)}
         onMouseLeave={() => setChromeHeld(false)}
         onFocus={() => setChromeHeld(true)}
@@ -786,7 +812,7 @@ export default function StreamViewer({
  }`}
       >
         {controls}
-      </div>
+      </div>}
     </div>
   );
 }

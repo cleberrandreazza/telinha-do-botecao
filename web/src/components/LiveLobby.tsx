@@ -15,6 +15,8 @@ interface LiveLobbyProps {
   lives: LobbyLive[];
   onWatch: (peerId: string) => void;
   onBack: () => void;
+  /** Lives que você já assiste (no mini player): o botão volta para elas. */
+  watchingIds?: readonly string[];
 }
 
 function viewers(count: number): string {
@@ -23,7 +25,7 @@ function viewers(count: number): string {
 }
 
 /** Lives da sala no mesmo padrão da watch party: a mais assistida em destaque e as outras abaixo, sem repetir. */
-export default function LiveLobby({ lives, onWatch, onBack }: LiveLobbyProps) {
+export default function LiveLobby({ lives, onWatch, onBack, watchingIds = [] }: LiveLobbyProps) {
   const { featured, rest } = splitLiveLobby(lives);
   return (
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 pt-8 md:px-10">
@@ -61,7 +63,7 @@ export default function LiveLobby({ lives, onWatch, onBack }: LiveLobbyProps) {
               {viewers(featured.viewerCount)}
             </p>
             <Button variant="primary" size="lg" icon="play_arrow" className="mt-6 rounded-full px-8" onClick={() => onWatch(featured.peer.id)}>
-              Assistir
+              {watchingIds.includes(featured.peer.id) ? 'Assistindo · voltar' : 'Assistir'}
             </Button>
           </div>
         </section>
@@ -81,6 +83,7 @@ export default function LiveLobby({ lives, onWatch, onBack }: LiveLobbyProps) {
                   peer={live.peer}
                   preview={live.preview}
                   viewerCount={live.viewerCount}
+                  watching={watchingIds.includes(live.peer.id)}
                   onWatch={() => onWatch(live.peer.id)}
                 />
               </li>

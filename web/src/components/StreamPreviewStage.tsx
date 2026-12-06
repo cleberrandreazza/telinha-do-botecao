@@ -13,6 +13,8 @@ interface StreamPreviewStageProps {
   canWatch?: boolean;
   /** `card` entra numa lista; `stage` ocupa o palco inteiro. */
   layout?: 'stage' | 'card';
+  /** Você já assiste esta live (ela está no mini player): o cartão volta para ela. */
+  watching?: boolean;
 }
 
 function metaLine(preview: StreamPreviewSnapshot | null, viewerCount: number): string {
@@ -34,6 +36,7 @@ export default function StreamPreviewStage({
   onWatch,
   canWatch = true,
   layout = 'stage',
+  watching = false,
 }: StreamPreviewStageProps) {
   const cardClass = `group relative w-full rounded-2xl border border-surface-border bg-surface-card shadow-modal overflow-hidden text-left animate-pop-in transition-colors duration-fast ${
     layout === 'stage' ? 'max-w-[480px]' : ''
@@ -80,7 +83,7 @@ export default function StreamPreviewStage({
         </span>
         {canWatch ? (
           <span className="shrink-0 inline-flex h-10 items-center rounded-xl bg-primary-container px-4 text-body font-semibold text-on-primary transition-colors group-hover:bg-primary-container-hover">
-            Assistir
+            {watching ? 'Voltar' : 'Assistir'}
           </span>
         ) : null}
       </div>
@@ -90,7 +93,7 @@ export default function StreamPreviewStage({
     <button
       type="button"
       onClick={onWatch}
-      aria-label={`Assistir a live de ${peer.nickname}`}
+      aria-label={watching ? `Voltar para a live de ${peer.nickname}` : `Assistir a live de ${peer.nickname}`}
       className={`${cardClass} cursor-pointer hover:border-line-strong`}
     >
       {card}

@@ -40,6 +40,7 @@ import type { RoomCommsSnapshot } from '../lib/roomComms';
 import WebcamStrip from './WebcamStrip';
 
 import Icon from './ui/Icon';
+import IconButton from './ui/IconButton';
 import InviteNotice from './InviteNotice';
 import { PartyThumb, sessionArt } from './PartySessions';
 import StageHome from './StageHome';
@@ -47,6 +48,8 @@ import WatchPartyStage, { type WatchPartyActions } from './WatchPartyStage';
 import type { PartySnapshot } from '../lib/party/partyTypes';
 import type { KickScope, KickTargets } from './KickMenu';
 import { DEFAULT_STAGE_VIEW, type StageView } from '../lib/stageMode';
+import { liveGridColumns, miniLiveLabel, partyJoinClosesLives } from '../lib/liveMini';
+import { useMorphAnimation } from '../lib/motion';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 /** Profundidade de cada tela do palco: ir mais fundo entra pela direita, voltar entra pela esquerda. */
 const STAGE_DEPTH = { home: 0, party: 1, lobby: 1, empty: 1, preview: 2, watch: 2 } as const;
@@ -62,10 +65,20 @@ function stageSlotShellClass(slotCount: number) {
   return 'relative w-full aspect-video max-h-full overflow-hidden bg-black';
 }
 
-function stageSlotsLayoutClass(slotCount: number) {
+/** Colunas da grade no palco (a partir de md) e no mini player. Classes literais para o Tailwind. */
+const STAGE_GRID_COLS = { 1: 'md:grid-cols-1', 2: 'md:grid-cols-2', 3: 'md:grid-cols-3', 4: 'md:grid-cols-4' } as const;
+const MINI_GRID_COLS = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' } as const;
+
+function stageSlotsLayoutClass(slotCount: number, mini: boolean) {
+  const columns = liveGridColumns(slotCount);
+  if (mini) return `grid ${MINI_GRID_COLS[columns]} gap-px w-full`;
   if (slotCount <= 1) return 'w-full h-full min-h-0 flex items-center justify-center';
-  return 'grid grid-cols-1 md:grid-cols-2 gap-[2px] w-full max-h-full my-auto';
+  return `grid grid-cols-1 ${STAGE_GRID_COLS[columns]} gap-[2px] w-full max-h-full my-auto`;
 }
+
+/** Mini player: a live segue tocando no canto enquanto a pessoa vê o Palco, as lives ou a watch party. */
+const MINI_LIVE_FRAME =
+  'absolute right-4 bottom-24 z-30 w-[45%] max-w-[22rem] overflow-hidden rounded-xl border border-line bg-black shadow-modal lg:bottom-4';
 
 interface RoomProps {
   code: string;
@@ -363,9 +376,11 @@ export default function Room({
   );
   const stageSlotCount = watchedPeerIds.length;
 
-  // Abrir uma live pela lista "Na sala" leva o palco para as lives.
+  // Abrir uma live (pela lista "Na sala" ou pelas Lives) leva o palco para ela, em tela cheia.
+  // Fechar a última live na tela cheia volta para a lista de lives.
   useEffect(() => {
-    if (watchedPeerIds.length > prevWatchedCount.current) setStageView('lives');
+    if (watchedPeerIds.length > prevWatchedCount.current) setStageView('watch');
+    else if (watchedPeerIds.length === 0) setStageView((view) => (view === 'watch' ? 'lives' : view));
     prevWatchedCount.current = watchedPeerIds.length;
   }, [watchedPeerIds.length]);
 
@@ -597,6 +612,28 @@ export default function Room({
     [onStreamRemoved, watchedPeerIds, consumeInitialStagePreview],
   );
 
+  const stopWatchingAll = useCallback(() => {
+    if (watchedPeerIds.length === 0) return;
+    consumeInitialStagePreview();
+    const closing = watchedPeerIds;
+    setWatchedPeerIds([]);
+    setVolumeByPeer((prev) => {
+      const next = { ...prev };
+      for (const peerId of closing) delete next[peerId];
+      return next;
+    });
+    for (const peerId of closing) onStreamRemoved?.(peerId);
+  }, [watchedPeerIds, onStreamRemoved, consumeInitialStagePreview]);
+
+  // Entrar numa sessão nova da watch party deixa as lives antigas para trás.
+  const joinedSessionId = party?.snapshot.joined ? party.snapshot.party?.partyId ?? null : null;
+  const prevJoinedSessionRef = useRef(joinedSessionId);
+  useEffect(() => {
+    const previous = prevJoinedSessionRef.current;
+    prevJoinedSessionRef.current = joinedSessionId;
+    if (partyJoinClosesLives(previous, joinedSessionId)) stopWatchingAll();
+  }, [joinedSessionId, stopWatchingAll]);
+
   const previewPeer = previewPeerId ? peers.find((p) => p.id === previewPeerId) ?? null : null;
   const showSoloPreview = !isSharing
     && watchedPeerIds.length === 0
@@ -605,13 +642,26 @@ export default function Room({
 
   // Trocas de tela do palco com direção, no mesmo padrão da watch party. A watch party cuida das
   // próprias entradas (e o YouTube não pode ter animação por cima do iframe), então fica de fora.
+  const watching = watchedPeerIds.length > 0;
+  /** Sem watch party na sala, o modo some e o palco cai nas lives. */
+  const view: StageView = stageView === 'party' && !party ? 'lives' : stageView;
+  const liveFull = watching && view === 'watch';
+  /** A live aberta continua tocando no canto enquanto a pessoa navega pelo palco. */
+  const liveMini = watching && !liveFull;
   const stageScreen: StageScreen =
-    stageView === 'home' ? 'home'
-      : party && stageView === 'party' ? 'party'
-        : stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length > 0 ? 'lobby'
-          : showSoloPreview && previewPeer ? 'preview'
-            : watchedPeerIds.length > 0 ? 'watch'
+    view === 'home' ? 'home'
+      : view === 'party' ? 'party'
+        : liveFull ? 'watch'
+          : publicLives.length > 0 ? 'lobby'
+            : showSoloPreview && previewPeer ? 'preview'
               : 'empty';
+  const openWatchedOrWatch = useCallback((peerId: string) => {
+    if (watchedPeerIds.includes(peerId)) setStageView('watch');
+    else handleWatch(peerId);
+  }, [watchedPeerIds, handleWatch]);
+  const watchedNames = watchedPeerIds.map((id) => peers.find((p) => p.id === id)?.nickname ?? 'Transmissão');
+  const liveFrameRef = useRef<HTMLDivElement>(null);
+  useMorphAnimation(liveFrameRef, liveMini, watching);
   const stageScreenRef = useRef<HTMLDivElement>(null);
   const lastStageDepth = useRef<number | null>(null);
   useEnterAnimation(stageScreenRef, [stageScreen], stageScreen !== 'party', (): EnterDirection => {
@@ -730,7 +780,7 @@ export default function Room({
             }}
             watchingPeerIds={watchedPeerIds}
             peerStreamMeta={peerStreamMeta}
-            onWatch={handleWatch}
+            onWatch={openWatchedOrWatch}
             onStopWatching={handleStopWatchingPeer}
             streamPreviews={streamPreviews}
             resolveHoverStreamPreview={resolveHoverStreamPreview}
@@ -781,7 +831,7 @@ export default function Room({
 
           <div className="relative flex-1 min-h-0 w-full h-full bg-background p-0 rounded-none overflow-hidden">
             <div ref={stageScreenRef} className="absolute inset-0">
-            {stageView === 'home' ? (
+            {stageScreen === 'home' ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 lg:bottom-0">
                 <StageHome
                   liveCount={publicLives.length}
@@ -791,7 +841,7 @@ export default function Room({
                   onOpen={setStageView}
                 />
               </div>
-            ) : party && stageView === 'party' ? (
+            ) : stageScreen === 'party' && party ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 lg:bottom-0">
                 <WatchPartyStage
                   snapshot={{ ...party.snapshot, parties: visibleParties }}
@@ -802,11 +852,16 @@ export default function Room({
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                 />
               </div>
-            ) : stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length > 0 ? (
+            ) : stageScreen === 'lobby' ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 lg:bottom-0">
-                <LiveLobby lives={publicLives} onWatch={handleWatch} onBack={() => setStageView('home')} />
+                <LiveLobby
+                  lives={publicLives}
+                  watchingIds={watchedPeerIds}
+                  onWatch={openWatchedOrWatch}
+                  onBack={() => setStageView('home')}
+                />
               </div>
-            ) : showSoloPreview && previewPeer ? (
+            ) : stageScreen === 'preview' && previewPeer ? (
               <div className={STAGE_VIEWPORT}>
                 <StreamPreviewStage
                   peer={previewPeer}
@@ -816,23 +871,35 @@ export default function Room({
                   onWatch={() => handleWatch(previewPeer.id)}
                 />
               </div>
-            ) : watchedPeerIds.length > 0 ? (
-              <div className={STAGE_VIEWPORT}>
-                <div className={stageSlotsLayoutClass(stageSlotCount)}>
-                {watchedPeerIds.map((peerId) => {
+            ) : stageScreen === 'empty' ? (
+              <div className={`${STAGE_VIEWPORT} flex items-center justify-center bg-background`}>
+                <p className="text-body text-subtle">
+                  {watching ? 'Nenhuma outra live aberta na sala' : 'Nenhuma transmissão aberta'}
+                </p>
+              </div>
+            ) : null}
+            </div>
+
+            {/* Fora da troca de telas: trocar entre tela cheia e mini não remonta o player da live. */}
+            {watching && (
+              <div ref={liveFrameRef} className={liveMini ? MINI_LIVE_FRAME : STAGE_VIEWPORT}>
+                <div className={stageSlotsLayoutClass(stageSlotCount, liveMini)}>
+                {watchedPeerIds.map((peerId, index) => {
                   void receiverStreamEpoch[peerId];
                   const active = remoteStreams.find((s) => s.peerId === peerId);
                   const playback =
                     getReceiverStream?.(peerId) ?? active?.stream ?? null;
                   const peer = peers.find((p) => p.id === peerId);
                   const displayName = active?.nickname ?? peer?.nickname ?? 'Transmissão';
-                  const slotClass = stageSlotShellClass(stageSlotCount);
+                  const slotClass = liveMini
+                    ? 'relative w-full aspect-video overflow-hidden bg-black'
+                    : stageSlotShellClass(stageSlotCount);
                   const stageStream = playback ?? placeholderReceiverStreamForMount();
                   return (
                     <div key={peerId} className={`${slotClass} animate-fade-in`}>
                       {!playback && (
-                        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black">
-                          <p className="text-body text-subtle">
+                        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black px-3">
+                          <p className={`truncate text-subtle ${liveMini ? 'text-caption' : 'text-body'}`}>
                             Conectando à live de {displayName}…
                           </p>
                         </div>
@@ -867,21 +934,49 @@ export default function Room({
                         onReconnect={
                           onReconnectStream ? () => onReconnectStream(peerId) : undefined
                         }
+                        compact={liveMini}
+                        onBack={index === 0 && !isRoomFullscreen ? () => setStageView('lives') : undefined}
                       />
                     </div>
                   );
                 })}
                 </div>
-              </div>
-            ) : (
-              <div className={`${STAGE_VIEWPORT} flex items-center justify-center bg-background`}>
-                <p className="text-body text-subtle">Nenhuma transmissão aberta</p>
+                {liveMini && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setStageView('watch')}
+                      aria-label={`Voltar para a live de ${miniLiveLabel(watchedNames)}`}
+                      className="group absolute inset-0 z-30 cursor-pointer bg-gradient-to-b from-black/60 via-transparent to-transparent"
+                    >
+                      <span className="absolute left-2 top-2 flex max-w-[calc(100%-3rem)] items-center gap-1.5 rounded-md bg-black/60 px-2 py-0.5 text-left">
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-live" aria-hidden />
+                        <span className="truncate text-caption font-semibold text-white">{miniLiveLabel(watchedNames)}</span>
+                      </span>
+                      <span
+                        aria-hidden
+                        className="absolute inset-0 m-auto flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-visible:opacity-100"
+                      >
+                        <Icon name="fullscreen" size={18} />
+                      </span>
+                    </button>
+                    <div className="absolute right-1.5 top-1.5 z-40">
+                      <IconButton
+                        icon="close"
+                        label={watchedPeerIds.length > 1 ? 'Fechar as lives' : 'Fechar a live'}
+                        variant="surface"
+                        size="sm"
+                        hintPlacement="top"
+                        onClick={stopWatchingAll}
+                      />
+                    </div>
+                  </>
+                )}
               </div>
             )}
-            </div>
           </div>
 
-          {stageView === 'lives' && watchedPeerIds.length === 0 && publicLives.length === 0 && (
+          {view === 'lives' && (stageScreen === 'empty' || stageScreen === 'preview') && (
             <button
               type="button"
               onClick={() => setStageView('home')}

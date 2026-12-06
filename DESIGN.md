@@ -192,7 +192,9 @@ Os valores abaixo vêm de `web/tailwind.config.js`; os tons legacy continuam pre
 | 2026-12-02 | AO VIVO na lista nunca é cortado pelo "…" do nome | Some justo nos nomes longos |
 | 2026-12-02 | Selo de qualidade compacto (ponto + "1080p · 30") na barra de chamada | Libera espaço para o nome de quem transmite |
 | 2026-12-02 | Estados da Sala aprovados e desenhados: `docs/design/v2/3.1`–`3.8` (galeria em `index-sala.html`) | craft-states |
-
+| 2026-12-05 | Live aberta tem voltar no canto ("Palco / Lives", some com os controles, escondido em tela cheia); fora da tela da live ela segue num mini player 16:9 no canto inferior direito, por cima do Palco, das Lives e da watch party: clique volta à tela cheia, X fecha todas | Pedido do usuário: vendo uma live não dava para ver as outras lives nem as sessões |
+| 2026-12-05 | Várias lives abertas: grade quase quadrada (2 → lado a lado, 3–4 → 2×2, 5–9 → 3×3) no palco e no mini; o mini mostra "alex e mais 2" | Pedido do usuário: aceitar mais de 2 lives |
+| 2026-12-05 | Entrar numa sessão nova da watch party fecha as lives abertas; voltar para a sessão em que já estava não fecha | Pedido do usuário |
 ### Open questions
 - Nenhuma no momento. Próximas telas do escopo: Chat + participantes (detalhes), Home, Configurações/stats/seletor de fonte.
 
