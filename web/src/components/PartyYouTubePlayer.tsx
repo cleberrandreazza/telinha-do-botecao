@@ -8,6 +8,7 @@ import {
   youtubeLiveShouldTakeEdge,
   youtubeRoomFollowsLiveEdge,
   youtubeLiveEdgeTarget,
+  youtubeLiveHead,
   youtubeLiveMayReseek,
   youtubeAudioLevel,
 } from '../lib/party/youtube';
@@ -36,6 +37,8 @@ interface YouTubePlayerApi {
   seekTo(seconds: number, allowSeekAhead: boolean): void;
   getCurrentTime(): number;
   getDuration(): number;
+  /** Cache interno do IFrame API. `progressState.seekableEnd` é o ponto ao vivo (não documentado). */
+  playerInfo?: { progressState?: unknown };
   getPlayerState(): number;
   getPlaybackRate(): number;
   getAvailablePlaybackRates(): number[];
@@ -195,6 +198,11 @@ interface PartyYouTubePlayerProps {
   topActions?: ReactNode;
 }
 
+/** Ponto ao vivo da live neste player (ou a duração, num vídeo comum). */
+function liveHeadOf(player: YouTubePlayerApi): number {
+  return youtubeLiveHead(player.playerInfo?.progressState, player.getDuration() || 0);
+}
+
 /** Adaptador do IFrame Player API. O vídeo é carregado diretamente pelo YouTube em cada cliente. */
 export default function PartyYouTubePlayer({
   party,
@@ -259,6 +267,7 @@ export default function PartyYouTubePlayer({
   captionLangRef.current = captionLang;
   captionSizeRef.current = captionSize;
 
+  const [liveHead, setLiveHead] = useState(0);
   const alignLive = useCallback((player: YouTubePlayerApi) => {
     const broadcast = youtubeBroadcastIsLive(player.getVideoData?.());
     if (broadcast !== liveRef.current) {
@@ -267,7 +276,8 @@ export default function PartyYouTubePlayer({
     }
     if (!broadcast) return false;
     const api = window.YT;
-    const duration = player.getDuration() || 0;
+    // Borda da live: o ponto ao vivo real, não a duração (que o YouTube manda ~1 h adiantada).
+    const duration = liveHeadOf(player);
     const currentTime = player.getCurrentTime() || 0;
     const room = partyRef.current;
     const expected = expectedPosition(room, serverNow(), duration);
@@ -512,6 +522,7 @@ export default function PartyYouTubePlayer({
       setCurrent(nextCurrent);
       const broadcast = youtubeBroadcastIsLive(player.getVideoData?.());
       if (broadcast) {
+        setLiveHead(liveHeadOf(player));
         alignLive(player);
         return;
       }
@@ -588,7 +599,7 @@ export default function PartyYouTubePlayer({
   const jumpToLive = () => {
     const player = playerRef.current;
     if (!player || !canSteer) return;
-    const edge = player.getDuration() || 0;
+    const edge = liveHeadOf(player);
     if (edge <= 0) return;
     liveEdgeHoldRef.current = true;
     player.seekTo(youtubeLiveEdgeTarget(edge), true);
@@ -604,7 +615,8 @@ export default function PartyYouTubePlayer({
       setScrub(null);
       return;
     }
-    const length = playerRef.current?.getDuration() || duration;
+    const active = playerRef.current;
+    const length = live && active ? liveHeadOf(active) : active?.getDuration() || duration;
     const toEdge = live && youtubeAtLiveEdge(value, length);
     const target = toEdge ? length : value;
     liveEdgeHoldRef.current = toEdge;
@@ -617,8 +629,9 @@ export default function PartyYouTubePlayer({
   };
 
   const shown = scrub ?? current;
-  const liveSynced = live && scrub === null && youtubeAtLiveEdge(current, duration);
-  const barMax = duration || 0;
+  const liveEdge = liveHead || duration;
+  const liveSynced = live && scrub === null && youtubeAtLiveEdge(current, liveEdge);
+  const barMax = (live ? liveEdge : duration) || 0;
   const barValue = live && liveSynced ? barMax : Math.min(shown, barMax);
   const playbackRate = party.playbackRate ?? 1;
   const coverYouTube = !showingVideo;

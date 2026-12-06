@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isYouTubeUrl, parseYouTubeVideoId, titleExposesYouTubeId, titleFromYouTubeOEmbed, titleNeedsYouTubeLookup, youtubeAtLiveEdge, youtubeBroadcastIsLive, youtubeDisplayTitle, youtubeEmbedHost, youtubeEmbedUrl, youtubeLiveShouldTakeEdge, youtubePartySource, youtubePosterUrl, youtubeRoomFollowsLiveEdge, youtubeThumbSources, youtubeVideoIdFromPoster, YOUTUBE_UNTITLED } from './youtube.ts';
+import { isYouTubeUrl, parseYouTubeVideoId, titleExposesYouTubeId, titleFromYouTubeOEmbed, titleNeedsYouTubeLookup, youtubeAtLiveEdge, youtubeBroadcastIsLive, youtubeDisplayTitle, youtubeEmbedHost, youtubeEmbedUrl, youtubeLiveHead, youtubeLiveShouldTakeEdge, youtubePartySource, youtubePosterUrl, youtubeRoomFollowsLiveEdge, youtubeThumbSources, youtubeVideoIdFromPoster, YOUTUBE_UNTITLED } from './youtube.ts';
 
 const ID = 'dQw4w9WgXcQ';
 
@@ -135,4 +135,14 @@ test('volume do YouTube: slider vezes o volume de saída, e zero silencia de ver
   assert.deepEqual(youtubeAudioLevel(0, 1, false), { percent: 0, mute: true });
   assert.deepEqual(youtubeAudioLevel(0.6, 0, false), { percent: 0, mute: true });
   assert.deepEqual(youtubeAudioLevel(0.6, 1, true), { percent: 60, mute: true });
+});
+
+test('ponto ao vivo vem do progressState, não da duração adiantada do YouTube', () => {
+  assert.equal(youtubeLiveHead({ seekableEnd: 12836.38 }, 16408.5), 12836.38);
+  assert.equal(youtubeLiveHead({ seekableEnd: 0 }, 16408.5), 16408.5);
+  assert.equal(youtubeLiveHead(undefined, 900), 900);
+  assert.equal(youtubeLiveHead({ seekableEnd: Number.NaN }, 900), 900);
+  // Com a borda certa, quem está no ponto ao vivo conta como sincronizado.
+  assert.equal(youtubeAtLiveEdge(12832.33, youtubeLiveHead({ seekableEnd: 12836.38 }, 16408.5)), true);
+  assert.equal(youtubeAtLiveEdge(12528, youtubeLiveHead({ seekableEnd: 12828.38 }, 16408.5)), false);
 });

@@ -185,6 +185,18 @@ export function youtubeEmbedHost(desktop: boolean): string {
   return desktop ? 'https://www.youtube.com' : 'https://www.youtube-nocookie.com';
 }
 
+/**
+ * Ponto ao vivo de verdade. Em live, `getDuration()` do YouTube vem cerca de 1 h à frente do que
+ * já foi ao ar (medido em dez/2026: duração 16408 s com o ponto ao vivo em 12836 s), então não
+ * serve de borda. O player manda o fim do trecho que dá para assistir em `progressState.seekableEnd`;
+ * sem ele, fica a duração.
+ */
+export function youtubeLiveHead(progressState: unknown, duration: number): number {
+  const end = (progressState as { seekableEnd?: unknown } | null | undefined)?.seekableEnd;
+  if (typeof end === 'number' && Number.isFinite(end) && end > 0) return end;
+  return duration;
+}
+
 /** Atraso máximo até a borda em que a transmissão ainda conta como sincronizada. */
 export const YOUTUBE_LIVE_SYNC_GAP_S = 15;
 
