@@ -146,6 +146,12 @@ pub struct PartyLocalStarted {
     pub info_hash: String,
     pub file_idx: u32,
     pub subtitles: Vec<PartyLocalSubtitleOut>,
+    /// MIME type of the media being served. For torrent playbacks, this
+    /// reflects the MIME derived from the original torrent filename
+    /// extension. For HTTP sources, it is inferred from the URL
+    /// (``video/webm`` or ``video/mp4``). The field is named in camelCase
+    /// for JSON serialization.
+    pub mime_type: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -988,6 +994,17 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
             keep: keep_download,
         }))
     } else { None };
+    // Determine the MIME type to advertise for this session before creating the
+    // gateway session.  For torrent playbacks we use the MIME derived from the
+    // torrent filename.  For HTTP sources we keep the existing inference logic.
+    let session_mime = if let Some(torrent) = &torrent {
+        torrent.mime.clone()
+    } else if url.as_deref().is_some_and(|value| value.to_ascii_lowercase().contains(".webm")) {
+        "video/webm".to_string()
+    } else {
+        "video/mp4".to_string()
+    };
+
     let (port, shared, previous_torrent) = {
         let mut inner = gateway.inner.lock();
         let mut previous_torrent = None;
@@ -1003,16 +1020,12 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         let shared = inner.shared.clone().ok_or("servidor local não subiu")?;
         let media_path = dir.join(format!("{session_token}.bin"));
         let _ = File::create(&media_path);
-        let mime = if url.as_deref().is_some_and(|value| value.to_ascii_lowercase().contains(".webm")) {
-            "video/webm"
-        } else {
-            "video/mp4"
-        };
+        // The MIME type is already defined above; use it here.
         shared.sessions.lock().push(Session {
             token: session_token.clone(),
             upstream: url.clone(),
             total: 0,
-            mime: mime.into(),
+            mime: session_mime.clone(),
             media_path: media_path.clone(),
             spans: Vec::new(),
             subtitles: Vec::new(),
@@ -1052,6 +1065,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         info_hash: hash,
         file_idx,
         subtitles: published,
+        mime_type: session_mime,
     })
 }
 

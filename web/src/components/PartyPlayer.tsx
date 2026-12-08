@@ -457,19 +457,24 @@ export default function PartyPlayer({
         fail(blocked.message);
         return;
       }
-      const code = player.error()?.code ?? video.error?.code ?? null;
-      // Addon HTTP sem extensão: o player nativo recusa a playlist. Uma tentativa como HLS resolve.
-      if (!hls && !promotedHls && code === 4) {
+       const code = player.error()?.code ?? video.error?.code ?? null;
+       // Addon HTTP sem extensão: o player nativo recusa a playlist. Uma tentativa como HLS resolve.
+       // For MKV streams, ignore the automatic HLS promotion on error code 4.
+       if (media.mimeType === 'video/x-matroska' && code === 4) {
+         // MKV does not support HLS; just ignore.
+         return;
+       }
+       if (!hls && !promotedHls && code === 4) {
         promotedHls = true;
         player.error(null);
         player.src({ src, type: 'application/x-mpegURL' });
         return;
       }
-      if (hls || promotedHls) {
-        if (promotedHls && code === 4) {
-          fail(filePlaybackError(4));
-          return;
-        }
+       if (hls || promotedHls) {
+         if (promotedHls && code === 4) {
+           fail(filePlaybackError(4));
+           return;
+         }
         const failure = failureOf(code ?? undefined);
         const step = hlsRecovery(failure, recoveries);
         if (step === 'retry-network' || step === 'retry-media') {
@@ -477,10 +482,10 @@ export default function PartyPlayer({
           reloadAt(player.currentTime() || 0);
           return;
         }
-        if (code === 4) {
-          fail(HLS_UNSUPPORTED_MESSAGE);
-          return;
-        }
+         if (code === 4) {
+           fail(HLS_UNSUPPORTED_MESSAGE);
+           return;
+         }
         fail(describeHlsFailure(failure));
         return;
       }
@@ -499,7 +504,10 @@ export default function PartyPlayer({
     setQualityLevels([]);
     setQualityIndex(-1);
     endedSentRef.current = false;
-    player.src(partySource(src));
+     const sourceObj = media.mimeType
+       ? { src, type: media.mimeType }
+       : partySource(src);
+     player.src(sourceObj);
 
     return () => {
       stopped = true;

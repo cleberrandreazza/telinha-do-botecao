@@ -150,6 +150,8 @@ export interface PartyMedia {
   links: number;
   /** Legendas .vtt que o player pode ligar. No desktop, URLs locais. */
   subtitles: PartySubtitle[];
+  /** Optional MIME type of the media. */
+  mimeType?: string;
 }
 
 /** Convite recebido para uma sessão (cartão "Quer entrar?"). */

@@ -17,6 +17,11 @@ export interface PartyLocalStarted {
   infoHash: string;
   fileIdx: number;
   subtitles: PartySubtitle[];
+  /** MIME type of the served media. For torrent playbacks, this mirrors
+   * the MIME derived from the original torrent filename extension. For
+   * HTTP sources, it is inferred from the URL (``video/webm`` or
+   * ``video/mp4``). */
+  mimeType: string;
 }
 
 /** Abre http://127.0.0.1 com Range. No site não existe esse servidor. */

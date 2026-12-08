@@ -817,6 +817,7 @@ export class PartyController {
             progress: 100,
             src: started.playbackUrl,
             subtitles: source.subtitles,
+            mimeType: started.mimeType,
           });
         })
         .catch((error: unknown) => {
@@ -872,13 +873,14 @@ export class PartyController {
           void partyLocalStop();
           return;
         }
-        this.setMedia({
-          ...EMPTY_PARTY_MEDIA,
-          status: 'ready',
-          progress: 100,
-          src: started.playbackUrl,
-          subtitles: source.subtitles,
-        });
+          this.setMedia({
+            ...EMPTY_PARTY_MEDIA,
+            status: 'ready',
+            progress: 100,
+            src: started.playbackUrl,
+            subtitles: source.subtitles,
+            mimeType: started.mimeType,
+          });
       })
       .catch((error: unknown) => {
         if (gen !== this.playbackGen) return;
