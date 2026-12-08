@@ -945,6 +945,7 @@ export default function PartyPlayer({
               else void wrapRef.current?.requestFullscreen();
             },
           }}
+    showMute={false}
           extras={(
             <>
         {(subtitleOptions.length > 0 || hlsSubtitleTracks.length > 0) && (

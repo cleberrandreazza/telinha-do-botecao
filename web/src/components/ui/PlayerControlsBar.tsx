@@ -65,6 +65,11 @@ export interface PlayerControlsBarProps {
   fullscreen?: { active: boolean; onToggle: () => void };
   /** Painel aberto acima da barra (configurações da transmissão). */
   top?: ReactNode;
+  /**
+   * Controla a exibição do botão de mute. Se `false`, apenas o controle de volume fica visível.
+   * O valor padrão é `true` para manter o comportamento atual.
+   */
+  showMute?: boolean;
 }
 
 function seekTrack(value: number, max: number, loaded: number): string {
@@ -132,6 +137,7 @@ export function PlayerControlsBar({
   volume,
   fullscreen,
   top,
+  showMute = true,
 }: PlayerControlsBarProps) {
   const reported = seek?.value ?? currentTime;
   const hold = useSeekHold(reported, onSeekingChange);
@@ -233,12 +239,14 @@ export function PlayerControlsBar({
           ))}
           {volume && (
             <>
-              <PlayerButton
-                icon={volumeIcon}
-                label={silenced ? (volume.unmuteLabel ?? 'Ligar o som') : (volume.muteLabel ?? 'Silenciar')}
-                disabled={volume.disabled}
-                onClick={volume.onToggleMute}
-              />
+      {showMute && (
+        <PlayerButton
+          icon={volumeIcon}
+          label={silenced ? (volume.unmuteLabel ?? 'Ligar o som') : (volume.muteLabel ?? 'Silenciar')}
+          disabled={volume.disabled}
+          onClick={volume.onToggleMute}
+        />
+      )}
               <VolumeSlider
                 label={volume.label ?? 'Volume'}
                 tone="overlay"
