@@ -338,6 +338,28 @@ export default function StreamViewer({
     }
   }, [stream, clearP2pStallWarning, snapVideoToLiveEdge]);
 
+  // Desktop: a janela pode ficar oculta (Pet) enquanto a live chega. Ao voltar
+  // a ficar visível/focada, retoma o vídeo do live edge em vez de deixar o
+  // `<video>` pausado ou num quadro preto (videoWidth === 0).
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const resumeIfVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const video = videoRef.current;
+      if (!video) return;
+      if (!stream.getVideoTracks().some((track) => track.readyState === 'live')) return;
+      snapVideoToLiveEdge();
+      if (video.paused || video.videoWidth === 0) void video.play().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', resumeIfVisible);
+    window.addEventListener('focus', resumeIfVisible);
+    resumeIfVisible();
+    return () => {
+      document.removeEventListener('visibilitychange', resumeIfVisible);
+      window.removeEventListener('focus', resumeIfVisible);
+    };
+  }, [stream, snapVideoToLiveEdge]);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -368,9 +390,13 @@ export default function StreamViewer({
       };
       previousTime = current;
       const stuck = playbackNotPresented(probe);
-      if ((decoded ?? 0) > 0) {
+      // O WebView2 pode não disparar o `unmute`/`playing` da track mesmo com o
+      // decoder entregando quadros. Se o elemento já tem metadata (readyState
+      // >= 2) ou o decoder mediu FPS, encerra o loader e garante o play.
+      if ((decoded ?? 0) > 0 || video.readyState >= 2 || video.videoWidth > 0) {
         streamReady.current = true;
         setIsLoading(false);
+        if (video.paused) void video.play().catch(() => {});
       }
       if (!stuck) {
         if (playbackPresented(probe) || receiverHasPicture({

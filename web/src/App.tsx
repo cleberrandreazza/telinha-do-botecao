@@ -1709,8 +1709,9 @@ export default function App() {
           break;
         }
         if (reconnectingRef.current) {
-          // Não deu para restaurar a sessão (ex.: sala não existe mais):
-          // a sessão salva é apagada e a tela de reconexão vira estado de falha.
+          // A reconexão falhou. Só descartamos a sessão salva quando o servidor
+          // confirma explicitamente que a sala antiga não existe mais; outros
+          // erros (senha, banimento, Discord) mantêm a sessão para "Tentar de novo".
           reconnectingRef.current = false;
           restoreRef.current = null;
           joinedCodeRef.current = null;
@@ -1718,7 +1719,17 @@ export default function App() {
             window.clearTimeout(reconnectTimerRef.current);
             reconnectTimerRef.current = null;
           }
-          clearRoomSession();
+          const roomGone = /não encontrada|não existe|encerrada|removida/i.test(msg.message);
+          if (roomGone) {
+            reconnectSessionRef.current = null;
+            clearRoomSession();
+            if (isTauriDesktop()) {
+              // No Desktop não há overlay de reconexão: volta para a Home e
+              // deixa o boot automático abrir uma sala nova.
+              handleCancelReconnect();
+              break;
+            }
+          }
           setReconnectState('failed');
           setReconnectError(msg.message);
           break;
@@ -3091,11 +3102,6 @@ export default function App() {
     resetRoom();
     setError(message);
   };
-
-  useEffect(() => {
-    if (!isTauriDesktop() || reconnectState !== 'failed') return;
-    handleCancelReconnect();
-  }, [reconnectState]);
 
   // Cleanup on unmount
   useEffect(() => {

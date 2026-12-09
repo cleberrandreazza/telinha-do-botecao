@@ -1227,7 +1227,12 @@ export default function Room({
     if (watchedPeerIds.includes(peerId)) {
       setHideLiveMini(true);
       setStageView('watch');
-      if (!getReceiverStream?.(peerId)) onRequestStream?.(peerId);
+      // Um stream sintético vazio (ou sem faixa de vídeo viva) ainda não é a
+      // live: pede de novo em vez de tratar como conexão pronta.
+      const current = getReceiverStream?.(peerId);
+      const hasLiveVideo = !!current
+        && current.getVideoTracks().some((track) => track.readyState === 'live');
+      if (!hasLiveVideo) onRequestStream?.(peerId);
       else onReconnectStream?.(peerId);
       openDetailChat();
       return;

@@ -333,6 +333,8 @@ export class WebRTCManager {
   /** Pedido de quadro novo (IDR) quando o ICE conecta e a faixa continua muda. */
   private readonly receiverKeyframeTimers = new Map<string, number>();
   private readonly receiverKeyframeRequestedAt = new Map<string, number>();
+  /** Primeira leitura de inbound-rtp já registrada por conexão receptora. */
+  private readonly receiverInboundStatsLogged = new WeakSet<RTCPeerConnection>();
   private readonly chatFileBridge: ChatFileBridge;
   private readonly roomComms: RoomCommsManager;
 
@@ -1010,6 +1012,11 @@ export class WebRTCManager {
 
   requestStream(sharerId: string): boolean {
     if (!this.signal.connected) return false;
+    // Sem um nó relay nativo ativo para este sharer, o caminho é direto: a
+    // espera por uma offer do relay não pode segurar este pedido.
+    if (!this.nativeRelaySharers.has(sharerId)) {
+      this.awaitingRelayParentOffer.delete(sharerId);
+    }
     this.signal.send({ type: 'request-stream', sharerId });
     return true;
   }
@@ -1786,6 +1793,10 @@ export class WebRTCManager {
     // Uma oferta por vez para o mesmo peer: ofertas em rajada (relay-plan) não
     // podem abrir vários `RTCPeerConnection` concorrentes para a mesma rota.
     const connectionPeerId = options?.relayParentId ?? fromId;
+    // Offer direta do sharer encerra qualquer espera pelo relay: o caminho
+    // direto não pode ficar marcado como "aguardando pai" (o que segurava o
+    // diagnóstico de rota e a vigilância de mídia no Desktop).
+    if (!options?.relayParentId) this.awaitingRelayParentOffer.delete(connectionPeerId);
     await this.withPeerTurn(this.receiverOfferTurn, connectionPeerId, async () => {
       await this.handleOfferBody(fromId, sdp, options);
     });
@@ -1808,10 +1819,17 @@ export class WebRTCManager {
         transmissionId: options?.transmissionId,
         linkId: options?.linkId,
       });
-      const decodable = offerWithDecodableH264(
-        sdp.sdp || '',
-        RTCRtpReceiver.getCapabilities('video')?.codecs,
-      );
+      // O WebView2 usa os decoders do Windows (Media Foundation) e o
+      // `getCapabilities` nem sempre lista todos os perfis H.264 que ele
+      // decodifica. Podar a offer por essa lista deixava o H.264 da Web/str0m
+      // sem perfil aceito. No Desktop a offer chega inteira; na Web continua
+      // valendo o filtro (o navegador só recebe o que sabe tocar).
+      const decodable = isTauriDesktop()
+        ? sdp.sdp || ''
+        : offerWithDecodableH264(
+          sdp.sdp || '',
+          RTCRtpReceiver.getCapabilities('video')?.codecs,
+        );
       await this.settleSoon(
         pc.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: decodable })),
         4000,
@@ -1821,7 +1839,9 @@ export class WebRTCManager {
       // Não mudar transceiver.direction. No Chrome isso troca a faixa que o
       // ontrack já entregou: o decoder continua e o <video> fica em readyState 0.
       // O recvonly vai só no SDP da resposta.
-      const answer = await this.settleSoon(pc.createAnswer(), 4000, 'o navegador não gerou a resposta');
+      // WebView2 pode levar mais de 4 s para acordar o pipeline de mídia quando
+      // a janela estava oculta pelo Pet. Não abortar a negociação no meio.
+      const answer = await this.settleSoon(pc.createAnswer(), 15000, 'o navegador não gerou a resposta');
       if (!answer || !('sdp' in answer)) throw new Error('o navegador não gerou a resposta');
       const remoteSourceStereo = inspectAudioSdp(pc.remoteDescription?.sdp).fmtp.spropStereo;
       const localSdp = configureOpusReceiverSdp(answer.sdp || '', remoteSourceStereo === '0' ? false : true);
@@ -1857,7 +1877,7 @@ export class WebRTCManager {
       }
       await this.settleSoon(
         pc.setLocalDescription(localAnswer),
-        4000,
+        15000,
         'o navegador não aplicou a resposta local',
       );
       if (options?.localRelayLoopback) {
@@ -2210,6 +2230,7 @@ export class WebRTCManager {
           };
           event.track.addEventListener('unmute', publishVideo);
           publishVideo();
+          window.setTimeout(() => void this.logReceiverInboundStats(pc, key, tilePeerId), 1200);
         } else if (
           role === 'receiver'
           && !this.notifiedPeers.has(tilePeerId)
@@ -2255,7 +2276,8 @@ export class WebRTCManager {
 
     pc.onconnectionstatechange = () => {
       if (this.connections.get(key) !== pc) return;
-      console.log(`[WebRTC] Connection state (${key}): ${pc.connectionState}`);
+      const roleTag = role === 'receiver' ? ` receiver sharer=${tilePeerId}` : ' sender';
+      console.log(`[WebRTC] Connection state (${key})${roleTag}: ${pc.connectionState}`);
       if (pc.connectionState === 'connected') {
         monitor.markConnected();
         this.cancelLinkDrop(key);
@@ -2272,12 +2294,16 @@ export class WebRTCManager {
 
     pc.oniceconnectionstatechange = () => {
       if (this.connections.get(key) !== pc) return;
-      console.log(`[WebRTC] ICE state (${key}): ${pc.iceConnectionState}`);
+      const roleTag = role === 'receiver' ? ` receiver sharer=${tilePeerId}` : ' sender';
+      console.log(`[WebRTC] ICE state (${key})${roleTag}: ${pc.iceConnectionState}`);
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
         this.timeline.iceConnected(monitor.connectionId);
-        // WebView2 pode ficar com o decoder parado esperando um IDR: se a
-        // faixa continuar muda depois do ICE conectar, pedimos quadro novo.
-        if (role === 'receiver') this.scheduleReceiverKeyframeRequest(pc, key, tilePeerId);
+        if (role === 'receiver') {
+          // WebView2 pode ficar com o decoder parado esperando um IDR: se a
+          // faixa continuar muda depois do ICE conectar, pedimos quadro novo.
+          this.scheduleReceiverKeyframeRequest(pc, key, tilePeerId);
+          window.setTimeout(() => void this.logReceiverInboundStats(pc, key, tilePeerId), 2500);
+        }
       }
     };
 
@@ -2286,6 +2312,43 @@ export class WebRTCManager {
     };
 
     return pc;
+  }
+
+  /**
+   * Uma amostra do inbound-rtp do receptor, só para diagnóstico: diz na hora se
+   * os pacotes RTP do sharer estão chegando ao WebView2 e com qual codec.
+   */
+  private async logReceiverInboundStats(pc: RTCPeerConnection, key: string, peerId: string) {
+    if (this.receiverInboundStatsLogged.has(pc)) return;
+    if (this.connections.get(key) !== pc || pc.signalingState === 'closed') return;
+    this.receiverInboundStatsLogged.add(pc);
+    try {
+      const report = await pc.getStats();
+      let packetsReceived = 0;
+      let bytesReceived = 0;
+      let codec = 'n/d';
+      report.forEach((stat) => {
+        if (stat.type !== 'inbound-rtp') return;
+        const inbound = stat as unknown as {
+          kind?: string;
+          mediaType?: string;
+          packetsReceived?: number;
+          bytesReceived?: number;
+          codecId?: string;
+        };
+        if ((inbound.kind ?? inbound.mediaType) !== 'video') return;
+        packetsReceived = inbound.packetsReceived ?? 0;
+        bytesReceived = inbound.bytesReceived ?? 0;
+        const codecStat = inbound.codecId ? report.get(inbound.codecId) : undefined;
+        const mimeType = (codecStat as { mimeType?: string } | undefined)?.mimeType;
+        if (mimeType) codec = mimeType;
+      });
+      console.log(
+        `[WebRTC] receiver ${peerId} inbound-rtp (${key}): ice=${pc.iceConnectionState} packets=${packetsReceived} bytes=${bytesReceived} codec=${codec}`,
+      );
+    } catch (error) {
+      console.warn('[WebRTC] não foi possível ler o inbound-rtp do receptor:', error);
+    }
   }
 
   /**
@@ -3416,11 +3479,13 @@ export class WebRTCManager {
         this.nativeRelayConfig.delete(sharerId);
       }
       this.awaitingRelayParentOffer.delete(sharerId);
-      if (viewerOnly && !incoming.primaryRelayId) {
-        setRelayTopology(null, false);
-        // Nunca fechar uma conexão saudável aqui: o plano sem relay pode chegar
-        // em rajada e o `closeLink` + `requestStream` em loop abria PC até o
-        // navegador estourar ("Cannot create so many PeerConnections").
+      if (viewerOnly) {
+        if (!incoming.primaryRelayId) setRelayTopology(null, false);
+        // Este espectador não está atrás de um hop de relay (sem hop no plano
+        // ou filho direto do sharer): o caminho também é direto, mesmo que o
+        // plano tenha relay para outras pessoas. Nunca fechar uma conexão
+        // saudável aqui: o plano pode chegar em rajada e o `closeLink` +
+        // `requestStream` em loop abria PC até o navegador estourar.
         const current = this.connections.get(linkKey('receiver', sharerId));
         const linkHealthy =
           !!current && (current.connectionState === 'connected' || current.connectionState === 'connecting');
