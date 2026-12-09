@@ -3,19 +3,41 @@ import { test } from 'node:test';
 import {
   appendRoomNotice,
   createPresenceTracker,
+  discordAvatarUrl,
   presenceKey,
   presenceNoticeLabel,
   readClientId,
   roomNickname,
 } from './room-presence.mjs';
 
-test('o apelido enviado vale e vazio vira Anônimo', () => {
-  assert.equal(roomNickname('Zé'), 'Zé');
-  assert.equal(roomNickname('   '), 'Anônimo');
+test('a sala do Discord usa o nome da conta', () => {
+  assert.equal(roomNickname('Anônimo', 'zk'), 'zk');
+  assert.equal(roomNickname('apelido local', '  fabinhoo  '), 'fabinhoo');
+});
+
+test('sem nome do Discord continua o apelido enviado', () => {
+  assert.equal(roomNickname('Zé', ''), 'Zé');
+  assert.equal(roomNickname('   ', null), 'Anônimo');
 });
 
 test('o nome cabe em 30 caracteres e perde controle', () => {
-  assert.equal(roomNickname(`ab\u0000${'c'.repeat(40)}`), `ab${'c'.repeat(28)}`);
+  assert.equal(roomNickname('x', `ab\u0000${'c'.repeat(40)}`), `ab${'c'.repeat(28)}`);
+});
+
+test('a foto do Discord usa o hash e, sem ele, o avatar padrão', () => {
+  assert.equal(
+    discordAvatarUrl('1576204543526703144', 'a1b2c3d4e5'),
+    'https://cdn.discordapp.com/avatars/1576204543526703144/a1b2c3d4e5.png?size=64',
+  );
+  assert.equal(
+    discordAvatarUrl('1576204543526703144', 'a_a1b2c3d4'),
+    'https://cdn.discordapp.com/avatars/1576204543526703144/a_a1b2c3d4.png?size=64',
+  );
+  const fallback = discordAvatarUrl('1576204543526703144', '');
+  assert.equal(fallback.startsWith('https://cdn.discordapp.com/embed/avatars/'), true);
+  assert.equal(fallback.endsWith('.png'), true);
+  assert.equal(discordAvatarUrl('nao-e-id', 'a1b2c3d4'), '');
+  assert.equal(discordAvatarUrl('1576204543526703144', 'javascript:alert(1)').includes('embed/avatars/'), true);
 });
 
 test('clientId estranho não vira chave de presença', () => {

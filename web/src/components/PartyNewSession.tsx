@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CONTINUE_WATCHING_EVENT, loadContinueWatching, type ContinueWatchingEntry } from '../lib/party/continueWatching';
-import { formatWarning } from '../lib/party/partyFormats';
 import { isPlayablePartyLink, PLAYABLE_LINK_ERROR } from '../lib/party/playableLink';
 import type { PartyStartOptions } from '../lib/party/partyTypes';
 import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin, type PartyCatalogQuery, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
@@ -18,7 +17,6 @@ import IconButton from './ui/IconButton';
 
 interface PartyNewSessionProps {
   onBack: () => void;
-  onPickFile: (file: File, options?: PartyStartOptions) => void;
   onPickUrl: (url: string, options?: PartyStartOptions) => void;
   /** Vários links: o primeiro abre a sessão, os outros entram na fila da sala, na ordem. */
   onPickUrls?: (urls: string[], position?: 'next' | 'end') => void;
@@ -33,7 +31,6 @@ interface PartyNewSessionProps {
   suspended?: boolean;
 }
 
-const ACCEPT = 'video/*,.mkv,.mp4,.webm,.mov,.m4v';
 /** Títulos por fileira na lista. O catálogo inteiro abre no botão da fileira. */
 const RAIL_LIMIT = 30;
 /** Profundidade de cada tela: ir mais fundo entra pela direita, voltar entra pela esquerda. */
@@ -83,7 +80,7 @@ interface CatalogRow {
 }
 
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
-export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickUrls, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
+export default function PartyNewSession({ onBack, onPickUrl, onPickUrls, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
   const [installed, setInstalled] = useState(() => loadInstalledPlugins());
   const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
   const catalogs = useMemo(
@@ -106,11 +103,9 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   const [reloadToken, setReloadToken] = useState(0);
   const [catalogBoot, setCatalogBoot] = useState(false);
   const bootToken = useRef(0);
-  const [picked, setPicked] = useState<File | null>(null);
-  const [choice, setChoice] = useState<'file' | 'link' | null>(null);
+  const [choice, setChoice] = useState<'link' | null>(null);
   const [links, setLinks] = useState<string[]>([]);
   const [url, setUrl] = useState('');
-  const inputRef = useRef<HTMLInputElement>(null);
   const catalogScroll = useRef<HTMLDivElement>(null);
   const direction = useScreenDirection(SCREEN_DEPTH[screen]);
   const savedScroll = useRef(0);
@@ -234,7 +229,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
   const trimmedUrl = url.trim();
   const playable = isPlayablePartyLink(trimmedUrl);
   const linkError = trimmedUrl && !playable ? PLAYABLE_LINK_ERROR : null;
-  const ready = (choice === 'file' && Boolean(picked)) || (choice === 'link' && links.length > 0);
+  const ready = choice === 'link' && links.length > 0;
 
   function addLink() {
     if (!playable) return;
@@ -255,8 +250,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
 
   function confirmChoice() {
     if (!ready) return;
-    if (choice === 'file' && picked) onPickFile(picked);
-    else if (choice === 'link') {
+    if (choice === 'link') {
       const next = links.filter((link) => isPlayablePartyLink(link));
       if (next.length === 0) return;
       if (onPickUrls) onPickUrls(next);
@@ -281,7 +275,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
     return () => cancelAnimationFrame(frame);
   }, [suspended, screen]);
 
-  const warning = picked ? formatWarning(picked.name) : null;
   const trendingMovies = catalogs.find((catalog) => catalog.kind === 'movie' && isTrendingMoviesName(catalog.name)) ?? null;
   const trendingSeries = catalogs.find((catalog) => catalog.kind === 'series' && isTrendingSeriesName(catalog.name)) ?? null;
   const featuredPicks = useMemo(() => {
@@ -344,20 +337,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
             }}
           />
         )}
-        {!queueMode && <input
-          ref={inputRef}
-          type="file"
-          accept={ACCEPT}
-          className="hidden"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) {
-              setPicked(file);
-              setChoice('file');
-            }
-            event.target.value = '';
-          }}
-        />}
         </PartyHeader>
         {screen === 'catalog' && catalogs.length > 0 && (
           <nav aria-label="Navegar no catálogo" className="mt-4 flex flex-wrap items-center gap-2">
@@ -406,16 +385,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
               confirmChoice();
             }}
           >
-            <div role="radiogroup" aria-label="De onde vem o vídeo" className={`grid w-full grid-cols-1 gap-4 ${queueMode ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
-              {!queueMode && <Choice
-                icon="upload_file"
-                label="Arquivo do computador"
-                selected={choice === 'file'}
-                onClick={() => {
-                  setChoice('file');
-                  inputRef.current?.click();
-                }}
-              />}
+            <div role="radiogroup" aria-label="De onde vem o vídeo" className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2">
               <Choice
                 icon="link"
                 label="Colar link"
@@ -432,22 +402,6 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
                 }}
               />
             </div>
-            {choice === 'file' && picked && (
-              <div className="flex animate-fade-in items-start gap-3 rounded-xl border border-line bg-surface-container p-4">
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-surface-container-highest">
-                  <Icon name="upload_file" size={18} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-body font-semibold text-on-surface" title={picked.name}>{picked.name}</p>
-                  <p className="mt-1 text-caption text-subtle">
-                    O arquivo fica no seu computador e é repartido entre quem entrar, então o seu upload não cresce com o tamanho da sala.
-                  </p>
-                  {warning && <FeedbackBanner tone="warning" message={warning} className="mt-2" />}
-                </div>
-                <IconButton icon="edit" label="Trocar arquivo" size="sm" onClick={() => inputRef.current?.click()} />
-                <IconButton icon="close" label="Remover arquivo" size="sm" onClick={() => { setPicked(null); setChoice(null); }} />
-              </div>
-            )}
             {choice === 'link' && (
               <div className="flex animate-fade-in flex-col gap-2">
                 <div className="flex gap-2">
@@ -506,7 +460,7 @@ export default function PartyNewSession({ onBack, onPickFile, onPickUrl, onPickU
             )}
             {error && <FeedbackBanner tone="error" message={error} />}
             <div className="flex items-center justify-end gap-3">
-              {!ready && !(choice === 'link' && linkError) && <span className="text-label text-subtle">{choice === 'link' ? (playable ? 'Adicione o link para continuar' : 'Cole o link para continuar') : choice === 'file' ? 'Escolha o arquivo para continuar' : 'Escolha de onde vem o vídeo'}</span>}
+              {!ready && !(choice === 'link' && linkError) && <span className="text-label text-subtle">{choice === 'link' ? (playable ? 'Adicione o link para continuar' : 'Cole o link para continuar') : 'Escolha de onde vem o vídeo'}</span>}
               <Button type="submit" variant="primary" size="lg" icon={queueMode ? 'add' : 'check'} disabled={!ready}>{queueMode ? 'Adicionar à fila' : 'Confirmar'}</Button>
             </div>
           </form>

@@ -29,3 +29,12 @@ Compartilhador de tela P2P gratuito via WebRTC (sem cadastro).
    1. Incremente a versao semantica (patch, ou o nivel que ele pediu) sincronizada em `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` e `package.json`.
    2. Valide com `npm --prefix web test` e `cargo check --manifest-path src-tauri/Cargo.toml`.
    3. Crie o commit `chore(desktop): release vX.Y.Z`, a tag `vX.Y.Z` e rode `git push origin main --tags`. O GitHub Actions compila e publica o `telinha-do-botecao.exe` nessa tag.
+   
+# Regras de Animação (Framer Motion / Motion)
+
+- Stack: Vite + React + TypeScript + Tailwind CSS.
+- Use estritamente `framer-motion` (nunca misture com `motion/react` nem CSS `@keyframes` manuais).
+- NUNCA anime `width: "auto"` ou `height: "auto"` diretamente; use medição explícita em pixels (`ResizeObserver`) ou `layout`.
+- NUNCA reescreva variantes, springs ou delays existentes a menos que o usuário peça explicitamente para alterar a física da animação.
+- Ao editar componentes animados, faça apenas diffs pontuais nas linhas solicitadas. Preserve o restante do arquivo intacto.
+- Sempre adicione `initial={false}` em elementos internos controlados por estado para evitar bugs na montagem inicial.

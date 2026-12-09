@@ -244,6 +244,7 @@ function LiveChatPicker({
 interface RoomProps {
   code: string;
   hideRoomCode?: boolean;
+  discordMode?: boolean;
   myPeerId: string;
   nickname: string;
   peers: PeerInfo[];
@@ -298,6 +299,10 @@ interface RoomProps {
   showDesktopStabilityHint?: boolean;
   qualityLimited?: boolean;
   desktopCapture?: boolean;
+  hideDiscordActivity?: boolean;
+  discordConnected?: boolean;
+  discordAdminRestart?: boolean;
+  onHideDiscordActivity?: (hidden: boolean) => void;
   onOpenProfileSettings?: (tab?: SectionId, anchor?: string) => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
@@ -325,6 +330,7 @@ interface RoomProps {
 export default function Room({
   code,
   hideRoomCode = false,
+  discordMode = false,
   myPeerId,
   nickname,
   peers,
@@ -368,6 +374,10 @@ export default function Room({
   showDesktopCta = false,
   showDesktopStabilityHint = false,
   desktopCapture = false,
+  hideDiscordActivity = false,
+  discordConnected = false,
+  discordAdminRestart = false,
+  onHideDiscordActivity,
   onOpenProfileSettings,
   onVoiceSettingsChanged,
   captureLabel = null,
@@ -394,6 +404,13 @@ export default function Room({
     setPartyEntry((current) => ({ seq: current.seq + 1, mode }));
     setStageView('party');
   };
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void listen('telinha-pet-open-party', () => openPartyStage('list')).then((unlisten) => { if (cancelled) unlisten(); else stop = unlisten; }).catch(() => {});
+    return () => { cancelled = true; stop?.(); };
+  }, []);
   const [dismissedInviteKey, setDismissedInviteKey] = useState<string | null>(null);
   const prevWatchedCount = useRef(0);
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
@@ -1090,6 +1107,14 @@ export default function Room({
     if (onStage) return;
     enterLiveFromList(peerId);
   }, [stageView, watchedPeerIds, enterLiveFromList, openDetailChat]);
+  useEffect(() => {
+    const onPetWatch = (event: Event) => {
+      const peerId = (event as CustomEvent<{ peerId?: string }>).detail?.peerId;
+      if (peerId) openWatchedOrWatch(peerId);
+    };
+    window.addEventListener('telinha-room-watch-peer', onPetWatch);
+    return () => window.removeEventListener('telinha-room-watch-peer', onPetWatch);
+  }, [openWatchedOrWatch]);
   const watchedNames = watchedPeerIds.map((id) => peers.find((p) => p.id === id)?.nickname ?? 'Transmissão');
   const stageLives = watchedPeerIds.map((id) => (
     peers.find((peer) => peer.id === id) ?? { id, nickname: 'Transmissão', isSharing: true }
@@ -1285,6 +1310,54 @@ export default function Room({
   useEffect(() => {
     onChatOpenChange?.(chatVisible);
   }, [chatVisible, onChatOpenChange]);
+
+  if (isTauriDesktop() && stageView === 'watch' && watchedPeerIds.length > 0) {
+    return <div className="relative h-screen w-screen overflow-hidden bg-black">
+      <div className="absolute right-4 top-4 z-40 flex flex-col gap-2">
+        <button type="button" aria-label="Fechar palco" onClick={() => { void invoke('hide_main_window').catch(() => {}); }} className="group relative grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
+          <Icon name="close" size={18} />
+          <span role="tooltip" className="pointer-events-none absolute right-full mr-2 hidden whitespace-nowrap rounded bg-zinc-900 px-2 py-1 text-xs group-hover:block">Fechar</span>
+        </button>
+        {addableLives.length > 0 && <button type="button" aria-label="Adicionar live ao palco" onClick={() => setAddLiveOpen(true)} className="group relative grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
+          <Icon name="add" size={18} />
+          <span role="tooltip" className="pointer-events-none absolute right-full mr-2 hidden whitespace-nowrap rounded bg-zinc-900 px-2 py-1 text-xs group-hover:block">Adicionar live</span>
+        </button>}
+      </div>
+      <div className={stageSlotsLayoutClass(stageSlotCount, false, true)}>
+        {watchedPeerIds.map((peerId) => {
+          void receiverStreamEpoch[peerId];
+          const active = remoteStreams.find((stream) => stream.peerId === peerId);
+          const peer = peers.find((item) => item.id === peerId);
+          const stream = getReceiverStream?.(peerId) ?? active?.stream ?? null;
+          return <div key={peerId} className="relative h-full min-h-0 w-full overflow-hidden bg-black">
+            {!stream && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black text-white/70">Conectando à live de {active?.nickname ?? peer?.nickname ?? 'Transmissão'}…</div>}
+            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { handleStopWatchingPeer(peerId); setStageView('home'); void invoke('hide_main_window').catch(() => {}); }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} />
+          </div>;
+        })}
+      </div>
+      {addLiveOpen && <StageLivesDialog stage={stageLives} available={addableLives} onAdd={handleWatch} onRemove={handleStopWatchingPeer} onMove={moveWatchedPeer} onClose={() => setAddLiveOpen(false)} />}
+    </div>;
+  }
+
+  if (isTauriDesktop() && stageView === 'party' && party) {
+    return <div className="h-screen w-screen overflow-hidden bg-black">
+      <WatchPartyStage
+        snapshot={{ ...party.snapshot, parties: visibleParties }}
+        actions={party.actions}
+        myPeerId={myPeerId}
+        forceMuted={appAudioMuted}
+        onBack={() => setStageView('home')}
+        onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
+        roomPeers={peers}
+        voiceChannels={[]}
+        entry={partyEntry}
+        onPlayerOpenChange={(open) => {
+          setEventPlayerOpen(open);
+          if (!open) setPartyEntry((current) => current.mode === 'session' ? { ...current, mode: 'list' } : current);
+        }}
+      />
+    </div>;
+  }
 
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
@@ -1709,7 +1782,7 @@ export default function Room({
       </div>
 
       {/* Painel de voz (canto inferior esquerdo, modelo Discord) */}
-        <RoomMeetDock
+        {!discordMode && <RoomMeetDock
           isSharing={isSharing}
           canShare={canShare}
           shareTitle={canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message}
@@ -1738,17 +1811,17 @@ export default function Room({
           }
           appAudioMuted={appAudioMuted}
           onToggleAppAudioMute={() => setAppAudioMuted((m) => !m)}
-          onDisconnectVoice={() => onJoinVoiceChannel?.(null)}
-          inVoiceChannel={Boolean(myVoiceChannelId)}
-          showConnection={chatAvailable}
+          onDisconnectVoice={isTauriDesktop() ? undefined : () => onJoinVoiceChannel?.(null)}
+          inVoiceChannel={!isTauriDesktop() && Boolean(myVoiceChannelId)}
+          showConnection={!isTauriDesktop() && chatAvailable}
           onOpenSettings={onOpenProfileSettings}
           onVoiceSettingsChanged={onVoiceSettingsChanged}
-          micMuted={roomComms?.micMuted}
-          onToggleMic={onToggleCommsMic}
-          camOn={roomComms?.camOn}
-          onToggleCam={onToggleCommsCam}
-          pttEnabled={roomComms?.pttEnabled}
-          pttActive={roomComms?.pttActive}
+          micMuted={isTauriDesktop() ? undefined : roomComms?.micMuted}
+          onToggleMic={isTauriDesktop() ? undefined : onToggleCommsMic}
+          camOn={isTauriDesktop() ? false : roomComms?.camOn}
+          onToggleCam={isTauriDesktop() ? undefined : onToggleCommsCam}
+          pttEnabled={isTauriDesktop() ? false : roomComms?.pttEnabled}
+          pttActive={isTauriDesktop() ? false : roomComms?.pttActive}
           showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
           diagnosticsOpen={showSenderStats}
           diagnosticsLabel={nativeSharing ? 'Estatísticas da transmissão' : 'Diagnóstico'}
@@ -1759,7 +1832,8 @@ export default function Room({
           sidebarCollapsed={sidebarCollapsed}
           latencyMs={latencyMs}
           peerPings={peerPings}
-        />
+          hideVoiceControls={isTauriDesktop()}
+        />}
 
       {canSelfPip && selfPipOpen && selfPipExpanded && (
         <BroadcasterSelfPip

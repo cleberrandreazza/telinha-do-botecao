@@ -22,7 +22,8 @@ import PartyYouTubePlayer from './PartyYouTubePlayer';
 import PartyQueuePanel from './PartyQueuePanel';
 import PartySessions from './PartySessions';
 import PartySessionSetup, { type PendingSessionStart } from './PartySessionSetup';
-import { formatWarning } from '../lib/party/partyFormats';
+import { isTauriDesktop } from '../lib/utils';
+import { invoke } from '@tauri-apps/api/core';
 import { inviteResultLabel } from '../lib/party/partyInvite';
 import type { PeerInfo, VoiceChannelInfo } from '../lib/types';
 import PartyAdminsDialog from './PartyAdminsDialog';
@@ -363,6 +364,11 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
             era pintado pela metade (faixas pretas cortando a cena). */}
         <div className="flex h-full w-full flex-col bg-background">
           <div className="relative min-h-0 flex-1">
+            <button type="button" aria-label="Fechar Watch Party" onClick={() => {
+              if (canEndParty(party, myPeerId)) actions.end();
+              else leaveSession();
+              if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
+            }} className="absolute right-3 top-3 z-[80] grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white/80 transition-colors hover:bg-black/80 hover:text-white" data-tauri-drag-region="false"><Icon name="close" size={18} /></button>
             {party.source.kind === 'youtube' ? (
               <PartyYouTubePlayer
                 key={party.source.videoId}
@@ -530,7 +536,6 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                     setQueueBrowseOpen(false);
                     setView({ name: 'session' });
                   }}
-                  onPickFile={() => undefined}
                   onPickUrl={(url) => {
                     actions.addQueueUrl(url, 'end');
                     setQueueBrowseOpen(false);
@@ -608,12 +613,6 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
               actions.dismissError();
               setView({ name: 'list' });
             }}
-            onPickFile={(file) => setPendingStart({
-              title: file.name,
-              kind: 'file',
-              warning: formatWarning(file.name),
-              start: (options) => actions.startFile(file, options),
-            })}
             onPickUrl={(url) => setPendingStart({
               title: decodeURIComponent(url.split(/[?#]/)[0]?.split('/').pop() || url),
               kind: 'link',

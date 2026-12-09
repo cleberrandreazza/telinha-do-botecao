@@ -71,6 +71,9 @@ import {
 } from './room-presence.mjs';
 import { addBan, banRemainingMs, formatBanWait, partyBans, sanitizeKickMinutes } from './moderation.mjs';
 import { encoderFor, readEncoder, relaySpeaker, signalDestination, visibleHost } from './native-host.mjs';
+import { createDiscordStore } from './discord-store.mjs';
+import { createDiscordOAuth } from './discord-oauth.mjs';
+import { ensureVoiceRoom, restoreVoiceRoom, normalizeWebOrigin } from './discord-rooms.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { handleYouTubeStoryboardRequest } from './youtube-storyboard.mjs';
@@ -154,6 +157,7 @@ const PEER_TTL = 90_000; // 90s sem heartbeat = desconecta
 const ROOM_EMPTY_GRACE_MS = parseInt(process.env.ROOM_EMPTY_GRACE_MS || '30000', 10);
 /** Evento de watch party sobrevive 5 min depois que o último sai da sala. */
 const PARTY_ROOM_HOLD_MS = 5 * 60 * 1000;
+const DISCORD_VOICE_GRACE_MS = 10_000;
 /** Espectadores web por live (desktop segue ilimitado / árvore P2P). */
 const MAX_WEB_VIEWERS_PER_STREAM = parseInt(process.env.MAX_WEB_VIEWERS_PER_STREAM || '2', 10);
 
@@ -197,7 +201,10 @@ const presence = createPresenceTracker({ graceMs: PRESENCE_NOTICE_GRACE_MS });
 // ── State ───────────────────────────────────────────────
 /** @type {Map<string, Room>} code → Room */
 const rooms = new Map();
+const roomInvites = new Map();
 
+let discordStore = null;
+let discordOAuth = null;
 
 /** @type {Map<WebSocket, PeerInfo>} */
 const peers = new Map();
@@ -205,9 +212,9 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, transmissionId: string|null, lastSeen: number, lastChatAt: number, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, transmissionId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordGuildId: string|null, discordVoiceChannelId: string|null, discordGraceTimer: NodeJS.Timeout|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
- * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
+ * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
  */
 
 // ── Helpers ─────────────────────────────────────────────
@@ -403,8 +410,51 @@ function sendPartyState(room, only = null) {
   else broadcast(room, payload);
 }
 
+const PARTY_EMPTY_END_MS = 5 * 60 * 1000;
+function clearPartyEmptyTimer(room, partyId) {
+  const timers = room.partyEmptyTimers;
+  const timer = timers?.get(partyId);
+  if (timer) clearTimeout(timer);
+  timers?.delete(partyId);
+}
+
+function schedulePartyEmptyEnd(room, partyId) {
+  clearPartyEmptyTimer(room, partyId);
+  room.partyEmptyTimers ??= new Map();
+  const timer = setTimeout(() => {
+    room.partyEmptyTimers.delete(partyId);
+    const party = room.parties?.get(partyId);
+    if (!party || party.participants.length > 0) return;
+    room.parties.delete(partyId);
+    room.partyBans?.delete(partyId);
+    const released = releasePartyChannel(room, partyId);
+    sendPartyState(room);
+    if (released) broadcastVoice(room);
+  }, PARTY_EMPTY_END_MS);
+  timer.unref?.();
+  room.partyEmptyTimers.set(partyId, timer);
+}
+
 function roomPrivateFlag(room) {
-  return Boolean(room.password);
+  return Boolean(room.password || room.discordPrivate || room.discordRestricted);
+}
+
+/** Sala apontada pelo IPC fica reservada para o primeiro app que entrar. */
+function holdEmptyDiscordRoom(room) {
+  if (!room || room.discordHoldTimer || room.peers.size > 0) return;
+  room.discordHoldTimer = setTimeout(() => {
+    room.discordHoldTimer = null;
+    if (room.peers.size > 0) return;
+    rooms.delete(room.code);
+    console.log('[discord] sala da call liberada');
+  }, 2 * 60 * 60 * 1000);
+  if (typeof room.discordHoldTimer.unref === 'function') room.discordHoldTimer.unref();
+}
+
+function cancelDiscordHold(room) {
+  if (!room?.discordHoldTimer) return;
+  clearTimeout(room.discordHoldTimer);
+  room.discordHoldTimer = null;
 }
 
 /**
@@ -412,6 +462,7 @@ function roomPrivateFlag(room) {
  * ROOM_EMPTY_GRACE_MS para o F5. Com watch party, espera 5 min.
  */
 function scheduleRoomCleanup(room) {
+  cancelDiscordHold(room);
   if (room.cleanupTimer) return;
   room.emptySince = Date.now();
   const wait = room.parties?.size ? PARTY_ROOM_HOLD_MS : ROOM_EMPTY_GRACE_MS;
@@ -435,6 +486,7 @@ function scheduleRoomCleanup(room) {
 
 /** A sala voltou a ter gente: cancela a remoção pendente. */
 function cancelRoomCleanup(room) {
+  cancelDiscordHold(room);
   if (!room.cleanupTimer) return;
   clearTimeout(room.cleanupTimer);
   room.cleanupTimer = null;
@@ -452,11 +504,13 @@ function commitNotice(room, peer, notice) {
   });
 }
 
-function assignIdentity(peer, msg) {
+function assignIdentity(peer, msg, discordProfile) {
   peer.clientId = readClientId(msg.clientId);
   peer.presenceKey = presenceKey({ clientId: peer.clientId, peerId: peer.id });
-  peer.nickname = roomNickname(msg.nickname);
-  peer.avatarUrl = readAvatarUrl(msg.avatarUrl);
+  peer.nickname = roomNickname(msg.nickname, discordProfile?.username);
+  const discordAvatar = discordProfile?.avatarUrl ? readAvatarUrl(discordProfile.avatarUrl) : '';
+  const clientAvatar = readAvatarUrl(msg.avatarUrl);
+  peer.avatarUrl = discordAvatar || clientAvatar;
 }
 
 /** Entrada nova vira linha no chat. A saída também, na hora. */
@@ -475,6 +529,10 @@ function clearWatchingSharerForViewers(room, sharerId) {
 }
 
 function removeFromRoom(peer, { kicked = false } = {}) {
+  if (peer.discordGraceTimer) {
+    clearTimeout(peer.discordGraceTimer);
+    peer.discordGraceTimer = null;
+  }
   if (!peer.roomCode) return;
   const room = rooms.get(peer.roomCode);
   if (!room) return;
@@ -504,7 +562,9 @@ function removeFromRoom(peer, { kicked = false } = {}) {
     for (const [id, party] of room.parties) {
       if (!party.participants.includes(peer.id)) continue;
       changed = true;
-      room.parties.set(id, withParticipant(party, peer.id, false));
+      const updated = withParticipant(party, peer.id, false);
+      room.parties.set(id, updated);
+      if (updated.participants.length === 0) schedulePartyEmptyEnd(room, id);
     }
     if (changed) sendPartyState(room);
   }
@@ -558,8 +618,87 @@ function removeFromRoom(peer, { kicked = false } = {}) {
 
 // ── HTTP server ─────────────────────────────────────────
 const httpServer = createServer(async (req, res) => {
+  if (discordOAuth && await discordOAuth.handle(req, res)) return;
   // health check
   const requestPath = (req.url || '').split('?')[0];
+  const inviteMatch = requestPath.match(/^\/api\/invite\/([A-Za-z0-9_-]{32,64})$/);
+  if (inviteMatch) {
+    const origin = String(req.headers.origin || '');
+    const allowed = [normalizeWebOrigin(process.env.PUBLIC_WEB_URL), 'http://localhost:3000'].map((value) => String(value).replace(/\/+$/, ''));
+    if (allowed.includes(origin.replace(/\/+$/, ''))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+  }
+  if (inviteMatch && req.method === 'OPTIONS') {
+    const origin = String(req.headers.origin || '');
+    const allowed = [normalizeWebOrigin(process.env.PUBLIC_WEB_URL), 'http://localhost:3000'].map((value) => String(value).replace(/\/+$/, ''));
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': allowed.includes(origin.replace(/\/+$/, '')) ? origin : 'null',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Max-Age': '600',
+      Vary: 'Origin',
+    });
+    res.end();
+    return;
+  }
+  if (inviteMatch && req.method === 'GET') {
+    const record = roomInvites.get(inviteMatch[1]);
+    if (!record || record.expiresAt <= Date.now()) {
+      roomInvites.delete(inviteMatch[1]);
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Este convite expirou ou já foi usado.' }));
+      return;
+    }
+    const room = rooms.get(record.code);
+    if (!room) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'A sala deste convite não está mais disponível.' }));
+      return;
+    }
+    const owner = room.peers.get(room.ownerId);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ nickname: owner?.nickname || 'sala', discordRestricted: room.discordRestricted }));
+    return;
+  }
+  if (inviteMatch && req.method === 'POST') {
+    const record = roomInvites.get(inviteMatch[1]);
+    if (!record || record.expiresAt <= Date.now()) {
+      roomInvites.delete(inviteMatch[1]);
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Este convite expirou ou já foi usado.' }));
+      return;
+    }
+    const room = rooms.get(record.code);
+    if (!room) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'A sala deste convite não está mais disponível.' }));
+      return;
+    }
+    if (record.accepting) {
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Este convite já está sendo aceito.' }));
+      return;
+    }
+    record.accepting = true;
+    if (room.discordRestricted) {
+      const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const identity = discordOAuth ? await discordOAuth.validateIdentity(token).catch(() => null) : null;
+      const onCall = [...peers.values()].some((peer) => peer.discordUserId === identity?.discordUserId
+        && peer.discordGuildId === room.guildId && peer.discordVoiceChannelId === room.voiceChannelId);
+      if (!identity || !onCall) {
+        record.accepting = false;
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Entre no canal de voz associado a esta sala no Discord para aceitar.' }));
+        return;
+      }
+    }
+    roomInvites.delete(inviteMatch[1]);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ code: room.code }));
+    return;
+  }
   if (requestPath === '/api/link-preview') {
     await handleLinkPreviewRequest(req, res);
     return;
@@ -643,6 +782,10 @@ wss.on('connection', (ws) => {
     transmissionId: null,
     lastSeen: Date.now(),
     lastChatAt: 0,
+    discordUserId: null,
+    discordGuildId: null,
+    discordVoiceChannelId: null,
+    discordGraceTimer: null,
     micMuted: true,
     deafened: false,
     camOn: false,
@@ -680,6 +823,69 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'create-room-invite': {
+        const room = peer.roomCode ? rooms.get(peer.roomCode) : null;
+        if (!room) {
+          send(ws, { type: 'error', message: 'Entre em uma sala antes de criar um convite.' });
+          break;
+        }
+        for (const [token, invite] of roomInvites) if (invite.expiresAt <= Date.now()) roomInvites.delete(token);
+        const token = randomBytes(32).toString('base64url');
+        roomInvites.set(token, { code: room.code, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+        const base = normalizeWebOrigin(process.env.PUBLIC_WEB_URL);
+        send(ws, { type: 'room-invite-created', token, url: `${base}/invite/${token}` });
+        break;
+      }
+
+      // ── O desktop reporta a call lida pelo Discord Local IPC após validar OAuth ──
+      case 'discord-voice-state': {
+        const token = typeof msg.discordSession === 'string' ? msg.discordSession : '';
+        if (!peer.isDesktop || !token || !discordStore || !discordOAuth) {
+          send(ws, { type: 'error', message: 'O vínculo automático com Discord exige o aplicativo Desktop.' });
+          break;
+        }
+        if (!/^[A-Za-z0-9_-]{40,64}$/.test(token)) break;
+        const identity = await discordOAuth.validateIdentity(token).catch(() => null);
+        if (!identity) {
+          send(ws, { type: 'error', message: 'Conecte novamente sua conta Discord.' });
+          break;
+        }
+        const channelId = typeof msg.channelId === 'string' && /^\d{17,22}$/.test(msg.channelId) ? msg.channelId : null;
+        const guildId = typeof msg.guildId === 'string' && /^\d{17,22}$/.test(msg.guildId) ? msg.guildId : null;
+        if ((msg.channelId != null && !channelId) || (msg.guildId != null && !guildId) || Boolean(channelId) !== Boolean(guildId)) {
+          send(ws, { type: 'error', message: 'O estado de voz recebido do Discord é inválido.' });
+          break;
+        }
+        peer.discordUserId = identity.discordUserId;
+        peer.discordGuildId = guildId;
+        peer.discordVoiceChannelId = channelId;
+        if (!channelId || !guildId) {
+          send(ws, { type: 'discord-follow-room', code: null });
+          const room = peer.roomCode ? rooms.get(peer.roomCode) : null;
+          if (room?.discordRestricted && !peer.discordGraceTimer) {
+            const roomCode = room.code;
+            peer.discordGraceTimer = setTimeout(() => {
+              peer.discordGraceTimer = null;
+              if (peer.roomCode !== roomCode || peer.discordVoiceChannelId) return;
+              console.log(`[discord] ${peer.nickname} ficou 10 s fora da call; encerrando sala ${roomCode}`);
+              removeFromRoom(peer);
+              send(peer.ws, { type: 'left-room' });
+            }, DISCORD_VOICE_GRACE_MS);
+            peer.discordGraceTimer.unref?.();
+          }
+          break;
+        }
+        if (peer.discordGraceTimer) clearTimeout(peer.discordGraceTimer);
+        peer.discordGraceTimer = null;
+        try {
+          const room = await ensureDiscordVoiceRoom(guildId, channelId);
+          send(ws, { type: 'discord-follow-room', code: room.code });
+        } catch (error) {
+          send(ws, { type: 'error', message: error?.message || 'Não foi possível vincular a sala Discord.' });
+        }
+        break;
+      }
+
       // ── Criar sala ──
       case 'create-room': {
         if (rejectIfUpdateRequired(ws, msg)) return;
@@ -693,7 +899,7 @@ wss.on('connection', (ws) => {
         const code = generateCode();
         applyClientType(ws, peer, msg);
         peer.roomCode = code;
-        assignIdentity(peer, msg);
+        assignIdentity(peer, msg, null);
 
         /** @type {Room} */
         const room = {
@@ -707,6 +913,9 @@ wss.on('connection', (ws) => {
           voiceChannelId: null,
           ownerId: peerId,
           ownerClientId: peer.clientId || null,
+          discordPrivate: false,
+          discordRestricted: false,
+          discordHoldTimer: null,
           streamPreviews: new Map(),
         };
         rooms.set(code, room);
@@ -729,7 +938,11 @@ wss.on('connection', (ws) => {
       case 'join-room': {
         if (rejectIfUpdateRequired(ws, msg)) return;
         const code = (msg.code || '').toUpperCase().trim();
-        const room = rooms.get(code);
+        let room = rooms.get(code);
+        if (!room && discordStore) {
+          const mapping = await discordStore.getVoiceRoomByCode(code);
+          if (mapping) room = restoreVoiceRoom(rooms, code, mapping.voiceChannelId, mapping.guildId);
+        }
         if (!room) {
           send(ws, { type: 'error', message: 'Sala não encontrada.' });
           return;
@@ -737,6 +950,19 @@ wss.on('connection', (ws) => {
         if (room.password && room.password !== msg.password) {
           send(ws, { type: 'error', message: 'Senha incorreta.' });
           return;
+        }
+        let discordProfile = null;
+        if (room.discordRestricted) {
+          const sessionToken = typeof msg.discordSession === 'string' ? msg.discordSession : '';
+          const authorization = discordOAuth ? await discordOAuth.validateIdentity(sessionToken) : null;
+          const currentlyInRoomCall = peer.discordUserId === authorization?.discordUserId
+            && peer.discordGuildId === room.guildId
+            && peer.discordVoiceChannelId === room.voiceChannelId;
+          if (!authorization || !currentlyInRoomCall) {
+            send(ws, { type: 'error', message: 'Entre no canal de voz associado a esta sala no Discord.' });
+            return;
+          }
+          discordProfile = authorization;
         }
         {
           const wait = banRemainingMs(room.bans, { id: peer.id, clientId: readClientId(msg.clientId) }, Date.now());
@@ -748,7 +974,7 @@ wss.on('connection', (ws) => {
         // sai de sala anterior
         removeFromRoom(peer);
 
-        assignIdentity(peer, msg);
+        assignIdentity(peer, msg, discordProfile);
         applyClientType(ws, peer, msg);
         peer.roomCode = code;
         peer.encoder = readEncoder(msg);
@@ -783,6 +1009,7 @@ wss.on('connection', (ws) => {
           ...(peer.avatarUrl ? { avatarUrl: peer.avatarUrl } : {}),
           peers: peerList,
           isPrivate: roomPrivateFlag(room),
+          discordRoom: room.discordRestricted === true,
           voiceChannelId: peer.voiceChannelId || null,
           roomOwner: peerOwnsRoom(room, peer),
         });
@@ -1072,6 +1299,10 @@ wss.on('connection', (ws) => {
           return;
         }
         if (!room.parties) room.parties = new Map();
+        if ([...room.parties.values()].some((existing) => existing.createdById === peer.id)) {
+          send(ws, { type: 'error', message: 'Encerre sua Watch Party atual antes de criar outra.', code: 'party-existing' });
+          return;
+        }
         if (room.parties.size >= MAX_PARTIES_PER_ROOM) {
           send(ws, { type: 'error', message: 'A sala já tem sessões demais abertas.', code: 'party-source' });
           return;
@@ -1108,6 +1339,7 @@ wss.on('connection', (ws) => {
           party.channelId = sitting.id;
         }
         room.parties.set(party.partyId, party);
+        if (party.participants.length === 0) schedulePartyEmptyEnd(room, party.partyId);
         peer.lastPartyAt = Date.now();
         sendPartyState(room);
         if (voiceChannel && party.channelId) {
@@ -1155,7 +1387,10 @@ wss.on('connection', (ws) => {
           if (!channel || peer.voiceChannelId !== channel.id) return;
         }
         const current = room.parties.get(party.partyId) ?? party;
-        room.parties.set(party.partyId, withParticipant(current, peer.id, msg.type === 'party-join'));
+        const updated = withParticipant(current, peer.id, msg.type === 'party-join');
+        room.parties.set(party.partyId, updated);
+        if (msg.type === 'party-join') clearPartyEmptyTimer(room, party.partyId);
+        else if (updated.participants.length === 0) schedulePartyEmptyEnd(room, party.partyId);
         sendPartyState(room);
         // A sessão começou (primeira pessoa entrou): a sala inteira recebe o convite, uma vez.
         if (msg.type === 'party-join' && partyJoinAnnounces(party, peer)) {
@@ -1304,7 +1539,9 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party || !peerOwnsParty(party, peer)) return;
+        clearPartyEmptyTimer(room, party.partyId);
         room.parties.delete(msg.partyId);
+        clearPartyEmptyTimer(room, msg.partyId);
         room.partyBans?.delete(msg.partyId);
         const released = releasePartyChannel(room, msg.partyId);
         sendPartyState(room);
@@ -1636,3 +1873,40 @@ httpServer.listen(PORT, () => {
   console.log(`  ➜ Health check: http://localhost:${PORT}/health\n`);
 });
 
+/** Cria/reutiliza sala vinculada a guild + canal reportados pelo IPC local. */
+async function ensureDiscordVoiceRoom(guildId, channelId) {
+  const storedCode = await discordStore.getVoiceRoom(guildId, channelId);
+  if (storedCode) {
+    const restored = restoreVoiceRoom(rooms, storedCode, channelId, guildId);
+    if (restored) return restored;
+  }
+  const alreadyPresent = [...rooms.values()].find((room) => room.guildId === guildId && room.voiceChannelId === channelId);
+  if (alreadyPresent) return alreadyPresent;
+  if (rooms.size >= MAX_ROOMS) throw new Error('Limite de salas atingido.');
+  const { room, created } = ensureVoiceRoom(rooms, channelId, guildId);
+  if (created) {
+    await discordStore.saveVoiceRoom(guildId, channelId, room.code);
+    holdEmptyDiscordRoom(room);
+  }
+  return room;
+}
+
+async function initializeDiscordIntegration() {
+  if (!process.env.DATABASE_URL) {
+    console.warn('[discord] integração OAuth desativada: DATABASE_URL não configurada');
+    return;
+  }
+  try {
+    discordStore = createDiscordStore(process.env.DATABASE_URL);
+    await discordStore.initialize();
+    discordOAuth = createDiscordOAuth({
+      store: discordStore,
+      webOrigin: process.env.PUBLIC_WEB_URL,
+    });
+  } catch (error) {
+    const nested = Array.isArray(error?.errors) ? error.errors.map((item) => item?.message).filter(Boolean) : [];
+    const detail = [error?.message, ...nested].filter(Boolean).join('; ') || error?.code || 'erro sem mensagem';
+    console.error('[discord] integração não iniciou:', detail);
+  }
+}
+void initializeDiscordIntegration();

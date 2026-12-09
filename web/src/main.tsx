@@ -2,12 +2,16 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { LazyMotion, MotionConfig, domAnimation } from 'motion/react';
 import App from './App';
+import PetOverlay from './components/PetOverlay';
 import { installExternalLinkOpener } from './lib/externalUrl';
 import { isTauriDesktop } from './lib/utils';
 import './index.css';
 import { applyStoredTheme, loadThemePreference, watchSystemTheme } from './lib/theme';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 
 type EditableField = HTMLInputElement | HTMLTextAreaElement | HTMLElement;
+const petWindow = isTauriDesktop() && getCurrentWindow().label === 'pet';
+if (petWindow) document.documentElement.classList.add('pet-overlay-window');
 
 /** Campo em que copiar e colar fazem sentido. O menu nativo do WebView não abre. */
 function editableField(target: EventTarget | null): EditableField | null {
@@ -104,8 +108,10 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <LazyMotion features={domAnimation}>
       {/* O carrossel de destaque continua em CSS (.hero-anim), também com menos movimento. */}
-      <MotionConfig reducedMotion="user">
-        <App />
+      <MotionConfig reducedMotion="never">
+        {petWindow
+          ? <PetOverlay />
+          : <App />}
       </MotionConfig>
     </LazyMotion>
   </React.StrictMode>,

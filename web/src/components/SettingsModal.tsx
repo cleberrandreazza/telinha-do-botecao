@@ -4,6 +4,8 @@ import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import VoiceSettingsTab from './VoiceSettingsTab';
 import ThemeSettingsTab from './ThemeSettingsTab';
 import DesktopAppSection from './DesktopAppSection';
+import DiscordAdminNotice from './DiscordAdminNotice';
+import DiscordAccountSection from './DiscordAccountSection';
 import PartyPluginsSection from './PartyPluginsSection';
 import { SECTIONS, SETTING_ITEMS, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
 import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
@@ -24,6 +26,10 @@ import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import { useModalClose } from '../lib/useModalClose';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
+import { emitTo } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
+import { loadPetSettings, savePetSettings, type PetSettings } from '../lib/petSettings';
+import { readDiscordSessionToken } from '../lib/discordAccount';
 const STORAGE_KEY = 'botecao-settings';
 
 export interface BotecaoSettings {
@@ -36,6 +42,10 @@ export interface BotecaoSettings {
   eventSounds: boolean;
   /** Volume de cada som de evento, em % do padrão (0 a 200). */
   soundVolumes: SoundVolumes;
+  /** Não publica código nem botão de entrada no Discord. */
+  hideDiscordActivity: boolean;
+  /** Modo seguir o Discord: o app fica na sala do canal de voz em que estou. */
+  discordFollow: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
   nativeStream: boolean;
 }
@@ -48,6 +58,8 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   audioMode: 'source',
   eventSounds: true,
   soundVolumes: DEFAULT_SOUND_VOLUMES,
+  hideDiscordActivity: false,
+  discordFollow: false,
   nativeStream: false,
 };
 
@@ -96,7 +108,6 @@ export function loadSettings(): BotecaoSettings {
         audioMode?: unknown;
         shareAudio?: unknown;
         eventSounds?: unknown;
-        // Chaves de versões antigas (integração com o Discord, removida): descartadas ao carregar.
         hideDiscordActivity?: unknown;
         discordFollow?: unknown;
         nativeStream?: unknown;
@@ -105,16 +116,17 @@ export function loadSettings(): BotecaoSettings {
       const fpsRaw = Number(parsed.fps);
       const fps: BotecaoSettings['fps'] =
         fpsRaw === 60 || fpsRaw === 30 || fpsRaw === 15 || fpsRaw === 5 ? fpsRaw : DEFAULT_SETTINGS.fps;
-      const { hideDiscordActivity: _hide, discordFollow: _follow, ...current } = parsed;
       const loaded: BotecaoSettings = {
         ...DEFAULT_SETTINGS,
-        ...current,
+        ...parsed,
         displayName: profile?.nickname || (typeof parsed.displayName === 'string' ? parsed.displayName : ''),
         avatarUrl: profile?.avatarImage ?? parsed.avatarUrl ?? null,
         fps,
         audioMode: migrateAudioMode(parsed),
         eventSounds: resolveEventSounds(parsed.eventSounds),
         soundVolumes: normalizeSoundVolumes((parsed as { soundVolumes?: unknown }).soundVolumes),
+        hideDiscordActivity: parsed.hideDiscordActivity === true,
+        discordFollow: parsed.discordFollow === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
       };
       return normalizeSettingsForSave(loaded, desktop);
@@ -152,6 +164,17 @@ function saveSettings(settings: BotecaoSettings) {
   }));
 }
 
+/** Grava na hora o interruptor do Discord, sem esperar o Salvar do modal. */
+export function setHideDiscordActivity(hidden: boolean): void {
+  const next = { ...loadSettings(), hideDiscordActivity: hidden };
+  saveSettings(next);
+}
+
+/** O login Discord entra no canal de voz automaticamente por padrão. */
+export function setDiscordFollowPreference(enabled: boolean): void {
+  saveSettings({ ...loadSettings(), discordFollow: enabled });
+}
+
 interface SettingsModalProps {
   nickname: string;
   initialTab?: SectionId;
@@ -159,21 +182,25 @@ interface SettingsModalProps {
   initialAnchor?: string | null;
   onClose: () => void;
   onSave: (settings: BotecaoSettings) => void;
+  /** Some quando o Discord não está no pipe local. */
+  showDiscordHide?: boolean;
+  /** Discord elevado e este processo ainda no nível do usuário. */
+  discordAdminRestart?: boolean;
   onExportLogs: () => Promise<'saved' | 'downloaded' | 'cancelled' | 'cleanup-failed'>;
 }
 
-export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, onExportLogs }: SettingsModalProps) {
+export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, showDiscordHide = false, discordAdminRestart = false, onExportLogs }: SettingsModalProps) {
   const desktop = isTauriDesktop();
   const [section, setSection] = useState<SectionId>(initialTab);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingAnchor = useRef<string | null>(initialAnchor);
-  const visibleSections = SECTIONS.filter((sec) => !sec.desktopOnly || desktop);
+  const visibleSections = SECTIONS.filter((sec) => (!sec.desktopOnly || desktop) && !(desktop && sec.id === 'voice'));
   const currentSection = visibleSections.find((sec) => sec.id === section) ?? visibleSections[0];
   const searching = query.trim().length > 0;
   const results = useMemo(
-    () => searchSettings(query, SETTING_ITEMS.filter((item) => !item.desktopOnly || desktop)),
+    () => searchSettings(query, SETTING_ITEMS.filter((item) => (!item.desktopOnly || desktop) && !(desktop && item.section === 'voice'))),
     [query, desktop],
   );
   const sectionLabel = (id: SectionId) => SECTIONS.find((sec) => sec.id === id)?.label ?? '';
@@ -227,6 +254,8 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     if (!loaded.displayName) loaded.displayName = nickname;
     return loaded;
   });
+  const [petSettings, setPetSettings] = useState<PetSettings>(() => loadPetSettings(readDiscordSessionToken() ? 'discord' : 'free'));
+  const petFileRef = useRef<HTMLInputElement>(null);
 
   const nativeOn = desktop && settings.nativeStream;
 
@@ -258,6 +287,11 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     saveSettings(normalized);
     saveVoiceSettings(voiceSettings);
     saveThemePreference(themePref);
+    if (desktop) {
+      savePetSettings(petSettings);
+      void invoke('apply_pet_settings', { settings: petSettings }).catch(() => {});
+      void emitTo('pet', 'telinha-pet-settings', petSettings).catch(() => {});
+    }
     themeSaved.current = true;
     setSoundsEnabled(resolveEventSounds(normalized.eventSounds));
     setSoundVolumes(normalized.soundVolumes);
@@ -307,7 +341,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
 
   return (
     <m.div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-surface-container-lowest/80 backdrop-blur-md"
+      className={`fixed inset-0 z-50 flex items-center justify-center ${desktop ? 'bg-transparent p-0' : 'bg-surface-container-lowest/80 p-4 backdrop-blur-md'}`}
       variants={modalBackdrop}
       initial="closed"
       animate={closing ? 'closed' : 'open'}
@@ -320,9 +354,9 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
         aria-labelledby="settings-title"
         variants={modalPanel}
         transition={MODAL_TRANSITION}
-        className="relative w-full max-w-3xl h-[min(90vh,680px)] rounded-2xl bg-surface-container-low border border-line shadow-modal flex flex-col overflow-hidden"
+        className={`relative flex flex-col overflow-hidden bg-surface-container-low ${desktop ? 'h-full w-full max-w-none rounded-none border-0 shadow-none' : 'h-[min(90vh,680px)] w-full max-w-3xl rounded-2xl border border-line shadow-modal'}`}
       >
-        <div className="shrink-0 flex items-center gap-3 px-6 h-panel-head">
+        <div data-tauri-drag-region className="shrink-0 flex items-center gap-3 px-6 h-panel-head">
           <div className="flex items-center gap-2 text-on-surface shrink-0">
             <Icon name="tune" size={20} className="text-primary" />
             <h2 id="settings-title" className="font-headline-md text-title font-semibold tracking-tight text-on-surface">Configurações</h2>
@@ -578,6 +612,26 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                   </>
                 )}
 
+                {section === 'pet' && desktop && <div className="flex flex-col gap-4">
+                  <h3 className="font-headline-sm text-title-sm font-semibold text-on-surface">Seu Pet</h3>
+                  <div data-setting="pet-visible" className="flex items-center justify-between rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3">
+                    <div><p className="font-body-md text-body font-medium">Exibir Pet na tela</p><p className="text-caption text-on-surface-variant">O app continua disponível na bandeja.</p></div>
+                    <button type="button" role="switch" aria-checked={petSettings.visible} onClick={() => setPetSettings((p) => ({ ...p, visible: !p.visible }))} className={switchClass(petSettings.visible)}><span className={switchKnob(petSettings.visible)} /></button>
+                  </div>
+                  <div data-setting="pet-skin" className="grid grid-cols-2 gap-3">
+                    {([{ id: 'retro', title: 'TVzinha Retrô', description: 'Pixel art do Telinha.' }, { id: 'minimal', title: 'TV Minimalista', description: 'Ícone vetorial simples.' }] as const).map((skin) => <button key={skin.id} type="button" onClick={() => setPetSettings((p) => ({ ...p, skin: skin.id, customSprite: null }))} className={`rounded-xl border p-4 text-left ${petSettings.skin === skin.id && !petSettings.customSprite ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}><span className="text-2xl">{skin.id === 'retro' ? '📺' : '▣'}</span><p className="mt-2 font-medium">{skin.title}</p><p className="text-caption text-on-surface-variant">{skin.description}</p></button>)}
+                    <button type="button" onClick={() => petFileRef.current?.click()} className={`rounded-xl border p-4 text-left ${petSettings.customSprite ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>
+                      {petSettings.customSprite ? <img src={petSettings.customSprite} alt="Prévia do Pet" className="h-12 w-12 object-contain" /> : <span className="text-2xl">＋</span>}
+                      <p className="mt-2 font-medium">Adicionar meu Pet</p><p className="text-caption text-on-surface-variant">Escolher uma imagem PNG ou WebP.</p>
+                    </button>
+                    <input ref={petFileRef} type="file" accept="image/png,image/webp" className="hidden" onChange={(event) => {
+                      const file = event.target.files?.[0]; event.target.value = '';
+                      if (!file || file.size > 5 * 1024 * 1024) return;
+                      const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') setPetSettings((p) => ({ ...p, customSprite: reader.result as string })); }; reader.readAsDataURL(file);
+                    }} />
+                  </div>
+                  <div data-setting="pet-behavior"><p className="mb-2 font-body-md font-medium">Comportamento e posição</p><div className="grid gap-2">{([{id:'free',title:'Sempre no topo · livre na tela'},{id:'discord',title:'Acompanhar janela do Discord'},{id:'desktop',title:'Apenas na área de trabalho'}] as const).map((mode) => <button key={mode.id} type="button" onClick={() => setPetSettings((p) => ({ ...p, behavior: mode.id }))} className={`rounded-xl border p-3 text-left ${petSettings.behavior === mode.id ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>{mode.title}</button>)}</div></div>
+                </div>}
                 {section === 'appearance' && (
                   <div data-setting="theme" className="rounded-xl">
                     <ThemeSettingsTab preference={themePref} onChange={changeTheme} />
@@ -641,6 +695,50 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
 
                 {section === 'app' && desktop && <DesktopAppSection />}
 
+                {section === 'integrations' && (
+                  <>
+                    <DiscordAccountSection />
+                    <div data-setting="discord-follow" className="rounded-xl">
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+                        <div className="flex flex-col gap-0.5 pr-3">
+                          <span className="font-body-md text-body text-on-surface font-medium leading-none">Seguir o Discord</span>
+                          <span className="text-caption pt-0.5 text-on-surface-variant">Com o modo ligado, o app fica sempre na sala do canal de voz do Discord em que você está: entra, troca e sai junto com você. Só vale com o Discord conectado. Quem sai da sala de propósito não é puxado de volta até mudar de canal.</span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={settings.discordFollow}
+                          aria-label="Seguir o Discord"
+                          onClick={() => update('discordFollow', !settings.discordFollow)}
+                          className={switchClass(settings.discordFollow)}
+                        >
+                          <span className={switchKnob(settings.discordFollow)} />
+                        </button>
+                      </div>
+                    </div>
+            {desktop && discordAdminRestart && <DiscordAdminNotice />}
+            <div data-setting="discord-hide" className="empty:hidden rounded-xl">
+            {desktop && showDiscordHide && (
+              <div className="flex items-center justify-between p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+                <div className="flex flex-col gap-0.5 pr-3">
+                  <span className="font-body-md text-body text-on-surface font-medium leading-none">Ocultar atividade no Discord</span>
+                  <span className="text-caption pt-0.5 text-on-surface-variant">O status não mostra o código nem o botão de entrada. Sala com senha já fica oculta.</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.hideDiscordActivity}
+                  aria-label="Ocultar atividade no Discord"
+                  onClick={() => update('hideDiscordActivity', !settings.hideDiscordActivity)}
+                  className={switchClass(settings.hideDiscordActivity)}
+                >
+                  <span className={switchKnob(settings.hideDiscordActivity)} />
+                </button>
+              </div>
+            )}
+            </div>
+                  </>
+                )}
               </div>
             )}
           </div>

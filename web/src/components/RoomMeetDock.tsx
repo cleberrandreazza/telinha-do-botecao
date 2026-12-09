@@ -54,6 +54,7 @@ interface RoomMeetDockProps {
   avatarUrl?: string;
   /** Lista lateral recolhida: o painel vira um cartão flutuante. */
   sidebarCollapsed?: boolean;
+  hideVoiceControls?: boolean;
   /** Miniatura da própria transmissão, entre o status e os botões (lado esquerdo). */
   selfPreview?: ReactNode;
   /** Latência (ms) até o servidor da sala, para o medidor de ping. */
@@ -291,6 +292,7 @@ export default function RoomMeetDock({
   streamSharerNickname = 'você',
   avatarUrl,
   sidebarCollapsed = false,
+  hideVoiceControls = false,
   latencyMs = null,
   peerPings = [],
   selfPreview,
@@ -400,7 +402,7 @@ export default function RoomMeetDock({
       {/* ── Linha do usuário ── (o divisor só existe com algo acima; sozinha, ficava colado na borda do cartão) */}
       <div className={`flex items-center h-14 px-3 ${showConnection || inVoiceChannel || isSharing ? 'border-t border-line-soft' : ''}`}>
         <div className="flex w-full items-center justify-around gap-0.5">
-        {onToggleMic && (
+        {!hideVoiceControls && onToggleMic && (
           <VoiceSplitButton kind="input" tone={micMuted && !pttEnabled ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
             <PanelButton
               icon={micMuted ? 'mic_off' : 'mic'}
@@ -410,14 +412,14 @@ export default function RoomMeetDock({
             />
           </VoiceSplitButton>
         )}
-        <VoiceSplitButton kind="output" tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice', 'volumes') : undefined}>
+        {!hideVoiceControls && <VoiceSplitButton kind="output" tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice', 'volumes') : undefined}>
           <PanelButton
             icon={appAudioMuted ? 'headset_off' : 'headset'}
             label={appAudioMuted ? 'Desmutar áudio da sala' : 'Mutar áudio da sala'}
             onClick={onToggleAppAudioMute}
             variant="plain"
           />
-        </VoiceSplitButton>
+        </VoiceSplitButton>}
         {onOpenSettings && <PanelButton icon="settings" label="Configurações" onClick={() => onOpenSettings()} />}
         </div>
       </div>

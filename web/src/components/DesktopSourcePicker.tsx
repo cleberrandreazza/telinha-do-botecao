@@ -24,7 +24,6 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
   const [error, setError] = useState<string | null>(null);
   const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
   const [captureAudio, setCaptureAudio] = useState(true);
-  const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const [showAll, setShowAll] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -45,6 +44,14 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !starting) onCancel();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel, starting]);
+
   const visible = sources.filter((source) => source.kind === tab);
   const selected = visible.find((source) => source.id === selectedId) ?? null;
 
@@ -59,7 +66,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
       fps: frameRateForNative(true, fpsMode),
       fpsMode,
       captureAudio,
-      audience,
+      audience: 'room' as const,
     };
     try {
       await onNativeStart(request);
@@ -71,14 +78,14 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4 animate-fade-in" role="presentation">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-transparent p-0 animate-fade-in" role="presentation">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="desktop-source-title"
-        className="flex w-full max-w-4xl max-h-[min(760px,92vh)] flex-col overflow-hidden rounded-xl border border-overlay/10 bg-background shadow-modal"
+        className="flex h-full w-full max-h-screen flex-col overflow-hidden bg-background"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-overlay/10 px-4 py-3">
+        <div data-tauri-drag-region className="flex items-center justify-between gap-3 border-b border-overlay/10 px-4 py-3">
           <div>
             <h2 id="desktop-source-title" className="font-sans text-callout font-semibold text-white">
               Compartilhar tela
@@ -197,15 +204,6 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
               { value: '60', label: '60' },
             ]}
             onChange={setFpsMode}
-          />
-          <Segmented
-            label="Assistir"
-            value={audience}
-            options={[
-              { value: 'room', label: 'Toda a sala' },
-              { value: 'channel', label: 'Só este canal' },
-            ]}
-            onChange={setAudience}
           />
           <label className="flex items-center gap-2 text-body text-overlay/80">
             <input

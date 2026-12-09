@@ -43,6 +43,7 @@ export class SignalingClient {
     if (this._connected && signalingIsStale(this.awaitingSince, Date.now())) this.dropStale();
   };
   private _latencyMs: number | null = null;
+  private discordVoiceState: Extract<ClientMessage, { type: 'discord-voice-state' }> | null = null;
   private pendingConnect: { resolve: () => void; reject: (err: Error) => void } | null = null;
 
   constructor(url: string) {
@@ -87,6 +88,7 @@ export class SignalingClient {
         this.watchNetwork(true);
         this.startHeartbeat();
         this.send(this.helloMessage());
+        this.sendDiscordVoiceState();
         this.emitStatus(true);
         this.pendingConnect = null;
         resolve();
@@ -168,6 +170,16 @@ export class SignalingClient {
 
   private emitStatus(connected: boolean) {
     for (const handler of this.statusHandlers) handler(connected);
+  }
+
+  /** Estado do Discord Local IPC, reaplicado depois de cada reconexão. */
+  setDiscordVoiceState(state: Extract<ClientMessage, { type: 'discord-voice-state' }> | null) {
+    this.discordVoiceState = state;
+    this.sendDiscordVoiceState();
+  }
+
+  private sendDiscordVoiceState() {
+    if (this.discordVoiceState) this.send(this.discordVoiceState);
   }
 
   private helloMessage(): ClientMessage {

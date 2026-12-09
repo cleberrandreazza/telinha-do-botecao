@@ -4,12 +4,14 @@ mod capture;
 mod native_stream;
 mod deep_link;
 mod desktop_prefs;
+mod discord_rpc;
 mod external_url;
 mod json_export;
 mod loopback;
 mod packet_buffer;
 mod party_guard;
 mod party_local;
+mod pet_overlay;
 mod system_idle;
 mod updater;
 mod youtube_storyboard;
@@ -41,7 +43,10 @@ pub fn run() {
     }
 
     builder
-        .on_window_event(desktop_prefs::on_window_event)
+        .on_window_event(|window, event| {
+            desktop_prefs::on_window_event(window, event);
+            pet_overlay::on_window_event(window, event);
+        })
         .manage(ai_router::RouterState::default())
         .manage(packet_buffer::PacketHub::default())
         .manage(deep_link::PendingJoin::default())
@@ -68,8 +73,13 @@ pub fn run() {
             packet_buffer::fragment_encoded_frame,
             packet_buffer::ingest_p2p_packet,
             packet_buffer::drain_ready_frames,
+            discord_rpc::update_discord_presence,
+            discord_rpc::get_discord_rpc_status,
+            discord_rpc::get_discord_rpc_voice_state,
+            discord_rpc::restart_as_admin,
             external_url::open_external_url,
             deep_link::take_pending_join,
+            deep_link::take_pending_invite,
             json_export::save_json_file,
             json_export::save_zip_file,
             desktop_prefs::desktop_prefs_get,
@@ -83,6 +93,13 @@ pub fn run() {
             party_local::party_open_torrent_dir,
             party_local::party_clear_torrent_cache,
             youtube_storyboard::youtube_storyboard_spec,
+            pet_overlay::show_main_window,
+            pet_overlay::hide_main_window,
+            pet_overlay::set_main_window_mode,
+            pet_overlay::hide_pet_window,
+            pet_overlay::apply_pet_settings,
+            pet_overlay::load_pet_settings,
+            pet_overlay::exit_application,
         ])
         .setup(move |app| {
             use tauri::Manager;
@@ -93,8 +110,10 @@ pub fn run() {
                 }
             }
             // Logon do Windows com "Iniciar com o Windows": a janela fica só na bandeja.
-            let start_hidden = desktop_prefs::init(app);
-            if let Some(window) = app.webview_windows().values().next() {
+            let _start_hidden = desktop_prefs::init(app);
+            desktop_prefs::install_overlay_tray(app.handle());
+            pet_overlay::init(app)?;
+            if let Some(window) = app.get_webview_window("main").or_else(|| app.webview_windows().values().next().cloned()) {
                 let title = match &profile_for_setup {
                     Some(profile_name) => {
                         format!("Telinha [{profile_name}] v{}", env!("CARGO_PKG_VERSION"))
@@ -102,13 +121,10 @@ pub fn run() {
                     None => format!("Telinha do Botecão v{}", env!("CARGO_PKG_VERSION")),
                 };
                 let _ = window.set_title(&title);
-                if !start_hidden {
-                    let _ = window.show();
-                }
                 #[cfg(windows)]
-                configure_webview_permissions(window);
+                configure_webview_permissions(&window);
                 #[cfg(all(not(debug_assertions), windows))]
-                disable_release_webview_menus(window);
+                disable_release_webview_menus(&window);
             }
             native_stream::bind_signal_app(app.handle().clone());
             updater::spawn_startup(app.handle().clone());

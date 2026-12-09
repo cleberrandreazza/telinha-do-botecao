@@ -62,6 +62,10 @@ interface ChatPanelProps {
   showDesktopStabilityHint?: boolean;
   onDismissDesktopHint?: () => void;
   /** Oculta código e botão no Rich Presence. */
+  hideDiscordActivity?: boolean;
+  onHideDiscordActivity?: (hidden: boolean) => void;
+  /** Discord elevado: oferece reiniciar o app pelo UAC. */
+  discordAdminRestart?: boolean;
   /** Coluna fixa no layout da sala (desktop). */
   column?: boolean;
   /** Coluna recolhida (faixa estreita). */
@@ -117,6 +121,9 @@ export default function ChatPanel({
   showDesktopCta = false,
   showDesktopStabilityHint = false,
   onDismissDesktopHint,
+  hideDiscordActivity = false,
+  onHideDiscordActivity,
+  discordAdminRestart = false,
   column = false,
   collapsed = false,
   onCollapsedChange,

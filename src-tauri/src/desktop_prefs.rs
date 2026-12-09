@@ -149,15 +149,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let open = MenuItem::with_id(app, "tray-open", "Abrir o Telinha", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "tray-open", "Mostrar Pet", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "tray-settings", "Configurações", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "tray-quit", "Sair", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Telinha do Botecão")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "tray-open" => show_main(app),
+            "tray-open" => crate::pet_overlay::show_pet(app),
+            "tray-settings" => show_main(app),
             "tray-quit" => app.exit(0),
             _ => {}
         })
@@ -168,7 +170,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show_main(tray.app_handle());
+                crate::pet_overlay::show_pet(tray.app_handle());
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -176,6 +178,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// A janela do Pet e a bandeja são o ponto de entrada da experiência desktop.
+pub fn install_overlay_tray(app: &AppHandle) {
+    ensure_tray(app, true);
 }
 
 /// Liga ou desliga o ícone da bandeja conforme as opções.

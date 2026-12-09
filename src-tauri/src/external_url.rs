@@ -61,7 +61,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn github_is_openable() {
+    fn discord_invite_and_github_are_openable() {
+        let invite = "https://discord.com/oauth2/authorize?client_id=1576204543526703144&permissions=0&scope=bot%20applications.commands";
+        assert_eq!(openable_http_url(invite).as_deref(), Some(invite));
         assert_eq!(
             openable_http_url("  https://github.com/cleberrandreazza/telinha-do-botecao  ").as_deref(),
             Some("https://github.com/cleberrandreazza/telinha-do-botecao"),
