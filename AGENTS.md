@@ -38,3 +38,57 @@ Compartilhador de tela P2P gratuito via WebRTC (sem cadastro).
 - NUNCA reescreva variantes, springs ou delays existentes a menos que o usuário peça explicitamente para alterar a física da animação.
 - Ao editar componentes animados, faça apenas diffs pontuais nas linhas solicitadas. Preserve o restante do arquivo intacto.
 - Sempre adicione `initial={false}` em elementos internos controlados por estado para evitar bugs na montagem inicial.
+
+
+## Padrão Obrigatório para Janelas Soltas (Pop-out Windows no Tauri)
+
+Sempre que um componente ou modal existente precisar ser aberto como uma janela solta (`WebviewWindow` no Tauri), **É ESTRITAMENTE PROIBIDO criar um novo componente de UI ou reescrever o JSX/layout**. Siga obrigatoriamente esta arquitetura:
+
+1. **Componente Único (Single Source of Truth) e Encaixe na Janela:**
+   - A janela solta DEVE importar e renderizar exatamente o mesmo componente React já usado na interface principal (ex: `StatsPanel.tsx`, `BroadcasterSelfPip.tsx`, `ChatPanel.tsx`, etc.).
+   - Use uma prop booleana de modo janela no componente existente (ex: `fillWindow?: boolean` ou `standalone?: boolean`), mantendo 100% dos tokens de tema, cores, badges e tipografia originais.
+   - Quando essa prop estiver ativa (`true`):
+     - **Remova estilos de card/modal flutuante:** retire `rounded-xl`, `rounded-2xl`, `border`, `shadow-modal`, `animate-pop-in`, `aspect-video` fixo, `max-w-*`, `max-h-*` e fundos translúcidos (`bg-black/85`, `backdrop-blur-*`).
+     - **Preencha 100% da janela:** o container raiz do componente deve ocupar `h-full w-full` com `bg-background` sólido, sem wrappers externos de centralização (`items-center justify-center`) ou margens/paddings sobrando.
+   - Nunca crie cabeçalhos HTML duplicados; reutilize o cabeçalho do próprio componente.
+
+2. **Janela Sem Bordas (Frameless) e Arrasto Nativo no Windows (WebView2 + Tauri v2):**
+   - TODA janela solta (`WebviewWindow`), criada em Rust ou TypeScript, DEVE usar **`decorations: false`** (igual à janela principal em `tauri.conf.json`).
+   - *Atenção:* modais como `SettingsModal.tsx` e `StreamSettings.tsx` usam arrasto via estado React dentro da janela principal; em uma `WebviewWindow` real do Tauri no Windows, **não confie apenas em `data-tauri-drag-region`**. Na barra superior do componente, implemente obrigatoriamente:
+     - `data-tauri-drag-region` na barra superior;
+     - `onMouseDown={(e) => { if (e.button === 0 && !(e.target as HTMLElement).closest('button, input, select, a')) void getCurrentWebviewWindow().startDragging(); }}` na barra superior;
+     - `pointer-events-none select-none` nos textos/títulos filhos da barra superior para não interceptarem o clique de arrasto.
+   - Conecte o botão `X` interno do componente diretamente a `getCurrentWebviewWindow().close()` e, se houver botão de expandir/maximizar, a `getCurrentWebviewWindow().toggleMaximize()`.
+
+3. **Permissões Obrigatórias (`src-tauri/capabilities/default.json`):**
+   - Garanta que `src-tauri/capabilities/default.json` tenha `"windows": ["*"]` (ou o `label` explícito da nova janela) e inclua `"core:window:allow-start-dragging"`, `"core:window:allow-close"`, `"core:window:allow-maximize"` e `"core:window:allow-toggle-maximize"` em `"permissions"`.
+
+4. **Ponte de Estado (State Bridge) em Tempo Real:**
+   - Como cada `WebviewWindow` no Tauri roda em um processo web isolado, a janela principal (`main`) deve publicar o estado/props do componente via `@tauri-apps/api/event` (`emitTo` / `emit`), enquanto a janela solta atua apenas como *espelho reativo* (via `listen`), repassando os dados recebidos diretamente para as props do componente original.
+   - Para mídia/vídeo (`MediaStream`), como objetos de stream não são serializáveis em eventos JSON, sincronize via frames (`canvas`/dataUrl/ImageBitmap) ou canal nativo/loopback WebRTC — nunca deixe a janela sem conexão com a fonte ativa.
+
+## Sincronização Global de Estado da Sala (Host ↔ Janelas Soltas & Pet)
+
+A janela principal (`main`) é a **única fonte da verdade** para o estado da sala, chamadas, transmissões e Watch Party. Qualquer janela auxiliar (`pet-tool-preview`, `pet-tool-diagnostics`, janela do Pet ou futuras janelas soltas) deve permanecer 100% sincronizada com os seguintes eventos em tempo real:
+
+1. **Ciclo de Vida da Transmissão (Início e Encerramento):**
+   - Ao iniciar ou **encerrar** uma transmissão (seja pelo botão da barra, pelo encerramento da captura nativa no Rust/WGC ou pelo fim da track `onended` no navegador), a janela principal DEVE imediatamente:
+     - Atualizar a flag local de transmissão (`isStreaming: false`) e remover a badge `AO VIVO` da listagem de participantes (notificando os peers da sala);
+     - Emitir o evento atualizado para o Pet e para as janelas auxiliares para que o boneco saia da animação de transmissão e a prévia limpe o quadro/feche;
+     - Na listagem de participantes, clicar no **próprio card** enquanto `AO VIVO` deve abrir a **Prévia da própria transmissão** (`BroadcasterSelfPip` / janela de prévia), enquanto clicar em outro usuário `AO VIVO` abre a visualização da stream remota.
+
+2. **Presença na Sala e Espectadores da Live:**
+   - Sempre que alguém entrar/sair da sala, entrar/sair para assistir à live do usuário local (contagem/lista de espectadores) ou alternar câmera/áudio/screen-share, a janela principal deve emitir o snapshot atualizado de presença para o Pet e janelas auxiliares.
+
+3. **Watch Party:**
+   - Mudanças de estado do Watch Party (início, pausa, troca de mídia/URL, sincronia de tempo ou encerramento da sessão) devem ser publicadas pelo host para manter o Pet e eventuais janelas soltas sempre sincronizados, limpando o estado assim que o Watch Party for fechado.
+
+4. **Handshake de Inicialização (`ready`):**
+   - Toda janela solta, ao montar (`useEffect`), DEVE emitir um evento de pronto (ex: `telinha-pet-tool-ready`) para a janela `main`, e a `main` DEVE responder imediatamente com o snapshot completo do estado atual — nunca deixando uma janela recém-aberta esperando a próxima mudança para exibir dados.
+
+
+Seguindo estritamente a nova seção "Sincronização Global de Estado da Sala" do `AGENTS.md`, revise o gerenciamento de estado da janela principal (`main`) com o Pet, a listagem de participantes e as janelas soltas:
+
+1. **Encerramento limpo da transmissão:** Garanta que parar a transmissão (nativa ou WebRTC) sempre limpe o estado `AO VIVO` do usuário local na listagem da sala, atualize a presença para os peers e resete o estado/animação do Pet imediatamente.
+2. **Clique na própria live:** Na listagem de participantes, clicar no próprio card quando estiver `AO VIVO` deve abrir a Prévia da própria transmissão (`BroadcasterSelfPip` / janela de prévia).
+3. **Eventos da sala, espectadores e Watch Party:** Garanta que entrada/saída de pessoas na sala, pessoas entrando/saindo da live e início/atualização/encerramento do Watch Party emitam snapshots atualizados para o Pet e respondam ao evento `ready` das janelas auxiliares sem deixar estados fantasmas presos.

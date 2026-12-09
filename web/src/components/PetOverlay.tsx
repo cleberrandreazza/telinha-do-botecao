@@ -13,7 +13,7 @@ import idlePetSprite from '../assets/pet/idle.png';
 type PetMood = 'sleep' | 'idle' | 'alert' | 'active';
 type PetAction = 'share' | 'party' | 'settings' | 'invite';
 type PetLiveAction = 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing';
-type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string };
+type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string; isSelf?: boolean };
 
 // clipPath reveals the pill without stretching its border/blur like scaleX did.
 const dockVariants: Variants = {
@@ -630,13 +630,17 @@ export default function PetOverlay() {
                         type="button"
                         disabled={participant.status === 'idle'}
                         onClick={() => {
-                          void emitTo(
-                            'main',
-                            'telinha-pet-action',
-                            participant.status === 'party'
-                              ? { action: 'join-party', partyId: participant.partyId }
-                              : { action: 'watch', peerId: participant.id }
-                          );
+                          if (participant.isSelf && participant.status === 'live') {
+                            void emitTo('main', 'telinha-pet-action', { action: 'live-preview' });
+                          } else {
+                            void emitTo(
+                              'main',
+                              'telinha-pet-action',
+                              participant.status === 'party'
+                                ? { action: 'join-party', partyId: participant.partyId }
+                                : { action: 'watch', peerId: participant.id }
+                            );
+                          }
                         }}
                         className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:hover:bg-transparent"
                       >

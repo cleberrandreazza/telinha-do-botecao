@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -43,6 +43,15 @@ export default defineConfig({
     open: true,
     headers: {
       'Cache-Control': 'no-store',
+    },
+  },
+  build: {
+    rollupOptions: {
+      input: {
+        main: resolve(dirname(fileURLToPath(import.meta.url)), 'index.html'),
+        petToolPreview: resolve(dirname(fileURLToPath(import.meta.url)), 'pet-tool-preview.html'),
+        petToolDiagnostics: resolve(dirname(fileURLToPath(import.meta.url)), 'pet-tool-diagnostics.html'),
+      },
     },
   },
 })

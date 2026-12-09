@@ -1874,6 +1874,7 @@ export default function App() {
       if (typeof prior === 'function') prior.call(videoTrack, event);
       setLocalStream(null);
       setIsSharing(false);
+      isSharingRef.current = false;
       setAudioNotice(null);
       setPeers(prev => prev.map(p => p.id === myPeerId ? { ...p, isSharing: false } : p));
       if (roomCode) {
@@ -2012,6 +2013,7 @@ export default function App() {
     rtcRef.current?.stopScreenShare();
     setLocalStream(null);
     setIsSharing(false);
+    isSharingRef.current = false;
     setAudioNotice(null);
     // Atualiza o próprio peer na lista
     setPeers(prev => prev.map(p => p.id === myPeerId ? { ...p, isSharing: false } : p));
@@ -2937,6 +2939,7 @@ export default function App() {
         nickname: peer.nickname,
         status: peer.isSharing ? 'live' : partyByPeer.has(peer.id) || partyHosts.has(peer.id) ? 'party' : 'idle',
         partyId: partyByPeer.get(peer.id),
+        isSelf: peer.id === myPeerId,
       })) : [],
     }).catch(() => {});
   }, [screen, peers, partySnapshot.parties, discordEntry]);
@@ -3231,6 +3234,7 @@ export default function App() {
     rtcRef.current?.stopScreenShare();
     setLocalStream(null);
     setIsSharing(false);
+    isSharingRef.current = false;
     setAudioNotice(null);
     requestedSharersRef.current.clear();
     unwatchedRef.current.clear();
@@ -3578,6 +3582,7 @@ export default function App() {
         setShareReason(null);
         setLocalStream(null);
         setIsSharing(false);
+        isSharingRef.current = false;
         setAudioNotice(null);
         setPeers(prev => prev.map(peer => (
           peer.id === myPeerIdRef.current ? { ...peer, isSharing: false } : peer
@@ -4224,7 +4229,7 @@ export default function App() {
                 <p className="p-4 text-center text-sm text-white/55">Sem participantes na sala</p>
               ) : peers.map((peer) => {
                 const status = peer.isSharing ? 'Transmissão ao vivo' : peer.id === myPeerId ? 'Você' : 'Na sala';
-                const canOpen = peer.isSharing && peer.id !== myPeerId;
+                const canOpen = peer.isSharing;
                 return (
                   <button
                     key={peer.id}
@@ -4232,7 +4237,7 @@ export default function App() {
                     disabled={!canOpen}
                     onClick={() => {
                       if (!canOpen) return;
-                      markPetLockedAction('watch');
+                      if (peer.id !== myPeerId) markPetLockedAction('watch');
                       pendingPetWatchPeerRef.current = peer.id;
                       try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, peer.id); } catch { /* sessionStorage pode estar indisponível */ }
                       setShowPetParticipants(false);

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { StreamPreviewSnapshot } from '../lib/types';
 import { useModalClose } from '../lib/useModalClose';
 import Icon from './ui/Icon';
@@ -21,6 +22,8 @@ interface BroadcasterSelfPipProps {
   variant?: 'thumb' | 'modal';
   /** Só na miniatura: abre a prévia grande. */
   onExpand?: () => void;
+  /** Preenche uma janela auxiliar mantendo a interface original da miniatura. */
+  fillWindow?: boolean;
   /** Legado: coluna do chat. Equivale a `thumb`. */
   embedded?: boolean;
 }
@@ -38,6 +41,7 @@ export default function BroadcasterSelfPip({
   fallbackFrame = null,
   variant,
   onExpand,
+  fillWindow = false,
   embedded = false,
 }: BroadcasterSelfPipProps) {
   const mode = variant ?? (embedded ? 'thumb' : 'modal');
@@ -61,7 +65,7 @@ export default function BroadcasterSelfPip({
   const nativeSrc = nativeFrameUrl ?? fallbackUrl;
 
   const picture = (
-    <div className="relative aspect-video w-full bg-black">
+    <div className={`relative w-full bg-black ${fillWindow ? 'h-full' : 'aspect-video'}`}>
       {nativeMode ? (
         nativeSrc ? (
           <img
@@ -87,37 +91,39 @@ export default function BroadcasterSelfPip({
   }
 
   return (
-    <div className="px-2 pb-1">
+    <div className={fillWindow ? 'h-full w-full' : 'px-2 pb-1'}>
       <div
         role="group"
         aria-label="Prévia da minha transmissão"
-        className="relative w-full rounded-xl border border-line-strong bg-background overflow-hidden animate-pop-in"
+        className={fillWindow ? 'relative h-full w-full bg-background overflow-hidden' : 'relative w-full rounded-xl border border-line-strong bg-background overflow-hidden animate-pop-in'}
       >
         {picture}
-        <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">
-          ● Sua tela
-        </span>
-        <div className="absolute right-1.5 top-1.5 flex gap-1">
-          {onExpand && (
+        <div data-tauri-drag-region={fillWindow ? true : undefined} onMouseDown={fillWindow ? (e) => { if (e.button === 0 && !(e.target as HTMLElement).closest('button')) void getCurrentWebviewWindow().startDragging(); } : undefined} className="absolute inset-x-0 top-0 z-10 flex h-9 items-center justify-between px-1.5 bg-gradient-to-b from-black/70 to-transparent">
+          <span className={`rounded-md px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary ${fillWindow ? 'pointer-events-none select-none' : ''}`}>
+            ● Sua tela
+          </span>
+          <div className="flex gap-1">
+            {onExpand && (
+              <button
+                type="button"
+                onClick={onExpand}
+                aria-label="Expandir prévia"
+                title="Expandir prévia"
+                className="flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-white/90 hover:bg-black/90 cursor-pointer transition-colors duration-quick ease-out"
+              >
+                <Icon name="fullscreen" size={14} />
+              </button>
+            )}
             <button
               type="button"
-              onClick={onExpand}
-              aria-label="Expandir prévia"
-              title="Expandir prévia"
+              onClick={onClose}
+              aria-label="Fechar prévia"
+              title="Fechar prévia"
               className="flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-white/90 hover:bg-black/90 cursor-pointer transition-colors duration-quick ease-out"
             >
-              <Icon name="fullscreen" size={14} />
+              <Icon name="close" size={14} />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar prévia"
-            title="Fechar prévia"
-            className="flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-white/90 hover:bg-black/90 cursor-pointer transition-colors duration-quick ease-out"
-          >
-            <Icon name="close" size={14} />
-          </button>
+          </div>
         </div>
       </div>
     </div>

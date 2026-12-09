@@ -479,7 +479,9 @@ export default function Room({
     let stopSelect: (() => void) | undefined;
     let stopExport: (() => void) | undefined;
     void listen<{ tool: 'preview' | 'diagnostics' }>('telinha-pet-tool-ready', ({ payload }) => {
-      if (payload.tool === 'preview') setPetPreviewWindowReady(true);
+      if (payload.tool === 'preview') {
+        setPetPreviewWindowReady(true);
+      }
       else setPetDiagnosticsWindowReady(true);
     }).then((unlisten) => { if (cancelled) unlisten(); else stopToolReady = unlisten; }).catch(() => {});
     void listen<{ tool: 'preview' | 'diagnostics' }>('telinha-pet-tool-close', ({ payload }) => {
@@ -749,6 +751,11 @@ export default function Room({
   }, [isSharing]);
 
   useEffect(() => {
+    if (isSharing || !petPreviewWindowReady) return;
+    void emitTo('pet-tool-preview', 'telinha-pet-preview-frame', null).catch(() => {});
+  }, [isSharing, petPreviewWindowReady]);
+
+  useEffect(() => {
     if (isSharing) return;
     setSelfPipOpen(false);
     setSelfPipExpanded(false);
@@ -761,7 +768,8 @@ export default function Room({
 
   useEffect(() => {
     if (!nativePipMode) return;
-    if (!selfPipOpen) {
+    const previewActive = selfPipOpen || (petPreviewWindowReady && canSelfPip);
+    if (!previewActive) {
       void invoke('set_native_broadcast_preview', { active: false }).catch(() => {});
       setNativePipFrame(null);
       return;
@@ -776,7 +784,7 @@ export default function Room({
       unlisten?.();
       void invoke('set_native_broadcast_preview', { active: false }).catch(() => {});
     };
-  }, [nativePipMode, selfPipOpen, selfPipExpanded, petPreviewWindowReady]);
+  }, [canSelfPip, nativePipMode, selfPipOpen, selfPipExpanded, petPreviewWindowReady]);
 
   useEffect(() => {
     if (!petPreviewWindowReady || !nativePipMode || !nativePipFrame) return;
@@ -784,7 +792,7 @@ export default function Room({
   }, [petPreviewWindowReady, nativePipMode, nativePipFrame]);
 
   useEffect(() => {
-    if (!isTauriDesktop() || !petPreviewWindowReady || !selfPipOpen || nativePipMode || !localStream) return;
+    if (!isTauriDesktop() || !petPreviewWindowReady || nativePipMode || !localStream) return;
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
@@ -809,7 +817,7 @@ export default function Room({
       video.pause();
       video.srcObject = null;
     };
-  }, [localStream, nativePipMode, petPreviewWindowReady, selfPipOpen]);
+  }, [localStream, nativePipMode, petPreviewWindowReady]);
 
   const blockedSharers = useMemo(() => new Set(webBlockedSharers), [webBlockedSharers]);
 
@@ -1179,6 +1187,13 @@ export default function Room({
               : 'empty';
   /** Na lista, qualquer live abre. No palco cheio, outra live só entra pelo botão Adicionar. */
   const openWatchedOrWatch = useCallback((peerId: string) => {
+    if (peerId === myPeerId) {
+      if (isSharing) {
+        setStageView('lives');
+        setSelfPipOpen(true);
+      }
+      return;
+    }
     const onStage = stageView === 'watch' && watchedPeerIds.length > 0;
     if (watchedPeerIds.includes(peerId)) {
       setHideLiveMini(true);
@@ -1188,7 +1203,7 @@ export default function Room({
     }
     if (onStage) return;
     enterLiveFromList(peerId);
-  }, [stageView, watchedPeerIds, enterLiveFromList, openDetailChat]);
+  }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, openDetailChat]);
   useEffect(() => {
     const onPetWatch = (event: Event) => {
       const peerId = (event as CustomEvent<{ peerId?: string }>).detail?.peerId;

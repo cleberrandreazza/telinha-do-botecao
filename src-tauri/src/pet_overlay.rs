@@ -176,7 +176,11 @@ pub fn show_pet(app: &AppHandle) {
 
 pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-        if window.label() == "main" || window.label() == PET_LABEL {
+        if window.label() == "main" && tauri::is_dev() {
+            // Em `tauri dev`, fechar a janela principal também encerra o processo
+            // para que o CLI possa finalizar o servidor Vite junto com o app.
+            window.app_handle().exit(0);
+        } else if window.label() == "main" || window.label() == PET_LABEL {
             api.prevent_close();
             if window.label() == "main" {
                 let _ = window.emit("telinha-main-close", ());
@@ -189,10 +193,10 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 }
 
 #[tauri::command]
-pub fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), String> {
-    let (label, title, width, height) = match tool.as_str() {
-        "preview" => ("pet-tool-preview", "Prévia da transmissão", 960.0, 600.0),
-        "diagnostics" => ("pet-tool-diagnostics", "Diagnóstico da transmissão", 520.0, 760.0),
+pub async fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), String> {
+    let (label, title, width, height, page) = match tool.as_str() {
+        "preview" => ("pet-tool-preview", "Prévia da transmissão", 960.0, 600.0, "pet-tool-preview.html"),
+        "diagnostics" => ("pet-tool-diagnostics", "Diagnóstico da transmissão", 520.0, 760.0, "pet-tool-diagnostics.html"),
         _ => return Err("Janela auxiliar desconhecida.".into()),
     };
     if let Some(window) = app.get_webview_window(label) {
@@ -203,27 +207,43 @@ pub fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), String> 
 
     let url = if tauri::is_dev() {
         app.config().build.dev_url.as_ref()
-            .map(|dev| WebviewUrl::External(dev.clone()))
-            .unwrap_or_else(|| WebviewUrl::App("index.html".into()))
+            .and_then(|dev| dev.join(page).ok())
+            .map(WebviewUrl::External)
+            .unwrap_or_else(|| WebviewUrl::App(page.into()))
     } else {
-        WebviewUrl::App("index.html".into())
+        WebviewUrl::App(page.into())
     };
+    let data_directory = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join(format!("{label}-webview"));
 
     WebviewWindowBuilder::new(&app, label, url)
         .title(title)
         .inner_size(width, height)
         .min_inner_size(440.0, 420.0)
         .resizable(true)
-        .decorations(true)
+        .decorations(false)
         .transparent(false)
         .skip_taskbar(false)
+        .data_directory(data_directory)
+        .devtools(tauri::is_dev())
+        .on_page_load(|window, payload| {
+            eprintln!(
+                "[telinha] {} carregou {:?}: {}",
+                window.label(),
+                payload.event(),
+                payload.url()
+            );
+        })
         .build()
         .map_err(|error| error.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn show_main_window(app: AppHandle) -> Result<(), String> {
+pub async fn show_main_window(app: AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or("Janela principal indisponível.")?;
@@ -240,7 +260,7 @@ pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn set_main_window_mode(app: AppHandle, compact: bool) -> Result<(), String> {
+pub async fn set_main_window_mode(app: AppHandle, compact: bool) -> Result<(), String> {
     use tauri::LogicalSize;
     let window = app.get_webview_window("main").ok_or("Janela principal indisponível.")?;
     window.set_decorations(false).map_err(|error| error.to_string())?;
