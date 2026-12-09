@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { m } from 'motion/react';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import { HoverHint } from './HoverHint';
@@ -11,16 +12,18 @@ import { frameRateForNative, type NativeFpsMode } from '../lib/nativeSharePath';
 
 interface DesktopSourcePickerProps {
   onCancel: () => void;
+  skipEntrance?: boolean;
   /** A janela ou tela vai para a transmissão nativa (Rust + encoder H.264 de hardware). */
   onNativeStart: (request: NativeShareRequest) => Promise<void>;
 }
 
-export default function DesktopSourcePicker({ onCancel, onNativeStart }: DesktopSourcePickerProps) {
+export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntrance = false }: DesktopSourcePickerProps) {
   const [tab, setTab] = useState<'window' | 'monitor'>('window');
   const [sources, setSources] = useState<CaptureSource[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
   const [captureAudio, setCaptureAudio] = useState(true);
@@ -46,11 +49,11 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !starting) onCancel();
+      if (event.key === 'Escape' && !starting && !closing) setClosing(true);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onCancel, starting]);
+  }, [closing, starting]);
 
   const visible = sources.filter((source) => source.kind === tab);
   const selected = visible.find((source) => source.id === selectedId) ?? null;
@@ -78,8 +81,13 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-transparent p-0 animate-fade-in" role="presentation">
-      <div
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-0 backdrop-blur-sm" role="presentation">
+      <m.div
+        initial={skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 }}
+        animate={closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 8 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+        onAnimationComplete={() => { if (closing) onCancel(); }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="desktop-source-title"
@@ -96,7 +104,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
           </div>
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => setClosing(true)}
             className="rounded-lg px-2 py-1 text-body text-overlay/70 hover:bg-overlay/10 hover:text-white"
           >
             Fechar
@@ -223,7 +231,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart }: Desktop
             {starting ? 'Conectando…' : 'Transmitir agora'}
           </button>
         </div>
-      </div>
+      </m.div>
     </div>
   );
 }

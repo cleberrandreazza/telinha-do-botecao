@@ -27,7 +27,7 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         };
         let pet = match WebviewWindowBuilder::new(&handle, PET_LABEL, url)
             .title("Telinha — Pet")
-            .inner_size(320.0, 440.0)
+            .inner_size(380.0, 440.0)
             .data_directory(
                 handle
                     .path()
@@ -182,8 +182,44 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                 let _ = window.emit("telinha-main-close", ());
             }
             let _ = window.hide();
+        } else if let Some(tool) = window.label().strip_prefix("pet-tool-") {
+            let _ = window.emit_to("main", "telinha-pet-tool-closed", tool.to_string());
         }
     }
+}
+
+#[tauri::command]
+pub fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), String> {
+    let (label, title, width, height) = match tool.as_str() {
+        "preview" => ("pet-tool-preview", "Prévia da transmissão", 960.0, 600.0),
+        "diagnostics" => ("pet-tool-diagnostics", "Diagnóstico da transmissão", 520.0, 760.0),
+        _ => return Err("Janela auxiliar desconhecida.".into()),
+    };
+    if let Some(window) = app.get_webview_window(label) {
+        window.show().map_err(|error| error.to_string())?;
+        window.set_focus().map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    let url = if tauri::is_dev() {
+        app.config().build.dev_url.as_ref()
+            .map(|dev| WebviewUrl::External(dev.clone()))
+            .unwrap_or_else(|| WebviewUrl::App("index.html".into()))
+    } else {
+        WebviewUrl::App("index.html".into())
+    };
+
+    WebviewWindowBuilder::new(&app, label, url)
+        .title(title)
+        .inner_size(width, height)
+        .min_inner_size(440.0, 420.0)
+        .resizable(true)
+        .decorations(true)
+        .transparent(false)
+        .skip_taskbar(false)
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]

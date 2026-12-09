@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emitTo, listen } from '@tauri-apps/api/event';
 import type { ChatMessage, ChatOutgoing, PeerInfo, StreamInfo, VoiceChannelInfo } from '../lib/types';
 import { detectScreenShareSupport, readScreenShareEnvironment } from '../lib/screenShare';
 import { DEFAULT_LIVE_STREAM_GAIN, clampStreamGain } from '../lib/streamVolumeGraph';
@@ -304,6 +304,8 @@ interface RoomProps {
   discordAdminRestart?: boolean;
   onHideDiscordActivity?: (hidden: boolean) => void;
   onOpenProfileSettings?: (tab?: SectionId, anchor?: string) => void;
+  petLockedAction?: string | null;
+  onPetLockedActionClose?: () => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
   captureReason?: string | null;
@@ -379,6 +381,8 @@ export default function Room({
   discordAdminRestart = false,
   onHideDiscordActivity,
   onOpenProfileSettings,
+  petLockedAction = null,
+  onPetLockedActionClose,
   onVoiceSettingsChanged,
   captureLabel = null,
   captureReason = null,
@@ -398,7 +402,11 @@ export default function Room({
   onJoinVoiceChannel,
   onRenameVoiceChannel,
 }: RoomProps) {
-  const [stageView, setStageView] = useState<StageView>(DEFAULT_STAGE_VIEW);
+  const [stageView, setStageView] = useState<StageView>(() =>
+    petLockedAction === 'party' || petLockedAction === 'join-party'
+      ? 'party'
+      : isTauriDesktop() ? 'lives' : DEFAULT_STAGE_VIEW,
+  );
   const [partyEntry, setPartyEntry] = useState<PartyStageEntry>({ seq: 0, mode: 'list' });
   const openPartyStage = (mode: PartyStageEntry['mode']) => {
     setPartyEntry((current) => ({ seq: current.seq + 1, mode }));
@@ -414,7 +422,7 @@ export default function Room({
   const [dismissedInviteKey, setDismissedInviteKey] = useState<string | null>(null);
   const prevWatchedCount = useRef(0);
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
-  const [showSenderStats, setShowSenderStats] = useState(false);
+  const [showSenderStats, setShowSenderStats] = useState(() => petLockedAction === 'live-diagnostics');
   const [senderSnapshots, setSenderSnapshots] = useState<DiagnosticsSnapshot[]>([]);
   const [senderConnectionId, setSenderConnectionId] = useState<string | null>(null);
   const [mouseInactive, setMouseInactive] = useState(false);
@@ -448,13 +456,55 @@ export default function Room({
   const initialStagePreviewConsumedRef = useRef(false);
   const [peerStreamMeta, setPeerStreamMeta] = useState<Record<string, PeerStreamMeta>>({});
   const [noticeVisible, setNoticeVisible] = useState(false);
-  const [selfPipOpen, setSelfPipOpen] = useState(false);
+  const [selfPipOpen, setSelfPipOpen] = useState(() => petLockedAction === 'live-preview');
   const [selfPipExpanded, setSelfPipExpanded] = useState(false);
   const [nativePipFrame, setNativePipFrame] = useState<NativePipFrame | null>(null);
+  const [petPreviewWindowReady, setPetPreviewWindowReady] = useState(false);
+  const [petDiagnosticsWindowReady, setPetDiagnosticsWindowReady] = useState(false);
   const [receiverStreamEpoch, setReceiverStreamEpoch] = useState<Record<string, number>>({});
 
   const nativePipMode = nativeSharing && desktopCapture && isTauriDesktop();
   const canSelfPip = isSharing && (nativePipMode || Boolean(localStream));
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void listen<{ action: 'preview' | 'diagnostics' }>('telinha-pet-live-control', ({ payload }) => {
+      setStageView('lives');
+      if (payload.action === 'preview' && canSelfPip) setSelfPipOpen(true);
+      if (payload.action === 'diagnostics' && isSharing) setShowSenderStats(true);
+    }).then((unlisten) => { if (cancelled) unlisten(); else stop = unlisten; }).catch(() => {});
+    let stopToolReady: (() => void) | undefined;
+    let stopToolClose: (() => void) | undefined;
+    let stopSelect: (() => void) | undefined;
+    let stopExport: (() => void) | undefined;
+    void listen<{ tool: 'preview' | 'diagnostics' }>('telinha-pet-tool-ready', ({ payload }) => {
+      if (payload.tool === 'preview') setPetPreviewWindowReady(true);
+      else setPetDiagnosticsWindowReady(true);
+    }).then((unlisten) => { if (cancelled) unlisten(); else stopToolReady = unlisten; }).catch(() => {});
+    void listen<{ tool: 'preview' | 'diagnostics' }>('telinha-pet-tool-close', ({ payload }) => {
+      if (payload.tool === 'preview') {
+        setPetPreviewWindowReady(false);
+        setSelfPipOpen(false);
+      } else {
+        setPetDiagnosticsWindowReady(false);
+        setShowSenderStats(false);
+      }
+    }).then((unlisten) => { if (cancelled) unlisten(); else stopToolClose = unlisten; }).catch(() => {});
+    void listen<{ connectionId: string }>('telinha-pet-diagnostics-select', ({ payload }) => {
+      setSenderConnectionId(payload.connectionId);
+    }).then((unlisten) => { if (cancelled) unlisten(); else stopSelect = unlisten; }).catch(() => {});
+    void listen('telinha-pet-tool-export', () => exportSenderDiagnostics?.())
+      .then((unlisten) => { if (cancelled) unlisten(); else stopExport = unlisten; }).catch(() => {});
+    return () => {
+      cancelled = true;
+      stop?.();
+      stopToolReady?.();
+      stopToolClose?.();
+      stopSelect?.();
+      stopExport?.();
+    };
+  }, [canSelfPip, isSharing, exportSenderDiagnostics]);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const pipHostRef = useRef<HTMLDivElement | null>(null);
@@ -720,14 +770,46 @@ export default function Room({
     let unlisten: (() => void) | undefined;
     void listen<NativePipFrame>('broadcaster-preview', (event) => {
       setNativePipFrame(event.payload);
-    }).then((dispose) => {
-      unlisten = dispose;
-    });
+      if (petPreviewWindowReady) void emitTo('pet-tool-preview', 'telinha-pet-preview-frame', event.payload).catch(() => {});
+    }).then((dispose) => { unlisten = dispose; });
     return () => {
       unlisten?.();
       void invoke('set_native_broadcast_preview', { active: false }).catch(() => {});
     };
-  }, [nativePipMode, selfPipOpen, selfPipExpanded]);
+  }, [nativePipMode, selfPipOpen, selfPipExpanded, petPreviewWindowReady]);
+
+  useEffect(() => {
+    if (!petPreviewWindowReady || !nativePipMode || !nativePipFrame) return;
+    void emitTo('pet-tool-preview', 'telinha-pet-preview-frame', nativePipFrame).catch(() => {});
+  }, [petPreviewWindowReady, nativePipMode, nativePipFrame]);
+
+  useEffect(() => {
+    if (!isTauriDesktop() || !petPreviewWindowReady || !selfPipOpen || nativePipMode || !localStream) return;
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = localStream;
+    void video.play().catch(() => {});
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    const timer = window.setInterval(() => {
+      if (!context || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      const scale = Math.min(1, 854 / video.videoWidth, 480 / video.videoHeight);
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      void emitTo('pet-tool-preview', 'telinha-pet-preview-frame', {
+        dataUrl: canvas.toDataURL('image/jpeg', 0.72),
+        width: canvas.width,
+        height: canvas.height,
+      }).catch(() => {});
+    }, 500);
+    return () => {
+      window.clearInterval(timer);
+      video.pause();
+      video.srcObject = null;
+    };
+  }, [localStream, nativePipMode, petPreviewWindowReady, selfPipOpen]);
 
   const blockedSharers = useMemo(() => new Set(webBlockedSharers), [webBlockedSharers]);
 
@@ -1034,7 +1116,7 @@ export default function Room({
     setHideLiveMini(true);
     if (watchedPeerIds.length > 0) stopWatchingAll();
     else setLiveChatPeerId(null);
-    setStageView('home');
+    setStageView(isTauriDesktop() ? 'lives' : 'home');
   }, [stopWatchingAll, watchedPeerIds.length]);
 
   // Entrar numa sessão nova da watch party deixa as lives antigas para trás.
@@ -1141,6 +1223,22 @@ export default function Room({
     senderSnapshots.find((item) => item.sample.connectionId === senderConnectionId) ??
     senderSnapshots[0] ??
     null;
+  const senderConnections = useMemo(() => senderSnapshots.map((item, index) => ({
+    connectionId: item.sample.connectionId,
+    label: `Conexão ${index + 1}`,
+  })), [senderSnapshots]);
+
+  useEffect(() => {
+    if (!petDiagnosticsWindowReady) return;
+    void emitTo('pet-tool-diagnostics', 'telinha-pet-diagnostics-data', {
+      snapshot: selectedSender,
+      nativeStream: nativeReport,
+      connections: senderConnections,
+      selectedConnectionId: senderConnectionId ?? null,
+      captureLabel,
+      captureReason,
+    }).catch(() => {});
+  }, [petDiagnosticsWindowReady, selectedSender, nativeReport, senderConnections, senderConnectionId, captureLabel, captureReason]);
 
   useEffect(() => {
     const onFs = () => {
@@ -1331,7 +1429,7 @@ export default function Room({
           const stream = getReceiverStream?.(peerId) ?? active?.stream ?? null;
           return <div key={peerId} className="relative h-full min-h-0 w-full overflow-hidden bg-black">
             {!stream && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black text-white/70">Conectando à live de {active?.nickname ?? peer?.nickname ?? 'Transmissão'}…</div>}
-            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { handleStopWatchingPeer(peerId); setStageView('home'); void invoke('hide_main_window').catch(() => {}); }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} />
+            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { handleStopWatchingPeer(peerId); setStageView(isTauriDesktop() ? 'lives' : 'home'); onPetLockedActionClose?.(); if (!onPetLockedActionClose) void invoke('hide_main_window').catch(() => {}); }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} />
           </div>;
         })}
       </div>
@@ -1346,7 +1444,10 @@ export default function Room({
         actions={party.actions}
         myPeerId={myPeerId}
         forceMuted={appAudioMuted}
-        onBack={() => setStageView('home')}
+        onBack={() => {
+          if (petLockedAction) onPetLockedActionClose?.();
+          setStageView(isTauriDesktop() ? 'lives' : 'home');
+        }}
         onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
         roomPeers={peers}
         voiceChannels={[]}
@@ -1452,7 +1553,10 @@ export default function Room({
                   actions={party.actions}
                   myPeerId={myPeerId}
                   forceMuted={appAudioMuted}
-                  onBack={() => setStageView('home')}
+                  onBack={() => {
+                    if (petLockedAction) onPetLockedActionClose?.();
+                    setStageView(isTauriDesktop() ? 'lives' : 'home');
+                  }}
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                   roomPeers={peers}
                   voiceChannels={voiceChannels}
@@ -1657,17 +1761,17 @@ export default function Room({
             />
           )}
 
-          {showSenderStats && (
+          {showSenderStats && petLockedAction !== 'live-diagnostics' && (
             <div className="absolute top-3 right-3 z-30">
               <StatsPanel
                 snapshot={selectedSender}
-                onClose={() => setShowSenderStats(false)}
+                onClose={() => {
+                  setShowSenderStats(false);
+                  if (petLockedAction === 'live-diagnostics') onPetLockedActionClose?.();
+                }}
                 onExport={() => exportSenderDiagnostics?.()}
                 canExportWithoutSnapshot={nativeSharing ? true : !selectedSender}
-                connections={senderSnapshots.map((item, index) => ({
-                  connectionId: item.sample.connectionId,
-                  label: `Conexão ${index + 1}`,
-                }))}
+                connections={senderConnections}
                 selectedConnectionId={senderConnectionId ?? null}
                 onSelectConnection={setSenderConnectionId}
                 emptyHint="Nenhum espectador conectado. A codificação só é medida quando existe uma conexão WebRTC."
@@ -1796,11 +1900,14 @@ export default function Room({
               : undefined
           }
           selfPreview={
-            canSelfPip && selfPipOpen ? (
+            canSelfPip && selfPipOpen && petLockedAction !== 'live-preview' ? (
               <BroadcasterSelfPip
                 variant="thumb"
                 open
-                onClose={() => setSelfPipOpen(false)}
+                onClose={() => {
+                  setSelfPipOpen(false);
+                  if (petLockedAction === 'live-preview') onPetLockedActionClose?.();
+                }}
                 onExpand={() => setSelfPipExpanded(true)}
                 localStream={localStream}
                 nativeFrame={nativePipFrame}
@@ -1835,7 +1942,7 @@ export default function Room({
           hideVoiceControls={isTauriDesktop()}
         />}
 
-      {canSelfPip && selfPipOpen && selfPipExpanded && (
+      {canSelfPip && selfPipOpen && selfPipExpanded && petLockedAction !== 'live-preview' && (
         <BroadcasterSelfPip
           variant="modal"
           open

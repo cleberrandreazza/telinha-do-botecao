@@ -95,6 +95,7 @@ pub fn run() {
             youtube_storyboard::youtube_storyboard_spec,
             pet_overlay::show_main_window,
             pet_overlay::hide_main_window,
+            pet_overlay::open_pet_tool_window,
             pet_overlay::set_main_window_mode,
             pet_overlay::hide_pet_window,
             pet_overlay::apply_pet_settings,

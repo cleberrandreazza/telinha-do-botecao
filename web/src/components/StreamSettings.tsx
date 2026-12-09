@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { m } from 'motion/react';
 import type { AudioMode } from '../lib/diagnostics/audio';
 import { clampBrowserStreamPreset } from '../lib/desktopPrompt';
 import { isTauriDesktop } from '../lib/utils';
@@ -45,11 +46,13 @@ function settingsResToStreamRes(res: BotecaoSettings['resolution']): StreamConfi
 interface StreamSettingsProps {
   onStart: (config: StreamConfig) => void;
   onCancel: () => void;
+  skipEntrance?: boolean;
   /** Sem relay desktop: o preset não passa de 720p / 30 fps. */
   qualityLimited?: boolean;
 }
 
-export default function StreamSettings({ onStart, onCancel, qualityLimited = false }: StreamSettingsProps) {
+export default function StreamSettings({ onStart, onCancel, qualityLimited = false, skipEntrance = false }: StreamSettingsProps) {
+  const [closing, setClosing] = useState(false);
   const desktop = isTauriDesktop();
   const saved = loadSettings();
   const savedRes = settingsResToStreamRes(saved.resolution);
@@ -74,8 +77,15 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
     if (capped.frameRate !== frameRate) setFrameRate(capped.frameRate);
   }, [desktop, qualityLimited, resolution, frameRate]);
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in">
-      <div className="animate-pop-in bg-surface-container border border-outline-variant/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-5 shadow-modal">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm">
+      <m.div
+        initial={skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 }}
+        animate={closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 8 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+        onAnimationComplete={() => { if (closing) onCancel(); }}
+        className="bg-surface-container border border-outline-variant/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-5 shadow-modal"
+      >
         {/* Header */}
         <div className="flex items-center gap-3 mb-4">
           <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center">
@@ -195,7 +205,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
         {/* Action buttons */}
         <div className="flex gap-3">
           <button
-            onClick={onCancel}
+            onClick={() => setClosing(true)}
             className="flex-1 px-4 py-3 rounded-xl border border-outline-variant/20 text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition text-body font-body font-medium cursor-pointer"
           >
             Cancelar
@@ -212,7 +222,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
             Compartilhar
           </button>
         </div>
-      </div>
+      </m.div>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { LazyMotion, MotionConfig, domAnimation } from 'motion/react';
 import App from './App';
 import PetOverlay from './components/PetOverlay';
+import PetToolWindow from './components/PetToolWindow';
 import { installExternalLinkOpener } from './lib/externalUrl';
 import { isTauriDesktop } from './lib/utils';
 import './index.css';
@@ -10,7 +11,11 @@ import { applyStoredTheme, loadThemePreference, watchSystemTheme } from './lib/t
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 type EditableField = HTMLInputElement | HTMLTextAreaElement | HTMLElement;
-const petWindow = isTauriDesktop() && getCurrentWindow().label === 'pet';
+const currentWindowLabel = isTauriDesktop() ? getCurrentWindow().label : '';
+const petWindow = currentWindowLabel === 'pet';
+const petTool = currentWindowLabel === 'pet-tool-preview'
+  ? 'preview'
+  : currentWindowLabel === 'pet-tool-diagnostics' ? 'diagnostics' : null;
 if (petWindow) document.documentElement.classList.add('pet-overlay-window');
 
 /** Campo em que copiar e colar fazem sentido. O menu nativo do WebView não abre. */
@@ -109,7 +114,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <LazyMotion features={domAnimation}>
       {/* O carrossel de destaque continua em CSS (.hero-anim), também com menos movimento. */}
       <MotionConfig reducedMotion="never">
-        {petWindow
+        {petTool
+          ? <PetToolWindow tool={petTool} />
+          : petWindow
           ? <PetOverlay />
           : <App />}
       </MotionConfig>

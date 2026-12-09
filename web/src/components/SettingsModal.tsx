@@ -180,6 +180,7 @@ interface SettingsModalProps {
   initialTab?: SectionId;
   /** Opção da seção para rolar e destacar ao abrir (o `data-setting` dela). */
   initialAnchor?: string | null;
+  skipEntrance?: boolean;
   onClose: () => void;
   onSave: (settings: BotecaoSettings) => void;
   /** Some quando o Discord não está no pipe local. */
@@ -189,7 +190,7 @@ interface SettingsModalProps {
   onExportLogs: () => Promise<'saved' | 'downloaded' | 'cancelled' | 'cleanup-failed'>;
 }
 
-export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, onClose, onSave, showDiscordHide = false, discordAdminRestart = false, onExportLogs }: SettingsModalProps) {
+export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, skipEntrance = false, onClose, onSave, showDiscordHide = false, discordAdminRestart = false, onExportLogs }: SettingsModalProps) {
   const desktop = isTauriDesktop();
   const [section, setSection] = useState<SectionId>(initialTab);
   const [query, setQuery] = useState('');
@@ -341,19 +342,26 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
 
   return (
     <m.div
-      className={`fixed inset-0 z-50 flex items-center justify-center ${desktop ? 'bg-transparent p-0' : 'bg-surface-container-lowest/80 p-4 backdrop-blur-md'}`}
-      variants={modalBackdrop}
-      initial="closed"
-      animate={closing ? 'closed' : 'open'}
-      transition={MODAL_TRANSITION}
+      className={`fixed inset-0 z-50 flex items-center justify-center ${desktop ? 'bg-black/60 p-0 backdrop-blur-sm' : 'bg-surface-container-lowest/80 p-4 backdrop-blur-md'}`}
+      variants={desktop ? undefined : modalBackdrop}
+      initial={desktop ? false : 'closed'}
+      animate={desktop ? { opacity: 1 } : closing ? 'closed' : 'open'}
+      transition={desktop ? { duration: 0 } : MODAL_TRANSITION}
       onClick={(e) => { if (e.target === e.currentTarget) requestClose(); }}
     >
       <m.div
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
-        variants={modalPanel}
-        transition={MODAL_TRANSITION}
+        variants={desktop ? undefined : modalPanel}
+        initial={desktop ? skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 } : undefined}
+        animate={desktop
+          ? closing
+            ? { opacity: 0, scale: 0.96, y: 8 }
+            : { opacity: 1, scale: 1, y: 0 }
+          : closing ? 'closed' : 'open'}
+        exit={{ opacity: 0, scale: 0.96, y: 8 }}
+        transition={desktop ? { type: 'spring', stiffness: 360, damping: 28 } : MODAL_TRANSITION}
         className={`relative flex flex-col overflow-hidden bg-surface-container-low ${desktop ? 'h-full w-full max-w-none rounded-none border-0 shadow-none' : 'h-[min(90vh,680px)] w-full max-w-3xl rounded-2xl border border-line shadow-modal'}`}
       >
         <div data-tauri-drag-region className="shrink-0 flex items-center gap-3 px-6 h-panel-head">

@@ -3,12 +3,16 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { currentMonitor, getCurrentWindow, PhysicalPosition } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion, type Variants } from 'motion/react';
-import { ArrowDownToLine, Check, Clapperboard, Link2, LogOut, MonitorUp, Settings, Users, X } from 'lucide-react';
+import { Activity, AppWindow, ArrowDownToLine, Check, Clapperboard, Link2, LogOut, MonitorUp, PictureInPicture2, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
 import { readDiscordSessionToken } from '../lib/discordAccount';
 import { loadPetSettings, type PetSettings } from '../lib/petSettings';
+import activePetSprite from '../assets/pet/active.png';
+import hoverPetSprite from '../assets/pet/hover.png';
+import idlePetSprite from '../assets/pet/idle.png';
 
 type PetMood = 'sleep' | 'idle' | 'alert' | 'active';
 type PetAction = 'share' | 'party' | 'settings' | 'invite';
+type PetLiveAction = 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing';
 type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string };
 
 // clipPath reveals the pill without stretching its border/blur like scaleX did.
@@ -83,7 +87,7 @@ const popoverItemMotion = (index: number) => ({
   transition: { delay: 0.12 + index * 0.04, type: 'spring', stiffness: 200, damping: 20 },
 }) as const;
 
-// Slides up from behind the dock; the parent clips at the dock's top edge.
+// Slides up behind the dock while keeping the full popover shadow visible.
 function DockPopover({
   id,
   label,
@@ -117,7 +121,7 @@ function DockPopover({
         transition: { type: 'spring', stiffness: 520, damping: 42, mass: 0.6, opacity: { duration: 0.2 } },
       }}
       style={{ borderRadius: 20, transformOrigin: 'bottom center' }}
-      className="pointer-events-auto col-start-1 row-start-1 self-end justify-self-center overflow-hidden border border-white/[0.12] bg-[#17171b]/95 text-white shadow-[0_14px_36px_rgba(0,0,0,.48)] backdrop-blur-xl"
+      className="pointer-events-auto col-start-1 row-start-1 self-end justify-self-center overflow-hidden border border-white/[0.12] bg-[#17171b]/95 text-white shadow-[0_8px_20px_rgba(0,0,0,.5)] backdrop-blur-xl"
     >
       <div ref={contentRef} style={{ width }} className="flex flex-col p-2">
         {children}
@@ -156,15 +160,15 @@ function PetSprite({
   skin: PetSettings['skin'];
   customSprite?: string | null;
 }) {
-  const [failed, setFailed] = useState(false);
-  const asset =
+  const [failedAsset, setFailedAsset] = useState<string | null>(null);
+  const source =
     mood === 'sleep'
-      ? 'sleep.png'
+      ? idlePetSprite
       : mood === 'active'
-        ? 'active.png'
+        ? activePetSprite
         : mood === 'alert'
-          ? 'hover.png'
-          : 'idle.png';
+          ? hoverPetSprite
+          : idlePetSprite;
 
   if (customSprite) {
     return (
@@ -198,14 +202,14 @@ function PetSprite({
     );
   }
 
-  if (!failed) {
+  if (failedAsset !== source) {
     return (
       <motion.img
-        src={`/pet/${asset}`}
+        src={source}
         alt="Pet da Telinha"
         draggable={false}
         onError={() => {
-          setFailed(true);
+          setFailedAsset(source);
           onError();
         }}
         animate={bouncing ? { y: [0, -3, 0] } : { y: 0 }}
@@ -255,7 +259,6 @@ function PetSprite({
 export default function PetOverlay() {
   const [alert, setAlert] = useState(false);
   const [busyAction, setBusyAction] = useState<PetAction | null>(null);
-  const [feedback, setFeedback] = useState('');
   const [spriteFailed, setSpriteFailed] = useState(false);
   const [discordAuthenticated, setDiscordAuthenticated] = useState(() => Boolean(readDiscordSessionToken()));
   const [discordCallActive, setDiscordCallActive] = useState(false);
@@ -264,6 +267,7 @@ export default function PetOverlay() {
   const [participants, setParticipants] = useState<PetPerson[]>([]);
   const [showParticipants, setShowParticipants] = useState(false);
   const [showCloseOptions, setShowCloseOptions] = useState(false);
+  const [showLiveOptions, setShowLiveOptions] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [inWatchParty, setInWatchParty] = useState(false);
   const [confirmedAction, setConfirmedAction] = useState<PetAction | null>(null);
@@ -290,6 +294,7 @@ export default function PetOverlay() {
           setHovered(false);
           setShowParticipants(false);
           setShowCloseOptions(false);
+          setShowLiveOptions(false);
         }
       })
       .then((stop) => {
@@ -310,11 +315,16 @@ export default function PetOverlay() {
         setHovered(false);
         setShowParticipants(false);
         setShowCloseOptions(false);
+        setShowLiveOptions(false);
       }
     };
     document.addEventListener('pointerdown', closeOnOutsidePointer);
     return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
   }, []);
+
+  useEffect(() => {
+    if (!sharing) setShowLiveOptions(false);
+  }, [sharing]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -367,10 +377,8 @@ export default function PetOverlay() {
     let cancelled = false;
     const stops: Array<() => void> = [];
     void listen<{ url: string }>('telinha-room-invite-created', async ({ payload }) => {
-      let copied = false;
       try {
         await navigator.clipboard.writeText(payload.url);
-        copied = true;
       } catch {
         const input = document.createElement('textarea');
         input.value = payload.url;
@@ -378,32 +386,9 @@ export default function PetOverlay() {
         input.style.opacity = '0';
         document.body.appendChild(input);
         input.select();
-        copied = document.execCommand('copy');
+        document.execCommand('copy');
         input.remove();
       }
-      if (!copied) {
-        try {
-          await navigator.clipboard.writeText(payload.url);
-          copied = true;
-        } catch {
-          /* mostra o link para cópia manual */
-        }
-      }
-      if (copied) {
-        flashConfirmed('invite');
-      } else {
-        setFeedback(`Copie este link: ${payload.url}`);
-        globalThis.setTimeout(() => setFeedback(''), 7000);
-      }
-    })
-      .then((unlisten) => {
-        if (cancelled) unlisten();
-        else stops.push(unlisten);
-      })
-      .catch(() => { });
-    void listen<{ message: string }>('telinha-room-invite-error', ({ payload }) => {
-      setFeedback(payload.message || 'Não foi possível criar o convite.');
-      globalThis.setTimeout(() => setFeedback(''), 7000);
     })
       .then((unlisten) => {
         if (cancelled) unlisten();
@@ -506,11 +491,10 @@ export default function PetOverlay() {
   const runAction = async (action: PetAction) => {
     setBusyAction(action);
     try {
-      await invoke('show_main_window');
       await emitTo('main', 'telinha-pet-action', { action });
-      flashConfirmed(action);
+      if (action === 'invite') flashConfirmed(action);
     } catch {
-      setFeedback('Não foi possível abrir a janela principal.');
+      // Falhas permanecem silenciosas no overlay.
     } finally {
       setBusyAction(null);
     }
@@ -520,7 +504,7 @@ export default function PetOverlay() {
     try {
       await invoke('hide_pet_window');
     } catch {
-      setFeedback('Não foi possível ocultar o Pet.');
+      // Falhas permanecem silenciosas no overlay.
     }
   };
 
@@ -528,11 +512,11 @@ export default function PetOverlay() {
     try {
       await invoke('exit_application');
     } catch {
-      setFeedback('Não foi possível fechar o programa.');
+      // Falhas permanecem silenciosas no overlay.
     }
   };
 
-  const isDockVisible = hovered || showParticipants || showCloseOptions;
+  const isDockVisible = hovered || showParticipants || showCloseOptions || showLiveOptions;
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelDockClose = () => {
     if (closeTimer.current) globalThis.clearTimeout(closeTimer.current);
@@ -544,6 +528,7 @@ export default function PetOverlay() {
       setHovered(false);
       setShowParticipants(false);
       setShowCloseOptions(false);
+      setShowLiveOptions(false);
     }, DOCK_CLOSE_DELAY);
   };
   useEffect(() => cancelDockClose, []);
@@ -554,12 +539,28 @@ export default function PetOverlay() {
   const closePopovers = () => {
     setShowParticipants(false);
     setShowCloseOptions(false);
+    setShowLiveOptions(false);
+  };
+  const runLiveAction = async (action: PetLiveAction) => {
+    setShowLiveOptions(false);
+    try {
+      await emitTo('main', 'telinha-pet-action', { action });
+    } catch {
+      // Falhas permanecem silenciosas no overlay.
+    }
   };
   const confirmClass = (action: PetAction, idleColor = 'text-white') =>
     confirmedAction === action ? 'bg-emerald-500/15 text-emerald-400' : `${idleColor} hover:bg-white/10`;
   const closeOptions = [
     { id: 'tray', label: 'Fechar na bandeja', icon: ArrowDownToLine, run: hidePet, danger: false },
     { id: 'exit', label: 'Sair', icon: LogOut, run: closeProgram, danger: true },
+  ];
+  const liveOptions: Array<{ action: PetLiveAction; label: string; icon: typeof AppWindow; danger?: boolean }> = [
+    { action: 'switch-capture', label: 'Trocar janela ou tela', icon: AppWindow },
+    { action: 'live-preview', label: 'Prévia da minha transmissão', icon: PictureInPicture2 },
+    { action: 'live-diagnostics', label: 'Diagnóstico', icon: Activity },
+    { action: 'live-settings', label: 'Configurações de transmissão', icon: Settings2 },
+    { action: 'stop-sharing', label: 'Fechar transmissão', icon: SquareStop, danger: true },
   ];
   void spriteFailed;
   void discordRoom;
@@ -577,12 +578,31 @@ export default function PetOverlay() {
           className="pointer-events-auto absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5"
         >
           {/* Popover lives inside the hover container so moving the cursor to it never closes it. */}
-          {/* Clipped at the dock's top edge so the popover appears to slide out from behind the menu. */}
           <div
-            style={{ clipPath: 'inset(-80px -80px 0 -80px)' }}
-            className="pointer-events-none absolute bottom-10 left-1/2 z-10 grid -translate-x-1/2 pb-2"
+            className="pointer-events-none absolute bottom-10 left-1/2 z-30 grid -translate-x-1/2 pb-2"
           >
             <AnimatePresence>
+              {isDockVisible && sharing && showLiveOptions && (
+                <DockPopover
+                  key="live-options-popover"
+                  id="pet-live-options-popover"
+                  label="Controles da transmissão"
+                  width={POPOVER_WIDTH}
+                >
+                  {liveOptions.map((option, index) => (
+                    <motion.button
+                      key={option.action}
+                      {...popoverItemMotion(index)}
+                      type="button"
+                      onClick={() => void runLiveAction(option.action)}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left text-xs font-medium transition-colors ${option.danger ? 'text-red-300 hover:bg-red-500/10' : 'text-white/85 hover:bg-white/[0.07] hover:text-white'}`}
+                    >
+                      <option.icon size={15} className="shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                    </motion.button>
+                  ))}
+                </DockPopover>
+              )}
               {isDockVisible && showParticipants && (
                 <DockPopover
                   key="participants-popover"
@@ -754,18 +774,30 @@ export default function PetOverlay() {
             >
               <motion.button
                 variants={dockItemVariants}
-                aria-label="Compartilhar tela"
-                onMouseEnter={closePopovers}
+                aria-label={sharing ? 'Controles da transmissão' : 'Compartilhar tela'}
+                aria-haspopup={sharing ? 'dialog' : undefined}
+                aria-expanded={sharing ? showLiveOptions : undefined}
+                aria-controls={sharing ? 'pet-live-options-popover' : undefined}
+                onMouseEnter={() => {
+                  handleEnter();
+                  setShowParticipants(false);
+                  setShowCloseOptions(false);
+                  setShowLiveOptions(sharing);
+                }}
                 disabled={Boolean(busyAction)}
-                onClick={() => void runAction('share')}
-                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors duration-200 ${confirmClass(
-                  'share',
-                  sharing ? 'text-red-400' : 'text-white'
-                )}`}
+                onClick={() => {
+                  if (sharing) {
+                    setShowParticipants(false);
+                    setShowCloseOptions(false);
+                    setShowLiveOptions(true);
+                  } else {
+                    setShowLiveOptions(false);
+                    void runAction('share');
+                  }
+                }}
+                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors duration-200 ${sharing ? 'text-red-400 hover:bg-white/10' : 'text-white hover:bg-white/10'}`}
               >
-                <ConfirmableIcon confirmed={confirmedAction === 'share'}>
-                  <MonitorUp size={15} />
-                </ConfirmableIcon>
+                <MonitorUp size={15} />
               </motion.button>
               <motion.button
                 variants={dockItemVariants}
@@ -773,14 +805,9 @@ export default function PetOverlay() {
                 onMouseEnter={closePopovers}
                 disabled={Boolean(busyAction)}
                 onClick={() => void runAction('party')}
-                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors duration-200 ${confirmClass(
-                  'party',
-                  inWatchParty ? 'text-sky-400' : 'text-white'
-                )}`}
+                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors duration-200 ${inWatchParty ? 'text-blue-400 hover:bg-white/10' : 'text-white hover:bg-white/10'}`}
               >
-                <ConfirmableIcon confirmed={confirmedAction === 'party'}>
-                  <Clapperboard size={15} />
-                </ConfirmableIcon>
+                <Clapperboard size={15} />
               </motion.button>
               <motion.span
                 variants={dockItemVariants}
@@ -810,6 +837,7 @@ export default function PetOverlay() {
                 onMouseEnter={() => {
                   handleEnter();
                   setShowCloseOptions(false);
+                  setShowLiveOptions(false);
                   setShowParticipants(true);
                 }}
                 onClick={() => setShowParticipants((open) => !open)}
@@ -832,11 +860,9 @@ export default function PetOverlay() {
                 aria-label="Configurações"
                 onMouseEnter={closePopovers}
                 onClick={() => void runAction('settings')}
-                className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-full text-white transition-colors duration-200 ${confirmedAction === 'settings' ? 'bg-white/15' : 'hover:bg-white/10'}`}
+                className="relative grid h-7 w-7 shrink-0 place-items-center rounded-full text-white transition-colors duration-200 hover:bg-white/10"
               >
-                <ConfirmableIcon confirmed={confirmedAction === 'settings'}>
-                  <Settings size={15} />
-                </ConfirmableIcon>
+                <Settings size={15} />
               </motion.button>
               <motion.button
                 variants={dockItemVariants}
@@ -847,6 +873,7 @@ export default function PetOverlay() {
                 onMouseEnter={() => {
                   handleEnter();
                   setShowParticipants(false);
+                  setShowLiveOptions(false);
                   setShowCloseOptions(true);
                 }}
                 onClick={() => setShowCloseOptions((open) => !open)}
@@ -858,14 +885,6 @@ export default function PetOverlay() {
           </motion.nav>
         </div>
 
-        {feedback && (
-          <div
-            role="status"
-            className="pointer-events-auto absolute bottom-16 left-1/2 max-w-[246px] -translate-x-1/2 rounded-lg bg-zinc-900/95 px-2 py-1 text-center text-[10px] text-white/80 shadow-lg"
-          >
-            {feedback}
-          </div>
-        )}
       </div>
     </div>
   );

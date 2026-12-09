@@ -14,6 +14,7 @@ import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
 import type { RoomCommsSnapshot } from './lib/roomComms';
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { logSinal, readSinal, stampSinal } from './lib/sinalTrace';
 import { getSignalingHttpOrigin, getSignalingUrl, isTauriDesktop } from './lib/utils';
 import { startDesktopVisualPause } from './lib/desktopVisualPause';
@@ -114,9 +115,37 @@ const SIGNAL_DROP_RETRIES = 20;
 
 /** Tempo que a mensagem otimista espera pelo eco do servidor antes de falhar. */
 const CHAT_ECHO_TIMEOUT_MS = 6000;
+type PetLockedAction = 'share' | 'party' | 'settings' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'watch' | 'join-party' | 'show-participants';
+const PET_LOCKED_ACTION_KEY = 'telinha-pet-locked-action';
+const ACTIVE_PET_VIEW_KEY = 'telinha-active-pet-view';
+const PET_PARTY_ID_KEY = 'telinha-pet-locked-party-id';
+const PET_WATCH_PEER_KEY = 'telinha-pet-locked-peer-id';
+const PET_LOCKED_ACTIONS = new Set<PetLockedAction>([
+  'share', 'party', 'settings', 'switch-capture', 'live-preview', 'live-diagnostics', 'live-settings', 'watch', 'join-party', 'show-participants',
+]);
+
+function readPersistedPetAction(): PetLockedAction | null {
+  try {
+    const action = window.sessionStorage.getItem(PET_LOCKED_ACTION_KEY)
+      ?? window.sessionStorage.getItem(ACTIVE_PET_VIEW_KEY);
+    return action && PET_LOCKED_ACTIONS.has(action as PetLockedAction) ? action as PetLockedAction : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Tolerância (ms) para casar o eco do servidor com a mensagem otimista. */
 const CHAT_ECHO_TOLERANCE_MS = 15000;
+
+function revealMainAfterPaint() {
+  window.requestAnimationFrame(() => {
+    void invoke('show_main_window').catch(() => {});
+  });
+}
+
+function openPetParty() {
+  void emitTo('main', 'telinha-pet-open-party', {}).then(revealMainAfterPaint).catch(() => {});
+}
 
 /** Toca entrou/saiu do canal, inclusive na própria entrada. Ausente não conta. */
 function playVoiceChannelSound(
@@ -298,7 +327,71 @@ export default function App() {
   requireDesktopUpdateRef.current = desktopUpdate.require;
   // ── Estado da aplicação ──
   const [screen, setScreen] = useState<AppScreen>('home');
-  const pendingPetActionRef = useRef<'share' | 'party' | null>(null);
+  const [petLockedAction, setPetLockedAction] = useState<PetLockedAction | null>(readPersistedPetAction);
+  const petLockedActionRef = useRef<PetLockedAction | null>(petLockedAction);
+  petLockedActionRef.current = petLockedAction;
+  const [petActionRestored, setPetActionRestored] = useState(() => readPersistedPetAction() !== null);
+  const [petWindowClosing, setPetWindowClosing] = useState(false);
+  const pendingPetActionRef = useRef<'share' | 'party' | null>(
+    petLockedAction === 'share' || petLockedAction === 'party' ? petLockedAction : null,
+  );
+  const pendingPetPartyIdRef = useRef<string | null>((() => {
+    try { return petLockedAction === 'join-party' ? window.sessionStorage.getItem(PET_PARTY_ID_KEY) : null; }
+    catch { return null; }
+  })());
+  const pendingPetWatchPeerRef = useRef<string | null>((() => {
+    try { return petLockedAction === 'watch' ? window.sessionStorage.getItem(PET_WATCH_PEER_KEY) : null; }
+    catch { return null; }
+  })());
+  const markPetLockedAction = (action: PetLockedAction) => {
+    setPetActionRestored(false);
+    setPetWindowClosing(false);
+    setPetLockedAction(action);
+    pendingPetPartyIdRef.current = null;
+    pendingPetWatchPeerRef.current = null;
+    try {
+      window.sessionStorage.setItem(PET_LOCKED_ACTION_KEY, action);
+      window.sessionStorage.setItem(ACTIVE_PET_VIEW_KEY, action);
+      window.sessionStorage.removeItem(PET_PARTY_ID_KEY);
+      window.sessionStorage.removeItem(PET_WATCH_PEER_KEY);
+    } catch { /* sessionStorage pode estar indisponível */ }
+  };
+  const clearPetLockedAction = useCallback((hideWindow = true) => {
+    setPetActionRestored(false);
+    setPetWindowClosing(hideWindow);
+    setPetLockedAction(null);
+    pendingPetActionRef.current = null;
+    pendingPetPartyIdRef.current = null;
+    pendingPetWatchPeerRef.current = null;
+    setShowSettings(false);
+    setShowProfileSettings(false);
+    setShowDesktopPicker(false);
+    setShowPetParticipants(false);
+    try {
+      window.sessionStorage.removeItem(PET_LOCKED_ACTION_KEY);
+      window.sessionStorage.removeItem(ACTIVE_PET_VIEW_KEY);
+      window.sessionStorage.removeItem(PET_PARTY_ID_KEY);
+      window.sessionStorage.removeItem(PET_WATCH_PEER_KEY);
+    } catch { /* sessionStorage pode estar indisponível */ }
+    if (hideWindow && isTauriDesktop()) {
+      void getCurrentWindow().hide().catch(() => invoke('hide_main_window').catch(() => {}));
+    }
+  }, []);
+  const petCaptureActionRef = useRef(petLockedAction === 'share' || petLockedAction === 'switch-capture');
+  const returnToPetAfterCapture = useCallback(() => {
+    if (!petCaptureActionRef.current) return;
+    petCaptureActionRef.current = false;
+    setPetActionRestored(false);
+    setPetWindowClosing(true);
+    try {
+      window.sessionStorage.removeItem(PET_LOCKED_ACTION_KEY);
+      window.sessionStorage.removeItem(ACTIVE_PET_VIEW_KEY);
+      window.sessionStorage.removeItem(PET_PARTY_ID_KEY);
+      window.sessionStorage.removeItem(PET_WATCH_PEER_KEY);
+    } catch { /* sessionStorage pode estar indisponível */ }
+    setPetLockedAction(null);
+    void invoke('hide_main_window').catch(() => {});
+  }, []);
   const pendingPetInviteRef = useRef(false);
   const desktopAutoRoomStartedRef = useRef(false);
   const pendingDiscordRoomRef = useRef<string | null>(null);
@@ -339,15 +432,22 @@ export default function App() {
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [isSharing, setIsSharing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [showProfileSettings, setShowProfileSettings] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SectionId>('profile');
+  const [showProfileSettings, setShowProfileSettings] = useState(
+    () => petLockedAction === 'settings' || petLockedAction === 'live-settings',
+  );
+  const [showPetParticipants, setShowPetParticipants] = useState(() => petLockedAction === 'show-participants');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SectionId>(
+    () => petLockedAction === 'live-settings' ? 'stream' : 'profile',
+  );
   const [settingsInitialAnchor, setSettingsInitialAnchor] = useState<string | null>(null);
   const [showDesktopPrompt, setShowDesktopPrompt] = useState(false);
   const [webQualityLimited, setWebQualityLimited] = useState(false);
   const webQualityLimitedRef = useRef(false);
   const browserLimitAcceptedRef = useRef(false);
-  const [showDesktopPicker, setShowDesktopPicker] = useState(false);
-  const [desktopPickerMode, setDesktopPickerMode] = useState<'start' | 'switch'>('start');
+  const [showDesktopPicker, setShowDesktopPicker] = useState(() => petLockedAction === 'switch-capture');
+  const [desktopPickerMode, setDesktopPickerMode] = useState<'start' | 'switch'>(
+    () => petLockedAction === 'switch-capture' ? 'switch' : 'start',
+  );
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
   /**
    * Aviso de cancelamento do seletor nativo (a pessoa fechou o "Escolher o
@@ -1020,8 +1120,12 @@ export default function App() {
         if (isTauriDesktop() && pendingPetActionRef.current) {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
-          if (action === 'share') window.setTimeout(() => { setDesktopPickerMode('start'); setShowDesktopPicker(true); }, 500);
-          if (action === 'party') window.setTimeout(() => { void emitTo('main', 'telinha-pet-open-party', {}); }, 500);
+          if (action === 'share') window.setTimeout(() => {
+            setDesktopPickerMode('start');
+            setShowDesktopPicker(true);
+            revealMainAfterPaint();
+          }, 500);
+          if (action === 'party') window.setTimeout(openPetParty, 500);
         }
         if (isTauriDesktop() && pendingPetInviteRef.current) signalRef.current?.send({ type: 'create-room-invite' });
         break;
@@ -1096,6 +1200,26 @@ export default function App() {
         }
 
         saveRoomSession({ code: msg.code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
+        if (isTauriDesktop() && pendingPetActionRef.current) {
+          const action = pendingPetActionRef.current;
+          pendingPetActionRef.current = null;
+          if (action === 'share') window.setTimeout(() => {
+            setDesktopPickerMode('start');
+            setShowDesktopPicker(true);
+            revealMainAfterPaint();
+          }, 250);
+          if (action === 'party') window.setTimeout(openPetParty, 250);
+        }
+        const restoredWatchPeerId = pendingPetWatchPeerRef.current;
+        if (isTauriDesktop() && restoredWatchPeerId) {
+          pendingPetWatchPeerRef.current = null;
+          window.setTimeout(() => window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: restoredWatchPeerId } })), 250);
+        }
+        const restoredPartyId = pendingPetPartyIdRef.current;
+        if (isTauriDesktop() && restoredPartyId) {
+          pendingPetPartyIdRef.current = null;
+          window.setTimeout(() => partyRef.current?.join(restoredPartyId), 250);
+        }
 
         applyGridForSharers(msg.peers, msg.peerId);
         for (const peer of msg.peers) {
@@ -1759,8 +1883,11 @@ export default function App() {
   }, [myPeerId, nickname, roomCode]);
 
   const handleStartSharing = async (config?: StreamConfig, prepared?: MediaStream) => {
-    setShowSettings(false);
-    setShowDesktopPicker(false);
+    const petActionStarted = petCaptureActionRef.current;
+    if (!petActionStarted) {
+      setShowSettings(false);
+      setShowDesktopPicker(false);
+    }
     const shareAudience = config?.audience === 'channel' ? 'channel' : 'room';
     rtcRef.current?.setShareAudience(shareAudience);
     const capped = config
@@ -1773,6 +1900,10 @@ export default function App() {
       const rtc = rtcRef.current;
       if (!rtc) {
         prepared?.getTracks().forEach((track) => track.stop());
+        setShowSettings(false);
+        setShowDesktopPicker(false);
+        petCaptureActionRef.current = false;
+        if (petActionStarted) clearPetLockedAction(true);
         return;
       }
       const stream = await rtc.startScreenShare(shareConfig, prepared);
@@ -1797,9 +1928,21 @@ export default function App() {
         }
 
         attachLocalTrackHandlers(stream);
+        setShowSettings(false);
+        setShowDesktopPicker(false);
+        returnToPetAfterCapture();
+      } else {
+        setShowSettings(false);
+        setShowDesktopPicker(false);
+        petCaptureActionRef.current = false;
+        if (petActionStarted) clearPetLockedAction(true);
       }
     } catch (err: any) {
       prepared?.getTracks().forEach((track) => track.stop());
+      setShowSettings(false);
+      setShowDesktopPicker(false);
+      petCaptureActionRef.current = false;
+      if (petActionStarted) clearPetLockedAction(true);
       // Usuário cancelou o dialog de compartilhamento
       if (err?.name === 'ScreenShareUnsupportedError') {
         setError(err.message);
@@ -2125,6 +2268,7 @@ export default function App() {
       return;
     }
     if (streamerBusyRef.current) return;
+    const petActionStarted = petCaptureActionRef.current;
 
     streamerBusyRef.current = true;
     setStreamerBusy(true);
@@ -2135,6 +2279,8 @@ export default function App() {
       if (!rtc) {
         // Sem WebRTC real (modo ?mock) não há captura para trocar.
         setStreamerNotice('A troca de fonte precisa de uma transmissão real.');
+        petCaptureActionRef.current = false;
+        if (petActionStarted) clearPetLockedAction(true);
         return;
       }
       const result = await rtc.switchSource(source);
@@ -2144,18 +2290,23 @@ export default function App() {
         setAudioNotice(rtc.getAudioNotice());
         attachLocalTrackHandlers(result.stream);
         setMeasuredSurface(result.surface);
+        returnToPetAfterCapture();
       } else {
         setStreamerNotice(result.reason ?? 'Não foi possível trocar a fonte. A fonte atual continua valendo.');
+        petCaptureActionRef.current = false;
+        if (petActionStarted) clearPetLockedAction(true);
       }
     } catch (err) {
+      petCaptureActionRef.current = false;
       setStreamerNotice(describeSwitchError(err));
+      if (petActionStarted) clearPetLockedAction(true);
     } finally {
       streamerBusyRef.current = false;
       setStreamerBusy(false);
       setMeasuredResolution(readMeasuredResolution(localStream));
       setMeasuredFrameRate(readMeasuredFrameRate(localStream));
     }
-  }, [localStream]);
+  }, [localStream, returnToPetAfterCapture, clearPetLockedAction]);
 
   const handleSwitchCapture = useCallback(() => {
     if (streamerBusyRef.current) return;
@@ -2168,14 +2319,19 @@ export default function App() {
   }, [handleSwitchSource]);
 
   const handleNativeSwitch = async (request: NativeShareRequest) => {
-    setShowDesktopPicker(false);
+    const petActionStarted = petCaptureActionRef.current;
     try {
       await invoke('switch_native_capture', {
         sourceId: request.sourceId,
         kind: request.kind,
       });
+      setShowDesktopPicker(false);
+      returnToPetAfterCapture();
     } catch (cause) {
+      setShowDesktopPicker(false);
+      petCaptureActionRef.current = false;
       setStreamerNotice(shareErrorText(cause));
+      if (petActionStarted) clearPetLockedAction(true);
     }
   };
 
@@ -2225,7 +2381,7 @@ export default function App() {
       setShareReason(message.replace(/^modo-compativel:\s*/i, ''));
       setStreamerNotice(`${notice} Usando a captura do navegador.`);
       setShowDesktopPicker(false);
-      void handleStartSharing(streamConfigForShare(request));
+      await handleStartSharing(streamConfigForShare(request));
       return;
     }
     // Ok do Rust: fecha o seletor na hora, mesmo com banner antigo de list_capture_sources.
@@ -2276,6 +2432,7 @@ export default function App() {
     } catch (cause) {
       console.warn('[native] transmissão iniciada; falha ao avisar a sala:', cause);
     }
+    returnToPetAfterCapture();
   };
 
   // ── Chat da sala ──
@@ -2729,6 +2886,45 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isTauriDesktop() || !['party', 'join-party', 'watch', 'show-participants'].includes(petLockedAction ?? '')) return;
+    const closeLockedView = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      clearPetLockedAction(true);
+      setShowSettings(false);
+      setShowProfileSettings(false);
+      setShowDesktopPicker(false);
+    };
+    window.addEventListener('keydown', closeLockedView, true);
+    return () => window.removeEventListener('keydown', closeLockedView, true);
+  }, [clearPetLockedAction, petLockedAction]);
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    let unlisten: (() => void) | undefined;
+    void listen<string>('telinha-pet-tool-closed', ({ payload }) => {
+      void emitTo('main', 'telinha-pet-tool-close', { tool: payload });
+      const activeTool = petLockedActionRef.current === 'live-preview'
+        ? 'preview'
+        : petLockedActionRef.current === 'live-diagnostics' ? 'diagnostics' : null;
+      if (activeTool === payload) {
+        clearPetLockedAction(false);
+      }
+    }).then((stop) => { unlisten = stop; }).catch(() => {});
+    return () => unlisten?.();
+  }, [clearPetLockedAction]);
+
+  useEffect(() => {
+    if (!isTauriDesktop() || !petActionRestored || (petLockedAction !== 'live-preview' && petLockedAction !== 'live-diagnostics')) return;
+    const tool = petLockedAction === 'live-preview' ? 'preview' : 'diagnostics';
+    const action = tool;
+    void invoke('open_pet_tool_window', { tool })
+      .then(() => emitTo('main', 'telinha-pet-live-control', { action }))
+      .catch(() => clearPetLockedAction(true));
+  }, []);
+
+  useEffect(() => {
     if (!isTauriDesktop()) return;
     const partyHosts = new Set(partySnapshot.parties.map((party) => party.hostId));
     const partyByPeer = new Map<string, string>();
@@ -2799,6 +2995,7 @@ export default function App() {
     if (!isTauriDesktop()) return;
     let unlisten: (() => void) | undefined;
     void listen('telinha-main-close', () => {
+      clearPetLockedAction(true);
       if (screenRef.current === 'room') void handleLeaveRoom();
     }).then((stop) => { unlisten = stop; }).catch(() => {});
     return () => unlisten?.();
@@ -3123,10 +3320,45 @@ export default function App() {
     if (!isTauriDesktop()) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party'; peerId?: string; partyId?: string }>('telinha-pet-action', ({ payload }) => {
+    void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party' | 'show-participants' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing'; peerId?: string; partyId?: string }>('telinha-pet-action', ({ payload }) => {
       if (payload.action === 'settings') {
+        markPetLockedAction('settings');
         setSettingsInitialTab('profile');
         setShowProfileSettings(true);
+        revealMainAfterPaint();
+        return;
+      }
+      if (payload.action === 'live-settings') {
+        markPetLockedAction('live-settings');
+        setSettingsInitialTab('stream');
+        setShowProfileSettings(true);
+        revealMainAfterPaint();
+        return;
+      }
+      if (payload.action === 'switch-capture') {
+        if (streamerBusyRef.current) return;
+        markPetLockedAction('switch-capture');
+        petCaptureActionRef.current = true;
+        handleSwitchCapture();
+        revealMainAfterPaint();
+        return;
+      }
+      if (payload.action === 'stop-sharing') {
+        void handleStopSharing().catch(() => {});
+        return;
+      }
+      if (payload.action === 'live-preview' || payload.action === 'live-diagnostics') {
+        markPetLockedAction(payload.action);
+        const action = payload.action === 'live-preview' ? 'preview' : 'diagnostics';
+        void invoke('open_pet_tool_window', { tool: action })
+          .then(() => emitTo('main', 'telinha-pet-live-control', { action }))
+          .catch(() => clearPetLockedAction(true));
+        return;
+      }
+      if (payload.action === 'show-participants') {
+        markPetLockedAction('show-participants');
+        setShowPetParticipants(true);
+        revealMainAfterPaint();
         return;
       }
       if (payload.action === 'invite') {
@@ -3148,14 +3380,24 @@ export default function App() {
         return;
       }
       if (payload.action === 'watch' && payload.peerId) {
+        markPetLockedAction('watch');
+        pendingPetWatchPeerRef.current = payload.peerId;
+        try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, payload.peerId); } catch { /* sessionStorage pode estar indisponível */ }
         window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: payload.peerId } }));
+        revealMainAfterPaint();
         return;
       }
       if (payload.action === 'join-party' && payload.partyId) {
+        markPetLockedAction('join-party');
+        pendingPetPartyIdRef.current = payload.partyId;
+        try { window.sessionStorage.setItem(PET_PARTY_ID_KEY, payload.partyId); } catch { /* sessionStorage pode estar indisponível */ }
         partyRef.current?.join(payload.partyId);
+        revealMainAfterPaint();
         return;
       }
       if (payload.action === 'share') {
+        markPetLockedAction('share');
+        petCaptureActionRef.current = true;
         if (screenRef.current !== 'room') {
           const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
           saveProfile(nick);
@@ -3171,9 +3413,11 @@ export default function App() {
         } else {
           setShowSettings(true);
         }
+        revealMainAfterPaint();
         return;
       }
       if (payload.action === 'manual') {
+        clearPetLockedAction(false);
         if (screenRef.current === 'room') return;
         const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
         saveProfile(nick);
@@ -3182,6 +3426,7 @@ export default function App() {
         return;
       }
       if (screenRef.current !== 'room') {
+        markPetLockedAction('party');
         const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
         saveProfile(nick);
         pendingPetActionRef.current = 'party';
@@ -3189,7 +3434,8 @@ export default function App() {
         desktopAutoRoomStartedRef.current = true;
         void handleCreateRoom(nick).catch(() => { desktopAutoRoomStartedRef.current = false; });
       } else {
-        void emitTo('main', 'telinha-pet-open-party', {});
+        markPetLockedAction('party');
+        openPetParty();
       }
     }).then((stop) => {
       if (cancelled) stop();
@@ -3769,36 +4015,6 @@ export default function App() {
     void invoke('set_main_window_mode', { compact: showDesktopPicker || showProfileSettings }).catch(() => {});
   }, [showDesktopPicker, showProfileSettings]);
 
-  if (isTauriDesktop() && showDesktopPicker) {
-    return <div className="min-h-screen bg-transparent p-0 text-on-surface">
-      <DesktopSourcePicker
-        onNativeStart={async (request) => {
-          if (desktopPickerMode === 'switch' && nativeActiveRef.current) await handleNativeSwitch(request);
-          else await handleNativeStart(request);
-        }}
-        onCancel={() => { setShowDesktopPicker(false); void invoke('hide_main_window').catch(() => {}); }}
-      />
-    </div>;
-  }
-
-  if (isTauriDesktop() && showProfileSettings) {
-    return <SettingsModal
-      nickname={nickname}
-      initialTab={settingsInitialTab}
-      initialAnchor={settingsInitialAnchor}
-      onClose={() => {
-        setShowProfileSettings(false);
-        setSettingsInitialTab('profile');
-        setSettingsInitialAnchor(null);
-        void invoke('hide_main_window').catch(() => {});
-      }}
-      onSave={handleProfileSettingsSave}
-      showDiscordHide={discordHideSwitchVisible(true, discordStatus.connected)}
-      discordAdminRestart={discordAdminRestartVisible(true, discordStatus)}
-      onExportLogs={exportDiagnosticLogs}
-    />;
-  }
-
   return (
     <>
       {invite && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
@@ -3828,7 +4044,7 @@ export default function App() {
       )}
 
       {screen === 'home' && (
-        !isTauriDesktop() && <Home
+        (!isTauriDesktop() || showDesktopPicker || showProfileSettings || showSettings) && !petLockedAction && !petWindowClosing && <Home
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
           error={error}
@@ -3839,7 +4055,9 @@ export default function App() {
         />
       )}
 
-      {screen === 'room' && (
+      {screen === 'room' && !petWindowClosing && !(
+        isTauriDesktop() && ['share', 'switch-capture', 'settings', 'live-settings', 'show-participants'].includes(petLockedAction ?? '')
+      ) && (
         <Room
           code={roomCode}
           hideRoomCode={discordEntry}
@@ -3919,6 +4137,8 @@ export default function App() {
             setHideDiscord(hidden);
           }}
           onOpenProfileSettings={(tab, anchor) => { setSettingsInitialTab(tab ?? 'profile'); setSettingsInitialAnchor(anchor ?? null); setShowProfileSettings(true); }}
+          petLockedAction={petLockedAction}
+          onPetLockedActionClose={() => clearPetLockedAction(true)}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
           latencyMs={signalLatency}
           roomComms={roomCommsSnapshot}
@@ -3947,16 +4167,27 @@ export default function App() {
       {showSettings && (
         <StreamSettings
           onStart={handleStartSharing}
-          onCancel={() => setShowSettings(false)}
+          skipEntrance={petActionRestored}
+          onCancel={() => {
+            setShowSettings(false);
+            if (petLockedAction) clearPetLockedAction(true);
+          }}
           qualityLimited={webQualityLimited}
         />
       )}
       {showProfileSettings && (
         <SettingsModal
           nickname={nickname}
+          skipEntrance={petActionRestored}
           initialTab={settingsInitialTab}
           initialAnchor={settingsInitialAnchor}
-          onClose={() => { setShowProfileSettings(false); setSettingsInitialTab('profile'); setSettingsInitialAnchor(null); }}
+          onClose={() => {
+            setShowProfileSettings(false);
+            setSettingsInitialTab('profile');
+            setSettingsInitialAnchor(null);
+            if (petLockedAction) clearPetLockedAction(true);
+            else if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
+          }}
           onSave={handleProfileSettingsSave}
           showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
@@ -3965,6 +4196,7 @@ export default function App() {
       )}
       {showDesktopPicker && (
         <DesktopSourcePicker
+          skipEntrance={petActionRestored}
           onNativeStart={async (request) => {
             if (desktopPickerMode === 'switch' && nativeActiveRef.current) {
               await handleNativeSwitch(request);
@@ -3974,8 +4206,49 @@ export default function App() {
           }}
           onCancel={() => {
             setShowDesktopPicker(false);
+            petCaptureActionRef.current = false;
+            if (petLockedAction) clearPetLockedAction(true);
+            else if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
           }}
         />
+      )}
+      {showPetParticipants && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <section role="dialog" aria-modal="true" aria-labelledby="pet-participants-title" className="flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#17171b] text-white shadow-modal">
+            <header className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+              <h2 id="pet-participants-title" className="text-lg font-semibold">Pessoas na sala</h2>
+              <button type="button" aria-label="Fechar participantes" onClick={() => clearPetLockedAction(true)} className="rounded-lg p-2 text-white/65 hover:bg-white/10 hover:text-white">×</button>
+            </header>
+            <div className="overflow-y-auto p-3">
+              {peers.length === 0 ? (
+                <p className="p-4 text-center text-sm text-white/55">Sem participantes na sala</p>
+              ) : peers.map((peer) => {
+                const status = peer.isSharing ? 'Transmissão ao vivo' : peer.id === myPeerId ? 'Você' : 'Na sala';
+                const canOpen = peer.isSharing && peer.id !== myPeerId;
+                return (
+                  <button
+                    key={peer.id}
+                    type="button"
+                    disabled={!canOpen}
+                    onClick={() => {
+                      if (!canOpen) return;
+                      markPetLockedAction('watch');
+                      pendingPetWatchPeerRef.current = peer.id;
+                      try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, peer.id); } catch { /* sessionStorage pode estar indisponível */ }
+                      setShowPetParticipants(false);
+                      window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: peer.id } }));
+                      revealMainAfterPaint();
+                    }}
+                    className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/[0.07] disabled:cursor-default"
+                  >
+                    <span className="min-w-0 truncate font-medium">{peer.nickname}</span>
+                    <span className={`shrink-0 text-xs ${peer.isSharing ? 'text-red-300' : 'text-white/50'}`}>{status}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
       )}
     </>
   );
