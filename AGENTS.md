@@ -66,6 +66,11 @@ Sempre que um componente ou modal existente precisar ser aberto como uma janela 
    - Como cada `WebviewWindow` no Tauri roda em um processo web isolado, a janela principal (`main`) deve publicar o estado/props do componente via `@tauri-apps/api/event` (`emitTo` / `emit`), enquanto a janela solta atua apenas como *espelho reativo* (via `listen`), repassando os dados recebidos diretamente para as props do componente original.
    - Para mídia/vídeo (`MediaStream`), como objetos de stream não são serializáveis em eventos JSON, sincronize via frames (`canvas`/dataUrl/ImageBitmap) ou canal nativo/loopback WebRTC — nunca deixe a janela sem conexão com a fonte ativa.
 
+5. **Telas da janela principal abertas pelo Pet:**
+   - Toda tela controlada pelo Pet na janela `main` deve usar `PetWindowTransition` (`web/src/components/ui/PetWindowTransition.tsx`) para entrada e saída. Ao fechar, mantenha `petLockedAction` até o `onExitComplete`, então oculte a janela e limpe a ação.
+   - Antes de revelar a janela para uma ação do Pet, aplique `set_main_window_mode` no tamanho correto (compacto `820×620` para modais e expandido `1280×800` para Watch Party/Assistir Live), aguarde um `requestAnimationFrame` e chame `show_main_window`; inicie a entrada de `PetWindowTransition` somente depois que a janela estiver visível.
+   - A janela `main` deve usar `backgroundColor: "#0f0f12"` para evitar o flash branco do WebView2 durante resize e exibição.
+
 ## Sincronização Global de Estado da Sala (Host ↔ Janelas Soltas & Pet)
 
 A janela principal (`main`) é a **única fonte da verdade** para o estado da sala, chamadas, transmissões e Watch Party. Qualquer janela auxiliar (`pet-tool-preview`, `pet-tool-diagnostics`, janela do Pet ou futuras janelas soltas) deve permanecer 100% sincronizada com os seguintes eventos em tempo real:
@@ -86,8 +91,9 @@ A janela principal (`main`) é a **única fonte da verdade** para o estado da sa
    - Toda janela solta, ao montar (`useEffect`), DEVE emitir um evento de pronto (ex: `telinha-pet-tool-ready`) para a janela `main`, e a `main` DEVE responder imediatamente com o snapshot completo do estado atual — nunca deixando uma janela recém-aberta esperando a próxima mudança para exibir dados.
 
 
-Seguindo estritamente a nova seção "Sincronização Global de Estado da Sala" do `AGENTS.md`, revise o gerenciamento de estado da janela principal (`main`) com o Pet, a listagem de participantes e as janelas soltas:
-
-1. **Encerramento limpo da transmissão:** Garanta que parar a transmissão (nativa ou WebRTC) sempre limpe o estado `AO VIVO` do usuário local na listagem da sala, atualize a presença para os peers e resete o estado/animação do Pet imediatamente.
-2. **Clique na própria live:** Na listagem de participantes, clicar no próprio card quando estiver `AO VIVO` deve abrir a Prévia da própria transmissão (`BroadcasterSelfPip` / janela de prévia).
-3. **Eventos da sala, espectadores e Watch Party:** Garanta que entrada/saída de pessoas na sala, pessoas entrando/saindo da live e início/atualização/encerramento do Watch Party emitam snapshots atualizados para o Pet e respondam ao evento `ready` das janelas auxiliares sem deixar estados fantasmas presos.
+5. **Telas da janela principal abertas pelo Pet (Sem Flickada e Transição Única):**
+   - Toda tela controlada pelo Pet na janela `main` (`SettingsModal`, `DesktopSourcePicker`, `StreamSettings`, `WatchPartyStage`/palco, modais de entrada/participantes) DEVE usar `<PetWindowTransition>` (`web/src/components/ui/PetWindowTransition.tsx`) como única camada de animação de entrada e saída (`screenKey={`${petLockedAction}-${petTransitionSeq}`}` para forçar remontagem animada mesmo quando o `Room` já estiver montado por baixo).
+   - **Proibido duplicar animações internas:** quando `externalTransition={true}` for passado a um modal (`SettingsModal`, `DesktopSourcePicker`, `StreamSettings`), desative `initial`/`animate`/`exit` e `backdrop-blur`/`bg-black/60` internos do modal, deixando 100% da animação por conta do `<PetWindowTransition>`.
+   - **Ordem sem flickada ao abrir:** primeiro aplique `await invoke('set_main_window_mode', { compact })` (compacto `820×620` para modais; expandido `1280×800` para Watch Party e Assistir Live), aguarde um `requestAnimationFrame` para a janela assumir o tamanho/posição final, chame `await invoke('show_main_window')` e só então inicie a entrada do `<PetWindowTransition>`.
+   - **Fechamento limpo:** ao clicar em fechar/`Esc`/`Cancelar`, chame **apenas** `clearPetLockedAction(true)` — **nunca** desmonte o modal (`setShowProfileSettings(false)`, `setShowDesktopPicker(false)`, etc.) antes da saída terminar; deixe `finishPetWindowClose` ocultar a janela (`hide_main_window`) e limpar os estados somente no `onExitComplete` do `<PetWindowTransition>`.
+   - A janela `main` em `src-tauri/tauri.conf.json` deve manter `"backgroundColor": "#0f0f12"` para evitar flash branco do WebView2.

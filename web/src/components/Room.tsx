@@ -408,6 +408,10 @@ export default function Room({
       ? 'party'
       : isTauriDesktop() ? 'lives' : DEFAULT_STAGE_VIEW,
   );
+  useEffect(() => {
+    if (petLockedAction === 'party' || petLockedAction === 'join-party') setStageView('party');
+    else if (petLockedAction === 'watch') setStageView('lives');
+  }, [petLockedAction]);
   const [partyEntry, setPartyEntry] = useState<PartyStageEntry>({ seq: 0, mode: 'new' });
   const openPartyStage = (mode: PartyStageEntry['mode']) => {
     setPartyEntry((current) => ({ seq: current.seq + 1, mode }));

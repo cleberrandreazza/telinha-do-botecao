@@ -20,7 +20,7 @@
         "decorations": false,
         "transparent": true,
         "theme": "Dark",
-        "backgroundColor": "#00000000",
+        "backgroundColor": "#0f0f12",
         "resizable": true,
         "visible": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,ThirdPartyStoragePartitioning,TrackingPrevention --autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"

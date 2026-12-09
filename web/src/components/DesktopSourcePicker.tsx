@@ -15,11 +15,12 @@ import { AppTitlebar } from './ui/AppWindowControls';
 interface DesktopSourcePickerProps {
   onCancel: () => void;
   skipEntrance?: boolean;
+  externalTransition?: boolean;
   /** A janela ou tela vai para a transmissão nativa (Rust + encoder H.264 de hardware). */
   onNativeStart: (request: NativeShareRequest) => Promise<void>;
 }
 
-export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntrance = false }: DesktopSourcePickerProps) {
+export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntrance = false, externalTransition = false }: DesktopSourcePickerProps) {
   const [tab, setTab] = useState<'window' | 'monitor'>('window');
   const [sources, setSources] = useState<CaptureSource[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -30,6 +31,10 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
   const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
   const [captureAudio, setCaptureAudio] = useState(true);
   const [showAll, setShowAll] = useState(false);
+  const requestClose = () => {
+    if (externalTransition) onCancel();
+    else setClosing(true);
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -51,11 +56,11 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !starting && !closing) setClosing(true);
+      if (event.key === 'Escape' && !starting && !closing) requestClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closing, starting]);
+  }, [closing, starting, externalTransition, onCancel]);
 
   const visible = sources.filter((source) => source.kind === tab);
   const selected = visible.find((source) => source.id === selectedId) ?? null;
@@ -83,19 +88,19 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-0 backdrop-blur-sm" role="presentation">
+    <div className={`fixed inset-0 z-[70] flex items-center justify-center p-0 ${externalTransition ? '' : 'bg-black/60 backdrop-blur-sm'}`} role="presentation">
       <m.div
-        initial={skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 }}
-        animate={closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96, y: 8 }}
-        transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-        onAnimationComplete={() => { if (closing) onCancel(); }}
+        initial={externalTransition || skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 }}
+        animate={externalTransition ? { opacity: 1, scale: 1, y: 0 } : closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
+        exit={externalTransition ? undefined : { opacity: 0, scale: 0.96, y: 8 }}
+        transition={externalTransition ? { duration: 0 } : { type: 'spring', stiffness: 360, damping: 28 }}
+        onAnimationComplete={() => { if (closing && !externalTransition) onCancel(); }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="desktop-source-title"
         className="flex h-full w-full max-h-screen flex-col overflow-hidden bg-background"
       >
-        <AppTitlebar onClose={() => setClosing(true)} tone="overlay" className="border-b border-overlay/10 px-4 py-3">
+        <AppTitlebar onClose={requestClose} tone="overlay" className="border-b border-overlay/10 px-4 py-3">
           <div>
             <h2 id="desktop-source-title" className="font-sans text-callout font-semibold text-white">
               Compartilhar tela
@@ -106,7 +111,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
           </div>
           {!isTauriDesktop() && <button
             type="button"
-            onClick={() => setClosing(true)}
+            onClick={requestClose}
             className="rounded-lg px-2 py-1 text-body text-overlay/70 hover:bg-overlay/10 hover:text-white"
           >
             Fechar

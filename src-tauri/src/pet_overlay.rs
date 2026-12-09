@@ -108,14 +108,12 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                 let y = cursor.y - f64::from(position.y);
                 let inside =
                     x >= 0.0 && y >= 0.0 && x < f64::from(size.width) && y < f64::from(size.height);
-                // Match the visible pet, dock and status/popover area. The rest of
-                // the transparent companion window passes input to the desktop.
-                Some(
-                    inside
-                        && ((x >= 18.0 * scale && x <= 302.0 * scale && y <= 240.0 * scale)
-                            || (x >= 96.0 * scale && x <= 224.0 * scale && y >= 216.0 * scale && y <= 342.0 * scale)
-                            || (x >= 6.0 * scale && x <= 314.0 * scale && y >= 330.0 * scale && y <= 430.0 * scale)),
-                )
+                let hit = if ignoring {
+                    x >= 136.0 * scale && x <= 244.0 * scale && y >= 285.0 * scale && y <= 395.0 * scale
+                } else {
+                    x >= 40.0 * scale && x <= 340.0 * scale && y >= 110.0 * scale && y <= 435.0 * scale
+                };
+                Some(inside && hit)
             })()
             .unwrap_or(false);
             if interactive {
@@ -200,6 +198,7 @@ pub async fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), St
         _ => return Err("Janela auxiliar desconhecida.".into()),
     };
     if let Some(window) = app.get_webview_window(label) {
+        window.unminimize().map_err(|error| error.to_string())?;
         window.show().map_err(|error| error.to_string())?;
         window.set_focus().map_err(|error| error.to_string())?;
         return Ok(());

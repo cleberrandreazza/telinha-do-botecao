@@ -44,6 +44,7 @@ import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
 import { shouldFollowJoin } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setDiscordFollowPreference, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
+import PetWindowTransition from './components/ui/PetWindowTransition';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
 import { startLocalStreamPreview } from './lib/streamPreview';
 import {
@@ -138,14 +139,19 @@ function readPersistedPetAction(): PetLockedAction | null {
 /** Tolerância (ms) para casar o eco do servidor com a mensagem otimista. */
 const CHAT_ECHO_TOLERANCE_MS = 15000;
 
-function revealMainAfterPaint() {
-  window.requestAnimationFrame(() => {
-    void invoke('show_main_window').catch(() => {});
+async function revealMainAfterPaint(compact: boolean) {
+  await invoke('set_main_window_mode', { compact }).catch(() => {});
+  await new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => resolve());
   });
+  await invoke('show_main_window').catch(() => {});
 }
 
-function openPetParty() {
-  void emitTo('main', 'telinha-pet-open-party', {}).then(revealMainAfterPaint).catch(() => {});
+function openPetParty(afterReveal?: () => void) {
+  void emitTo('main', 'telinha-pet-open-party', {})
+    .then(() => revealMainAfterPaint(false))
+    .then(() => afterReveal?.())
+    .catch(() => {});
 }
 
 /** Toca entrou/saiu do canal, inclusive na própria entrada. Ausente não conta. */
@@ -333,6 +339,13 @@ export default function App() {
   petLockedActionRef.current = petLockedAction;
   const [petActionRestored, setPetActionRestored] = useState(() => readPersistedPetAction() !== null);
   const [petWindowClosing, setPetWindowClosing] = useState(false);
+  const [petTransitionSeq, setPetTransitionSeq] = useState(0);
+  const petTransitionSeqRef = useRef(0);
+  const [petTransitionReady, setPetTransitionReady] = useState(false);
+  const petWindowClosingRef = useRef(false);
+  petWindowClosingRef.current = petWindowClosing;
+  const petCloseFinalizingRef = useRef<number | null>(null);
+  const petWindowTransitionVersionRef = useRef(0);
   const pendingPetActionRef = useRef<'share' | 'party' | null>(
     petLockedAction === 'share' || petLockedAction === 'party' ? petLockedAction : null,
   );
@@ -344,8 +357,30 @@ export default function App() {
     try { return petLockedAction === 'watch' ? window.sessionStorage.getItem(PET_WATCH_PEER_KEY) : null; }
     catch { return null; }
   })());
+  const petCaptureActionRef = useRef(petLockedAction === 'share' || petLockedAction === 'switch-capture');
+  const bumpPetTransitionSeq = () => {
+    const next = petTransitionSeqRef.current + 1;
+    petTransitionSeqRef.current = next;
+    setPetTransitionSeq(next);
+  };
+  const revealPetMainAfterPaint = async (compact: boolean) => {
+    const sequence = petTransitionSeqRef.current;
+    await revealMainAfterPaint(compact);
+    if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
+  };
+  const openPetPartyFromPet = () => {
+    const sequence = petTransitionSeqRef.current;
+    openPetParty(() => {
+      if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
+    });
+  };
   const markPetLockedAction = (action: PetLockedAction) => {
+    bumpPetTransitionSeq();
+    setPetTransitionReady(false);
+    petWindowTransitionVersionRef.current += 1;
+    petLockedActionRef.current = action;
     setPetActionRestored(false);
+    petWindowClosingRef.current = false;
     setPetWindowClosing(false);
     setPetLockedAction(action);
     pendingPetPartyIdRef.current = null;
@@ -357,15 +392,40 @@ export default function App() {
       window.sessionStorage.removeItem(PET_WATCH_PEER_KEY);
     } catch { /* sessionStorage pode estar indisponível */ }
   };
+  const resetMainOverlays = () => {
+    bumpPetTransitionSeq();
+    setPetTransitionReady(false);
+    petWindowTransitionVersionRef.current += 1;
+    setShowSettings(false);
+    setShowProfileSettings(false);
+    setSettingsInitialTab('profile');
+    setSettingsInitialAnchor(null);
+    setShowDesktopPicker(false);
+    setShowPetParticipants(false);
+    petWindowClosingRef.current = false;
+    setPetWindowClosing(false);
+  };
   const clearPetLockedAction = useCallback((hideWindow = true) => {
+    if (hideWindow && isTauriDesktop() && petLockedActionRef.current) {
+      petWindowTransitionVersionRef.current += 1;
+      petWindowClosingRef.current = true;
+      setPetWindowClosing(true);
+      return;
+    }
+    petLockedActionRef.current = null;
+    setPetTransitionReady(false);
     setPetActionRestored(false);
-    setPetWindowClosing(hideWindow);
+    petCaptureActionRef.current = false;
+    petWindowClosingRef.current = false;
+    setPetWindowClosing(false);
     setPetLockedAction(null);
     pendingPetActionRef.current = null;
     pendingPetPartyIdRef.current = null;
     pendingPetWatchPeerRef.current = null;
     setShowSettings(false);
     setShowProfileSettings(false);
+    setSettingsInitialTab('profile');
+    setSettingsInitialAnchor(null);
     setShowDesktopPicker(false);
     setShowPetParticipants(false);
     try {
@@ -378,21 +438,27 @@ export default function App() {
       void getCurrentWindow().hide().catch(() => invoke('hide_main_window').catch(() => {}));
     }
   }, []);
-  const petCaptureActionRef = useRef(petLockedAction === 'share' || petLockedAction === 'switch-capture');
+  const finishPetWindowClose = useCallback(async () => {
+    const version = petWindowTransitionVersionRef.current;
+    if (!petWindowClosingRef.current || petCloseFinalizingRef.current === version) return;
+    petCloseFinalizingRef.current = version;
+    await invoke('hide_main_window').catch(() => {});
+    if (version !== petWindowTransitionVersionRef.current || !petWindowClosingRef.current) {
+      if (petCloseFinalizingRef.current === version) petCloseFinalizingRef.current = null;
+      const action = petLockedActionRef.current;
+      if (action && !petWindowClosingRef.current && action !== 'live-preview' && action !== 'live-diagnostics') {
+        void revealPetMainAfterPaint(!['party', 'join-party', 'watch'].includes(action));
+      }
+      return;
+    }
+    clearPetLockedAction(false);
+    if (petCloseFinalizingRef.current === version) petCloseFinalizingRef.current = null;
+  }, [clearPetLockedAction]);
   const returnToPetAfterCapture = useCallback(() => {
     if (!petCaptureActionRef.current) return;
     petCaptureActionRef.current = false;
-    setPetActionRestored(false);
-    setPetWindowClosing(true);
-    try {
-      window.sessionStorage.removeItem(PET_LOCKED_ACTION_KEY);
-      window.sessionStorage.removeItem(ACTIVE_PET_VIEW_KEY);
-      window.sessionStorage.removeItem(PET_PARTY_ID_KEY);
-      window.sessionStorage.removeItem(PET_WATCH_PEER_KEY);
-    } catch { /* sessionStorage pode estar indisponível */ }
-    setPetLockedAction(null);
-    void invoke('hide_main_window').catch(() => {});
-  }, []);
+    clearPetLockedAction(true);
+  }, [clearPetLockedAction]);
   const pendingPetInviteRef = useRef(false);
   const desktopAutoRoomStartedRef = useRef(false);
   const manualDisconnectedRef = useRef(false);
@@ -412,6 +478,7 @@ export default function App() {
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
   const [discordEntry, setDiscordEntry] = useState(false);
+  const discordEntryRef = useRef(discordEntry);
   const [discordFollow, setDiscordFollow] = useState(() => loadSettings().discordFollow);
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
@@ -1134,9 +1201,9 @@ export default function App() {
           if (action === 'share') window.setTimeout(() => {
             setDesktopPickerMode('start');
             setShowDesktopPicker(true);
-            revealMainAfterPaint();
+            void revealPetMainAfterPaint(true);
           }, 500);
-          if (action === 'party') window.setTimeout(openPetParty, 500);
+          if (action === 'party') window.setTimeout(openPetPartyFromPet, 500);
         }
         if (isTauriDesktop() && pendingPetInviteRef.current) signalRef.current?.send({ type: 'create-room-invite' });
         break;
@@ -1230,9 +1297,9 @@ export default function App() {
           if (action === 'share') window.setTimeout(() => {
             setDesktopPickerMode('start');
             setShowDesktopPicker(true);
-            revealMainAfterPaint();
+            void revealPetMainAfterPaint(true);
           }, 250);
-          if (action === 'party') window.setTimeout(openPetParty, 250);
+          if (action === 'party') window.setTimeout(openPetPartyFromPet, 250);
         }
         const restoredWatchPeerId = pendingPetWatchPeerRef.current;
         if (isTauriDesktop() && restoredWatchPeerId) {
@@ -1770,8 +1837,7 @@ export default function App() {
       || manualDisconnectedRef.current
       || desktopAutoRoomStartedRef.current
       || screenRef.current !== 'home'
-      || followTargetRef.current
-      || loadRoomSession()) return;
+      || followTargetRef.current) return;
     desktopAutoRoomStartedRef.current = true;
     const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
     saveProfile(nick);
@@ -3076,6 +3142,75 @@ export default function App() {
   }, [isSharing, partySnapshot.joined, peers]);
 
   useEffect(() => {
+    if (!isTauriDesktop()) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen('telinha-pet-ready', () => {
+      const active = screenRef.current === 'room';
+      const selfId = myPeerIdRef.current;
+      const partyHosts = new Set(partySnapshotRef.current.parties.map((party) => party.hostId));
+      const partyByPeer = new Map<string, string>();
+      for (const party of partySnapshotRef.current.parties) {
+        for (const peerId of party.participants) partyByPeer.set(peerId, party.partyId);
+      }
+      const participants: Array<{
+        id: string;
+        nickname: string;
+        status: 'live' | 'party' | 'idle';
+        partyId?: string;
+        isSelf: boolean;
+      }> = active ? peersRef.current.map((peer) => {
+        const isSelf = peer.id === selfId;
+        const isLive = isSelf ? isSharingRef.current : Boolean(peer.isSharing);
+        return {
+          id: peer.id,
+          nickname: peer.nickname,
+          status: isLive ? 'live' : partyByPeer.has(peer.id) || partyHosts.has(peer.id) ? 'party' : 'idle',
+          partyId: partyByPeer.get(peer.id),
+          isSelf,
+        };
+      }) : [];
+      if (active && selfId && !participants.some((participant) => participant.isSelf)) {
+        participants.push({
+          id: selfId,
+          nickname: nickRef.current,
+          status: isSharingRef.current ? 'live' : partyByPeer.has(selfId) || partyHosts.has(selfId) ? 'party' : 'idle',
+          partyId: partyByPeer.get(selfId),
+          isSelf: true,
+        });
+      }
+      void emitTo('pet', 'telinha-pet-room-state', {
+        active,
+        discordRoom: active && discordEntryRef.current,
+        participants,
+      }).catch(() => {});
+      void emitTo('pet', 'telinha-pet-activity', {
+        sharing: isSharingRef.current,
+        watchParty: partySnapshotRef.current.joined,
+      }).catch(() => {});
+    }).then((stop) => {
+      if (cancelled) stop();
+      else unlisten = stop;
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriDesktop() || !petLockedAction) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || petWindowClosingRef.current) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      clearPetLockedAction(true);
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [petLockedAction, clearPetLockedAction]);
+
+  useEffect(() => {
     const pathname = window.location.pathname.match(/^\/invite\/([A-Za-z0-9_-]{32,64})\/?$/);
     let cancelled = false;
     const loadInvite = async (token: string) => {
@@ -3484,34 +3619,38 @@ export default function App() {
         return;
       }
       if (payload.action === 'open-join-room') {
+        resetMainOverlays();
         markPetLockedAction('join-room');
         setPetJoinRoomInput('');
         setPetJoinRoomPassword('');
         setPetJoinRoomError(null);
         setError(null);
-        revealMainAfterPaint();
+        void revealPetMainAfterPaint(true);
         return;
       }
       if (payload.action === 'settings') {
+        resetMainOverlays();
         markPetLockedAction('settings');
         setSettingsInitialTab('profile');
         setShowProfileSettings(true);
-        revealMainAfterPaint();
+        void revealPetMainAfterPaint(true);
         return;
       }
       if (payload.action === 'live-settings') {
+        resetMainOverlays();
         markPetLockedAction('live-settings');
         setSettingsInitialTab('stream');
         setShowProfileSettings(true);
-        revealMainAfterPaint();
+        void revealPetMainAfterPaint(true);
         return;
       }
       if (payload.action === 'switch-capture') {
         if (streamerBusyRef.current) return;
+        resetMainOverlays();
         markPetLockedAction('switch-capture');
         petCaptureActionRef.current = true;
         handleSwitchCapture();
-        revealMainAfterPaint();
+        void revealPetMainAfterPaint(true);
         return;
       }
       if (payload.action === 'stop-sharing') {
@@ -3520,6 +3659,7 @@ export default function App() {
       }
       if (payload.action === 'live-preview' || payload.action === 'live-diagnostics') {
         markPetLockedAction(payload.action);
+        setPetTransitionReady(true);
         const action = payload.action === 'live-preview' ? 'preview' : 'diagnostics';
         void invoke('open_pet_tool_window', { tool: action })
           .then(() => emitTo('main', 'telinha-pet-live-control', { action }))
@@ -3527,9 +3667,10 @@ export default function App() {
         return;
       }
       if (payload.action === 'show-participants') {
+        resetMainOverlays();
         markPetLockedAction('show-participants');
         setShowPetParticipants(true);
-        revealMainAfterPaint();
+        void revealPetMainAfterPaint(true);
         return;
       }
       if (payload.action === 'invite') {
@@ -3551,22 +3692,25 @@ export default function App() {
         return;
       }
       if (payload.action === 'watch' && payload.peerId) {
+        resetMainOverlays();
         markPetLockedAction('watch');
         pendingPetWatchPeerRef.current = payload.peerId;
         try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, payload.peerId); } catch { /* sessionStorage pode estar indisponível */ }
         window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: payload.peerId } }));
-        revealMainAfterPaint();
+        void revealPetMainAfterPaint(false);
         return;
       }
       if (payload.action === 'join-party' && payload.partyId) {
+        resetMainOverlays();
         markPetLockedAction('join-party');
         pendingPetPartyIdRef.current = payload.partyId;
         try { window.sessionStorage.setItem(PET_PARTY_ID_KEY, payload.partyId); } catch { /* sessionStorage pode estar indisponível */ }
         partyRef.current?.join(payload.partyId);
-        revealMainAfterPaint();
+        void revealPetMainAfterPaint(false);
         return;
       }
       if (payload.action === 'share') {
+        resetMainOverlays();
         markPetLockedAction('share');
         petCaptureActionRef.current = true;
         if (screenRef.current !== 'room') {
@@ -3584,7 +3728,7 @@ export default function App() {
         } else {
           setShowSettings(true);
         }
-        revealMainAfterPaint();
+        void revealPetMainAfterPaint(true);
         return;
       }
       if (payload.action === 'manual') {
@@ -3596,6 +3740,7 @@ export default function App() {
         void handleCreateRoom(nick);
         return;
       }
+      resetMainOverlays();
       if (screenRef.current !== 'room') {
         markPetLockedAction('party');
         const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
@@ -3606,7 +3751,7 @@ export default function App() {
         void handleCreateRoom(nick).catch(() => { desktopAutoRoomStartedRef.current = false; });
       } else {
         markPetLockedAction('party');
-        openPetParty();
+        openPetPartyFromPet();
       }
     }).then((stop) => {
       if (cancelled) stop();
@@ -3616,6 +3761,7 @@ export default function App() {
   }, []);
 
   screenRef.current = screen;
+  discordEntryRef.current = discordEntry;
   roomCodeRef.current = roomCode;
 
   const joinLinkRef = useRef<(code: string, ticket?: string | null, discordCode?: string | null) => void>(() => {});
@@ -4167,14 +4313,24 @@ export default function App() {
   }, []);
 
   // ── Render ──
+  const petRoomVisible = screen === 'room' && !(
+    isTauriDesktop() && ['share', 'switch-capture', 'settings', 'live-settings', 'show-participants'].includes(petLockedAction ?? '')
+  );
   useLayoutEffect(() => {
-    if (!isTauriDesktop()) return;
-    void invoke('set_main_window_mode', { compact: showDesktopPicker || showProfileSettings }).catch(() => {});
-  }, [showDesktopPicker, showProfileSettings]);
+    if (!isTauriDesktop() || petLockedAction) return;
+    void invoke('set_main_window_mode', { compact: showSettings || showDesktopPicker || showProfileSettings }).catch(() => {});
+  }, [petLockedAction, showSettings, showDesktopPicker, showProfileSettings]);
 
   return (
     <>
-      {isTauriDesktop() && petLockedAction === 'join-room' && (
+      <PetWindowTransition
+        isOpen={isTauriDesktop() && petLockedAction === 'join-room' && !petWindowClosing}
+        animateWhen={!petLockedAction || petTransitionReady}
+        enabled={Boolean(petLockedAction)}
+        onExited={finishPetWindowClose}
+        className="fixed inset-0 z-[115]"
+      >
+        {isTauriDesktop() && petLockedAction === 'join-room' && (
         <div className="fixed inset-0 z-[115] flex items-center justify-center bg-background p-4 text-on-surface">
           <section role="dialog" aria-modal="true" aria-labelledby="pet-join-room-title" className="w-full max-w-lg rounded-2xl border border-line bg-surface shadow-modal">
             <AppTitlebar
@@ -4218,7 +4374,8 @@ export default function App() {
             </form>
           </section>
         </div>
-      )}
+        )}
+      </PetWindowTransition>
       {invite && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
         <section role="dialog" aria-modal="true" aria-labelledby="invite-title" className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 text-on-surface shadow-modal">
           <h2 id="invite-title" className="text-lg font-bold">Entrar na sala de {invite.nickname || 'convite' }?</h2>
@@ -4257,9 +4414,15 @@ export default function App() {
         />
       )}
 
-      {screen === 'room' && !petWindowClosing && !(
-        isTauriDesktop() && ['share', 'switch-capture', 'settings', 'live-settings', 'show-participants'].includes(petLockedAction ?? '')
-      ) && (
+      <PetWindowTransition
+        isOpen={petRoomVisible && !petWindowClosing}
+        animateWhen={!petLockedAction || petTransitionReady}
+        enabled={isTauriDesktop() && Boolean(petLockedAction)}
+        screenKey={`${petLockedAction ?? 'room'}-${petTransitionSeq}`}
+        onExited={finishPetWindowClose}
+        className="fixed inset-0 z-0"
+      >
+      {petRoomVisible && (
         <Room
           code={roomCode}
           hideRoomCode={discordEntry}
@@ -4338,7 +4501,16 @@ export default function App() {
             setHideDiscordActivity(hidden);
             setHideDiscord(hidden);
           }}
-          onOpenProfileSettings={(tab, anchor) => { setSettingsInitialTab(tab ?? 'profile'); setSettingsInitialAnchor(anchor ?? null); setShowProfileSettings(true); }}
+          onOpenProfileSettings={(tab, anchor) => {
+            if (petLockedAction) {
+              resetMainOverlays();
+              markPetLockedAction('settings');
+            }
+            setSettingsInitialTab(tab ?? 'profile');
+            setSettingsInitialAnchor(anchor ?? null);
+            setShowProfileSettings(true);
+            if (petLockedAction) void revealPetMainAfterPaint(true);
+          }}
           petLockedAction={petLockedAction}
           onPetLockedActionClose={() => clearPetLockedAction(true)}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
@@ -4350,6 +4522,7 @@ export default function App() {
           onPeerVoiceVolumeChange={(peerId, percent) => { rtcRef.current?.setPeerVoiceVolume(peerId, percent); }}
         />
       )}
+      </PetWindowTransition>
 
       {/* Overlay de reconexão: fica por cima da sala, que já está montada. */}
       {reconnectState !== 'idle' && (
@@ -4366,29 +4539,52 @@ export default function App() {
         <DesktopSharePrompt onContinue={handleContinueInBrowser} />
       )}
 
+      <PetWindowTransition
+        isOpen={showSettings && !petWindowClosing}
+        animateWhen={!petLockedAction || petTransitionReady}
+        enabled={Boolean(petLockedAction)}
+        onExited={finishPetWindowClose}
+        className="fixed inset-0 z-[60]"
+      >
       {showSettings && (
         <StreamSettings
           onStart={handleStartSharing}
-          skipEntrance={petActionRestored}
+          skipEntrance={petActionRestored || Boolean(petLockedAction)}
+          externalTransition={Boolean(petLockedAction)}
           onCancel={() => {
+            if (petLockedAction) {
+              clearPetLockedAction(true);
+              return;
+            }
             setShowSettings(false);
-            if (petLockedAction) clearPetLockedAction(true);
           }}
           qualityLimited={webQualityLimited}
         />
       )}
+      </PetWindowTransition>
+      <PetWindowTransition
+        isOpen={showProfileSettings && !petWindowClosing}
+        animateWhen={!petLockedAction || petTransitionReady}
+        enabled={Boolean(petLockedAction)}
+        onExited={finishPetWindowClose}
+        className="fixed inset-0 z-[60]"
+      >
       {showProfileSettings && (
         <SettingsModal
           nickname={nickname}
-          skipEntrance={petActionRestored}
+          skipEntrance={petActionRestored || Boolean(petLockedAction)}
+          externalTransition={Boolean(petLockedAction)}
           initialTab={settingsInitialTab}
           initialAnchor={settingsInitialAnchor}
           onClose={() => {
+            if (petLockedAction) {
+              clearPetLockedAction(true);
+              return;
+            }
             setShowProfileSettings(false);
             setSettingsInitialTab('profile');
             setSettingsInitialAnchor(null);
-            if (petLockedAction) clearPetLockedAction(true);
-            else if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
+            if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
           }}
           onSave={handleProfileSettingsSave}
           showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
@@ -4396,9 +4592,18 @@ export default function App() {
           onExportLogs={exportDiagnosticLogs}
         />
       )}
+      </PetWindowTransition>
+      <PetWindowTransition
+        isOpen={showDesktopPicker && !petWindowClosing}
+        animateWhen={!petLockedAction || petTransitionReady}
+        enabled={Boolean(petLockedAction)}
+        onExited={finishPetWindowClose}
+        className="fixed inset-0 z-[70]"
+      >
       {showDesktopPicker && (
         <DesktopSourcePicker
-          skipEntrance={petActionRestored}
+          skipEntrance={petActionRestored || Boolean(petLockedAction)}
+          externalTransition={Boolean(petLockedAction)}
           onNativeStart={async (request) => {
             if (desktopPickerMode === 'switch' && nativeActiveRef.current) {
               await handleNativeSwitch(request);
@@ -4407,13 +4612,24 @@ export default function App() {
             await handleNativeStart(request);
           }}
           onCancel={() => {
+            if (petLockedAction) {
+              clearPetLockedAction(true);
+              return;
+            }
             setShowDesktopPicker(false);
             petCaptureActionRef.current = false;
-            if (petLockedAction) clearPetLockedAction(true);
-            else if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
+            if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
           }}
         />
       )}
+      </PetWindowTransition>
+      <PetWindowTransition
+        isOpen={showPetParticipants && !petWindowClosing}
+        animateWhen={!petLockedAction || petTransitionReady}
+        enabled={Boolean(petLockedAction)}
+        onExited={finishPetWindowClose}
+        className="fixed inset-0 z-[110]"
+      >
       {showPetParticipants && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <section role="dialog" aria-modal="true" aria-labelledby="pet-participants-title" className="flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#17171b] text-white shadow-modal">
@@ -4440,12 +4656,15 @@ export default function App() {
                         clearPetLockedAction(true);
                         return;
                       }
-                      if (peer.id !== myPeerId) markPetLockedAction('watch');
+                      if (peer.id !== myPeerId) {
+                        resetMainOverlays();
+                        markPetLockedAction('watch');
+                      }
                       pendingPetWatchPeerRef.current = peer.id;
                       try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, peer.id); } catch { /* sessionStorage pode estar indisponível */ }
                       setShowPetParticipants(false);
                       window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: peer.id } }));
-                      revealMainAfterPaint();
+                      void revealPetMainAfterPaint(false);
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/[0.07] disabled:cursor-default"
                   >
@@ -4458,6 +4677,7 @@ export default function App() {
           </section>
         </div>
       )}
+      </PetWindowTransition>
     </>
   );
 }

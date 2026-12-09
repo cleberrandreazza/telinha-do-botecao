@@ -59,7 +59,7 @@ const dockTrackVariants: Variants = {
   },
 };
 
-const DOCK_CLOSE_DELAY = 100;
+const DOCK_CLOSE_DELAY = 220;
 
 const POPOVER_WIDTH = 230;
 const MAX_VISIBLE_PARTICIPANTS = 3;
@@ -68,9 +68,9 @@ const CLOSE_POPOVER_WIDTH = 196;
 const CONFIRM_DURATION = 2000;
 
 const popoverItemMotion = (index: number) => ({
-  initial: { opacity: 0, y: 20, filter: 'blur(4px)' },
-  animate: { opacity: 1, y: 0, filter: 'blur(0px)' },
-  exit: { opacity: 0, filter: 'blur(4px)', transition: { duration: 0.15, ease: 'easeOut' } },
+  initial: { opacity: 0, y: 20 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, transition: { duration: 0.15, ease: 'easeOut' } },
   transition: { delay: 0.12 + index * 0.04, type: 'spring', stiffness: 200, damping: 20 },
 }) as const;
 
@@ -107,7 +107,7 @@ function DockPopover({
         transition: { duration: 0.12, ease: 'easeIn' },
       }}
       style={{ width, borderRadius: 20, transformOrigin: 'bottom center' }}
-      className="pointer-events-auto col-start-1 row-start-1 self-end justify-self-center overflow-hidden border border-line bg-surface-container/95 text-on-surface shadow-[0_8px_20px_rgba(0,0,0,.5)] backdrop-blur-xl"
+      className="pointer-events-auto col-start-1 row-start-1 self-end justify-self-center overflow-hidden border border-line bg-surface-container text-on-surface shadow-[0_8px_20px_rgba(0,0,0,.5)]"
     >
       <div className="flex flex-col p-2">
         {children}
@@ -433,7 +433,10 @@ export default function PetOverlay() {
     ])
       .then((listeners) => {
         if (cancelled) listeners.forEach((stop) => stop());
-        else stops.push(...listeners);
+        else {
+          stops.push(...listeners);
+          void emitTo('main', 'telinha-pet-ready').catch(() => {});
+        }
       })
       .catch(() => { });
     return () => {
@@ -577,7 +580,7 @@ export default function PetOverlay() {
   void discordRoom;
 
   return (
-    <div className="pet-overlay-root pointer-events-none fixed inset-0 overflow-visible bg-transparent">
+    <div className={`pet-overlay-root pointer-events-none fixed inset-0 overflow-visible ${isDockVisible ? 'bg-black/[0.01]' : 'bg-transparent'}`}>
       <div className="pointer-events-none absolute inset-0">
         <div
           data-pet-overlay-control
@@ -586,11 +589,11 @@ export default function PetOverlay() {
             handleEnter();
           }}
           onMouseLeave={scheduleDockClose}
-          className="pointer-events-auto absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5"
+          className={`pointer-events-auto absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5 px-3 ${isDockVisible ? 'bg-black/[0.01]' : ''}`}
         >
           {/* Popover lives inside the hover container so moving the cursor to it never closes it. */}
           <div
-            className={`${activePopover !== null ? 'pointer-events-auto' : 'pointer-events-none'} absolute bottom-10 left-1/2 z-10 grid -translate-x-1/2 pb-2`}
+            className={`${activePopover !== null ? 'pointer-events-auto bg-black/[0.01]' : 'pointer-events-none'} absolute bottom-10 left-1/2 z-10 grid -translate-x-1/2 px-3 pb-2`}
           >
             <AnimatePresence initial={false}>
               {isDockVisible && sharing && activePopover === 'live' && (
@@ -606,9 +609,11 @@ export default function PetOverlay() {
                       {...popoverItemMotion(index)}
                       type="button"
                       onClick={() => void runLiveAction(option.action)}
-                      className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left text-xs font-medium transition-colors ${option.danger ? 'text-red-300 hover:bg-red-500/10' : 'text-on-surface hover:bg-surface-container-highest'}`}
+                      className={`flex w-full items-center gap-2.5 rounded-xl bg-white/[0.004] px-2 py-2 text-left text-xs font-medium transition-colors ${option.danger ? 'text-red-300 hover:bg-red-500/10' : 'text-on-surface hover:bg-surface-container-highest'}`}
                     >
-                      <option.icon size={15} className="shrink-0" />
+                      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full">
+                        <option.icon size={14} />
+                      </span>
                       <span className="min-w-0 flex-1 truncate">{option.label}</span>
                     </motion.button>
                   ))}
@@ -635,7 +640,7 @@ export default function PetOverlay() {
                       {...popoverItemMotion(index)}
                       type="button"
                       onClick={() => void option.run()}
-                      className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left text-xs font-medium transition-colors ${option.danger ? 'text-red-300 hover:bg-red-500/10' : 'text-on-surface hover:bg-surface-container-highest'}`}
+                      className={`flex w-full items-center gap-2.5 rounded-xl bg-white/[0.004] px-2 py-2 text-left text-xs font-medium transition-colors ${option.danger ? 'text-red-300 hover:bg-red-500/10' : 'text-on-surface hover:bg-surface-container-highest'}`}
                     >
                       <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full ${option.danger ? 'bg-red-500/15 text-red-300' : option.success ? 'bg-emerald-500/15 text-emerald-400' : 'bg-surface-container-high text-on-surface'}`}>
                         <option.icon size={14} />
@@ -654,8 +659,8 @@ export default function PetOverlay() {
                 >
                   {participants.length === 0 ? (
                     <motion.p
-                      initial={{ opacity: 0, y: 12, filter: 'blur(4px)' }}
-                      animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
                       transition={{ delay: 0.15, type: 'spring', stiffness: 200, damping: 20 }}
                       className="py-2 text-center text-xs text-on-surface-variant"
                     >
@@ -664,9 +669,9 @@ export default function PetOverlay() {
                   ) : (
                     participants.slice(0, MAX_VISIBLE_PARTICIPANTS).map((participant, index) => (
                       <motion.button
-                        initial={{ opacity: 0, y: 20, filter: 'blur(4px)' }}
-                        animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                        exit={{ opacity: 0, filter: 'blur(4px)', transition: { duration: 0.15, ease: 'easeOut' } }}
+                        initial={{ opacity: 0, y: 20 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, transition: { duration: 0.15, ease: 'easeOut' } }}
                         transition={{ delay: 0.12 + index * 0.04, type: 'spring', stiffness: 200, damping: 20 }}
                         key={participant.id}
                         type="button"
@@ -684,7 +689,7 @@ export default function PetOverlay() {
                             );
                           }
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-surface-container-highest disabled:cursor-default disabled:hover:bg-transparent"
+                        className="flex w-full items-center gap-2.5 rounded-xl bg-white/[0.004] px-2 py-2 text-left transition-colors hover:bg-surface-container-highest disabled:cursor-default disabled:hover:bg-transparent"
                       >
                         <span
                           aria-hidden
@@ -715,8 +720,8 @@ export default function PetOverlay() {
                   {participants.length > MAX_VISIBLE_PARTICIPANTS && (
                     <motion.button
                       type="button"
-                      initial={{ opacity: 0, y: 20, filter: 'blur(4px)' }}
-                      animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                      initial={{ opacity: 0, y: 20 }}
+                      animate={{ opacity: 1, y: 0 }}
                       transition={{
                         delay: 0.12 + MAX_VISIBLE_PARTICIPANTS * 0.04,
                         type: 'spring',
@@ -727,7 +732,7 @@ export default function PetOverlay() {
                         closePopovers();
                         void emitTo('main', 'telinha-pet-action', { action: 'show-participants' });
                       }}
-                      className="mt-1 flex w-full items-center justify-center gap-1 rounded-xl border-t border-line px-2 py-2 text-[11px] font-medium text-on-surface-variant transition-colors hover:bg-surface-container-highest hover:text-on-surface"
+                      className="mt-1 flex w-full items-center justify-center gap-1 rounded-xl border-t border-line bg-white/[0.004] px-2 py-2 text-[11px] font-medium text-on-surface-variant transition-colors hover:bg-surface-container-highest hover:text-on-surface"
                     >
                       Ver todos ({participants.length})
                     </motion.button>
@@ -747,7 +752,7 @@ export default function PetOverlay() {
                       type="button"
                       {...popoverItemMotion(index)}
                       onClick={() => void option.run()}
-                      className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors ${option.danger ? 'hover:bg-red-500/10' : 'hover:bg-surface-container-highest'
+                      className={`flex w-full items-center gap-2.5 rounded-xl bg-white/[0.004] px-2 py-2 text-left transition-colors ${option.danger ? 'hover:bg-red-500/10' : 'hover:bg-surface-container-highest'
                         }`}
                     >
                       <span
@@ -810,7 +815,7 @@ export default function PetOverlay() {
             animate={isDockVisible ? 'expanded' : 'collapsed'}
             variants={dockVariants}
             style={{ transformOrigin: 'center' }}
-            className={`relative z-20 h-10 w-[220px] rounded-full border border-line bg-surface-container/95 text-on-surface shadow-[0_2px_10px_rgba(0,0,0,.4)] backdrop-blur-xl ${!isDockVisible ? 'pointer-events-none' : ''}`}
+            className={`relative z-20 h-10 w-[220px] rounded-full border border-line bg-surface-container text-on-surface shadow-[0_2px_10px_rgba(0,0,0,.4)] ${!isDockVisible ? 'pointer-events-none' : ''}`}
           >
             <motion.div
               initial="collapsed"

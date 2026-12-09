@@ -182,6 +182,7 @@ interface SettingsModalProps {
   /** Opção da seção para rolar e destacar ao abrir (o `data-setting` dela). */
   initialAnchor?: string | null;
   skipEntrance?: boolean;
+  externalTransition?: boolean;
   onClose: () => void;
   onSave: (settings: BotecaoSettings) => void;
   /** Some quando o Discord não está no pipe local. */
@@ -191,7 +192,7 @@ interface SettingsModalProps {
   onExportLogs: () => Promise<'saved' | 'downloaded' | 'cancelled' | 'cleanup-failed'>;
 }
 
-export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, skipEntrance = false, onClose, onSave, showDiscordHide = false, discordAdminRestart = false, onExportLogs }: SettingsModalProps) {
+export default function SettingsModal({ nickname, initialTab = 'profile', initialAnchor = null, skipEntrance = false, externalTransition = false, onClose, onSave, showDiscordHide = false, discordAdminRestart = false, onExportLogs }: SettingsModalProps) {
   const desktop = isTauriDesktop();
   const [section, setSection] = useState<SectionId>(initialTab);
   const [query, setQuery] = useState('');
@@ -345,18 +346,20 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     }
   };
 
-  const { closing, requestClose } = useModalClose(onClose);
+  const { closing, requestClose: requestAnimatedClose } = useModalClose(onClose);
+  const requestClose = externalTransition ? onClose : requestAnimatedClose;
 
   const switchClass = (on: boolean) => switchTrackClass(on);
   const switchKnob = (on: boolean) => switchKnobClass(on);
 
   return (
     <m.div
-      className={`fixed inset-0 z-50 flex items-center justify-center ${desktop ? 'bg-black/60 p-0 backdrop-blur-sm' : 'bg-surface-container-lowest/80 p-4 backdrop-blur-md'}`}
-      variants={desktop ? undefined : modalBackdrop}
-      initial={desktop ? false : 'closed'}
-      animate={desktop ? { opacity: 1 } : closing ? 'closed' : 'open'}
-      transition={desktop ? { duration: 0 } : MODAL_TRANSITION}
+      className={`fixed inset-0 z-50 flex items-center justify-center ${externalTransition ? 'p-0' : desktop ? 'bg-black/60 p-0 backdrop-blur-sm' : 'bg-surface-container-lowest/80 p-4 backdrop-blur-md'}`}
+      variants={externalTransition || desktop ? undefined : modalBackdrop}
+      initial={externalTransition || desktop ? false : 'closed'}
+      animate={externalTransition ? { opacity: 1, scale: 1, y: 0 } : desktop ? { opacity: 1 } : closing ? 'closed' : 'open'}
+      exit={externalTransition ? undefined : { opacity: 0 }}
+      transition={externalTransition || desktop ? { duration: 0 } : MODAL_TRANSITION}
       onClick={(e) => { if (e.target === e.currentTarget) requestClose(); }}
     >
       <m.div
@@ -364,14 +367,16 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
         aria-modal="true"
         aria-labelledby="settings-title"
         variants={desktop ? undefined : modalPanel}
-        initial={desktop ? skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 } : undefined}
-        animate={desktop
+        initial={externalTransition ? false : desktop ? skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 } : undefined}
+        animate={externalTransition
+          ? { opacity: 1, scale: 1, y: 0 }
+          : desktop
           ? closing
             ? { opacity: 0, scale: 0.96, y: 8 }
             : { opacity: 1, scale: 1, y: 0 }
           : closing ? 'closed' : 'open'}
-        exit={{ opacity: 0, scale: 0.96, y: 8 }}
-        transition={desktop ? { type: 'spring', stiffness: 360, damping: 28 } : MODAL_TRANSITION}
+        exit={externalTransition ? undefined : { opacity: 0, scale: 0.96, y: 8 }}
+        transition={externalTransition ? { duration: 0 } : desktop ? { type: 'spring', stiffness: 360, damping: 28 } : MODAL_TRANSITION}
         className={`relative flex flex-col overflow-hidden bg-surface-container-low ${desktop ? 'h-full w-full max-w-none rounded-none border-0 shadow-none' : 'h-[min(90vh,680px)] w-full max-w-3xl rounded-2xl border border-line shadow-modal'}`}
       >
         <AppTitlebar onClose={requestClose} className="shrink-0 gap-3 px-6 h-panel-head">

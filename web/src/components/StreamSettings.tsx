@@ -48,11 +48,12 @@ interface StreamSettingsProps {
   onStart: (config: StreamConfig) => void;
   onCancel: () => void;
   skipEntrance?: boolean;
+  externalTransition?: boolean;
   /** Sem relay desktop: o preset não passa de 720p / 30 fps. */
   qualityLimited?: boolean;
 }
 
-export default function StreamSettings({ onStart, onCancel, qualityLimited = false, skipEntrance = false }: StreamSettingsProps) {
+export default function StreamSettings({ onStart, onCancel, qualityLimited = false, skipEntrance = false, externalTransition = false }: StreamSettingsProps) {
   const [closing, setClosing] = useState(false);
   const desktop = isTauriDesktop();
   const saved = loadSettings();
@@ -70,6 +71,18 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
       ? RESOLUTIONS.filter((item) => item.value === '720' || item.value === '480')
       : RESOLUTIONS.filter((item) => item.value !== '2160');
   const framerates = desktop ? FRAMERATES : FRAMERATES.filter((item) => item.value !== 60);
+  const requestClose = () => {
+    if (externalTransition) onCancel();
+    else setClosing(true);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !closing) requestClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closing, externalTransition, onCancel]);
 
   useEffect(() => {
     if (desktop) return;
@@ -84,11 +97,11 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
         animate={closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
         transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-        onAnimationComplete={() => { if (closing) onCancel(); }}
+        onAnimationComplete={() => { if (closing && !externalTransition) onCancel(); }}
         className="bg-surface-container border border-outline-variant/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-5 shadow-modal"
       >
         {/* Header */}
-        <AppTitlebar onClose={() => setClosing(true)} className="mb-4">
+        <AppTitlebar onClose={requestClose} className="mb-4">
           <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center">
             <Icon name="screen_share" size={20} className="text-primary" />
           </div>
@@ -206,7 +219,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
         {/* Action buttons */}
         <div className="flex gap-3">
           <button
-            onClick={() => setClosing(true)}
+            onClick={requestClose}
             className="flex-1 px-4 py-3 rounded-xl border border-outline-variant/20 text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition text-body font-body font-medium cursor-pointer"
           >
             Cancelar
