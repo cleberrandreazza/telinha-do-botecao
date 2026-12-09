@@ -17,7 +17,7 @@
  * motor não muda.
  */
 
-export type SoundKind = 'message' | 'peer-joined' | 'peer-left' | 'stream-started';
+export type SoundKind = 'message' | 'peer-joined' | 'peer-left' | 'stream-started' | 'pet-tap' | 'pet-copy' | 'pet-sad';
 
 /** Ordem e nome de cada som na tela de Configurações. */
 export const SOUND_KINDS: SoundKind[] = ['peer-joined', 'peer-left', 'stream-started', 'message'];
@@ -27,6 +27,9 @@ export const SOUND_LABELS: Record<SoundKind, string> = {
   'peer-left': 'Saiu do canal',
   'stream-started': 'Começou a transmitir',
   message: 'Mensagem',
+  'pet-tap': 'Toque do Pet',
+  'pet-copy': 'Confirmação do Pet',
+  'pet-sad': 'Pet triste',
 };
 
 /** Volume de cada som em % do volume padrão dele (0 a 200; 100 é o padrão). */
@@ -37,6 +40,9 @@ export const DEFAULT_SOUND_VOLUMES: SoundVolumes = {
   'peer-left': 100,
   'stream-started': 100,
   message: 100,
+  'pet-tap': 100,
+  'pet-copy': 100,
+  'pet-sad': 100,
 };
 
 export function normalizeSoundVolumes(raw: unknown): SoundVolumes {
@@ -113,6 +119,9 @@ const SOUND_VOLUME: Record<SoundKind, number> = {
   'peer-joined': 0.22,
   'peer-left': 0.18,
   'stream-started': 0.24,
+  'pet-tap': 0.08,
+  'pet-copy': 0.12,
+  'pet-sad': 0.1,
 };
 
 const SOUND_TONES: Record<SoundKind, Tone[]> = {
@@ -128,6 +137,15 @@ const SOUND_TONES: Record<SoundKind, Tone[]> = {
   'stream-started': [
     { freq: 659.25, duration: 0.08, delay: 0, type: 'sine' },
     { freq: 987.77, duration: 0.12, delay: 0.07, type: 'sine' },
+  ],
+  'pet-tap': [{ freq: 740, duration: 0.045, delay: 0, type: 'sine' }],
+  'pet-copy': [
+    { freq: 740, duration: 0.055, delay: 0, type: 'sine' },
+    { freq: 1046.5, duration: 0.07, delay: 0.045, type: 'sine' },
+  ],
+  'pet-sad': [
+    { freq: 587.33, duration: 0.09, delay: 0, type: 'sine' },
+    { freq: 392, duration: 0.14, delay: 0.075, type: 'sine' },
   ],
 };
 
@@ -202,22 +220,13 @@ export function installAudioUnlock(): void {
 
 /**
  * Toca o som de um evento (ou não, conforme o mapeamento).
- * Silencioso quando os sons estão desligados, quando não há áudio no browser
- * ou quando o contexto ainda está suspenso por falta de gesto do usuário.
+ * Silencioso quando os sons estão desligados ou quando não há áudio no browser.
  */
 export function playSound(kind: SoundKind, options: { force?: boolean; volumePercent?: number } = {}): void {
   if (!enabled && !options.force) return;
   const ctx = getContext();
   if (!ctx) return;
-
-  // O primeiro clique ainda encontra o contexto suspenso. Retomar e só então
-  // agendar, senão o som de entrar no canal se perde.
-  if (ctx.state === 'suspended') {
-    void ctx.resume().then(() => {
-      if (ctx.state === 'running') playSound(kind, options);
-    }).catch(() => undefined);
-    return;
-  }
+  if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
 
   const tones = SOUND_TONES[kind];
   if (!tones || tones.length === 0) return;

@@ -6,11 +6,13 @@ static PET_BEHAVIOR: OnceLock<Mutex<String>> = OnceLock::new();
 static PET_ENABLED: OnceLock<Mutex<bool>> = OnceLock::new();
 static PET_SKIN: OnceLock<Mutex<String>> = OnceLock::new();
 static PET_TARGET_WINDOW: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static PET_SCALE: OnceLock<Mutex<f64>> = OnceLock::new();
 
 fn behavior_slot() -> &'static Mutex<String> { PET_BEHAVIOR.get_or_init(|| Mutex::new("free".into())) }
 fn enabled_slot() -> &'static Mutex<bool> { PET_ENABLED.get_or_init(|| Mutex::new(true)) }
 fn skin_slot() -> &'static Mutex<String> { PET_SKIN.get_or_init(|| Mutex::new("retro".into())) }
 fn target_window_slot() -> &'static Mutex<Option<String>> { PET_TARGET_WINDOW.get_or_init(|| Mutex::new(None)) }
+fn scale_slot() -> &'static Mutex<f64> { PET_SCALE.get_or_init(|| Mutex::new(1.0)) }
 
 pub fn init(app: &tauri::App) -> tauri::Result<()> {
     if app.get_webview_window(PET_LABEL).is_some() {
@@ -56,8 +58,9 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
     if let (Ok(Some(monitor)), Ok(size)) = (pet.current_monitor(), pet.outer_size()) {
         let origin = monitor.position();
         let bounds = monitor.size();
-        let x = origin.x.saturating_add(bounds.width as i32).saturating_sub(size.width as i32);
-        let y = origin.y.saturating_add(bounds.height as i32).saturating_sub(size.height as i32);
+        let margin = 24i32;
+        let x = origin.x.saturating_add(bounds.width as i32).saturating_sub(size.width as i32).saturating_sub(margin);
+        let y = origin.y.saturating_add(bounds.height as i32).saturating_sub(size.height as i32).saturating_sub(margin);
         let _ = pet.set_position(tauri::PhysicalPosition::new(x, y));
     }
     if let Ok(saved) = load_settings_file(&handle) {
@@ -66,6 +69,8 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
             *enabled_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.visible;
             *skin_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.skin.clone();
             *target_window_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.target_window_title.clone();
+            *scale_slot().lock().unwrap_or_else(|e| e.into_inner()) = if settings.scale.is_finite() { settings.scale.clamp(0.7, 1.5) } else { 1.0 };
+            let _ = move_pet_to_corner(handle.clone(), settings.position.clone());
             let _ = pet.set_always_on_top(settings.behavior != "desktop");
             if !settings.visible { let _ = pet.hide(); }
         }
@@ -121,7 +126,8 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                 let hit = if ignoring && skin == "none" {
                     x >= 32.0 * scale && x <= 348.0 * scale && y >= 380.0 * scale && y <= 435.0 * scale
                 } else if ignoring {
-                    x >= 136.0 * scale && x <= 244.0 * scale && y >= 285.0 * scale && y <= 395.0 * scale
+                    { let pet_scale = *scale_slot().lock().unwrap_or_else(|e| e.into_inner());
+                      x >= 120.0 * pet_scale * scale && x <= 260.0 * pet_scale * scale && y >= 255.0 * pet_scale * scale && y <= 395.0 * pet_scale * scale }
                 } else {
                     x >= 40.0 * scale && x <= 340.0 * scale && y >= 110.0 * scale && y <= 435.0 * scale
                 };
@@ -282,11 +288,13 @@ pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn set_main_window_mode(app: AppHandle, compact: bool) -> Result<(), String> {
+pub async fn set_main_window_mode(app: AppHandle, compact: bool, mode: Option<String>) -> Result<(), String> {
     use tauri::LogicalSize;
     let window = app.get_webview_window("main").ok_or("Janela principal indisponível.")?;
     window.set_decorations(false).map_err(|error| error.to_string())?;
-    if compact {
+    if mode.as_deref() == Some("join-room") {
+        window.set_size(LogicalSize::new(520.0, 340.0)).map_err(|error| error.to_string())?;
+    } else if compact {
         window.set_size(LogicalSize::new(820.0, 620.0)).map_err(|error| error.to_string())?;
     } else {
         window.set_size(LogicalSize::new(1280.0, 800.0)).map_err(|error| error.to_string())?;
@@ -364,12 +372,19 @@ pub struct PetSettingsPayload {
     custom_sprite: Option<String>,
     #[serde(default)]
     target_window_title: Option<String>,
+    #[serde(default = "default_pet_scale")]
+    scale: f64,
+    #[serde(default = "default_pet_position")]
+    position: String,
 }
 
 fn default_pet_skin() -> String { "retro".into() }
+fn default_pet_scale() -> f64 { 1.0 }
+fn default_pet_position() -> String { "bottom-right".into() }
 
 #[tauri::command]
-pub fn apply_pet_settings(app: AppHandle, settings: PetSettingsPayload) -> Result<(), String> {
+pub fn apply_pet_settings(app: AppHandle, mut settings: PetSettingsPayload) -> Result<(), String> {
+    settings.scale = if settings.scale.is_finite() { settings.scale.clamp(0.7, 1.5) } else { 1.0 };
     let pet = app.get_webview_window(PET_LABEL).ok_or("Janela do Pet indisponível.")?;
     pet.set_always_on_top(settings.behavior != "desktop")
         .map_err(|error| error.to_string())?;
@@ -377,6 +392,7 @@ pub fn apply_pet_settings(app: AppHandle, settings: PetSettingsPayload) -> Resul
     *enabled_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.visible;
     *skin_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.skin.clone();
     *target_window_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.target_window_title.clone();
+    *scale_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.scale;
     let config = app.path().app_config_dir().map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&config).map_err(|error| error.to_string())?;
     let path = config.join("pet-settings.json");
@@ -385,6 +401,30 @@ pub fn apply_pet_settings(app: AppHandle, settings: PetSettingsPayload) -> Resul
     if settings.visible { pet.show().map_err(|error| error.to_string())?; }
     else { pet.hide().map_err(|error| error.to_string())?; }
     Ok(())
+}
+
+#[tauri::command]
+pub fn move_pet_to_corner(app: AppHandle, corner: String) -> Result<(), String> {
+    let pet = app.get_webview_window(PET_LABEL).ok_or("Janela do Pet indisponível.")?;
+    let corner = match corner.as_str() {
+        "top-left" | "top-right" | "bottom-left" | "bottom-right" => corner.as_str(),
+        _ => return Err("Posição do Pet inválida.".into()),
+    };
+    let monitor = pet.primary_monitor().map_err(|error| error.to_string())?
+        .ok_or("Monitor principal indisponível.")?;
+    let origin = monitor.position();
+    let bounds = monitor.size();
+    let size = pet.outer_size().map_err(|error| error.to_string())?;
+    let margin = 24i32;
+    let left = origin.x.saturating_add(margin);
+    let top = origin.y.saturating_add(margin);
+    let right = origin.x.saturating_add(bounds.width as i32).saturating_sub(size.width as i32).saturating_sub(margin);
+    let bottom = origin.y.saturating_add(bounds.height as i32).saturating_sub(size.height as i32).saturating_sub(margin);
+    let position = match corner {
+        "top-left" => (left, top), "top-right" => (right, top),
+        "bottom-left" => (left, bottom), _ => (right, bottom),
+    };
+    pet.set_position(tauri::PhysicalPosition::new(position.0, position.1)).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

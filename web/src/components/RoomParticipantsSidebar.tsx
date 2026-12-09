@@ -2,11 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom';
 import { AnimatePresence, m } from 'motion/react';
 import { slideMotion } from './motionSurfaces';
-import type { PeerInfo, StreamPreviewSnapshot, VoiceChannelInfo } from '../lib/types';
+import type { PeerInfo, StreamPreviewSnapshot } from '../lib/types';
 import { HoverHint } from './HoverHint';
 import AvatarFace from './AvatarFace';
 import { viewerCanWatchStream } from '../lib/streamAudience';
-import { youtubeDisplayTitle } from '../lib/party/youtube';
 import VolumeSlider from './ui/VolumeSlider';
 
 import Icon from './ui/Icon';
@@ -31,7 +30,6 @@ interface RoomParticipantsSidebarProps {
   /** O painel de voz está mais alto (miniatura da transmissão): reserva mais espaço no fim da lista. */
   dockTall?: boolean;
   myPeerId: string;
-  myNickname: string;
   myAvatarUrl?: string;
   myIsSharing?: boolean;
   peers: PeerInfo[];
@@ -51,12 +49,6 @@ interface RoomParticipantsSidebarProps {
   hideRoomCode?: boolean;
   peerVoiceVolumes?: Record<string, number>;
   onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
-  voiceChannels?: VoiceChannelInfo[];
-  onCreateVoiceChannel?: (name: string) => void;
-  onJoinVoiceChannel?: (channelId: string | null) => void;
-  onRenameVoiceChannel?: (channelId: string, name: string) => void;
-  /** Nome mostrado no lugar do ID do YouTube, quando o canal ainda guarda esse fallback. */
-  channelTitle?: (channel: VoiceChannelInfo) => string;
   /** Sessões de watch party visíveis para esta pessoa. */
   events?: { partyId: string; title: string }[];
   /** Abre a criação de um evento. */
@@ -171,24 +163,6 @@ function PersonAvatar({
   );
 }
 
-function CommsIcons({ peer, showCam }: { peer: PeerInfo; showCam: boolean }) {
-  const muted = peer.micMuted !== false;
-  return (
-    <span className="flex shrink-0 items-center justify-end gap-1 text-on-surface-variant">
-      {showCam && peer.camOn && <Icon name="videocam" size={14} />}
-      {muted && (
-        <HoverHint hint="Microfone mutado">
-          <Icon name="mic_off" size={14} className="text-on-surface" title="Microfone mutado" />
-        </HoverHint>
-      )}
-      {peer.deafened === true && (
-        <HoverHint hint="Não está ouvindo">
-          <Icon name="headset_off" size={14} className="text-on-surface" title="Não está ouvindo" />
-        </HoverHint>
-      )}
-    </span>
-  );
-}
 
 /** Selo de status da linha: mesmo formato para AO VIVO e Assistindo. */
 function StatusPill({ kind }: { kind: 'live' | 'watching' }) {
@@ -463,64 +437,6 @@ function LiveHoverPopover({
   );
 }
 
-interface VoiceHoverPopoverProps {
-  peer: PeerInfo;
-  anchorRect: DOMRect;
-  voicePercent: number;
-  onVoiceVolumeChange?: (peerId: string, percent: number) => void;
-  onPointerEnter: () => void;
-  onPointerLeave: () => void;
-  footer?: React.ReactNode;
-}
-
-function VoiceHoverPopover({
-  peer,
-  anchorRect,
-  voicePercent,
-  onVoiceVolumeChange,
-  onPointerEnter,
-  onPointerLeave,
-  footer,
-}: VoiceHoverPopoverProps) {
-  const { ref, top, arrowTop } = usePopoverPlacement(anchorRect);
-  const left = anchorRect.right + POPOVER_GAP;
-  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - POPOVER_WIDTH - 8 : left;
-  const safeLeft = Math.min(left, maxLeft);
-
-  return createPortal(
-    <div
-      ref={ref}
-      role="tooltip"
-      className="fixed z-[200]"
-      style={{
-        width: POPOVER_WIDTH,
-        top,
-        left: safeLeft,
-      }}
-      onMouseEnter={onPointerEnter}
-      onMouseLeave={onPointerLeave}
-    >
-      <div className="relative rounded-xl border border-line bg-surface-container-low backdrop-blur-xl shadow-modal p-3 flex flex-col gap-3">
-        <PopoverSideArrow top={arrowTop} />
-        <div className="flex items-center gap-3 min-w-0">
-          <AvatarFace
-            nickname={peer.nickname}
-            avatarUrl={peer.avatarUrl}
-            className="w-10 h-10 rounded-full shrink-0"
-            initialsClassName="text-label font-semibold"
-          />
-          <div className="min-w-0 flex-1">
-            <p className="text-label font-semibold text-on-surface truncate">{peer.nickname}</p>
-          </div>
-        </div>
-        <VoiceVolumeSlider peerId={peer.id} value={voicePercent} onChange={onVoiceVolumeChange} />
-        {footer}
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
 interface SelfLiveHoverPopoverProps {
   peer: PeerInfo;
   anchorRect: DOMRect;
@@ -614,7 +530,6 @@ function registerAnchor(
 export default function RoomParticipantsSidebar({
   dockTall = false,
   myPeerId,
-  myNickname,
   myAvatarUrl,
   myIsSharing = false,
   peers,
@@ -632,11 +547,6 @@ export default function RoomParticipantsSidebar({
   hideRoomCode = false,
   peerVoiceVolumes = {},
   onPeerVoiceVolumeChange,
-  voiceChannels = [],
-  onCreateVoiceChannel,
-  onJoinVoiceChannel,
-  onRenameVoiceChannel,
-  channelTitle,
   events = [],
   onCreateEvent,
   onOpenEvent,
@@ -644,9 +554,6 @@ export default function RoomParticipantsSidebar({
   kickTargetsFor,
   onKick,
 }: RoomParticipantsSidebarProps) {
-  const [renamingChannelId, setRenamingChannelId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const renameCancelRef = useRef(false);
   const watchingSet = useMemo(() => new Set(watchingPeerIds), [watchingPeerIds]);
   const isWatching = useCallback((peerId: string) => watchingSet.has(peerId), [watchingSet]);
   const stageOpen = watchStageOpen ?? watchingPeerIds.length > 0;
@@ -663,11 +570,11 @@ export default function RoomParticipantsSidebar({
     }
     return {
       id: myPeerId,
-      nickname: myNickname,
+      nickname: 'Você',
       isSharing: myIsSharing,
       avatarUrl: myAvatarUrl,
     } satisfies PeerInfo;
-  }, [peers, myPeerId, myNickname, myAvatarUrl, myIsSharing]);
+  }, [peers, myPeerId, myAvatarUrl, myIsSharing]);
   const selfSharing = Boolean(selfPeer.isSharing);
   const roomOthers = useMemo(
     () => peers.filter((p) => p.id !== myPeerId),
@@ -677,34 +584,24 @@ export default function RoomParticipantsSidebar({
     () => [selfPeer, ...roomOthers].sort(comparePeersByNameAndId),
     [selfPeer, roomOthers],
   );
-  const aloneInOwnVoice = useMemo(() => {
-    const current = voiceChannels.find((channel) => channel.id === selfPeer.voiceChannelId);
-    if (current?.kind !== 'voice') return false;
-    return participants.filter((peer) => peer.voiceChannelId === current.id).length <= 1;
-  }, [participants, selfPeer.voiceChannelId, voiceChannels]);
-
   const peerLiveForHover = useCallback(
     (peer: PeerInfo) => {
       if (peer.id === myPeerId) return selfSharing;
       if (peer.isSharing !== true) return false;
-      return viewerCanWatchStream(peer, selfPeer.voiceChannelId);
+      return viewerCanWatchStream(peer, null);
     },
-    [myPeerId, selfSharing, selfPeer.voiceChannelId],
+    [myPeerId, selfSharing],
   );
 
-  const participantRow = (peer: PeerInfo, away = false) => {
+  const participantRow = (peer: PeerInfo) => {
     const isSelf = peer.id === myPeerId;
     const isLive = peerLiveForHover(peer);
     const watching = !isSelf && isWatching(peer.id);
     const selected = !isSelf && isLive && watching;
     const liveInteractive = peerLiveForHover(peer);
-    const label = away && isSelf ? 'você' : peer.nickname;
+    const label = peer.nickname;
     const rowClass = 'w-full flex items-center gap-2 h-8 px-2 rounded-md transition-colors duration-quick ease-out';
-    const trailing = away
-      ? <Icon name="mic_off" size={14} className="shrink-0 text-rose-400" />
-      : ((peer.voiceChannelId != null && peer.voiceChannelId === selfPeer.voiceChannelId && peer.camOn) || peer.deafened === true || peer.micMuted === true)
-        ? <CommsIcons peer={peer} showCam={peer.voiceChannelId != null && peer.voiceChannelId === selfPeer.voiceChannelId} />
-        : null;
+    const trailing = null;
 
     if (liveInteractive) {
       const engageHover = () => openHover(peer.id);
@@ -859,7 +756,7 @@ export default function RoomParticipantsSidebar({
           onPointerEnter={clearCloseTimer}
           onPointerLeave={scheduleClose}
         />
-      ) : hoveredPeer.isSharing && viewerCanWatchStream(hoveredPeer, selfPeer.voiceChannelId) ? (
+      ) : hoveredPeer.isSharing && viewerCanWatchStream(hoveredPeer, null) ? (
         <LiveHoverPopover
           peer={hoveredPeer}
           anchorRect={anchorRect}
@@ -868,18 +765,8 @@ export default function RoomParticipantsSidebar({
           preview={hoverPreview}
           onWatch={onWatch}
           onStopWatching={onStopWatching}
-          canWatch={viewerCanWatchStream(hoveredPeer, selfPeer.voiceChannelId)}
+          canWatch={viewerCanWatchStream(hoveredPeer, null)}
           allowAdd={!stageOpen}
-          voicePercent={voicePercentFor(hoveredPeer.id)}
-          onVoiceVolumeChange={onPeerVoiceVolumeChange}
-          onPointerEnter={clearCloseTimer}
-          onPointerLeave={scheduleClose}
-          footer={kickFooter}
-        />
-      ) : hoveredPeer.id !== myPeerId ? (
-        <VoiceHoverPopover
-          peer={hoveredPeer}
-          anchorRect={anchorRect}
           voicePercent={voicePercentFor(hoveredPeer.id)}
           onVoiceVolumeChange={onPeerVoiceVolumeChange}
           onPointerEnter={clearCloseTimer}
@@ -890,12 +777,6 @@ export default function RoomParticipantsSidebar({
     ) : null;
 
   if (collapsed) {
-    // Minimizada (opção C): seções com contador; o detalhe abre num painel por cima do palco.
-    const titleOf = (channel: VoiceChannelInfo) => channelTitle?.(channel) ?? channel.name;
-    const membersOf = (channelId: string) => participants.filter((peer) => peer.voiceChannelId === channelId);
-    const voiceList = voiceChannels.filter((channel) => channel.kind === 'voice');
-    const partyList = voiceChannels.filter((channel) => channel.kind === 'party');
-    const inVoice = voiceList.reduce((total, channel) => total + membersOf(channel.id).length, 0);
     const livePeers = participants.filter((peer) => peerLiveForHover(peer));
     const personRow = (peer: PeerInfo, close: () => void) => {
       const live = peerLiveForHover(peer);
@@ -923,29 +804,6 @@ export default function RoomParticipantsSidebar({
         </button>
       );
     };
-    const channelBlock = (channel: VoiceChannelInfo, close: () => void, icon: 'volume_up' | 'theaters') => {
-      const members = membersOf(channel.id);
-      const joined = selfPeer.voiceChannelId === channel.id;
-      return (
-        <div key={channel.id} className="mb-1">
-          <button
-            type="button"
-            disabled={joined && icon !== 'theaters'}
-            onClick={() => {
-              if (!joined) onJoinVoiceChannel?.(channel.id);
-              if (icon === 'theaters' && channel.partyId) onOpenEvent?.(channel.partyId);
-              close();
-            }}
-            className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label transition-colors duration-quick ${joined ? 'bg-overlay/[0.06] text-on-surface' : 'text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface'}`}
-          >
-            <Icon name={icon} size={16} className="shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{titleOf(channel)}</span>
-            <span className="shrink-0 text-caption text-subtle">{joined ? 'Você está aqui' : members.length}</span>
-          </button>
-          {members.length > 0 && <div className="ml-4">{members.map((peer) => personRow(peer, close))}</div>}
-        </div>
-      );
-    };
     return (
       <>
         <aside key="rail" className="w-full h-full flex flex-col items-center px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
@@ -958,26 +816,21 @@ export default function RoomParticipantsSidebar({
             <Icon name="panel_left_open" size={18} />
           </button>
           <nav aria-label="Sala" className="flex flex-col items-center gap-2 pt-3">
-            <RailFlyout icon="volume_up" label="Canais de voz" badge={inVoice}>
-              {(close) => (voiceList.length > 0
-                ? voiceList.map((channel) => channelBlock(channel, close, 'volume_up'))
-                : <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum canal de voz aberto.</p>)}
+            <RailFlyout icon="group" label="Pessoas na sala" badge={participants.length}>
+              {(close) => participants.map((peer) => personRow(peer, close))}
             </RailFlyout>
             <RailFlyout icon="screen_share" label="Ao vivo" badge={livePeers.length} tone="live">
               {(close) => (livePeers.length > 0
                 ? livePeers.map((peer) => personRow(peer, close))
                 : <p className="px-2 py-2 text-label text-on-surface-variant">Ninguém transmitindo agora.</p>)}
             </RailFlyout>
-            <RailFlyout icon="theaters" label="Eventos" badge={partyList.length + events.filter((event) => !partyList.some((channel) => channel.partyId === event.partyId)).length}>
+            <RailFlyout icon="theaters" label="Eventos" badge={events.length}>
               {(close) => {
-                const loose = events.filter((event) => !partyList.some((channel) => channel.partyId === event.partyId));
-                if (partyList.length === 0 && loose.length === 0) {
+                if (events.length === 0) {
                   return <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum evento aberto.</p>;
                 }
                 return (
-                  <>
-                    {partyList.map((channel) => channelBlock(channel, close, 'theaters'))}
-                    {loose.map((event) => (
+                  <>{events.map((event) => (
                       <button
                         key={event.partyId}
                         type="button"
@@ -990,8 +843,7 @@ export default function RoomParticipantsSidebar({
                         <Icon name="theaters" size={16} className="shrink-0" />
                         <span className="min-w-0 flex-1 truncate">{event.title}</span>
                       </button>
-                    ))}
-                  </>
+                    ))}</>
                 );
               }}
             </RailFlyout>
@@ -1015,197 +867,9 @@ export default function RoomParticipantsSidebar({
         />
 
         <div ref={scrollRef} className={`flex-1 min-h-0 overflow-y-auto overflow-x-visible ${dockTall ? 'pb-72' : 'pb-32'} flex flex-col gap-1`}>
-          <div className="flex items-center gap-1 px-2 py-1">
-            <span className="min-w-0 flex-1 truncate text-caption font-semibold uppercase tracking-wider text-on-surface-variant">
-              Canais de voz
-            </span>
-            <HoverHint hint={aloneInOwnVoice ? 'Você já está sozinho neste canal' : 'Criar canal de voz'} placement="bottom" align="end">
-              <button
-                type="button"
-                aria-label="Criar canal de voz"
-                disabled={aloneInOwnVoice}
-                onClick={() => {
-                  if (aloneInOwnVoice) return;
-                  const who = myNickname.trim() || 'Anônimo';
-                  const name = `Canal do ${who}`.slice(0, 32);
-                  const emptySame = voiceChannels.find((channel) => (
-                    channel.kind === 'voice'
-                    && channel.name === name
-                    && participants.every((peer) => peer.voiceChannelId !== channel.id)
-                  ));
-                  if (emptySame) {
-                    onJoinVoiceChannel?.(emptySame.id);
-                    return;
-                  }
-                  onCreateVoiceChannel?.(name);
-                }}
-                className={`flex h-7 w-7 items-center justify-center rounded-md text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-on-surface-variant`}
-              >
-                <Icon name="add" size={16} />
-              </button>
-            </HoverHint>
-          </div>
-          <div className="flex flex-col gap-0.5">
-              {voiceChannels.filter((channel) => channel.kind === 'voice').map((channel) => {
-                const members = participants.filter((peer) => peer.voiceChannelId === channel.id);
-                const joined = selfPeer.voiceChannelId === channel.id;
-                const renaming = renamingChannelId === channel.id;
-                const commitRename = () => {
-                  if (renameCancelRef.current) {
-                    renameCancelRef.current = false;
-                    setRenamingChannelId(null);
-                    return;
-                  }
-                  const next = renameDraft.trim();
-                  if (next && next !== channel.name) onRenameVoiceChannel?.(channel.id, next);
-                  setRenamingChannelId(null);
-                };
-                return (
-                  <div key={channel.id} className="flex flex-col">
-                    <div
-                      className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-label transition-colors duration-quick ease-out ${
-                        joined ? 'bg-overlay/10 text-on-surface' : 'text-on-surface-variant hover:bg-overlay/[0.04]'
-                      }`}
-                    >
-                      <Icon name={channel.kind === 'party' ? 'theaters' : 'volume_up'} size={15} className="shrink-0" />
-                      {renaming ? (
-                        <form
-                          className="min-w-0 flex-1"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            commitRename();
-                          }}
-                        >
-                          <input
-                            autoFocus
-                            value={renameDraft}
-                            onChange={(event) => setRenameDraft(event.target.value)}
-                            onBlur={commitRename}
-                            onKeyDown={(event) => {
-                              if (event.key !== 'Escape') return;
-                              event.preventDefault();
-                              renameCancelRef.current = true;
-                              setRenamingChannelId(null);
-                            }}
-                            maxLength={32}
-                            aria-label="Novo nome do canal"
-                            className="w-full bg-transparent text-label text-on-surface outline-none"
-                          />
-                        </form>
-                      ) : (
-                        <button
-                          type="button"
-                          aria-pressed={joined}
-                          onClick={() => {
-                            if (!joined) onJoinVoiceChannel?.(channel.id);
-                          }}
-                          className="min-w-0 flex-1 truncate text-left"
-                        >
-                          {(channelTitle?.(channel) || youtubeDisplayTitle(channel.name))}
-                        </button>
-                      )}
-                      {channel.ownerId === myPeerId && !renaming && (
-                        <HoverHint hint="Alterar nome do canal" placement="bottom" align="end">
-                          <button
-                            type="button"
-                            aria-label="Alterar nome do canal"
-                            onClick={() => {
-                              setRenamingChannelId(channel.id);
-                              setRenameDraft(channelTitle?.(channel) || youtubeDisplayTitle(channel.name));
-                            }}
-                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface"
-                          >
-                            <Icon name="settings" size={14} />
-                          </button>
-                        </HoverHint>
-                      )}
-                    </div>
-                    {members.length > 0 && (
-                      <ul className="ml-4 flex flex-col">
-                        {members.map((peer) => participantRow(peer))}
-                      </ul>
-                    )}
-                  </div>
-                );
-              })}
-              {voiceChannels.filter((channel) => channel.kind === 'away').map((channel) => {
-                  const members = participants.filter((peer) => peer.voiceChannelId === channel.id);
-                  if (members.length === 0) return null;
-                  const joined = selfPeer.voiceChannelId === channel.id;
-                  return (
-                    <div key={channel.id} className="flex flex-col">
-                      <div
-                        className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-label ${
-                          joined ? 'bg-overlay/10 text-on-surface' : 'text-on-surface-variant'
-                        }`}
-                      >
-                        <Icon name="bedtime" size={15} className="shrink-0" />
-                        <span className="min-w-0 flex-1 truncate text-left">{channel.name}</span>
-                      </div>
-                      <ul className="ml-4 flex flex-col">
-                        {members.map((peer) => participantRow(peer, true))}
-                      </ul>
-                    </div>
-                  );
-                })}
-          </div>
-
-          <div className="mt-3 flex items-center gap-1 px-2 py-1">
-            <span className="min-w-0 flex-1 truncate text-caption font-semibold uppercase tracking-wider text-on-surface-variant">
-              Eventos
-            </span>
-            <HoverHint hint="Criar evento" placement="bottom" align="end">
-              <button
-                type="button"
-                aria-label="Criar evento"
-                onClick={() => onCreateEvent?.()}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface"
-              >
-                <Icon name="add" size={16} />
-              </button>
-            </HoverHint>
-          </div>
-          <div className="flex flex-col gap-0.5">
-            {voiceChannels.filter((channel) => channel.kind === 'party').map((channel) => {
-              const members = participants.filter((peer) => peer.voiceChannelId === channel.id);
-              const joined = selfPeer.voiceChannelId === channel.id;
-              const title = channelTitle?.(channel) || youtubeDisplayTitle(channel.name);
-              return (
-                <div key={channel.id} className="flex flex-col">
-                  <button
-                    type="button"
-                    aria-pressed={joined}
-                    onClick={() => {
-                      if (!joined) onJoinVoiceChannel?.(channel.id);
-                      if (channel.partyId) onOpenEvent?.(channel.partyId);
-                    }}
-                    className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label transition-colors duration-quick ease-out ${
-                      joined ? 'bg-overlay/10 text-on-surface' : 'text-on-surface-variant hover:bg-overlay/[0.04]'
-                    }`}
-                  >
-                    <Icon name="theaters" size={15} className="shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">{title}</span>
-                  </button>
-                  {members.length > 0 && (
-                    <ul className="ml-4 flex flex-col">
-                      {members.map((peer) => participantRow(peer))}
-                    </ul>
-                  )}
-                </div>
-              );
-            })}
-            {events.filter((event) => !voiceChannels.some((channel) => channel.kind === 'party' && channel.partyId === event.partyId)).map((event) => (
-              <button
-                key={event.partyId}
-                type="button"
-                onClick={() => onOpenEvent?.(event.partyId)}
-                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label text-on-surface-variant transition-colors duration-quick ease-out hover:bg-overlay/[0.04]"
-              >
-                <Icon name="theaters" size={15} className="shrink-0" />
-                <span className="min-w-0 flex-1 truncate">{event.title}</span>
-              </button>
-            ))}
-          </div>
+          <div className="mt-3 flex items-center gap-1 px-2 py-1"><span className="min-w-0 flex-1 truncate text-caption font-semibold uppercase tracking-wider text-on-surface-variant">Pessoas na sala</span></div>
+          <ul className="flex flex-col gap-0.5">{participants.map((peer) => participantRow(peer))}</ul>
+          <div className="flex flex-col gap-0.5">{events.map((event) => <button key={event.partyId} type="button" onClick={() => onOpenEvent?.(event.partyId)} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label text-on-surface-variant transition-colors duration-quick ease-out hover:bg-overlay/[0.04]"><Icon name="theaters" size={15} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{event.title}</span></button>)}</div>
         </div>
       </aside>
       {hoverPopover}

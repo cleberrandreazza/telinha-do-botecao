@@ -49,6 +49,7 @@ import {
   liveChatChannelId,
   rememberWatch,
   resolveChatChannel,
+  ROOM_CHAT_CHANNEL,
   forgetWatch,
   expireVoiceHolds,
   holdVoiceSeat,
@@ -169,8 +170,8 @@ const CHAT_CLIENT_ID_MAX_LENGTH = 64; // tamanho máximo do clientId vindo do cl
 const PRESENCE_NOTICE_GRACE_MS = parseInt(process.env.PRESENCE_NOTICE_GRACE_MS || '0', 10);
 /** JPEG em data URL: evita payloads enormes no WebSocket. */
 const STREAM_PREVIEW_MAX_BYTES = 256 * 1024;
-/** Foto do chat (data URL) pode passar de 64 KB — limite separado no WS. */
-const CHAT_WS_MAX_PAYLOAD = 512 * 1024;
+/** GIFs de 4 MB usam cerca de 5.6 MB em Base64; reserve espaço para JSON e metadata. */
+const CHAT_WS_MAX_PAYLOAD = 8 * 1024 * 1024;
 
 function previewSpeaker(peer, room) {
   if (peer.encoder && peer.encoderHostId) {
@@ -929,6 +930,8 @@ wss.on('connection', (ws) => {
           isPrivate: roomPrivateFlag(room),
           roomOwner: true,
         });
+        send(ws, { type: 'voice-channels', channels: [] });
+        sendChannelHistory(room, peer, ROOM_CHAT_CHANNEL);
         if (arrival) send(ws, roomNoticePayload(arrival));
         console.log(`[sala] criada: ${code} por ${peer.nickname}`);
         break;
@@ -1016,8 +1019,8 @@ wss.on('connection', (ws) => {
 
         if (!Array.isArray(room.history)) room.history = [];
         adoptChannelOwnership(room, peer);
-        send(ws, { type: 'voice-channels', channels: listChannels(room) });
-        sendChannelHistory(room, peer);
+        send(ws, { type: 'voice-channels', channels: [] });
+        sendChannelHistory(room, peer, ROOM_CHAT_CHANNEL);
         if (restoredChannel) {
           broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
           broadcastVoice(room);

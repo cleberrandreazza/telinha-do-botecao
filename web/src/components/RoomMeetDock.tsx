@@ -330,21 +330,20 @@ export default function RoomMeetDock({
     <div
       className={`absolute z-40 transition-[left,bottom,width,border-radius] duration-medium ease-out ${shell}`}
       role="region"
-      aria-label="Controles de voz"
+      aria-label="Controles da sala"
     >
-      {/* ── Linha de voz: status + desligar. Some fora de um canal. ── */}
-      {(showConnection || inVoiceChannel) && (
+      {/* A linha de chamada e seus controles são mantidos ocultos no fluxo de sala. */}
         <div className="flex items-center gap-2 pl-3 pr-2 pt-2">
           <div className="min-w-0 flex-1">
-            {showConnection && (isSharing ? (
+            {(isSharing ? (
               <DockStreamAudience viewers={streamAudienceViewers ?? []} sharerName={streamSharerNickname} />
             ) : (
               <PingMeter latencyMs={latencyMs} peerPings={peerPings} />
             ))}
           </div>
           {/* O medidor continua visível durante a live, só com as barras. */}
-          {showConnection && isSharing && <PingMeter compact latencyMs={latencyMs} peerPings={peerPings} />}
-          {inVoiceChannel && (
+          {isSharing && <PingMeter compact latencyMs={latencyMs} peerPings={peerPings} />}
+         
             <PanelButton
               icon="phone_off"
               label="Desconectar"
@@ -352,14 +351,11 @@ export default function RoomMeetDock({
               disabled={!onDisconnectVoice}
               variant="danger"
             />
-          )}
         </div>
-      )}
 
       {selfPreview && <div className="pt-2">{selfPreview}</div>}
 
       {/* ── Câmera e tela só dentro de um canal. A transmissão em curso continua parável. ── */}
-      {(inVoiceChannel || isSharing) && (
       <div className="flex items-center gap-2 p-2">
         {onToggleCam && (
           <ShareSplitButton
@@ -397,10 +393,9 @@ export default function RoomMeetDock({
         </ShareSplitButton>
         {!isSharing && !canShare && shareTitle && <span className="sr-only">{shareTitle}</span>}
       </div>
-      )}
 
       {/* ── Linha do usuário ── (o divisor só existe com algo acima; sozinha, ficava colado na borda do cartão) */}
-      <div className={`flex items-center h-14 px-3 ${showConnection || inVoiceChannel || isSharing ? 'border-t border-line-soft' : ''}`}>
+       <div className="flex h-14 items-center border-t border-line-soft px-3">
         <div className="flex w-full items-center justify-around gap-0.5">
         {!hideVoiceControls && onToggleMic && (
           <VoiceSplitButton kind="input" tone={micMuted && !pttEnabled ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
@@ -412,14 +407,14 @@ export default function RoomMeetDock({
             />
           </VoiceSplitButton>
         )}
-        {!hideVoiceControls && <VoiceSplitButton kind="output" tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice', 'volumes') : undefined}>
+         <VoiceSplitButton kind="output" tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice', 'volumes') : undefined}>
           <PanelButton
             icon={appAudioMuted ? 'headset_off' : 'headset'}
             label={appAudioMuted ? 'Desmutar áudio da sala' : 'Mutar áudio da sala'}
             onClick={onToggleAppAudioMute}
             variant="plain"
           />
-        </VoiceSplitButton>}
+        </VoiceSplitButton>
         {onOpenSettings && <PanelButton icon="settings" label="Configurações" onClick={() => onOpenSettings()} />}
         </div>
       </div>

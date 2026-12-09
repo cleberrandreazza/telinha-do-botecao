@@ -11,7 +11,7 @@ import './index.css';
 type ChatSnapshot = {
   messages: ChatMessage[]; peers: PeerInfo[]; myPeerId: string; myClientId: string;
   nickname: string; channelId: string | null; channelLabel: string | null;
-  roomCode: string; unread: number; channels: VoiceChannelInfo[];
+  roomCode: string; unread: number; channels: VoiceChannelInfo[]; chatLocked?: boolean;
 };
 type ChatSendPayload = { kind: 'text'; text: string }
   | { kind: 'image'; text: string; imageDataUrl: string }
@@ -22,7 +22,6 @@ type ChatAction = { type: 'send'; payload: ChatSendPayload }
 function ChatWindow() {
   const [snapshot, setSnapshot] = useState<ChatSnapshot | null>(null);
   useEffect(() => {
-    applyStoredTheme();
     let cancelled = false;
     const stops: Array<() => void> = [];
     void Promise.all([
@@ -57,8 +56,9 @@ function ChatWindow() {
     <AppTitlebar className="h-panel-head shrink-0 border-b border-line-soft px-3" onClose={close}>
       <span className="text-caption font-semibold uppercase tracking-wider text-on-surface-variant">{current?.channelLabel ? `Chat · ${current.channelLabel}` : 'Chat da sala'}</span>
     </AppTitlebar>
-    <ChatPanel fillWindow open={Boolean(current)} messages={current?.messages ?? []} myPeerId={current?.myPeerId ?? ''} myClientId={current?.myClientId} myNickname={current?.nickname} onSend={send} onRetry={(message) => action({ type: 'retry', message })} onDownloadFile={(message) => action({ type: 'download', message })} onClose={close} roomCode={current?.roomCode ?? ''} hideRoomCode onLeaveRoom={close} chatUnread={current?.unread ?? 0} chatLocked={!current?.channelId} channelLabel={channel?.name ?? current?.channelLabel ?? null} threadKey={current?.channelId ?? 'none'} />
+    <ChatPanel fillWindow open={true} messages={current?.messages ?? []} myPeerId={current?.myPeerId ?? ''} myClientId={current?.myClientId} myNickname={current?.nickname} onSend={send} onRetry={(message) => action({ type: 'retry', message })} onDownloadFile={(message) => action({ type: 'download', message })} onClose={close} roomCode={current?.roomCode ?? ''} hideRoomCode onLeaveRoom={close} chatUnread={current?.unread ?? 0} chatLocked={false} channelLabel={channel?.name ?? current?.channelLabel ?? null} threadKey={current?.channelId ?? 'room'} />
   </main>;
 }
 
+applyStoredTheme();
 createRoot(document.getElementById('root')!).render(<ChatWindow />);

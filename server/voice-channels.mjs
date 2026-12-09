@@ -405,14 +405,15 @@ function canUseLiveChat(peer, sharerId) {
  * `party:<id>` é o fio do evento sem canal de voz. O canal do evento também vale para quem participa e não está sentado nele.
  * Outro canal de voz só vale para quem está sentado nele. Pedido inválido não cai no assento: a mensagem é descartada.
  */
+export const ROOM_CHAT_CHANNEL = 'room';
+
 export function resolveChatChannel(peer, room, requested) {
-  const seat = peer?.voiceChannelId || null;
   const asked = typeof requested === 'string' ? requested.trim() : '';
   const liveSharer = liveChatSharerId(asked);
   if (liveSharer) return canUseLiveChat(peer, liveSharer) ? asked : null;
   const partyId = partyChatPartyId(asked);
   if (partyId) return inParty(peer, room, partyId) ? asked : null;
-  if (!asked || asked === seat) return seat;
+  if (!asked || asked === ROOM_CHAT_CHANNEL) return ROOM_CHAT_CHANNEL;
   const askedChannel = room?.voiceChannels?.get?.(asked);
   if (!askedChannel || askedChannel.kind === 'away') return null;
   if (watchesChannel(peer, room, asked) || watchesPartyChannel(peer, room, asked)) return asked;
@@ -422,6 +423,9 @@ export function resolveChatChannel(peer, room, requested) {
 /** Quem recebe o chat deste canal: quem está sentado e quem assiste uma live de lá. */
 export function chatRecipientIds(room, channelId) {
   if (!channelId || !room?.peers) return [];
+  if (channelId === ROOM_CHAT_CHANNEL) {
+    return [...room.peers.values()].filter((other) => !other.encoder).map((other) => other.id);
+  }
   const liveSharer = liveChatSharerId(channelId);
   if (liveSharer) {
     const ids = [];

@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import PartyHeader from './PartyHeader';
 import Button from './ui/Button';
+import { isTauriDesktop } from '../lib/utils';
 
 /**
  * Cabeçalho fixo do player, no mesmo padrão das outras telas.
@@ -25,6 +27,23 @@ export function SessionPlayerHeader({
 }) {
   const label = title.trim();
   if (hidden) return null;
+  if (isTauriDesktop()) {
+    return (
+      <div data-session-player-header="true" className="absolute inset-x-0 top-0 z-40">
+        <div
+          data-tauri-drag-region
+          onMouseDown={(event) => {
+            if (event.button === 0 && !(event.target as HTMLElement).closest('button, input, select, a, [data-no-drag]')) {
+              void getCurrentWebviewWindow().startDragging();
+            }
+          }}
+          className="flex h-10 w-full items-center justify-end bg-black/20 px-1"
+        >
+          {actions}
+        </div>
+      </div>
+    );
+  }
   return (
     <div data-session-player-header className="pointer-events-none absolute inset-x-0 top-0 z-40">
       <div className="pointer-events-auto cursor-auto bg-background px-6 md:px-10">

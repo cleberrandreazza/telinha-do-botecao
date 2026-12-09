@@ -242,20 +242,27 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     return () => cancelAnimationFrame(frame);
   }, [section, searching]);
   const [themePref, setThemePref] = useState<ThemePreference>(() => loadThemePreference());
+  const originalThemePref = useRef<ThemePreference>(loadThemePreference());
   const themeSaved = useRef(false);
   const systemLight = () => window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false;
   const syncThemeToPet = (preference: ThemePreference, animate = true) => {
-    if (desktop) void emitTo('pet', 'telinha-theme-changed', { id: effectiveThemeId(preference, systemLight()), animate }).catch(() => {});
+    if (!desktop) return;
+    const payload = { id: effectiveThemeId(preference, systemLight()), animate };
+    for (const target of ['pet', 'pet-tool-chat', 'pet-tool-preview', 'pet-tool-diagnostics']) {
+      void emitTo(target, 'telinha-theme-changed', payload).catch(() => {});
+    }
   };
   const changeTheme = (next: ThemePreference) => {
     setThemePref(next);
+    saveThemePreference(next);
     applyTheme(effectiveThemeId(next, systemLight()), { animate: true });
     syncThemeToPet(next);
   };
   // Fechar sem salvar desfaz a pré-visualização.
   useEffect(() => () => {
     if (!themeSaved.current) {
-      const savedPreference = loadThemePreference();
+      const savedPreference = originalThemePref.current;
+      saveThemePreference(savedPreference);
       applyTheme(effectiveThemeId(savedPreference, systemLight()), { animate: true });
       syncThemeToPet(savedPreference);
     }
@@ -405,6 +412,10 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     themeSaved.current = true;
     setSoundsEnabled(resolveEventSounds(normalized.eventSounds));
     setSoundVolumes(normalized.soundVolumes);
+    if (desktop) void emitTo('pet', 'telinha-sound-settings', {
+      eventSounds: resolveEventSounds(normalized.eventSounds),
+      soundVolumes: normalized.soundVolumes,
+    }).catch(() => {});
     onSave(normalized);
     requestClose();
   };
@@ -789,6 +800,12 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                     <p className="mt-3 text-caption text-on-surface-variant">PNG, WebP ou GIF até 2 MB por estado.</p>
                     {petSpriteError && <p role="alert" className="mt-2 text-caption text-error">{petSpriteError}</p>}
                   </section>}
+                  <section data-setting="pet-size-position" className="rounded-xl border border-outline-variant/30 bg-surface-container/40 p-4">
+                    <div className="mb-3 flex items-center justify-between"><p className="font-body-md font-medium">Tamanho e posição</p><span className="text-caption text-on-surface-variant">{Math.round((petSettings.scale ?? 1) * 100)}%</span></div>
+                    <div className="flex items-center gap-3"><input aria-label="Tamanho do Pet" type="range" min={70} max={150} step={5} value={Math.round((petSettings.scale ?? 1) * 100)} onChange={(event) => { const next = { ...petSettings, scale: Number(event.target.value) / 100 }; setPetSettings(next); savePetSettings(next); void invoke('apply_pet_settings', { settings: next }).catch(() => {}); void emitTo('pet', 'telinha-pet-settings', next).catch(() => {}); }} className="min-w-0 flex-1 accent-primary" /><button type="button" onClick={() => { const next = { ...petSettings, scale: 1 }; setPetSettings(next); savePetSettings(next); void invoke('apply_pet_settings', { settings: next }).catch(() => {}); void emitTo('pet', 'telinha-pet-settings', next).catch(() => {}); }} className="text-caption text-primary hover:underline">Restaurar 100%</button></div>
+                    <p className="mb-2 mt-4 text-caption font-medium text-on-surface-variant">Posição rápida na tela</p>
+                    <div className="grid grid-cols-2 gap-2">{([{id:'top-left',label:'Superior esquerdo'},{id:'top-right',label:'Superior direito'},{id:'bottom-left',label:'Inferior esquerdo'},{id:'bottom-right',label:'Inferior direito'}] as const).map((corner) => <button key={corner.id} type="button" aria-pressed={petSettings.position === corner.id} onClick={() => { const next = { ...petSettings, position: corner.id }; setPetSettings(next); savePetSettings(next); void invoke('move_pet_to_corner', { corner: corner.id }).catch(() => {}); void invoke('apply_pet_settings', { settings: next }).catch(() => {}); void emitTo('pet', 'telinha-pet-settings', next).catch(() => {}); }} className={`rounded-lg border px-3 py-2 text-left text-caption ${petSettings.position === corner.id ? 'border-primary bg-primary/10 text-primary' : 'border-outline-variant/40 bg-surface-container/60'}`}>{corner.label}</button>)}</div>
+                  </section>
                   <div data-setting="pet-behavior"><p className="mb-2 font-body-md font-medium">Comportamento e posição</p><div className="grid gap-2">{([{id:'free',title:'Sempre no topo · livre na tela'},{id:'discord',title:'Acompanhar janela'},{id:'desktop',title:'Apenas na área de trabalho'}] as const).map((mode) => <button key={mode.id} type="button" onClick={() => { setPetSettings((p) => ({ ...p, behavior: mode.id })); if (mode.id === 'discord') setChoosePetWindow(!discordLoggedIn || Boolean(petSettings.targetWindowTitle)); }} className={`rounded-xl border p-3 text-left ${petSettings.behavior === mode.id ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>{mode.title}</button>)}</div>
                     {petSettings.behavior === 'discord' && <div className="mt-3 rounded-xl border border-outline-variant/30 bg-surface-container/50 p-3">
                       {discordLoggedIn && !choosePetWindow ? <div className="flex items-center justify-between gap-3"><p className="text-caption text-on-surface-variant">{petSettings.targetWindowTitle ? `Acompanhando: ${petSettings.targetWindowTitle}` : 'Acompanhando a janela do Discord.'}</p><button type="button" onClick={() => setChoosePetWindow(true)} className="shrink-0 text-caption font-medium text-primary">Escolher outra janela</button></div>

@@ -1,6 +1,7 @@
 export type PetSkin = 'none' | 'retro' | 'slot2' | 'slot3' | 'slot4' | 'custom';
 export type PetBehavior = 'free' | 'discord' | 'desktop';
 export type PetMood = 'idle' | 'alert' | 'active' | 'sleep' | 'away' | 'sad';
+export type PetCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 export interface PetSettings {
   visible: boolean;
@@ -9,6 +10,8 @@ export interface PetSettings {
   customSprite?: string | null;
   customSprites?: Partial<Record<PetMood, string>>;
   targetWindowTitle?: string | null;
+  scale: number;
+  position: PetCorner;
 }
 
 const KEY = 'telinha-pet-settings';
@@ -18,6 +21,8 @@ export const DEFAULT_PET_SETTINGS: PetSettings = {
   behavior: 'free',
   customSprite: null,
   targetWindowTitle: null,
+  scale: 1,
+  position: 'bottom-right',
 };
 
 export function loadPetSettings(defaultBehavior: PetBehavior = DEFAULT_PET_SETTINGS.behavior): PetSettings {
@@ -41,6 +46,8 @@ export function loadPetSettings(defaultBehavior: PetBehavior = DEFAULT_PET_SETTI
       customSprite: typeof value.customSprite === 'string' ? value.customSprite : null,
       customSprites,
       targetWindowTitle: typeof value.targetWindowTitle === 'string' ? value.targetWindowTitle : null,
+      scale: typeof value.scale === 'number' && Number.isFinite(value.scale) ? Math.min(1.5, Math.max(0.7, value.scale)) : 1,
+      position: value.position === 'top-left' || value.position === 'top-right' || value.position === 'bottom-left' ? value.position : 'bottom-right',
     };
   } catch { return { ...DEFAULT_PET_SETTINGS, behavior: defaultBehavior }; }
 }

@@ -1,7 +1,6 @@
-import { useRef, type MouseEvent, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { WindowControls } from 'tauri-controls';
 import { isTauriDesktop } from '../../lib/utils';
 
 export interface AppWindowControlsProps {
@@ -17,33 +16,67 @@ export function AppWindowControls({
   showMinimize = true,
   showMaximize = true,
 }: AppWindowControlsProps) {
-  const controlsRef = useRef<HTMLDivElement>(null);
   if (!isTauriDesktop()) return null;
 
-  const toneClasses = tone === 'overlay'
-    ? '[&>button]:text-white [&>button:not(:last-child):hover]:bg-white/15 [&>button:last-child:hover]:bg-[#c42b1c] [&>button:last-child:hover]:text-white'
-    : '[&>button]:text-on-surface [&>button:not(:last-child):hover]:bg-overlay/10 [&>button:last-child:hover]:bg-[#c42b1c] [&>button:last-child:hover]:text-white';
-  const visibilityClasses = [
-    showMinimize ? '' : '[&>button:first-child]:hidden',
-    showMaximize ? '' : '[&>button:nth-child(2)]:hidden',
-  ].filter(Boolean).join(' ');
-
-  const handleClickCapture = (event: MouseEvent<HTMLDivElement>) => {
-    if (!onClose) return;
-    const button = (event.target as HTMLElement).closest('button');
-    const controls = controlsRef.current?.firstElementChild;
-    if (!button || button.parentElement !== controls || button !== controls?.lastElementChild) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onClose();
+  const win = getCurrentWebviewWindow();
+  const handleClose = () => {
+    if (onClose) {
+      onClose();
+      return;
+    }
+    if (win.label === 'main') {
+      void invoke('hide_main_window').catch(() => {});
+      return;
+    }
+    void win.close().catch(() => {});
   };
 
+  const buttonBase =
+    tone === 'overlay'
+      ? 'grid h-8 w-[46px] place-items-center text-white transition-colors hover:bg-white/15'
+      : 'grid h-8 w-[46px] place-items-center text-on-surface transition-colors hover:bg-overlay/10';
+
+  const closeBase =
+    tone === 'overlay'
+      ? 'grid h-8 w-[46px] place-items-center text-white transition-colors hover:bg-[#c42b1c] hover:text-white'
+      : 'grid h-8 w-[46px] place-items-center text-on-surface transition-colors hover:bg-[#c42b1c] hover:text-white';
+
   return (
-    <div ref={controlsRef} onClickCapture={handleClickCapture}>
-      <WindowControls
-        platform="windows"
-        className={`${toneClasses} ${visibilityClasses}`}
-      />
+    <div data-no-drag className="flex shrink-0 items-center">
+      {showMinimize && (
+        <button
+          type="button"
+          aria-label="Minimizar"
+          onClick={() => void win.minimize().catch(() => {})}
+          className={buttonBase}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d="M0 5H10" stroke="currentColor" strokeWidth="1" />
+          </svg>
+        </button>
+      )}
+      {showMaximize && (
+        <button
+          type="button"
+          aria-label="Maximizar"
+          onClick={() => void win.toggleMaximize().catch(() => {})}
+          className={buttonBase}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" strokeWidth="1" />
+          </svg>
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label="Fechar"
+        onClick={handleClose}
+        className={closeBase}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+          <path d="M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5" stroke="currentColor" strokeWidth="1.1" />
+        </svg>
+      </button>
     </div>
   );
 }
@@ -61,10 +94,10 @@ export function AppTitlebar({ children, className = '', showControls = true, ...
       data-tauri-drag-region={desktop ? true : undefined}
       onMouseDown={desktop ? (event) => {
         if (event.button === 0 && !(event.target as HTMLElement).closest('button, input, select, a, [data-no-drag]')) {
-          void getCurrentWebviewWindow().startDragging();
+          void getCurrentWebviewWindow().startDragging().catch(() => {});
         }
       } : undefined}
-      className={`flex min-w-0 w-full items-center ${className}`}
+      className={`flex min-w-0 w-full items-center select-none ${className}`}
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">{children}</div>
       {desktop && showControls && (

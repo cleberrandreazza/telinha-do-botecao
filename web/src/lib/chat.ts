@@ -4,6 +4,10 @@ import type { ChatMessage } from './types';
 
 /** Limite de caracteres por mensagem de chat. */
 export const CHAT_MAX_LENGTH = 500;
+/** Tamanho bruto máximo de GIFs; o data URL Base64 ocupa aproximadamente 5.34 MB. */
+export const CHAT_GIF_MAX_BYTES = 4 * 1024 * 1024;
+/** Limite de caracteres do data URL, incluindo prefixo e Base64. */
+export const CHAT_GIF_MAX_DATA_URL_CHARS = Math.ceil(CHAT_GIF_MAX_BYTES / 3) * 4 + 32;
 
 /**
  * Sanitiza texto de chat:

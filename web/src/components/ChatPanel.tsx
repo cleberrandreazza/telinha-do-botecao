@@ -75,7 +75,7 @@ interface ChatPanelProps {
   dockChrome?: boolean;
   chatUnread?: number;
   fillWindow?: boolean;
-  /** Sem canal de voz o chat fica fechado. */
+  /** Desabilita o chat apenas em contextos que não permitem envio. */
   chatLocked?: boolean;
   channelLabel?: string | null;
   /** Troca de conversa: cola a lista no fim. */
@@ -233,7 +233,8 @@ export default function ChatPanel({
     setAttachError(null);
     setAttachBusy(true);
     try {
-      const compressed = await prepareChatImageForChat(file);
+      const isGif = file.type.toLowerCase() === 'image/gif' || file.name.toLowerCase().endsWith('.gif');
+      const compressed = isGif ? await readChatGifFile(file) : await prepareChatImageForChat(file);
       const caption = draft.trim();
       onSend({ kind: 'image', text: caption, imageDataUrl: compressed.dataUrl });
       setDraft('');
@@ -640,7 +641,7 @@ export default function ChatPanel({
               onPaste={onPaste}
               maxLength={CHAT_MAX_LENGTH}
               rows={1}
-              placeholder={chatLocked ? (lockedPlaceholder ?? 'Entre em um canal de voz para conversar') : 'Manda uma mensagem...'}
+              placeholder={chatLocked ? (lockedPlaceholder ?? 'Chat indisponível') : 'Manda uma mensagem...'}
               aria-label="Mensagem"
               disabled={chatLocked}
               className="block flex-1 min-w-0 min-h-0 resize-none overflow-y-auto max-h-32 bg-transparent border-0 py-0 leading-6 text-body text-on-surface placeholder:text-outline focus:outline-none"

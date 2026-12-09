@@ -1,3 +1,5 @@
+import { CHAT_GIF_MAX_BYTES, CHAT_GIF_MAX_DATA_URL_CHARS } from './chat';
+
 export const CHAT_IMAGE_MAX_EDGE = 1280;
 export const CHAT_IMAGE_QUALITY = 0.8;
 export const CHAT_IMAGE_MAX_BYTES = 350 * 1024;
@@ -9,8 +11,6 @@ export interface CompressedChatImage {
   mimeType: 'image/webp' | 'image/jpeg' | 'image/gif';
   byteLength: number;
 }
-
-const CHAT_GIF_MAX_BYTES = 4 * 1024 * 1024;
 
 async function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -37,6 +37,9 @@ export async function readChatGifFile(file: File | Blob): Promise<CompressedChat
     throw new Error('readChatGifFile exige navegador');
   }
   const dataUrl = await blobToDataUrl(file);
+  if (dataUrl.length > CHAT_GIF_MAX_DATA_URL_CHARS) {
+    throw new Error('GIF acima de 4 MB para o chat');
+  }
   const byteLength = dataUrlByteLength(dataUrl);
   if (byteLength > CHAT_GIF_MAX_BYTES) {
     throw new Error('GIF acima de 4 MB para o chat');

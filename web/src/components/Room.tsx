@@ -90,9 +90,9 @@ const PIP_GRID_ROWS = { 1: 'grid-rows-1', 2: 'grid-rows-2', 3: 'grid-rows-3', 4:
 
 function stageSlotsLayoutClass(slotCount: number, mini: boolean, fill = false) {
   const columns = liveGridColumns(slotCount);
-  if (mini && fill) {
+  if (fill) {
     const rows = Math.min(4, Math.max(1, Math.ceil(slotCount / columns))) as 1 | 2 | 3 | 4;
-    return `grid h-full min-h-0 w-full ${MINI_GRID_COLS[columns]} ${PIP_GRID_ROWS[rows]} gap-px`;
+    return `grid h-full min-h-0 w-full ${MINI_GRID_COLS[columns]} ${PIP_GRID_ROWS[rows]} ${mini ? 'gap-px' : 'gap-[2px]'}`;
   }
   if (mini) return `grid ${MINI_GRID_COLS[columns]} gap-px w-full`;
   if (slotCount <= 1) return 'w-full h-full min-h-0 flex items-center justify-center';
@@ -306,6 +306,7 @@ interface RoomProps {
   onHideDiscordActivity?: (hidden: boolean) => void;
   onOpenProfileSettings?: (tab?: SectionId, anchor?: string) => void;
   petLockedAction?: string | null;
+  petWatchPeerId?: string | null;
   onPetLockedActionClose?: () => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
@@ -383,6 +384,7 @@ export default function Room({
   onHideDiscordActivity,
   onOpenProfileSettings,
   petLockedAction = null,
+  petWatchPeerId = null,
   onPetLockedActionClose,
   onVoiceSettingsChanged,
   captureLabel = null,
@@ -408,15 +410,25 @@ export default function Room({
       ? 'party'
       : isTauriDesktop() ? 'lives' : DEFAULT_STAGE_VIEW,
   );
-  useEffect(() => {
-    if (petLockedAction === 'party' || petLockedAction === 'join-party') setStageView('party');
-    else if (petLockedAction === 'watch') setStageView('lives');
-  }, [petLockedAction]);
-  const [partyEntry, setPartyEntry] = useState<PartyStageEntry>({ seq: 0, mode: 'new' });
+  const [partyEntry, setPartyEntry] = useState<PartyStageEntry>({
+    seq: 0,
+    mode: petLockedAction === 'join-party' ? 'session' : 'new',
+  });
   const openPartyStage = (mode: PartyStageEntry['mode']) => {
     setPartyEntry((current) => ({ seq: current.seq + 1, mode }));
     setStageView('party');
   };
+  const handlePlayerOpenChange = useCallback((open: boolean) => {
+    setEventPlayerOpen(open);
+    if (!open) {
+      setPartyEntry((current) => current.mode === 'session' ? { ...current, mode: 'list' } : current);
+    }
+  }, []);
+  useEffect(() => {
+    if (petLockedAction === 'party') openPartyStage('new');
+    else if (petLockedAction === 'join-party') openPartyStage('session');
+    else if (petLockedAction === 'watch') setStageView('watch');
+  }, [petLockedAction]);
 
   useEffect(() => {
     let stop: (() => void) | undefined;
@@ -567,11 +579,8 @@ export default function Room({
 
   // No computador o chat fica na coluna lateral; no celular, no painel por cima.
   // Os dois contam como "aberto" para zerar e não somar não lidas.
-  // chatAvailable é o assento de voz (não Ausente): a dock e o envio da sessão.
-  // O menu do chat não segue o assento — só a live cheia ou o evento.
   const myVoiceChannelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
   const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
-  const chatAvailable = myVoiceChannel != null && myVoiceChannel.kind !== 'away';
   const visibleParties = (party?.snapshot.parties ?? []).filter((item) => canSeeParty(item, myVoiceChannelId, voiceChannels, myPeerId));
   const youtubeTitleIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1009,9 +1018,6 @@ export default function Room({
   /** Fecha a conversa da live: a coluna some e a seleção do fio também. O assento de voz fica. */
   const leaveLiveChat = useCallback(() => {
     setLiveChatPeerId(null);
-    setChatDismissed(true);
-    setChatCollapsed(true);
-    setChatOpen(false);
   }, []);
 
   const handleStopWatchingPeer = useCallback(
@@ -1163,12 +1169,6 @@ export default function Room({
     const previous = prevJoinedSessionRef.current;
     prevJoinedSessionRef.current = joinedSessionId;
     if (partyJoinClosesLives(previous, joinedSessionId)) stopWatchingAll();
-    // Sair da sessão fecha a conversa que estava aberta nela. O canal de voz, se for o caso, o App devolve.
-    if (previous && !joinedSessionId) {
-      setChatDismissed(true);
-      setChatCollapsed(true);
-      setChatOpen(false);
-    }
   }, [joinedSessionId, stopWatchingAll]);
 
   const previewPeer = previewPeerId ? peers.find((p) => p.id === previewPeerId) ?? null : null;
@@ -1233,6 +1233,9 @@ export default function Room({
     if (onStage) return;
     enterLiveFromList(peerId);
   }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, openDetailChat]);
+  useEffect(() => {
+    if (petLockedAction === 'watch' && petWatchPeerId) openWatchedOrWatch(petWatchPeerId);
+  }, [petLockedAction, petWatchPeerId, openWatchedOrWatch]);
   useEffect(() => {
     const onPetWatch = (event: Event) => {
       const peerId = (event as CustomEvent<{ peerId?: string }>).detail?.peerId;
@@ -1373,7 +1376,7 @@ export default function Room({
   // Nova sessão, o canal de voz sozinho e o mini player não abrem coluna.
   const liveDetailChat = liveFull;
   const eventDetailChat = stageScreen === 'party' && eventPlayerOpen;
-  const showChatColumn = liveDetailChat || eventDetailChat;
+  const showChatColumn = true;
   // Teatro recolhe o chat no palco da live também, no mesmo critério da sidebar.
   const chatColumnCollapsed = chatRailCollapsed;
   const selectedLiveId = liveChatPeerId && watchedPeerIds.includes(liveChatPeerId)
@@ -1406,14 +1409,8 @@ export default function Room({
     ? eventChatPick
     : eventChatChannelId;
   const detailChannelId = liveDetailChat ? liveChatChannelId : eventDetailChat ? selectedEventChatId : null;
-  const visibleChatMessages = detailChannelId
-    ? messagesForChannel(
-      chatMessages,
-      detailChannelId,
-      Boolean(liveDetailChat && streamerChannel && streamerChannel.id === seatChannelId),
-    )
-    : messagesForChannel(chatMessages, seatChannelId, true);
-  const outgoingChatChannel = detailChannelId ?? seatChannelId;
+  const outgoingChatChannel = detailChannelId ?? 'room';
+  const visibleChatMessages = messagesForChannel(chatMessages, outgoingChatChannel, outgoingChatChannel === 'room');
   const chatChannelLabel = liveDetailChat
     ? (selectedLivePeer?.nickname?.trim() || (streamerChannel ? channelTitle(streamerChannel) : null))
     : eventDetailChat
@@ -1428,12 +1425,12 @@ export default function Room({
   ) : eventDetailChat ? (
     <LiveChatPicker options={eventChatOptions} value={selectedEventChatId ?? ''} onChange={setEventChatPick} />
   ) : null;
-  const chatLocked = detailChannelId != null ? false : !chatAvailable;
+  const chatLocked = false;
   const chatThreadKey = liveDetailChat
     ? (selectedLiveId ?? 'live')
     : eventDetailChat
       ? (selectedEventChatId ?? eventParty?.partyId ?? 'event')
-      : (seatChannelId ?? 'seat');
+      : 'room';
   useEffect(() => {
     if (!detailChannelId || detailChannelId === seatChannelId) return;
     onSyncChat?.(detailChannelId);
@@ -1454,14 +1451,15 @@ export default function Room({
   }, [chatVisible, onChatOpenChange]);
 
   if (isTauriDesktop() && stageView === 'watch' && watchedPeerIds.length > 0) {
-    return <div className="relative h-screen w-screen overflow-hidden bg-black">
-      <AppTitlebar tone="overlay" className="absolute inset-x-0 top-0 z-40 h-8 px-4">
-        {addableLives.length > 0 && <button type="button" aria-label="Adicionar live ao palco" onClick={() => setAddLiveOpen(true)} className="group absolute right-4 top-10 grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
+    return <div className="flex h-full w-full flex-col overflow-hidden bg-black">
+      <AppTitlebar tone="overlay" className="z-40 h-10 shrink-0 px-4">
+        <div className="pointer-events-none min-w-0 truncate text-sm font-medium text-white/85">Sala {code} · AO VIVO</div>
+        {addableLives.length > 0 && <button type="button" aria-label="Adicionar live ao palco" onClick={() => setAddLiveOpen(true)} className="group grid h-8 w-8 shrink-0 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
           <Icon name="add" size={18} />
           <span role="tooltip" className="pointer-events-none absolute right-full mr-2 hidden whitespace-nowrap rounded bg-zinc-900 px-2 py-1 text-xs group-hover:block">Adicionar live</span>
         </button>}
       </AppTitlebar>
-      <div className={stageSlotsLayoutClass(stageSlotCount, false, true)}>
+      <div className={`${stageSlotsLayoutClass(stageSlotCount, false, true)} flex-1`}>
         {watchedPeerIds.map((peerId) => {
           void receiverStreamEpoch[peerId];
           const active = remoteStreams.find((stream) => stream.peerId === peerId);
@@ -1497,10 +1495,7 @@ export default function Room({
         roomPeers={peers}
         voiceChannels={[]}
         entry={partyEntry}
-        onPlayerOpenChange={(open) => {
-          setEventPlayerOpen(open);
-          if (!open) setPartyEntry((current) => current.mode === 'session' ? { ...current, mode: 'list' } : current);
-        }}
+        onPlayerOpenChange={handlePlayerOpenChange}
       />
     </div>;
   }
@@ -1516,7 +1511,6 @@ export default function Room({
           <RoomParticipantsSidebar
             dockTall={Boolean(canSelfPip && selfPipOpen)}
             myPeerId={myPeerId}
-            myNickname={nickname}
             myIsSharing={isSharing}
             peers={peers}
             collapsed={sidebarCollapsed}
@@ -1537,14 +1531,9 @@ export default function Room({
             hideRoomCode={hideRoomCode}
             peerVoiceVolumes={roomComms?.peerVoiceVolumes}
             onPeerVoiceVolumeChange={onPeerVoiceVolumeChange}
-            voiceChannels={voiceChannels}
             events={visibleParties.map((item) => ({ partyId: item.partyId, title: partyEventTitle(item) }))}
             onCreateEvent={() => openPartyStage('new')}
             onOpenEvent={() => openPartyStage('list')}
-            onCreateVoiceChannel={onCreateVoiceChannel}
-            onJoinVoiceChannel={onJoinVoiceChannel}
-            onRenameVoiceChannel={onRenameVoiceChannel}
-            channelTitle={channelTitle}
             onLeaveRoom={onLeaveRoom}
             kickTargetsFor={kickTargetsFor}
             onKick={handleKick}
@@ -1609,16 +1598,9 @@ export default function Room({
                   } : undefined}
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                   roomPeers={peers}
-                  voiceChannels={voiceChannels}
+                  voiceChannels={[]}
                   entry={partyEntry}
-                  onPlayerOpenChange={(open) => {
-                    setEventPlayerOpen(open);
-                    if (!open) {
-                      setPartyEntry((current) => (
-                        current.mode === 'session' ? { ...current, mode: 'list' } : current
-                      ));
-                    }
-                  }}
+                  onPlayerOpenChange={handlePlayerOpenChange}
                 />
               </div>
             ) : stageScreen === 'lobby' ? (
@@ -1935,7 +1917,7 @@ export default function Room({
         </AnimatePresence>
       </div>
 
-      {/* Painel de voz (canto inferior esquerdo, modelo Discord) */}
+      {/* Dock de transmissão e prévia do Pet */}
         {!discordMode && <RoomMeetDock
           isSharing={isSharing}
           canShare={canShare}
@@ -1968,13 +1950,13 @@ export default function Room({
           }
           appAudioMuted={appAudioMuted}
           onToggleAppAudioMute={() => setAppAudioMuted((m) => !m)}
-          onDisconnectVoice={isTauriDesktop() ? undefined : () => onJoinVoiceChannel?.(null)}
-          inVoiceChannel={!isTauriDesktop() && Boolean(myVoiceChannelId)}
-          showConnection={!isTauriDesktop() && chatAvailable}
+          onDisconnectVoice={undefined}
+          inVoiceChannel={false}
+          showConnection={false}
           onOpenSettings={onOpenProfileSettings}
           onVoiceSettingsChanged={onVoiceSettingsChanged}
-          micMuted={isTauriDesktop() ? undefined : roomComms?.micMuted}
-          onToggleMic={isTauriDesktop() ? undefined : onToggleCommsMic}
+          micMuted={undefined}
+          onToggleMic={undefined}
           camOn={isTauriDesktop() ? false : roomComms?.camOn}
           onToggleCam={isTauriDesktop() ? undefined : onToggleCommsCam}
           pttEnabled={isTauriDesktop() ? false : roomComms?.pttEnabled}
@@ -1989,7 +1971,7 @@ export default function Room({
           sidebarCollapsed={sidebarCollapsed}
           latencyMs={latencyMs}
           peerPings={peerPings}
-          hideVoiceControls={isTauriDesktop()}
+          hideVoiceControls={true}
         />}
 
       {canSelfPip && selfPipOpen && selfPipExpanded && petLockedAction !== 'live-preview' && (

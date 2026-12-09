@@ -396,6 +396,11 @@ export function applyStoredTheme(): ThemePreference {
   return pref;
 }
 
+/** Tema efetivo salvo, incluindo o modo de seguir as preferências do sistema. */
+export function readStoredTheme(): ThemeId {
+  return effectiveThemeId(loadThemePreference(), systemPrefersLight());
+}
+
 /** Com "seguir o sistema" ligado, acompanha a troca de claro/escuro do sistema. */
 export function watchSystemTheme(getPref: () => ThemePreference): () => void {
   if (typeof window === 'undefined' || !window.matchMedia) return () => undefined;

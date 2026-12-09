@@ -1,5 +1,6 @@
 /** Limite do data URL embutido na mensagem (base64). */
 export const CHAT_IMAGE_MAX_DATA_URL_CHARS = 480 * 1024;
+export const CHAT_GIF_MAX_DATA_URL_CHARS = 6 * 1024 * 1024;
 
 /** Arquivo anunciado no chat — os bytes vão por WebRTC. */
 export const CHAT_FILE_MAX_BYTES = 50 * 1024 * 1024;
@@ -7,14 +8,15 @@ export const CHAT_FILE_ID_MAX = 64;
 export const CHAT_FILE_NAME_MAX = 200;
 export const CHAT_FILE_MIME_MAX = 120;
 
-const IMAGE_PREFIXES = ['data:image/webp;base64,', 'data:image/jpeg;base64,'];
+const IMAGE_PREFIXES = ['data:image/webp;base64,', 'data:image/jpeg;base64,', 'data:image/gif;base64,'];
 
 export function readChatImageDataUrl(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  if (trimmed.length > CHAT_IMAGE_MAX_DATA_URL_CHARS) return null;
+  const isGif = trimmed.startsWith('data:image/gif;base64,');
   if (!IMAGE_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) return null;
+  if (trimmed.length > (isGif ? CHAT_GIF_MAX_DATA_URL_CHARS : CHAT_IMAGE_MAX_DATA_URL_CHARS)) return null;
   return trimmed;
 }
 

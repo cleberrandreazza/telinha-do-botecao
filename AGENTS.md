@@ -97,3 +97,13 @@ A janela principal (`main`) é a **única fonte da verdade** para o estado da sa
    - **Ordem sem flickada ao abrir:** primeiro aplique `await invoke('set_main_window_mode', { compact })` (compacto `820×620` para modais; expandido `1280×800` para Watch Party e Assistir Live), aguarde um `requestAnimationFrame` para a janela assumir o tamanho/posição final, chame `await invoke('show_main_window')` e só então inicie a entrada do `<PetWindowTransition>`.
    - **Fechamento limpo:** ao clicar em fechar/`Esc`/`Cancelar`, chame **apenas** `clearPetLockedAction(true)` — **nunca** desmonte o modal (`setShowProfileSettings(false)`, `setShowDesktopPicker(false)`, etc.) antes da saída terminar; deixe `finishPetWindowClose` ocultar a janela (`hide_main_window`) e limpar os estados somente no `onExitComplete` do `<PetWindowTransition>`.
    - A janela `main` em `src-tauri/tauri.conf.json` deve manter `"backgroundColor": "#0f0f12"` para evitar flash branco do WebView2.
+
+
+## Abertura Direta de Fluxos pelo Pet (Sem Telas Intermediárias)
+
+Sempre que o usuário acionar um destino específico pelo Pet (`telinha-pet-action`), a interface DEVE abrir diretamente na tela final daquela ação — **nunca em telas intermediárias de lista, destaque ou lobby**:
+
+- **`action: 'watch'` (Assistir live de um participante):** deve abrir o palco da sala (`Room.tsx`) diretamente em `stageView: 'watch'` com o `peerId` selecionado em tela cheia (nunca em `stageView: 'lobby'` / "Lives em destaque na sala").
+- **`action: 'party'` (Iniciar Watch Party):** deve abrir `WatchPartyStage` diretamente em `mode: 'new'` ("Colar link" / "Filmes"), nunca em `mode: 'list'`.
+- **`action: 'join-party'` (Entrar em Watch Party ativo):** deve conectar e abrir diretamente no player da sessão (`partyId`), sem passar pela lista de sessões.
+- **`action: 'live-preview'` (Prévia da própria transmissão):** deve abrir/focar diretamente a janela solta `pet-tool-preview` já conectada à captura ativa.

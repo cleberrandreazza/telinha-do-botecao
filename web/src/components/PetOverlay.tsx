@@ -6,7 +6,9 @@ import { AnimatePresence, motion, type Variants } from 'motion/react';
 import { Activity, AppWindow, ArrowDownToLine, Check, Clapperboard, Link2, LogIn, LogOut, MonitorUp, PictureInPicture2, Plus, MessageSquare, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
 import { readDiscordSessionToken } from '../lib/discordAccount';
 import { loadPetSettings, type PetMood, type PetSettings } from '../lib/petSettings';
-import { applyStoredTheme, applyTheme, THEME_KEY, type ThemeId } from '../lib/theme';
+import { applyStoredTheme, applyTheme, saveThemePreference, THEME_KEY, type ThemeId } from '../lib/theme';
+import { loadSettings } from './SettingsModal';
+import { playSound, setSoundVolumes, setSoundsEnabled, voicePresenceSounds } from '../lib/sounds';
 const petSprites = import.meta.glob('../assets/pet/*.png', { eager: true, import: 'default' }) as Record<string, string>;
 const slotPetSprites = import.meta.glob('../assets/pet/{slot2,slot3,slot4}/*.png', { eager: true, import: 'default' }) as Record<string, string>;
 const slotPetPreviews = {
@@ -25,7 +27,7 @@ const petMoodSprites: Record<PetMood, string> = {
 };
 type PetAction = 'share' | 'party' | 'settings' | 'invite';
 type PetLiveAction = 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing';
-type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string; isSelf?: boolean };
+type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string; isSelf?: boolean; voiceChannelId?: string | null; voiceChannelKind?: string };
 type ActivePopover = 'live' | 'room' | 'participants' | 'close' | null;
 
 // clipPath reveals the pill without stretching its border/blur like scaleX did.
@@ -145,58 +147,70 @@ function ConfirmableIcon({ confirmed, children }: { confirmed: boolean; children
 }
 
 function PetSprite({
+  alert,
+  hovered,
   mood,
   onError,
   bouncing,
   skin,
   customSprite,
   facing,
+  spriteSize,
 }: {
+  alert: boolean;
+  hovered: boolean;
   mood: PetMood;
   onError: () => void;
   bouncing: boolean;
   skin: PetSettings['skin'];
   customSprite?: string | null;
   facing: 'left' | 'right';
+  spriteSize: number;
 }) {
   const [failedAsset, setFailedAsset] = useState<string | null>(null);
   const source = skin === 'retro' ? petMoodSprites[mood] ?? idlePetSprite : null;
-  const spriteMotion = { y: bouncing ? [0, -3, 0] : 0 };
+  const spriteMotion = alert
+    ? { y: [0, -10, 0, -6, 0], rotate: [0, -5, 5, -3, 0] }
+    : { y: hovered ? [0, -3, 0] : 0 };
+  const spriteTransition = alert
+    ? { duration: 0.65, repeat: Infinity, repeatDelay: 0.4 }
+    : bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 };
 
   if (skin === 'custom' && customSprite) {
     return (
-      <motion.div animate={spriteMotion} transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }} className="h-[72px] w-[72px]">
-        <img src={customSprite} alt="Pet personalizado" draggable={false} style={{ transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="h-full w-full select-none object-contain" />
+      <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }}>
+        <img src={customSprite} alt="Pet personalizado" draggable={false} style={{ width: spriteSize, height: spriteSize, transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="select-none object-contain" />
       </motion.div>
     );
   }
 
   if (skin === 'custom') {
-    return <span aria-label="Adicione uma imagem para o seu Pet" className="grid h-[72px] w-[72px] place-items-center rounded-full border-2 border-dashed border-outline-variant/70 text-2xl text-on-surface-variant">＋</span>;
+    return <span aria-label="Adicione uma imagem para o seu Pet" style={{ width: spriteSize, height: spriteSize }} className="grid place-items-center rounded-full border-2 border-dashed border-outline-variant/70 text-2xl text-on-surface-variant">＋</span>;
   }
 
   if (skin === 'slot2' || skin === 'slot3' || skin === 'slot4') {
     const slotSprite = slotPetPreviews[skin];
     return slotSprite
-      ? <motion.div animate={spriteMotion} transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }} className="h-[72px] w-[72px]"><img src={slotSprite} alt="Pet da Telinha" draggable={false} style={{ transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="h-full w-full select-none object-contain [image-rendering:pixelated]" /></motion.div>
-      : <span aria-label="Prévia do Pet em breve" className="h-[72px] w-[72px] rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50" />;
+      ? <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }}><img src={slotSprite} alt="Pet da Telinha" draggable={false} style={{ width: spriteSize, height: spriteSize, transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="select-none object-contain [image-rendering:pixelated]" /></motion.div>
+      : <span aria-label="Prévia do Pet em breve" style={{ width: spriteSize, height: spriteSize }} className="rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50" />;
   }
 
   if (skin === 'none') return null;
 
   if (source && failedAsset !== source) {
     return (
-      <motion.div animate={spriteMotion} transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }} className="h-[72px] w-[72px]">
-        <img src={source} alt="Pet da Telinha" draggable={false} onError={() => { setFailedAsset(source); onError(); }} style={{ transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="h-full w-full select-none object-contain [image-rendering:pixelated]" />
+      <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }}>
+        <img src={source} alt="Pet da Telinha" draggable={false} onError={() => { setFailedAsset(source); onError(); }} style={{ width: spriteSize, height: spriteSize, transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="select-none object-contain [image-rendering:pixelated]" />
       </motion.div>
     );
   }
 
-  return <span aria-label="Prévia do Pet indisponível" className="h-[72px] w-[72px] rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50" />;
+  return <span aria-label="Prévia do Pet indisponível" style={{ width: spriteSize, height: spriteSize }} className="rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50" />;
 }
 
 export default function PetOverlay() {
   const [alert, setAlert] = useState(false);
+  const alertStartedAtRef = useRef(0);
   const [sad, setSad] = useState(false);
   const [away, setAway] = useState(false);
   const [busyAction, setBusyAction] = useState<PetAction | null>(null);
@@ -221,6 +235,11 @@ export default function PetOverlay() {
     if (confirmTimer.current) globalThis.clearTimeout(confirmTimer.current);
   }, []);
   const [petSettings, setPetSettings] = useState<PetSettings>(() => loadPetSettings());
+  const spriteSize = Math.round(72 * Math.min(1.5, Math.max(0.7, petSettings.scale ?? 1)));
+  const petVisibleRef = useRef(petSettings.visible);
+  petVisibleRef.current = petSettings.visible;
+  const previousParticipantsRef = useRef<PetPerson[] | null>(null);
+  const previousRoomActiveRef = useRef<boolean | null>(null);
   const [hovered, setHovered] = useState(false);
   const [facing, setFacing] = useState<'left' | 'right'>('right');
   const pointer = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
@@ -228,6 +247,33 @@ export default function PetOverlay() {
 
   useEffect(() => {
     applyStoredTheme();
+  }, []);
+
+  useEffect(() => {
+    const syncSoundSettings = () => {
+      const saved = loadSettings();
+      setSoundsEnabled(saved.eventSounds);
+      setSoundVolumes(saved.soundVolumes);
+    };
+    syncSoundSettings();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'botecao-settings' || event.key === null) syncSoundSettings();
+    };
+    globalThis.window.addEventListener('storage', onStorage);
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen<{ eventSounds?: unknown; soundVolumes?: unknown }>('telinha-sound-settings', ({ payload }) => {
+      setSoundsEnabled(payload.eventSounds !== false);
+      setSoundVolumes(payload.soundVolumes);
+    }).then((stop) => {
+      if (cancelled) stop();
+      else unlisten = stop;
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      globalThis.window.removeEventListener('storage', onStorage);
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -245,6 +291,7 @@ export default function PetOverlay() {
     let cancelled = false;
     void listen('telinha-pet-sad', () => {
       setSad(true);
+      if (petVisibleRef.current) playSound('pet-sad');
       if (timer) globalThis.clearTimeout(timer);
       timer = globalThis.setTimeout(() => setSad(false), 6000);
     }).then((stop) => { if (cancelled) stop(); else unlisten = stop; }).catch(() => {});
@@ -282,6 +329,7 @@ export default function PetOverlay() {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void listen<{ id: ThemeId; animate?: boolean }>('telinha-theme-changed', ({ payload }) => {
+      saveThemePreference({ followSystem: false, id: payload.id });
       applyTheme(payload.id, { animate: payload.animate !== false });
     }).then((stop) => {
       if (cancelled) stop();
@@ -313,9 +361,12 @@ export default function PetOverlay() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    void listen('telinha-pet-alert', () => {
+    void listen<{ type?: string; showAlert?: boolean }>('telinha-pet-alert', ({ payload }) => {
+      if (payload?.type === 'message' && petVisibleRef.current) playSound('message');
+      if (payload?.showAlert === false) return;
+      alertStartedAtRef.current = Date.now();
       setAlert(true);
-      globalThis.setTimeout(() => setAlert(false), 5000);
+      globalThis.setTimeout(() => setAlert(false), 4000);
     })
       .then((stop) => {
         if (cancelled) stop();
@@ -373,6 +424,7 @@ export default function PetOverlay() {
         document.execCommand('copy');
         input.remove();
       }
+      if (petVisibleRef.current) playSound('pet-copy');
       flashConfirmed('invite');
     })
       .then((unlisten) => {
@@ -399,9 +451,30 @@ export default function PetOverlay() {
       listen<{ active: boolean; discordRoom?: boolean; participants?: PetPerson[] }>(
         'telinha-pet-room-state',
         (event) => {
+          const nextParticipants = event.payload.participants ?? [];
+          const previousParticipants = previousParticipantsRef.current;
+          if (previousParticipants && previousRoomActiveRef.current && event.payload.active && petVisibleRef.current) {
+            const previousById = new Map(previousParticipants.map((person) => [person.id, person]));
+            const nextById = new Map(nextParticipants.map((person) => [person.id, person]));
+            for (const person of nextParticipants) {
+              const previous = previousById.get(person.id);
+              if (!previous) {
+                if (!person.isSelf) playSound('peer-joined');
+              } else if (previous.voiceChannelId !== person.voiceChannelId) {
+                const awayIds = new Set([previous, person].filter((item) => item.voiceChannelKind === 'away').map((item) => item.voiceChannelId).filter((id): id is string => Boolean(id)));
+                for (const kind of voicePresenceSounds(previous.voiceChannelId, person.voiceChannelId, awayIds)) playSound(kind);
+              }
+              if (previous && previous.status !== 'live' && person.status === 'live') playSound('stream-started');
+            }
+            for (const person of previousParticipants) {
+              if (!person.isSelf && !nextById.has(person.id)) playSound('peer-left');
+            }
+          }
+          previousParticipantsRef.current = nextParticipants;
+          previousRoomActiveRef.current = event.payload.active;
           setRoomActive(event.payload.active);
           setDiscordRoom(event.payload.discordRoom === true);
-          setParticipants(event.payload.participants ?? []);
+          setParticipants(nextParticipants);
         }
       ),
       listen<{ sharing: boolean; watchParty: boolean; away?: boolean; viewerCount?: number; chatUnread?: number }>('telinha-pet-activity', (event) => {
@@ -474,6 +547,7 @@ export default function PetOverlay() {
         void clampToMonitor();
       }, 100);
     } else {
+      if (petSettings.visible && petSettings.skin !== 'none') playSound('pet-tap');
       void window.setFocus().catch(() => { });
       setHovered(true);
     }
@@ -578,7 +652,7 @@ export default function PetOverlay() {
         <div
           data-pet-overlay-control
           onMouseEnter={() => {
-            setAlert(false);
+            if (Date.now() - alertStartedAtRef.current >= 1500) setAlert(false);
             handleEnter();
           }}
           onMouseLeave={scheduleDockClose}
@@ -793,16 +867,21 @@ export default function PetOverlay() {
             onPointerCancel={() => {
               pointer.current = null;
             }}
-            className="relative z-0 flex h-[84px] w-[84px] cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
+            style={{ width: spriteSize + 12, height: spriteSize + 12 }}
+            className="relative z-0 flex cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
           >
             <PetSprite
+              alert={alert}
               customSprite={petSettings.skin === 'custom' ? petSettings.customSprites?.[mood] ?? petSettings.customSprites?.idle ?? petSettings.customSprite : null}
               facing={facing}
+              hovered={hovered}
+              spriteSize={spriteSize}
               skin={petSettings.skin}
               bouncing={alert || hovered}
               mood={mood}
               onError={() => setSpriteFailed(true)}
             />
+            {alert && <motion.span aria-hidden initial={false} animate={{ scale: [1, 1.35, 1], opacity: [0.65, 1, 0.65] }} transition={{ duration: 0.8, repeat: Infinity }} className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-primary-container ring-2 ring-black/40" />}
           </button>}
 
           <motion.nav

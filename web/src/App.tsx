@@ -40,6 +40,8 @@ import type {
 import { mergeChatHistory, sanitizeChatText, isOwnMessage } from './lib/chat';
 import { triggerBlobDownload } from './lib/chatFileProtocol';
 import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled, voicePresenceSounds } from './lib/sounds';
+import { loadPetSettings } from './lib/petSettings';
+import { readStoredTheme } from './lib/theme';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
 import { shouldFollowJoin } from './lib/discordFollow';
@@ -92,7 +94,6 @@ import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } fro
 import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
 import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
-import { shouldGoAway } from './lib/voiceIdle';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
 import { AppTitlebar } from './components/ui/AppWindowControls';
 import { describeCapture, readTrackSettings } from './lib/diagnostics/index';
@@ -139,8 +140,8 @@ function readPersistedPetAction(): PetLockedAction | null {
 /** Tolerância (ms) para casar o eco do servidor com a mensagem otimista. */
 const CHAT_ECHO_TOLERANCE_MS = 15000;
 
-async function revealMainAfterPaint(compact: boolean) {
-  await invoke('set_main_window_mode', { compact }).catch(() => {});
+async function revealMainAfterPaint(compact: boolean, mode?: string) {
+  await invoke('set_main_window_mode', { compact, mode }).catch(() => {});
   await new Promise<void>((resolve) => {
     window.requestAnimationFrame(() => resolve());
   });
@@ -160,6 +161,7 @@ function playVoiceChannelSound(
   nextChannelId: string | null | undefined,
   channels: VoiceChannelInfo[],
 ): void {
+  if (isTauriDesktop() && loadPetSettings().visible) return;
   const awayIds = new Set(channels.filter((channel) => channel.kind === 'away').map((channel) => channel.id));
   for (const kind of voicePresenceSounds(previousChannelId, nextChannelId, awayIds)) {
     playSound(kind);
@@ -335,6 +337,10 @@ export default function App() {
   // ── Estado da aplicação ──
   const [screen, setScreen] = useState<AppScreen>('home');
   const [petLockedAction, setPetLockedAction] = useState<PetLockedAction | null>(readPersistedPetAction);
+  const [petWatchPeerId, setPetWatchPeerId] = useState<string | null>(() => {
+    try { return readPersistedPetAction() === 'watch' ? window.sessionStorage.getItem(PET_WATCH_PEER_KEY) : null; }
+    catch { return null; }
+  });
   const petLockedActionRef = useRef<PetLockedAction | null>(petLockedAction);
   petLockedActionRef.current = petLockedAction;
   const [petActionRestored, setPetActionRestored] = useState(() => readPersistedPetAction() !== null);
@@ -363,9 +369,9 @@ export default function App() {
     petTransitionSeqRef.current = next;
     setPetTransitionSeq(next);
   };
-  const revealPetMainAfterPaint = async (compact: boolean) => {
+  const revealPetMainAfterPaint = async (compact: boolean, mode?: string) => {
     const sequence = petTransitionSeqRef.current;
-    await revealMainAfterPaint(compact);
+    await revealMainAfterPaint(compact, mode);
     if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
   };
   const openPetPartyFromPet = () => {
@@ -383,6 +389,7 @@ export default function App() {
     petWindowClosingRef.current = false;
     setPetWindowClosing(false);
     setPetLockedAction(action);
+    if (action !== 'watch') setPetWatchPeerId(null);
     pendingPetPartyIdRef.current = null;
     pendingPetWatchPeerRef.current = null;
     try {
@@ -419,6 +426,7 @@ export default function App() {
     petWindowClosingRef.current = false;
     setPetWindowClosing(false);
     setPetLockedAction(null);
+    setPetWatchPeerId(null);
     pendingPetActionRef.current = null;
     pendingPetPartyIdRef.current = null;
     pendingPetWatchPeerRef.current = null;
@@ -567,7 +575,6 @@ export default function App() {
   chatUnreadRef.current = chatUnread;
   const petChatFocusedRef = useRef(false);
   const petChatOpenRef = useRef(false);
-  const petIdleAwayRef = useRef(false);
   const [voiceChannels, setVoiceChannels] = useState<VoiceChannelInfo[]>([]);
   const voiceChannelsRef = useRef<VoiceChannelInfo[]>([]);
   voiceChannelsRef.current = voiceChannels;
@@ -1309,7 +1316,7 @@ export default function App() {
         const restoredWatchPeerId = pendingPetWatchPeerRef.current;
         if (isTauriDesktop() && restoredWatchPeerId) {
           pendingPetWatchPeerRef.current = null;
-          window.setTimeout(() => window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: restoredWatchPeerId } })), 250);
+          setPetWatchPeerId(restoredWatchPeerId);
         }
         const restoredPartyId = pendingPetPartyIdRef.current;
         if (isTauriDesktop() && restoredPartyId) {
@@ -1328,7 +1335,7 @@ export default function App() {
 
       case 'peer-updated': {
         if (isTauriDesktop() && msg.peer.id !== myPeerIdRef.current && msg.peer.isSharing) {
-          void emitTo('pet', 'telinha-pet-alert').catch(() => {});
+          void emitTo('pet', 'telinha-pet-alert', { type: 'activity' }).catch(() => {});
         }
         const next = { ...msg.peer, avatarUrl: peerAvatarSrc(msg.peer.avatarUrl) };
         const stayingOut = stayOutPartyIdRef.current;
@@ -1455,7 +1462,7 @@ export default function App() {
             });
           }
         }
-        playSound('stream-started');
+        if (!isTauriDesktop() || !loadPetSettings().visible) playSound('stream-started');
         break;
       }
 
@@ -1583,15 +1590,21 @@ export default function App() {
           peerId: myPeerIdRef.current,
           nickname: nickRef.current,
         });
-        if (!chatOpenRef.current && !petChatFocusedRef.current && !isMine) {
+        const mainChatVisible = !isTauriDesktop()
+          ? chatOpenRef.current
+          : (chatOpenRef.current && document.hasFocus());
+        if (!mainChatVisible && !petChatFocusedRef.current && !isMine) {
           setChatUnread((count) => count + 1);
         }
-        if (isTauriDesktop() && !isMine && !(petChatOpenRef.current && petChatFocusedRef.current)) {
-          void emitTo('pet', 'telinha-pet-alert').catch(() => {});
+        if (isTauriDesktop() && !isMine) {
+          void emitTo('pet', 'telinha-pet-alert', {
+            type: 'message',
+            showAlert: !(petChatOpenRef.current && petChatFocusedRef.current),
+          }).catch(() => {});
         }
         // O som da mensagem de OUTREM toca mesmo com o chat aberto e em foco
         // (decisão do Cleber): em volume baixo. A própria nunca toca.
-        if (!isMine) {
+        if (!isMine && (!isTauriDesktop() || !loadPetSettings().visible)) {
           playSound('message');
         }
         break;
@@ -2738,12 +2751,7 @@ export default function App() {
       handleJoinVoiceChannel(destination);
       return;
     }
-    const away = voiceChannelsRef.current.find((channel) => channel.kind === 'away');
-    if (away) {
-      handleJoinVoiceChannel(away.id);
-      return;
-    }
-    if (!isMockMode()) signalRef.current?.send({ type: 'voice-away' });
+    // O chat da sala continua acessível; não existe mais o assento de voz “Ausente”.
   };
   stayOutHookRef.current = (partyId) => {
     // O aviso da sessão chega antes da troca de canal: este ainda é o lugar de onde a pessoa saiu.
@@ -2829,9 +2837,7 @@ export default function App() {
 
   const handleSendChat = useCallback(
     (payload: ChatOutgoing, channelId?: string | null) => {
-      const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
-      const target = (typeof channelId === 'string' && channelId) || me?.voiceChannelId || null;
-      if (!target) return;
+      const target = (typeof channelId === 'string' && channelId) || 'room';
       const signalPayload = buildChatSignalPayload(payload, myClientIdRef.current, target);
       if (!signalPayload) return;
 
@@ -2955,23 +2961,22 @@ export default function App() {
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
-    const channelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
-    const channel = voiceChannels.find((item) => item.id === channelId);
     const snapshot = {
       messages: chatMessages,
       peers,
       myPeerId,
       myClientId,
       nickname: nickRef.current,
-      channelId,
-      channelLabel: channel?.name ?? null,
+      channelId: 'room',
+      chatLocked: screen !== 'room',
+      channelLabel: null,
       roomCode,
       unread: chatUnread,
-      channels: voiceChannels,
+      channels: [],
     };
     void emitTo('pet', 'telinha-pet-chat-state', { unread: chatUnread }).catch(() => {});
     void emitTo('pet-tool-chat', 'telinha-pet-chat-sync', snapshot).catch(() => {});
-  }, [chatMessages, chatUnread, peers, myPeerId, myClientId, roomCode, voiceChannels]);
+  }, [chatMessages, chatUnread, peers, myPeerId, myClientId, roomCode, screen]);
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
@@ -2981,13 +2986,11 @@ export default function App() {
       listen<{ tool: string }>('telinha-pet-tool-ready', ({ payload }) => {
         if (payload.tool !== 'chat') return;
         petChatOpenRef.current = true;
-        const channelId = peersRef.current.find((peer) => peer.id === myPeerIdRef.current)?.voiceChannelId ?? null;
-        const channel = voiceChannelsRef.current.find((item) => item.id === channelId);
         void emitTo('pet-tool-chat', 'telinha-pet-chat-sync', {
           messages: chatMessagesRef.current, peers: peersRef.current, myPeerId: myPeerIdRef.current,
-          myClientId: myClientIdRef.current, nickname: nickRef.current, channelId,
-          channelLabel: channel?.name ?? null, roomCode: roomCodeRef.current,
-          unread: chatUnreadRef.current, channels: voiceChannelsRef.current,
+          myClientId: myClientIdRef.current, nickname: nickRef.current, channelId: 'room',
+          channelLabel: null, chatLocked: screenRef.current !== 'room', roomCode: roomCodeRef.current,
+          unread: chatUnreadRef.current, channels: [],
         }).catch(() => {});
       }),
       listen<{ focused: boolean }>('telinha-pet-chat-focus', ({ payload }) => {
@@ -3022,8 +3025,7 @@ export default function App() {
   }, []);
 
   const resetRoom = () => {
-    petIdleAwayRef.current = false;
-    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-activity', { sharing: false, watchParty: false, away: false }).catch(() => {});
+    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-activity', { sharing: false, watchParty: false }).catch(() => {});
     setScreen('home');
     setRoomCode('');
     setRoomPrivate(false);
@@ -3207,18 +3209,18 @@ export default function App() {
           status: isLive ? 'live' : partyByPeer.has(peer.id) || partyHosts.has(peer.id) ? 'party' : 'idle',
           partyId: partyByPeer.get(peer.id),
           isSelf: peer.id === myPeerId,
+          voiceChannelId: peer.voiceChannelId ?? null,
+          voiceChannelKind: voiceChannels.find((channel) => channel.id === peer.voiceChannelId)?.kind,
         };
       }) : [],
     }).catch(() => {});
-  }, [screen, peers, partySnapshot.parties, discordEntry, isSharing, myPeerId]);
+  }, [screen, peers, partySnapshot.parties, discordEntry, isSharing, myPeerId, voiceChannels]);
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
-    const awayChannel = voiceChannels.find((channel) => channel.kind === 'away');
     void emitTo('pet', 'telinha-pet-activity', {
       sharing: isSharing,
       watchParty: partySnapshot.joined,
-      away: myVoiceChannelId === awayChannel?.id || petIdleAwayRef.current,
     }).catch(() => {});
   }, [isSharing, partySnapshot.joined, peers, myVoiceChannelId, voiceChannels]);
 
@@ -3227,6 +3229,7 @@ export default function App() {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void listen('telinha-pet-ready', () => {
+      void emitTo('pet', 'telinha-theme-changed', { id: readStoredTheme(), animate: false }).catch(() => {});
       const active = screenRef.current === 'room';
       const selfId = myPeerIdRef.current;
       const partyHosts = new Set(partySnapshotRef.current.parties.map((party) => party.hostId));
@@ -3240,6 +3243,8 @@ export default function App() {
         status: 'live' | 'party' | 'idle';
         partyId?: string;
         isSelf: boolean;
+        voiceChannelId?: string | null;
+        voiceChannelKind?: string;
       }> = active ? peersRef.current.map((peer) => {
         const isSelf = peer.id === selfId;
         const isLive = isSelf ? isSharingRef.current : Boolean(peer.isSharing);
@@ -3249,6 +3254,8 @@ export default function App() {
           status: isLive ? 'live' : partyByPeer.has(peer.id) || partyHosts.has(peer.id) ? 'party' : 'idle',
           partyId: partyByPeer.get(peer.id),
           isSelf,
+          voiceChannelId: peer.voiceChannelId ?? null,
+          voiceChannelKind: voiceChannelsRef.current.find((channel) => channel.id === peer.voiceChannelId)?.kind,
         };
       }) : [];
       if (active && selfId && !participants.some((participant) => participant.isSelf)) {
@@ -3258,6 +3265,7 @@ export default function App() {
           status: isSharingRef.current ? 'live' : partyByPeer.has(selfId) || partyHosts.has(selfId) ? 'party' : 'idle',
           partyId: partyByPeer.get(selfId),
           isSelf: true,
+          voiceChannelId: null,
         });
       }
       void emitTo('pet', 'telinha-pet-room-state', {
@@ -3367,64 +3375,8 @@ export default function App() {
       rtc.setAudiblePeers(null);
       return;
     }
-    const me = peers.find((peer) => peer.id === myPeerId);
-    const channelId = me?.voiceChannelId ?? null;
-    const ids = channelId
-      ? peers.filter((peer) => (peer.voiceChannelId ?? null) === channelId).map((peer) => peer.id)
-      : [];
-    rtc.setAudiblePeers(ids);
+    rtc.setAudiblePeers(peers.map((peer) => peer.id));
   }, [screen, peers, myPeerId]);
-
-  useEffect(() => {
-    if (screen !== 'room') return;
-    let lastActivity = Date.now();
-    const mark = () => {
-      lastActivity = Date.now();
-      if (petIdleAwayRef.current) {
-        petIdleAwayRef.current = false;
-        void emitTo('pet', 'telinha-pet-activity', { sharing: isSharingRef.current, watchParty: partySnapshotRef.current.joined, away: false }).catch(() => {});
-      }
-    };
-    window.addEventListener('pointerdown', mark, { passive: true });
-    window.addEventListener('keydown', mark);
-    window.addEventListener('mousemove', mark, { passive: true });
-    const timer = window.setInterval(() => {
-      void (async () => {
-        const me = peersRef.current.find((peer) => peer.id === myPeerIdRef.current);
-        // Quem assiste, transmite, fala ou está numa sessão está presente, mesmo sem mexer no mouse.
-        const busy = streamsRef.current.length > 0
-          || isSharingRef.current
-          || me?.speaking === true
-          || partyJoinedRef.current;
-        // App desktop: tempo parado do Windows inteiro (usar outro programa conta como presença).
-        let systemIdleMs: number | null = null;
-        if (isTauriDesktop()) {
-          try {
-            const { invoke } = await import('@tauri-apps/api/core');
-            systemIdleMs = await invoke<number | null>('system_idle_ms');
-          } catch {
-            systemIdleMs = null;
-          }
-        }
-        if (!shouldGoAway({ windowIdleMs: Date.now() - lastActivity, systemIdleMs, busy })) return;
-        const away = voiceChannelsRef.current.find((channel) => channel.kind === 'away');
-        if (away && me?.voiceChannelId === away.id) {
-          lastActivity = Date.now();
-          return;
-        }
-        signalRef.current?.send({ type: 'voice-away' });
-        petIdleAwayRef.current = true;
-        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-activity', { sharing: isSharingRef.current, watchParty: partySnapshotRef.current.joined, away: true }).catch(() => {});
-        lastActivity = Date.now();
-      })();
-    }, 15_000);
-    return () => {
-      window.removeEventListener('pointerdown', mark);
-      window.removeEventListener('keydown', mark);
-      window.removeEventListener('mousemove', mark);
-      window.clearInterval(timer);
-    };
-  }, [screen]);
 
   // ── Mock mode: ?mock na URL ──
   useEffect(() => {
@@ -3688,6 +3640,7 @@ export default function App() {
     void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party' | 'show-participants' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing' | 'create-room' | 'leave-room' | 'open-join-room' | 'chat'; peerId?: string; partyId?: string }>('telinha-pet-action', ({ payload }) => {
       if (payload.action === 'chat') {
         setChatUnread(0);
+        void emitTo('pet', 'telinha-pet-chat-state', { unread: 0 }).catch(() => {});
         void invoke('open_pet_tool_window', { tool: 'chat' });
         return;
       }
@@ -3720,7 +3673,7 @@ export default function App() {
         setPetJoinRoomPassword('');
         setPetJoinRoomError(null);
         setError(null);
-        void revealPetMainAfterPaint(true);
+        void revealPetMainAfterPaint(false, 'join-room');
         return;
       }
       if (payload.action === 'settings') {
@@ -3789,9 +3742,9 @@ export default function App() {
       if (payload.action === 'watch' && payload.peerId) {
         resetMainOverlays();
         markPetLockedAction('watch');
+        setPetWatchPeerId(payload.peerId);
         pendingPetWatchPeerRef.current = payload.peerId;
         try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, payload.peerId); } catch { /* sessionStorage pode estar indisponível */ }
-        window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: payload.peerId } }));
         void revealPetMainAfterPaint(false);
         return;
       }
@@ -4427,8 +4380,8 @@ export default function App() {
         className="fixed inset-0 z-[115]"
       >
         {isTauriDesktop() && petLockedAction === 'join-room' && (
-        <div className="fixed inset-0 z-[115] flex items-center justify-center bg-background p-4 text-on-surface">
-          <section role="dialog" aria-modal="true" aria-labelledby="pet-join-room-title" className="w-full max-w-lg rounded-2xl border border-line bg-surface shadow-modal">
+        <div className="fixed inset-0 z-[115] h-full w-full text-on-surface">
+          <section role="dialog" aria-modal="true" aria-labelledby="pet-join-room-title" className="flex h-full w-full flex-col bg-surface-container-low text-on-surface">
             <AppTitlebar
               onClose={() => clearPetLockedAction(true)}
               className="h-12 border-b border-line px-4"
@@ -4438,7 +4391,7 @@ export default function App() {
                 <h2 id="pet-join-room-title" className="truncate text-title font-semibold">Entrar em uma sala</h2>
               </div>
             </AppTitlebar>
-            <form className="space-y-4 p-6" onSubmit={(event) => void handlePetJoinRoom(event)}>
+            <form className="flex-1 flex flex-col justify-between p-6" onSubmit={(event) => void handlePetJoinRoom(event)}>
               <label className="block space-y-2 text-sm font-medium">
                 <span>Código ou link da sala</span>
                 <input
@@ -4546,10 +4499,7 @@ export default function App() {
           roomOwner={roomOwner}
           onKickFromRoom={handleKickFromRoom}
           onKickFromParty={handleKickFromParty}
-          voiceChannels={isTauriDesktop() || discordEntry ? [] : voiceChannels}
-          onCreateVoiceChannel={handleCreateVoiceChannel}
-          onJoinVoiceChannel={handleJoinVoiceChannel}
-          onRenameVoiceChannel={handleRenameVoiceChannel}
+          voiceChannels={[]}
           chatMessages={chatMessages}
           myClientId={myClientId}
           onSendChat={handleSendChat}
@@ -4608,6 +4558,7 @@ export default function App() {
             if (petLockedAction) void revealPetMainAfterPaint(true);
           }}
           petLockedAction={petLockedAction}
+          petWatchPeerId={petWatchPeerId}
           onPetLockedActionClose={() => clearPetLockedAction(true)}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
           latencyMs={signalLatency}
@@ -4727,8 +4678,8 @@ export default function App() {
         className="fixed inset-0 z-[110]"
       >
       {showPetParticipants && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <section role="dialog" aria-modal="true" aria-labelledby="pet-participants-title" className="flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#17171b] text-white shadow-modal">
+        <div className="fixed inset-0 z-[110] h-full w-full">
+          <section role="dialog" aria-modal="true" aria-labelledby="pet-participants-title" className="flex h-full w-full flex-col overflow-hidden bg-[#17171b] text-white">
             <header className="flex items-center justify-between border-b border-white/10 px-5 py-4">
               <h2 id="pet-participants-title" className="text-lg font-semibold">Pessoas na sala</h2>
               <button type="button" aria-label="Fechar participantes" onClick={() => clearPetLockedAction(true)} className="rounded-lg p-2 text-white/65 hover:bg-white/10 hover:text-white">×</button>

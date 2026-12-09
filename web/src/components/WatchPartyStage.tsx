@@ -143,6 +143,11 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   }, [canInvite]);
   const [view, setView] = useState<View>(() => viewForEntry(entry.mode));
   const seenEntry = useRef(entry.seq);
+  useEffect(() => {
+    if (joined && party && entry.mode === 'session' && view.name !== 'session') {
+      setView({ name: 'session' });
+    }
+  }, [joined, party, entry.mode, view.name]);
   // Último passo de todos os fluxos: confirmar nome, capa e canal antes de abrir a sessão.
   const [pendingStart, setPendingStart] = useState<PendingSessionStart | null>(null);
   /** Sessões que já existiam ao confirmar. A lista só abre quando a nova entra de fato. */
@@ -181,10 +186,12 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
   const playerOpen = Boolean(
     joined && party && !queueBrowseOpen && view.name !== 'list' && view.name !== 'new',
   );
+  const onPlayerOpenChangeRef = useRef(onPlayerOpenChange);
+  onPlayerOpenChangeRef.current = onPlayerOpenChange;
   useLayoutEffect(() => {
-    onPlayerOpenChange?.(playerOpen);
-  }, [onPlayerOpenChange, playerOpen]);
-  useLayoutEffect(() => () => onPlayerOpenChange?.(false), [onPlayerOpenChange]);
+    onPlayerOpenChangeRef.current?.(playerOpen);
+  }, [playerOpen]);
+  useLayoutEffect(() => () => onPlayerOpenChangeRef.current?.(false), []);
   const [resumeCatalog, setResumeCatalog] = useState(false);
   const [librarySheet, setLibrarySheet] = useState<'episodes' | 'sources' | null>(null);
   // O pedido vem de fora (cartão, + da barra, convite). Um token antigo não pode
@@ -356,7 +363,9 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
         adminPeers.push({ id: admin.peerId, nickname: 'Fora da sala' });
       }
     }
-    const inviteButton = (
+    const inviteButton = isTauriDesktop() ? (
+      <AppWindowControls tone="overlay" onClose={closeFlow} />
+    ) : (
       <>
         {staff && (
           <Button variant="secondary" size="sm" icon="security" onClick={() => setAdminsOpen(true)}>
@@ -373,7 +382,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
             Convidar
           </Button>
         )}
-        {(isTauriDesktop() || Boolean(onCloseFlow)) && (
+        {Boolean(onCloseFlow) && (
           <AppWindowControls tone="overlay" onClose={closeFlow} />
         )}
       </>
@@ -713,6 +722,20 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
         )}
         </AnimatePresence>
       </div>
+    );
+  }
+
+  if (view.name === 'session' && !joined) {
+    return present(
+      <Panel>
+        <Card>
+          <p className="text-body font-semibold text-on-surface">Entrando na sessão…</p>
+          <div className="mt-4 flex justify-center">
+            <Button variant="ghost" onClick={closeFlow}>Cancelar</Button>
+          </div>
+        </Card>
+      </Panel>,
+      true,
     );
   }
 

@@ -42,7 +42,7 @@ test('histórico do chat não toca som', () => {
   );
 });
 
-test('contexto suspenso toca o som depois de liberar', async () => {
+test('contexto suspenso é retomado e agenda o som', async () => {
   const started: string[] = [];
   const fake = {
     state: 'suspended' as AudioContextState,
@@ -73,7 +73,7 @@ test('contexto suspenso toca o som depois de liberar', async () => {
     window: { AudioContext: function AudioContext() { return fake; } },
   });
   playSound('peer-joined');
-  assert.deepEqual(started, []);
+  assert.deepEqual(started, ['start', 'start']);
   await Promise.resolve();
   assert.deepEqual(started, ['start', 'start']);
   if (previous === undefined) {
