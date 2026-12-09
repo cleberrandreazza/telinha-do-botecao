@@ -3,15 +3,27 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { currentMonitor, getCurrentWindow, PhysicalPosition } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion, type Variants } from 'motion/react';
-import { Activity, AppWindow, ArrowDownToLine, Check, Clapperboard, Link2, LogIn, LogOut, MonitorUp, PictureInPicture2, Plus, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
+import { Activity, AppWindow, ArrowDownToLine, Check, Clapperboard, Link2, LogIn, LogOut, MonitorUp, PictureInPicture2, Plus, MessageSquare, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
 import { readDiscordSessionToken } from '../lib/discordAccount';
 import { loadPetSettings, type PetSettings } from '../lib/petSettings';
 import { applyStoredTheme, applyTheme, THEME_KEY, type ThemeId } from '../lib/theme';
-import activePetSprite from '../assets/pet/active.png';
-import hoverPetSprite from '../assets/pet/hover.png';
-import idlePetSprite from '../assets/pet/idle.png';
-
-type PetMood = 'sleep' | 'idle' | 'alert' | 'active';
+type PetMood = 'sleep' | 'idle' | 'alert' | 'active' | 'away' | 'sad';
+const petSprites = import.meta.glob('../assets/pet/*.png', { eager: true, import: 'default' }) as Record<string, string>;
+const slotPetSprites = import.meta.glob('../assets/pet/{slot2,slot3,slot4}/*.png', { eager: true, import: 'default' }) as Record<string, string>;
+const slotPetPreviews = {
+  slot2: slotPetSprites['../assets/pet/slot2/idle.png'],
+  slot3: slotPetSprites['../assets/pet/slot3/idle.png'],
+  slot4: slotPetSprites['../assets/pet/slot4/idle.png'],
+};
+const idlePetSprite = petSprites['../assets/pet/idle.png'];
+const petMoodSprites: Record<PetMood, string> = {
+  alert: petSprites['../assets/pet/hover.png'] ?? idlePetSprite,
+  active: petSprites['../assets/pet/active.png'] ?? idlePetSprite,
+  sleep: petSprites['../assets/pet/sleep.png'] ?? idlePetSprite,
+  away: petSprites['../assets/pet/away.png'] ?? idlePetSprite,
+  sad: petSprites['../assets/pet/sad.png'] ?? idlePetSprite,
+  idle: idlePetSprite,
+};
 type PetAction = 'share' | 'party' | 'settings' | 'invite';
 type PetLiveAction = 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing';
 type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string; isSelf?: boolean };
@@ -139,56 +151,46 @@ function PetSprite({
   bouncing,
   skin,
   customSprite,
+  facing,
 }: {
   mood: PetMood;
   onError: () => void;
   bouncing: boolean;
   skin: PetSettings['skin'];
   customSprite?: string | null;
+  facing: 'left' | 'right';
 }) {
   const [failedAsset, setFailedAsset] = useState<string | null>(null);
-  const source =
-    mood === 'sleep'
-      ? idlePetSprite
-      : mood === 'active'
-        ? activePetSprite
-        : mood === 'alert'
-          ? hoverPetSprite
-          : idlePetSprite;
+  const source = skin === 'retro' ? petMoodSprites[mood] ?? idlePetSprite : null;
+  const spriteMotion = { y: bouncing ? [0, -3, 0] : 0, scaleX: facing === 'left' ? -1 : 1 };
 
-  if (customSprite) {
+  if (skin === 'custom' && customSprite) {
     return (
       <motion.img
         src={customSprite}
         alt="Pet personalizado"
         draggable={false}
-        animate={bouncing ? { y: [0, -3, 0] } : { y: 0 }}
+        animate={spriteMotion}
         transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }}
         className="h-[72px] w-[72px] select-none object-contain"
       />
     );
   }
 
-  if (skin === 'minimal') {
-    return (
-      <motion.svg
-        viewBox="0 0 96 96"
-        role="img"
-        aria-label="Pet da Telinha"
-        animate={bouncing ? { y: [0, -3, 0] } : { y: 0 }}
-        transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }}
-        className="h-[72px] w-[72px] overflow-visible"
-      >
-        <rect x="9" y="17" width="78" height="62" rx="18" fill="#252733" stroke="#a4a6b2" strokeWidth="4" />
-        <rect x="17" y="25" width="62" height="46" rx="12" fill="#ffe6b1" />
-        <circle cx="37" cy="45" r="3" fill="#41302c" />
-        <circle cx="59" cy="45" r="3" fill="#41302c" />
-        <path d="M40 56q8 7 16 0" fill="none" stroke="#41302c" strokeWidth="3" strokeLinecap="round" />
-      </motion.svg>
-    );
+  if (skin === 'custom') {
+    return <span aria-label="Adicione uma imagem para o seu Pet" className="grid h-[72px] w-[72px] place-items-center rounded-full border-2 border-dashed border-outline-variant/70 text-2xl text-on-surface-variant">＋</span>;
   }
 
-  if (failedAsset !== source) {
+  if (skin === 'slot2' || skin === 'slot3' || skin === 'slot4') {
+    const slotSprite = slotPetPreviews[skin];
+    return slotSprite
+      ? <motion.img src={slotSprite} alt="Pet da Telinha" draggable={false} animate={spriteMotion} transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }} className="h-[72px] w-[72px] select-none object-contain [image-rendering:pixelated]" />
+      : <span aria-label="Prévia do Pet em breve" className="h-[72px] w-[72px] rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50" />;
+  }
+
+  if (skin === 'none') return null;
+
+  if (source && failedAsset !== source) {
     return (
       <motion.img
         src={source}
@@ -198,7 +200,7 @@ function PetSprite({
           setFailedAsset(source);
           onError();
         }}
-        animate={bouncing ? { y: [0, -3, 0] } : { y: 0 }}
+        animate={spriteMotion}
         transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }}
         style={{ width: 72, height: 72 }}
         className="select-none object-contain [image-rendering:pixelated]"
@@ -206,44 +208,13 @@ function PetSprite({
     );
   }
 
-  return (
-    <svg
-      viewBox="0 0 96 96"
-      role="img"
-      aria-label="Pet da Telinha"
-      className="h-[88px] w-[88px] overflow-visible [image-rendering:pixelated]"
-    >
-      <g shapeRendering="crispEdges">
-        <path d="M37 20 27 7M59 20 69 7" stroke="#24212d" strokeWidth="5" strokeLinecap="square" />
-        <rect x="12" y="21" width="72" height="58" rx="10" fill="#211f2a" />
-        <rect x="17" y="25" width="62" height="48" rx="7" fill="#47444f" />
-        <rect x="23" y="30" width="50" height="37" rx="5" fill="#ffc478" />
-        <rect x="27" y="34" width="42" height="29" rx="4" fill="#ffe4aa" />
-        {mood === 'sleep' ? (
-          <>
-            <path d="M34 46h7m14 0h7" stroke="#533329" strokeWidth="3" />
-            <path d="M42 56h9" stroke="#533329" strokeWidth="2" />
-            <text x="74" y="22" fill="#d7d4ec" fontSize="12" fontWeight="bold">
-              Z
-            </text>
-          </>
-        ) : (
-          <>
-            <rect x="34" y="42" width="5" height="8" rx="2" fill="#452d28" />
-            <rect x="57" y="42" width="5" height="8" rx="2" fill="#452d28" />
-            <path d="M42 55q7 7 14 0" fill="none" stroke="#59342c" strokeWidth="2.5" />
-            <rect x="27" y="52" width="7" height="4" rx="2" fill="#ed9277" opacity=".7" />
-            <rect x="62" y="52" width="7" height="4" rx="2" fill="#ed9277" opacity=".7" />
-          </>
-        )}
-        <path d="M31 78v8h8v-8m19 0v8h8v-8" fill="#272530" />
-      </g>
-    </svg>
-  );
+  return <span aria-label="Prévia do Pet indisponível" className="h-[72px] w-[72px] rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50" />;
 }
 
 export default function PetOverlay() {
   const [alert, setAlert] = useState(false);
+  const [sad, setSad] = useState(false);
+  const [away, setAway] = useState(false);
   const [busyAction, setBusyAction] = useState<PetAction | null>(null);
   const [spriteFailed, setSpriteFailed] = useState(false);
   const [discordAuthenticated, setDiscordAuthenticated] = useState(() => Boolean(readDiscordSessionToken()));
@@ -253,6 +224,7 @@ export default function PetOverlay() {
   const [participants, setParticipants] = useState<PetPerson[]>([]);
   const [activePopover, setActivePopover] = useState<ActivePopover>(null);
   const [sharing, setSharing] = useState(false);
+  const [chatUnread, setChatUnread] = useState(0);
   const [inWatchParty, setInWatchParty] = useState(false);
   const [confirmedAction, setConfirmedAction] = useState<PetAction | null>(null);
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -266,11 +238,24 @@ export default function PetOverlay() {
   }, []);
   const [petSettings, setPetSettings] = useState<PetSettings>(() => loadPetSettings());
   const [hovered, setHovered] = useState(false);
+  const [facing, setFacing] = useState<'left' | 'right'>('right');
   const pointer = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
   const window = getCurrentWindow();
 
   useEffect(() => {
     applyStoredTheme();
+  }, []);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen('telinha-pet-sad', () => {
+      setSad(true);
+      if (timer) globalThis.clearTimeout(timer);
+      timer = globalThis.setTimeout(() => setSad(false), 6000);
+    }).then((stop) => { if (cancelled) stop(); else unlisten = stop; }).catch(() => {});
+    return () => { cancelled = true; unlisten?.(); if (timer) globalThis.clearTimeout(timer); };
   }, []);
 
   useEffect(() => {
@@ -426,10 +411,13 @@ export default function PetOverlay() {
           setParticipants(event.payload.participants ?? []);
         }
       ),
-      listen<{ sharing: boolean; watchParty: boolean; viewerCount?: number }>('telinha-pet-activity', (event) => {
+      listen<{ sharing: boolean; watchParty: boolean; away?: boolean; viewerCount?: number; chatUnread?: number }>('telinha-pet-activity', (event) => {
         setSharing(event.payload.sharing);
         setInWatchParty(event.payload.watchParty);
+        setAway(event.payload.away === true);
+        if (typeof event.payload.chatUnread === 'number') setChatUnread(event.payload.chatUnread);
       }),
+      listen<{ unread: number }>('telinha-pet-chat-state', ({ payload }) => setChatUnread(payload.unread)),
     ])
       .then((listeners) => {
         if (cancelled) listeners.forEach((stop) => stop());
@@ -468,12 +456,12 @@ export default function PetOverlay() {
     }
   }, [window]);
 
-  const startDrag = async (event: PointerEvent<HTMLButtonElement>) => {
+  const startDrag = async (event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
     pointer.current = { x: event.clientX, y: event.clientY, dragging: false };
   };
 
-  const movePet = async (event: PointerEvent<HTMLButtonElement>) => {
+  const movePet = async (event: PointerEvent<HTMLElement>) => {
     const start = pointer.current;
     if (!start || start.dragging) return;
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) return;
@@ -525,7 +513,8 @@ export default function PetOverlay() {
     }
   };
 
-  const isDockVisible = hovered || activePopover !== null;
+  const noPet = petSettings.skin === 'none';
+  const isDockVisible = noPet || hovered || activePopover !== null;
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelDockClose = () => {
     if (closeTimer.current) globalThis.clearTimeout(closeTimer.current);
@@ -589,6 +578,19 @@ export default function PetOverlay() {
             handleEnter();
           }}
           onMouseLeave={scheduleDockClose}
+          onMouseMove={(event) => {
+            const button = event.currentTarget.querySelector('button[aria-label="Pet da Telinha"]');
+            if (!button) return;
+            const centerX = button.getBoundingClientRect().left + button.getBoundingClientRect().width / 2;
+            setFacing(event.clientX < centerX ? 'left' : 'right');
+          }}
+          onPointerDown={noPet ? (event) => {
+            if (event.button !== 0 || (event.target instanceof Element && event.target.closest('button'))) return;
+            void startDrag(event);
+          } : undefined}
+          onPointerMove={noPet ? (event) => void movePet(event) : undefined}
+          onPointerUp={noPet ? finishDrag : undefined}
+          onPointerCancel={noPet ? () => { pointer.current = null; } : undefined}
           className={`pointer-events-auto absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5 px-3 ${isDockVisible ? 'bg-black/[0.01]' : ''}`}
         >
           {/* Popover lives inside the hover container so moving the cursor to it never closes it. */}
@@ -775,7 +777,7 @@ export default function PetOverlay() {
             </AnimatePresence>
           </div>
 
-          <button
+          {!noPet && <button
             type="button"
             aria-label="Pet da Telinha"
             onPointerDown={(event) => {
@@ -791,23 +793,25 @@ export default function PetOverlay() {
           >
             <PetSprite
               customSprite={petSettings.customSprite}
+              facing={facing}
               skin={petSettings.skin}
               bouncing={alert || hovered}
               mood={
                 alert || hovered
                   ? 'alert'
-                  : participants.some((participant) => participant.status === 'live')
+                  : sad
+                    ? 'sad'
+                    : participants.some((participant) => participant.status === 'live')
                     ? 'active'
-                    : discordCallActive || roomActive
-                      ? 'idle'
-                      : 'sleep'
+                    : away
+                      ? 'away'
+                      : discordCallActive || roomActive
+                        ? 'idle'
+                        : 'sleep'
               }
               onError={() => setSpriteFailed(true)}
             />
-            {alert && (
-              <span className="absolute right-1 top-1 h-3 w-3 rounded-full bg-red-500 ring-2 ring-[#1c1a22]" />
-            )}
-          </button>
+          </button>}
 
           <motion.nav
             aria-label="Acesso rápido"
@@ -815,7 +819,7 @@ export default function PetOverlay() {
             animate={isDockVisible ? 'expanded' : 'collapsed'}
             variants={dockVariants}
             style={{ transformOrigin: 'center' }}
-            className={`relative z-20 h-10 w-[220px] rounded-full border border-line bg-surface-container text-on-surface shadow-[0_2px_10px_rgba(0,0,0,.4)] ${!isDockVisible ? 'pointer-events-none' : ''}`}
+            className={`relative z-20 h-10 w-[252px] rounded-full border border-line bg-surface-container text-on-surface shadow-[0_2px_10px_rgba(0,0,0,.4)] ${!isDockVisible ? 'pointer-events-none' : ''}`}
           >
             <motion.div
               initial="collapsed"
@@ -907,6 +911,16 @@ export default function PetOverlay() {
                     {participants.length}
                   </span>
                 )}
+              </motion.button>
+              <motion.button
+                variants={dockItemVariants}
+                aria-label="Chat"
+                onMouseEnter={() => { handleEnter(); setActivePopover(null); }}
+                onClick={(event) => { closePopovers(); event.currentTarget.blur(); void emitTo('main', 'telinha-pet-action', { action: 'chat' }); }}
+                className="relative grid h-7 w-7 shrink-0 place-items-center rounded-full text-on-surface transition-colors duration-150 hover:bg-surface-container-highest"
+              >
+                <MessageSquare size={15} />
+                {chatUnread > 0 && <span className="absolute -right-0.5 -top-0.5 z-10 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-primary-container px-1 text-[8px] font-bold text-on-primary">{chatUnread > 99 ? '99+' : chatUnread}</span>}
               </motion.button>
               <motion.span
                 variants={dockItemVariants}

@@ -1,4 +1,4 @@
-export type PetSkin = 'retro' | 'minimal';
+export type PetSkin = 'none' | 'retro' | 'slot2' | 'slot3' | 'slot4' | 'custom';
 export type PetBehavior = 'free' | 'discord' | 'desktop';
 
 export interface PetSettings {
@@ -6,6 +6,7 @@ export interface PetSettings {
   skin: PetSkin;
   behavior: PetBehavior;
   customSprite?: string | null;
+  targetWindowTitle?: string | null;
 }
 
 const KEY = 'telinha-pet-settings';
@@ -14,6 +15,7 @@ export const DEFAULT_PET_SETTINGS: PetSettings = {
   skin: 'retro',
   behavior: 'free',
   customSprite: null,
+  targetWindowTitle: null,
 };
 
 export function loadPetSettings(defaultBehavior: PetBehavior = DEFAULT_PET_SETTINGS.behavior): PetSettings {
@@ -23,9 +25,14 @@ export function loadPetSettings(defaultBehavior: PetBehavior = DEFAULT_PET_SETTI
     const value = JSON.parse(raw) as Partial<PetSettings>;
     return {
       visible: value.visible !== false,
-      skin: value.skin === 'minimal' ? 'minimal' : 'retro',
+      skin: value.skin === 'custom' || (value.skin === 'retro' && typeof value.customSprite === 'string')
+        ? 'custom'
+        : value.skin === 'none' || value.skin === 'slot2' || value.skin === 'slot3' || value.skin === 'slot4'
+          ? value.skin
+          : 'retro',
       behavior: value.behavior === 'discord' || value.behavior === 'desktop' ? value.behavior : 'free',
       customSprite: typeof value.customSprite === 'string' ? value.customSprite : null,
+      targetWindowTitle: typeof value.targetWindowTitle === 'string' ? value.targetWindowTitle : null,
     };
   } catch { return { ...DEFAULT_PET_SETTINGS, behavior: defaultBehavior }; }
 }

@@ -51,6 +51,7 @@ export default defineConfig({
         main: resolve(dirname(fileURLToPath(import.meta.url)), 'index.html'),
         petToolPreview: resolve(dirname(fileURLToPath(import.meta.url)), 'pet-tool-preview.html'),
         petToolDiagnostics: resolve(dirname(fileURLToPath(import.meta.url)), 'pet-tool-diagnostics.html'),
+        petToolChat: resolve(dirname(fileURLToPath(import.meta.url)), 'pet-tool-chat.html'),
       },
     },
   },

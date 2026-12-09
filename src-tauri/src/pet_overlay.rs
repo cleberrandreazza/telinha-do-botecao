@@ -4,9 +4,13 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 const PET_LABEL: &str = "pet";
 static PET_BEHAVIOR: OnceLock<Mutex<String>> = OnceLock::new();
 static PET_ENABLED: OnceLock<Mutex<bool>> = OnceLock::new();
+static PET_SKIN: OnceLock<Mutex<String>> = OnceLock::new();
+static PET_TARGET_WINDOW: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 fn behavior_slot() -> &'static Mutex<String> { PET_BEHAVIOR.get_or_init(|| Mutex::new("free".into())) }
 fn enabled_slot() -> &'static Mutex<bool> { PET_ENABLED.get_or_init(|| Mutex::new(true)) }
+fn skin_slot() -> &'static Mutex<String> { PET_SKIN.get_or_init(|| Mutex::new("retro".into())) }
+fn target_window_slot() -> &'static Mutex<Option<String>> { PET_TARGET_WINDOW.get_or_init(|| Mutex::new(None)) }
 
 pub fn init(app: &tauri::App) -> tauri::Result<()> {
     if app.get_webview_window(PET_LABEL).is_some() {
@@ -60,6 +64,8 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         if let Some(settings) = saved {
             *behavior_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.behavior.clone();
             *enabled_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.visible;
+            *skin_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.skin.clone();
+            *target_window_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.target_window_title.clone();
             let _ = pet.set_always_on_top(settings.behavior != "desktop");
             if !settings.visible { let _ = pet.hide(); }
         }
@@ -74,11 +80,13 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         loop {
             let behavior = behavior_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
             let enabled = *enabled_slot().lock().unwrap_or_else(|e| e.into_inner());
+            let skin = skin_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !enabled {
                 let _ = pet.hide();
                 was_hidden_for_anchor = true;
             } else if behavior == "discord" {
-                match discord_window_rect() {
+                let target_window_title = target_window_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match discord_window_rect(target_window_title.as_deref()) {
                     Some((_left, top, right, _bottom, minimized)) if !minimized => {
                         let target = (right.saturating_sub(170), top.saturating_add(10));
                         if last_anchor != Some(target) {
@@ -108,7 +116,9 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                 let y = cursor.y - f64::from(position.y);
                 let inside =
                     x >= 0.0 && y >= 0.0 && x < f64::from(size.width) && y < f64::from(size.height);
-                let hit = if ignoring {
+                let hit = if ignoring && skin == "none" {
+                    x >= 32.0 * scale && x <= 348.0 * scale && y >= 380.0 * scale && y <= 435.0 * scale
+                } else if ignoring {
                     x >= 136.0 * scale && x <= 244.0 * scale && y >= 285.0 * scale && y <= 395.0 * scale
                 } else {
                     x >= 40.0 * scale && x <= 340.0 * scale && y >= 110.0 * scale && y <= 435.0 * scale
@@ -138,31 +148,32 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
 }
 
 #[cfg(windows)]
-fn discord_window_rect() -> Option<(i32, i32, i32, i32, bool)> {
+fn discord_window_rect(target_window_title: Option<&str>) -> Option<(i32, i32, i32, i32, bool)> {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
     use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible};
-    struct Found(Option<(i32, i32, i32, i32, bool)>);
+    struct Found { rect: Option<(i32, i32, i32, i32, bool)>, needle: String }
     unsafe extern "system" fn find(hwnd: windows::Win32::Foundation::HWND, data: LPARAM) -> BOOL {
         let Some(found) = (data.0 as *mut Found).as_mut() else { return TRUE; };
         if !IsWindowVisible(hwnd).as_bool() { return TRUE; }
         let mut title = [0u16; 512];
         let len = GetWindowTextW(hwnd, &mut title);
-        if len <= 0 || !String::from_utf16_lossy(&title[..len as usize]).to_lowercase().contains("discord") { return TRUE; }
+        if len <= 0 || !String::from_utf16_lossy(&title[..len as usize]).to_lowercase().contains(&found.needle) { return TRUE; }
         let mut rect = RECT::default();
         if GetWindowRect(hwnd, &mut rect).is_ok() {
-            found.0 = Some((rect.left, rect.top, rect.right, rect.bottom, IsIconic(hwnd).as_bool()));
+            found.rect = Some((rect.left, rect.top, rect.right, rect.bottom, IsIconic(hwnd).as_bool()));
             return BOOL(0);
         }
         TRUE
     }
-    let mut found = Found(None);
+    let needle = target_window_title.map(str::trim).filter(|title| !title.is_empty()).unwrap_or("discord").to_lowercase();
+    let mut found = Found { rect: None, needle };
     unsafe { let _ = EnumWindows(Some(find), LPARAM(&mut found as *mut Found as isize)); }
-    found.0
+    found.rect
 }
 
 #[cfg(not(windows))]
-fn discord_window_rect() -> Option<(i32, i32, i32, i32, bool)> { None }
+fn discord_window_rect(_target_window_title: Option<&str>) -> Option<(i32, i32, i32, i32, bool)> { None }
 
 pub fn show_pet(app: &AppHandle) {
     *enabled_slot().lock().unwrap_or_else(|e| e.into_inner()) = true;
@@ -194,6 +205,7 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 pub async fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), String> {
     let (label, title, width, height, page) = match tool.as_str() {
         "preview" => ("pet-tool-preview", "Prévia da transmissão", 960.0, 600.0, "pet-tool-preview.html"),
+        "chat" => ("pet-tool-chat", "Chat da sala", 420.0, 640.0, "pet-tool-chat.html"),
         "diagnostics" => ("pet-tool-diagnostics", "Diagnóstico da transmissão", 520.0, 760.0, "pet-tool-diagnostics.html"),
         _ => return Err("Janela auxiliar desconhecida.".into()),
     };
@@ -221,7 +233,7 @@ pub async fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), St
     WebviewWindowBuilder::new(&app, label, url)
         .title(title)
         .inner_size(width, height)
-        .min_inner_size(440.0, 420.0)
+        .min_inner_size(360.0, 420.0)
         .resizable(true)
         .decorations(false)
         .transparent(false)
@@ -288,12 +300,16 @@ pub fn exit_application(app: AppHandle) {
 #[serde(rename_all = "camelCase")]
 pub struct PetSettingsPayload {
     visible: bool,
-    #[serde(default)]
+    #[serde(default = "default_pet_skin")]
     skin: String,
     behavior: String,
     #[serde(default)]
     custom_sprite: Option<String>,
+    #[serde(default)]
+    target_window_title: Option<String>,
 }
+
+fn default_pet_skin() -> String { "retro".into() }
 
 #[tauri::command]
 pub fn apply_pet_settings(app: AppHandle, settings: PetSettingsPayload) -> Result<(), String> {
@@ -302,6 +318,8 @@ pub fn apply_pet_settings(app: AppHandle, settings: PetSettingsPayload) -> Resul
         .map_err(|error| error.to_string())?;
     *behavior_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.behavior.clone();
     *enabled_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.visible;
+    *skin_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.skin.clone();
+    *target_window_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.target_window_title.clone();
     let config = app.path().app_config_dir().map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&config).map_err(|error| error.to_string())?;
     let path = config.join("pet-settings.json");

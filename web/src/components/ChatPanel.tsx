@@ -74,6 +74,7 @@ interface ChatPanelProps {
   /** Controles principais ficam no dock inferior. */
   dockChrome?: boolean;
   chatUnread?: number;
+  fillWindow?: boolean;
   /** Sem canal de voz o chat fica fechado. */
   chatLocked?: boolean;
   channelLabel?: string | null;
@@ -129,6 +130,7 @@ export default function ChatPanel({
   onCollapsedChange,
   dockChrome = false,
   chatUnread = 0,
+  fillWindow = false,
   chatLocked = false,
   channelLabel = null,
   threadKey,
@@ -296,7 +298,7 @@ export default function ChatPanel({
     }
   }, [sendCompressedImage]);
 
-  if (!open && !column) return null;
+  if (!open && !column && !fillWindow) return null;
 
   const slide = slideMotion('right');
 
@@ -342,12 +344,12 @@ export default function ChatPanel({
 
   const asideClass = column
     ? 'relative w-80 min-w-80 h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden'
-    : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-80 lg:shrink-0 lg:my-3 lg:mr-3 bg-surface/95 backdrop-blur-2xl border border-line rounded-2xl shadow-modal flex flex-col min-h-0 overflow-hidden';
+    : fillWindow ? 'h-full w-full bg-background flex flex-col min-h-0 overflow-hidden' : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-80 lg:shrink-0 lg:my-3 lg:mr-3 bg-surface/95 backdrop-blur-2xl border border-line rounded-2xl shadow-modal flex flex-col min-h-0 overflow-hidden';
 
   return (
-    <m.aside {...slide} key={column ? 'column' : 'overlay'} className={asideClass}>
+    <m.aside {...(fillWindow ? {} : slide)} key={fillWindow ? 'standalone' : column ? 'column' : 'overlay'} className={asideClass}>
       {/* ── Topo ── */}
-      <div className="h-panel-head flex items-center justify-between px-3 border-b border-line-soft shrink-0 gap-2 min-w-0">
+      {!fillWindow && <div className="h-panel-head flex items-center justify-between px-3 border-b border-line-soft shrink-0 gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <Icon name="forum" size={16} className="text-primary" />
           <span className="text-caption font-semibold uppercase tracking-wider text-on-surface-variant truncate">
@@ -359,7 +361,7 @@ export default function ChatPanel({
             <IconButton icon="dock_to_right" label="Recolher chat" onClick={() => onCollapsedChange?.(true)} size="sm" />
           </div>
         )}
-      </div>
+      </div>}
       {!dockChrome && showDesktopCta && (
         <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <DesktopDownloadCapsule fullWidth showHint={false} />

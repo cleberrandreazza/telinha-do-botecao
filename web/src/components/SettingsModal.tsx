@@ -30,8 +30,16 @@ import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { emitTo } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { loadPetSettings, savePetSettings, type PetSettings } from '../lib/petSettings';
-import { readDiscordSessionToken } from '../lib/discordAccount';
+import { DISCORD_ACCOUNT_EVENT, readDiscordSessionToken } from '../lib/discordAccount';
+import { listCaptureSources, type CaptureSource } from '../lib/nativeCapture';
+import retroPetPreview from '../assets/pet/idle.png';
 const STORAGE_KEY = 'botecao-settings';
+const slotPetSprites = import.meta.glob('../assets/pet/{slot2,slot3,slot4}/*.png', { eager: true, import: 'default' }) as Record<string, string>;
+const slotPetPreviews = {
+  slot2: slotPetSprites['../assets/pet/slot2/idle.png'],
+  slot3: slotPetSprites['../assets/pet/slot3/idle.png'],
+  slot4: slotPetSprites['../assets/pet/slot4/idle.png'],
+};
 
 export interface BotecaoSettings {
   displayName: string;
@@ -267,6 +275,39 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   });
   const [petSettings, setPetSettings] = useState<PetSettings>(() => loadPetSettings(readDiscordSessionToken() ? 'discord' : 'free'));
   const petFileRef = useRef<HTMLInputElement>(null);
+  const [discordLoggedIn, setDiscordLoggedIn] = useState(() => Boolean(readDiscordSessionToken()));
+  const [choosePetWindow, setChoosePetWindow] = useState(() => petSettings.behavior === 'discord' && !Boolean(readDiscordSessionToken()));
+  const [petWindows, setPetWindows] = useState<CaptureSource[]>([]);
+  const [petWindowsLoading, setPetWindowsLoading] = useState(false);
+  const [petWindowsError, setPetWindowsError] = useState(false);
+
+  useEffect(() => {
+    const onDiscordAccountChange = () => {
+      const loggedIn = Boolean(readDiscordSessionToken());
+      setDiscordLoggedIn(loggedIn);
+      if (petSettings.behavior === 'discord') {
+        if (!loggedIn) setChoosePetWindow(true);
+        else if (!petSettings.targetWindowTitle) setChoosePetWindow(false);
+      }
+    };
+    window.addEventListener(DISCORD_ACCOUNT_EVENT, onDiscordAccountChange);
+    return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onDiscordAccountChange);
+  }, [petSettings.behavior, petSettings.targetWindowTitle]);
+
+  useEffect(() => {
+    if (section !== 'pet' || petSettings.behavior !== 'discord' || (discordLoggedIn && !choosePetWindow)) return;
+    let active = true;
+    setPetWindowsLoading(true);
+    setPetWindowsError(false);
+    void listCaptureSources(false).then((sources) => {
+      if (active) setPetWindows(sources.filter((source) => source.kind === 'window'));
+    }).catch(() => {
+      if (active) setPetWindowsError(true);
+    }).finally(() => {
+      if (active) setPetWindowsLoading(false);
+    });
+    return () => { active = false; };
+  }, [section, petSettings.behavior, discordLoggedIn, choosePetWindow]);
 
   const nativeOn = desktop && settings.nativeStream;
 
@@ -641,19 +682,45 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                     <div><p className="font-body-md text-body font-medium">Exibir Pet na tela</p><p className="text-caption text-on-surface-variant">O app continua disponível na bandeja.</p></div>
                     <button type="button" role="switch" aria-checked={petSettings.visible} onClick={() => setPetSettings((p) => ({ ...p, visible: !p.visible }))} className={switchClass(petSettings.visible)}><span className={switchKnob(petSettings.visible)} /></button>
                   </div>
-                  <div data-setting="pet-skin" className="grid grid-cols-2 gap-3">
-                    {([{ id: 'retro', title: 'TVzinha Retrô', description: 'Pixel art do Telinha.' }, { id: 'minimal', title: 'TV Minimalista', description: 'Ícone vetorial simples.' }] as const).map((skin) => <button key={skin.id} type="button" onClick={() => setPetSettings((p) => ({ ...p, skin: skin.id, customSprite: null }))} className={`rounded-xl border p-4 text-left ${petSettings.skin === skin.id && !petSettings.customSprite ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}><span className="text-2xl">{skin.id === 'retro' ? '📺' : '▣'}</span><p className="mt-2 font-medium">{skin.title}</p><p className="text-caption text-on-surface-variant">{skin.description}</p></button>)}
-                    <button type="button" onClick={() => petFileRef.current?.click()} className={`rounded-xl border p-4 text-left ${petSettings.customSprite ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>
-                      {petSettings.customSprite ? <img src={petSettings.customSprite} alt="Prévia do Pet" className="h-12 w-12 object-contain" /> : <span className="text-2xl">＋</span>}
-                      <p className="mt-2 font-medium">Adicionar meu Pet</p><p className="text-caption text-on-surface-variant">Escolher uma imagem PNG ou WebP.</p>
-                    </button>
+                  <div data-setting="pet-skin" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    {([
+                      { id: 'none', title: 'Apenas Menu', description: 'Só a barra de acesso rápido, sem mascote.' },
+                      { id: 'retro', title: 'TVzinha Retrô', description: 'Mascote clássico em pixel art do Telinha.' },
+                      { id: 'slot2', title: 'Pet Fixo 2', description: 'Uma nova companhia para a dock.' },
+                      { id: 'slot3', title: 'Pet Fixo 3', description: 'Uma nova companhia para a dock.' },
+                      { id: 'slot4', title: 'Pet Fixo 4', description: 'Uma nova companhia para a dock.' },
+                    ] as const).map((skin) => {
+                      const preview = skin.id === 'retro' ? retroPetPreview : skin.id === 'none' ? null : slotPetPreviews[skin.id];
+                      return <button key={skin.id} type="button" aria-pressed={petSettings.skin === skin.id} onClick={() => setPetSettings((p) => ({ ...p, skin: skin.id, customSprite: null }))} className={`flex flex-col items-center justify-center rounded-2xl border p-4 text-center ${petSettings.skin === skin.id ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>
+                        {skin.id === 'none' ? <span aria-hidden className="mb-3 flex h-[72px] w-[88px] flex-col items-center justify-center gap-1 rounded-full border border-outline-variant/50 bg-surface-container-high px-2"><span className="h-1 w-12 rounded bg-primary/70" /><span className="h-1 w-16 rounded bg-on-surface-variant/50" /></span>
+                          : preview ? <img src={preview} alt="" className="mb-3 h-[72px] w-[72px] select-none object-contain [image-rendering:pixelated]" />
+                            : <span aria-hidden className="mb-3 grid h-[72px] w-[72px] place-items-center rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50 text-caption text-on-surface-variant">Em breve</span>}
+                        <span className="font-medium">{skin.title}</span><span className="mt-1 text-caption text-on-surface-variant">{skin.description}</span>
+                      </button>;
+                    })}
+                    <div className={`flex flex-col items-center justify-center rounded-2xl border p-4 text-center ${petSettings.skin === 'custom' ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>
+                      <button type="button" aria-pressed={petSettings.skin === 'custom'} onClick={() => setPetSettings((p) => ({ ...p, skin: 'custom' }))} className="flex w-full flex-col items-center">
+                        {petSettings.customSprite ? <img src={petSettings.customSprite} alt="Prévia do Pet personalizado" className="mb-3 h-[72px] w-[72px] select-none object-contain" />
+                          : <span aria-hidden className="mb-3 grid h-[72px] w-[72px] place-items-center rounded-full border-2 border-dashed border-outline-variant/70 text-2xl text-on-surface-variant">＋</span>}
+                        <span className="font-medium">Meu Pet</span><span className="mt-1 text-caption text-on-surface-variant">Envie sua própria imagem PNG ou WebP.</span>
+                      </button>
+                      <div className="mt-3 flex items-center gap-3">
+                        <button type="button" onClick={() => { setPetSettings((p) => ({ ...p, skin: 'custom' })); petFileRef.current?.click(); }} className="text-caption font-medium text-primary">{petSettings.customSprite ? 'Trocar' : 'Escolher imagem'}</button>
+                        {petSettings.customSprite && <button type="button" onClick={() => setPetSettings((p) => ({ ...p, customSprite: null, skin: 'custom' }))} className="text-caption text-on-surface-variant">Remover</button>}
+                      </div>
+                    </div>
                     <input ref={petFileRef} type="file" accept="image/png,image/webp" className="hidden" onChange={(event) => {
                       const file = event.target.files?.[0]; event.target.value = '';
                       if (!file || file.size > 5 * 1024 * 1024) return;
-                      const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') setPetSettings((p) => ({ ...p, customSprite: reader.result as string })); }; reader.readAsDataURL(file);
+                      const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') setPetSettings((p) => ({ ...p, skin: 'custom', customSprite: reader.result as string })); }; reader.readAsDataURL(file);
                     }} />
                   </div>
-                  <div data-setting="pet-behavior"><p className="mb-2 font-body-md font-medium">Comportamento e posição</p><div className="grid gap-2">{([{id:'free',title:'Sempre no topo · livre na tela'},{id:'discord',title:'Acompanhar janela do Discord'},{id:'desktop',title:'Apenas na área de trabalho'}] as const).map((mode) => <button key={mode.id} type="button" onClick={() => setPetSettings((p) => ({ ...p, behavior: mode.id }))} className={`rounded-xl border p-3 text-left ${petSettings.behavior === mode.id ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>{mode.title}</button>)}</div></div>
+                  <div data-setting="pet-behavior"><p className="mb-2 font-body-md font-medium">Comportamento e posição</p><div className="grid gap-2">{([{id:'free',title:'Sempre no topo · livre na tela'},{id:'discord',title:'Acompanhar janela'},{id:'desktop',title:'Apenas na área de trabalho'}] as const).map((mode) => <button key={mode.id} type="button" onClick={() => { setPetSettings((p) => ({ ...p, behavior: mode.id })); if (mode.id === 'discord') setChoosePetWindow(!discordLoggedIn || Boolean(petSettings.targetWindowTitle)); }} className={`rounded-xl border p-3 text-left ${petSettings.behavior === mode.id ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>{mode.title}</button>)}</div>
+                    {petSettings.behavior === 'discord' && <div className="mt-3 rounded-xl border border-outline-variant/30 bg-surface-container/50 p-3">
+                      {discordLoggedIn && !choosePetWindow ? <div className="flex items-center justify-between gap-3"><p className="text-caption text-on-surface-variant">{petSettings.targetWindowTitle ? `Acompanhando: ${petSettings.targetWindowTitle}` : 'Acompanhando a janela do Discord.'}</p><button type="button" onClick={() => setChoosePetWindow(true)} className="shrink-0 text-caption font-medium text-primary">Escolher outra janela</button></div>
+                        : <div className="flex flex-col gap-2"><label htmlFor="pet-target-window" className="text-caption font-medium">Escolha a janela para acompanhar</label><select id="pet-target-window" value={petSettings.targetWindowTitle ?? ''} onChange={(event) => setPetSettings((p) => ({ ...p, targetWindowTitle: event.target.value || null }))} disabled={petWindowsLoading || petWindows.length === 0} className="w-full rounded-lg border border-outline-variant/40 bg-surface-container-high px-3 py-2 text-sm text-on-surface"><option value="">{petWindowsLoading ? 'Carregando janelas…' : 'Selecione uma janela'}</option>{petWindows.map((source) => <option key={source.id} value={source.title}>{source.appName ? `${source.title} — ${source.appName}` : source.title}</option>)}</select>{petWindowsError && <p className="text-caption text-error">Não foi possível listar as janelas abertas.</p>}{!petWindowsLoading && !petWindowsError && petWindows.length === 0 && <p className="text-caption text-on-surface-variant">Nenhuma janela disponível.</p>}{discordLoggedIn && <button type="button" onClick={() => { setPetSettings((p) => ({ ...p, targetWindowTitle: null })); setChoosePetWindow(false); }} className="self-start text-caption text-primary">Usar Discord</button>}</div>}
+                    </div>}
+                  </div>
                 </div>}
                 {section === 'appearance' && (
                   <div data-setting="theme" className="rounded-xl">

@@ -563,6 +563,11 @@ export default function App() {
   // ── Chat da sala ──
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatUnread, setChatUnread] = useState(0);
+  const chatUnreadRef = useRef(0);
+  chatUnreadRef.current = chatUnread;
+  const petChatFocusedRef = useRef(false);
+  const petChatOpenRef = useRef(false);
+  const petIdleAwayRef = useRef(false);
   const [voiceChannels, setVoiceChannels] = useState<VoiceChannelInfo[]>([]);
   const voiceChannelsRef = useRef<VoiceChannelInfo[]>([]);
   voiceChannelsRef.current = voiceChannels;
@@ -1413,6 +1418,9 @@ export default function App() {
         const gone = peersRef.current.find((peer) => peer.id === msg.peerId);
         if (gone) playVoiceChannelSound(gone.voiceChannelId, null, voiceChannelsRef.current);
         peersRef.current = peersRef.current.filter(p => p.id !== msg.peerId);
+        if (isTauriDesktop() && peersRef.current.length === 1 && screenRef.current === 'room') {
+          void emitTo('pet', 'telinha-pet-sad').catch(() => {});
+        }
         applyGridForSharers(peersRef.current, myPeerIdRef.current);
         setPeers(prev => prev.filter(p => p.id !== msg.peerId));
         setStreams(prev => prev.filter(s => s.peerId !== msg.peerId));
@@ -1503,6 +1511,7 @@ export default function App() {
       }
 
       case 'room-kicked': {
+        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-sad').catch(() => {});
         const wait = msg.minutes > 0 ? ` Você pode voltar em ${kickWaitLabel(msg.minutes)}.` : '';
         roomKickedRef.current(`${msg.by ?? 'O dono da sala'} removeu você da sala.${wait}`);
         break;
@@ -1574,8 +1583,11 @@ export default function App() {
           peerId: myPeerIdRef.current,
           nickname: nickRef.current,
         });
-        if (!chatOpenRef.current && !isMine) {
+        if (!chatOpenRef.current && !petChatFocusedRef.current && !isMine) {
           setChatUnread((count) => count + 1);
+        }
+        if (isTauriDesktop() && !isMine && !(petChatOpenRef.current && petChatFocusedRef.current)) {
+          void emitTo('pet', 'telinha-pet-alert').catch(() => {});
         }
         // O som da mensagem de OUTREM toca mesmo com o chat aberto e em foco
         // (decisão do Cleber): em volume baixo. A própria nunca toca.
@@ -2206,6 +2218,7 @@ export default function App() {
   };
 
   const handleLeaveRoom = async () => {
+    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-sad').catch(() => {});
     // Saída manual de uma sala seguida: o modo não puxa de volta até o canal de voz mudar.
     manualDisconnectedRef.current = true;
     desktopAutoRoomStartedRef.current = true;
@@ -2940,11 +2953,77 @@ export default function App() {
     if (open) setChatUnread(0);
   }, []);
 
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const channelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
+    const channel = voiceChannels.find((item) => item.id === channelId);
+    const snapshot = {
+      messages: chatMessages,
+      peers,
+      myPeerId,
+      myClientId,
+      nickname: nickRef.current,
+      channelId,
+      channelLabel: channel?.name ?? null,
+      roomCode,
+      unread: chatUnread,
+      channels: voiceChannels,
+    };
+    void emitTo('pet', 'telinha-pet-chat-state', { unread: chatUnread }).catch(() => {});
+    void emitTo('pet-tool-chat', 'telinha-pet-chat-sync', snapshot).catch(() => {});
+  }, [chatMessages, chatUnread, peers, myPeerId, myClientId, roomCode, voiceChannels]);
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const stops: Array<() => void> = [];
+    let cancelled = false;
+    void Promise.all([
+      listen<{ tool: string }>('telinha-pet-tool-ready', ({ payload }) => {
+        if (payload.tool !== 'chat') return;
+        petChatOpenRef.current = true;
+        const channelId = peersRef.current.find((peer) => peer.id === myPeerIdRef.current)?.voiceChannelId ?? null;
+        const channel = voiceChannelsRef.current.find((item) => item.id === channelId);
+        void emitTo('pet-tool-chat', 'telinha-pet-chat-sync', {
+          messages: chatMessagesRef.current, peers: peersRef.current, myPeerId: myPeerIdRef.current,
+          myClientId: myClientIdRef.current, nickname: nickRef.current, channelId,
+          channelLabel: channel?.name ?? null, roomCode: roomCodeRef.current,
+          unread: chatUnreadRef.current, channels: voiceChannelsRef.current,
+        }).catch(() => {});
+      }),
+      listen<{ focused: boolean }>('telinha-pet-chat-focus', ({ payload }) => {
+        petChatFocusedRef.current = payload.focused;
+        if (payload.focused) setChatUnread(0);
+      }),
+      listen<string>('telinha-pet-tool-closed', ({ payload }) => {
+        if (payload === 'chat') {
+          petChatOpenRef.current = false;
+          petChatFocusedRef.current = false;
+        }
+      }),
+      listen<{ type: 'send'; payload: ChatOutgoing | { kind: 'file'; text: string; attachment: NonNullable<ChatMessage['attachment']>; fileDataUrl: string; fileName: string; fileType: string } } | { type: 'retry' | 'download'; message: ChatMessage }>('telinha-pet-chat-action', ({ payload }) => {
+        if (payload.type === 'retry' && payload.message) { handleRetryChat(payload.message); return; }
+        if (payload.type === 'download' && payload.message) { void handleDownloadChatFile(payload.message); return; }
+        if (payload.type !== 'send' || !payload.payload) return;
+        const outgoing = payload.payload;
+        if (outgoing.kind === 'file' && 'fileDataUrl' in outgoing) {
+          const [meta, encoded] = outgoing.fileDataUrl.split(',');
+          const mime = outgoing.fileType || meta.match(/data:([^;]+)/)?.[1] || 'application/octet-stream';
+          const binary = atob(encoded ?? '');
+          const file = new File([Uint8Array.from(binary, (char) => char.charCodeAt(0))], outgoing.fileName || outgoing.attachment?.name || 'arquivo', { type: mime });
+          handleSendChat({ kind: 'file', text: outgoing.text, attachment: outgoing.attachment, file });
+        } else handleSendChat(outgoing as ChatOutgoing);
+      }),
+    ]).then((listeners) => { if (cancelled) listeners.forEach((stop) => stop()); else stops.push(...listeners); }).catch(() => {});
+    return () => { cancelled = true; stops.forEach((stop) => stop()); };
+  }, [handleSendChat, handleRetryChat, handleDownloadChatFile]);
+
   const handleCommsAppAudioMuted = useCallback((muted: boolean) => {
     rtcRef.current?.setRoomCommsAppAudioMuted(muted);
   }, []);
 
   const resetRoom = () => {
+    petIdleAwayRef.current = false;
+    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-activity', { sharing: false, watchParty: false, away: false }).catch(() => {});
     setScreen('home');
     setRoomCode('');
     setRoomPrivate(false);
@@ -3135,11 +3214,13 @@ export default function App() {
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
+    const awayChannel = voiceChannels.find((channel) => channel.kind === 'away');
     void emitTo('pet', 'telinha-pet-activity', {
       sharing: isSharing,
       watchParty: partySnapshot.joined,
+      away: myVoiceChannelId === awayChannel?.id || petIdleAwayRef.current,
     }).catch(() => {});
-  }, [isSharing, partySnapshot.joined, peers]);
+  }, [isSharing, partySnapshot.joined, peers, myVoiceChannelId, voiceChannels]);
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
@@ -3297,7 +3378,13 @@ export default function App() {
   useEffect(() => {
     if (screen !== 'room') return;
     let lastActivity = Date.now();
-    const mark = () => { lastActivity = Date.now(); };
+    const mark = () => {
+      lastActivity = Date.now();
+      if (petIdleAwayRef.current) {
+        petIdleAwayRef.current = false;
+        void emitTo('pet', 'telinha-pet-activity', { sharing: isSharingRef.current, watchParty: partySnapshotRef.current.joined, away: false }).catch(() => {});
+      }
+    };
     window.addEventListener('pointerdown', mark, { passive: true });
     window.addEventListener('keydown', mark);
     window.addEventListener('mousemove', mark, { passive: true });
@@ -3326,6 +3413,8 @@ export default function App() {
           return;
         }
         signalRef.current?.send({ type: 'voice-away' });
+        petIdleAwayRef.current = true;
+        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-activity', { sharing: isSharingRef.current, watchParty: partySnapshotRef.current.joined, away: true }).catch(() => {});
         lastActivity = Date.now();
       })();
     }, 15_000);
@@ -3596,7 +3685,12 @@ export default function App() {
     if (!isTauriDesktop()) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party' | 'show-participants' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing' | 'create-room' | 'leave-room' | 'open-join-room'; peerId?: string; partyId?: string }>('telinha-pet-action', ({ payload }) => {
+    void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party' | 'show-participants' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing' | 'create-room' | 'leave-room' | 'open-join-room' | 'chat'; peerId?: string; partyId?: string }>('telinha-pet-action', ({ payload }) => {
+      if (payload.action === 'chat') {
+        setChatUnread(0);
+        void invoke('open_pet_tool_window', { tool: 'chat' });
+        return;
+      }
       if (payload.action === 'create-room') {
         if (screenRef.current !== 'room') {
           desktopAutoRoomStartedRef.current = true;
@@ -3607,6 +3701,7 @@ export default function App() {
         return;
       }
       if (payload.action === 'leave-room') {
+        void emitTo('pet', 'telinha-pet-sad').catch(() => {});
         manualDisconnectedRef.current = true;
         if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
         desktopAutoRoomStartedRef.current = true;
@@ -3880,6 +3975,7 @@ export default function App() {
         void trackDiagnosticArchiveTask(archiveNativeDiagnostics('captura-nativa-encerrada'));
         // Texto no payload: a live caiu por erro (encoder, GPU). true: a janela compartilhada fechou.
         const failure = typeof event.payload === 'string' ? event.payload.trim() : '';
+        if (failure) void emitTo('pet', 'telinha-pet-sad').catch(() => {});
         nativeActiveRef.current = false;
         isSharingRef.current = false;
         rtcRef.current?.setNativeHost(false);
