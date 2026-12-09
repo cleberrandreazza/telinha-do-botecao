@@ -5,9 +5,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion, type Variants } from 'motion/react';
 import { Activity, AppWindow, ArrowDownToLine, Check, Clapperboard, Link2, LogIn, LogOut, MonitorUp, PictureInPicture2, Plus, MessageSquare, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
 import { readDiscordSessionToken } from '../lib/discordAccount';
-import { loadPetSettings, type PetSettings } from '../lib/petSettings';
+import { loadPetSettings, type PetMood, type PetSettings } from '../lib/petSettings';
 import { applyStoredTheme, applyTheme, THEME_KEY, type ThemeId } from '../lib/theme';
-type PetMood = 'sleep' | 'idle' | 'alert' | 'active' | 'away' | 'sad';
 const petSprites = import.meta.glob('../assets/pet/*.png', { eager: true, import: 'default' }) as Record<string, string>;
 const slotPetSprites = import.meta.glob('../assets/pet/{slot2,slot3,slot4}/*.png', { eager: true, import: 'default' }) as Record<string, string>;
 const slotPetPreviews = {
@@ -162,18 +161,13 @@ function PetSprite({
 }) {
   const [failedAsset, setFailedAsset] = useState<string | null>(null);
   const source = skin === 'retro' ? petMoodSprites[mood] ?? idlePetSprite : null;
-  const spriteMotion = { y: bouncing ? [0, -3, 0] : 0, scaleX: facing === 'left' ? -1 : 1 };
+  const spriteMotion = { y: bouncing ? [0, -3, 0] : 0 };
 
   if (skin === 'custom' && customSprite) {
     return (
-      <motion.img
-        src={customSprite}
-        alt="Pet personalizado"
-        draggable={false}
-        animate={spriteMotion}
-        transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }}
-        className="h-[72px] w-[72px] select-none object-contain"
-      />
+      <motion.div animate={spriteMotion} transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }} className="h-[72px] w-[72px]">
+        <img src={customSprite} alt="Pet personalizado" draggable={false} style={{ transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="h-full w-full select-none object-contain" />
+      </motion.div>
     );
   }
 
@@ -184,7 +178,7 @@ function PetSprite({
   if (skin === 'slot2' || skin === 'slot3' || skin === 'slot4') {
     const slotSprite = slotPetPreviews[skin];
     return slotSprite
-      ? <motion.img src={slotSprite} alt="Pet da Telinha" draggable={false} animate={spriteMotion} transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }} className="h-[72px] w-[72px] select-none object-contain [image-rendering:pixelated]" />
+      ? <motion.div animate={spriteMotion} transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }} className="h-[72px] w-[72px]"><img src={slotSprite} alt="Pet da Telinha" draggable={false} style={{ transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="h-full w-full select-none object-contain [image-rendering:pixelated]" /></motion.div>
       : <span aria-label="Prévia do Pet em breve" className="h-[72px] w-[72px] rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50" />;
   }
 
@@ -192,19 +186,9 @@ function PetSprite({
 
   if (source && failedAsset !== source) {
     return (
-      <motion.img
-        src={source}
-        alt="Pet da Telinha"
-        draggable={false}
-        onError={() => {
-          setFailedAsset(source);
-          onError();
-        }}
-        animate={spriteMotion}
-        transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }}
-        style={{ width: 72, height: 72 }}
-        className="select-none object-contain [image-rendering:pixelated]"
-      />
+      <motion.div animate={spriteMotion} transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }} className="h-[72px] w-[72px]">
+        <img src={source} alt="Pet da Telinha" draggable={false} onError={() => { setFailedAsset(source); onError(); }} style={{ transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="h-full w-full select-none object-contain [image-rendering:pixelated]" />
+      </motion.div>
     );
   }
 
@@ -244,6 +228,15 @@ export default function PetOverlay() {
 
   useEffect(() => {
     applyStoredTheme();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen<'left' | 'right'>('telinha-pet-facing', ({ payload }) => setFacing(payload))
+      .then((stop) => { if (cancelled) stop(); else unlisten = stop; })
+      .catch(() => {});
+    return () => { cancelled = true; unlisten?.(); };
   }, []);
 
   useEffect(() => {
@@ -565,6 +558,17 @@ export default function PetOverlay() {
     { action: 'live-settings', label: 'Configurações de transmissão', icon: Settings2 },
     { action: 'stop-sharing', label: 'Fechar transmissão', icon: SquareStop, danger: true },
   ];
+  const mood: PetMood = alert || hovered
+    ? 'alert'
+    : sad
+      ? 'sad'
+      : participants.some((participant) => participant.status === 'live')
+        ? 'active'
+        : away
+          ? 'away'
+          : discordCallActive || roomActive
+            ? 'idle'
+            : 'sleep';
   void spriteFailed;
   void discordRoom;
 
@@ -792,23 +796,11 @@ export default function PetOverlay() {
             className="relative z-0 flex h-[84px] w-[84px] cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
           >
             <PetSprite
-              customSprite={petSettings.customSprite}
+              customSprite={petSettings.skin === 'custom' ? petSettings.customSprites?.[mood] ?? petSettings.customSprites?.idle ?? petSettings.customSprite : null}
               facing={facing}
               skin={petSettings.skin}
               bouncing={alert || hovered}
-              mood={
-                alert || hovered
-                  ? 'alert'
-                  : sad
-                    ? 'sad'
-                    : participants.some((participant) => participant.status === 'live')
-                    ? 'active'
-                    : away
-                      ? 'away'
-                      : discordCallActive || roomActive
-                        ? 'idle'
-                        : 'sleep'
-              }
+              mood={mood}
               onError={() => setSpriteFailed(true)}
             />
           </button>}

@@ -77,6 +77,7 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         let mut outside_since: Option<Instant> = None;
         let mut was_hidden_for_anchor = false;
         let mut last_anchor: Option<(i32, i32)> = None;
+        let mut last_facing: Option<&'static str> = None;
         loop {
             let behavior = behavior_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
             let enabled = *enabled_slot().lock().unwrap_or_else(|e| e.into_inner());
@@ -107,11 +108,12 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                 was_hidden_for_anchor = false;
                 last_anchor = None;
             }
-            let interactive = (|| {
+            let cursor_state = (|| {
                 let position = pet.outer_position().ok()?;
                 let size = pet.outer_size().ok()?;
                 let cursor = pet.cursor_position().ok()?;
                 let scale = pet.scale_factor().ok()?;
+                let facing = if cursor.x < f64::from(position.x) + f64::from(size.width) / 2.0 { "left" } else { "right" };
                 let x = cursor.x - f64::from(position.x);
                 let y = cursor.y - f64::from(position.y);
                 let inside =
@@ -123,9 +125,18 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                 } else {
                     x >= 40.0 * scale && x <= 340.0 * scale && y >= 110.0 * scale && y <= 435.0 * scale
                 };
-                Some(inside && hit)
+                Some((inside && hit, facing))
             })()
-            .unwrap_or(false);
+            ;
+            let interactive = if let Some((interactive, facing)) = cursor_state {
+                if last_facing != Some(facing) {
+                    let _ = pet.emit("telinha-pet-facing", facing);
+                    last_facing = Some(facing);
+                }
+                interactive
+            } else {
+                false
+            };
             if interactive {
                 outside_since = None;
                 if ignoring {
@@ -294,6 +305,52 @@ pub fn hide_pet_window(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn exit_application(app: AppHandle) {
     app.exit(0);
+}
+
+fn valid_pet_mood(mood: &str) -> Option<&'static str> {
+    match mood {
+        "idle" => Some("idle"),
+        "alert" => Some("alert"),
+        "active" => Some("active"),
+        "sleep" => Some("sleep"),
+        "away" => Some("away"),
+        "sad" => Some("sad"),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub fn save_pet_sprite(app: AppHandle, mood: String, bytes: Vec<u8>, ext: String) -> Result<String, String> {
+    let mood = valid_pet_mood(&mood).ok_or("Estado de Pet inválido.")?;
+    if bytes.len() > 2 * 1024 * 1024 { return Err("A imagem pode ter no máximo 2 MB.".into()); }
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    let signature_matches = match ext.as_str() {
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        _ => return Err("Formato de imagem inválido. Use PNG, WebP ou GIF.".into()),
+    };
+    if !signature_matches { return Err("O conteúdo do arquivo não corresponde ao formato informado.".into()); }
+    let directory = app.path().app_config_dir().map_err(|error| error.to_string())?.join("pet-sprites");
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let path = directory.join(format!("{mood}.{ext}"));
+    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn remove_pet_sprite(app: AppHandle, mood: String) -> Result<(), String> {
+    let mood = valid_pet_mood(&mood).ok_or("Estado de Pet inválido.")?;
+    let directory = app.path().app_config_dir().map_err(|error| error.to_string())?.join("pet-sprites");
+    for ext in ["png", "webp", "gif"] {
+        let path = directory.join(format!("{mood}.{ext}"));
+        match std::fs::remove_file(path) {
+            Ok(()) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]

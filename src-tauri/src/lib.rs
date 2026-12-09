@@ -100,6 +100,8 @@ pub fn run() {
             pet_overlay::hide_pet_window,
             pet_overlay::apply_pet_settings,
             pet_overlay::load_pet_settings,
+            pet_overlay::save_pet_sprite,
+            pet_overlay::remove_pet_sprite,
             pet_overlay::exit_application,
         ])
         .setup(move |app| {
