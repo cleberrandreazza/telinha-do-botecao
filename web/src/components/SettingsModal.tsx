@@ -235,13 +235,21 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const [themePref, setThemePref] = useState<ThemePreference>(() => loadThemePreference());
   const themeSaved = useRef(false);
   const systemLight = () => window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false;
+  const syncThemeToPet = (preference: ThemePreference, animate = true) => {
+    if (desktop) void emitTo('pet', 'telinha-theme-changed', { id: effectiveThemeId(preference, systemLight()), animate }).catch(() => {});
+  };
   const changeTheme = (next: ThemePreference) => {
     setThemePref(next);
     applyTheme(effectiveThemeId(next, systemLight()), { animate: true });
+    syncThemeToPet(next);
   };
   // Fechar sem salvar desfaz a pré-visualização.
   useEffect(() => () => {
-    if (!themeSaved.current) applyTheme(effectiveThemeId(loadThemePreference(), systemLight()), { animate: true });
+    if (!themeSaved.current) {
+      const savedPreference = loadThemePreference();
+      applyTheme(effectiveThemeId(savedPreference, systemLight()), { animate: true });
+      syncThemeToPet(savedPreference);
+    }
   }, []);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
   const [diagnosticsRecording, setDiagnosticsRecordingState] = useState(() => isDiagnosticsRecording());
@@ -289,6 +297,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     saveSettings(normalized);
     saveVoiceSettings(voiceSettings);
     saveThemePreference(themePref);
+    syncThemeToPet(themePref);
     if (desktop) {
       savePetSettings(petSettings);
       void invoke('apply_pet_settings', { settings: petSettings }).catch(() => {});

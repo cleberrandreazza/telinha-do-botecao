@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
+import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, type FormEvent } from 'react';
 import { SignalingClient } from './lib/signaling';
 import { viewerCanWatchStream } from './lib/streamAudience';
 import { ensureIceServers } from './lib/icePolicy';
@@ -89,10 +89,11 @@ import { describeSwitchError, type DisplaySource } from './lib/sourceSwitch';
 import type { StreamConfig } from './lib/webrtc';
 import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } from './lib/profile';
 import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
-import { desktopRoomUrl, DISCORD_SESSION_KEY, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
+import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
 import { shouldGoAway } from './lib/voiceIdle';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
+import { AppTitlebar } from './components/ui/AppWindowControls';
 import { describeCapture, readTrackSettings } from './lib/diagnostics/index';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample, ShareMode } from './lib/diagnostics/index';
 import {
@@ -115,13 +116,13 @@ const SIGNAL_DROP_RETRIES = 20;
 
 /** Tempo que a mensagem otimista espera pelo eco do servidor antes de falhar. */
 const CHAT_ECHO_TIMEOUT_MS = 6000;
-type PetLockedAction = 'share' | 'party' | 'settings' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'watch' | 'join-party' | 'show-participants';
+type PetLockedAction = 'share' | 'party' | 'settings' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'watch' | 'join-party' | 'show-participants' | 'join-room';
 const PET_LOCKED_ACTION_KEY = 'telinha-pet-locked-action';
 const ACTIVE_PET_VIEW_KEY = 'telinha-active-pet-view';
 const PET_PARTY_ID_KEY = 'telinha-pet-locked-party-id';
 const PET_WATCH_PEER_KEY = 'telinha-pet-locked-peer-id';
 const PET_LOCKED_ACTIONS = new Set<PetLockedAction>([
-  'share', 'party', 'settings', 'switch-capture', 'live-preview', 'live-diagnostics', 'live-settings', 'watch', 'join-party', 'show-participants',
+  'share', 'party', 'settings', 'switch-capture', 'live-preview', 'live-diagnostics', 'live-settings', 'watch', 'join-party', 'show-participants', 'join-room',
 ]);
 
 function readPersistedPetAction(): PetLockedAction | null {
@@ -394,12 +395,18 @@ export default function App() {
   }, []);
   const pendingPetInviteRef = useRef(false);
   const desktopAutoRoomStartedRef = useRef(false);
-  const pendingDiscordRoomRef = useRef<string | null>(null);
+  const manualDisconnectedRef = useRef(false);
+  const desktopBootRoomDecisionRef = useRef<'pending' | 'checking-discord' | 'ready' | 'blocked'>('pending');
+  const discordBootCheckTimerRef = useRef<number | null>(null);
+  const startDesktopAutoRoomRef = useRef<() => void>(() => {});
   const [invite, setInvite] = useState<{ token: string; nickname: string; discordRestricted: boolean; error?: string } | null>(null);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [onlineNow, setOnlineNow] = useState<{ total: number; web: number; desktop: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [petJoinRoomInput, setPetJoinRoomInput] = useState('');
+  const [petJoinRoomPassword, setPetJoinRoomPassword] = useState('');
+  const [petJoinRoomError, setPetJoinRoomError] = useState<string | null>(null);
 
   // ── Estado da sala ──
   const [roomCode, setRoomCode] = useState('');
@@ -1116,7 +1123,11 @@ export default function App() {
         rtcRef.current?.setMyPeerId(msg.peerId);
         rtcRef.current?.syncRoomCommsPeers([]);
         saveRoomSession({ code: msg.code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
-        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', { active: true });
+        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', {
+          active: true,
+          discordRoom: false,
+          participants: [{ id: msg.peerId, nickname: nickRef.current, status: 'idle', isSelf: true }],
+        });
         if (isTauriDesktop() && pendingPetActionRef.current) {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
@@ -1172,11 +1183,24 @@ export default function App() {
         }));
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || pendingSecretRef.current));
-        if (msg.discordRoom) setDiscordEntry(true);
+        setDiscordEntry(msg.discordRoom === true);
         setMyPeerId(msg.peerId);
         setPeers(peersWithSelf);
         setScreen('room');
-        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', { active: true });
+        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', {
+          active: true,
+          discordRoom: msg.discordRoom === true,
+          participants: peersWithSelf.map((peer) => ({
+            id: peer.id,
+            nickname: peer.nickname,
+            status: peer.isSharing ? 'live' : 'idle',
+            isSelf: peer.id === msg.peerId,
+          })),
+        });
+        if (isTauriDesktop() && petLockedActionRef.current === 'join-room') {
+          clearPetLockedAction(false);
+          window.requestAnimationFrame(() => void invoke('hide_main_window').catch(() => {}));
+        }
         setError(null);
         setConnecting(false);
         rtcRef.current?.setMyPeerId(msg.peerId);
@@ -1421,7 +1445,7 @@ export default function App() {
         if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', { active: false });
         resetRoom();
         if (isTauriDesktop()) window.setTimeout(() => {
-          if (screenRef.current === 'home' && !desktopAutoRoomStartedRef.current) {
+          if (screenRef.current === 'home' && !desktopAutoRoomStartedRef.current && !manualDisconnectedRef.current) {
             desktopAutoRoomStartedRef.current = true;
             const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
             saveProfile(nick);
@@ -1533,6 +1557,17 @@ export default function App() {
       case 'discord-follow-room': {
         // O canal de voz mudou (ou o modo acabou de ligar): a sala acompanha. Sair do canal já tira o app
         // da sala pelo servidor; aqui só entra. A saída manual vale até o canal mudar.
+        if (discordBootCheckTimerRef.current !== null) {
+          window.clearTimeout(discordBootCheckTimerRef.current);
+          discordBootCheckTimerRef.current = null;
+        }
+        if (desktopBootRoomDecisionRef.current === 'checking-discord') {
+          desktopBootRoomDecisionRef.current = msg.code ? 'blocked' : 'ready';
+          if (!msg.code) startDesktopAutoRoomRef.current();
+        }
+        if (manualDisconnectedRef.current && msg.code && followSuppressedRef.current !== msg.code) {
+          manualDisconnectedRef.current = false;
+        }
         if (followSuppressedRef.current && followSuppressedRef.current !== msg.code) followSuppressedRef.current = null;
         followTargetRef.current = msg.code ?? null;
         void emitTo('pet', 'telinha-discord-call-state', { active: Boolean(msg.code) }).catch(() => {});
@@ -1542,11 +1577,6 @@ export default function App() {
           currentCode: roomCodeRef.current,
           suppressedCode: followSuppressedRef.current,
         }) && msg.code) {
-          if (isTauriDesktop() && (isSharingRef.current || peersRef.current.some((peer) => peer.isSharing) || partySnapshotRef.current.joined || partySnapshotRef.current.parties.length > 0)) {
-            pendingDiscordRoomRef.current = msg.code;
-            break;
-          }
-          pendingDiscordRoomRef.current = null;
           followedCodeRef.current = msg.code;
           discordSessionRef.current = readDiscordSessionToken();
           joinLinkRef.current(msg.code, null, null);
@@ -1682,11 +1712,7 @@ export default function App() {
       homeRetryRef.current = null;
     }
     ensureConnected().then(() => {
-      if (!isTauriDesktop() || desktopAutoRoomStartedRef.current || screenRef.current !== 'home' || loadRoomSession()) return;
-      desktopAutoRoomStartedRef.current = true;
-      const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
-      saveProfile(nick);
-      void handleCreateRoom(nick).catch(() => { desktopAutoRoomStartedRef.current = false; });
+      startDesktopAutoRoomRef.current();
     }).catch(() => {
       if (!homeMountedRef.current) return;
       homeRetryRef.current = window.setTimeout(() => {
@@ -1709,9 +1735,11 @@ export default function App() {
   }, []);
 
   // ── Ações ──
-  const handleCreateRoom = async (nick: string, password?: string) => {
-    // Criar sala é escolha da pessoa: o "Seguir o Discord" não puxa de volta até o canal de voz mudar.
-    if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
+  const handleCreateRoom = async (nick: string, password?: string, automatic = false) => {
+    if (!automatic) {
+      manualDisconnectedRef.current = false;
+      desktopAutoRoomStartedRef.current = true;
+    }
     setError(null);
     setConnecting(true);
     setNickname(nick);
@@ -1730,9 +1758,55 @@ export default function App() {
         ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
       });
     } catch (err) {
+      if (automatic) desktopAutoRoomStartedRef.current = false;
       setError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
       setConnecting(false);
     }
+  };
+
+  startDesktopAutoRoomRef.current = () => {
+    if (!isTauriDesktop()
+      || desktopBootRoomDecisionRef.current !== 'ready'
+      || manualDisconnectedRef.current
+      || desktopAutoRoomStartedRef.current
+      || screenRef.current !== 'home'
+      || followTargetRef.current
+      || loadRoomSession()) return;
+    desktopAutoRoomStartedRef.current = true;
+    const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
+    saveProfile(nick);
+    void invoke('hide_main_window').catch(() => {});
+    void handleCreateRoom(nick, undefined, true);
+  };
+
+  const beginDesktopDiscordBootCheck = (sessionToken: string) => {
+    desktopBootRoomDecisionRef.current = 'checking-discord';
+    if (discordBootCheckTimerRef.current !== null) window.clearTimeout(discordBootCheckTimerRef.current);
+    discordBootCheckTimerRef.current = window.setTimeout(() => {
+      discordBootCheckTimerRef.current = null;
+      if (desktopBootRoomDecisionRef.current !== 'checking-discord') return;
+      desktopBootRoomDecisionRef.current = 'ready';
+      startDesktopAutoRoomRef.current();
+    }, 8000);
+    void ensureConnected().then(async (signal) => {
+      const state = await invoke<{ guildId: string | null; channelId: string | null }>('get_discord_rpc_voice_state');
+      if (desktopBootRoomDecisionRef.current !== 'checking-discord') return;
+      const guildId = state.guildId || null;
+      const channelId = state.channelId || null;
+      discordVoiceStateKeyRef.current = `${guildId || ''}:${channelId || ''}`;
+      signal.setDiscordVoiceState({
+        type: 'discord-voice-state',
+        discordSession: sessionToken,
+        guildId,
+        channelId,
+      });
+    }).catch(() => {
+      if (desktopBootRoomDecisionRef.current !== 'checking-discord') return;
+      if (discordBootCheckTimerRef.current !== null) window.clearTimeout(discordBootCheckTimerRef.current);
+      discordBootCheckTimerRef.current = null;
+      desktopBootRoomDecisionRef.current = 'ready';
+      startDesktopAutoRoomRef.current();
+    });
   };
 
   const handleJoinRoom = async (code: string, nick: string, password?: string, ticket?: string | null) => {
@@ -1763,6 +1837,44 @@ export default function App() {
       setError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
       setConnecting(false);
     }
+  };
+
+  const handlePetJoinRoom = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setPetJoinRoomError(null);
+    const raw = petJoinRoomInput.trim();
+    let code: string | null = null;
+    let token: string | null = null;
+    try {
+      const url = new URL(raw);
+      code = url.searchParams.get('room') || url.searchParams.get('sala') || url.searchParams.get('code');
+      token = url.pathname.match(/^\/invite\/([A-Za-z0-9_-]{32,64})\/?$/)?.[1] ?? null;
+    } catch {
+      // Campo pode conter apenas o código ou uma mensagem com link.
+    }
+    if (token) {
+      try {
+        const session = readDiscordSessionToken();
+        const response = await fetch(new URL(`/api/invite/${token}`, getSignalingHttpOrigin()), {
+          method: 'POST',
+          headers: session ? { Authorization: `Bearer ${session}` } : {},
+        });
+        const data = await response.json() as { code?: string; error?: string };
+        if (!response.ok || !data.code) throw new Error(data.error || 'Não foi possível usar este convite.');
+        code = data.code;
+      } catch (cause) {
+        setPetJoinRoomError(cause instanceof Error ? cause.message : 'Não foi possível validar o convite.');
+        return;
+      }
+    }
+    code = normalizeRoomCode(code ? codeFromPastedText(code) ?? code : codeFromPastedText(raw) ?? '');
+    if (!code) {
+      setPetJoinRoomError('Informe um código de 6 letras ou um link válido da sala.');
+      return;
+    }
+    const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
+    if (!loadProfile()) saveProfile(nick);
+    await handleJoinRoom(code, nick, petJoinRoomPassword.trim() || undefined);
   };
 
   const handleOpenSettings = () => {
@@ -2029,6 +2141,9 @@ export default function App() {
 
   const handleLeaveRoom = async () => {
     // Saída manual de uma sala seguida: o modo não puxa de volta até o canal de voz mudar.
+    manualDisconnectedRef.current = true;
+    desktopAutoRoomStartedRef.current = true;
+    if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
     if (followedCodeRef.current && followedCodeRef.current === roomCodeRef.current) followSuppressedRef.current = followedCodeRef.current;
     if (nativeActiveRef.current) {
       await archiveNativeDiagnostics('sala-encerrada');
@@ -2937,7 +3052,7 @@ export default function App() {
     const partyByPeer = new Map<string, string>();
     for (const party of partySnapshot.parties) for (const peerId of party.participants) partyByPeer.set(peerId, party.partyId);
     void emitTo('pet', 'telinha-pet-room-state', {
-      active: screen === 'room' && !discordEntry,
+      active: screen === 'room',
       discordRoom: screen === 'room' && discordEntry,
       participants: screen === 'room' ? peers.map((peer) => {
         const isLive = peer.id === myPeerId ? isSharing : Boolean(peer.isSharing);
@@ -3288,10 +3403,22 @@ export default function App() {
           discordSessionRef.current = readDiscordSessionToken();
           setSettingsInitialTab('integrations');
           setShowProfileSettings(true);
+          if (isTauriDesktop() && discordSessionRef.current) beginDesktopDiscordBootCheck(discordSessionRef.current);
         })
         .catch((cause) => setError(cause instanceof Error ? cause.message : 'Não foi possível conectar o Discord.'));
     }
     const link = roomCodeFromLocation(window.location.pathname, window.location.search);
+    const session = loadRoomSession();
+    if (isTauriDesktop()) {
+      if (link || session || /^\/invite\//i.test(window.location.pathname) || accountCode) {
+        desktopBootRoomDecisionRef.current = 'blocked';
+      } else if (discordSessionRef.current) {
+        beginDesktopDiscordBootCheck(discordSessionRef.current);
+      } else {
+        desktopBootRoomDecisionRef.current = 'ready';
+        startDesktopAutoRoomRef.current();
+      }
+    }
     if (params.has('discord_code')) {
       params.delete('discord_code');
       window.history.replaceState(null, '', `${window.location.pathname}${params.toString() ? `?${params}` : ''}${window.location.hash}`);
@@ -3315,7 +3442,6 @@ export default function App() {
       return;
     }
 
-    const session = loadRoomSession();
     if (!session) return;
 
     void beginReconnect(session);
@@ -3335,7 +3461,37 @@ export default function App() {
     if (!isTauriDesktop()) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party' | 'show-participants' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing'; peerId?: string; partyId?: string }>('telinha-pet-action', ({ payload }) => {
+    void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party' | 'show-participants' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing' | 'create-room' | 'leave-room' | 'open-join-room'; peerId?: string; partyId?: string }>('telinha-pet-action', ({ payload }) => {
+      if (payload.action === 'create-room') {
+        if (screenRef.current !== 'room') {
+          desktopAutoRoomStartedRef.current = true;
+          const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
+          saveProfile(nick);
+          void handleCreateRoom(nick);
+        }
+        return;
+      }
+      if (payload.action === 'leave-room') {
+        manualDisconnectedRef.current = true;
+        if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
+        desktopAutoRoomStartedRef.current = true;
+        signalRef.current?.send({ type: 'leave-room' });
+        clearRoomSession();
+        rtcRef.current?.destroy();
+        destroyParty();
+        resetRoom();
+        void emitTo('pet', 'telinha-pet-room-state', { active: false, discordRoom: false, participants: [] });
+        return;
+      }
+      if (payload.action === 'open-join-room') {
+        markPetLockedAction('join-room');
+        setPetJoinRoomInput('');
+        setPetJoinRoomPassword('');
+        setPetJoinRoomError(null);
+        setError(null);
+        revealMainAfterPaint();
+        return;
+      }
       if (payload.action === 'settings') {
         markPetLockedAction('settings');
         setSettingsInitialTab('profile');
@@ -3488,14 +3644,6 @@ export default function App() {
     };
     void join();
   };
-
-  useEffect(() => {
-    const target = pendingDiscordRoomRef.current;
-    if (!isTauriDesktop() || !target || isSharing || partySnapshot.joined) return;
-    pendingDiscordRoomRef.current = null;
-    followedCodeRef.current = target;
-    joinLinkRef.current(target);
-  }, [isSharing, partySnapshot.joined]);
 
   const joinDesktopUrls = (urls: string[]) => {
     for (const url of urls) {
@@ -3690,18 +3838,9 @@ export default function App() {
     let cancelled = false;
     const publishVoiceState = async () => {
       const sessionToken = readDiscordSessionToken();
-      if (!discordFollow || !sessionToken) {
-        if (!sessionToken) {
-          signalRef.current?.setDiscordVoiceState(null);
-          discordVoiceStateKeyRef.current = null;
-        } else if (discordVoiceStateKeyRef.current !== 'disabled') {
-          signalRef.current?.setDiscordVoiceState({ type: 'discord-voice-state', discordSession: sessionToken, guildId: null, channelId: null });
-          discordVoiceStateKeyRef.current = 'disabled';
-        }
-        if (!discordFollow) {
-          followedCodeRef.current = null;
-          followSuppressedRef.current = null;
-        }
+      if (!sessionToken) {
+        signalRef.current?.setDiscordVoiceState(null);
+        discordVoiceStateKeyRef.current = null;
         return;
       }
       try {
@@ -3710,14 +3849,15 @@ export default function App() {
         const guildId = state.guildId || null;
         const channelId = state.channelId || null;
         const key = `${guildId || ''}:${channelId || ''}`;
-        if (discordVoiceStateKeyRef.current === key) return;
-        discordVoiceStateKeyRef.current = key;
-        signalRef.current?.setDiscordVoiceState({
+        const signal = signalRef.current;
+        if (!signal?.connected || discordVoiceStateKeyRef.current === key) return;
+        signal.setDiscordVoiceState({
           type: 'discord-voice-state',
           discordSession: sessionToken,
           guildId,
           channelId,
         });
+        discordVoiceStateKeyRef.current = key;
       } catch {
         // A janela RPC tem seu próprio grace period para reinícios rápidos do Discord.
       }
@@ -4034,6 +4174,51 @@ export default function App() {
 
   return (
     <>
+      {isTauriDesktop() && petLockedAction === 'join-room' && (
+        <div className="fixed inset-0 z-[115] flex items-center justify-center bg-background p-4 text-on-surface">
+          <section role="dialog" aria-modal="true" aria-labelledby="pet-join-room-title" className="w-full max-w-lg rounded-2xl border border-line bg-surface shadow-modal">
+            <AppTitlebar
+              onClose={() => clearPetLockedAction(true)}
+              className="h-12 border-b border-line px-4"
+            >
+              <div className="pointer-events-none select-none min-w-0">
+                <p className="text-label text-on-surface-variant">Sala</p>
+                <h2 id="pet-join-room-title" className="truncate text-title font-semibold">Entrar em uma sala</h2>
+              </div>
+            </AppTitlebar>
+            <form className="space-y-4 p-6" onSubmit={(event) => void handlePetJoinRoom(event)}>
+              <label className="block space-y-2 text-sm font-medium">
+                <span>Código ou link da sala</span>
+                <input
+                  autoFocus
+                  required
+                  value={petJoinRoomInput}
+                  onChange={(event) => setPetJoinRoomInput(event.target.value)}
+                  placeholder="ABC-DEF ou https://…/invite/…"
+                  className="h-11 w-full rounded-xl border border-line bg-surface-input px-3 text-on-surface outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/25"
+                />
+              </label>
+              <label className="block space-y-2 text-sm font-medium">
+                <span>Senha <span className="font-normal text-on-surface-variant">(opcional)</span></span>
+                <input
+                  type="password"
+                  value={petJoinRoomPassword}
+                  onChange={(event) => setPetJoinRoomPassword(event.target.value)}
+                  placeholder="Senha da sala"
+                  className="h-11 w-full rounded-xl border border-line bg-surface-input px-3 text-on-surface outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/25"
+                />
+              </label>
+              {(petJoinRoomError || error) && <p role="alert" className="text-sm text-error">{petJoinRoomError || error}</p>}
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => clearPetLockedAction(true)} className="h-10 rounded-xl px-4 text-sm font-medium text-on-surface-variant transition hover:bg-overlay/10">Cancelar</button>
+                <button type="submit" disabled={connecting} className="h-10 rounded-xl bg-primary-container px-5 text-sm font-semibold text-on-primary transition hover:bg-primary-container-hover disabled:cursor-wait disabled:opacity-50">
+                  {connecting ? 'Conectando…' : 'Entrar'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
       {invite && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
         <section role="dialog" aria-modal="true" aria-labelledby="invite-title" className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 text-on-surface shadow-modal">
           <h2 id="invite-title" className="text-lg font-bold">Entrar na sala de {invite.nickname || 'convite' }?</h2>
