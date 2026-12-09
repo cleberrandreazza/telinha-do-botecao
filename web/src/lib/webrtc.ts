@@ -328,6 +328,11 @@ export class WebRTCManager {
   private readonly mediaWatch = new Map<string, MediaWatchState>();
   private mediaWatchTimer: number | null = null;
   private readonly senderOfferTurn = new Map<string, Promise<void>>();
+  /** Serializa as ofertas recebidas por peer: sem isso, ofertas em rajada abrem dezenas de PCs. */
+  private readonly receiverOfferTurn = new Map<string, Promise<void>>();
+  /** Pedido de quadro novo (IDR) quando o ICE conecta e a faixa continua muda. */
+  private readonly receiverKeyframeTimers = new Map<string, number>();
+  private readonly receiverKeyframeRequestedAt = new Map<string, number>();
   private readonly chatFileBridge: ChatFileBridge;
   private readonly roomComms: RoomCommsManager;
 
@@ -1606,8 +1611,9 @@ export class WebRTCManager {
 
   /**
    * A faixa que o `<video>` precisa é a que o receptor está usando agora.
-   * No app, o stream que veio no ontrack não pinta. Um MediaStream local,
-   * com essa faixa, pinta.
+   * Quando o `ontrack` trouxe um `MediaStream` com a faixa, ele é a fonte
+   * (também no Desktop). Sem stream associado (loopback local do relay),
+   * montamos um MediaStream local com essa faixa.
    */
   private publishReceiverVideo(peerId: string, key: string, track: MediaStreamTrack, carried?: MediaStream) {
     const desktop = isTauriDesktop();
@@ -1615,15 +1621,10 @@ export class WebRTCManager {
       && carried.getTracks().length > 0
       && carried.getTracks().some((item) => item.id === track.id);
     const pc = this.connections.get(key);
-    if (carried && carriedHasTrack && this.realStreams.get(key) === carried) {
-      this.notifiedPeers.add(peerId);
-      console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
-      this.onStream({ peerId, nickname: '', stream: carried });
-      this.emitReceiverStreamListeners(peerId);
-      if (pc) this.armReceiverStallGuard(key, pc, track);
-      return;
-    }
-    if (!desktop && carried && playerStreamChoice(false, carriedHasTrack, track.muted) === 'event') {
+    // O stream do `ontrack` é a fonte original e pinta também no Desktop.
+    // Só sintetizamos quando não veio stream associado à faixa.
+    if (carried && carriedHasTrack && playerStreamChoice(desktop, carriedHasTrack, track.muted) === 'event') {
+      this.syntheticStreams.delete(key);
       this.realStreams.set(key, carried);
       this.notifiedPeers.add(peerId);
       console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
@@ -1634,6 +1635,7 @@ export class WebRTCManager {
     }
     const stream = this.syntheticStreams.get(key) ?? new MediaStream();
     this.syntheticStreams.set(key, stream);
+    this.realStreams.delete(key);
     try {
       for (const old of stream.getVideoTracks()) {
         if (old.id !== track.id) stream.removeTrack(old);
@@ -1781,6 +1783,15 @@ export class WebRTCManager {
   }
 
   private async handleOffer(fromId: string, sdp: RTCSessionDescriptionInit, options?: NativeRelayOfferOptions) {
+    // Uma oferta por vez para o mesmo peer: ofertas em rajada (relay-plan) não
+    // podem abrir vários `RTCPeerConnection` concorrentes para a mesma rota.
+    const connectionPeerId = options?.relayParentId ?? fromId;
+    await this.withPeerTurn(this.receiverOfferTurn, connectionPeerId, async () => {
+      await this.handleOfferBody(fromId, sdp, options);
+    });
+  }
+
+  private async handleOfferBody(fromId: string, sdp: RTCSessionDescriptionInit, options?: NativeRelayOfferOptions) {
     let pc: RTCPeerConnection | null = null;
     let answered = false;
     const connectionPeerId = options?.relayParentId ?? fromId;
@@ -2013,10 +2024,21 @@ export class WebRTCManager {
     const heldIce = this.earlyIce.get(key);
     // Substitui só a conexão do MESMO papel: a do outro sentido continua viva.
     this.closeLinkByKey(key, replaced ? 'replace' : 'leave');
+    // O navegador conta PeerConnection até o GC: qualquer PC morto que ainda
+    // esteja nos mapas precisa sair antes de abrir uma nova conexão.
+    this.pruneDeadConnections();
     if (heldIce?.length) this.earlyIce.set(key, heldIce);
 
     const connectionCreatedAt = this.timeline.clock();
-    const pc = new RTCPeerConnection(ice);
+    let pc: RTCPeerConnection;
+    try {
+      pc = new RTCPeerConnection(ice);
+    } catch (error) {
+      // `UnknownError`/limite do navegador: limpa as órfãs e propaga sem
+      // pedir stream de novo (quem chamou decide o que fazer).
+      this.pruneDeadConnections();
+      throw error;
+    }
 
     this.connections.set(key, pc);
     const monitor = new ConnectionMonitor({
@@ -2120,6 +2142,8 @@ export class WebRTCManager {
       if (choice === 'event' && eventStream && eventStreamHasTrack) {
         remoteStream = eventStream;
         this.realStreams.set(key, eventStream);
+        // A cópia local deixou de ser necessária: o stream original é a fonte.
+        this.syntheticStreams.delete(key);
       } else {
         remoteStream = this.syntheticStreams.get(key) ?? new MediaStream();
         this.syntheticStreams.set(key, remoteStream);
@@ -2171,11 +2195,18 @@ export class WebRTCManager {
         }
         // A faixa muda entra no player na hora: é o sink que faz o Chrome
         // decodificar e pedir o quadro de quem já estava ao vivo. O unmute
-        // republica o MESMO stream. O loader só sai quando há quadro.
+        // republica o MESMO stream (o `<video>` dá play de novo ao receber a
+        // faixa destravada). O loader só sai quando há quadro.
         if (role === 'receiver' && event.track.kind === 'video') {
           const publishVideo = () => {
             if (this.connections.get(key) !== pc) return;
             this.publishReceiverVideo(tilePeerId, key, event.track, remoteStream);
+            // Reemite o stream para o tile religar o `<video>` e chamar play()
+            // assim que a track sair de `muted`.
+            if (!event.track.muted && remoteStream) {
+              this.onStream({ peerId: tilePeerId, nickname: '', stream: remoteStream });
+              this.emitReceiverStreamListeners(tilePeerId);
+            }
           };
           event.track.addEventListener('unmute', publishVideo);
           publishVideo();
@@ -2244,6 +2275,9 @@ export class WebRTCManager {
       console.log(`[WebRTC] ICE state (${key}): ${pc.iceConnectionState}`);
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
         this.timeline.iceConnected(monitor.connectionId);
+        // WebView2 pode ficar com o decoder parado esperando um IDR: se a
+        // faixa continuar muda depois do ICE conectar, pedimos quadro novo.
+        if (role === 'receiver') this.scheduleReceiverKeyframeRequest(pc, key, tilePeerId);
       }
     };
 
@@ -2252,6 +2286,35 @@ export class WebRTCManager {
     };
 
     return pc;
+  }
+
+  /**
+   * O H.264 nativo só entrega imagem nova depois de um IDR. Quando o ICE
+   * conecta e a faixa de vídeo continua `muted`, a imagem fica preta no
+   * WebView2 (`live mudo`). Passados 1200 ms sem destravar, pede ao
+   * transmissor uma nova offer — o encoder emite um quadro de sincronização e
+   * o decoder sai do estado parado.
+   */
+  private scheduleReceiverKeyframeRequest(pc: RTCPeerConnection, key: string, sharerId: string) {
+    const now = Date.now();
+    // Um pedido por sharer a cada 15 s: sem isso um decoder teimoso entraria
+    // em loop de novas offers (e de novos PeerConnections).
+    if (now - (this.receiverKeyframeRequestedAt.get(sharerId) ?? 0) < 15_000) return;
+    const previous = this.receiverKeyframeTimers.get(key);
+    if (previous !== undefined) window.clearTimeout(previous);
+    const timer = window.setTimeout(() => {
+      this.receiverKeyframeTimers.delete(key);
+      if (this.connections.get(key) !== pc) return;
+      if (pc.connectionState === 'closed' || pc.connectionState === 'failed') return;
+      const ice = pc.iceConnectionState;
+      if (ice !== 'connected' && ice !== 'completed') return;
+      const track = pc.getReceivers().find((receiver) => receiver.track?.kind === 'video')?.track ?? null;
+      if (!track || track.readyState !== 'live' || !track.muted) return;
+      this.receiverKeyframeRequestedAt.set(sharerId, Date.now());
+      console.log(`[WebRTC] vídeo de ${sharerId} continua mudo após ICE: pedindo quadro novo`);
+      this.signal.send({ type: 'request-stream', sharerId });
+    }, 1200);
+    this.receiverKeyframeTimers.set(key, timer);
   }
 
   /**
@@ -2690,8 +2753,23 @@ export class WebRTCManager {
     this.closeLink('sender', peerId, cause);
   }
 
+  /** Remove dos mapas qualquer PC que o navegador já fechou ou marcou como falho. */
+  private pruneDeadConnections() {
+    for (const [key, pc] of [...this.connections]) {
+      if (pc.connectionState !== 'closed' && pc.connectionState !== 'failed') continue;
+      this.closeLinkByKey(key, 'replace');
+    }
+    for (const [key, pc] of [...this.fanoutPcs]) {
+      if (pc.connectionState !== 'closed' && pc.connectionState !== 'failed') continue;
+      this.closeFanout(key);
+    }
+  }
+
   private closeLinkByKey(key: string, cause: LinkCloseCause = 'leave') {
     this.clearReceiverStallGuard(key);
+    const keyframeTimer = this.receiverKeyframeTimers.get(key);
+    if (keyframeTimer !== undefined) window.clearTimeout(keyframeTimer);
+    this.receiverKeyframeTimers.delete(key);
     this.receiverStallAnnounced.delete(key);
     this.cancelLinkDrop(key);
     this.earlyIce.delete(key);
@@ -3340,8 +3418,15 @@ export class WebRTCManager {
       this.awaitingRelayParentOffer.delete(sharerId);
       if (viewerOnly && !incoming.primaryRelayId) {
         setRelayTopology(null, false);
-        this.closeLink('receiver', sharerId);
-        this.requestStream(sharerId);
+        // Nunca fechar uma conexão saudável aqui: o plano sem relay pode chegar
+        // em rajada e o `closeLink` + `requestStream` em loop abria PC até o
+        // navegador estourar ("Cannot create so many PeerConnections").
+        const current = this.connections.get(linkKey('receiver', sharerId));
+        const linkHealthy =
+          !!current && (current.connectionState === 'connected' || current.connectionState === 'connecting');
+        // Só pede a live se alguém está realmente assistindo (receiver aberto).
+        const receiverOpen = this.receiverStreamListeners.has(sharerId);
+        if (!linkHealthy && receiverOpen) this.requestStream(sharerId);
       }
     }
 

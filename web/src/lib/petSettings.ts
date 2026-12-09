@@ -1,6 +1,6 @@
 export type PetSkin = 'none' | 'retro' | 'slot2' | 'slot3' | 'slot4' | 'custom';
 export type PetBehavior = 'free' | 'discord' | 'desktop';
-export type PetMood = 'idle' | 'alert' | 'active' | 'sleep' | 'away' | 'sad';
+export type PetMood = 'idle' | 'alert' | 'active' | 'away' | 'sad' | 'surprise';
 export type PetCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 export interface PetSettings {
@@ -31,7 +31,7 @@ export function loadPetSettings(defaultBehavior: PetBehavior = DEFAULT_PET_SETTI
     if (!raw) return { ...DEFAULT_PET_SETTINGS, behavior: defaultBehavior };
     const value = JSON.parse(raw) as Partial<PetSettings>;
     const customSprites: Partial<Record<PetMood, string>> = {};
-    for (const mood of ['idle', 'alert', 'active', 'sleep', 'away', 'sad'] as const) {
+    for (const mood of ['idle', 'alert', 'active', 'surprise', 'away', 'sad'] as const) {
       const sprite = value.customSprites?.[mood];
       if (typeof sprite === 'string') customSprites[mood] = sprite;
     }

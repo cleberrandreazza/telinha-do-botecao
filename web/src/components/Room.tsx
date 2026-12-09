@@ -1227,12 +1227,14 @@ export default function Room({
     if (watchedPeerIds.includes(peerId)) {
       setHideLiveMini(true);
       setStageView('watch');
+      if (!getReceiverStream?.(peerId)) onRequestStream?.(peerId);
+      else onReconnectStream?.(peerId);
       openDetailChat();
       return;
     }
     if (onStage) return;
     enterLiveFromList(peerId);
-  }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, openDetailChat]);
+  }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, openDetailChat, getReceiverStream, onRequestStream, onReconnectStream]);
   useEffect(() => {
     if (petLockedAction === 'watch' && petWatchPeerId) openWatchedOrWatch(petWatchPeerId);
   }, [petLockedAction, petWatchPeerId, openWatchedOrWatch]);
@@ -1467,7 +1469,7 @@ export default function Room({
           const stream = getReceiverStream?.(peerId) ?? active?.stream ?? null;
           return <div key={peerId} className="relative h-full min-h-0 w-full overflow-hidden bg-black">
             {!stream && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black text-white/70">Conectando à live de {active?.nickname ?? peer?.nickname ?? 'Transmissão'}…</div>}
-            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { handleStopWatchingPeer(peerId); setStageView(isTauriDesktop() ? 'lives' : 'home'); onPetLockedActionClose?.(); if (!onPetLockedActionClose) void invoke('hide_main_window').catch(() => {}); }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} />
+            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { const closingLast = watchedPeerIds.length <= 1; handleStopWatchingPeer(peerId); if (closingLast) { setStageView(isTauriDesktop() ? 'lives' : 'home'); onPetLockedActionClose?.(); if (!onPetLockedActionClose) void invoke('hide_main_window').catch(() => {}); } }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} />
           </div>;
         })}
       </div>

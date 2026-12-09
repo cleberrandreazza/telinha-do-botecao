@@ -194,11 +194,45 @@ test('faixa muda entra no player e o quadro só conta depois do unmute', () => {
   assert.equal(receiverTrackCanPlay({ readyState: 'ended', muted: false }), false);
 });
 
-test('no Chrome a faixa muda continua no stream do ontrack', () => {
+test('a faixa com stream associado usa o MediaStream do ontrack, no Chrome e no Desktop', () => {
   assert.equal(playerStreamChoice(false, true, false), 'event');
   assert.equal(playerStreamChoice(false, true, true), 'event');
+  assert.equal(playerStreamChoice(true, true, false), 'event');
+  assert.equal(playerStreamChoice(true, true, true), 'event');
+  // Sem stream associado (loopback local do relay) só resta a cópia local.
   assert.equal(playerStreamChoice(false, false, true), 'local');
-  assert.equal(playerStreamChoice(true, true, false), 'local');
+  assert.equal(playerStreamChoice(true, false, true), 'local');
+});
+
+test('unmute da track de vídeo dispara play de novo no elemento', () => {
+  const unmuteListeners: EventListener[] = [];
+  const videoTrack = {
+    id: 'video',
+    kind: 'video',
+    readyState: 'live',
+    muted: true,
+    addEventListener: (type: string, listener: EventListener) => {
+      if (type === 'unmute') unmuteListeners.push(listener);
+    },
+    removeEventListener: () => {},
+  } as unknown as MediaStreamTrack;
+  const stream = new FakeMediaStream([videoTrack]) as unknown as MediaStream;
+  let playCalls = 0;
+  const video = {
+    srcObject: null as MediaProvider | null,
+    play: () => {
+      playCalls += 1;
+      return Promise.resolve();
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  bindReceiverStream(video, stream);
+  assert.equal(playCalls, 1);
+  assert.equal(unmuteListeners.length, 1);
+  for (const listener of unmuteListeners) listener(new Event('unmute'));
+  assert.equal(playCalls, 2);
 });
 
 test('loader só sai com quadro, readyState ou frame apresentado', () => {

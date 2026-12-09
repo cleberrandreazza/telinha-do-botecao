@@ -1202,6 +1202,7 @@ export default function App() {
         rtcRef.current?.setMyPeerId(msg.peerId);
         rtcRef.current?.syncRoomCommsPeers([]);
         saveRoomSession({ code: msg.code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
+        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: false }).catch(() => {});
         if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', {
           active: true,
           discordRoom: false,
@@ -1266,6 +1267,7 @@ export default function App() {
         setMyPeerId(msg.peerId);
         setPeers(peersWithSelf);
         setScreen('room');
+        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: false }).catch(() => {});
         if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', {
           active: true,
           discordRoom: msg.discordRoom === true,
@@ -1294,6 +1296,7 @@ export default function App() {
             reconnectTimerRef.current = null;
           }
           setReconnectState('idle');
+          if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: false }).catch(() => {});
           setReconnectError(null);
           setRestoredNotice(
             restoring.wasSharing
@@ -1798,7 +1801,7 @@ export default function App() {
 
   // A Home já conta como online: o mesmo socket serve para criar ou entrar depois.
   // Sair da sala derruba esse socket; connectHome abre outro para a contagem voltar.
-  connectHomeRef.current = () => {
+ connectHomeRef.current = () => {
     if (homeRetryRef.current !== null) {
       window.clearTimeout(homeRetryRef.current);
       homeRetryRef.current = null;
@@ -1807,6 +1810,9 @@ export default function App() {
       startDesktopAutoRoomRef.current();
     }).catch(() => {
       if (!homeMountedRef.current) return;
+      if (isTauriDesktop() && !manualDisconnectedRef.current) {
+        void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true }).catch(() => {});
+      }
       homeRetryRef.current = window.setTimeout(() => {
         homeRetryRef.current = null;
         connectHomeRef.current();
@@ -3025,6 +3031,7 @@ export default function App() {
   }, []);
 
   const resetRoom = () => {
+    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: false }).catch(() => {});
     if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-activity', { sharing: false, watchParty: false }).catch(() => {});
     setScreen('home');
     setRoomCode('');
@@ -3084,6 +3091,11 @@ export default function App() {
     resetRoom();
     setError(message);
   };
+
+  useEffect(() => {
+    if (!isTauriDesktop() || reconnectState !== 'failed') return;
+    handleCancelReconnect();
+  }, [reconnectState]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -3447,6 +3459,7 @@ export default function App() {
     restoreRef.current = session;
     reconnectSessionRef.current = session;
     reconnectingRef.current = true;
+    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true }).catch(() => {});
     setReconnectState('connecting');
     setReconnectError(null);
     setReconnectCanRetry(true);
@@ -3456,18 +3469,22 @@ export default function App() {
     // A sala fica montada por baixo da overlay (a TV não "pisca")
     setScreen('room');
 
-    // Timeout de 6 s: sem `room-joined`, vira estado de falha.
+    // Timeout de 6 s: se ainda restam tentativas automáticas (queda no meio da sessão), tenta de novo antes de desistir da sala antiga.
     if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
     reconnectTimerRef.current = window.setTimeout(() => {
       reconnectTimerRef.current = null;
       if (!reconnectingRef.current) return;
-      reconnectingRef.current = false;
-      // O join-room não foi confirmado: libera para o "Tentar de novo".
       joinedCodeRef.current = null;
+      if (autoRetries > 0 && generation === reconnectGenRef.current && !reconnectCancelledRef.current) {
+        void beginReconnect(session, autoRetries - 1);
+        return;
+      }
+      reconnectingRef.current = false;
       setReconnectState('failed');
       setReconnectCanRetry(true);
       setReconnectError('A sala não respondeu. Ela pode ter sido encerrada ou o servidor caiu.');
     }, RECONNECT_TIMEOUT_MS);
+
 
     try {
       const signal = await ensureConnected();
@@ -3525,6 +3542,14 @@ export default function App() {
     if (dropped !== signalRef.current || reconnectingRef.current) return;
     const code = joinedCodeRef.current ?? roomCodeRef.current;
     if (!code) return;
+    if (isTauriDesktop()) {
+      void emitTo('pet', 'telinha-pet-room-state', { active: false, discordRoom: false, participants: [] }).catch(() => {});
+      void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true }).catch(() => {});
+      if (petLockedActionRef.current) {
+        clearPetLockedAction(false);
+        void invoke('hide_main_window').catch(() => {});
+      }
+    }
     const wasSharing = isSharingRef.current;
     if (nativeActiveRef.current) {
       void trackDiagnosticArchiveTask(archiveNativeDiagnostics('sinalizacao-desconectada'));
@@ -3745,6 +3770,9 @@ export default function App() {
         setPetWatchPeerId(payload.peerId);
         pendingPetWatchPeerRef.current = payload.peerId;
         try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, payload.peerId); } catch { /* sessionStorage pode estar indisponível */ }
+        const watchEvent = () => window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: payload.peerId } }));
+        watchEvent();
+        window.requestAnimationFrame(watchEvent);
         void revealPetMainAfterPaint(false);
         return;
       }
@@ -3853,14 +3881,34 @@ export default function App() {
     const stopAll = () => {
       for (const stop of stops.splice(0)) stop();
     };
+    // Registra um listener cujo `unlisten` chega assíncrono, mas cujo stop é
+    // síncrono: se o efeito for limpo antes de o `listen` resolver, o unlisten
+    // é aplicado na hora em vez de virar um listener órfão duplicado.
+    const register = (start: () => Promise<() => void>) => {
+      let off: (() => void) | null = null;
+      let disposed = false;
+      stops.push(() => {
+        disposed = true;
+        const current = off;
+        off = null;
+        current?.();
+      });
+      void start()
+        .then((unlisten) => {
+          if (disposed || cancelled) unlisten();
+          else off = unlisten;
+        })
+        .catch(() => {});
+    };
+    // `listen` vem do import estático: o cleanup é síncrono e o StrictMode/HMR
+    // não registra o mesmo listener duas vezes (import dinâmico atrasava o unlisten).
     void (async () => {
-      const { listen } = await import('@tauri-apps/api/event');
       const { invoke } = await import('@tauri-apps/api/core');
       if (cancelled) return;
-      stops.push(await listen<{ code: string; ticket?: string | null; discordCode?: string | null }>('telinha-join', (event) => {
+      register(() => listen<{ code: string; ticket?: string | null; discordCode?: string | null }>('telinha-join', (event) => {
         if (event.payload?.code) joinLinkRef.current(event.payload.code, event.payload.ticket, event.payload.discordCode);
       }));
-      stops.push(await listen<string | ClientMessage>('native-signal', (event) => {
+      register(() => listen<string | ClientMessage>('native-signal', (event) => {
         try {
           if (event.payload == null) return;
           const message = typeof event.payload === 'string'
@@ -3898,7 +3946,7 @@ export default function App() {
           // payload que não é offer nem candidato
         }
       }));
-      stops.push(await listen<{
+      register(() => listen<{
         type?: string;
         dataUrl?: string;
         width?: number;
@@ -3910,7 +3958,7 @@ export default function App() {
         if (typeof dataUrl !== 'string' || typeof width !== 'number' || typeof height !== 'number') return;
         rtcRef.current?.publishNativeStreamPreview(dataUrl, width, height, fps ?? null);
       }));
-      stops.push(await listen<string>('native-stream-error', (event) => {
+      register(() => listen<string>('native-stream-error', (event) => {
         const message = typeof event.payload === 'string' ? event.payload.trim() : '';
         if (!message) return;
         noteNativePipelineError(message);
@@ -3922,7 +3970,7 @@ export default function App() {
             : `Transmissão nativa: ${detail}`,
         );
       }));
-      stops.push(await listen<string | boolean>('native-share-ended', (event) => {
+      register(() => listen<string | boolean>('native-share-ended', (event) => {
         if (!nativeActiveRef.current) return;
         signalRef.current?.send({ type: 'stop-sharing' });
         void trackDiagnosticArchiveTask(archiveNativeDiagnostics('captura-nativa-encerrada'));
@@ -3972,7 +4020,7 @@ export default function App() {
         }
         const current = await deepLink.getCurrent();
         if (!cancelled && current?.length) joinDesktopUrls(current);
-        stops.push(await deepLink.onOpenUrl((urls) => {
+        register(() => deepLink.onOpenUrl((urls) => {
           if (!cancelled) joinDesktopUrls(urls);
         }));
         if (cancelled) stopAll();
@@ -4105,6 +4153,8 @@ export default function App() {
 
   // "Voltar ao início" / "Cancelar": apaga a sessão salva e volta para a Home.
   const handleCancelReconnect = () => {
+    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: false }).catch(() => {});
+    reconnectGenRef.current += 1;
     reconnectCancelledRef.current = true;
     restoreRef.current = null;
     reconnectSessionRef.current = null;
@@ -4117,6 +4167,14 @@ export default function App() {
     setReconnectError(null);
     setReconnectCanRetry(false);
     clearRoomSession();
+    if (isTauriDesktop() && !manualDisconnectedRef.current) {
+      desktopAutoRoomStartedRef.current = false;
+      if (discordSessionRef.current) {
+        beginDesktopDiscordBootCheck(discordSessionRef.current);
+      } else {
+        desktopBootRoomDecisionRef.current = 'ready';
+      }
+    }
     resetRoom();
   };
 
@@ -4572,7 +4630,7 @@ export default function App() {
       </PetWindowTransition>
 
       {/* Overlay de reconexão: fica por cima da sala, que já está montada. */}
-      {reconnectState !== 'idle' && (
+      {!isTauriDesktop() && reconnectState !== 'idle' && (
         <Reconnecting
           code={roomCode}
           status={reconnectState === 'failed' ? 'failed' : 'connecting'}

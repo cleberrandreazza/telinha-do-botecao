@@ -3,28 +3,43 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { currentMonitor, getCurrentWindow, PhysicalPosition } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion, type Variants } from 'motion/react';
-import { Activity, AppWindow, ArrowDownToLine, Check, Clapperboard, Link2, LogIn, LogOut, MonitorUp, PictureInPicture2, Plus, MessageSquare, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
+import { Activity, AppWindow, ArrowDownToLine, Check, Clapperboard, Link2, LogIn, LogOut, Loader2, MonitorUp, PictureInPicture2, Plus, MessageSquare, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
 import { readDiscordSessionToken } from '../lib/discordAccount';
 import { loadPetSettings, type PetMood, type PetSettings } from '../lib/petSettings';
 import { applyStoredTheme, applyTheme, saveThemePreference, THEME_KEY, type ThemeId } from '../lib/theme';
 import { loadSettings } from './SettingsModal';
 import { playSound, setSoundVolumes, setSoundsEnabled, voicePresenceSounds } from '../lib/sounds';
 const petSprites = import.meta.glob('../assets/pet/*.png', { eager: true, import: 'default' }) as Record<string, string>;
-const slotPetSprites = import.meta.glob('../assets/pet/{slot2,slot3,slot4}/*.png', { eager: true, import: 'default' }) as Record<string, string>;
-const slotPetPreviews = {
-  slot2: slotPetSprites['../assets/pet/slot2/idle.png'],
-  slot3: slotPetSprites['../assets/pet/slot3/idle.png'],
-  slot4: slotPetSprites['../assets/pet/slot4/idle.png'],
+const slotPetSprites = import.meta.glob('../assets/pet/{slot2,slot3,slot4}/*.png', {
+  eager: true,
+  import: 'default',
+}) as Record<string, string>;
+const moodFileName: Record<PetMood, string> = {
+  alert: 'hover.png',
+  active: 'active.png',
+  away: 'away.png',
+  sad: 'sad.png',
+  surprise: 'surprise.png',
+  idle: 'idle.png',
 };
+
 const idlePetSprite = petSprites['../assets/pet/idle.png'];
 const petMoodSprites: Record<PetMood, string> = {
   alert: petSprites['../assets/pet/hover.png'] ?? idlePetSprite,
   active: petSprites['../assets/pet/active.png'] ?? idlePetSprite,
-  sleep: petSprites['../assets/pet/sleep.png'] ?? idlePetSprite,
   away: petSprites['../assets/pet/away.png'] ?? idlePetSprite,
   sad: petSprites['../assets/pet/sad.png'] ?? idlePetSprite,
+  surprise: petSprites['../assets/pet/surprise.png'] ?? idlePetSprite,
   idle: idlePetSprite,
 };
+
+function getSlotPetSprite(slot: 'slot2' | 'slot3' | 'slot4', mood: PetMood): string | undefined {
+  return (
+    slotPetSprites[`../assets/pet/${slot}/${moodFileName[mood]}`] ??
+    slotPetSprites[`../assets/pet/${slot}/idle.png`]
+  );
+}
+
 type PetAction = 'share' | 'party' | 'settings' | 'invite';
 type PetLiveAction = 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing';
 type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string; isSelf?: boolean; voiceChannelId?: string | null; voiceChannelKind?: string };
@@ -178,7 +193,7 @@ function PetSprite({
 
   if (skin === 'custom' && customSprite) {
     return (
-      <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }}>
+      <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }} className="shrink-0">
         <img src={customSprite} alt="Pet personalizado" draggable={false} style={{ width: spriteSize, height: spriteSize, transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="select-none object-contain" />
       </motion.div>
     );
@@ -189,9 +204,9 @@ function PetSprite({
   }
 
   if (skin === 'slot2' || skin === 'slot3' || skin === 'slot4') {
-    const slotSprite = slotPetPreviews[skin];
+    const slotSprite = getSlotPetSprite(skin, mood);
     return slotSprite
-      ? <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }}><img src={slotSprite} alt="Pet da Telinha" draggable={false} style={{ width: spriteSize, height: spriteSize, transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="select-none object-contain [image-rendering:pixelated]" /></motion.div>
+      ? <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }} className="shrink-0"><img src={slotSprite} alt="Pet da Telinha" draggable={false} style={{ width: spriteSize, height: spriteSize, transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="select-none object-contain [image-rendering:pixelated]" /></motion.div>
       : <span aria-label="Prévia do Pet em breve" style={{ width: spriteSize, height: spriteSize }} className="rounded-2xl border border-dashed border-outline-variant/60 bg-surface-container/50" />;
   }
 
@@ -199,7 +214,7 @@ function PetSprite({
 
   if (source && failedAsset !== source) {
     return (
-      <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }}>
+      <motion.div initial={false} animate={spriteMotion} transition={spriteTransition} style={{ width: spriteSize, height: spriteSize }} className="shrink-0">
         <img src={source} alt="Pet da Telinha" draggable={false} onError={() => { setFailedAsset(source); onError(); }} style={{ width: spriteSize, height: spriteSize, transform: facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)' }} className="select-none object-contain [image-rendering:pixelated]" />
       </motion.div>
     );
@@ -212,6 +227,8 @@ export default function PetOverlay() {
   const [alert, setAlert] = useState(false);
   const alertStartedAtRef = useRef(0);
   const [sad, setSad] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const previousReconnectingRef = useRef(false);
   const [away, setAway] = useState(false);
   const [busyAction, setBusyAction] = useState<PetAction | null>(null);
   const [spriteFailed, setSpriteFailed] = useState(false);
@@ -225,6 +242,17 @@ export default function PetOverlay() {
   const [chatUnread, setChatUnread] = useState(0);
   const [inWatchParty, setInWatchParty] = useState(false);
   const [confirmedAction, setConfirmedAction] = useState<PetAction | null>(null);
+  const [surprised, setSurprised] = useState(false);
+  const surpriseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerSurprise = useCallback(() => {
+    setSurprised(true);
+    if (surpriseTimerRef.current) globalThis.clearTimeout(surpriseTimerRef.current);
+    surpriseTimerRef.current = globalThis.setTimeout(() => setSurprised(false), 3500);
+  }, []);
+  useEffect(() => () => {
+    if (surpriseTimerRef.current) globalThis.clearTimeout(surpriseTimerRef.current);
+  }, []);
+
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flashConfirmed = useCallback((action: PetAction) => {
     if (confirmTimer.current) globalThis.clearTimeout(confirmTimer.current);
@@ -362,7 +390,10 @@ export default function PetOverlay() {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     void listen<{ type?: string; showAlert?: boolean }>('telinha-pet-alert', ({ payload }) => {
-      if (payload?.type === 'message' && petVisibleRef.current) playSound('message');
+      if (payload?.type === 'message' && petVisibleRef.current){  
+        playSound('message');
+      };
+      triggerSurprise();
       if (payload?.showAlert === false) return;
       alertStartedAtRef.current = Date.now();
       setAlert(true);
@@ -442,6 +473,16 @@ export default function PetOverlay() {
     let cancelled = false;
     const stops: Array<() => void> = [];
     void Promise.all([
+       listen<{ reconnecting: boolean }>('telinha-pet-connection-state', ({ payload }) => {
+        const nextReconnecting = payload.reconnecting === true;
+        if (nextReconnecting && !previousReconnectingRef.current && petVisibleRef.current) {
+          playSound('pet-sad');
+        } else if (!nextReconnecting && previousReconnectingRef.current && petVisibleRef.current) {
+          playSound('peer-joined');
+        }
+        previousReconnectingRef.current = nextReconnecting;
+        setReconnecting(nextReconnecting);
+      }),
       listen<{ connected: boolean }>('telinha-discord-auth', (event) =>
         setDiscordAuthenticated(event.payload.connected)
       ),
@@ -459,12 +500,12 @@ export default function PetOverlay() {
             for (const person of nextParticipants) {
               const previous = previousById.get(person.id);
               if (!previous) {
-                if (!person.isSelf) playSound('peer-joined');
+                if (!person.isSelf) {playSound('peer-joined'); triggerSurprise();}
               } else if (previous.voiceChannelId !== person.voiceChannelId) {
                 const awayIds = new Set([previous, person].filter((item) => item.voiceChannelKind === 'away').map((item) => item.voiceChannelId).filter((id): id is string => Boolean(id)));
                 for (const kind of voicePresenceSounds(previous.voiceChannelId, person.voiceChannelId, awayIds)) playSound(kind);
               }
-              if (previous && previous.status !== 'live' && person.status === 'live') playSound('stream-started');
+              if (previous && previous.status !== 'live' && person.status === 'live') {playSound('stream-started'); triggerSurprise();}
             }
             for (const person of previousParticipants) {
               if (!person.isSelf && !nextById.has(person.id)) playSound('peer-left');
@@ -581,7 +622,7 @@ export default function PetOverlay() {
   };
 
   const noPet = petSettings.skin === 'none';
-  const isDockVisible = noPet || hovered || activePopover !== null;
+  const isDockVisible = noPet || reconnecting ||hovered || activePopover !== null;
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelDockClose = () => {
     if (closeTimer.current) globalThis.clearTimeout(closeTimer.current);
@@ -632,17 +673,17 @@ export default function PetOverlay() {
     { action: 'live-settings', label: 'Configurações de transmissão', icon: Settings2 },
     { action: 'stop-sharing', label: 'Fechar transmissão', icon: SquareStop, danger: true },
   ];
-  const mood: PetMood = alert || hovered
-    ? 'alert'
-    : sad
-      ? 'sad'
-      : participants.some((participant) => participant.status === 'live')
-        ? 'active'
-        : away
-          ? 'away'
-          : discordCallActive || roomActive
-            ? 'idle'
-            : 'sleep';
+   const mood: PetMood = reconnecting || sad
+    ? 'sad'
+    : surprised
+      ? 'surprise'
+      : hovered
+        ? 'alert'
+        : sharing
+          ? 'active'
+          : away || (!discordCallActive && !roomActive)
+            ? 'away'
+            : 'idle';
   void spriteFailed;
   void discordRoom;
 
@@ -700,27 +741,53 @@ export default function PetOverlay() {
                 </DockPopover>
               )}
               {isDockVisible && activePopover === 'room' && (
-                <DockPopover
-                  key="room-options-popover"
-                  id="pet-room-options-popover"
-                  label="Opções da sala"
-                  width={POPOVER_WIDTH}
-                >
+                 <DockPopover
+                    key="room-options-popover"
+                    id="pet-room-options-popover"
+                    label="Opções da sala"
+                    width={POPOVER_WIDTH}
+                  >
+                   {reconnecting && (
+                    <div
+                      aria-live="polite"
+                      className="mb-1.5 flex items-center gap-2 rounded-xl bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300"
+                    >
+                      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
+                      <span>Reconectando à sala…</span>
+                    </div>
+                  )}
                   {[
-                    { label: 'Copiar link da sala', icon: confirmedAction === 'invite' ? Check : Link2, run: copyRoomLink, danger: false, success: confirmedAction === 'invite' },
-                    { label: 'Entrar em uma sala', icon: LogIn, run: () => runRoomAction('open-join-room'), danger: false },
+                    {
+                      label: 'Copiar link da sala',
+                      icon: confirmedAction === 'invite' ? Check : Link2,
+                      run: copyRoomLink,
+                      danger: false,
+                      success: confirmedAction === 'invite',
+                      disabled: reconnecting || !roomActive,
+                    },
+                    {
+                      label: 'Entrar em uma sala',
+                      icon: LogIn,
+                      run: () => runRoomAction('open-join-room'),
+                      danger: false,
+                      disabled: reconnecting,
+                    },
                     ...(!roomActive
-                      ? [{ label: 'Criar sala', icon: Plus, run: () => runRoomAction('create-room'), danger: false }]
+                      ? [{ label: 'Criar sala', icon: Plus, run: () => runRoomAction('create-room'), danger: false, disabled: reconnecting }]
                       : !discordRoom
-                        ? [{ label: 'Desconectar', icon: LogOut, run: () => runRoomAction('leave-room'), danger: true }]
+                        ? [{ label: 'Desconectar', icon: LogOut, run: () => runRoomAction('leave-room'), danger: true, disabled: reconnecting }]
                         : []),
                   ].map((option, index) => (
                     <motion.button
                       key={option.label}
                       {...popoverItemMotion(index)}
                       type="button"
-                      onClick={() => void option.run()}
-                      className={`flex w-full items-center gap-2.5 rounded-xl bg-white/[0.004] px-2 py-2 text-left text-xs font-medium transition-colors ${option.danger ? 'text-red-300 hover:bg-red-500/10' : 'text-on-surface hover:bg-surface-container-highest'}`}
+                      disabled={option.disabled}
+                      onClick={() => {
+                        if (option.disabled) return;
+                        void option.run();
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-xl bg-white/[0.004] px-2 py-2 text-left text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${option.danger ? 'text-red-300 enabled:hover:bg-red-500/10' : 'text-on-surface enabled:hover:bg-surface-container-highest'}`}
                     >
                       <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full ${option.danger ? 'bg-red-500/15 text-red-300' : option.success ? 'bg-emerald-500/15 text-emerald-400' : 'bg-surface-container-high text-on-surface'}`}>
                         <option.icon size={14} />
@@ -728,6 +795,7 @@ export default function PetOverlay() {
                       <span className="min-w-0 flex-1 truncate">{option.label}</span>
                     </motion.button>
                   ))}
+
                 </DockPopover>
               )}
               {isDockVisible && activePopover === 'participants' && (
@@ -868,8 +936,9 @@ export default function PetOverlay() {
               pointer.current = null;
             }}
             style={{ width: spriteSize + 12, height: spriteSize + 12 }}
-            className="relative z-0 flex cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
+            className="relative z-0 flex shrink-0 cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
           >
+  
             <PetSprite
               alert={alert}
               customSprite={petSettings.skin === 'custom' ? petSettings.customSprites?.[mood] ?? petSettings.customSprites?.idle ?? petSettings.customSprite : null}
@@ -945,7 +1014,7 @@ export default function PetOverlay() {
               />
               <motion.button
                 variants={dockItemVariants}
-                aria-label="Opções da sala"
+                aria-label={reconnecting ? 'Reconectando à sala…' : 'Opções da sala'}
                 aria-haspopup="dialog"
                 aria-expanded={activePopover === 'room'}
                 aria-controls="pet-room-options-popover"
@@ -959,9 +1028,13 @@ export default function PetOverlay() {
                 }}
                 className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors duration-200 ${activePopover === 'room' ? 'bg-surface-container-high' : ''} ${confirmClass('invite')}`}
               >
-                <ConfirmableIcon confirmed={confirmedAction === 'invite'}>
-                  <Link2 size={15} />
-                </ConfirmableIcon>
+                {reconnecting ? (
+                  <Loader2 size={15} className="animate-spin text-amber-400" />
+                ) : (
+                  <ConfirmableIcon confirmed={confirmedAction === 'invite'}>
+                    <Link2 size={15} />
+                  </ConfirmableIcon>
+                )}
               </motion.button>
               <motion.button
                 variants={dockItemVariants}

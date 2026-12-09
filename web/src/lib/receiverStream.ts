@@ -64,7 +64,21 @@ function attachReceiverPlayback(video: ReceiverVideoElement, stream: MediaStream
   const kick = () => requestReceiverPlayback(video);
   const onLoadedMetadata = kick;
   const onCanPlay = kick;
-  const onAddTrack = kick;
+  // O `<video>` só pinta quando a faixa sai de `muted`: o sink precisa de um
+  // `play()` novo nesse instante, mesmo que o `srcObject` não tenha mudado.
+  const watchedTracks: MediaStreamTrack[] = [];
+  const watchTrack = (track: MediaStreamTrack) => {
+    if (track.kind !== 'video' || watchedTracks.includes(track)) return;
+    if (typeof track.addEventListener !== 'function') return;
+    watchedTracks.push(track);
+    track.addEventListener('unmute', kick);
+  };
+  const currentTracks = typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
+  for (const track of currentTracks) watchTrack(track);
+  const onAddTrack = (event: MediaStreamTrackEvent) => {
+    if (event?.track) watchTrack(event.track);
+    kick();
+  };
 
   video.addEventListener?.('loadedmetadata', onLoadedMetadata);
   video.addEventListener?.('canplay', onCanPlay);
@@ -81,6 +95,8 @@ function attachReceiverPlayback(video: ReceiverVideoElement, stream: MediaStream
       if (streamListens) {
         stream.removeEventListener('addtrack', onAddTrack);
       }
+      for (const track of watchedTracks) track.removeEventListener('unmute', kick);
+      watchedTracks.length = 0;
     },
   });
   kick();
@@ -189,8 +205,16 @@ export function receiverTrackShouldBind(track: Pick<MediaStreamTrack, 'readyStat
   return track.readyState === 'live';
 }
 
-export function playerStreamChoice(desktop: boolean, eventHasTrack: boolean, _trackMuted: boolean): 'event' | 'local' {
-  if (!desktop && eventHasTrack) return 'event';
+export function playerStreamChoice(
+  _desktop: boolean,
+  eventHasTrack: boolean,
+  _trackMuted: boolean,
+): 'event' | 'local' {
+  // O `MediaStream` do `ontrack` é a fonte original da faixa (vídeo + áudio).
+  // Vale também para o Desktop (WebView2): a cópia local deixava a live preta
+  // com a track muda. Só sintetizamos quando `event.streams` vem vazio
+  // (loopback local do `relay_node`, onde não existe msid).
+  if (eventHasTrack) return 'event';
   return 'local';
 }
 

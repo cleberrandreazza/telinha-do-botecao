@@ -754,9 +754,9 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                     {([
                       { id: 'none', title: 'Apenas Menu', description: 'Só a barra de acesso rápido, sem mascote.' },
                       { id: 'retro', title: 'TVzinha Retrô', description: 'Mascote clássico em pixel art do Telinha.' },
-                      { id: 'slot2', title: 'Pet Fixo 2', description: 'Uma nova companhia para a dock.' },
-                      { id: 'slot3', title: 'Pet Fixo 3', description: 'Uma nova companhia para a dock.' },
-                      { id: 'slot4', title: 'Pet Fixo 4', description: 'Uma nova companhia para a dock.' },
+                      { id: 'slot2', title: 'Doomed', description: 'Vivendo o extraordinário.' },
+                      { id: 'slot3', title: 'Aleq', description: 'Todo dia uma nova hitória. Mengo.' },
+                      { id: 'slot4', title: 'Poteytos', description: 'Chora galo' },
                     ] as const).map((skin) => {
                       const preview = skin.id === 'retro' ? retroPetPreview : skin.id === 'none' ? null : slotPetPreviews[skin.id];
                       return <button key={skin.id} type="button" aria-pressed={petSettings.skin === skin.id} onClick={() => setPetSettings((p) => ({ ...p, skin: skin.id, customSprite: null }))} className={`flex flex-col items-center justify-center rounded-2xl border p-4 text-center ${petSettings.skin === skin.id ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>
@@ -783,8 +783,8 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                     <h4 className="mb-3 font-body-md font-medium">Imagens por estado</h4>
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                       {([
-                        { mood: 'idle', title: 'Normal' }, { mood: 'alert', title: 'Hover' }, { mood: 'active', title: 'Ao vivo' },
-                        { mood: 'sleep', title: 'Dormindo' }, { mood: 'away', title: 'Ausente' }, { mood: 'sad', title: 'Triste' },
+                        { mood: 'idle', title: 'Normal' }, { mood: 'alert', title: 'Hover' }, { mood: 'active', title: 'Transmitindo' },
+                        { mood: 'away', title: 'Ausente' }, { mood: 'sad', title: 'Triste' }, { mood: 'surprise', title: 'Surpresa' },
                       ] as const).map(({ mood, title }) => {
                         const sprite = petSettings.customSprites?.[mood] ?? (mood === 'idle' ? petSettings.customSprite : null);
                         return <div key={mood} className="flex flex-col items-center gap-2 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3 text-center">

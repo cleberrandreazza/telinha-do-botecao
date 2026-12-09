@@ -135,11 +135,10 @@ export default function StreamViewer({
     videoRef.current = node;
     setFitVideo(node);
     if (!node || !stream) return;
-    if (isTauriDesktop()) {
-      node.srcObject = new MediaStream(stream.getTracks());
-    } else {
-      node.srcObject = stream;
-    }
+    // O `MediaStream` do `ontrack` é a fonte original: no Desktop (WebView2) ele
+    // pinta igual à Web. Embrulhar em `new MediaStream(stream.getTracks())`
+    // criava um stream novo cujo decoder ficava preto.
+    node.srcObject = stream;
     void node.play().catch(() => {});
   }, [stream]);
 
@@ -194,7 +193,6 @@ export default function StreamViewer({
       video.addEventListener('playing', onPlaying);
       video.addEventListener('loadedmetadata', onLoadedMetadata);
 
-      const desktop = isTauriDesktop();
       const liveVideoTrack = () => stream.getVideoTracks().find((track) => track.readyState === 'live') ?? null;
       const streamOnElement = () => {
         const current = video.srcObject;
@@ -203,13 +201,9 @@ export default function StreamViewer({
       const bindCanonical = () => {
         if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream || streamOnElement() !== null)) return;
         if (!receiverStreamHasLiveVideo(stream) && stream.getTracks().length === 0) return;
-        if (desktop) {
-          video.srcObject = new MediaStream(stream.getTracks());
-          void video.play().catch(() => {});
-        } else {
-          video.srcObject = stream;
-          void video.play().catch(() => {});
-        }
+        // Mesmo stream em todas as plataformas (o Desktop também pinta o do ontrack).
+        video.srcObject = stream;
+        void video.play().catch(() => {});
       };
       const describePlayError = (err: unknown) => {
         if (err instanceof DOMException || err instanceof Error) return `${err.name}: ${err.message}`;
