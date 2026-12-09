@@ -1,0 +1,270 @@
+use std::{sync::{Mutex, OnceLock}, thread, time::{Duration, Instant}};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+const PET_LABEL: &str = "pet";
+static PET_BEHAVIOR: OnceLock<Mutex<String>> = OnceLock::new();
+static PET_ENABLED: OnceLock<Mutex<bool>> = OnceLock::new();
+
+fn behavior_slot() -> &'static Mutex<String> { PET_BEHAVIOR.get_or_init(|| Mutex::new("free".into())) }
+fn enabled_slot() -> &'static Mutex<bool> { PET_ENABLED.get_or_init(|| Mutex::new(true)) }
+
+pub fn init(app: &tauri::App) -> tauri::Result<()> {
+    if app.get_webview_window(PET_LABEL).is_some() {
+        return Ok(());
+    }
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        // The configured main WebView2 is still initializing during setup on
+        // Windows. Delay the companion window so both controllers are not
+        // created concurrently against the same WebView2 environment.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let url = if tauri::is_dev() {
+            handle.config().build.dev_url.as_ref()
+                .map(|dev| WebviewUrl::External(dev.clone()))
+                .unwrap_or_else(|| WebviewUrl::App("index.html".into()))
+        } else {
+            WebviewUrl::App("index.html".into())
+        };
+        let pet = match WebviewWindowBuilder::new(&handle, PET_LABEL, url)
+            .title("Telinha — Pet")
+            .inner_size(320.0, 440.0)
+            .data_directory(
+                handle
+                    .path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| std::env::temp_dir())
+                    .join("pet-webview"),
+            )
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .shadow(false)
+            .build()
+        {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("[telinha] janela do Pet não criada: {error}");
+                return;
+            }
+        };
+    if let (Ok(Some(monitor)), Ok(size)) = (pet.current_monitor(), pet.outer_size()) {
+        let origin = monitor.position();
+        let bounds = monitor.size();
+        let x = origin.x.saturating_add(bounds.width as i32).saturating_sub(size.width as i32);
+        let y = origin.y.saturating_add(bounds.height as i32).saturating_sub(size.height as i32);
+        let _ = pet.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    if let Ok(saved) = load_settings_file(&handle) {
+        if let Some(settings) = saved {
+            *behavior_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.behavior.clone();
+            *enabled_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.visible;
+            let _ = pet.set_always_on_top(settings.behavior != "desktop");
+            if !settings.visible { let _ = pet.hide(); }
+        }
+    }
+    let _ = pet.set_ignore_cursor_events(true);
+    let pet = pet.clone();
+    thread::spawn(move || {
+        let mut ignoring = true;
+        let mut outside_since: Option<Instant> = None;
+        let mut was_hidden_for_anchor = false;
+        let mut last_anchor: Option<(i32, i32)> = None;
+        loop {
+            let behavior = behavior_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let enabled = *enabled_slot().lock().unwrap_or_else(|e| e.into_inner());
+            if !enabled {
+                let _ = pet.hide();
+                was_hidden_for_anchor = true;
+            } else if behavior == "discord" {
+                match discord_window_rect() {
+                    Some((_left, top, right, _bottom, minimized)) if !minimized => {
+                        let target = (right.saturating_sub(170), top.saturating_add(10));
+                        if last_anchor != Some(target) {
+                            let _ = pet.set_position(tauri::PhysicalPosition::new(target.0, target.1));
+                            last_anchor = Some(target);
+                        }
+                        let _ = pet.show();
+                        was_hidden_for_anchor = false;
+                    }
+                    _ => {
+                        let _ = pet.hide();
+                        was_hidden_for_anchor = true;
+                        last_anchor = None;
+                    }
+                }
+            } else if was_hidden_for_anchor {
+                let _ = pet.show();
+                was_hidden_for_anchor = false;
+                last_anchor = None;
+            }
+            let interactive = (|| {
+                let position = pet.outer_position().ok()?;
+                let size = pet.outer_size().ok()?;
+                let cursor = pet.cursor_position().ok()?;
+                let scale = pet.scale_factor().ok()?;
+                let x = cursor.x - f64::from(position.x);
+                let y = cursor.y - f64::from(position.y);
+                let inside =
+                    x >= 0.0 && y >= 0.0 && x < f64::from(size.width) && y < f64::from(size.height);
+                // Match the visible pet, dock and status/popover area. The rest of
+                // the transparent companion window passes input to the desktop.
+                Some(
+                    inside
+                        && ((x >= 18.0 * scale && x <= 302.0 * scale && y <= 240.0 * scale)
+                            || (x >= 96.0 * scale && x <= 224.0 * scale && y >= 216.0 * scale && y <= 342.0 * scale)
+                            || (x >= 6.0 * scale && x <= 314.0 * scale && y >= 330.0 * scale && y <= 430.0 * scale)),
+                )
+            })()
+            .unwrap_or(false);
+            if interactive {
+                outside_since = None;
+                if ignoring {
+                    let _ = pet.set_ignore_cursor_events(false);
+                    ignoring = false;
+                }
+            } else if !ignoring {
+                let since = outside_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(180) {
+                    let _ = pet.set_ignore_cursor_events(true);
+                    ignoring = true;
+                    outside_since = None;
+                }
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+    });
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+fn discord_window_rect() -> Option<(i32, i32, i32, i32, bool)> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible};
+    struct Found(Option<(i32, i32, i32, i32, bool)>);
+    unsafe extern "system" fn find(hwnd: windows::Win32::Foundation::HWND, data: LPARAM) -> BOOL {
+        let Some(found) = (data.0 as *mut Found).as_mut() else { return TRUE; };
+        if !IsWindowVisible(hwnd).as_bool() { return TRUE; }
+        let mut title = [0u16; 512];
+        let len = GetWindowTextW(hwnd, &mut title);
+        if len <= 0 || !String::from_utf16_lossy(&title[..len as usize]).to_lowercase().contains("discord") { return TRUE; }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_ok() {
+            found.0 = Some((rect.left, rect.top, rect.right, rect.bottom, IsIconic(hwnd).as_bool()));
+            return BOOL(0);
+        }
+        TRUE
+    }
+    let mut found = Found(None);
+    unsafe { let _ = EnumWindows(Some(find), LPARAM(&mut found as *mut Found as isize)); }
+    found.0
+}
+
+#[cfg(not(windows))]
+fn discord_window_rect() -> Option<(i32, i32, i32, i32, bool)> { None }
+
+pub fn show_pet(app: &AppHandle) {
+    *enabled_slot().lock().unwrap_or_else(|e| e.into_inner()) = true;
+    if let Some(pet) = app.get_webview_window(PET_LABEL) {
+        let _ = pet.show();
+        let _ = pet.set_focus();
+    }
+}
+
+pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        if window.label() == "main" || window.label() == PET_LABEL {
+            api.prevent_close();
+            if window.label() == "main" {
+                let _ = window.emit("telinha-main-close", ());
+            }
+            let _ = window.hide();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Janela principal indisponível.")?;
+    window.show().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Janela principal indisponível.")?;
+    window.hide().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn set_main_window_mode(app: AppHandle, compact: bool) -> Result<(), String> {
+    use tauri::LogicalSize;
+    let window = app.get_webview_window("main").ok_or("Janela principal indisponível.")?;
+    window.set_decorations(false).map_err(|error| error.to_string())?;
+    if compact {
+        window.set_size(LogicalSize::new(820.0, 620.0)).map_err(|error| error.to_string())?;
+    } else {
+        window.set_size(LogicalSize::new(1280.0, 800.0)).map_err(|error| error.to_string())?;
+    }
+    window.center().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn hide_pet_window(app: AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window(PET_LABEL)
+        .ok_or("Janela do Pet indisponível.")?;
+    window.hide().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn exit_application(app: AppHandle) {
+    app.exit(0);
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetSettingsPayload {
+    visible: bool,
+    #[serde(default)]
+    skin: String,
+    behavior: String,
+    #[serde(default)]
+    custom_sprite: Option<String>,
+}
+
+#[tauri::command]
+pub fn apply_pet_settings(app: AppHandle, settings: PetSettingsPayload) -> Result<(), String> {
+    let pet = app.get_webview_window(PET_LABEL).ok_or("Janela do Pet indisponível.")?;
+    pet.set_always_on_top(settings.behavior != "desktop")
+        .map_err(|error| error.to_string())?;
+    *behavior_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.behavior.clone();
+    *enabled_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.visible;
+    let config = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&config).map_err(|error| error.to_string())?;
+    let path = config.join("pet-settings.json");
+    let json = serde_json::to_vec(&settings).map_err(|error| error.to_string())?;
+    std::fs::write(path, json).map_err(|error| error.to_string())?;
+    if settings.visible { pet.show().map_err(|error| error.to_string())?; }
+    else { pet.hide().map_err(|error| error.to_string())?; }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn load_pet_settings(app: AppHandle) -> Result<Option<PetSettingsPayload>, String> {
+    load_settings_file(&app)
+}
+
+fn load_settings_file(app: &AppHandle) -> Result<Option<PetSettingsPayload>, String> {
+    let path = app.path().app_config_dir().map_err(|error| error.to_string())?.join("pet-settings.json");
+    if !path.exists() { return Ok(None); }
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    serde_json::from_slice(&bytes).map(Some).map_err(|error| error.to_string())
+}

@@ -1,0 +1,872 @@
+import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { emitTo, listen } from '@tauri-apps/api/event';
+import { currentMonitor, getCurrentWindow, PhysicalPosition } from '@tauri-apps/api/window';
+import { invoke } from '@tauri-apps/api/core';
+import { AnimatePresence, motion, type Variants } from 'motion/react';
+import { ArrowDownToLine, Check, Clapperboard, Link2, LogOut, MonitorUp, Settings, Users, X } from 'lucide-react';
+import { readDiscordSessionToken } from '../lib/discordAccount';
+import { loadPetSettings, type PetSettings } from '../lib/petSettings';
+
+type PetMood = 'sleep' | 'idle' | 'alert' | 'active';
+type PetAction = 'share' | 'party' | 'settings' | 'invite';
+type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string };
+
+// clipPath reveals the pill without stretching its border/blur like scaleX did.
+const dockVariants: Variants = {
+  collapsed: {
+    opacity: 0,
+    scale: 0.78,
+    y: -6,
+    transition: { delay: 0.16, duration: 0.24, ease: [0.4, 0, 0.2, 1] },
+  },
+  expanded: {
+    opacity: 1,
+    scale: 1,
+    y: 0,
+    transition: { type: 'spring', stiffness: 320, damping: 24 },
+  },
+};
+
+const dockItemVariants: Variants = {
+  collapsed: {
+    opacity: 0,
+    scale: 0.85,
+    filter: 'blur(4px)',
+    transition: { duration: 0.16, ease: 'easeIn' },
+  },
+  expanded: {
+    opacity: 1,
+    scale: 1,
+    filter: 'blur(0px)',
+    transition: { duration: 0.18, ease: 'easeOut' },
+  },
+};
+
+const dockTrackVariants: Variants = {
+  collapsed: {
+    pointerEvents: 'none',
+    transition: { staggerChildren: 0.035, staggerDirection: -1 },
+  },
+  expanded: {
+    pointerEvents: 'auto',
+    transition: { staggerChildren: 0.045, delayChildren: 0.08 },
+  },
+};
+
+const DOCK_CLOSE_DELAY = 160;
+
+const POPOVER_WIDTH = 230;
+const MAX_VISIBLE_PARTICIPANTS = 3;
+const disclosureSpring = { type: 'spring', stiffness: 280, damping: 26 } as const;
+
+function useElementHeight() {
+  const [height, setHeight] = useState(0);
+  const observer = useRef<ResizeObserver | null>(null);
+  const ref = useCallback((node: HTMLElement | null) => {
+    observer.current?.disconnect();
+    if (!node) return;
+    setHeight(node.offsetHeight);
+    observer.current = new ResizeObserver(() => setHeight(node.offsetHeight));
+    observer.current.observe(node);
+  }, []);
+  useEffect(() => () => observer.current?.disconnect(), []);
+  return [ref, height] as const;
+}
+
+const CLOSE_POPOVER_WIDTH = 196;
+const CONFIRM_DURATION = 2000;
+
+const popoverItemMotion = (index: number) => ({
+  initial: { opacity: 0, y: 20, filter: 'blur(4px)' },
+  animate: { opacity: 1, y: 0, filter: 'blur(0px)' },
+  exit: { opacity: 0, filter: 'blur(4px)', transition: { duration: 0.15, ease: 'easeOut' } },
+  transition: { delay: 0.12 + index * 0.04, type: 'spring', stiffness: 200, damping: 20 },
+}) as const;
+
+// Slides up from behind the dock; the parent clips at the dock's top edge.
+function DockPopover({
+  id,
+  label,
+  width,
+  children,
+}: {
+  id: string;
+  label: string;
+  width: number;
+  children: ReactNode;
+}) {
+  const [contentRef, height] = useElementHeight();
+  const size = { width, height };
+  return (
+    <motion.div
+      id={id}
+      role="dialog"
+      aria-label={label}
+      initial={{ ...size, y: '110%', scale: 0.94, opacity: 0.4 }}
+      animate={{
+        ...size,
+        y: 0,
+        scale: 1,
+        opacity: 1,
+        transition: { ...disclosureSpring, opacity: { duration: 0.16 } },
+      }}
+      exit={{
+        y: '110%',
+        scale: 0.94,
+        opacity: 0.4,
+        transition: { type: 'spring', stiffness: 520, damping: 42, mass: 0.6, opacity: { duration: 0.2 } },
+      }}
+      style={{ borderRadius: 20, transformOrigin: 'bottom center' }}
+      className="pointer-events-auto col-start-1 row-start-1 self-end justify-self-center overflow-hidden border border-white/[0.12] bg-[#17171b]/95 text-white shadow-[0_14px_36px_rgba(0,0,0,.48)] backdrop-blur-xl"
+    >
+      <div ref={contentRef} style={{ width }} className="flex flex-col p-2">
+        {children}
+      </div>
+    </motion.div>
+  );
+}
+
+function ConfirmableIcon({ confirmed, children }: { confirmed: boolean; children: ReactNode }) {
+  return (
+    <AnimatePresence mode="popLayout" initial={false}>
+      <motion.span
+        key={confirmed ? 'check' : 'icon'}
+        initial={{ opacity: 0, scale: 0.5, filter: 'blur(2px)' }}
+        animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+        exit={{ opacity: 0, scale: 0.5, filter: 'blur(2px)' }}
+        transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+        className="grid place-items-center"
+      >
+        {confirmed ? <Check size={15} strokeWidth={2.5} /> : children}
+      </motion.span>
+    </AnimatePresence>
+  );
+}
+
+function PetSprite({
+  mood,
+  onError,
+  bouncing,
+  skin,
+  customSprite,
+}: {
+  mood: PetMood;
+  onError: () => void;
+  bouncing: boolean;
+  skin: PetSettings['skin'];
+  customSprite?: string | null;
+}) {
+  const [failed, setFailed] = useState(false);
+  const asset =
+    mood === 'sleep'
+      ? 'sleep.png'
+      : mood === 'active'
+        ? 'active.png'
+        : mood === 'alert'
+          ? 'hover.png'
+          : 'idle.png';
+
+  if (customSprite) {
+    return (
+      <motion.img
+        src={customSprite}
+        alt="Pet personalizado"
+        draggable={false}
+        animate={bouncing ? { y: [0, -3, 0] } : { y: 0 }}
+        transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }}
+        className="h-[72px] w-[72px] select-none object-contain"
+      />
+    );
+  }
+
+  if (skin === 'minimal') {
+    return (
+      <motion.svg
+        viewBox="0 0 96 96"
+        role="img"
+        aria-label="Pet da Telinha"
+        animate={bouncing ? { y: [0, -3, 0] } : { y: 0 }}
+        transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }}
+        className="h-[72px] w-[72px] overflow-visible"
+      >
+        <rect x="9" y="17" width="78" height="62" rx="18" fill="#252733" stroke="#a4a6b2" strokeWidth="4" />
+        <rect x="17" y="25" width="62" height="46" rx="12" fill="#ffe6b1" />
+        <circle cx="37" cy="45" r="3" fill="#41302c" />
+        <circle cx="59" cy="45" r="3" fill="#41302c" />
+        <path d="M40 56q8 7 16 0" fill="none" stroke="#41302c" strokeWidth="3" strokeLinecap="round" />
+      </motion.svg>
+    );
+  }
+
+  if (!failed) {
+    return (
+      <motion.img
+        src={`/pet/${asset}`}
+        alt="Pet da Telinha"
+        draggable={false}
+        onError={() => {
+          setFailed(true);
+          onError();
+        }}
+        animate={bouncing ? { y: [0, -3, 0] } : { y: 0 }}
+        transition={bouncing ? { duration: 0.5, repeat: Infinity } : { duration: 0.15 }}
+        style={{ width: 72, height: 72 }}
+        className="select-none object-contain [image-rendering:pixelated]"
+      />
+    );
+  }
+
+  return (
+    <svg
+      viewBox="0 0 96 96"
+      role="img"
+      aria-label="Pet da Telinha"
+      className="h-[88px] w-[88px] overflow-visible [image-rendering:pixelated]"
+    >
+      <g shapeRendering="crispEdges">
+        <path d="M37 20 27 7M59 20 69 7" stroke="#24212d" strokeWidth="5" strokeLinecap="square" />
+        <rect x="12" y="21" width="72" height="58" rx="10" fill="#211f2a" />
+        <rect x="17" y="25" width="62" height="48" rx="7" fill="#47444f" />
+        <rect x="23" y="30" width="50" height="37" rx="5" fill="#ffc478" />
+        <rect x="27" y="34" width="42" height="29" rx="4" fill="#ffe4aa" />
+        {mood === 'sleep' ? (
+          <>
+            <path d="M34 46h7m14 0h7" stroke="#533329" strokeWidth="3" />
+            <path d="M42 56h9" stroke="#533329" strokeWidth="2" />
+            <text x="74" y="22" fill="#d7d4ec" fontSize="12" fontWeight="bold">
+              Z
+            </text>
+          </>
+        ) : (
+          <>
+            <rect x="34" y="42" width="5" height="8" rx="2" fill="#452d28" />
+            <rect x="57" y="42" width="5" height="8" rx="2" fill="#452d28" />
+            <path d="M42 55q7 7 14 0" fill="none" stroke="#59342c" strokeWidth="2.5" />
+            <rect x="27" y="52" width="7" height="4" rx="2" fill="#ed9277" opacity=".7" />
+            <rect x="62" y="52" width="7" height="4" rx="2" fill="#ed9277" opacity=".7" />
+          </>
+        )}
+        <path d="M31 78v8h8v-8m19 0v8h8v-8" fill="#272530" />
+      </g>
+    </svg>
+  );
+}
+
+export default function PetOverlay() {
+  const [alert, setAlert] = useState(false);
+  const [busyAction, setBusyAction] = useState<PetAction | null>(null);
+  const [feedback, setFeedback] = useState('');
+  const [spriteFailed, setSpriteFailed] = useState(false);
+  const [discordAuthenticated, setDiscordAuthenticated] = useState(() => Boolean(readDiscordSessionToken()));
+  const [discordCallActive, setDiscordCallActive] = useState(false);
+  const [roomActive, setRoomActive] = useState(false);
+  const [discordRoom, setDiscordRoom] = useState(false);
+  const [participants, setParticipants] = useState<PetPerson[]>([]);
+  const [showParticipants, setShowParticipants] = useState(false);
+  const [showCloseOptions, setShowCloseOptions] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [inWatchParty, setInWatchParty] = useState(false);
+  const [confirmedAction, setConfirmedAction] = useState<PetAction | null>(null);
+  const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashConfirmed = useCallback((action: PetAction) => {
+    if (confirmTimer.current) globalThis.clearTimeout(confirmTimer.current);
+    setConfirmedAction(action);
+    confirmTimer.current = globalThis.setTimeout(() => setConfirmedAction(null), CONFIRM_DURATION);
+  }, []);
+  useEffect(() => () => {
+    if (confirmTimer.current) globalThis.clearTimeout(confirmTimer.current);
+  }, []);
+  const [petSettings, setPetSettings] = useState<PetSettings>(() => loadPetSettings());
+  const [hovered, setHovered] = useState(false);
+  const pointer = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
+  const window = getCurrentWindow();
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void window
+      .onFocusChanged(({ payload: focused }) => {
+        if (!focused) {
+          setHovered(false);
+          setShowParticipants(false);
+          setShowCloseOptions(false);
+        }
+      })
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [window]);
+
+  useEffect(() => {
+    const closeOnOutsidePointer = (event: globalThis.PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !target.closest('[data-pet-overlay-control]')) {
+        setHovered(false);
+        setShowParticipants(false);
+        setShowCloseOptions(false);
+      }
+    };
+    document.addEventListener('pointerdown', closeOnOutsidePointer);
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen('telinha-pet-alert', () => {
+      setAlert(true);
+      globalThis.setTimeout(() => setAlert(false), 5000);
+    })
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void listen<PetSettings>('telinha-pet-settings', ({ payload }) => setPetSettings(payload))
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    void invoke<Partial<PetSettings> | null>('load_pet_settings')
+      .then((saved) => {
+        if (!mounted || !saved) return;
+        setPetSettings((current) => ({ ...current, ...saved }));
+        if (saved.visible === false) void invoke('hide_pet_window').catch(() => { });
+      })
+      .catch(() => { });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const stops: Array<() => void> = [];
+    void listen<{ url: string }>('telinha-room-invite-created', async ({ payload }) => {
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(payload.url);
+        copied = true;
+      } catch {
+        const input = document.createElement('textarea');
+        input.value = payload.url;
+        input.style.position = 'fixed';
+        input.style.opacity = '0';
+        document.body.appendChild(input);
+        input.select();
+        copied = document.execCommand('copy');
+        input.remove();
+      }
+      if (!copied) {
+        try {
+          await navigator.clipboard.writeText(payload.url);
+          copied = true;
+        } catch {
+          /* mostra o link para cópia manual */
+        }
+      }
+      if (copied) {
+        flashConfirmed('invite');
+      } else {
+        setFeedback(`Copie este link: ${payload.url}`);
+        globalThis.setTimeout(() => setFeedback(''), 7000);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else stops.push(unlisten);
+      })
+      .catch(() => { });
+    void listen<{ message: string }>('telinha-room-invite-error', ({ payload }) => {
+      setFeedback(payload.message || 'Não foi possível criar o convite.');
+      globalThis.setTimeout(() => setFeedback(''), 7000);
+    })
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else stops.push(unlisten);
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+      stops.forEach((unlisten) => unlisten());
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const stops: Array<() => void> = [];
+    void Promise.all([
+      listen<{ connected: boolean }>('telinha-discord-auth', (event) =>
+        setDiscordAuthenticated(event.payload.connected)
+      ),
+      listen<{ active: boolean }>('telinha-discord-call-state', (event) =>
+        setDiscordCallActive(event.payload.active)
+      ),
+      listen<{ active: boolean; discordRoom?: boolean; participants?: PetPerson[] }>(
+        'telinha-pet-room-state',
+        (event) => {
+          setRoomActive(event.payload.active);
+          setDiscordRoom(event.payload.discordRoom === true);
+          setParticipants(event.payload.participants ?? []);
+        }
+      ),
+      listen<{ sharing: boolean; watchParty: boolean }>('telinha-pet-activity', (event) => {
+        setSharing(event.payload.sharing);
+        setInWatchParty(event.payload.watchParty);
+      }),
+    ])
+      .then((listeners) => {
+        if (cancelled) listeners.forEach((stop) => stop());
+        else stops.push(...listeners);
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+      stops.forEach((stop) => stop());
+    };
+  }, []);
+
+  const clampToMonitor = useCallback(async () => {
+    try {
+      const [monitor, position, size] = await Promise.all([
+        currentMonitor(),
+        window.outerPosition(),
+        window.outerSize(),
+      ]);
+      if (!monitor) return;
+      const area = monitor.workArea;
+      const x = Math.min(
+        Math.max(position.x, area.position.x),
+        area.position.x + area.size.width - size.width
+      );
+      const y = Math.min(
+        Math.max(position.y, area.position.y),
+        area.position.y + area.size.height - size.height
+      );
+      await window.setPosition(new PhysicalPosition(x, y));
+    } catch {
+      /* monitor pode não estar disponível durante troca de desktop */
+    }
+  }, [window]);
+
+  const startDrag = async (event: PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    pointer.current = { x: event.clientX, y: event.clientY, dragging: false };
+  };
+
+  const movePet = async (event: PointerEvent<HTMLButtonElement>) => {
+    const start = pointer.current;
+    if (!start || start.dragging) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) return;
+    start.dragging = true;
+    try {
+      await window.startDragging();
+    } catch {
+      /* arraste cancelado pelo sistema */
+    }
+  };
+
+  const finishDrag = () => {
+    const dragged = pointer.current?.dragging ?? false;
+    pointer.current = null;
+    if (dragged) {
+      globalThis.setTimeout(() => {
+        void clampToMonitor();
+      }, 100);
+    } else {
+      void window.setFocus().catch(() => { });
+      setHovered(true);
+    }
+  };
+
+  const runAction = async (action: PetAction) => {
+    setBusyAction(action);
+    try {
+      await invoke('show_main_window');
+      await emitTo('main', 'telinha-pet-action', { action });
+      flashConfirmed(action);
+    } catch {
+      setFeedback('Não foi possível abrir a janela principal.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const hidePet = async () => {
+    try {
+      await invoke('hide_pet_window');
+    } catch {
+      setFeedback('Não foi possível ocultar o Pet.');
+    }
+  };
+
+  const closeProgram = async () => {
+    try {
+      await invoke('exit_application');
+    } catch {
+      setFeedback('Não foi possível fechar o programa.');
+    }
+  };
+
+  const isDockVisible = hovered || showParticipants || showCloseOptions;
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelDockClose = () => {
+    if (closeTimer.current) globalThis.clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+  };
+  const scheduleDockClose = () => {
+    cancelDockClose();
+    closeTimer.current = globalThis.setTimeout(() => {
+      setHovered(false);
+      setShowParticipants(false);
+      setShowCloseOptions(false);
+    }, DOCK_CLOSE_DELAY);
+  };
+  useEffect(() => cancelDockClose, []);
+  const handleEnter = () => {
+    cancelDockClose();
+    setHovered(true);
+  };
+  const closePopovers = () => {
+    setShowParticipants(false);
+    setShowCloseOptions(false);
+  };
+  const confirmClass = (action: PetAction, idleColor = 'text-white') =>
+    confirmedAction === action ? 'bg-emerald-500/15 text-emerald-400' : `${idleColor} hover:bg-white/10`;
+  const closeOptions = [
+    { id: 'tray', label: 'Fechar na bandeja', icon: ArrowDownToLine, run: hidePet, danger: false },
+    { id: 'exit', label: 'Sair', icon: LogOut, run: closeProgram, danger: true },
+  ];
+  void spriteFailed;
+  void discordRoom;
+
+  return (
+    <div className="pet-overlay-root pointer-events-none fixed inset-0 overflow-visible bg-transparent">
+      <div className="pointer-events-none absolute inset-0">
+        <div
+          data-pet-overlay-control
+          onMouseEnter={() => {
+            setAlert(false);
+            handleEnter();
+          }}
+          onMouseLeave={scheduleDockClose}
+          className="pointer-events-auto absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5"
+        >
+          {/* Popover lives inside the hover container so moving the cursor to it never closes it. */}
+          {/* Clipped at the dock's top edge so the popover appears to slide out from behind the menu. */}
+          <div
+            style={{ clipPath: 'inset(-80px -80px 0 -80px)' }}
+            className="pointer-events-none absolute bottom-10 left-1/2 z-10 grid -translate-x-1/2 pb-2"
+          >
+            <AnimatePresence>
+              {isDockVisible && showParticipants && (
+                <DockPopover
+                  key="participants-popover"
+                  id="pet-participants-popover"
+                  label="Pessoas na sala"
+                  width={POPOVER_WIDTH}
+                >
+                  {participants.length === 0 ? (
+                    <motion.p
+                      initial={{ opacity: 0, y: 12, filter: 'blur(4px)' }}
+                      animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                      transition={{ delay: 0.15, type: 'spring', stiffness: 200, damping: 20 }}
+                      className="py-2 text-center text-xs text-white/55"
+                    >
+                      Sem participantes na sala
+                    </motion.p>
+                  ) : (
+                    participants.slice(0, MAX_VISIBLE_PARTICIPANTS).map((participant, index) => (
+                      <motion.button
+                        initial={{ opacity: 0, y: 20, filter: 'blur(4px)' }}
+                        animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                        exit={{ opacity: 0, filter: 'blur(4px)', transition: { duration: 0.15, ease: 'easeOut' } }}
+                        transition={{ delay: 0.12 + index * 0.04, type: 'spring', stiffness: 200, damping: 20 }}
+                        key={participant.id}
+                        type="button"
+                        disabled={participant.status === 'idle'}
+                        onClick={() => {
+                          void emitTo(
+                            'main',
+                            'telinha-pet-action',
+                            participant.status === 'party'
+                              ? { action: 'join-party', partyId: participant.partyId }
+                              : { action: 'watch', peerId: participant.id }
+                          );
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:hover:bg-transparent"
+                      >
+                        <span
+                          aria-hidden
+                          className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/[0.09] text-[11px] font-semibold text-white/80"
+                        >
+                          {(participant.nickname.trim()[0] || '?').toUpperCase()}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-white/90">
+                          {participant.nickname}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-semibold tracking-wide ${participant.status === 'live'
+                            ? 'bg-red-500/15 text-red-300'
+                            : participant.status === 'party'
+                              ? 'bg-sky-500/15 text-sky-300'
+                              : 'bg-white/[0.07] text-white/45'
+                            }`}
+                        >
+                          {participant.status === 'live'
+                            ? 'AO VIVO'
+                            : participant.status === 'party'
+                              ? 'EM WATCH PARTY'
+                              : 'NA SALA'}
+                        </span>
+                      </motion.button>
+                    ))
+                  )}
+                  {participants.length > MAX_VISIBLE_PARTICIPANTS && (
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, y: 20, filter: 'blur(4px)' }}
+                      animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                      transition={{
+                        delay: 0.12 + MAX_VISIBLE_PARTICIPANTS * 0.04,
+                        type: 'spring',
+                        stiffness: 200,
+                        damping: 20,
+                      }}
+                      onClick={() => {
+                        closePopovers();
+                        void emitTo('main', 'telinha-pet-action', { action: 'show-participants' });
+                      }}
+                      className="mt-1 flex w-full items-center justify-center gap-1 rounded-xl border-t border-white/[0.07] px-2 py-2 text-[11px] font-medium text-white/60 transition-colors hover:bg-white/[0.07] hover:text-white"
+                    >
+                      Ver todos ({participants.length})
+                    </motion.button>
+                  )}
+                </DockPopover>
+              )}
+              {isDockVisible && showCloseOptions && (
+                <DockPopover
+                  key="close-popover"
+                  id="pet-close-popover"
+                  label="Opções para fechar"
+                  width={CLOSE_POPOVER_WIDTH}
+                >
+                  {closeOptions.map((option, index) => (
+                    <motion.button
+                      key={option.id}
+                      type="button"
+                      {...popoverItemMotion(index)}
+                      onClick={() => void option.run()}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors ${option.danger ? 'hover:bg-red-500/10' : 'hover:bg-white/[0.07]'
+                        }`}
+                    >
+                      <span
+                        aria-hidden
+                        className={`grid h-7 w-7 shrink-0 place-items-center rounded-full ${option.danger ? 'bg-red-500/15 text-red-300' : 'bg-white/[0.09] text-white/80'
+                          }`}
+                      >
+                        <option.icon size={14} />
+                      </span>
+                      <span
+                        className={`min-w-0 flex-1 truncate text-xs font-medium ${option.danger ? 'text-red-300' : 'text-white/90'
+                          }`}
+                      >
+                        {option.label}
+                      </span>
+                    </motion.button>
+                  ))}
+                </DockPopover>
+              )}
+            </AnimatePresence>
+          </div>
+
+          <button
+            type="button"
+            aria-label="Pet da Telinha"
+            onPointerDown={(event) => {
+              event.preventDefault();
+              void startDrag(event);
+            }}
+            onPointerMove={(event) => void movePet(event)}
+            onPointerUp={finishDrag}
+            onPointerCancel={() => {
+              pointer.current = null;
+            }}
+            className="relative flex h-[84px] w-[84px] cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
+          >
+            <PetSprite
+              customSprite={petSettings.customSprite}
+              skin={petSettings.skin}
+              bouncing={alert || hovered}
+              mood={
+                alert || hovered
+                  ? 'alert'
+                  : participants.some((participant) => participant.status === 'live')
+                    ? 'active'
+                    : discordCallActive || roomActive
+                      ? 'idle'
+                      : 'sleep'
+              }
+              onError={() => setSpriteFailed(true)}
+            />
+            {alert && (
+              <span className="absolute right-1 top-1 h-3 w-3 rounded-full bg-red-500 ring-2 ring-[#1c1a22]" />
+            )}
+          </button>
+
+          <motion.nav
+            aria-label="Acesso rápido"
+            initial="collapsed"
+            animate={isDockVisible ? 'expanded' : 'collapsed'}
+            variants={dockVariants}
+            style={{ transformOrigin: 'center' }}
+            className={`relative z-20 h-10 w-[220px] rounded-full border border-white/[0.12] bg-[#17171b]/90 text-white shadow-[0_2px_10px_rgba(0,0,0,.4)] backdrop-blur-xl ${!isDockVisible ? 'pointer-events-none' : ''}`}
+          >
+            <motion.div
+              initial="collapsed"
+              animate={isDockVisible ? 'expanded' : 'collapsed'}
+              variants={dockTrackVariants}
+              className="absolute inset-0 flex items-center justify-center gap-0.5 px-1.5"
+            >
+              <motion.button
+                variants={dockItemVariants}
+                aria-label="Compartilhar tela"
+                onMouseEnter={closePopovers}
+                disabled={Boolean(busyAction)}
+                onClick={() => void runAction('share')}
+                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors duration-200 ${confirmClass(
+                  'share',
+                  sharing ? 'text-red-400' : 'text-white'
+                )}`}
+              >
+                <ConfirmableIcon confirmed={confirmedAction === 'share'}>
+                  <MonitorUp size={15} />
+                </ConfirmableIcon>
+              </motion.button>
+              <motion.button
+                variants={dockItemVariants}
+                aria-label="Watch Party"
+                onMouseEnter={closePopovers}
+                disabled={Boolean(busyAction)}
+                onClick={() => void runAction('party')}
+                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors duration-200 ${confirmClass(
+                  'party',
+                  inWatchParty ? 'text-sky-400' : 'text-white'
+                )}`}
+              >
+                <ConfirmableIcon confirmed={confirmedAction === 'party'}>
+                  <Clapperboard size={15} />
+                </ConfirmableIcon>
+              </motion.button>
+              <motion.span
+                variants={dockItemVariants}
+                aria-hidden
+                className="mx-0.5 h-4 w-px shrink-0 bg-white/15"
+              />
+              <motion.button
+                variants={dockItemVariants}
+                aria-label="Compartilhar link"
+                onMouseEnter={closePopovers}
+                onClick={() => {
+                  flashConfirmed('invite');
+                  void runAction('invite');
+                }}
+                className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-full transition-colors duration-200 ${confirmClass('invite')}`}
+              >
+                <ConfirmableIcon confirmed={confirmedAction === 'invite'}>
+                  <Link2 size={15} />
+                </ConfirmableIcon>
+              </motion.button>
+              <motion.button
+                variants={dockItemVariants}
+                aria-label={`Pessoas na sala: ${participants.length}`}
+                aria-haspopup="dialog"
+                aria-expanded={showParticipants}
+                aria-controls="pet-participants-popover"
+                onMouseEnter={() => {
+                  handleEnter();
+                  setShowCloseOptions(false);
+                  setShowParticipants(true);
+                }}
+                onClick={() => setShowParticipants((open) => !open)}
+                className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-full text-white transition-colors duration-150 ${showParticipants ? 'bg-white/15' : 'hover:bg-white/10'}`}
+              >
+                <Users size={15} className="relative z-10" />
+                {participants.length > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 z-10 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-blue-500 px-1 text-[8px] font-bold text-white">
+                    {participants.length}
+                  </span>
+                )}
+              </motion.button>
+              <motion.span
+                variants={dockItemVariants}
+                aria-hidden
+                className="mx-0.5 h-4 w-px shrink-0 bg-white/15"
+              />
+              <motion.button
+                variants={dockItemVariants}
+                aria-label="Configurações"
+                onMouseEnter={closePopovers}
+                onClick={() => void runAction('settings')}
+                className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-full text-white transition-colors duration-200 ${confirmedAction === 'settings' ? 'bg-white/15' : 'hover:bg-white/10'}`}
+              >
+                <ConfirmableIcon confirmed={confirmedAction === 'settings'}>
+                  <Settings size={15} />
+                </ConfirmableIcon>
+              </motion.button>
+              <motion.button
+                variants={dockItemVariants}
+                aria-label="Opções para fechar"
+                aria-haspopup="dialog"
+                aria-expanded={showCloseOptions}
+                aria-controls="pet-close-popover"
+                onMouseEnter={() => {
+                  handleEnter();
+                  setShowParticipants(false);
+                  setShowCloseOptions(true);
+                }}
+                onClick={() => setShowCloseOptions((open) => !open)}
+                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-white/80 transition-colors duration-150 ${showCloseOptions ? 'bg-white/15' : 'hover:bg-white/10'}`}
+              >
+                <X size={15} />
+              </motion.button>
+            </motion.div>
+          </motion.nav>
+        </div>
+
+        {feedback && (
+          <div
+            role="status"
+            className="pointer-events-auto absolute bottom-16 left-1/2 max-w-[246px] -translate-x-1/2 rounded-lg bg-zinc-900/95 px-2 py-1 text-center text-[10px] text-white/80 shadow-lg"
+          >
+            {feedback}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
