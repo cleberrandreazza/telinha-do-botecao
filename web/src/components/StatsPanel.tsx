@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { useRelayTopology } from '../lib/relayStatus';
 import { nativeStreamRows, type NativeStreamReport } from '../lib/diagnostics/export';
 import {
@@ -24,6 +23,7 @@ import { HoverHint } from './HoverHint';
 
 import Icon from './ui/Icon';
 import Select from './ui/Select';
+import { AppTitlebar } from './ui/AppWindowControls';
 interface StatsPanelProps {
   snapshot: DiagnosticsSnapshot | null;
   /** FPS de track.getSettings(), só como valor solicitado. Nunca substitui o medido. */
@@ -134,26 +134,32 @@ export default function StatsPanel({
         : { transform: `translate(${offset.x}px, ${offset.y}px)` }}
       className={`${standalone ? 'h-full w-full bg-background' : 'bg-black/85 backdrop-blur-xl border border-overlay/10 rounded-xl shadow-modal'} p-3 text-caption font-label-mono text-on-surface flex flex-col gap-2 min-w-[250px] ${standalone ? '' : 'max-w-[340px] max-h-[min(72vh,580px)]'} overflow-y-auto`}
     >
-      <div data-tauri-drag-region={standalone ? true : undefined} onMouseDown={standalone ? (e) => { if (e.button === 0 && !(e.target as HTMLElement).closest('button')) void getCurrentWebviewWindow().startDragging(); } : undefined} className="flex items-center justify-between gap-3 pb-1 border-b border-overlay/10 select-none">
-        <HoverHint hint="Arrastar" className="min-w-0 flex-1">
-          <div
-            onPointerDown={standalone ? undefined : onDragStart}
-            onPointerMove={standalone ? undefined : onDragMove}
-            onPointerUp={standalone ? undefined : onDragEnd}
-            onPointerCancel={standalone ? undefined : onDragEnd}
-            className="flex items-center min-h-[28px] cursor-grab active:cursor-grabbing"
-          >
-            <span className="text-micro uppercase tracking-wider text-primary font-bold">Estatísticas</span>
-          </div>
-        </HoverHint>
-        <div className="flex items-center gap-1 shrink-0">
-          <HoverHint hint="Fechar">
-            <button type="button" className="text-overlay/60 hover:text-white cursor-pointer ml-1" onClick={onClose} aria-label="Fechar">
-              <Icon name="close" size={14} />
-            </button>
+      {standalone ? (
+        <AppTitlebar className="pb-1 border-b border-overlay/10 select-none">
+          <span className="text-micro uppercase tracking-wider text-primary font-bold">Estatísticas</span>
+        </AppTitlebar>
+      ) : (
+        <div className="flex items-center justify-between gap-3 pb-1 border-b border-overlay/10 select-none">
+          <HoverHint hint="Arrastar" className="min-w-0 flex-1">
+            <div
+              onPointerDown={onDragStart}
+              onPointerMove={onDragMove}
+              onPointerUp={onDragEnd}
+              onPointerCancel={onDragEnd}
+              className="flex items-center min-h-[28px] cursor-grab active:cursor-grabbing"
+            >
+              <span className="text-micro uppercase tracking-wider text-primary font-bold">Estatísticas</span>
+            </div>
           </HoverHint>
+          <div className="flex items-center gap-1 shrink-0">
+            <HoverHint hint="Fechar">
+              <button type="button" className="text-overlay/60 hover:text-white cursor-pointer ml-1" onClick={onClose} aria-label="Fechar">
+                <Icon name="close" size={14} />
+              </button>
+            </HoverHint>
+          </div>
         </div>
-      </div>
+      )}
 
       {connections && connections.length > 1 && onSelectConnection && (
         <Select

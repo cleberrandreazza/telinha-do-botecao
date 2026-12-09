@@ -24,7 +24,7 @@ pub fn run() {
         .filter(|v| !v.is_empty());
     let profile_for_setup = profile.clone();
 
-    let mut builder = tauri::Builder::default();
+    let mut builder = tauri::Builder::default().plugin(tauri_plugin_os::init());
 
     // Primeiro plugin: um segundo `telinha://` cai nesta janela, sem outra cópia.
     // Em build de debug (`npm run tauri:dev`) não vale: senão o dev entrega o comando ao app

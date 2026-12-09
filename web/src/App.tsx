@@ -1872,6 +1872,9 @@ export default function App() {
     const prior = videoTrack.onended;
     videoTrack.onended = (event) => {
       if (typeof prior === 'function') prior.call(videoTrack, event);
+      // O encerramento pelo seletor do navegador precisa fechar os sender links
+      // e publicar stop-sharing, como no botão da barra.
+      rtcRef.current?.stopScreenShare();
       setLocalStream(null);
       setIsSharing(false);
       isSharingRef.current = false;
@@ -2002,8 +2005,10 @@ export default function App() {
   }), [archiveNativeDiagnostics]);
 
   const handleStopSharing = async () => {
-    if (nativeActiveRef.current) {
+    const wasNativeActive = nativeActiveRef.current;
+    if (wasNativeActive) {
       await archiveNativeDiagnostics('transmissao-encerrada');
+      signalRef.current?.send({ type: 'stop-sharing' });
       nativeActiveRef.current = false;
       rtcRef.current?.setNativeHost(false);
       void invoke('stop_native_transmission').catch(() => {});
@@ -2934,20 +2939,26 @@ export default function App() {
     void emitTo('pet', 'telinha-pet-room-state', {
       active: screen === 'room' && !discordEntry,
       discordRoom: screen === 'room' && discordEntry,
-      participants: screen === 'room' ? peers.map((peer) => ({
-        id: peer.id,
-        nickname: peer.nickname,
-        status: peer.isSharing ? 'live' : partyByPeer.has(peer.id) || partyHosts.has(peer.id) ? 'party' : 'idle',
-        partyId: partyByPeer.get(peer.id),
-        isSelf: peer.id === myPeerId,
-      })) : [],
+      participants: screen === 'room' ? peers.map((peer) => {
+        const isLive = peer.id === myPeerId ? isSharing : Boolean(peer.isSharing);
+        return {
+          id: peer.id,
+          nickname: peer.nickname,
+          status: isLive ? 'live' : partyByPeer.has(peer.id) || partyHosts.has(peer.id) ? 'party' : 'idle',
+          partyId: partyByPeer.get(peer.id),
+          isSelf: peer.id === myPeerId,
+        };
+      }) : [],
     }).catch(() => {});
-  }, [screen, peers, partySnapshot.parties, discordEntry]);
+  }, [screen, peers, partySnapshot.parties, discordEntry, isSharing, myPeerId]);
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
-    void emitTo('pet', 'telinha-pet-activity', { sharing: isSharing, watchParty: partySnapshot.joined }).catch(() => {});
-  }, [isSharing, partySnapshot.joined]);
+    void emitTo('pet', 'telinha-pet-activity', {
+      sharing: isSharing,
+      watchParty: partySnapshot.joined,
+    }).catch(() => {});
+  }, [isSharing, partySnapshot.joined, peers]);
 
   useEffect(() => {
     const pathname = window.location.pathname.match(/^\/invite\/([A-Za-z0-9_-]{32,64})\/?$/);
@@ -3571,6 +3582,7 @@ export default function App() {
       }));
       stops.push(await listen<string | boolean>('native-share-ended', (event) => {
         if (!nativeActiveRef.current) return;
+        signalRef.current?.send({ type: 'stop-sharing' });
         void trackDiagnosticArchiveTask(archiveNativeDiagnostics('captura-nativa-encerrada'));
         // Texto no payload: a live caiu por erro (encoder, GPU). true: a janela compartilhada fechou.
         const failure = typeof event.payload === 'string' ? event.payload.trim() : '';
@@ -4228,8 +4240,9 @@ export default function App() {
               {peers.length === 0 ? (
                 <p className="p-4 text-center text-sm text-white/55">Sem participantes na sala</p>
               ) : peers.map((peer) => {
-                const status = peer.isSharing ? 'Transmissão ao vivo' : peer.id === myPeerId ? 'Você' : 'Na sala';
-                const canOpen = peer.isSharing;
+                const isLive = peer.id === myPeerId ? isSharing : Boolean(peer.isSharing);
+                const status = isLive ? 'Transmissão ao vivo' : peer.id === myPeerId ? 'Você' : 'Na sala';
+                const canOpen = isLive;
                 return (
                   <button
                     key={peer.id}
@@ -4237,6 +4250,11 @@ export default function App() {
                     disabled={!canOpen}
                     onClick={() => {
                       if (!canOpen) return;
+                      if (peer.id === myPeerId && isSharing) {
+                        void invoke('open_pet_tool_window', { tool: 'preview' });
+                        clearPetLockedAction(true);
+                        return;
+                      }
                       if (peer.id !== myPeerId) markPetLockedAction('watch');
                       pendingPetWatchPeerRef.current = peer.id;
                       try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, peer.id); } catch { /* sessionStorage pode estar indisponível */ }
@@ -4247,7 +4265,7 @@ export default function App() {
                     className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/[0.07] disabled:cursor-default"
                   >
                     <span className="min-w-0 truncate font-medium">{peer.nickname}</span>
-                    <span className={`shrink-0 text-xs ${peer.isSharing ? 'text-red-300' : 'text-white/50'}`}>{status}</span>
+                    <span className={`shrink-0 text-xs ${isLive ? 'text-red-300' : 'text-white/50'}`}>{status}</span>
                   </button>
                 );
               })}

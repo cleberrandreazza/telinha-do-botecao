@@ -29,11 +29,11 @@ export function SessionPlayerHeader({
     <div data-session-player-header className="pointer-events-none absolute inset-x-0 top-0 z-40">
       <div className="pointer-events-auto cursor-auto bg-background px-6 md:px-10">
         <div className="pb-3">
-          <PartyHeader backTo="Watch party" onBack={onBack} trail={['Home', 'Watch party']} title={label || 'Watch party'}>
+          <PartyHeader backTo="Watch party" onBack={onBack} trail={['Home', 'Watch party']} title={label || 'Watch party'} showControls={false}>
             {(actions || canEnd) && (
               <div className="flex shrink-0 items-center gap-2">
-                {actions}
                 {canEnd && <EndSessionControl onEnd={onEnd} />}
+                {actions}
               </div>
             )}
           </PartyHeader>

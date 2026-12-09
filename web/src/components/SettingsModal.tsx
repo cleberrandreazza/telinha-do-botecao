@@ -22,6 +22,7 @@ import { NATIVE_BETA_RESOLUTIONS, normalizeSettingsForSave } from '../lib/settin
 import { isTauriDesktop } from '../lib/utils';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
+import { AppTitlebar } from './ui/AppWindowControls';
 import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import { useModalClose } from '../lib/useModalClose';
@@ -364,7 +365,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
         transition={desktop ? { type: 'spring', stiffness: 360, damping: 28 } : MODAL_TRANSITION}
         className={`relative flex flex-col overflow-hidden bg-surface-container-low ${desktop ? 'h-full w-full max-w-none rounded-none border-0 shadow-none' : 'h-[min(90vh,680px)] w-full max-w-3xl rounded-2xl border border-line shadow-modal'}`}
       >
-        <div data-tauri-drag-region className="shrink-0 flex items-center gap-3 px-6 h-panel-head">
+        <AppTitlebar onClose={requestClose} className="shrink-0 gap-3 px-6 h-panel-head">
           <div className="flex items-center gap-2 text-on-surface shrink-0">
             <Icon name="tune" size={20} className="text-primary" />
             <h2 id="settings-title" className="font-headline-md text-title font-semibold tracking-tight text-on-surface">Configurações</h2>
@@ -385,8 +386,8 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
               className="w-full h-9 rounded-lg bg-surface-container border border-surface-container-high focus:border-primary pl-9 pr-3 text-body text-on-surface placeholder:text-outline focus:outline-none transition-colors [&::-webkit-search-cancel-button]:hidden"
             />
           </div>
-          <IconButton icon="close" label="Fechar configurações" onClick={requestClose} size="md" />
-        </div>
+          {!desktop && <IconButton icon="close" label="Fechar configurações" onClick={requestClose} size="md" />}
+        </AppTitlebar>
 
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row border-t border-line-soft">
           <nav aria-label="Seções das configurações" className="shrink-0 flex sm:flex-col gap-1 p-2 sm:w-52 overflow-x-auto sm:overflow-y-auto border-b sm:border-b-0 sm:border-r border-line-soft">

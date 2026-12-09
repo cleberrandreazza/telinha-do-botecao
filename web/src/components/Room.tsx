@@ -47,6 +47,7 @@ import Icon from './ui/Icon';
 import Select from './ui/Select';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
+import { AppTitlebar } from './ui/AppWindowControls';
 import InviteNotice from './InviteNotice';
 import { PartyThumb, sessionArt } from './PartySessions';
 import PartyHeader from './PartyHeader';
@@ -407,7 +408,7 @@ export default function Room({
       ? 'party'
       : isTauriDesktop() ? 'lives' : DEFAULT_STAGE_VIEW,
   );
-  const [partyEntry, setPartyEntry] = useState<PartyStageEntry>({ seq: 0, mode: 'list' });
+  const [partyEntry, setPartyEntry] = useState<PartyStageEntry>({ seq: 0, mode: 'new' });
   const openPartyStage = (mode: PartyStageEntry['mode']) => {
     setPartyEntry((current) => ({ seq: current.seq + 1, mode }));
     setStageView('party');
@@ -416,7 +417,7 @@ export default function Room({
   useEffect(() => {
     let stop: (() => void) | undefined;
     let cancelled = false;
-    void listen('telinha-pet-open-party', () => openPartyStage('list')).then((unlisten) => { if (cancelled) unlisten(); else stop = unlisten; }).catch(() => {});
+    void listen('telinha-pet-open-party', () => openPartyStage('new')).then((unlisten) => { if (cancelled) unlisten(); else stop = unlisten; }).catch(() => {});
     return () => { cancelled = true; stop?.(); };
   }, []);
   const [dismissedInviteKey, setDismissedInviteKey] = useState<string | null>(null);
@@ -481,8 +482,23 @@ export default function Room({
     void listen<{ tool: 'preview' | 'diagnostics' }>('telinha-pet-tool-ready', ({ payload }) => {
       if (payload.tool === 'preview') {
         setPetPreviewWindowReady(true);
+        if (canSelfPip) setSelfPipOpen(true);
       }
       else setPetDiagnosticsWindowReady(true);
+      void emitTo('pet', 'telinha-pet-room-state', {
+        active: true,
+        participants: peers.map((peer) => ({
+          id: peer.id,
+          nickname: peer.nickname,
+          status: peer.isSharing ? 'live' : 'idle',
+          isSelf: peer.id === myPeerId,
+        })),
+      }).catch(() => {});
+      void emitTo('pet', 'telinha-pet-activity', {
+        sharing: isSharing,
+        watchParty: party?.snapshot.joined === true,
+        viewerCount: collectStreamViewers(peers, myPeerId, myPeerId, watchedPeerIds).length,
+      }).catch(() => {});
     }).then((unlisten) => { if (cancelled) unlisten(); else stopToolReady = unlisten; }).catch(() => {});
     void listen<{ tool: 'preview' | 'diagnostics' }>('telinha-pet-tool-close', ({ payload }) => {
       if (payload.tool === 'preview') {
@@ -506,7 +522,16 @@ export default function Room({
       stopSelect?.();
       stopExport?.();
     };
-  }, [canSelfPip, isSharing, exportSenderDiagnostics]);
+  }, [canSelfPip, isSharing, exportSenderDiagnostics, peers, myPeerId, party?.snapshot.joined, watchedPeerIds]);
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    void emitTo('pet', 'telinha-pet-activity', {
+      sharing: isSharing,
+      watchParty: party?.snapshot.joined === true,
+      viewerCount: collectStreamViewers(peers, myPeerId, myPeerId, watchedPeerIds).length,
+    }).catch(() => {});
+  }, [isSharing, party?.snapshot.joined, peers, myPeerId, watchedPeerIds]);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const pipHostRef = useRef<HTMLDivElement | null>(null);
@@ -1426,16 +1451,12 @@ export default function Room({
 
   if (isTauriDesktop() && stageView === 'watch' && watchedPeerIds.length > 0) {
     return <div className="relative h-screen w-screen overflow-hidden bg-black">
-      <div className="absolute right-4 top-4 z-40 flex flex-col gap-2">
-        <button type="button" aria-label="Fechar palco" onClick={() => { void invoke('hide_main_window').catch(() => {}); }} className="group relative grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
-          <Icon name="close" size={18} />
-          <span role="tooltip" className="pointer-events-none absolute right-full mr-2 hidden whitespace-nowrap rounded bg-zinc-900 px-2 py-1 text-xs group-hover:block">Fechar</span>
-        </button>
-        {addableLives.length > 0 && <button type="button" aria-label="Adicionar live ao palco" onClick={() => setAddLiveOpen(true)} className="group relative grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
+      <AppTitlebar tone="overlay" className="absolute inset-x-0 top-0 z-40 h-8 px-4">
+        {addableLives.length > 0 && <button type="button" aria-label="Adicionar live ao palco" onClick={() => setAddLiveOpen(true)} className="group absolute right-4 top-10 grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
           <Icon name="add" size={18} />
           <span role="tooltip" className="pointer-events-none absolute right-full mr-2 hidden whitespace-nowrap rounded bg-zinc-900 px-2 py-1 text-xs group-hover:block">Adicionar live</span>
         </button>}
-      </div>
+      </AppTitlebar>
       <div className={stageSlotsLayoutClass(stageSlotCount, false, true)}>
         {watchedPeerIds.map((peerId) => {
           void receiverStreamEpoch[peerId];
@@ -1461,6 +1482,11 @@ export default function Room({
         forceMuted={appAudioMuted}
         onBack={() => {
           if (petLockedAction) onPetLockedActionClose?.();
+          setStageView(isTauriDesktop() ? 'lives' : 'home');
+        }}
+        onCloseFlow={() => {
+          if (petLockedAction) onPetLockedActionClose?.();
+          else void invoke('hide_main_window').catch(() => {});
           setStageView(isTauriDesktop() ? 'lives' : 'home');
         }}
         onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
@@ -1572,6 +1598,11 @@ export default function Room({
                     if (petLockedAction) onPetLockedActionClose?.();
                     setStageView(isTauriDesktop() ? 'lives' : 'home');
                   }}
+                  onCloseFlow={isTauriDesktop() || petLockedAction ? () => {
+                    if (petLockedAction) onPetLockedActionClose?.();
+                    else if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
+                    setStageView(isTauriDesktop() ? 'lives' : 'home');
+                  } : undefined}
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                   roomPeers={peers}
                   voiceChannels={voiceChannels}

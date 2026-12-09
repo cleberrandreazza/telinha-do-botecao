@@ -64,7 +64,6 @@ export default function PetToolWindow({ tool }: { tool: PetTool }) {
           variant="thumb"
           fillWindow
           onClose={close}
-          onExpand={() => void getCurrentWebviewWindow().maximize().catch(() => {})}
           localStream={null}
           nativeFrame={frame}
           nativeMode

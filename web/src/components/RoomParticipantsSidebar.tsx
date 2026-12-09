@@ -717,11 +717,12 @@ export default function RoomParticipantsSidebar({
             tabIndex={0}
             onMouseEnter={engageHover}
             onFocus={engageHover}
-            onClick={engageHover}
+            onClick={() => (isSelf ? onWatch(peer.id) : engageHover())}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
-                engageHover();
+                if (isSelf) onWatch(peer.id);
+                else engageHover();
               }
             }}
             onMouseLeave={scheduleClose}

@@ -419,7 +419,7 @@ export default function PetOverlay() {
           setParticipants(event.payload.participants ?? []);
         }
       ),
-      listen<{ sharing: boolean; watchParty: boolean }>('telinha-pet-activity', (event) => {
+      listen<{ sharing: boolean; watchParty: boolean; viewerCount?: number }>('telinha-pet-activity', (event) => {
         setSharing(event.payload.sharing);
         setInWatchParty(event.payload.watchParty);
       }),
@@ -579,7 +579,7 @@ export default function PetOverlay() {
         >
           {/* Popover lives inside the hover container so moving the cursor to it never closes it. */}
           <div
-            className="pointer-events-none absolute bottom-10 left-1/2 z-30 grid -translate-x-1/2 pb-2"
+            className="pointer-events-none absolute bottom-10 left-1/2 z-10 grid -translate-x-1/2 pb-2"
           >
             <AnimatePresence>
               {isDockVisible && sharing && showLiveOptions && (
@@ -740,7 +740,7 @@ export default function PetOverlay() {
             onPointerCancel={() => {
               pointer.current = null;
             }}
-            className="relative flex h-[84px] w-[84px] cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
+            className="relative z-20 flex h-[84px] w-[84px] cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
           >
             <PetSprite
               customSprite={petSettings.customSprite}

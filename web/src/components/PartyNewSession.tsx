@@ -14,9 +14,12 @@ import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
+import { isTauriDesktop } from '../lib/utils';
+import { AppTitlebar } from './ui/AppWindowControls';
 
 interface PartyNewSessionProps {
   onBack: () => void;
+  onClose?: () => void;
   onPickUrl: (url: string, options?: PartyStartOptions) => void;
   /** Vários links: o primeiro abre a sessão, os outros entram na fila da sala, na ordem. */
   onPickUrls?: (urls: string[], position?: 'next' | 'end') => void;
@@ -80,7 +83,7 @@ interface CatalogRow {
 }
 
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
-export default function PartyNewSession({ onBack, onPickUrl, onPickUrls, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
+export default function PartyNewSession({ onBack, onClose, onPickUrl, onPickUrls, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
   const [installed, setInstalled] = useState(() => loadInstalledPlugins());
   const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
   const catalogs = useMemo(
@@ -230,6 +233,16 @@ export default function PartyNewSession({ onBack, onPickUrl, onPickUrls, onOpenI
   const playable = isPlayablePartyLink(trimmedUrl);
   const linkError = trimmedUrl && !playable ? PLAYABLE_LINK_ERROR : null;
   const ready = choice === 'link' && links.length > 0;
+  const hideDesktopHomeHeader = isTauriDesktop() && !queueMode && screen === 'home';
+  const hideDesktopCatalogHeader = isTauriDesktop() && !queueMode && screen === 'catalog';
+
+  function backFromCatalog() {
+    setQuery('');
+    setSearchOpen(false);
+    bootToken.current += 1;
+    setCatalogBoot(false);
+    setScreen('home');
+  }
 
   function addLink() {
     if (!playable) return;
@@ -286,6 +299,52 @@ export default function PartyNewSession({ onBack, onPickUrl, onPickUrls, onOpenI
     });
   }, [rows, trendingMovies, trendingSeries, browse]);
   const featured = featuredPicks[Math.min(featuredIndex, Math.max(featuredPicks.length - 1, 0))];
+  const catalogNavigation = (
+    <>
+      {bothKinds && ([['all', 'Início'], ['movie', 'Filmes'], ['series', 'Séries']] as const).map(([kind, label]) => (
+        <button
+          key={kind}
+          type="button"
+          aria-pressed={browse === kind}
+          onClick={() => {
+            setBrowse(kind);
+            setFeaturedIndex(0);
+            catalogScroll.current?.scrollTo({ top: 0 });
+          }}
+          className={`rounded-full px-4 py-2 text-label font-semibold transition-colors duration-quick ${browse === kind ? 'bg-on-surface text-surface' : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'}`}
+        >
+          {label}
+        </button>
+      ))}
+      <CategoryMenu
+        groups={browse === 'all'
+          ? [{ label: 'Filmes', items: movieCatalogs }, { label: 'Séries', items: seriesCatalogs }, { label: 'Outros', items: otherCatalogs }]
+          : [{ label: browse === 'series' ? 'Séries' : 'Filmes', items: browseCatalogs }]}
+        onPick={(catalog) => {
+          savedScroll.current = catalogScroll.current?.scrollTop ?? 0;
+          setCategoryKey(catalog.key);
+          setScreen('category');
+        }}
+      />
+    </>
+  );
+  const searchToggle = (compact = false) => catalogs.length > 0 && (
+    <SearchToggle
+      compact={compact}
+      open={searchOpen}
+      value={query}
+      placeholder={browse === 'series' ? 'Buscar séries' : browse === 'movie' ? 'Buscar filmes' : 'Buscar filmes e séries'}
+      onOpen={() => setSearchOpen(true)}
+      onChange={(value) => {
+        setQuery(value);
+        catalogScroll.current?.scrollTo({ top: 0 });
+      }}
+      onClose={() => {
+        setQuery('');
+        setSearchOpen(false);
+      }}
+    />
+  );
 
 
   function homeRailItems(catalog: CatalogRow, items: PluginItem[]): PluginItem[] {
@@ -298,74 +357,50 @@ export default function PartyNewSession({ onBack, onPickUrl, onPickUrls, onOpenI
     <ScreenTransition screenKey={screen} direction={direction}>
     <div className="relative flex h-full w-full flex-col overflow-hidden">
       <div className="relative z-10 px-6 pb-3 md:px-10">
-        <PartyHeader
-          backTo={screen === 'category' ? (bothKinds ? 'Filmes e séries' : 'Filmes') : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}
-          trail={screen === 'category'
-            ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão', bothKinds ? 'Filmes e séries' : 'Filmes']
-            : screen === 'catalog' ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão'] : ['Watch party']}
-          title={screen === 'category' ? (category?.name ?? 'Catálogo') : screen === 'catalog' ? (bothKinds ? 'Filmes e séries' : 'Filmes') : queueMode ? 'Adicionar conteúdo' : 'Nova sessão'}
-          onBack={() => {
-            if (screen === 'category') {
-              setScreen('catalog');
-              setCategoryKey(null);
-              return;
-            }
-            if (screen === 'catalog') {
-              setQuery('');
-              setSearchOpen(false);
-              bootToken.current += 1;
-              setCatalogBoot(false);
-              setScreen('home');
-              return;
-            }
-            onBack();
-          }}
-        >
-        {screen === 'catalog' && catalogs.length > 0 && (
-          <SearchToggle
-            open={searchOpen}
-            value={query}
-            placeholder={browse === 'series' ? 'Buscar séries' : browse === 'movie' ? 'Buscar filmes' : 'Buscar filmes e séries'}
-            onOpen={() => setSearchOpen(true)}
-            onChange={(value) => {
-              setQuery(value);
-              catalogScroll.current?.scrollTo({ top: 0 });
-            }}
-            onClose={() => {
-              setQuery('');
-              setSearchOpen(false);
-            }}
-          />
+        {hideDesktopHomeHeader && (
+          <AppTitlebar onClose={onClose} className="absolute inset-x-0 top-0 z-20 h-8" />
         )}
-        </PartyHeader>
-        {screen === 'catalog' && catalogs.length > 0 && (
-          <nav aria-label="Navegar no catálogo" className="mt-4 flex flex-wrap items-center gap-2">
-            {bothKinds && ([['all', 'Início'], ['movie', 'Filmes'], ['series', 'Séries']] as const).map(([kind, label]) => (
-              <button
-                key={kind}
-                type="button"
-                aria-pressed={browse === kind}
-                onClick={() => {
-                  setBrowse(kind);
-                  setFeaturedIndex(0);
-                  catalogScroll.current?.scrollTo({ top: 0 });
-                }}
-                className={`rounded-full px-4 py-2 text-label font-semibold transition-colors duration-quick ${browse === kind ? 'bg-on-surface text-surface' : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'}`}
-              >
-                {label}
-              </button>
-            ))}
-            <CategoryMenu
-              groups={browse === 'all'
-                ? [{ label: 'Filmes', items: movieCatalogs }, { label: 'Séries', items: seriesCatalogs }, { label: 'Outros', items: otherCatalogs }]
-                : [{ label: browse === 'series' ? 'Séries' : 'Filmes', items: browseCatalogs }]}
-              onPick={(catalog) => {
-                savedScroll.current = catalogScroll.current?.scrollTop ?? 0;
-                setCategoryKey(catalog.key);
-                setScreen('category');
-              }}
-            />
-          </nav>
+        {!hideDesktopHomeHeader && !hideDesktopCatalogHeader && (
+          <PartyHeader
+            onClose={onClose}
+            showControls={!queueMode}
+            backTo={screen === 'category' ? (bothKinds ? 'Filmes e séries' : 'Filmes') : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}
+            trail={screen === 'category'
+              ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão', bothKinds ? 'Filmes e séries' : 'Filmes']
+              : screen === 'catalog' ? ['Watch party', queueMode ? 'Adicionar conteúdo' : 'Nova sessão'] : ['Watch party']}
+            title={screen === 'category' ? (category?.name ?? 'Catálogo') : screen === 'catalog' ? (bothKinds ? 'Filmes e séries' : 'Filmes') : queueMode ? 'Adicionar conteúdo' : 'Nova sessão'}
+            onBack={() => {
+              if (screen === 'category') {
+                setScreen('catalog');
+                setCategoryKey(null);
+                return;
+              }
+              if (screen === 'catalog') {
+                backFromCatalog();
+                return;
+              }
+              onBack();
+            }}
+          >
+            {screen === 'catalog' && searchToggle()}
+          </PartyHeader>
+        )}
+        {screen === 'catalog' && (catalogs.length > 0 || hideDesktopCatalogHeader) && (
+          hideDesktopCatalogHeader ? (
+            <AppTitlebar onClose={onClose} className="pt-4">
+              <nav aria-label="Navegar no catálogo" className="flex min-w-0 flex-1 items-center gap-2">
+                <button type="button" aria-label="Voltar" onClick={backFromCatalog} className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-surface-container-high text-on-surface transition-colors hover:bg-surface-container-highest">
+                  <Icon name="arrow_back" size={20} />
+                </button>
+                {catalogNavigation}
+                <div className="ml-auto flex items-center gap-2">{searchToggle(true)}</div>
+              </nav>
+            </AppTitlebar>
+          ) : (
+            <nav aria-label="Navegar no catálogo" className="mt-4 flex flex-wrap items-center gap-2">
+              {catalogNavigation}
+            </nav>
+          )
         )}
       </div>
 
@@ -919,13 +954,14 @@ function catalogRows(key: string, plugin: PartyPlugin): CatalogRow[] {
  * Lupa do cabeçalho. Fechada é só o ícone; ao clicar vira o campo (abre para a esquerda e já
  * recebe o foco). Esc, o X ou sair do campo vazio fecham de volta.
  */
-function SearchToggle({ open, value, placeholder, onOpen, onChange, onClose }: {
+function SearchToggle({ open, value, placeholder, onOpen, onChange, onClose, compact = false }: {
   open: boolean;
   value: string;
   placeholder: string;
   onOpen: () => void;
   onChange: (value: string) => void;
   onClose: () => void;
+  compact?: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [wide, setWide] = useState(false);
@@ -944,7 +980,7 @@ function SearchToggle({ open, value, placeholder, onOpen, onChange, onClose }: {
         type="button"
         aria-label="Buscar"
         onClick={onOpen}
-        className="grid h-11 w-11 place-items-center rounded-full bg-surface-container-high text-on-surface transition-colors duration-quick hover:bg-surface-container-highest"
+        className={`grid ${compact ? 'h-10 w-10' : 'h-11 w-11'} place-items-center rounded-full bg-surface-container-high text-on-surface transition-colors duration-quick hover:bg-surface-container-highest`}
       >
         <Icon name="search" size={20} />
       </button>
@@ -954,7 +990,7 @@ function SearchToggle({ open, value, placeholder, onOpen, onChange, onClose }: {
     <form
       role="search"
       onSubmit={(event) => event.preventDefault()}
-      className={`flex h-11 items-center gap-2 overflow-hidden rounded-full border border-line bg-surface-container-high pl-3 pr-1 transition-[width] duration-300 ease-out ${wide ? 'w-[min(24rem,55vw)]' : 'w-11'}`}
+      className={`flex ${compact ? 'h-10' : 'h-11'} items-center gap-2 overflow-hidden rounded-full border border-line bg-surface-container-high pl-3 pr-1 transition-[width] duration-300 ease-out ${wide ? 'w-[min(24rem,55vw)]' : compact ? 'w-10' : 'w-11'}`}
     >
       <Icon name="search" size={18} className="shrink-0 text-on-surface-variant" />
       <input

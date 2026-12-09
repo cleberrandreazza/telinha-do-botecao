@@ -5,6 +5,7 @@ import { clampBrowserStreamPreset } from '../lib/desktopPrompt';
 import { isTauriDesktop } from '../lib/utils';
 import { loadSettings, type BotecaoSettings } from './SettingsModal';
 import Icon from './ui/Icon';
+import { AppTitlebar } from './ui/AppWindowControls';
 export interface StreamConfig {
   resolution: '2160' | '1080' | '720' | '480';
   frameRate: 60 | 30 | 15 | 5;
@@ -87,7 +88,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
         className="bg-surface-container border border-outline-variant/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-5 shadow-modal"
       >
         {/* Header */}
-        <div className="flex items-center gap-3 mb-4">
+        <AppTitlebar onClose={() => setClosing(true)} className="mb-4">
           <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center">
             <Icon name="screen_share" size={20} className="text-primary" />
           </div>
@@ -95,7 +96,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
             <h2 className="text-callout font-sans font-semibold text-on-surface">Configurar transmissão</h2>
             <p className="text-outline font-body text-label">Ajuste antes de compartilhar sua tela</p>
           </div>
-        </div>
+        </AppTitlebar>
 
         {/* Resolution */}
         <div className="mb-4">

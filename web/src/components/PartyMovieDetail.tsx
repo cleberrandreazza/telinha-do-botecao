@@ -18,11 +18,13 @@ import { friendlyCopy } from '../lib/friendlyMessage';
 import Button from './ui/Button';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
+import { AppTitlebar } from './ui/AppWindowControls';
 
 interface PartyMovieDetailProps {
   plugin: PartyPlugin;
   item: PluginItem;
   onBack: () => void;
+  onClose?: () => void;
   onWatch: (source: PluginSource, title: string, art?: { poster?: string; background?: string; logo?: string; overview?: string }) => void;
   queueMode?: boolean;
   onQueue?: (source: PluginSource, title: string, position: 'next' | 'end') => void;
@@ -40,7 +42,7 @@ function playbackTarget(item: PluginItem, kind: TitleShape['kind'], episode: Ser
 }
 
 /** Detalhe do título. A lista de torrents só abre no play. */
-export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
+export default function PartyMovieDetail({ plugin, item, onBack, onClose, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
   const [sources, setSources] = useState<DiscoveredPlaybackSource[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(-1);
@@ -291,6 +293,9 @@ export default function PartyMovieDetail({ plugin, item, onBack, onWatch, queueM
 
   return (
     <div className="absolute inset-0 overflow-hidden bg-background">
+      {onClose && !sourcesOpen && (
+        <AppTitlebar onClose={onClose} tone="overlay" className="absolute inset-x-0 top-0 z-40 h-8" />
+      )}
       {hero && (
         <img
           key={hero}

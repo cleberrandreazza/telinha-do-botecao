@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
-import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { StreamPreviewSnapshot } from '../lib/types';
 import { useModalClose } from '../lib/useModalClose';
 import Icon from './ui/Icon';
+import { AppTitlebar } from './ui/AppWindowControls';
 
 export interface NativePipFrame {
   dataUrl: string;
@@ -98,18 +98,22 @@ export default function BroadcasterSelfPip({
         className={fillWindow ? 'relative h-full w-full bg-background overflow-hidden' : 'relative w-full rounded-xl border border-line-strong bg-background overflow-hidden animate-pop-in'}
       >
         {picture}
-        <div data-tauri-drag-region={fillWindow ? true : undefined} onMouseDown={fillWindow ? (e) => { if (e.button === 0 && !(e.target as HTMLElement).closest('button')) void getCurrentWebviewWindow().startDragging(); } : undefined} className="absolute inset-x-0 top-0 z-10 flex h-9 items-center justify-between px-1.5 bg-gradient-to-b from-black/70 to-transparent">
-          <span className={`rounded-md px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary ${fillWindow ? 'pointer-events-none select-none' : ''}`}>
-            ● Sua tela
-          </span>
-          <div className="flex gap-1">
+        {fillWindow ? (
+          <AppTitlebar tone="overlay" className="absolute inset-x-0 top-0 z-10 h-9 bg-gradient-to-b from-black/70 to-transparent px-1.5">
+            <span className="pointer-events-none select-none rounded-md px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">
+              ● Sua tela
+            </span>
+          </AppTitlebar>
+        ) : (
+          <div className="absolute inset-x-0 top-0 z-10 flex h-9 items-center justify-between bg-gradient-to-b from-black/70 to-transparent px-1.5">
+            <span className="rounded-md px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">● Sua tela</span>
             {onExpand && (
               <button
                 type="button"
                 onClick={onExpand}
                 aria-label="Expandir prévia"
                 title="Expandir prévia"
-                className="flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-white/90 hover:bg-black/90 cursor-pointer transition-colors duration-quick ease-out"
+                className="ml-auto flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-white/90 hover:bg-black/90 cursor-pointer transition-colors duration-quick ease-out"
               >
                 <Icon name="fullscreen" size={14} />
               </button>
@@ -124,7 +128,7 @@ export default function BroadcasterSelfPip({
               <Icon name="close" size={14} />
             </button>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

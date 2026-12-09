@@ -8,6 +8,7 @@ import { PartyAdminPicker } from './PartyAdminsDialog';
 import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import IconButton from './ui/IconButton';
+import { AppTitlebar } from './ui/AppWindowControls';
 import { isTauriDesktop } from '../lib/utils';
 
 export interface PendingSessionStart {
@@ -85,10 +86,9 @@ export default function PartySessionSetup({
   if (isTauriDesktop()) return (
     <m.div className="absolute inset-0 z-50 flex items-center justify-center bg-transparent p-0" initial="closed" animate="open" exit="closed" variants={modalBackdrop} transition={MODAL_TRANSITION}>
       <m.form role="dialog" aria-modal="true" aria-labelledby="party-setup-title" variants={modalPanel} transition={MODAL_TRANSITION} onSubmit={(event) => { event.preventDefault(); confirm(); }} className="relative flex h-full w-full flex-col bg-surface text-on-surface">
-        <header data-tauri-drag-region className="flex items-center gap-3 border-b border-line-soft px-5 py-4">
+        <AppTitlebar onClose={onCancel} className="border-b border-line-soft px-5 py-4">
           <div className="min-w-0 flex-1"><p className="text-caption text-subtle">{KIND_LABEL[pending.kind]}</p><h2 id="party-setup-title" className="truncate text-title font-semibold">{pending.title}</h2></div>
-          <IconButton icon="close" label="Fechar" size="sm" onClick={onCancel} />
-        </header>
+        </AppTitlebar>
         <div className="flex flex-1 items-center justify-center text-caption text-on-surface-variant">Pronto para iniciar a Watch Party</div>
         <footer className="flex justify-end gap-2 border-t border-line-soft p-4"><Button variant="ghost" onClick={onCancel}>Cancelar</Button><Button type="submit" variant="primary" icon="check">Confirmar</Button></footer>
       </m.form>

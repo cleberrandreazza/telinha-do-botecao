@@ -30,6 +30,7 @@ import PartyAdminsDialog from './PartyAdminsDialog';
 import PartyInviteDialog from './PartyInviteDialog';
 import Icon from './ui/Icon';
 import ScreenTransition, { DetailPush, useScreenDirection } from './ScreenTransition';
+import { AppTitlebar, AppWindowControls } from './ui/AppWindowControls';
 
 export interface WatchPartyActions {
   startFile: (file: File, options?: PartyStartOptions) => void;
@@ -80,6 +81,8 @@ interface WatchPartyStageProps {
   entry?: PartyStageEntry;
   /** O player da sessão está na tela. Lista, Nova sessão e o PiP não contam. */
   onPlayerOpenChange?: (open: boolean) => void;
+  /** Fecha o fluxo Pet/Desktop e oculta a janela principal. */
+  onCloseFlow?: () => void;
 }
 
 export type PartyStageEntry = { seq: number; mode: 'list' | 'new' | 'session' };
@@ -111,7 +114,7 @@ function ProgressBar({ value }: { value: number }) {
 }
 
 /** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
-export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], voiceChannels = [], entry = DEFAULT_ENTRY, onPlayerOpenChange }: WatchPartyStageProps) {
+export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], voiceChannels = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow }: WatchPartyStageProps) {
   const myVoiceChannelId = roomPeers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
   const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
   const inVoiceChannel = Boolean(myVoiceChannel && myVoiceChannel.kind !== 'away');
@@ -205,6 +208,17 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
     setLibrarySheet(null);
     setView({ name: 'list' });
   };
+  const closeFlow = () => {
+    if (playerOpen && joined && party) {
+      if (canEndParty(party, myPeerId)) actions.end();
+      else leaveSession();
+    }
+    if (onCloseFlow) onCloseFlow();
+    else {
+      onBack();
+      if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
+    }
+  };
 
   // Instalar ou remover um plugin recarrega o catálogo sem sair da sala nem reiniciar o app.
   useEffect(() => {
@@ -274,7 +288,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
         : 0;
   const partyDirection = useScreenDirection(partyDepth);
   const detailDirection = useScreenDirection(view.name === 'detail' ? 1 : 0);
-  const present = (child: ReactNode) => (
+  const present = (child: ReactNode, showWindowControls = false) => (
     <ScreenTransition
       screenKey={partyScreenKey}
       direction={partyDirection}
@@ -282,6 +296,9 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
       className="relative h-full w-full overflow-hidden"
     >
       {child}
+      {showWindowControls && (isTauriDesktop() || Boolean(onCloseFlow)) && (
+        <AppTitlebar onClose={closeFlow} tone="overlay" className="absolute inset-x-0 top-0 z-[100] h-8" />
+      )}
     </ScreenTransition>
   );
 
@@ -299,7 +316,8 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
               onAction={leaveSession}
             />
           </Card>
-        </Panel>
+        </Panel>,
+        true,
       );
     }
     const streamVisual = party.source.kind === 'stream';
@@ -322,7 +340,8 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
               <Button variant="ghost" onClick={leaveSession}>Sair</Button>
             </div>
           </Card>
-        </Panel>
+        </Panel>,
+        true,
       );
     }
     const catalog = partyCatalog(party.partyId);
@@ -354,6 +373,9 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
             Convidar
           </Button>
         )}
+        {(isTauriDesktop() || Boolean(onCloseFlow)) && (
+          <AppWindowControls tone="overlay" onClose={closeFlow} />
+        )}
       </>
     );
     const hasEpisodes = catalog?.shape?.kind === 'series' && catalog.shape.episodes.length > 0;
@@ -364,11 +386,6 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
             era pintado pela metade (faixas pretas cortando a cena). */}
         <div className="flex h-full w-full flex-col bg-background">
           <div className="relative min-h-0 flex-1">
-            <button type="button" aria-label="Fechar Watch Party" onClick={() => {
-              if (canEndParty(party, myPeerId)) actions.end();
-              else leaveSession();
-              if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
-            }} className="absolute right-3 top-3 z-[80] grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white/80 transition-colors hover:bg-black/80 hover:text-white" data-tauri-drag-region="false"><Icon name="close" size={18} /></button>
             {party.source.kind === 'youtube' ? (
               <PartyYouTubePlayer
                 key={party.source.videoId}
@@ -605,6 +622,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           list={(
           <PartyNewSession
             key={browseEpoch}
+            onClose={isTauriDesktop() || Boolean(onCloseFlow) ? closeFlow : undefined}
             suspended={showingDetail}
             initialScreen={resumeCatalog ? 'catalog' : 'home'}
             onBack={() => {
@@ -645,6 +663,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
             key={`${view.plugin.id}:${view.item.id}`}
             plugin={view.plugin}
             item={view.item}
+            onClose={isTauriDesktop() || Boolean(onCloseFlow) ? closeFlow : undefined}
             onBack={() => setView({ name: 'new' })}
             onWatch={(source, title, art) => {
               if (view.name !== 'detail') return;

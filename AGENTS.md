@@ -54,14 +54,13 @@ Sempre que um componente ou modal existente precisar ser aberto como uma janela 
 
 2. **Janela Sem Bordas (Frameless) e Arrasto Nativo no Windows (WebView2 + Tauri v2):**
    - TODA janela solta (`WebviewWindow`), criada em Rust ou TypeScript, DEVE usar **`decorations: false`** (igual à janela principal em `tauri.conf.json`).
-   - *Atenção:* modais como `SettingsModal.tsx` e `StreamSettings.tsx` usam arrasto via estado React dentro da janela principal; em uma `WebviewWindow` real do Tauri no Windows, **não confie apenas em `data-tauri-drag-region`**. Na barra superior do componente, implemente obrigatoriamente:
-     - `data-tauri-drag-region` na barra superior;
-     - `onMouseDown={(e) => { if (e.button === 0 && !(e.target as HTMLElement).closest('button, input, select, a')) void getCurrentWebviewWindow().startDragging(); }}` na barra superior;
-     - `pointer-events-none select-none` nos textos/títulos filhos da barra superior para não interceptarem o clique de arrasto.
-   - Conecte o botão `X` interno do componente diretamente a `getCurrentWebviewWindow().close()` e, se houver botão de expandir/maximizar, a `getCurrentWebviewWindow().toggleMaximize()`.
+   - Use `<AppTitlebar>` de `web/src/components/ui/AppWindowControls.tsx` como barra superior padrão em toda tela ou janela desktop. O componente aplica `data-tauri-drag-region` e inicia `startDragging()` ao clicar na área livre; botões, campos e elementos com `[data-no-drag]` continuam interativos.
+   - Use `<AppWindowControls>` do mesmo arquivo para Minimizar, Maximizar/Restaurar e Fechar em toda tela ou janela desktop. Não crie botões `X` ou de maximizar personalizados em cabeçalhos desktop. Passe `onClose` quando o fechamento precisar executar uma ação específica do fluxo; sem essa prop, o controle oculta a janela `main` ou fecha a janela secundária atual.
+   - Configure `tone="theme"` para controles sobre superfícies do tema e `tone="overlay"` sobre vídeo ou fundos escuros. O wrapper usa controles Windows de `46px × 32px`, com ícones de `10px`.
 
 3. **Permissões Obrigatórias (`src-tauri/capabilities/default.json`):**
-   - Garanta que `src-tauri/capabilities/default.json` tenha `"windows": ["*"]` (ou o `label` explícito da nova janela) e inclua `"core:window:allow-start-dragging"`, `"core:window:allow-close"`, `"core:window:allow-maximize"` e `"core:window:allow-toggle-maximize"` em `"permissions"`.
+   - Garanta que `src-tauri/capabilities/default.json` tenha `"windows": ["*"]` (ou o `label` explícito da nova janela) e inclua `"core:window:allow-start-dragging"`, `"core:window:allow-close"`, `"core:window:allow-minimize"`, `"core:window:allow-maximize"`, `"core:window:allow-toggle-maximize"` e `"core:window:allow-is-maximized"` em `"permissions"`.
+   - Se `AppWindowControls` estiver ativo, conceda também `"os:allow-platform"` para a detecção de plataforma feita por `tauri-controls`.
 
 4. **Ponte de Estado (State Bridge) em Tempo Real:**
    - Como cada `WebviewWindow` no Tauri roda em um processo web isolado, a janela principal (`main`) deve publicar o estado/props do componente via `@tauri-apps/api/event` (`emitTo` / `emit`), enquanto a janela solta atua apenas como *espelho reativo* (via `listen`), repassando os dados recebidos diretamente para as props do componente original.

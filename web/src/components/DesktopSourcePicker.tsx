@@ -9,6 +9,8 @@ import {
   type NativeShareRequest,
 } from '../lib/nativeCapture';
 import { frameRateForNative, type NativeFpsMode } from '../lib/nativeSharePath';
+import { isTauriDesktop } from '../lib/utils';
+import { AppTitlebar } from './ui/AppWindowControls';
 
 interface DesktopSourcePickerProps {
   onCancel: () => void;
@@ -93,7 +95,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
         aria-labelledby="desktop-source-title"
         className="flex h-full w-full max-h-screen flex-col overflow-hidden bg-background"
       >
-        <div data-tauri-drag-region className="flex items-center justify-between gap-3 border-b border-overlay/10 px-4 py-3">
+        <AppTitlebar onClose={() => setClosing(true)} tone="overlay" className="border-b border-overlay/10 px-4 py-3">
           <div>
             <h2 id="desktop-source-title" className="font-sans text-callout font-semibold text-white">
               Compartilhar tela
@@ -102,14 +104,14 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
               Uma janela leva só o som daquele programa; uma tela leva o som do Windows.
             </p>
           </div>
-          <button
+          {!isTauriDesktop() && <button
             type="button"
             onClick={() => setClosing(true)}
             className="rounded-lg px-2 py-1 text-body text-overlay/70 hover:bg-overlay/10 hover:text-white"
           >
             Fechar
-          </button>
-        </div>
+          </button>}
+        </AppTitlebar>
 
         <div className="flex items-center gap-2 border-b border-overlay/10 bg-surface-container-low px-4 py-2">
           <div className="flex rounded-lg bg-black/30 p-1">
