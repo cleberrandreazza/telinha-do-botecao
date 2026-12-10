@@ -3,11 +3,13 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { currentMonitor, getCurrentWindow, PhysicalPosition } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion, type Variants } from 'motion/react';
-import { Activity, AppWindow, ArrowDownToLine, Check, Clapperboard, Link2, LogIn, LogOut, Loader2, MonitorUp, PictureInPicture2, Plus, MessageSquare, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
+import { Activity, AppWindow, Check, Clapperboard, Link2, LogIn, LogOut, Loader2, MonitorUp, PictureInPicture2, Plus, MessageSquare, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
 import { readDiscordSessionToken } from '../lib/discordAccount';
 import { loadPetSettings, type PetMood, type PetSettings } from '../lib/petSettings';
+import { initialPetTransientMood, isStalePetGeneration, PET_SAD_DURATION_MS, reducePetTransientMood, resolvePetMood, type PetTransientMoodEvent } from '../lib/petMood';
 import { applyStoredTheme, applyTheme, saveThemePreference, THEME_KEY, type ThemeId } from '../lib/theme';
 import { loadSettings } from './SettingsModal';
+import { HoverHint } from './HoverHint';
 import { playSound, setSoundVolumes, setSoundsEnabled, voicePresenceSounds } from '../lib/sounds';
 const petSprites = import.meta.glob('../assets/pet/*.png', { eager: true, import: 'default' }) as Record<string, string>;
 const slotPetSprites = import.meta.glob('../assets/pet/{slot2,slot3,slot4}/*.png', {
@@ -43,7 +45,7 @@ function getSlotPetSprite(slot: 'slot2' | 'slot3' | 'slot4', mood: PetMood): str
 type PetAction = 'share' | 'party' | 'settings' | 'invite';
 type PetLiveAction = 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing';
 type PetPerson = { id: string; nickname: string; status: 'live' | 'party' | 'idle'; partyId?: string; isSelf?: boolean; voiceChannelId?: string | null; voiceChannelKind?: string };
-type ActivePopover = 'live' | 'room' | 'participants' | 'close' | null;
+type ActivePopover = 'live' | 'room' | 'participants' | null;
 
 // clipPath reveals the pill without stretching its border/blur like scaleX did.
 const dockVariants: Variants = {
@@ -92,7 +94,6 @@ const DOCK_CLOSE_DELAY = 220;
 const POPOVER_WIDTH = 230;
 const MAX_VISIBLE_PARTICIPANTS = 3;
 
-const CLOSE_POPOVER_WIDTH = 196;
 const CONFIRM_DURATION = 2000;
 
 const popoverItemMotion = (index: number) => ({
@@ -226,7 +227,29 @@ function PetSprite({
 export default function PetOverlay() {
   const [alert, setAlert] = useState(false);
   const alertStartedAtRef = useRef(0);
-  const [sad, setSad] = useState(false);
+  const [transientMood, setTransientMood] = useState(initialPetTransientMood);
+  const sad = transientMood.sad;
+  const transientMoodRef = useRef(transientMood);
+  transientMoodRef.current = transientMood;
+  const sadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const applyTransientMood = useCallback((event: PetTransientMoodEvent) => {
+    setTransientMood((current) => reducePetTransientMood(current, event));
+  }, []);
+  useEffect(() => {
+    if (!transientMood.sad) return;
+    const token = transientMood.sadToken;
+    if (sadTimerRef.current !== null) globalThis.clearTimeout(sadTimerRef.current);
+    sadTimerRef.current = globalThis.setTimeout(() => {
+      sadTimerRef.current = null;
+      setTransientMood((current) => reducePetTransientMood(current, { type: 'sad-timeout', token }));
+    }, PET_SAD_DURATION_MS);
+    return () => {
+      if (sadTimerRef.current !== null) {
+        globalThis.clearTimeout(sadTimerRef.current);
+        sadTimerRef.current = null;
+      }
+    };
+  }, [transientMood.sad, transientMood.sadToken]);
   const [reconnecting, setReconnecting] = useState(false);
   const previousReconnectingRef = useRef(false);
   const [away, setAway] = useState(false);
@@ -314,17 +337,16 @@ export default function PetOverlay() {
   }, []);
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    void listen('telinha-pet-sad', () => {
-      setSad(true);
+    void listen<{ generation?: number } | undefined>('telinha-pet-sad', ({ payload }) => {
+      const generation = payload?.generation;
+      if (isStalePetGeneration(generation, transientMoodRef.current.activeGeneration)) return;
       if (petVisibleRef.current) playSound('pet-sad');
-      if (timer) globalThis.clearTimeout(timer);
-      timer = globalThis.setTimeout(() => setSad(false), 6000);
+      applyTransientMood({ type: 'sad', generation });
     }).then((stop) => { if (cancelled) stop(); else unlisten = stop; }).catch(() => {});
-    return () => { cancelled = true; unlisten?.(); if (timer) globalThis.clearTimeout(timer); };
-  }, []);
+    return () => { cancelled = true; unlisten?.(); };
+  }, [applyTransientMood]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -430,8 +452,10 @@ export default function PetOverlay() {
     void invoke<Partial<PetSettings> | null>('load_pet_settings')
       .then((saved) => {
         if (!mounted || !saved) return;
+        // Só sincroniza a UI. A visibilidade da janela nativa é decidida pela
+        // política (sala ativa + preferência + esconde manual); `hide_pet_window`
+        // é reservado ao esconde manual explícito.
         setPetSettings((current) => ({ ...current, ...saved }));
-        if (saved.visible === false) void invoke('hide_pet_window').catch(() => { });
       })
       .catch(() => { });
     return () => {
@@ -489,9 +513,10 @@ export default function PetOverlay() {
       listen<{ active: boolean }>('telinha-discord-call-state', (event) =>
         setDiscordCallActive(event.payload.active)
       ),
-      listen<{ active: boolean; discordRoom?: boolean; participants?: PetPerson[] }>(
+      listen<{ active: boolean; discordRoom?: boolean; participants?: PetPerson[]; generation?: number }>(
         'telinha-pet-room-state',
         (event) => {
+          applyTransientMood({ type: 'room-state', active: event.payload.active, generation: event.payload.generation });
           const nextParticipants = event.payload.participants ?? [];
           const previousParticipants = previousParticipantsRef.current;
           if (previousParticipants && previousRoomActiveRef.current && event.payload.active && petVisibleRef.current) {
@@ -538,7 +563,7 @@ export default function PetOverlay() {
       cancelled = true;
       stops.forEach((stop) => stop());
     };
-  }, []);
+  }, [applyTransientMood]);
 
   const clampToMonitor = useCallback(async () => {
     try {
@@ -613,14 +638,6 @@ export default function PetOverlay() {
     }
   };
 
-  const closeProgram = async () => {
-    try {
-      await invoke('exit_application');
-    } catch {
-      // Falhas permanecem silenciosas no overlay.
-    }
-  };
-
   const noPet = petSettings.skin === 'none';
   const isDockVisible = noPet || reconnecting ||hovered || activePopover !== null;
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -662,10 +679,6 @@ export default function PetOverlay() {
   };
   const confirmClass = (action: PetAction, idleColor = 'text-on-surface') =>
     confirmedAction === action ? 'bg-emerald-500/15 text-emerald-400' : `${idleColor} hover:bg-surface-container-highest`;
-  const closeOptions = [
-    { id: 'tray', label: 'Fechar na bandeja', icon: ArrowDownToLine, run: hidePet, danger: false },
-    { id: 'exit', label: 'Sair', icon: LogOut, run: closeProgram, danger: true },
-  ];
   const liveOptions: Array<{ action: PetLiveAction; label: string; icon: typeof AppWindow; danger?: boolean }> = [
     { action: 'switch-capture', label: 'Trocar janela ou tela', icon: AppWindow },
     { action: 'live-preview', label: 'Prévia da minha transmissão', icon: PictureInPicture2 },
@@ -673,17 +686,16 @@ export default function PetOverlay() {
     { action: 'live-settings', label: 'Configurações de transmissão', icon: Settings2 },
     { action: 'stop-sharing', label: 'Fechar transmissão', icon: SquareStop, danger: true },
   ];
-   const mood: PetMood = reconnecting || sad
-    ? 'sad'
-    : surprised
-      ? 'surprise'
-      : hovered
-        ? 'alert'
-        : sharing
-          ? 'active'
-          : away || (!discordCallActive && !roomActive)
-            ? 'away'
-            : 'idle';
+  const mood: PetMood = resolvePetMood({
+    reconnecting,
+    sad,
+    surprised,
+    hovered,
+    sharing,
+    away,
+    discordCallActive,
+    roomActive,
+  });
   void spriteFailed;
   void discordRoom;
 
@@ -887,39 +899,6 @@ export default function PetOverlay() {
                   )}
                 </DockPopover>
               )}
-              {isDockVisible && activePopover === 'close' && (
-                <DockPopover
-                  key="close-popover"
-                  id="pet-close-popover"
-                  label="Opções para fechar"
-                  width={CLOSE_POPOVER_WIDTH}
-                >
-                  {closeOptions.map((option, index) => (
-                    <motion.button
-                      key={option.id}
-                      type="button"
-                      {...popoverItemMotion(index)}
-                      onClick={() => void option.run()}
-                      className={`flex w-full items-center gap-2.5 rounded-xl bg-white/[0.004] px-2 py-2 text-left transition-colors ${option.danger ? 'hover:bg-red-500/10' : 'hover:bg-surface-container-highest'
-                        }`}
-                    >
-                      <span
-                        aria-hidden
-                        className={`grid h-7 w-7 shrink-0 place-items-center rounded-full ${option.danger ? 'bg-red-500/15 text-red-300' : 'bg-surface-container-high text-on-surface'
-                          }`}
-                      >
-                        <option.icon size={14} />
-                      </span>
-                      <span
-                        className={`min-w-0 flex-1 truncate text-xs font-medium ${option.danger ? 'text-red-300' : 'text-on-surface'
-                          }`}
-                      >
-                        {option.label}
-                      </span>
-                    </motion.button>
-                  ))}
-                </DockPopover>
-              )}
             </AnimatePresence>
           </div>
 
@@ -1087,21 +1066,21 @@ export default function PetOverlay() {
               >
                 <Settings size={15} />
               </motion.button>
-              <motion.button
-                variants={dockItemVariants}
-                aria-label="Opções para fechar"
-                aria-haspopup="dialog"
-                aria-expanded={activePopover === 'close'}
-                aria-controls="pet-close-popover"
-                onMouseEnter={() => {
-                  handleEnter();
-                  setActivePopover('close');
-                }}
-                onClick={() => setActivePopover((active) => active === 'close' ? null : 'close')}
-                className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-on-surface-variant transition-colors duration-150 ${activePopover === 'close' ? 'bg-surface-container-high' : 'hover:bg-surface-container-highest'}`}
-              >
-                <X size={15} />
-              </motion.button>
+              <HoverHint hint="Esconder PET" placement="top" className="shrink-0">
+                <motion.button
+                  variants={dockItemVariants}
+                  aria-label="Esconder PET"
+                  onMouseEnter={handleEnter}
+                  onClick={(event) => {
+                    closePopovers();
+                    event.currentTarget.blur();
+                    void hidePet();
+                  }}
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-on-surface-variant transition-colors duration-150 hover:bg-surface-container-highest"
+                >
+                  <X size={15} />
+                </motion.button>
+              </HoverHint>
             </motion.div>
           </motion.nav>
         </div>

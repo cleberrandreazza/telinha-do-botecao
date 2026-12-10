@@ -14,7 +14,6 @@ import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
 import type { RoomCommsSnapshot } from './lib/roomComms';
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { logSinal, readSinal, stampSinal } from './lib/sinalTrace';
 import { getSignalingHttpOrigin, getSignalingUrl, isTauriDesktop } from './lib/utils';
 import { startDesktopVisualPause } from './lib/desktopVisualPause';
@@ -94,6 +93,11 @@ import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } fro
 import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
 import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
+import { petExitIsCurrent, startsPetExit } from './lib/petWatchLifecycle';
+import { petClosingOverlayCount, petContentState } from './lib/petWindowTransition';
+import { createMainWindowChrome, type MainWindowChromeController } from './lib/mainWindowChrome';
+import { initialPetRoomActivation, petRoomActivationCommand, reducePetRoomActivation, type PetRoomActivation, type PetRoomActivationEvent } from './lib/petRoomActivation';
+import { capturePetRoomGeneration, petSadPayload, type PetRoomGenerationSource, type PetRoomGenerationTicket } from './lib/petRoomGeneration';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
 import { AppTitlebar } from './components/ui/AppWindowControls';
 import { describeCapture, readTrackSettings } from './lib/diagnostics/index';
@@ -348,10 +352,18 @@ export default function App() {
   const [petTransitionSeq, setPetTransitionSeq] = useState(0);
   const petTransitionSeqRef = useRef(0);
   const [petTransitionReady, setPetTransitionReady] = useState(false);
+  const [petTransitionVersion, setPetTransitionVersion] = useState(0);
   const petWindowClosingRef = useRef(false);
   petWindowClosingRef.current = petWindowClosing;
   const petCloseFinalizingRef = useRef<number | null>(null);
   const petWindowTransitionVersionRef = useRef(0);
+  /** Versão da saída em andamento: identifica qual transição pode finalizar. */
+  const petExitVersionRef = useRef(0);
+  /**
+   * Quantas telas sobrepostas (fora a Room persistente) estão abertas. Se for
+   * zero, o fechamento do PET não tem animação para esperar.
+   */
+  const petClosingOverlayCountRef = useRef(0);
   const pendingPetActionRef = useRef<'share' | 'party' | null>(
     petLockedAction === 'share' || petLockedAction === 'party' ? petLockedAction : null,
   );
@@ -365,6 +377,41 @@ export default function App() {
   })());
   const petWatchSeqRef = useRef(0);
   const [petWatchSeq, setPetWatchSeq] = useState(0);
+  /**
+   * Estado confirmado da sala que libera a janela nativa do PET. Só grava no
+   * Rust em entrada/saída confirmadas, nunca a cada atualização de peers,
+   * chat ou mídia.
+   */
+  const petRoomActivationRef = useRef<PetRoomActivation>(initialPetRoomActivation());
+  // Geração da sala para o humor transitório do PET: sobe na confirmação de
+  // uma sala nova, nunca em snapshots comuns nem na reconexão da mesma sala.
+  // A identidade da sala entra junto para uma troca direta A→B também subir.
+  const petRoomGenerationRef = useRef(0);
+  const petRoomGenerationRoomRef = useRef<string | null>(null);
+  /**
+   * Emite o adeus triste com a geração congelada na origem do callback. Sem
+   * bilhete não emite: um payload sem `generation` seria aceito como atual.
+   */
+  const emitPetSad = useCallback((ticket: PetRoomGenerationTicket | null | undefined) => {
+    if (!isTauriDesktop()) return;
+    const payload = petSadPayload(ticket);
+    if (!payload) return;
+    void emitTo('pet', 'telinha-pet-sad', payload).catch(() => {});
+  }, []);
+  const applyPetRoomActivation = useCallback((event: PetRoomActivationEvent) => {
+    const previous = petRoomActivationRef.current;
+    const next = reducePetRoomActivation(previous, event);
+    if (event.type === 'room-confirmed') {
+      const roomCode = event.roomCode ?? null;
+      if (!previous.active || roomCode !== petRoomGenerationRoomRef.current) petRoomGenerationRef.current += 1;
+      petRoomGenerationRoomRef.current = roomCode;
+    }
+    petRoomActivationRef.current = next;
+    const command = petRoomActivationCommand(previous.active, next.active);
+    if (command !== null && isTauriDesktop()) {
+      void invoke('set_pet_room_active', { active: command }).catch(() => {});
+    }
+  }, []);
   /**
    * Emite um comando lógico de watch do PET. A sequência dedicada identifica a
    * ação: o effect e o evento consomem a mesma chave `seq:peerId`, então uma
@@ -383,6 +430,12 @@ export default function App() {
     petTransitionSeqRef.current = next;
     setPetTransitionSeq(next);
   };
+  const bumpPetTransitionVersion = () => {
+    const next = petWindowTransitionVersionRef.current + 1;
+    petWindowTransitionVersionRef.current = next;
+    setPetTransitionVersion(next);
+    return next;
+  };
   const revealPetMainAfterPaint = async (compact: boolean, mode?: string) => {
     const sequence = petTransitionSeqRef.current;
     await revealMainAfterPaint(compact, mode);
@@ -397,7 +450,7 @@ export default function App() {
   const markPetLockedAction = (action: PetLockedAction) => {
     bumpPetTransitionSeq();
     setPetTransitionReady(false);
-    petWindowTransitionVersionRef.current += 1;
+    bumpPetTransitionVersion();
     petLockedActionRef.current = action;
     setPetActionRestored(false);
     petWindowClosingRef.current = false;
@@ -416,7 +469,7 @@ export default function App() {
   const resetMainOverlays = () => {
     bumpPetTransitionSeq();
     setPetTransitionReady(false);
-    petWindowTransitionVersionRef.current += 1;
+    bumpPetTransitionVersion();
     setShowSettings(false);
     setShowProfileSettings(false);
     setSettingsInitialTab('profile');
@@ -426,12 +479,19 @@ export default function App() {
     petWindowClosingRef.current = false;
     setPetWindowClosing(false);
   };
-  const clearPetLockedAction = useCallback((hideWindow = true) => {
-    if (hideWindow && isTauriDesktop() && petLockedActionRef.current) {
-      petWindowTransitionVersionRef.current += 1;
-      petWindowClosingRef.current = true;
-      setPetWindowClosing(true);
-      return;
+  const clearPetLockedAction = useCallback((animateExit = true) => {
+    if (animateExit && isTauriDesktop() && petLockedActionRef.current) {
+      // Pedido repetido durante a saída não reinicia a transição: incrementar a
+      // versão de novo faria o `finishPetWindowClose` antigo se achar obsoleto.
+      if (!startsPetExit(petLockedActionRef.current, petWindowClosingRef.current)) return;
+      // Sem tela sobreposta aberta não há saída para animar (a Room persiste):
+      // finalizar direto evita ficar preso esperando um `onExited` que não vem.
+      if (petClosingOverlayCountRef.current > 0) {
+        petExitVersionRef.current = bumpPetTransitionVersion();
+        petWindowClosingRef.current = true;
+        setPetWindowClosing(true);
+        return;
+      }
     }
     petLockedActionRef.current = null;
     setPetTransitionReady(false);
@@ -456,23 +516,17 @@ export default function App() {
       window.sessionStorage.removeItem(PET_PARTY_ID_KEY);
       window.sessionStorage.removeItem(PET_WATCH_PEER_KEY);
     } catch { /* sessionStorage pode estar indisponível */ }
-    if (hideWindow && isTauriDesktop()) {
-      void getCurrentWindow().hide().catch(() => invoke('hide_main_window').catch(() => {}));
-    }
   }, []);
-  const finishPetWindowClose = useCallback(async () => {
-    const version = petWindowTransitionVersionRef.current;
+  const finishPetWindowClose = useCallback((request?: number) => {
+    // `request` vem da transição que concluiu. Sem ele (fallback), usa a saída
+    // atual. A versão impede que uma animação antiga finalize uma ação nova.
+    const version = request ?? petExitVersionRef.current;
     if (!petWindowClosingRef.current || petCloseFinalizingRef.current === version) return;
+    // A saída do PET só desmonta a UI do PET. A janela principal mantém
+    // visibilidade e geometria, inclusive quando uma ação mais nova chegou
+    // durante a animação: nesse caso a saída antiga apenas não finaliza nada.
+    if (!petExitIsCurrent(version, petWindowTransitionVersionRef.current, petWindowClosingRef.current)) return;
     petCloseFinalizingRef.current = version;
-    await invoke('hide_main_window').catch(() => {});
-    if (version !== petWindowTransitionVersionRef.current || !petWindowClosingRef.current) {
-      if (petCloseFinalizingRef.current === version) petCloseFinalizingRef.current = null;
-      const action = petLockedActionRef.current;
-      if (action && !petWindowClosingRef.current && action !== 'live-preview' && action !== 'live-diagnostics') {
-        void revealPetMainAfterPaint(!['party', 'join-party', 'watch'].includes(action));
-      }
-      return;
-    }
     clearPetLockedAction(false);
     if (petCloseFinalizingRef.current === version) petCloseFinalizingRef.current = null;
   }, [clearPetLockedAction]);
@@ -482,11 +536,12 @@ export default function App() {
     clearPetLockedAction(true);
   }, [clearPetLockedAction]);
   const pendingPetInviteRef = useRef(false);
+  // Trava de pedidos explícitos (PET, convite, compartilhar): nunca cria sala
+  // sozinha no boot, depois de sair ou ao reconectar a Home.
   const desktopAutoRoomStartedRef = useRef(false);
   const manualDisconnectedRef = useRef(false);
-  const desktopBootRoomDecisionRef = useRef<'pending' | 'checking-discord' | 'ready' | 'blocked'>('pending');
-  const discordBootCheckTimerRef = useRef<number | null>(null);
-  const startDesktopAutoRoomRef = useRef<() => void>(() => {});
+  // Uma saída em andamento (a limpeza nativa é assíncrona) não roda duas vezes.
+  const leavingRoomRef = useRef(false);
   const [invite, setInvite] = useState<{ token: string; nickname: string; discordRestricted: boolean; error?: string } | null>(null);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [onlineNow, setOnlineNow] = useState<{ total: number; web: number; desktop: number } | null>(null);
@@ -544,6 +599,15 @@ export default function App() {
   const [desktopPickerMode, setDesktopPickerMode] = useState<'start' | 'switch'>(
     () => petLockedAction === 'switch-capture' ? 'switch' : 'start',
   );
+  // A Room fica montada e visível durante o fechamento do PET; só as telas
+  // sobrepostas precisam de uma saída animada antes de finalizar.
+  petClosingOverlayCountRef.current = petClosingOverlayCount({
+    joinRoom: isTauriDesktop() && petLockedAction === 'join-room',
+    settings: showSettings,
+    profileSettings: showProfileSettings,
+    desktopPicker: showDesktopPicker,
+    participants: showPetParticipants,
+  });
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
   /**
    * Aviso de cancelamento do seletor nativo (a pessoa fechou o "Escolher o
@@ -1019,6 +1083,12 @@ export default function App() {
   const petRequestStreamRef = useRef<(peerId: string) => void>(() => {});
   const roomSecretRef = useRef('');
   const nativeActiveRef = useRef(false);
+  /**
+   * Geração da sala em que a transmissão nativa atual nasceu. O listener de
+   * `native-share-ended` é global e sobrevive à troca de sala; ler a geração
+   * corrente na hora do evento carimbaria a sala errada.
+   */
+  const nativeShareGenerationRef = useRef<PetRoomGenerationTicket | null>(null);
   /** O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador. */
   const nativeUnavailableRef = useRef(false);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
@@ -1198,7 +1268,9 @@ export default function App() {
   }, []);
 
   // ── Handler de mensagens do servidor ──
-  const handleSignalMessage = useCallback((msg: ServerMessage) => {
+  // `roomGeneration` pertence à conexão que entregou a mensagem: uma conexão
+  // antiga mantém a geração antiga mesmo se outra sala já foi confirmada.
+  const handleSignalMessage = useCallback((msg: ServerMessage, roomGeneration: PetRoomGenerationSource = petRoomGenerationRef) => {
     // Host nativo: repassa offer/answer/ICE, peers e pedidos de stream ao Rust (app_bridge).
     if (nativeActiveRef.current && isNativeHostSignal(msg)) {
       void invoke('push_native_signal', { message: JSON.stringify(msg) });
@@ -1225,6 +1297,8 @@ export default function App() {
         setScreen('room');
         setError(null);
         setConnecting(false);
+        applyPetRoomActivation({ type: 'room-confirmed', roomCode: msg.code });
+        roomGeneration.current = petRoomGenerationRef.current;
         rtcRef.current?.setMyPeerId(msg.peerId);
         rtcRef.current?.syncRoomCommsPeers([]);
         saveRoomSession({ code: msg.code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
@@ -1232,6 +1306,7 @@ export default function App() {
         if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', {
           active: true,
           discordRoom: false,
+          generation: petRoomGenerationRef.current,
           participants: [{ id: msg.peerId, nickname: nickRef.current, status: 'idle', isSelf: true }],
         });
         if (isTauriDesktop() && pendingPetActionRef.current) {
@@ -1293,10 +1368,13 @@ export default function App() {
         setMyPeerId(msg.peerId);
         setPeers(peersWithSelf);
         setScreen('room');
+        applyPetRoomActivation({ type: 'room-confirmed', roomCode: msg.code });
+        roomGeneration.current = petRoomGenerationRef.current;
         if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: false }).catch(() => {});
         if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', {
           active: true,
           discordRoom: msg.discordRoom === true,
+          generation: petRoomGenerationRef.current,
           participants: peersWithSelf.map((peer) => ({
             id: peer.id,
             nickname: peer.nickname,
@@ -1306,7 +1384,6 @@ export default function App() {
         });
         if (isTauriDesktop() && petLockedActionRef.current === 'join-room') {
           clearPetLockedAction(false);
-          window.requestAnimationFrame(() => void invoke('hide_main_window').catch(() => {}));
         }
         setError(null);
         setConnecting(false);
@@ -1456,7 +1533,7 @@ export default function App() {
         if (gone) playVoiceChannelSound(gone.voiceChannelId, null, voiceChannelsRef.current);
         peersRef.current = peersRef.current.filter(p => p.id !== msg.peerId);
         if (isTauriDesktop() && peersRef.current.length === 1 && screenRef.current === 'room') {
-          void emitTo('pet', 'telinha-pet-sad').catch(() => {});
+          emitPetSad(capturePetRoomGeneration(roomGeneration));
         }
         applyGridForSharers(peersRef.current, myPeerIdRef.current);
         setPeers(prev => prev.filter(p => p.id !== msg.peerId));
@@ -1548,23 +1625,18 @@ export default function App() {
       }
 
       case 'room-kicked': {
-        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-sad').catch(() => {});
+        emitPetSad(capturePetRoomGeneration(roomGeneration));
         const wait = msg.minutes > 0 ? ` Você pode voltar em ${kickWaitLabel(msg.minutes)}.` : '';
         roomKickedRef.current(`${msg.by ?? 'O dono da sala'} removeu você da sala.${wait}`);
         break;
       }
 
       case 'left-room':
-        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', { active: false });
-        resetRoom();
-        if (isTauriDesktop()) window.setTimeout(() => {
-          if (screenRef.current === 'home' && !desktopAutoRoomStartedRef.current && !manualDisconnectedRef.current) {
-            desktopAutoRoomStartedRef.current = true;
-            const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
-            saveProfile(nick);
-            void handleCreateRoom(nick).catch(() => { desktopAutoRoomStartedRef.current = false; });
-          }
-        }, 250);
+        applyPetRoomActivation({ type: 'room-exited' });
+        if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-room-state', { active: false, discordRoom: false, participants: [] }).catch(() => {});
+        // A saída explícita já limpou tudo antes desta resposta chegar: repetir o
+        // reset não pode reabrir a Home nem rearmar criação de sala.
+        if (screenRef.current !== 'home' || roomCodeRef.current) resetRoom();
         break;
 
       case 'room-notice': {
@@ -1679,14 +1751,6 @@ export default function App() {
       case 'discord-follow-room': {
         // O canal de voz mudou (ou o modo acabou de ligar): a sala acompanha. Sair do canal já tira o app
         // da sala pelo servidor; aqui só entra. A saída manual vale até o canal mudar.
-        if (discordBootCheckTimerRef.current !== null) {
-          window.clearTimeout(discordBootCheckTimerRef.current);
-          discordBootCheckTimerRef.current = null;
-        }
-        if (desktopBootRoomDecisionRef.current === 'checking-discord') {
-          desktopBootRoomDecisionRef.current = msg.code ? 'blocked' : 'ready';
-          if (!msg.code) startDesktopAutoRoomRef.current();
-        }
         if (manualDisconnectedRef.current && msg.code && followSuppressedRef.current !== msg.code) {
           manualDisconnectedRef.current = false;
         }
@@ -1751,8 +1815,8 @@ export default function App() {
             reconnectSessionRef.current = null;
             clearRoomSession();
             if (isTauriDesktop()) {
-              // No Desktop não há overlay de reconexão: volta para a Home e
-              // deixa o boot automático abrir uma sala nova.
+              // No Desktop não há overlay de reconexão: volta para a Home.
+              // Sessão expirada não vira sala nova.
               handleCancelReconnect();
               break;
             }
@@ -1808,8 +1872,10 @@ export default function App() {
       });
       party.subscribe(() => setPartySnapshot(party.getSnapshot()));
 
-      // Listen to signaling messages for room management
-      signal.onMessage(handleSignalMessage);
+      // Listen to signaling messages for room management. A geração pertence
+      // à conexão: mensagens atrasadas de um socket antigo ficam com a sala dele.
+      const roomGeneration = { current: petRoomGenerationRef.current };
+      signal.onMessage((msg) => handleSignalMessage(msg, roomGeneration));
 
       await signal.connect();
 
@@ -1844,9 +1910,8 @@ export default function App() {
       window.clearTimeout(homeRetryRef.current);
       homeRetryRef.current = null;
     }
-    ensureConnected().then(() => {
-      startDesktopAutoRoomRef.current();
-    }).catch(() => {
+    // Nenhuma sala é criada aqui: criar/entrar é sempre uma ação explícita.
+    ensureConnected().catch(() => {
       if (!homeMountedRef.current) return;
       if (isTauriDesktop() && !manualDisconnectedRef.current) {
         void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true }).catch(() => {});
@@ -1871,11 +1936,9 @@ export default function App() {
   }, []);
 
   // ── Ações ──
-  const handleCreateRoom = async (nick: string, password?: string, automatic = false) => {
-    if (!automatic) {
-      manualDisconnectedRef.current = false;
-      desktopAutoRoomStartedRef.current = true;
-    }
+  const handleCreateRoom = async (nick: string, password?: string) => {
+    manualDisconnectedRef.current = false;
+    desktopAutoRoomStartedRef.current = true;
     setError(null);
     setConnecting(true);
     setNickname(nick);
@@ -1894,54 +1957,10 @@ export default function App() {
         ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
       });
     } catch (err) {
-      if (automatic) desktopAutoRoomStartedRef.current = false;
+      desktopAutoRoomStartedRef.current = false;
       setError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
       setConnecting(false);
     }
-  };
-
-  startDesktopAutoRoomRef.current = () => {
-    if (!isTauriDesktop()
-      || desktopBootRoomDecisionRef.current !== 'ready'
-      || manualDisconnectedRef.current
-      || desktopAutoRoomStartedRef.current
-      || screenRef.current !== 'home'
-      || followTargetRef.current) return;
-    desktopAutoRoomStartedRef.current = true;
-    const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
-    saveProfile(nick);
-    void invoke('hide_main_window').catch(() => {});
-    void handleCreateRoom(nick, undefined, true);
-  };
-
-  const beginDesktopDiscordBootCheck = (sessionToken: string) => {
-    desktopBootRoomDecisionRef.current = 'checking-discord';
-    if (discordBootCheckTimerRef.current !== null) window.clearTimeout(discordBootCheckTimerRef.current);
-    discordBootCheckTimerRef.current = window.setTimeout(() => {
-      discordBootCheckTimerRef.current = null;
-      if (desktopBootRoomDecisionRef.current !== 'checking-discord') return;
-      desktopBootRoomDecisionRef.current = 'ready';
-      startDesktopAutoRoomRef.current();
-    }, 8000);
-    void ensureConnected().then(async (signal) => {
-      const state = await invoke<{ guildId: string | null; channelId: string | null }>('get_discord_rpc_voice_state');
-      if (desktopBootRoomDecisionRef.current !== 'checking-discord') return;
-      const guildId = state.guildId || null;
-      const channelId = state.channelId || null;
-      discordVoiceStateKeyRef.current = `${guildId || ''}:${channelId || ''}`;
-      signal.setDiscordVoiceState({
-        type: 'discord-voice-state',
-        discordSession: sessionToken,
-        guildId,
-        channelId,
-      });
-    }).catch(() => {
-      if (desktopBootRoomDecisionRef.current !== 'checking-discord') return;
-      if (discordBootCheckTimerRef.current !== null) window.clearTimeout(discordBootCheckTimerRef.current);
-      discordBootCheckTimerRef.current = null;
-      desktopBootRoomDecisionRef.current = 'ready';
-      startDesktopAutoRoomRef.current();
-    });
   };
 
   const handleJoinRoom = async (code: string, nick: string, password?: string, ticket?: string | null) => {
@@ -2275,33 +2294,47 @@ export default function App() {
   };
 
   const handleLeaveRoom = async () => {
-    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-sad').catch(() => {});
-    // Saída manual de uma sala seguida: o modo não puxa de volta até o canal de voz mudar.
-    manualDisconnectedRef.current = true;
-    desktopAutoRoomStartedRef.current = true;
-    if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
-    if (followedCodeRef.current && followedCodeRef.current === roomCodeRef.current) followSuppressedRef.current = followedCodeRef.current;
-    if (nativeActiveRef.current) {
-      await archiveNativeDiagnostics('sala-encerrada');
-      nativeActiveRef.current = false;
-      rtcRef.current?.setNativeHost(false);
-      void invoke('stop_native_transmission').catch(() => {});
+    // Duas saídas seguidas (botão + PET) não repetem a limpeza assíncrona.
+    if (leavingRoomRef.current) return;
+    leavingRoomRef.current = true;
+    // Bilhete da sala que está sendo deixada, antes de qualquer reset: a
+    // limpeza assíncrona pode terminar depois de outra sala já confirmada.
+    const leavingGeneration = capturePetRoomGeneration(petRoomGenerationRef);
+    // A saída explícita esconde o PET já, sem esperar a limpeza assíncrona.
+    applyPetRoomActivation({ type: 'room-exited' });
+    try {
+      emitPetSad(leavingGeneration);
+      // Saída manual de uma sala seguida: o modo não puxa de volta até o canal de voz mudar.
+      manualDisconnectedRef.current = true;
+      // Sem sala automática: um pedido explícito do PET depois da saída pode criar de novo.
+      desktopAutoRoomStartedRef.current = false;
+      if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
+      if (followedCodeRef.current && followedCodeRef.current === roomCodeRef.current) followSuppressedRef.current = followedCodeRef.current;
+      if (nativeActiveRef.current) {
+        await archiveNativeDiagnostics('sala-encerrada');
+        nativeActiveRef.current = false;
+        rtcRef.current?.setNativeHost(false);
+        void invoke('stop_native_transmission').catch(() => {});
+      }
+      setShareNotice(null);
+      setShareReason(null);
+      signalRef.current?.send({ type: 'leave-room' });
+      // A sessão salva é apagada: sair da sala encerra a reconexão automática
+      clearRoomSession();
+      rtcRef.current?.destroy();
+      destroyParty();
+      pendingPetInviteRef.current = false;
+      if (isTauriDesktop()) {
+        void emitTo('pet', 'telinha-pet-room-state', { active: false, discordRoom: false, participants: [] }).catch(() => {});
+      }
+      // Invalida bilhetes de transição em andamento e limpa ação/pendências do PET
+      // (watch, party, join) sem esconder nem destruir a janela do PET.
+      resetMainOverlays();
+      clearPetLockedAction(false);
+      resetRoom();
+    } finally {
+      leavingRoomRef.current = false;
     }
-    setShareNotice(null);
-    setShareReason(null);
-    signalRef.current?.send({ type: 'leave-room' });
-    // A sessão salva é apagada: sair da sala encerra a reconexão automática
-    clearRoomSession();
-    rtcRef.current?.destroy();
-    destroyParty();
-    resetRoom();
-    if (isTauriDesktop()) window.setTimeout(() => {
-      if (screenRef.current !== 'home' || desktopAutoRoomStartedRef.current) return;
-      desktopAutoRoomStartedRef.current = true;
-      const nick = loadProfile()?.nickname?.trim() || `Visitante ${Math.floor(1000 + Math.random() * 9000)}`;
-      saveProfile(nick);
-      void handleCreateRoom(nick).catch(() => { desktopAutoRoomStartedRef.current = false; });
-    }, 250);
   };
 
   // Expulso: o servidor já tirou da sala, então não manda leave-room (o left-room de volta
@@ -2596,6 +2629,14 @@ export default function App() {
   const handleNativeStart = async (request: NativeShareRequest) => {
     clearNativePipelineError();
     nativeActiveRef.current = true;
+    // A transmissão nativa nasce nesta sala; o evento de fim pode chegar bem
+    // depois, já com outra sala confirmada. O evento global não traz a
+    // identidade da transmissão: se o bilhete anterior ainda não foi consumido,
+    // mantém ele. O evento atrasado é então descartado (falso negativo), nunca
+    // aceito como sendo da sala nova.
+    if (nativeShareGenerationRef.current === null) {
+      nativeShareGenerationRef.current = capturePetRoomGeneration(petRoomGenerationRef);
+    }
     rtcRef.current?.setNativeHost(true);
     rtcRef.current?.stopScreenShare();
     setLocalStream(null);
@@ -3069,6 +3110,7 @@ export default function App() {
   }, []);
 
   const resetRoom = () => {
+    applyPetRoomActivation({ type: 'room-exited' });
     if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: false }).catch(() => {});
     if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-activity', { sharing: false, watchParty: false }).catch(() => {});
     setScreen('home');
@@ -3246,6 +3288,7 @@ export default function App() {
     void emitTo('pet', 'telinha-pet-room-state', {
       active: screen === 'room',
       discordRoom: screen === 'room' && discordEntry,
+      generation: petRoomGenerationRef.current,
       participants: screen === 'room' ? peers.map((peer) => {
         const isLive = peer.id === myPeerId ? isSharing : Boolean(peer.isSharing);
         return {
@@ -3260,6 +3303,12 @@ export default function App() {
       }) : [],
     }).catch(() => {});
   }, [screen, peers, partySnapshot.parties, discordEntry, isSharing, myPeerId, voiceChannels]);
+
+  // Backstop do portão nativo: Home fora de restauração conta como saída;
+  // Home transitória durante a restauração é ignorada pelo redutor.
+  useEffect(() => {
+    applyPetRoomActivation({ type: 'screen-changed', screen: screen === 'room' ? 'room' : 'home' });
+  }, [screen, applyPetRoomActivation]);
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
@@ -3316,8 +3365,11 @@ export default function App() {
       void emitTo('pet', 'telinha-pet-room-state', {
         active,
         discordRoom: active && discordEntryRef.current,
+        generation: petRoomGenerationRef.current,
         participants,
       }).catch(() => {});
+      // O handshake reenvia o portão nativo; no Rust o mesmo estado é idempotente.
+      void invoke('set_pet_room_active', { active: petRoomActivationRef.current.active }).catch(() => {});
       void emitTo('pet', 'telinha-pet-activity', {
         sharing: isSharingRef.current,
         watchParty: partySnapshotRef.current.joined,
@@ -3393,8 +3445,10 @@ export default function App() {
     if (!isTauriDesktop()) return;
     let unlisten: (() => void) | undefined;
     void listen('telinha-main-close', () => {
-      clearPetLockedAction(true);
-      if (screenRef.current === 'room') void handleLeaveRoom();
+      // Fechar/esconder o Desktop não encerra a sala: a sessão continua para
+      // quando a janela voltar. Só libera a UI de uma ação do PET, sem animação
+      // (a janela já vai ficar oculta).
+      clearPetLockedAction(false);
     }).then((stop) => { unlisten = stop; }).catch(() => {});
     return () => unlisten?.();
   }, []);
@@ -3489,6 +3543,8 @@ export default function App() {
   const beginReconnect = async (session: RoomSession, autoRetries = 0) => {
     const generation = ++reconnectGenRef.current;
     reconnectCancelledRef.current = false;
+    // Restauração não é entrada confirmada: o PET só libera no `room-joined`.
+    applyPetRoomActivation({ type: 'restore-started' });
     restoreRef.current = session;
     reconnectSessionRef.current = session;
     reconnectingRef.current = true;
@@ -3637,22 +3693,11 @@ export default function App() {
           discordSessionRef.current = readDiscordSessionToken();
           setSettingsInitialTab('integrations');
           setShowProfileSettings(true);
-          if (isTauriDesktop() && discordSessionRef.current) beginDesktopDiscordBootCheck(discordSessionRef.current);
         })
         .catch((cause) => setError(cause instanceof Error ? cause.message : 'Não foi possível conectar o Discord.'));
     }
     const link = roomCodeFromLocation(window.location.pathname, window.location.search);
     const session = loadRoomSession();
-    if (isTauriDesktop()) {
-      if (link || session || /^\/invite\//i.test(window.location.pathname) || accountCode) {
-        desktopBootRoomDecisionRef.current = 'blocked';
-      } else if (discordSessionRef.current) {
-        beginDesktopDiscordBootCheck(discordSessionRef.current);
-      } else {
-        desktopBootRoomDecisionRef.current = 'ready';
-        startDesktopAutoRoomRef.current();
-      }
-    }
     if (params.has('discord_code')) {
       params.delete('discord_code');
       window.history.replaceState(null, '', `${window.location.pathname}${params.toString() ? `?${params}` : ''}${window.location.hash}`);
@@ -3712,16 +3757,8 @@ export default function App() {
         return;
       }
       if (payload.action === 'leave-room') {
-        void emitTo('pet', 'telinha-pet-sad').catch(() => {});
-        manualDisconnectedRef.current = true;
-        if (followTargetRef.current) followSuppressedRef.current = followTargetRef.current;
-        desktopAutoRoomStartedRef.current = true;
-        signalRef.current?.send({ type: 'leave-room' });
-        clearRoomSession();
-        rtcRef.current?.destroy();
-        destroyParty();
-        resetRoom();
-        void emitTo('pet', 'telinha-pet-room-state', { active: false, discordRoom: false, participants: [] });
+        // Mesmo caminho da saída pelo botão: sessão, RTC, watch party e estado do PET.
+        void handleLeaveRoom();
         return;
       }
       if (payload.action === 'open-join-room') {
@@ -4010,7 +4047,10 @@ export default function App() {
         void trackDiagnosticArchiveTask(archiveNativeDiagnostics('captura-nativa-encerrada'));
         // Texto no payload: a live caiu por erro (encoder, GPU). true: a janela compartilhada fechou.
         const failure = typeof event.payload === 'string' ? event.payload.trim() : '';
-        if (failure) void emitTo('pet', 'telinha-pet-sad').catch(() => {});
+        // O bilhete é da transmissão que originou o evento, não da sala atual.
+        const nativeGeneration = nativeShareGenerationRef.current;
+        nativeShareGenerationRef.current = null;
+        if (failure) emitPetSad(nativeGeneration);
         nativeActiveRef.current = false;
         isSharingRef.current = false;
         rtcRef.current?.setNativeHost(false);
@@ -4201,14 +4241,6 @@ export default function App() {
     setReconnectError(null);
     setReconnectCanRetry(false);
     clearRoomSession();
-    if (isTauriDesktop() && !manualDisconnectedRef.current) {
-      desktopAutoRoomStartedRef.current = false;
-      if (discordSessionRef.current) {
-        beginDesktopDiscordBootCheck(discordSessionRef.current);
-      } else {
-        desktopBootRoomDecisionRef.current = 'ready';
-      }
-    }
     resetRoom();
   };
 
@@ -4457,6 +4489,51 @@ export default function App() {
   const petRoomVisible = screen === 'room' && !(
     isTauriDesktop() && ['share', 'switch-capture', 'settings', 'live-settings', 'show-participants'].includes(petLockedAction ?? '')
   );
+  // Mesma regra da transição persistente: a Room só é interativa quando está
+  // aberta e já revelada. Escondida, ela continua montada mas sem foco/teclado.
+  const petRoomContent = petContentState(
+    petRoomVisible,
+    isTauriDesktop() && Boolean(petLockedAction),
+    !petLockedAction || petTransitionReady,
+  );
+  // ── Moldura da janela principal ──
+  // A Home usa a barra nativa do Windows; a Room e as telas do PET desenham a
+  // própria barra. O controlador serializa os pedidos: uma resposta atrasada de
+  // um pedido antigo nunca reintroduz a moldura errada depois de uma troca
+  // rápida de tela.
+  const mainWindowChromeRef = useRef<MainWindowChromeController | null>(null);
+  if (!mainWindowChromeRef.current) {
+    mainWindowChromeRef.current = createMainWindowChrome({
+      apply: (decorated) => invoke('set_main_window_decorations', { decorated }),
+    });
+  }
+  /** Moldura nativa confirmada; null enquanto o pedido está pendente ou falhou. */
+  const [mainWindowDecorated, setMainWindowDecorated] = useState<boolean | null>(null);
+  // Assina antes do primeiro pedido e ressincroniza o estado confirmado: numa
+  // remontagem (StrictMode) o controlador pode já ter aplicado a moldura.
+  useLayoutEffect(() => {
+    const chrome = mainWindowChromeRef.current;
+    if (!chrome) return;
+    const unsubscribe = chrome.subscribe(setMainWindowDecorated);
+    setMainWindowDecorated(chrome.applied());
+    return unsubscribe;
+  }, []);
+  // Só a Home sem sobreposição usa a barra nativa. Room, Join Room, ajustes,
+  // seletor de captura e participantes desenham a própria barra e precisam da
+  // janela sem moldura.
+  const nativeMainChrome = isTauriDesktop()
+    && screen === 'home'
+    && !petLockedAction
+    && !petWindowClosing
+    && !showSettings
+    && !showProfileSettings
+    && !showDesktopPicker
+    && !showPetParticipants;
+  useLayoutEffect(() => {
+    if (!isTauriDesktop()) return;
+    mainWindowChromeRef.current?.request(nativeMainChrome);
+  }, [nativeMainChrome]);
+
   useLayoutEffect(() => {
     if (!isTauriDesktop() || petLockedAction) return;
     void invoke('set_main_window_mode', { compact: showSettings || showDesktopPicker || showProfileSettings }).catch(() => {});
@@ -4468,6 +4545,7 @@ export default function App() {
         isOpen={isTauriDesktop() && petLockedAction === 'join-room' && !petWindowClosing}
         animateWhen={!petLockedAction || petTransitionReady}
         enabled={Boolean(petLockedAction)}
+        exitRequest={petTransitionVersion}
         onExited={finishPetWindowClose}
         className="fixed inset-0 z-[115]"
       >
@@ -4543,8 +4621,8 @@ export default function App() {
         />
       )}
 
-      {screen === 'home' && (
-        (!isTauriDesktop() || showDesktopPicker || showProfileSettings || showSettings) && !petLockedAction && !petWindowClosing && <Home
+      {screen === 'home' && !petLockedAction && !petWindowClosing && (
+        <Home
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
           error={error}
@@ -4552,19 +4630,24 @@ export default function App() {
           initialCode={linkedCode ?? undefined}
           passwordCode={passwordCode ?? undefined}
           onlineNow={onlineNow}
+          nativeTitlebar={mainWindowDecorated === true}
         />
       )}
 
       <PetWindowTransition
-        isOpen={petRoomVisible && !petWindowClosing}
+        isOpen={petRoomVisible}
         animateWhen={!petLockedAction || petTransitionReady}
         enabled={isTauriDesktop() && Boolean(petLockedAction)}
+        keepMounted
         screenKey={`${petLockedAction ?? 'room'}-${petTransitionSeq}`}
+        exitRequest={petTransitionVersion}
         onExited={finishPetWindowClose}
         className="fixed inset-0 z-0"
       >
-      {petRoomVisible && (
+      {screen === 'room' && (
         <Room
+          hidden={petRoomContent.hidden}
+          nativeTitlebar={mainWindowDecorated === true}
           code={roomCode}
           hideRoomCode={discordEntry}
           discordMode={discordEntry}
@@ -4683,6 +4766,7 @@ export default function App() {
         isOpen={showSettings && !petWindowClosing}
         animateWhen={!petLockedAction || petTransitionReady}
         enabled={Boolean(petLockedAction)}
+        exitRequest={petTransitionVersion}
         onExited={finishPetWindowClose}
         className="fixed inset-0 z-[60]"
       >
@@ -4706,6 +4790,7 @@ export default function App() {
         isOpen={showProfileSettings && !petWindowClosing}
         animateWhen={!petLockedAction || petTransitionReady}
         enabled={Boolean(petLockedAction)}
+        exitRequest={petTransitionVersion}
         onExited={finishPetWindowClose}
         className="fixed inset-0 z-[60]"
       >
@@ -4737,6 +4822,7 @@ export default function App() {
         isOpen={showDesktopPicker && !petWindowClosing}
         animateWhen={!petLockedAction || petTransitionReady}
         enabled={Boolean(petLockedAction)}
+        exitRequest={petTransitionVersion}
         onExited={finishPetWindowClose}
         className="fixed inset-0 z-[70]"
       >
@@ -4767,6 +4853,7 @@ export default function App() {
         isOpen={showPetParticipants && !petWindowClosing}
         animateWhen={!petLockedAction || petTransitionReady}
         enabled={Boolean(petLockedAction)}
+        exitRequest={petTransitionVersion}
         onExited={finishPetWindowClose}
         className="fixed inset-0 z-[110]"
       >

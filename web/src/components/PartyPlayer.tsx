@@ -76,6 +76,8 @@ interface PartyPlayerProps {
   myPeerId: string;
   serverNow: () => number;
   forceMuted?: boolean;
+  /** Room escondida pelo PET: sem atalhos de teclado próprios. */
+  hidden?: boolean;
   onControl: (playing: boolean, position: number, playbackRate?: number) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
@@ -105,6 +107,7 @@ export default function PartyPlayer({
   myPeerId,
   serverNow,
   forceMuted = false,
+  hidden = false,
   onControl,
   onQueueEnded,
   onLeave,
@@ -693,6 +696,8 @@ export default function PartyPlayer({
         setAudioOpen(false);
         return;
       }
+      // Escondida pelo PET, a Room não reage ao Space da interface visível.
+      if (hidden) return;
       if (event.code !== 'Space') return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable || target.closest('[role="dialog"]'))) return;
@@ -701,7 +706,7 @@ export default function PartyPlayer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, subtitlesOpen, audioOpen]);
+  }, [togglePlay, subtitlesOpen, audioOpen, hidden]);
 
   const commitSeek = (value: number) => {
     const video = videoRef.current;

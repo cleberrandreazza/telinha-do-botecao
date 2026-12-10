@@ -61,6 +61,8 @@ interface RoomMeetDockProps {
   latencyMs?: number | null;
   /** Ping até cada pessoa conectada (só RTT e nome). */
   peerPings?: PeerPingRow[];
+  /** Room escondida pelo PET: sem atalhos de teclado próprios. */
+  hidden?: boolean;
 }
 
 type PanelVariant = 'default' | 'active' | 'off' | 'danger' | 'plain';
@@ -296,6 +298,7 @@ export default function RoomMeetDock({
   latencyMs = null,
   peerPings = [],
   selfPreview,
+  hidden = false,
 }: RoomMeetDockProps) {
   const micLabel = pttEnabled
     ? pttActive
@@ -398,7 +401,7 @@ export default function RoomMeetDock({
        <div className="flex h-14 items-center border-t border-line-soft px-3">
         <div className="flex w-full items-center justify-around gap-0.5">
         {!hideVoiceControls && onToggleMic && (
-          <VoiceSplitButton kind="input" tone={micMuted && !pttEnabled ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
+          <VoiceSplitButton kind="input" hidden={hidden} tone={micMuted && !pttEnabled ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
             <PanelButton
               icon={micMuted ? 'mic_off' : 'mic'}
               label={micLabel}
@@ -407,7 +410,7 @@ export default function RoomMeetDock({
             />
           </VoiceSplitButton>
         )}
-         <VoiceSplitButton kind="output" tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice', 'volumes') : undefined}>
+         <VoiceSplitButton kind="output" hidden={hidden} tone={appAudioMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice', 'volumes') : undefined}>
           <PanelButton
             icon={appAudioMuted ? 'headset_off' : 'headset'}
             label={appAudioMuted ? 'Desmutar áudio da sala' : 'Mutar áudio da sala'}

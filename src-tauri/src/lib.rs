@@ -97,7 +97,9 @@ pub fn run() {
             pet_overlay::hide_main_window,
             pet_overlay::open_pet_tool_window,
             pet_overlay::set_main_window_mode,
+            pet_overlay::set_main_window_decorations,
             pet_overlay::hide_pet_window,
+            pet_overlay::set_pet_room_active,
             pet_overlay::apply_pet_settings,
             pet_overlay::move_pet_to_corner,
             pet_overlay::load_pet_settings,
@@ -114,7 +116,8 @@ pub fn run() {
                 }
             }
             // Logon do Windows com "Iniciar com o Windows": a janela fica só na bandeja.
-            let _start_hidden = desktop_prefs::init(app);
+            // Fora disso o Desktop abre visível; o Pet é companheiro opcional.
+            let start_hidden = desktop_prefs::init(app);
             desktop_prefs::install_overlay_tray(app.handle());
             pet_overlay::init(app)?;
             if let Some(window) = app.get_webview_window("main").or_else(|| app.webview_windows().values().next().cloned()) {
@@ -125,6 +128,9 @@ pub fn run() {
                     None => format!("Telinha do Botecão v{}", env!("CARGO_PKG_VERSION")),
                 };
                 let _ = window.set_title(&title);
+                if !start_hidden {
+                    let _ = window.show();
+                }
                 #[cfg(windows)]
                 configure_webview_permissions(&window);
                 #[cfg(all(not(debug_assertions), windows))]

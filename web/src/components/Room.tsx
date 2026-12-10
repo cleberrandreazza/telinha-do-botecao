@@ -58,6 +58,7 @@ import type { PartySnapshot } from '../lib/party/partyTypes';
 import type { KickScope, KickTargets } from './KickMenu';
 import { DEFAULT_STAGE_VIEW, type StageView } from '../lib/stageMode';
 import { liveGridColumns, miniLiveLabel, partyJoinClosesLives } from '../lib/liveMini';
+import { isStalePetWatchSeq, petWatchAppendsToStage, shouldClosePendingPetWatch, watchedStageTransition, type PetWatchRequest } from '../lib/petWatchLifecycle';
 import {
   documentPictureInPicture,
   initialPipGain,
@@ -107,6 +108,7 @@ function StageLivesDialog({
   onRemove,
   onMove,
   onClose,
+  hidden = false,
 }: {
   stage: PeerInfo[];
   available: PeerInfo[];
@@ -114,14 +116,17 @@ function StageLivesDialog({
   onRemove: (peerId: string) => void;
   onMove: (peerId: string, direction: -1 | 1) => void;
   onClose: () => void;
+  /** Room escondida pelo PET: o Escape pertence à interface visível. */
+  hidden?: boolean;
 }) {
   useEffect(() => {
+    if (hidden) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, hidden]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
@@ -243,6 +248,14 @@ function LiveChatPicker({
 }
 
 interface RoomProps {
+  /** Room escondida pela transição do PET: sem foco e sem ações de teclado próprias. */
+  hidden?: boolean;
+  /**
+   * A moldura nativa está confirmada na janela. Com ela, a barra própria some
+   * para não duplicar controles; sem confirmação (ou sem moldura), ela fica como
+   * reserva para nunca deixar a pessoa sem controles de janela.
+   */
+  nativeTitlebar?: boolean;
   code: string;
   hideRoomCode?: boolean;
   discordMode?: boolean;
@@ -333,6 +346,8 @@ interface RoomProps {
 }
 
 export default function Room({
+  hidden = false,
+  nativeTitlebar = false,
   code,
   hideRoomCode = false,
   discordMode = false,
@@ -407,10 +422,12 @@ export default function Room({
   onJoinVoiceChannel,
   onRenameVoiceChannel,
 }: RoomProps) {
+  // A sala sempre abre no home, a lista de opções do palco. Só o PET pede
+  // party/watch explicitamente; as Lives continuam a um clique no cartão.
   const [stageView, setStageView] = useState<StageView>(() =>
     petLockedAction === 'party' || petLockedAction === 'join-party'
       ? 'party'
-      : isTauriDesktop() ? 'lives' : DEFAULT_STAGE_VIEW,
+      : petLockedAction === 'watch' ? 'watch' : DEFAULT_STAGE_VIEW,
   );
   const [partyEntry, setPartyEntry] = useState<PartyStageEntry>({
     seq: 0,
@@ -696,11 +713,19 @@ export default function Room({
   const stageSlotCount = watchedPeerIds.length;
 
   // A primeira live (lista da sala ou Lives) abre o palco. As seguintes só entram pelo botão do cabeçalho.
-  // Fechar a última live na tela cheia volta para a lista de lives.
+  // Fechar a última live de um watch do PET devolve o controle ao PET; fora do PET, volta para as Lives.
+  const petLockedActionRef = useRef(petLockedAction);
+  petLockedActionRef.current = petLockedAction;
+  const onPetLockedActionCloseRef = useRef(onPetLockedActionClose);
+  onPetLockedActionCloseRef.current = onPetLockedActionClose;
   useEffect(() => {
-    if (watchedPeerIds.length > prevWatchedCount.current) setStageView('watch');
-    else if (watchedPeerIds.length === 0) setStageView((view) => (view === 'watch' ? 'lives' : view));
-    prevWatchedCount.current = watchedPeerIds.length;
+    const previous = prevWatchedCount.current;
+    const next = watchedPeerIds.length;
+    prevWatchedCount.current = next;
+    const transition = watchedStageTransition(previous, next, petLockedActionRef.current === 'watch');
+    if (transition === 'open') setStageView('watch');
+    else if (transition === 'close-pet') onPetLockedActionCloseRef.current?.();
+    else if (transition === 'back-to-lives') setStageView((view) => (view === 'watch' ? 'lives' : view));
   }, [watchedPeerIds.length]);
   useEffect(() => {
     setLiveChatPeerId((current) => (
@@ -885,13 +910,14 @@ export default function Room({
   }, [webLimitNotice]);
 
   useEffect(() => {
-    if (!webLimitNotice) return;
+    // Escondida pelo PET, a Room não reage ao Escape da interface visível.
+    if (!webLimitNotice || hidden) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onDismissWebLimitNotice?.();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [webLimitNotice, onDismissWebLimitNotice]);
+  }, [webLimitNotice, onDismissWebLimitNotice, hidden]);
 
   useEffect(() => {
     if (!subscribeReceiverStream) return;
@@ -970,21 +996,22 @@ export default function Room({
   }, []);
 
   const handleWatch = useCallback(
-    (peerId: string) => {
-      if (peerId === myPeerId) return;
+    (peerId: string): boolean => {
+      if (peerId === myPeerId) return false;
       const peer = peers.find((p) => p.id === peerId);
-      if (!peer?.isSharing) return;
+      if (!peer?.isSharing) return false;
       const mine = peers.find((item) => item.id === myPeerId);
-      if (!viewerCanWatchStream(peer, mine?.voiceChannelId)) return;
-      if (watchedPeerIds.includes(peerId)) return;
-      if (blockedSharers.has(peerId)) return;
+      if (!viewerCanWatchStream(peer, mine?.voiceChannelId)) return false;
+      if (watchedPeerIds.includes(peerId)) return false;
+      if (blockedSharers.has(peerId)) return false;
 
       installAudioUnlock();
       consumeInitialStagePreview();
-      const nextWatched = [...watchedPeerIds, peerId];
       onRequestStream?.(peerId);
-      setWatchedPeerIds(nextWatched);
+      // Funcional: dois pedidos seguidos do PET não se sobrescrevem.
+      setWatchedPeerIds((prev) => (prev.includes(peerId) ? prev : [...prev, peerId]));
       setVolumeByPeer((prev) => ({ ...prev, [peerId]: DEFAULT_LIVE_STREAM_GAIN }));
+      return true;
     },
     [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, consumeInitialStagePreview],
   );
@@ -1161,7 +1188,7 @@ export default function Room({
     setHideLiveMini(true);
     if (watchedPeerIds.length > 0) stopWatchingAll();
     else setLiveChatPeerId(null);
-    setStageView(isTauriDesktop() ? 'lives' : 'home');
+    setStageView('home');
   }, [stopWatchingAll, watchedPeerIds.length]);
 
   // Entrar numa sessão nova da watch party deixa as lives antigas para trás.
@@ -1246,16 +1273,53 @@ export default function Room({
   }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, openDetailChat, getReceiverStream, onRequestStream, onReconnectStream]);
   // Um comando lógico do PET = uma execução. O effect e o evento carregam a
   // mesma chave `petWatchSeq:peerId`; só consome quando o comando agiu de fato,
-  // para um early-return (palco cheio) não engolir a próxima entrega.
+  // para um early-return (peer indisponível) não engolir a próxima entrega.
   const petWatchHandledRef = useRef<string | null>(null);
+  // A revelação da janela é assíncrona: o evento de um pedido antigo pode
+  // chegar depois do mais novo. A maior sequência vista manda.
+  const latestPetWatchSeqRef = useRef(0);
   const consumePetWatch = useCallback((seq: number | undefined, peerId: string): boolean => {
     if (typeof seq !== 'number' || !Number.isFinite(seq)) return false;
+    if (isStalePetWatchSeq(seq, latestPetWatchSeqRef.current)) return false;
+    latestPetWatchSeqRef.current = Math.max(latestPetWatchSeqRef.current, seq);
     const key = `${seq}:${peerId}`;
     if (petWatchHandledRef.current === key) return false;
+
+    // O peer sumiu/saiu/não transmite mais: o watch não tem como ser aberto.
+    // Fecha só o pedido atual, nunca um comando mais novo do PET. Antes de a
+    // sala conectar a lista ainda está vazia: isso não é "peer indisponível".
+    const alreadyWatched = watchedPeerIds.includes(peerId);
+    const connected = myPeerId !== '';
+    const peer = peers.find((item) => item.id === peerId);
+    const unavailable = connected && !alreadyWatched && (
+      peerId === myPeerId
+        ? !isSharing
+        : !peer || !peer.isSharing || blockedSharers.has(peerId) || !viewerCanWatchStream(peer, myVoiceChannelId)
+    );
+    if (unavailable) {
+      petWatchHandledRef.current = key;
+      const current: PetWatchRequest | null = petWatchPeerId === null
+        ? null
+        : { seq: petWatchSeq, peerId: petWatchPeerId };
+      if (shouldClosePendingPetWatch(petLockedAction, current, { seq, peerId })) {
+        onPetLockedActionClose?.();
+      }
+      return false;
+    }
+
+    // Já há uma live no palco: a nova entra na grade sem tirar a atual. O
+    // caminho normal (lista) continua trocando a seleção.
+    const onStage = stageView === 'watch' && watchedPeerIds.length > 0;
+    if (peerId !== myPeerId && petWatchAppendsToStage(onStage, alreadyWatched)) {
+      if (!handleWatch(peerId)) return false;
+      petWatchHandledRef.current = key;
+      return true;
+    }
+
     const handled = openWatchedOrWatch(peerId);
     if (handled) petWatchHandledRef.current = key;
     return handled;
-  }, [openWatchedOrWatch]);
+  }, [peers, myPeerId, isSharing, blockedSharers, myVoiceChannelId, watchedPeerIds, stageView, handleWatch, petLockedAction, petWatchPeerId, petWatchSeq, openWatchedOrWatch, onPetLockedActionClose]);
   useEffect(() => {
     if (petLockedAction !== 'watch' || !petWatchPeerId) return;
     consumePetWatch(petWatchSeq, petWatchPeerId);
@@ -1476,13 +1540,14 @@ export default function Room({
 
   if (isTauriDesktop() && stageView === 'watch' && watchedPeerIds.length > 0) {
     return <div className="flex h-full w-full flex-col overflow-hidden bg-black">
-      <AppTitlebar tone="overlay" className="z-40 h-10 shrink-0 px-4">
+      {/* Tela cheia esconde a barra; os modais da Room (z-50) cobrem a barra normal. */}
+      {!isRoomFullscreen && <AppTitlebar tone="overlay" showControls={!nativeTitlebar} className="z-20 h-10 shrink-0 px-4">
         <div className="pointer-events-none min-w-0 truncate text-sm font-medium text-white/85">Sala {code} · AO VIVO</div>
         {addableLives.length > 0 && <button type="button" aria-label="Adicionar live ao palco" onClick={() => setAddLiveOpen(true)} className="group grid h-8 w-8 shrink-0 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
           <Icon name="add" size={18} />
           <span role="tooltip" className="pointer-events-none absolute right-full mr-2 hidden whitespace-nowrap rounded bg-zinc-900 px-2 py-1 text-xs group-hover:block">Adicionar live</span>
         </button>}
-      </AppTitlebar>
+      </AppTitlebar>}
       <div className={`${stageSlotsLayoutClass(stageSlotCount, false, true)} flex-1`}>
         {watchedPeerIds.map((peerId) => {
           void receiverStreamEpoch[peerId];
@@ -1491,11 +1556,11 @@ export default function Room({
           const stream = getReceiverStream?.(peerId) ?? active?.stream ?? null;
           return <div key={peerId} className="relative h-full min-h-0 w-full overflow-hidden bg-black">
             {!stream && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black text-white/70">Conectando à live de {active?.nickname ?? peer?.nickname ?? 'Transmissão'}…</div>}
-            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { const closingLast = watchedPeerIds.length <= 1; handleStopWatchingPeer(peerId); if (closingLast) { setStageView(isTauriDesktop() ? 'lives' : 'home'); onPetLockedActionClose?.(); if (!onPetLockedActionClose) void invoke('hide_main_window').catch(() => {}); } }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} subscribeStats={subscribeStats ? (cb) => subscribeStats(peerId, cb) : undefined} pushPlayback={pushPlayback ? (sample) => pushPlayback(peerId, sample) : undefined} pushAudioPlayback={pushAudioPlayback ? (report) => pushAudioPlayback(peerId, report) : undefined} onExportDiagnostics={exportDiagnostics ? () => exportDiagnostics(peerId) : undefined} />
+            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { const closingLast = watchedPeerIds.length <= 1; handleStopWatchingPeer(peerId); if (closingLast && !petLockedAction) void invoke('hide_main_window').catch(() => {}); }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} subscribeStats={subscribeStats ? (cb) => subscribeStats(peerId, cb) : undefined} pushPlayback={pushPlayback ? (sample) => pushPlayback(peerId, sample) : undefined} pushAudioPlayback={pushAudioPlayback ? (report) => pushAudioPlayback(peerId, report) : undefined} onExportDiagnostics={exportDiagnostics ? () => exportDiagnostics(peerId) : undefined} />
           </div>;
         })}
       </div>
-      {addLiveOpen && <StageLivesDialog stage={stageLives} available={addableLives} onAdd={handleWatch} onRemove={handleStopWatchingPeer} onMove={moveWatchedPeer} onClose={() => setAddLiveOpen(false)} />}
+      {addLiveOpen && <StageLivesDialog stage={stageLives} available={addableLives} onAdd={handleWatch} onRemove={handleStopWatchingPeer} onMove={moveWatchedPeer} onClose={() => setAddLiveOpen(false)} hidden={hidden} />}
     </div>;
   }
 
@@ -1506,14 +1571,15 @@ export default function Room({
         actions={party.actions}
         myPeerId={myPeerId}
         forceMuted={appAudioMuted}
+        hidden={hidden}
         onBack={() => {
           if (petLockedAction) onPetLockedActionClose?.();
-          setStageView(isTauriDesktop() ? 'lives' : 'home');
+          setStageView('home');
         }}
         onCloseFlow={() => {
           if (petLockedAction) onPetLockedActionClose?.();
           else void invoke('hide_main_window').catch(() => {});
-          setStageView(isTauriDesktop() ? 'lives' : 'home');
+          setStageView('home');
         }}
         onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
         roomPeers={peers}
@@ -1526,6 +1592,13 @@ export default function Room({
 
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
+      {/* Sem moldura do Windows, a própria sala precisa da faixa de arrasto e dos controles.
+          Com a moldura nativa confirmada os controles já existem nela: a barra some
+          para não duplicar, e volta sozinha se a moldura não se confirmar.
+          Em tela cheia a barra some; z-20 fica acima do conteúdo (z-10) e abaixo dos modais (z-50). */}
+      {isTauriDesktop() && !isRoomFullscreen && !nativeTitlebar && (
+        <AppTitlebar className="relative z-20 h-9 shrink-0 border-b border-line-soft bg-background px-2" />
+      )}
       <div className="relative z-10 flex-1 flex min-h-0 w-full">
         <div
           className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden transition-[width] duration-medium ease-out ${
@@ -1611,14 +1684,15 @@ export default function Room({
                   actions={party.actions}
                   myPeerId={myPeerId}
                   forceMuted={appAudioMuted}
+                  hidden={hidden}
                   onBack={() => {
                     if (petLockedAction) onPetLockedActionClose?.();
-                    setStageView(isTauriDesktop() ? 'lives' : 'home');
+                    setStageView('home');
                   }}
                   onCloseFlow={isTauriDesktop() || petLockedAction ? () => {
                     if (petLockedAction) onPetLockedActionClose?.();
                     else if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
-                    setStageView(isTauriDesktop() ? 'lives' : 'home');
+                    setStageView('home');
                   } : undefined}
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                   roomPeers={peers}
@@ -1943,6 +2017,7 @@ export default function Room({
 
       {/* Dock de transmissão e prévia do Pet */}
         {!discordMode && <RoomMeetDock
+          hidden={hidden}
           isSharing={isSharing}
           canShare={canShare}
           shareTitle={canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message}
@@ -1979,12 +2054,12 @@ export default function Room({
           showConnection={false}
           onOpenSettings={onOpenProfileSettings}
           onVoiceSettingsChanged={onVoiceSettingsChanged}
-          micMuted={undefined}
-          onToggleMic={undefined}
-          camOn={isTauriDesktop() ? false : roomComms?.camOn}
-          onToggleCam={isTauriDesktop() ? undefined : onToggleCommsCam}
-          pttEnabled={isTauriDesktop() ? false : roomComms?.pttEnabled}
-          pttActive={isTauriDesktop() ? false : roomComms?.pttActive}
+          micMuted={roomComms?.micMuted}
+          onToggleMic={onToggleCommsMic}
+          camOn={roomComms?.camOn}
+          onToggleCam={onToggleCommsCam}
+          pttEnabled={roomComms?.pttEnabled}
+          pttActive={roomComms?.pttActive}
           showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}
           diagnosticsOpen={showSenderStats}
           diagnosticsLabel={nativeSharing ? 'Estatísticas da transmissão' : 'Diagnóstico'}
@@ -1995,7 +2070,6 @@ export default function Room({
           sidebarCollapsed={sidebarCollapsed}
           latencyMs={latencyMs}
           peerPings={peerPings}
-          hideVoiceControls={true}
         />}
 
       {canSelfPip && selfPipOpen && selfPipExpanded && petLockedAction !== 'live-preview' && (
@@ -2018,6 +2092,7 @@ export default function Room({
           onRemove={handleStopWatchingPeer}
           onMove={moveWatchedPeer}
           onClose={() => setAddLiveOpen(false)}
+          hidden={hidden}
         />
       )}
 

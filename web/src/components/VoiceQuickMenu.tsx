@@ -22,6 +22,8 @@ interface VoiceSplitButtonProps {
   onChanged?: () => void;
   /** Abre as configurações de voz. */
   onOpenVoiceSettings?: () => void;
+  /** Room escondida pelo PET: sem atalhos de teclado próprios. */
+  hidden?: boolean;
 }
 
 function deviceName(id: string, devices: MediaDeviceInfo[]): string {
@@ -30,7 +32,7 @@ function deviceName(id: string, devices: MediaDeviceInfo[]): string {
   return found?.label || `Dispositivo ${id.slice(0, 6)}`;
 }
 
-export default function VoiceSplitButton({ kind, tone = 'default', children, onChanged, onOpenVoiceSettings }: VoiceSplitButtonProps) {
+export default function VoiceSplitButton({ kind, tone = 'default', children, onChanged, onOpenVoiceSettings, hidden = false }: VoiceSplitButtonProps) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const chevronRef = useRef<HTMLButtonElement>(null);
@@ -50,12 +52,13 @@ export default function VoiceSplitButton({ kind, tone = 'default', children, onC
       }
     };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey, true);
+    // Escondida pelo PET, a Room não captura o Escape da interface visível.
+    if (!hidden) document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey, true);
     };
-  }, [open]);
+  }, [open, hidden]);
 
   return (
     <div

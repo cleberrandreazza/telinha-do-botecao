@@ -1166,10 +1166,9 @@ export class WebRTCManager {
         this.syncRoomPeers(msg.peers.map((peer) => peer.id));
         for (const peer of msg.peers) this.noteDesktopPeer(peer.id, peer.isDesktop === true);
         const remoteIds = msg.peers.map((peer) => peer.id).filter((id) => id && id !== this.myPeerId);
-        if (!isTauriDesktop()) {
-          this.roomComms.seedPeerStates(msg.peers);
-          void this.roomComms.onRoomJoined(remoteIds);
-        }
+        // Voz e webcam da sala valem também no Desktop: a malha é a mesma do navegador.
+        this.roomComms.seedPeerStates(msg.peers);
+        void this.roomComms.onRoomJoined(remoteIds);
         if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
       }
@@ -1177,14 +1176,12 @@ export class WebRTCManager {
         this.departedPeers.delete(msg.peer.id);
         this.roomPeerIds.add(msg.peer.id);
         this.noteDesktopPeer(msg.peer.id, msg.peer.isDesktop === true);
-        if (!isTauriDesktop()) {
-          this.roomComms.seedPeerStates([msg.peer]);
-          this.roomComms.onPeerJoined(msg.peer.id);
-        }
+        this.roomComms.seedPeerStates([msg.peer]);
+        this.roomComms.onPeerJoined(msg.peer.id);
         if (this.localStream && !this.nativeHost) this.burstStreamPreview();
         break;
       case 'peer-comms-state':
-        if (!isTauriDesktop()) this.roomComms.onPeerCommsState(msg);
+        this.roomComms.onPeerCommsState(msg);
         break;
       case 'offer':
         // O swarm da watch party tem a própria conexão (lib/party/partySwarm.ts).
@@ -1228,7 +1225,7 @@ export class WebRTCManager {
           break;
         }
         if (msg.purpose === 'room-comms') {
-          if (!isTauriDesktop()) await this.roomComms.acceptOffer(msg.from, msg.sdp);
+          await this.roomComms.acceptOffer(msg.from, msg.sdp);
           break;
         }
         await this.handleOffer(msg.from, msg.sdp, {
@@ -1261,7 +1258,7 @@ export class WebRTCManager {
           break;
         }
         if (msg.purpose === 'room-comms') {
-          if (!isTauriDesktop()) await this.roomComms.acceptAnswer(msg.from, msg.sdp);
+          await this.roomComms.acceptAnswer(msg.from, msg.sdp);
           break;
         }
         if (this.nativeHost) break;
@@ -1313,7 +1310,7 @@ export class WebRTCManager {
           break;
         }
         if (msg.purpose === 'room-comms') {
-          if (!isTauriDesktop()) await this.roomComms.addIce(msg.from, msg.candidate);
+          await this.roomComms.addIce(msg.from, msg.candidate);
           break;
         }
         if (msg.linkRole === 'relay') {

@@ -5,6 +5,7 @@ import { isTauriDesktop } from './utils';
 import { selectedPairRttMs } from './peerRtt';
 import { autoGateThreshold, levelFromRms, nextNoiseFloor, thresholdToLevel } from './micLevel';
 import { ensureIceServers, peerRtcConfiguration } from './icePolicy';
+import { isCurrentOfferEpoch, isCurrentOfferOperation, nextOfferEpoch, shouldIgnoreOverlappingOffer } from './roomCommsOffer';
 import {
   attenuationStrengthToFactor,
   loadVoiceSettings,
@@ -144,6 +145,8 @@ export class RoomCommsManager {
   private lastError: string | null = null;
   /** Pares com conexão em criação (evita duas PCs para o mesmo par). */
   private readonly connecting = new Set<string>();
+  /** Última offer aceita por par: uma offer antiga não mexe na conexão da nova. */
+  private readonly offerEpochs = new Map<string, number>();
   private micPipelineLoading: Promise<void> | null = null;
   private readonly disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -313,11 +316,15 @@ export class RoomCommsManager {
   onPeerJoined(peerId: string) {
     if (!peerId || peerId === this.myPeerId) return;
     this.roomPeerIds.add(peerId);
-    void this.connectPeer(peerId);
+    void this.connectPeer(peerId).catch(() => undefined);
   }
 
   onPeerLeft(peerId: string) {
     this.roomPeerIds.delete(peerId);
+    // Invalida qualquer acceptOffer pendente deste par. A epoch continua
+    // guardada para que, se ele voltar, a próxima offer seja sempre maior.
+    const leavingEpoch = this.offerEpochs.get(peerId);
+    if (leavingEpoch !== undefined) this.offerEpochs.set(peerId, nextOfferEpoch(leavingEpoch));
     this.remoteCamStreams.delete(peerId);
     this.remoteCommsState.delete(peerId);
     this.peerVoiceVolumes.delete(peerId);
@@ -365,33 +372,78 @@ export class RoomCommsManager {
   }
 
   async acceptOffer(fromId: string, sdp: RTCSessionDescriptionInit) {
-    const ice = await this.iceConfig();
-    this.closePeer(fromId);
-    const pc = new RTCPeerConnection(ice);
-    const entry = this.bindPc(fromId, pc);
-    this.pcs.set(fromId, entry);
-    await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-    // Transceivers criados por uma offer remota nascem `recvonly`: sem isto o
-    // lado que responde nunca enviaria microfone nem câmera.
-    for (const transceiver of pc.getTransceivers()) {
-      try {
-        transceiver.direction = 'sendrecv';
-      } catch { /* transceiver parado */ }
-    }
-    await this.attachLocalTracks(fromId);
-    await this.flushIce(fromId);
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    if (pc.localDescription) {
-      this.signal.send({ type: 'answer', to: fromId, sdp: pc.localDescription, purpose: 'room-comms' });
+    if (!fromId || fromId === this.myPeerId || this.destroyed) return;
+
+    // Este lado é o iniciador determinístico do par: uma offer sobreposta
+    // (retry da sinalização, eco) não pode derrubar a conexão que ele mantém.
+    const existing = this.pcs.get(fromId);
+    if (shouldIgnoreOverlappingOffer({
+      isInitiator: this.shouldInitiate(fromId),
+      hasConnection: existing !== undefined,
+      connecting: this.connecting.has(fromId),
+      connectionState: existing?.pc.connectionState ?? null,
+    })) return;
+
+    // A última offer manda: cada uma recebe uma epoch e o trabalho assíncrono
+    // de uma offer antiga para assim que deixa de ser a atual, sem responder
+    // nem tocar na conexão criada pela mais nova.
+    const epoch = nextOfferEpoch(this.offerEpochs.get(fromId));
+    this.offerEpochs.set(fromId, epoch);
+    const isCurrent = (entry: PeerRtc | null = null) =>
+      isCurrentOfferOperation({
+        destroyed: this.destroyed,
+        peerInRoom: this.roomPeerIds.has(fromId),
+        epochCurrent: isCurrentOfferEpoch(this.offerEpochs.get(fromId), epoch),
+        ownsConnection: entry === null || this.pcs.get(fromId) === entry,
+      });
+
+    let entry: PeerRtc | null = null;
+    try {
+      const ice = await this.iceConfig();
+      if (!isCurrent()) return;
+      this.closePeer(fromId);
+      const pc = new RTCPeerConnection(ice);
+      entry = this.bindPc(fromId, pc);
+      this.pcs.set(fromId, entry);
+      await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+      if (!isCurrent(entry)) return;
+      // Transceivers criados por uma offer remota nascem `recvonly`: sem isto o
+      // lado que responde nunca enviaria microfone nem câmera.
+      for (const transceiver of pc.getTransceivers()) {
+        try {
+          transceiver.direction = 'sendrecv';
+        } catch { /* transceiver parado */ }
+      }
+      await this.attachLocalTracks(fromId);
+      if (!isCurrent(entry)) return;
+      await this.flushIce(fromId);
+      if (!isCurrent(entry)) return;
+      const answer = await pc.createAnswer();
+      if (!isCurrent(entry)) return;
+      await pc.setLocalDescription(answer);
+      if (!isCurrent(entry)) return;
+      if (pc.localDescription) {
+        this.signal.send({ type: 'answer', to: fromId, sdp: pc.localDescription, purpose: 'room-comms' });
+      }
+    } catch {
+      // Offer inválida, conexão fechada por uma offer mais nova ou par que saiu:
+      // descarta só esta tentativa, sem promise rejeitada e sem derrubar a atual.
+      if (entry && this.pcs.get(fromId) === entry) this.closePeer(fromId);
     }
   }
 
   async acceptAnswer(fromId: string, sdp: RTCSessionDescriptionInit) {
     const entry = this.pcs.get(fromId);
     if (!entry) return;
-    await entry.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-    await this.flushIce(fromId);
+    try {
+      await entry.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+      // A answer pode ser de uma offer que já foi substituída: não mistura os
+      // candidatos antigos na conexão nova.
+      if (this.pcs.get(fromId) !== entry) return;
+      await this.flushIce(fromId);
+    } catch {
+      // Answer atrasada ou de uma conexão fechada: sem promise rejeitada.
+    }
   }
 
   async addIce(fromId: string, candidate: RTCIceCandidateInit) {
@@ -418,6 +470,7 @@ export class RoomCommsManager {
     for (const timer of this.disconnectTimers.values()) clearTimeout(timer);
     this.disconnectTimers.clear();
     for (const id of [...this.pcs.keys()]) this.closePeer(id);
+    this.offerEpochs.clear();
     this.roomPeerIds.clear();
     this.stopLocalCam();
     this.stopMicPipeline();
@@ -464,7 +517,8 @@ export class RoomCommsManager {
     for (const peerId of this.roomPeerIds) {
       tasks.push(this.connectPeer(peerId));
     }
-    await Promise.all(tasks);
+    // Uma conexão que falhou não pode rejeitar a entrada na sala inteira.
+    await Promise.allSettled(tasks);
   }
 
   private shouldInitiate(peerId: string): boolean {
@@ -478,20 +532,27 @@ export class RoomCommsManager {
     if (!this.shouldInitiate(peerId)) return;
 
     this.connecting.add(peerId);
+    let entry: PeerRtc | null = null;
     try {
       const ice = await this.iceConfig();
       if (this.destroyed || !this.roomPeerIds.has(peerId) || this.pcs.has(peerId)) return;
       const pc = new RTCPeerConnection(ice);
-      const entry = this.bindPc(peerId, pc);
+      entry = this.bindPc(peerId, pc);
       this.pcs.set(peerId, entry);
       pc.addTransceiver('audio', { direction: 'sendrecv' });
       pc.addTransceiver('video', { direction: 'sendrecv' });
       await this.attachLocalTracks(peerId);
+      if (this.pcs.get(peerId) !== entry) return;
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      if (this.pcs.get(peerId) !== entry) return;
       if (pc.localDescription) {
         this.signal.send({ type: 'offer', to: peerId, sdp: pc.localDescription, purpose: 'room-comms' });
       }
+    } catch {
+      // Sem offer válida não fica uma PC pela metade: a próxima tentativa
+      // (reconexão ou peer-joined) começa do zero.
+      if (entry && this.pcs.get(peerId) === entry) this.closePeer(peerId);
     } finally {
       this.connecting.delete(peerId);
     }

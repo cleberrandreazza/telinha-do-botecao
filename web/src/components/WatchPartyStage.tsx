@@ -83,6 +83,8 @@ interface WatchPartyStageProps {
   onPlayerOpenChange?: (open: boolean) => void;
   /** Fecha o fluxo Pet/Desktop e oculta a janela principal. */
   onCloseFlow?: () => void;
+  /** Room escondida pelo PET: sem atalhos de teclado próprios. */
+  hidden?: boolean;
 }
 
 export type PartyStageEntry = { seq: number; mode: 'list' | 'new' | 'session' };
@@ -114,7 +116,7 @@ function ProgressBar({ value }: { value: number }) {
 }
 
 /** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
-export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], voiceChannels = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow }: WatchPartyStageProps) {
+export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], voiceChannels = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow, hidden = false }: WatchPartyStageProps) {
   const myVoiceChannelId = roomPeers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
   const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
   const inVoiceChannel = Boolean(myVoiceChannel && myVoiceChannel.kind !== 'away');
@@ -430,6 +432,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
             ) : (
               <PartyPlayer
                 party={party}
+                hidden={hidden}
                 src={media.src ?? ''}
                 media={media}
                 myPeerId={myPeerId}
