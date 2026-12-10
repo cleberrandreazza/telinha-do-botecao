@@ -1811,6 +1811,11 @@ export class WebRTCManager {
       this.awaitingRelayParentOffer.delete(options.sharerId);
     }
     try {
+      // No WebView2 o compositor/DXGI só acorda com a janela visível. Uma
+      // offer que chega enquanto a `main` está oculta (Pet) pode travar o
+      // `createAnswer` até o timeout: espera a página voltar a ficar visível
+      // antes de abrir o pipeline de mídia.
+      await this.waitForDesktopVisibility();
       const key = linkKey('receiver', connectionPeerId);
       this.earlyIce.delete(key);
       this.earlyIce.delete(`any:${connectionPeerId}`);
@@ -1841,7 +1846,16 @@ export class WebRTCManager {
       // O recvonly vai só no SDP da resposta.
       // WebView2 pode levar mais de 4 s para acordar o pipeline de mídia quando
       // a janela estava oculta pelo Pet. Não abortar a negociação no meio.
-      const answer = await this.settleSoon(pc.createAnswer(), 15000, 'o navegador não gerou a resposta');
+      let answer: RTCSessionDescriptionInit | void;
+      try {
+        answer = await this.settleSoon(pc.createAnswer(), 15000, 'o navegador não gerou a resposta');
+      } catch (error) {
+        // `createAnswer` preso no WebView2: fecha o PC na hora para liberar o
+        // pipeline e a vez do peer (`withPeerTurn`), em vez de abandoná-lo em
+        // segundo plano (era isso que deixava a próxima offer bloqueada).
+        this.closeLink('receiver', connectionPeerId);
+        throw error;
+      }
       if (!answer || !('sdp' in answer)) throw new Error('o navegador não gerou a resposta');
       const remoteSourceStereo = inspectAudioSdp(pc.remoteDescription?.sdp).fmtp.spropStereo;
       const localSdp = configureOpusReceiverSdp(answer.sdp || '', remoteSourceStereo === '0' ? false : true);
@@ -1918,6 +1932,36 @@ export class WebRTCManager {
       this.closeLink('receiver', connectionPeerId);
       this.onStreamEnd(streamPeerId);
     }
+  }
+
+  /**
+   * A `main` pode ser revelada pelo Pet segundos antes da offer chegar. O
+   * WebView2 oculto não inicializa direito o compositor/Media Foundation e o
+   * `createAnswer` pode ficar pendurado. Espera a página visível (máx. 300 ms,
+   * com `visibilitychange`) e um frame para o acelerador acordar.
+   */
+  private async waitForDesktopVisibility(): Promise<void> {
+    if (!isTauriDesktop() || typeof document === 'undefined') return;
+    if (document.visibilityState === 'visible') return;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      let timer = 0;
+      const finish = (nextFrame: boolean) => {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.clearTimeout(timer);
+        // Em página oculta o `requestAnimationFrame` não dispara: só espera o
+        // frame quando a visibilidade realmente voltou.
+        if (nextFrame) window.requestAnimationFrame(() => resolve());
+        else resolve();
+      };
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') finish(true);
+      };
+      timer = window.setTimeout(() => finish(document.visibilityState === 'visible'), 300);
+      document.addEventListener('visibilitychange', onVisibility);
+    });
   }
 
   /** A promise que não termina no prazo não pode segurar a resposta. */

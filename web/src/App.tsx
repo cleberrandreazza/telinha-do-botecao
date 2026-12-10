@@ -363,6 +363,20 @@ export default function App() {
     try { return petLockedAction === 'watch' ? window.sessionStorage.getItem(PET_WATCH_PEER_KEY) : null; }
     catch { return null; }
   })());
+  const petWatchSeqRef = useRef(0);
+  const [petWatchSeq, setPetWatchSeq] = useState(0);
+  /**
+   * Emite um comando lógico de watch do PET. A sequência dedicada identifica a
+   * ação: o effect e o evento consomem a mesma chave `seq:peerId`, então uma
+   * mudança de identidade de callback não reexecuta o comando.
+   */
+  const issuePetWatch = useCallback((peerId: string) => {
+    petWatchSeqRef.current += 1;
+    setPetWatchSeq(petWatchSeqRef.current);
+    setPetWatchPeerId(peerId);
+    pendingPetWatchPeerRef.current = peerId;
+    try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, peerId); } catch { /* sessionStorage pode estar indisponível */ }
+  }, []);
   const petCaptureActionRef = useRef(petLockedAction === 'share' || petLockedAction === 'switch-capture');
   const bumpPetTransitionSeq = () => {
     const next = petTransitionSeqRef.current + 1;
@@ -1151,9 +1165,21 @@ export default function App() {
       return;
     }
     // Sem o gerenciador, marcar como pedido escondia a transmissão para sempre.
-    if (!rtcRef.current?.requestStream(peerId)) return;
-    requested.add(peerId);
-    requestedAtRef.current.set(peerId, Date.now());
+    const sendRequest = () => {
+      if (!rtcRef.current?.requestStream(peerId)) return;
+      requested.add(peerId);
+      requestedAtRef.current.set(peerId, Date.now());
+    };
+    // No Desktop a `main` pode estar oculta (Pet) quando a live é pedida. A
+    // offer só negocia com o WebView2 visível — oculto, o `createAnswer` podia
+    // travar até o timeout. Revela a janela e espera um frame antes do pedido.
+    if (isTauriDesktop() && document.visibilityState !== 'visible') {
+      void revealMainAfterPaint(false)
+        .then(() => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())))
+        .then(sendRequest);
+      return;
+    }
+    sendRequest();
   }, []);
   petRequestStreamRef.current = handleRequestStream;
 
@@ -1318,8 +1344,9 @@ export default function App() {
         }
         const restoredWatchPeerId = pendingPetWatchPeerRef.current;
         if (isTauriDesktop() && restoredWatchPeerId) {
+          issuePetWatch(restoredWatchPeerId);
+          // O alvo pendente já foi entregue; não reemite num próximo room-joined.
           pendingPetWatchPeerRef.current = null;
-          setPetWatchPeerId(restoredWatchPeerId);
         }
         const restoredPartyId = pendingPetPartyIdRef.current;
         if (isTauriDesktop() && restoredPartyId) {
@@ -3771,15 +3798,16 @@ export default function App() {
         return;
       }
       if (payload.action === 'watch' && payload.peerId) {
+        const peerId = payload.peerId;
         resetMainOverlays();
         markPetLockedAction('watch');
-        setPetWatchPeerId(payload.peerId);
-        pendingPetWatchPeerRef.current = payload.peerId;
-        try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, payload.peerId); } catch { /* sessionStorage pode estar indisponível */ }
-        const watchEvent = () => window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: payload.peerId } }));
-        watchEvent();
-        window.requestAnimationFrame(watchEvent);
-        void revealPetMainAfterPaint(false);
+        issuePetWatch(peerId);
+        const seq = petWatchSeqRef.current;
+        // A `main` precisa estar visível antes da offer da live: o WebView2
+        // oculto travava o `createAnswer`. Revela primeiro, depois abre o palco.
+        void revealPetMainAfterPaint(false).then(() => {
+          window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId, seq } }));
+        });
         return;
       }
       if (payload.action === 'join-party' && payload.partyId) {
@@ -4623,6 +4651,7 @@ export default function App() {
           }}
           petLockedAction={petLockedAction}
           petWatchPeerId={petWatchPeerId}
+          petWatchSeq={petWatchSeq}
           onPetLockedActionClose={() => clearPetLockedAction(true)}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
           latencyMs={signalLatency}
@@ -4771,11 +4800,14 @@ export default function App() {
                         resetMainOverlays();
                         markPetLockedAction('watch');
                       }
-                      pendingPetWatchPeerRef.current = peer.id;
-                      try { window.sessionStorage.setItem(PET_WATCH_PEER_KEY, peer.id); } catch { /* sessionStorage pode estar indisponível */ }
+                      issuePetWatch(peer.id);
                       setShowPetParticipants(false);
-                      window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: peer.id } }));
-                      void revealPetMainAfterPaint(false);
+                      const seq = petWatchSeqRef.current;
+                      // Mesma ordem do Pet: revela a `main` e só então pede a
+                      // live, para a offer chegar com o WebView2 visível.
+                      void revealPetMainAfterPaint(false).then(() => {
+                        window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: peer.id, seq } }));
+                      });
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/[0.07] disabled:cursor-default"
                   >

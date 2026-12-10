@@ -189,7 +189,14 @@ export class RoomCommsManager {
   }
 
   setAudiblePeers(ids: readonly string[] | null) {
-    this.audiblePeerIds = ids ? new Set(ids) : null;
+    const next = ids ? new Set(ids) : null;
+    const current = this.audiblePeerIds;
+    const unchanged =
+      next === null
+        ? current === null
+        : current !== null && current.size === next.size && [...next].every((id) => current.has(id));
+    if (unchanged) return;
+    this.audiblePeerIds = next;
     this.applyRemoteOutputGains();
     this.refreshRemoteVideos();
     void this.syncMicTrackToPeers().catch(() => undefined);

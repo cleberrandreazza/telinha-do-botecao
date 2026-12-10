@@ -307,6 +307,7 @@ interface RoomProps {
   onOpenProfileSettings?: (tab?: SectionId, anchor?: string) => void;
   petLockedAction?: string | null;
   petWatchPeerId?: string | null;
+  petWatchSeq?: number;
   onPetLockedActionClose?: () => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
@@ -385,6 +386,7 @@ export default function Room({
   onOpenProfileSettings,
   petLockedAction = null,
   petWatchPeerId = null,
+  petWatchSeq = 0,
   onPetLockedActionClose,
   onVoiceSettingsChanged,
   captureLabel = null,
@@ -1215,13 +1217,14 @@ export default function Room({
             : showSoloPreview && previewPeer ? 'preview'
               : 'empty';
   /** Na lista, qualquer live abre. No palco cheio, outra live só entra pelo botão Adicionar. */
-  const openWatchedOrWatch = useCallback((peerId: string) => {
+  const openWatchedOrWatch = useCallback((peerId: string): boolean => {
     if (peerId === myPeerId) {
       if (isSharing) {
         setStageView('lives');
         setSelfPipOpen(true);
+        return true;
       }
-      return;
+      return false;
     }
     const onStage = stageView === 'watch' && watchedPeerIds.length > 0;
     if (watchedPeerIds.includes(peerId)) {
@@ -1235,22 +1238,36 @@ export default function Room({
       if (!hasLiveVideo) onRequestStream?.(peerId);
       else onReconnectStream?.(peerId);
       openDetailChat();
-      return;
+      return true;
     }
-    if (onStage) return;
+    if (onStage) return false;
     enterLiveFromList(peerId);
+    return true;
   }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, openDetailChat, getReceiverStream, onRequestStream, onReconnectStream]);
+  // Um comando lógico do PET = uma execução. O effect e o evento carregam a
+  // mesma chave `petWatchSeq:peerId`; só consome quando o comando agiu de fato,
+  // para um early-return (palco cheio) não engolir a próxima entrega.
+  const petWatchHandledRef = useRef<string | null>(null);
+  const consumePetWatch = useCallback((seq: number | undefined, peerId: string): boolean => {
+    if (typeof seq !== 'number' || !Number.isFinite(seq)) return false;
+    const key = `${seq}:${peerId}`;
+    if (petWatchHandledRef.current === key) return false;
+    const handled = openWatchedOrWatch(peerId);
+    if (handled) petWatchHandledRef.current = key;
+    return handled;
+  }, [openWatchedOrWatch]);
   useEffect(() => {
-    if (petLockedAction === 'watch' && petWatchPeerId) openWatchedOrWatch(petWatchPeerId);
-  }, [petLockedAction, petWatchPeerId, openWatchedOrWatch]);
+    if (petLockedAction !== 'watch' || !petWatchPeerId) return;
+    consumePetWatch(petWatchSeq, petWatchPeerId);
+  }, [petLockedAction, petWatchPeerId, petWatchSeq, consumePetWatch]);
   useEffect(() => {
     const onPetWatch = (event: Event) => {
-      const peerId = (event as CustomEvent<{ peerId?: string }>).detail?.peerId;
-      if (peerId) openWatchedOrWatch(peerId);
+      const detail = (event as CustomEvent<{ peerId?: string; seq?: number }>).detail;
+      if (detail?.peerId) consumePetWatch(detail.seq, detail.peerId);
     };
     window.addEventListener('telinha-room-watch-peer', onPetWatch);
     return () => window.removeEventListener('telinha-room-watch-peer', onPetWatch);
-  }, [openWatchedOrWatch]);
+  }, [consumePetWatch]);
   const watchedNames = watchedPeerIds.map((id) => peers.find((p) => p.id === id)?.nickname ?? 'Transmissão');
   const stageLives = watchedPeerIds.map((id) => (
     peers.find((peer) => peer.id === id) ?? { id, nickname: 'Transmissão', isSharing: true }
@@ -1474,7 +1491,7 @@ export default function Room({
           const stream = getReceiverStream?.(peerId) ?? active?.stream ?? null;
           return <div key={peerId} className="relative h-full min-h-0 w-full overflow-hidden bg-black">
             {!stream && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black text-white/70">Conectando à live de {active?.nickname ?? peer?.nickname ?? 'Transmissão'}…</div>}
-            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { const closingLast = watchedPeerIds.length <= 1; handleStopWatchingPeer(peerId); if (closingLast) { setStageView(isTauriDesktop() ? 'lives' : 'home'); onPetLockedActionClose?.(); if (!onPetLockedActionClose) void invoke('hide_main_window').catch(() => {}); } }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} />
+            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { const closingLast = watchedPeerIds.length <= 1; handleStopWatchingPeer(peerId); if (closingLast) { setStageView(isTauriDesktop() ? 'lives' : 'home'); onPetLockedActionClose?.(); if (!onPetLockedActionClose) void invoke('hide_main_window').catch(() => {}); } }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} subscribeStats={subscribeStats ? (cb) => subscribeStats(peerId, cb) : undefined} pushPlayback={pushPlayback ? (sample) => pushPlayback(peerId, sample) : undefined} pushAudioPlayback={pushAudioPlayback ? (report) => pushAudioPlayback(peerId, report) : undefined} onExportDiagnostics={exportDiagnostics ? () => exportDiagnostics(peerId) : undefined} />
           </div>;
         })}
       </div>
