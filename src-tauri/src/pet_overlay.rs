@@ -275,6 +275,9 @@ pub async fn show_main_window(app: AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or("Janela principal indisponível.")?;
+    // Uma ação do PET pede o Desktop de volta: se ele estava minimizado,
+    // `show` sozinho não restaura (e `set_focus` ignora janela minimizada).
+    window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())
 }
