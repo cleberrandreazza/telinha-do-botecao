@@ -722,7 +722,8 @@ export default function PartyPlayer({
   const shown = displayedPlaybackTime(current, null, isSeeking ? pendingSeekTime : null);
   const effectiveMuted = muted || forceMuted;
   const watchCopy = splitWatchTitle(party.source.title);
-  const showOpening = Boolean(openingLabel);
+  const showOpening = !playbackReady && !playError &&
+    (Boolean(openingLabel) || Boolean(src));
   const showPausedInfo = !party.playing && !showOpening && !needsGesture && !playbackEnd.showing;
   const showChrome = !chromeIdle || chromeHeld || isSeeking || !party.playing || settingsOpen || speedOpen || audioOpen || subtitlesOpen || Boolean(playError);
   const playbackRate = party.playbackRate ?? 1;
@@ -885,6 +886,13 @@ export default function PartyPlayer({
         )}
       </div>
 
+      {(Boolean(openingLabel) || Boolean(src)) && !playbackReady && !playError && (
+        <div className="pointer-events-none absolute bottom-4 right-4 z-30 text-white/90" role="status" aria-label="Carregando o vídeo">
+          <Icon name="progress_activity" size={24} className="animate-spin" />
+        </div>
+      )}
+
+      {playbackReady && !playError && (
       <div
         onMouseEnter={() => setChromeHeld(true)}
         onMouseLeave={() => setChromeHeld(false)}
@@ -1039,6 +1047,7 @@ export default function PartyPlayer({
           )}
         />
       </div>
+      )}
     </div>
   );
 }
