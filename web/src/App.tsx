@@ -58,6 +58,7 @@ import {
 import Home from './components/Home';
 import UpdateNotice from './components/UpdateNotice';
 import DesktopUpdateNotice from './components/DesktopUpdateNotice';
+import Icon from './components/ui/Icon';
 import { useVersionCheck } from './hooks/useVersionCheck';
 import { useDesktopUpdate } from './hooks/useDesktopUpdate';
 import Room from './components/Room';
@@ -152,10 +153,16 @@ async function revealMainAfterPaint(compact: boolean, mode?: string) {
   await invoke('show_main_window');
 }
 
-function openPetParty(afterReveal?: () => void) {
-  void revealMainAfterPaint(false)
-    .then(() => afterReveal?.())
-    .catch(() => {});
+/** Mensagem do aviso global quando uma revelação da `main` falha. */
+function describePetTransitionError(cause: unknown): string {
+  if (typeof cause === 'string' && cause.trim()) return cause;
+  if (cause instanceof Error && cause.message.trim()) return cause.message;
+  return 'Não foi possível revelar a janela principal.';
+}
+
+function openPetParty(afterReveal?: () => void): Promise<void> {
+  return revealMainAfterPaint(false)
+    .then(() => afterReveal?.());
 }
 
 /** Toca entrou/saiu do canal, inclusive na própria entrada. Ausente não conta. */
@@ -351,6 +358,8 @@ export default function App() {
   const [petTransitionSeq, setPetTransitionSeq] = useState(0);
   const petTransitionSeqRef = useRef(0);
   const [petTransitionReady, setPetTransitionReady] = useState(false);
+  /** Mensagem do aviso global quando uma revelação da `main` falha. */
+  const [petTransitionError, setPetTransitionError] = useState<string | null>(null);
   const [petTransitionVersion, setPetTransitionVersion] = useState(0);
   const petWindowClosingRef = useRef(false);
   petWindowClosingRef.current = petWindowClosing;
@@ -435,6 +444,10 @@ export default function App() {
     setPetTransitionVersion(next);
     return next;
   };
+  /** Registra a falha de uma revelação da `main` no aviso global dismissível. */
+  const reportPetTransitionError = useCallback((cause: unknown) => {
+    setPetTransitionError(describePetTransitionError(cause));
+  }, []);
   const revealPetMainAfterPaint = async (compact: boolean, mode?: string) => {
     const sequence = petTransitionSeqRef.current;
     // `petTransitionReady` só sobe após `set_main_window_mode` e
@@ -446,7 +459,7 @@ export default function App() {
     const sequence = petTransitionSeqRef.current;
     openPetParty(() => {
       if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
-    });
+    }).catch(reportPetTransitionError);
   };
   const markPetLockedAction = (action: PetLockedAction) => {
     bumpPetTransitionSeq();
@@ -1248,7 +1261,7 @@ export default function App() {
       void revealMainAfterPaint(false)
         .then(() => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())))
         .then(sendRequest)
-        .catch(() => {});
+        .catch(reportPetTransitionError);
       return;
     }
     sendRequest();
@@ -1317,7 +1330,7 @@ export default function App() {
           if (action === 'share') window.setTimeout(() => {
             setDesktopPickerMode('start');
             setShowDesktopPicker(true);
-            void revealPetMainAfterPaint(true).catch(() => {});
+            void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
           }, 500);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 500);
         }
@@ -1417,7 +1430,7 @@ export default function App() {
           if (action === 'share') window.setTimeout(() => {
             setDesktopPickerMode('start');
             setShowDesktopPicker(true);
-            void revealPetMainAfterPaint(true).catch(() => {});
+            void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
           }, 250);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 250);
         }
@@ -3770,7 +3783,7 @@ export default function App() {
         setPetJoinRoomPassword('');
         setPetJoinRoomError(null);
         setError(null);
-        void revealPetMainAfterPaint(false, 'join-room').catch(() => {});
+        void revealPetMainAfterPaint(false, 'join-room').catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'settings') {
@@ -3778,7 +3791,7 @@ export default function App() {
         markPetLockedAction('settings');
         setSettingsInitialTab('profile');
         setShowProfileSettings(true);
-        void revealPetMainAfterPaint(true).catch(() => {});
+        void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'live-settings') {
@@ -3786,7 +3799,7 @@ export default function App() {
         markPetLockedAction('live-settings');
         setSettingsInitialTab('stream');
         setShowProfileSettings(true);
-        void revealPetMainAfterPaint(true).catch(() => {});
+        void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'switch-capture') {
@@ -3795,7 +3808,7 @@ export default function App() {
         markPetLockedAction('switch-capture');
         petCaptureActionRef.current = true;
         handleSwitchCapture();
-        void revealPetMainAfterPaint(true).catch(() => {});
+        void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'stop-sharing') {
@@ -3815,7 +3828,7 @@ export default function App() {
         resetMainOverlays();
         markPetLockedAction('show-participants');
         setShowPetParticipants(true);
-        void revealPetMainAfterPaint(true).catch(() => {});
+        void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'invite') {
@@ -3846,7 +3859,7 @@ export default function App() {
         // oculto travava o `createAnswer`. Revela primeiro, depois abre o palco.
         void revealPetMainAfterPaint(false).then(() => {
           window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId, seq } }));
-        }).catch(() => {});
+        }).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'join-party' && payload.partyId) {
@@ -3855,7 +3868,7 @@ export default function App() {
         pendingPetPartyIdRef.current = payload.partyId;
         try { window.sessionStorage.setItem(PET_PARTY_ID_KEY, payload.partyId); } catch { /* sessionStorage pode estar indisponível */ }
         partyRef.current?.join(payload.partyId);
-        void revealPetMainAfterPaint(false).catch(() => {});
+        void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'share') {
@@ -3877,7 +3890,7 @@ export default function App() {
         } else {
           setShowSettings(true);
         }
-        void revealPetMainAfterPaint(true).catch(() => {});
+        void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'manual') {
@@ -4623,6 +4636,24 @@ export default function App() {
         />
       )}
 
+      {petTransitionError && (
+        <div
+          role="alert"
+          className="fixed top-3 left-1/2 z-[80] -translate-x-1/2 flex items-center gap-3 max-w-[calc(100vw-1.5rem)] rounded-full border border-error/40 bg-background/95 px-3 py-2 text-on-surface shadow-float backdrop-blur-md"
+        >
+          <Icon name="error" size={18} className="text-error shrink-0" />
+          <p className="text-body font-medium leading-snug">{petTransitionError}</p>
+          <button
+            type="button"
+            onClick={() => setPetTransitionError(null)}
+            aria-label="Fechar aviso"
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-overlay/15 text-on-surface/80 focus-visible:ring-2 focus-visible:ring-error/60"
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      )}
+
       {screen === 'home' && !petLockedAction && !petWindowClosing && (
         <Home
           onCreateRoom={handleCreateRoom}
@@ -4732,7 +4763,7 @@ export default function App() {
             setSettingsInitialTab(tab ?? 'profile');
             setSettingsInitialAnchor(anchor ?? null);
             setShowProfileSettings(true);
-            if (petLockedAction) void revealPetMainAfterPaint(true).catch(() => {});
+            if (petLockedAction) void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
           }}
           petLockedAction={petLockedAction}
           petWatchPeerId={petWatchPeerId}
@@ -4896,7 +4927,7 @@ export default function App() {
                       // live, para a offer chegar com o WebView2 visível.
                       void revealPetMainAfterPaint(false).then(() => {
                         window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: peer.id, seq } }));
-                      }).catch(() => {});
+                      }).catch(reportPetTransitionError);
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/[0.07] disabled:cursor-default"
                   >
