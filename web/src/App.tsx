@@ -4639,7 +4639,7 @@ export default function App() {
       {petTransitionError && (
         <div
           role="alert"
-          className="fixed top-3 left-1/2 z-[80] -translate-x-1/2 flex items-center gap-3 max-w-[calc(100vw-1.5rem)] rounded-full border border-error/40 bg-background/95 px-3 py-2 text-on-surface shadow-float backdrop-blur-md"
+          className="fixed top-3 left-1/2 z-[130] -translate-x-1/2 flex items-center gap-3 max-w-[calc(100vw-1.5rem)] rounded-full border border-error/40 bg-background/95 px-3 py-2 text-on-surface shadow-float backdrop-blur-md"
         >
           <Icon name="error" size={18} className="text-error shrink-0" />
           <p className="text-body font-medium leading-snug">{petTransitionError}</p>
