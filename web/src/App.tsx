@@ -145,16 +145,15 @@ function readPersistedPetAction(): PetLockedAction | null {
 const CHAT_ECHO_TOLERANCE_MS = 15000;
 
 async function revealMainAfterPaint(compact: boolean, mode?: string) {
-  await invoke('set_main_window_mode', { compact, mode }).catch(() => {});
+  await invoke('set_main_window_mode', { compact, mode });
   await new Promise<void>((resolve) => {
     window.requestAnimationFrame(() => resolve());
   });
-  await invoke('show_main_window').catch(() => {});
+  await invoke('show_main_window');
 }
 
 function openPetParty(afterReveal?: () => void) {
-  void emitTo('main', 'telinha-pet-open-party', {})
-    .then(() => revealMainAfterPaint(false))
+  void revealMainAfterPaint(false)
     .then(() => afterReveal?.())
     .catch(() => {});
 }
@@ -438,6 +437,8 @@ export default function App() {
   };
   const revealPetMainAfterPaint = async (compact: boolean, mode?: string) => {
     const sequence = petTransitionSeqRef.current;
+    // `petTransitionReady` só sobe após `set_main_window_mode` e
+    // `show_main_window` concluírem com sucesso: as rejeições propagam.
     await revealMainAfterPaint(compact, mode);
     if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
   };
@@ -1246,7 +1247,8 @@ export default function App() {
     if (isTauriDesktop() && document.visibilityState !== 'visible') {
       void revealMainAfterPaint(false)
         .then(() => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())))
-        .then(sendRequest);
+        .then(sendRequest)
+        .catch(() => {});
       return;
     }
     sendRequest();
@@ -1315,7 +1317,7 @@ export default function App() {
           if (action === 'share') window.setTimeout(() => {
             setDesktopPickerMode('start');
             setShowDesktopPicker(true);
-            void revealPetMainAfterPaint(true);
+            void revealPetMainAfterPaint(true).catch(() => {});
           }, 500);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 500);
         }
@@ -1415,7 +1417,7 @@ export default function App() {
           if (action === 'share') window.setTimeout(() => {
             setDesktopPickerMode('start');
             setShowDesktopPicker(true);
-            void revealPetMainAfterPaint(true);
+            void revealPetMainAfterPaint(true).catch(() => {});
           }, 250);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 250);
         }
@@ -3768,7 +3770,7 @@ export default function App() {
         setPetJoinRoomPassword('');
         setPetJoinRoomError(null);
         setError(null);
-        void revealPetMainAfterPaint(false, 'join-room');
+        void revealPetMainAfterPaint(false, 'join-room').catch(() => {});
         return;
       }
       if (payload.action === 'settings') {
@@ -3776,7 +3778,7 @@ export default function App() {
         markPetLockedAction('settings');
         setSettingsInitialTab('profile');
         setShowProfileSettings(true);
-        void revealPetMainAfterPaint(true);
+        void revealPetMainAfterPaint(true).catch(() => {});
         return;
       }
       if (payload.action === 'live-settings') {
@@ -3784,7 +3786,7 @@ export default function App() {
         markPetLockedAction('live-settings');
         setSettingsInitialTab('stream');
         setShowProfileSettings(true);
-        void revealPetMainAfterPaint(true);
+        void revealPetMainAfterPaint(true).catch(() => {});
         return;
       }
       if (payload.action === 'switch-capture') {
@@ -3793,7 +3795,7 @@ export default function App() {
         markPetLockedAction('switch-capture');
         petCaptureActionRef.current = true;
         handleSwitchCapture();
-        void revealPetMainAfterPaint(true);
+        void revealPetMainAfterPaint(true).catch(() => {});
         return;
       }
       if (payload.action === 'stop-sharing') {
@@ -3813,7 +3815,7 @@ export default function App() {
         resetMainOverlays();
         markPetLockedAction('show-participants');
         setShowPetParticipants(true);
-        void revealPetMainAfterPaint(true);
+        void revealPetMainAfterPaint(true).catch(() => {});
         return;
       }
       if (payload.action === 'invite') {
@@ -3844,7 +3846,7 @@ export default function App() {
         // oculto travava o `createAnswer`. Revela primeiro, depois abre o palco.
         void revealPetMainAfterPaint(false).then(() => {
           window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId, seq } }));
-        });
+        }).catch(() => {});
         return;
       }
       if (payload.action === 'join-party' && payload.partyId) {
@@ -3853,7 +3855,7 @@ export default function App() {
         pendingPetPartyIdRef.current = payload.partyId;
         try { window.sessionStorage.setItem(PET_PARTY_ID_KEY, payload.partyId); } catch { /* sessionStorage pode estar indisponível */ }
         partyRef.current?.join(payload.partyId);
-        void revealPetMainAfterPaint(false);
+        void revealPetMainAfterPaint(false).catch(() => {});
         return;
       }
       if (payload.action === 'share') {
@@ -3875,7 +3877,7 @@ export default function App() {
         } else {
           setShowSettings(true);
         }
-        void revealPetMainAfterPaint(true);
+        void revealPetMainAfterPaint(true).catch(() => {});
         return;
       }
       if (payload.action === 'manual') {
@@ -4730,7 +4732,7 @@ export default function App() {
             setSettingsInitialTab(tab ?? 'profile');
             setSettingsInitialAnchor(anchor ?? null);
             setShowProfileSettings(true);
-            if (petLockedAction) void revealPetMainAfterPaint(true);
+            if (petLockedAction) void revealPetMainAfterPaint(true).catch(() => {});
           }}
           petLockedAction={petLockedAction}
           petWatchPeerId={petWatchPeerId}
@@ -4894,7 +4896,7 @@ export default function App() {
                       // live, para a offer chegar com o WebView2 visível.
                       void revealPetMainAfterPaint(false).then(() => {
                         window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: peer.id, seq } }));
-                      });
+                      }).catch(() => {});
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/[0.07] disabled:cursor-default"
                   >

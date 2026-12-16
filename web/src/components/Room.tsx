@@ -449,12 +449,6 @@ export default function Room({
     else if (petLockedAction === 'watch') setStageView('watch');
   }, [petLockedAction]);
 
-  useEffect(() => {
-    let stop: (() => void) | undefined;
-    let cancelled = false;
-    void listen('telinha-pet-open-party', () => openPartyStage('new')).then((unlisten) => { if (cancelled) unlisten(); else stop = unlisten; }).catch(() => {});
-    return () => { cancelled = true; stop?.(); };
-  }, []);
   const [dismissedInviteKey, setDismissedInviteKey] = useState<string | null>(null);
   const prevWatchedCount = useRef(0);
   const [volumeByPeer, setVolumeByPeer] = useState<Record<string, number>>({});
@@ -1280,6 +1274,12 @@ export default function Room({
   const latestPetWatchSeqRef = useRef(0);
   const consumePetWatch = useCallback((seq: number | undefined, peerId: string): boolean => {
     if (typeof seq !== 'number' || !Number.isFinite(seq)) return false;
+    // A sala escondida não consome o pedido: o effect dispara no commit, quando
+    // `hidden` ainda é true (a revelação da janela é assíncrona), e consumiria a
+    // chave antes de a sala estar visível — o evento pós-revelação cairia na
+    // deduplicação. Escondida, o pedido fica pendente; quando `hidden` cai, o
+    // effect reexecuta e entrega o comando à sala visível.
+    if (hidden) return false;
     if (isStalePetWatchSeq(seq, latestPetWatchSeqRef.current)) return false;
     latestPetWatchSeqRef.current = Math.max(latestPetWatchSeqRef.current, seq);
     const key = `${seq}:${peerId}`;
@@ -1319,11 +1319,13 @@ export default function Room({
     const handled = openWatchedOrWatch(peerId);
     if (handled) petWatchHandledRef.current = key;
     return handled;
-  }, [peers, myPeerId, isSharing, blockedSharers, myVoiceChannelId, watchedPeerIds, stageView, handleWatch, petLockedAction, petWatchPeerId, petWatchSeq, openWatchedOrWatch, onPetLockedActionClose]);
+  }, [hidden, peers, myPeerId, isSharing, blockedSharers, myVoiceChannelId, watchedPeerIds, stageView, handleWatch, petLockedAction, petWatchPeerId, petWatchSeq, openWatchedOrWatch, onPetLockedActionClose]);
+  // `hidden` na dependência garante a nova tentativa: escondida, o pedido não foi
+  // consumido; com a janela revelada o effect reexecuta e entrega o comando.
   useEffect(() => {
     if (petLockedAction !== 'watch' || !petWatchPeerId) return;
     consumePetWatch(petWatchSeq, petWatchPeerId);
-  }, [petLockedAction, petWatchPeerId, petWatchSeq, consumePetWatch]);
+  }, [petLockedAction, petWatchPeerId, petWatchSeq, consumePetWatch, hidden]);
   useEffect(() => {
     const onPetWatch = (event: Event) => {
       const detail = (event as CustomEvent<{ peerId?: string; seq?: number }>).detail;
