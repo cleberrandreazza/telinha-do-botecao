@@ -1,0 +1,989 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 2669944..0ac7596 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,109 +1,121 @@
+-# AGENTS.md — Telinha do Botecao
+-
+-## Missao do Projeto
+-Projeto **open source e totalmente gratuito**, que funciona como **laboratorio** para criar um algoritmo de transmissao entre varias pessoas **sem investir em infraestrutura**. O algoritmo precisa entregar **qualidade de video e audio para todos que estao assistindo**, sem pesar para quem transmite.
+-- A capacidade vem dos proprios participantes (P2P, relays entre apps desktop), nao de servidores pagos. SFU, TURN pago ou VPS de midia estao fora do escopo; o servidor so faz sinalizacao (plano gratuito do Render).
+-- Toda decisao de arquitetura deve ser medida (CPU e upload de quem transmite, FPS e qualidade de quem assiste) antes de ser anunciada no README.
+-- A sinalizacao no Render e o TURN gratuito do Open Relay sao provisorios, so para dar inicio ao projeto. A substituicao sera avaliada no futuro (ver "Infraestrutura provisoria" no roadmap).
+-- **Web e desktop tem tratamentos diferentes.** O app desktop (Tauri) e a plataforma de desempenho: captura nativa, encode em hardware, relay e jogos. A versao web e a porta de entrada: compatibilidade e simplicidade, com presets limitados (`clampWebPreset`), sem prometer a mesma performance para quem transmite. Quem **assiste** pela web continua precisando receber boa qualidade. Mudancas pensadas para o desktop nao podem quebrar a web; separe por `isTauriDesktop()` e meca cada plataforma separadamente (ver "Web e desktop" no roadmap).
+-- Roadmap atual em `docs/roadmap-desempenho.md`.
+-
+-## Visao Geral
+-Compartilhador de tela P2P gratuito via WebRTC (sem cadastro).
+-- **Frontend (`web/`):** React 18, TypeScript, Vite 6, Tailwind CSS 3 + Material Design 3 tokens.
+-- **Sinalizacao (`server/`):** Node.js + WebSocket (`ws`) em `server/index.mjs` (porta `4000`).
+-- **Documentacao Tecnica (`docs/`):** Leia `docs/diagnostics.md` e `docs/audio.md` antes de alterar metricas de player, FPS, bitrate RTP ou negociacao Opus.
+-
+-## Comandos Essenciais
+-- Instalar dependencias: `npm run install:all`
+-- Rodar dev (frontend :3000 + server :4000): `npm run dev`
+-- Rodar testes de diagnostico (em `web/`): `npm test`
+-- Build de producao (em `web/`): `npm run build`
+-
+-## Regras para os Agentes
+-1. **Sempre consulte `docs/`:** Nunca altere `web/src/lib/diagnostics/` ou `webrtc.ts` sem respeitar as regras documentadas em `docs/diagnostics.md` e `docs/audio.md` (ex.: valores ausentes devem ficar vazios, nunca copiados de outra metrica).
+-2. **Validacao obrigatoria (`@QA`):** Toda alteracao no frontend deve passar por `npm test` e `npm run build` dentro de `web/`. Use `http://localhost:3000/?mock` para validar visualmente os estados do player sem precisar abrir transmissao real.
+-3. **Escopo enxuto:** Modifique apenas os arquivos estritamente necessarios para a tarefa atual. Mantenha a tipagem TypeScript estrita em `web/src/lib/types.ts`.
+-4. **Deploy:** Frontend vai para Vercel (`web/`, usa `VITE_SIGNAL_HOST`) e servidor para Render (`render.yaml`). Nao quebre variaveis de ambiente existentes. `git push` comum na `main` serve apenas para atualizacoes web (Vercel) e nao deve criar tags nem disparar release desktop.
+-5. **Release desktop:** So quando o usuario pedir explicitamente para "publicar uma nova release desktop" ou "lancar versao do app":
+-   1. Incremente a versao semantica (patch, ou o nivel que ele pediu) sincronizada em `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` e `package.json`.
+-   2. Valide com `npm --prefix web test` e `cargo check --manifest-path src-tauri/Cargo.toml`.
+-   3. Crie o commit `chore(desktop): release vX.Y.Z`, a tag `vX.Y.Z` e rode `git push origin main --tags`. O GitHub Actions compila e publica o `telinha-do-botecao.exe` nessa tag.
+-   
+-# Regras de Animação (Framer Motion / Motion)
+-
+-- Stack: Vite + React + TypeScript + Tailwind CSS.
+-- Use estritamente `framer-motion` (nunca misture com `motion/react` nem CSS `@keyframes` manuais).
+-- NUNCA anime `width: "auto"` ou `height: "auto"` diretamente; use medição explícita em pixels (`ResizeObserver`) ou `layout`.
+-- NUNCA reescreva variantes, springs ou delays existentes a menos que o usuário peça explicitamente para alterar a física da animação.
+-- Ao editar componentes animados, faça apenas diffs pontuais nas linhas solicitadas. Preserve o restante do arquivo intacto.
+-- Sempre adicione `initial={false}` em elementos internos controlados por estado para evitar bugs na montagem inicial.
+-
+-
+-## Padrão Obrigatório para Janelas Soltas (Pop-out Windows no Tauri)
+-
+-Sempre que um componente ou modal existente precisar ser aberto como uma janela solta (`WebviewWindow` no Tauri), **É ESTRITAMENTE PROIBIDO criar um novo componente de UI ou reescrever o JSX/layout**. Siga obrigatoriamente esta arquitetura:
+-
+-1. **Componente Único (Single Source of Truth) e Encaixe na Janela:**
+-   - A janela solta DEVE importar e renderizar exatamente o mesmo componente React já usado na interface principal (ex: `StatsPanel.tsx`, `BroadcasterSelfPip.tsx`, `ChatPanel.tsx`, etc.).
+-   - Use uma prop booleana de modo janela no componente existente (ex: `fillWindow?: boolean` ou `standalone?: boolean`), mantendo 100% dos tokens de tema, cores, badges e tipografia originais.
+-   - Quando essa prop estiver ativa (`true`):
+-     - **Remova estilos de card/modal flutuante:** retire `rounded-xl`, `rounded-2xl`, `border`, `shadow-modal`, `animate-pop-in`, `aspect-video` fixo, `max-w-*`, `max-h-*` e fundos translúcidos (`bg-black/85`, `backdrop-blur-*`).
+-     - **Preencha 100% da janela:** o container raiz do componente deve ocupar `h-full w-full` com `bg-background` sólido, sem wrappers externos de centralização (`items-center justify-center`) ou margens/paddings sobrando.
+-   - Nunca crie cabeçalhos HTML duplicados; reutilize o cabeçalho do próprio componente.
+-
+-2. **Janela Sem Bordas (Frameless) e Arrasto Nativo no Windows (WebView2 + Tauri v2):**
+-   - TODA janela solta (`WebviewWindow`), criada em Rust ou TypeScript, DEVE usar **`decorations: false`** (igual à janela principal em `tauri.conf.json`).
+-   - Use `<AppTitlebar>` de `web/src/components/ui/AppWindowControls.tsx` como barra superior padrão em toda tela ou janela desktop. O componente aplica `data-tauri-drag-region` e inicia `startDragging()` ao clicar na área livre; botões, campos e elementos com `[data-no-drag]` continuam interativos.
+-   - Use `<AppWindowControls>` do mesmo arquivo para Minimizar, Maximizar/Restaurar e Fechar em toda tela ou janela desktop. Não crie botões `X` ou de maximizar personalizados em cabeçalhos desktop. Passe `onClose` quando o fechamento precisar executar uma ação específica do fluxo; sem essa prop, o controle oculta a janela `main` ou fecha a janela secundária atual.
+-   - Configure `tone="theme"` para controles sobre superfícies do tema e `tone="overlay"` sobre vídeo ou fundos escuros. O wrapper usa controles Windows de `46px × 32px`, com ícones de `10px`.
+-
+-3. **Permissões Obrigatórias (`src-tauri/capabilities/default.json`):**
+-   - Garanta que `src-tauri/capabilities/default.json` tenha `"windows": ["*"]` (ou o `label` explícito da nova janela) e inclua `"core:window:allow-start-dragging"`, `"core:window:allow-close"`, `"core:window:allow-minimize"`, `"core:window:allow-maximize"`, `"core:window:allow-toggle-maximize"` e `"core:window:allow-is-maximized"` em `"permissions"`.
+-   - Se `AppWindowControls` estiver ativo, conceda também `"os:allow-platform"` para a detecção de plataforma feita por `tauri-controls`.
+-
+-4. **Ponte de Estado (State Bridge) em Tempo Real:**
+-   - Como cada `WebviewWindow` no Tauri roda em um processo web isolado, a janela principal (`main`) deve publicar o estado/props do componente via `@tauri-apps/api/event` (`emitTo` / `emit`), enquanto a janela solta atua apenas como *espelho reativo* (via `listen`), repassando os dados recebidos diretamente para as props do componente original.
+-   - Para mídia/vídeo (`MediaStream`), como objetos de stream não são serializáveis em eventos JSON, sincronize via frames (`canvas`/dataUrl/ImageBitmap) ou canal nativo/loopback WebRTC — nunca deixe a janela sem conexão com a fonte ativa.
+-
+-5. **Telas da janela principal abertas pelo Pet:**
+-   - Toda tela controlada pelo Pet na janela `main` deve usar `PetWindowTransition` (`web/src/components/ui/PetWindowTransition.tsx`) para entrada e saída. Ao fechar, mantenha `petLockedAction` até o `onExitComplete`, então oculte a janela e limpe a ação.
+-   - Antes de revelar a janela para uma ação do Pet, aplique `set_main_window_mode` no tamanho correto (compacto `820×620` para modais e expandido `1280×800` para Watch Party/Assistir Live), aguarde um `requestAnimationFrame` e chame `show_main_window`; inicie a entrada de `PetWindowTransition` somente depois que a janela estiver visível.
+-   - A janela `main` deve usar `backgroundColor: "#0f0f12"` para evitar o flash branco do WebView2 durante resize e exibição.
+-
+-## Sincronização Global de Estado da Sala (Host ↔ Janelas Soltas & Pet)
+-
+-A janela principal (`main`) é a **única fonte da verdade** para o estado da sala, chamadas, transmissões e Watch Party. Qualquer janela auxiliar (`pet-tool-preview`, `pet-tool-diagnostics`, janela do Pet ou futuras janelas soltas) deve permanecer 100% sincronizada com os seguintes eventos em tempo real:
+-
+-1. **Ciclo de Vida da Transmissão (Início e Encerramento):**
+-   - Ao iniciar ou **encerrar** uma transmissão (seja pelo botão da barra, pelo encerramento da captura nativa no Rust/WGC ou pelo fim da track `onended` no navegador), a janela principal DEVE imediatamente:
+-     - Atualizar a flag local de transmissão (`isStreaming: false`) e remover a badge `AO VIVO` da listagem de participantes (notificando os peers da sala);
+-     - Emitir o evento atualizado para o Pet e para as janelas auxiliares para que o boneco saia da animação de transmissão e a prévia limpe o quadro/feche;
+-     - Na listagem de participantes, clicar no **próprio card** enquanto `AO VIVO` deve abrir a **Prévia da própria transmissão** (`BroadcasterSelfPip` / janela de prévia), enquanto clicar em outro usuário `AO VIVO` abre a visualização da stream remota.
+-
+-2. **Presença na Sala e Espectadores da Live:**
+-   - Sempre que alguém entrar/sair da sala, entrar/sair para assistir à live do usuário local (contagem/lista de espectadores) ou alternar câmera/áudio/screen-share, a janela principal deve emitir o snapshot atualizado de presença para o Pet e janelas auxiliares.
+-
+-3. **Watch Party:**
+-   - Mudanças de estado do Watch Party (início, pausa, troca de mídia/URL, sincronia de tempo ou encerramento da sessão) devem ser publicadas pelo host para manter o Pet e eventuais janelas soltas sempre sincronizados, limpando o estado assim que o Watch Party for fechado.
+-
+-4. **Handshake de Inicialização (`ready`):**
+-   - Toda janela solta, ao montar (`useEffect`), DEVE emitir um evento de pronto (ex: `telinha-pet-tool-ready`) para a janela `main`, e a `main` DEVE responder imediatamente com o snapshot completo do estado atual — nunca deixando uma janela recém-aberta esperando a próxima mudança para exibir dados.
+-
+-
+-5. **Telas da janela principal abertas pelo Pet (Sem Flickada e Transição Única):**
+-   - Toda tela controlada pelo Pet na janela `main` (`SettingsModal`, `DesktopSourcePicker`, `StreamSettings`, `WatchPartyStage`/palco, modais de entrada/participantes) DEVE usar `<PetWindowTransition>` (`web/src/components/ui/PetWindowTransition.tsx`) como única camada de animação de entrada e saída (`screenKey={`${petLockedAction}-${petTransitionSeq}`}` para forçar remontagem animada mesmo quando o `Room` já estiver montado por baixo).
+-   - **Proibido duplicar animações internas:** quando `externalTransition={true}` for passado a um modal (`SettingsModal`, `DesktopSourcePicker`, `StreamSettings`), desative `initial`/`animate`/`exit` e `backdrop-blur`/`bg-black/60` internos do modal, deixando 100% da animação por conta do `<PetWindowTransition>`.
+-   - **Ordem sem flickada ao abrir:** primeiro aplique `await invoke('set_main_window_mode', { compact })` (compacto `820×620` para modais; expandido `1280×800` para Watch Party e Assistir Live), aguarde um `requestAnimationFrame` para a janela assumir o tamanho/posição final, chame `await invoke('show_main_window')` e só então inicie a entrada do `<PetWindowTransition>`.
+-   - **Fechamento limpo:** ao clicar em fechar/`Esc`/`Cancelar`, chame **apenas** `clearPetLockedAction(true)` — **nunca** desmonte o modal (`setShowProfileSettings(false)`, `setShowDesktopPicker(false)`, etc.) antes da saída terminar; deixe `finishPetWindowClose` ocultar a janela (`hide_main_window`) e limpar os estados somente no `onExitComplete` do `<PetWindowTransition>`.
+-   - A janela `main` em `src-tauri/tauri.conf.json` deve manter `"backgroundColor": "#0f0f12"` para evitar flash branco do WebView2.
+-
+-
+-## Abertura Direta de Fluxos pelo Pet (Sem Telas Intermediárias)
+-
+-Sempre que o usuário acionar um destino específico pelo Pet (`telinha-pet-action`), a interface DEVE abrir diretamente na tela final daquela ação — **nunca em telas intermediárias de lista, destaque ou lobby**:
+-
+-- **`action: 'watch'` (Assistir live de um participante):** deve abrir o palco da sala (`Room.tsx`) diretamente em `stageView: 'watch'` com o `peerId` selecionado em tela cheia (nunca em `stageView: 'lobby'` / "Lives em destaque na sala").
+-- **`action: 'party'` (Iniciar Watch Party):** deve abrir `WatchPartyStage` diretamente em `mode: 'new'` ("Colar link" / "Filmes"), nunca em `mode: 'list'`.
+-- **`action: 'join-party'` (Entrar em Watch Party ativo):** deve conectar e abrir diretamente no player da sessão (`partyId`), sem passar pela lista de sessões.
+-- **`action: 'live-preview'` (Prévia da própria transmissão):** deve abrir/focar diretamente a janela solta `pet-tool-preview` já conectada à captura ativa.
++# Repository Guidelines
++
++Guidance for AI assistants working on **Telinha do Botecão** — a free, open-source, no-signup P2P screen-sharing app (WebRTC frontend + Node signaling server + Tauri/Rust desktop). Repo: `cleberrandreazza/telinha-do-botecao`, MIT.
++
++## Project Overview
++
++- **Purpose**: watch someone's screen without installing anything, without an account, without paying. Video flows peer-to-peer via WebRTC; the signaling server only makes the initial connection — no video passes through it.
++- **Mission** (`docs/missao.md`): an open-source, fully free **laboratory** for a multi-person transmission algorithm with no paid infrastructure. Capacity comes from the participants themselves (P2P, relays between desktop apps) — SFU, paid TURN, or a media VPS are out of scope; the server only signals (Render free plan). Every architecture decision must be **measured** (CPU/upload of the sharer, FPS/quality of viewers) before being announced in the README. Render signaling + Open Relay free TURN are provisional.
++- **Web and desktop are different platforms.** Desktop (Tauri) is the performance platform: native capture, hardware encode, relay, games. Web is the entry point: compatibility and simplicity, limited presets (`clampWebPreset` in `web/src/lib/desktopPrompt.ts`), no promise of the same performance for the sharer — but viewers on web still need good quality. Separate by `isTauriDesktop()` (`web/src/lib/utils.ts:141`) and measure each platform separately.
++- **Deploy**: frontend → Vercel (`web/`), signaling server → Render (`server/`), desktop exe → GitHub Releases (tag `v*`). A plain `git push` on `main` updates web only (Vercel) and must not create tags or trigger a desktop release.
++
++## Architecture & Data Flow
++
++```mermaid
++flowchart LR
++  S["server/index.mjs :4000\nsignaling only"]
++  W["web/ React frontend"]
++  D["src-tauri/ Rust desktop"]
++  V["viewer"]
++  W <-->|WebSocket signaling| S
++  D <-->|WebSocket signaling| S
++  W -->|WebRTC P2P video+audio| V
++  D -->|WebRTC P2P video+audio| V
++```
++
++- **Signaling**: sharer ↔ server ↔ viewer over WebSocket (`server/index.mjs`, port 4000). Rooms live **in server memory** and vanish on restart — no DB, no accounts; the 6-char code is the invite. Empty rooms wait `ROOM_EMPTY_GRACE_MS` (30 s default, env-adjustable) before removal.
++- **Web frontend**: `App.tsx` holds global state → `Room`/`Home`/`WatchPartyStage`. `lib/webrtc.ts` (`WebRTCManager`) owns `RTCPeerConnection`s, ABR and the monitor; `lib/signaling.ts` is the WS client; `lib/roomComms.ts` is the isolated room voice chat (PTT, ducking, voice/live volume 0–200%); `lib/diagnostics/` builds a `ConnectionMonitor` per connection (always-on light collection at 1 s `getStats()` + recording only while a `StatsPanel` is mounted).
++- **Desktop (Rust)**: `native_stream/` is the native transmission core — WGC capture, GPU conversion, NVENC-direct or Media Foundation encode (no FFmpeg on the default path), WebRTC via `str0m`, WASAPI audio, TURN RFC 5766 with clean fallback, bitrate policy with `JOIN_GRACE`. Plus `capture.rs`, `pet_overlay.rs` (pet + pet-tool windows), `updater.rs` (portable auto-update), `party_guard.rs`/`party_local.rs` (watch-party gateway), `discord_rpc.rs`.
++- **Server modules**: `index.mjs` (rooms/peers/signaling) imports ~12 siblings — `relay-protocol.mjs`, `room-presence.mjs`, `voice-channels.mjs`, `party.mjs` (watch party), `discord-*.mjs` (OAuth + pg store), `moderation.mjs`, `client-version.mjs` (`MIN_CLIENT_VERSION`), `release-note.mjs`, `youtube-storyboard.mjs`, `link-preview.mjs`, `chat-attachments.mjs`.
++- **Version flow**: `tauri.conf.json.version` → read at Vite build time → `__DESKTOP_VERSION__` define → sent in the signaling `hello` message (`web/src/lib/signaling.ts`) → server compares against `MIN_CLIENT_VERSION` (`server/client-version.mjs`). Separately `__APP_VERSION__` (build ISO timestamp) powers `version.json` and the web update banner (`useVersionCheck`).
++- **Desktop window state bridge**: the `main` window is the **single source of truth** for room/calls/transmissions/Watch Party. Pop-out `WebviewWindow`s are reactive mirrors via `@tauri-apps/api/event` (`emitTo`/`emit`/`listen`); `MediaStream` is not serializable, so sync via frames or native/loopback WebRTC. Every pop-out emits `telinha-pet-tool-ready` on mount and `main` replies with a full snapshot.
++- **Watch Party**: the player stays a `<video>`; a room clock drives play/pause/seek (`expectedPosition`/`planCorrection` in `web/src/lib/party/partyClock.ts`, jump from 1.5 s). Sources: single files via the Rust gateway on `127.0.0.1` (Range + up to 5 GB cache), HLS VOD via `hls.js`, BitTorrent BTIH via `librqbit` (desktop only), YouTube via IFrame Player API. Queue max 50 items, host-only reorder.
++
++## Key Directories
++
++```
++telinha-do-botecao/
++├── web/                    # React 18 frontend (telinha-web)
++│   ├── src/
++│   │   ├── App.tsx         # global app state (~4900 lines)
++│   │   ├── main.tsx        # entry; pet-tool-main.tsx / pet-tool-chat.tsx for pop-outs
++│   │   ├── components/     # ~70 UI components (Room, StreamViewer, Party*, Pet*, ui/)
++│   │   └── lib/            # business logic + 93 *.test.ts (webrtc, signaling, roomComms, diagnostics/, party/)
++│   ├── vite.config.ts      # 4 rollup inputs (index + 3 pet-tool html), version.json manifest
++│   └── tailwind.config.js  # MD3 design tokens
++├── server/                 # Node ESM signaling server (telinha-server), flat .mjs + colocated tests
++├── src-tauri/              # Rust/Tauri 2 desktop (native_stream/, capture, pet_overlay, updater)
++├── scripts/                # load-test.mjs, viewer-bot/, post-release-note.mjs, check-exe-dlls.ps1, chrome probes
++├── docs/                   # Portuguese technical docs (diagnostics, audio, media-engine, rooms, desktop, …)
++├── .github/workflows/      # ci, release-desktop, relay-validation, stress-desktop, viewer-bot, release-note-discord
++└── reports/                # bot output dir (gitignored)
++```
++
++## Development Commands
++
++**Root** (`package.json`):
++
++| Command | Does |
++|---|---|
++| `npm run install:all` | installs `server/` + `web/` deps |
++| `npm run dev` | concurrently: `dev:server` (`node index.mjs`, :4000) + `dev:web` (Vite, :3000) |
++| `npm test` | **web tests only** (`npm test --prefix web`) |
++| `npm run test:load` | `node scripts/load-test.mjs` (signaling load) |
++| `npm run test:relay` | `node scripts/viewer-bot/relay-bot.mjs` (phase 3b E2E) |
++| `npm run tauri:dev` / `tauri:build` | `tauri dev` / `tauri build --no-bundle` (portable exe) |
++
++**`web/`**: `npm run dev` (Vite :3000, host `0.0.0.0`) · `npm run build` (`tsc -b && vite build`) · `npm test` (Node test runner over ~90 explicit `.test.ts` files) · `npm run preview`.
++
++**`server/`**: `npm start`/`dev` (`node index.mjs`) · `npm test` (`node --test` over 12 explicit `.test.mjs`) · `npm run build` (`node --check` syntax check only).
++
++**Rust** (run in `src-tauri/`): `cargo test --lib --locked` · release validation `cargo check --manifest-path src-tauri/Cargo.toml`. CI runs `-- --skip three_viewers_drain` then the drain test alone with `-- --test-threads=1` (it measures 12 Mbps × 3 viewers in real time).
++
++**Desktop dev**: `npm run dev:server` in one terminal + `npm run tauri:dev` in another (`tauri dev` does NOT start the signaling server; Vite must be running).
++
++**Mock mode** (no real transmission needed): `http://localhost:3000/?mock` (fake room: 3 broadcasters, 4 viewers, voice channels, watch-party snapshot) · `?mock&share` (simulates you streaming) · `?mock&cancel` (share-selector cancellation notice).
++
++## Code Conventions & Common Patterns
++
++- **Language**: ESM everywhere (`"type": "module"` in web + server). TypeScript strict in `web/` (`tsc -b`, `moduleResolution: bundler`, `allowImportingTsExtensions`). Server is plain `.mjs`. Rust edition 2021.
++- **Portuguese comments/docs/test names**: comments, docs and test titles are PT-BR (web test names unaccented, server accented).
++- **Tests colocated**: `<module>.test.ts` / `.test.mjs` beside the source; no `__tests__` dirs. **Explicit file lists** in the `test` script — a new test file must be appended to `scripts.test` in `web/package.json` and `server/package.json` (no globbing). Web tests import source with an explicit `.ts` extension (works via `allowImportingTsExtensions` + `--experimental-strip-types`).
++- **Test framework**: `node:test` + `node:assert/strict`; no mocking library — hand-rolled `deferred()` promise helpers and `setTimeout(resolve, 0)` flushes.
++- **Platform split**: `isTauriDesktop()` / `isDesktopProduction()` (`web/src/lib/utils.ts`); desktop changes must not break web; web presets clamped by `clampWebPreset`.
++- **Diagnostics rules** (`docs/diagnostics.md`, `docs/audio.md`): a missing value stays **empty** — `null` in JSON means "the browser didn't expose it" and shows as **n/d**; never fill a missing metric from another metric (requested FPS ≠ measured; 1080p label ≠ track size ≠ encoder size ≠ received size). Zero is a real measurement and stays zero. Valid interval 200 ms–5 s; counter reset → `countersReset` (interval discarded, not a spike).
++- **Audio rules** (`docs/audio.md`): `maxaveragebitrate=192000`/`usedtx=0` are receive preferences, not sent-bitrate config; `windowAudio` never omitted when audio present; the processing trio (`echoCancellation/noiseSuppression/autoGainControl: false`) is applied on the returned track, never inside `getDisplayMedia`; `track.label` never used for policy; `NotAllowedError` (cancel) never retried.
++- **Animation** (`docs/animacoes.md`): strictly `motion/react` (the `motion` package, ^15) — never mix with `framer-motion` or manual CSS `@keyframes`. Never animate `width/height: "auto"` (use ResizeObserver px measurement or `layout`). Never rewrite existing variants/springs/delays unless asked — point diffs only. `initial={false}` on state-controlled inner elements. Pet-opened screens use `PetWindowTransition` as the only animation layer.
++- **Pop-out windows** (`docs/janelas-desktop.md`): a pop-out reuses the **exact same React component** with a boolean mode prop (`fillWindow?`/`standalone?`) — drop card/modal styles (`rounded-xl`, `border`, `shadow-modal`, `bg-black/85`, `backdrop-blur-*`), root becomes `h-full w-full` + `bg-background`. All pop-outs use `decorations: false` and `<AppTitlebar>`/`<AppWindowControls>` from `web/src/components/ui/AppWindowControls.tsx` (`data-tauri-drag-region`, `startDragging()`, `[data-no-drag]`). Capabilities need `core:window:allow-start-dragging/close/minimize/maximize/toggle-maximize/is-maximized` + `os:allow-platform`.
++- **Pet actions** (`telinha-pet-action`): `watch`, `party`, `join-party`, `live-preview` open **directly in the final screen**, never in an intermediate lobby/list.
++- **State management**: `App.tsx` global state; `main` window is the source of truth for desktop windows; `sessionStorage` for room session (`telinha-room-session`, 12 h TTL) + chat identity (`telinha-client-id`); `localStorage` for `audioMode`, addon config, desktop prefs.
++- **Naming**: components PascalCase `.tsx`; lib modules camelCase `.ts`; server modules kebab/camel `.mjs`; tests `*.test.*`.
++- **Bots/scripts**: ESM `.mjs` with header comment blocks documenting usage; env-var-driven config in CI (room codes never on the CLI in Actions, masked via `::add-mask::`); `FORBIDDEN` sets reject password flags; `shuttingDown` flag tolerates deliberate child kills.
++
++## Important Files
++
++- **Entry points**: `server/index.mjs` (signaling, :4000, `/health`) · `web/src/main.tsx` + `App.tsx` · `src-tauri/src/main.rs` + `lib.rs` · `web/src/pet-tool-main.tsx` / `pet-tool-chat.tsx` (+ `pet-tool-*.html` entries).
++- **Config**: `package.json` (root, v0.1.27) · `web/package.json` · `server/package.json` (v0.1.7) · `web/vite.config.ts` · `web/tailwind.config.js` · `web/tsconfig.json` · `src-tauri/tauri.conf.json` (v0.1.27) · `src-tauri/Cargo.toml` · `src-tauri/capabilities/default.json` · `render.yaml` · `web/vercel.json` · `web/.env.example`.
++- **Key modules**: `web/src/lib/webrtc.ts` · `signaling.ts` · `roomComms.ts` · `diagnostics/` · `party/partyClock.ts` · `server/relay-protocol.mjs` · `src-tauri/src/native_stream/webrtc.rs` (str0m) · `capture.rs` · `party_guard.rs`.
++- **Workflows**: `ci.yml` (web tests+build on ubuntu Node 22; rust `cargo test` on windows) · `release-desktop.yml` (tag `v*` → exe) · `relay-validation.yml`, `stress-desktop.yml`, `viewer-bot.yml` (manual E2E/stress) · `release-note-discord.yml`.
++
++## Runtime/Tooling Preferences
++
++- **Node 22** (CI pins `node-version: 22`; web tests need ≥ 22.6 for `--experimental-strip-types`). README says 18+; release workflow uses Node 20. No `engines` field, no `.nvmrc`.
++- **npm only** — lockfiles in root, `web/`, `server/`, `scripts/viewer-bot/`. CI uses `npm ci` / `npm ci --prefix web`. No yarn/bun/pnpm.
++- **Rust**: stable via rustup, edition 2021, `rust-version = "1.77"`; MSVC Build Tools (C++ desktop workload) + WebView2 on Windows. Vendored patched crate via `[patch.crates-io] windows-capture`.
++- **Key versions**: TypeScript ^5.6.3 · Vite ^6.0.0 · React 18.3.1 · Tailwind CSS ^3.4.15 (v3, not v4) · motion ^15.0.1 · video.js ^8.24.2 · lucide-react ^1.86.0 · tauri-controls ^0.4.0 · `ws` ^8.18.0 · `pg` ^8.16.3 · playwright ^1.49.1 · Tauri v2 (CLI ^2.12.6, api ^2.12.5).
++- **Version sync rule**: `src-tauri/Cargo.toml` + `src-tauri/tauri.conf.json` + root `package.json` all carry the same version (0.1.27); the release workflow validates the tag against Cargo.toml + tauri.conf.json. `server/package.json` (0.1.7) is an independent floor (`MIN_CLIENT_VERSION` default); `web/package.json` (1.0.0) is independent.
++- **Env vars — web** (`web/.env.example`, all optional): `VITE_SIGNAL_HOST` (host only, no scheme/port; set on Vercel to the Render host; fallback `${hostname}:4000`) · `VITE_SIGNALING_URL` (full ws URL, packaged desktop in production; fallback `wss://telinha-do-botecao.onrender.com`) · `VITE_GIPHY_API_KEY` (baked at build) · `VITE_TURN_*` (read in `web/src/lib/icePolicy.ts`).
++- **Env vars — server** (`server/.env`, custom parser fills only *unset* vars so the Render panel wins): `DISCORD_CLIENT_ID/SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_REDIRECT_URI`, `DISCORD_TOKEN_ENCRYPTION_KEY`, `DATABASE_URL` (pg, gates the Discord store), `PUBLIC_WEB_URL`, `PUBLIC_APP_REDIRECT_URL`. Runtime: `PORT` (default 4000; Render sets 10000), `MIN_CLIENT_VERSION`, `ROOM_EMPTY_GRACE_MS`, `MAX_WEB_VIEWERS_PER_STREAM` (2).
++
++## Testing & QA
++
++- **Frameworks**: `node:test` (web + server) and `cargo test` (Rust). **No vitest/jest, no coverage tooling.**
++- **Web**: `npm test --prefix web` → `node --experimental-strip-types --test` over ~90 explicit `.test.ts` files under `web/src/lib/**` (incl. `party/`, `diagnostics/` subdirs); ~613 `test()` calls. Lib-level only — no component tests.
++- **Server**: `npm test --prefix server` → `node --test` over 12 explicit `.test.mjs` files; 93 tests. Untested: `index.mjs` and `chat-attachments.mjs`. **Not wired into root `npm test`.**
++- **Rust**: `cargo test --lib --locked` in `src-tauri/` (290 `#[test]` across 34 files + 1 `#[tokio::test]`); the `three_viewers_drain_*` throughput test runs alone with `--test-threads=1`. Requires `web/dist` to exist (`tauri::generate_context!`).
++- **The `@QA` rule**: every frontend change must pass `npm test` **and** `npm run build` inside `web/`. Use `http://localhost:3000/?mock` to visually validate player states without a real transmission.
++- **CI** (`ci.yml`, PRs touching `src-tauri/**`, `web/**`): job `web` (ubuntu, Node 22: `npm ci --prefix web` → `npm test` → `npm run build`) + job `rust` (windows-latest, builds web dist first, then `cargo test`).
++- **Manual QA docs**: `docs/diagnostics.md` § Testes (10-step Chrome/Edge walkthrough) · `docs/audio.md` tests A–E (A–D require human listening) · `docs/media-engine.md` phase-validation checklists · `docs/estresse-desktop.md` (stress workflow).
++- **E2E/bot QA**: `viewer-bot` (headless Playwright viewers, diagnostics export every 5 min) · `relay-bot` (phase 3b, 3 desktop instances) · `stress-desktop` (cloud stress, runners × clients) · chrome probes (str0m late-join paint). All use disposable no-password rooms, masked codes, 7-day artifacts in `reports/`.
++- **Release QA gate** (`docs/missao.md`): validate `npm --prefix web test` + `cargo check --manifest-path src-tauri/Cargo.toml` before tagging. `ROADMAP.md` gate: no phase may be marked `[x]` without real-execution evidence.
++- **Release process**: bump version in 3 files → commit `chore(desktop): release vX.Y.Z` → tag `vX.Y.Z` → `git push origin main --tags` → workflow builds the exe, checks DLLs (`scripts/check-exe-dlls.ps1`), uploads to GitHub Release, posts `docs/release-notes/<version>.md` to Discord.
+\ No newline at end of file
+diff --git a/src-tauri/src/pet_overlay.rs b/src-tauri/src/pet_overlay.rs
+index 7391268..9e7ad6d 100644
+--- a/src-tauri/src/pet_overlay.rs
++++ b/src-tauri/src/pet_overlay.rs
+@@ -1,4 +1,8 @@
+-use std::{sync::{Mutex, OnceLock}, thread, time::{Duration, Instant}};
++use std::{
++    sync::{Mutex, OnceLock},
++    thread,
++    time::{Duration, Instant},
++};
+ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+ 
+ const PET_LABEL: &str = "pet";
+@@ -19,7 +23,11 @@ struct PetVisibility {
+ 
+ impl Default for PetVisibility {
+     fn default() -> Self {
+-        Self { room_active: false, user_preference: true, manual_hidden: false }
++        Self {
++            room_active: false,
++            user_preference: true,
++            manual_hidden: false,
++        }
+     }
+ }
+ 
+@@ -30,30 +38,50 @@ impl PetVisibility {
+     }
+ 
+     fn set_room_active(&mut self, active: bool) {
+-        if self.room_active == active { return; }
++        if self.room_active == active {
++            return;
++        }
+         self.room_active = active;
+         // Esconde manual vale só para a sala atual: uma sala nova (ou uma
+         // reconexão confirmada) volta a respeitar a preferência.
+-        if active { self.manual_hidden = false; }
++        if active {
++            self.manual_hidden = false;
++        }
+     }
+ 
+     fn set_user_preference(&mut self, visible: bool) {
+         // Ligar a preferência é um pedido explícito de mostrar; desligá-la não
+         // apaga o esconde manual, que continua valendo se ela voltar.
+-        if visible && !self.user_preference { self.manual_hidden = false; }
++        if visible && !self.user_preference {
++            self.manual_hidden = false;
++        }
+         self.user_preference = visible;
+     }
+ 
+-    fn request_show(&mut self) { self.manual_hidden = false; }
++    fn request_show(&mut self) {
++        self.manual_hidden = false;
++    }
+ 
+-    fn request_hide(&mut self) { self.manual_hidden = true; }
++    fn request_hide(&mut self) {
++        self.manual_hidden = true;
++    }
+ }
+ 
+-fn behavior_slot() -> &'static Mutex<String> { PET_BEHAVIOR.get_or_init(|| Mutex::new("free".into())) }
+-fn visibility_slot() -> &'static Mutex<PetVisibility> { PET_VISIBILITY.get_or_init(|| Mutex::new(PetVisibility::default())) }
+-fn skin_slot() -> &'static Mutex<String> { PET_SKIN.get_or_init(|| Mutex::new("retro".into())) }
+-fn target_window_slot() -> &'static Mutex<Option<String>> { PET_TARGET_WINDOW.get_or_init(|| Mutex::new(None)) }
+-fn scale_slot() -> &'static Mutex<f64> { PET_SCALE.get_or_init(|| Mutex::new(1.0)) }
++fn behavior_slot() -> &'static Mutex<String> {
++    PET_BEHAVIOR.get_or_init(|| Mutex::new("free".into()))
++}
++fn visibility_slot() -> &'static Mutex<PetVisibility> {
++    PET_VISIBILITY.get_or_init(|| Mutex::new(PetVisibility::default()))
++}
++fn skin_slot() -> &'static Mutex<String> {
++    PET_SKIN.get_or_init(|| Mutex::new("retro".into()))
++}
++fn target_window_slot() -> &'static Mutex<Option<String>> {
++    PET_TARGET_WINDOW.get_or_init(|| Mutex::new(None))
++}
++fn scale_slot() -> &'static Mutex<f64> {
++    PET_SCALE.get_or_init(|| Mutex::new(1.0))
++}
+ 
+ fn read_visibility() -> PetVisibility {
+     *visibility_slot().lock().unwrap_or_else(|e| e.into_inner())
+@@ -68,7 +96,9 @@ fn update_visibility(change: impl FnOnce(&mut PetVisibility)) -> PetVisibility {
+ /// Aplica a decisão central só na janela nativa do Pet: mostra ou esconde,
+ /// nunca fecha/destrói, não mexe na sala nem na mídia.
+ fn apply_pet_visibility(app: &AppHandle) -> Result<(), String> {
+-    let Some(pet) = app.get_webview_window(PET_LABEL) else { return Ok(()); };
++    let Some(pet) = app.get_webview_window(PET_LABEL) else {
++        return Ok(());
++    };
+     if read_visibility().effective_visible() {
+         pet.show().map_err(|error| error.to_string())
+     } else {
+@@ -87,7 +117,11 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
+         // created concurrently against the same WebView2 environment.
+         tokio::time::sleep(Duration::from_millis(1200)).await;
+         let url = if tauri::is_dev() {
+-            handle.config().build.dev_url.as_ref()
++            handle
++                .config()
++                .build
++                .dev_url
++                .as_ref()
+                 .map(|dev| WebviewUrl::External(dev.clone()))
+                 .unwrap_or_else(|| WebviewUrl::App("index.html".into()))
+         } else {
+@@ -118,114 +152,156 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
+                 return;
+             }
+         };
+-    if let (Ok(Some(monitor)), Ok(size)) = (pet.current_monitor(), pet.outer_size()) {
+-        let origin = monitor.position();
+-        let bounds = monitor.size();
+-        let margin = 24i32;
+-        let x = origin.x.saturating_add(bounds.width as i32).saturating_sub(size.width as i32).saturating_sub(margin);
+-        let y = origin.y.saturating_add(bounds.height as i32).saturating_sub(size.height as i32).saturating_sub(margin);
+-        let _ = pet.set_position(tauri::PhysicalPosition::new(x, y));
+-    }
+-    if let Ok(saved) = load_settings_file(&handle) {
+-        if let Some(settings) = saved {
+-            *behavior_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.behavior.clone();
+-            update_visibility(|visibility| visibility.set_user_preference(settings.visible));
+-            *skin_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.skin.clone();
+-            *target_window_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.target_window_title.clone();
+-            *scale_slot().lock().unwrap_or_else(|e| e.into_inner()) = if settings.scale.is_finite() { settings.scale.clamp(0.7, 1.5) } else { 1.0 };
+-            let _ = move_pet_to_corner(handle.clone(), settings.position.clone());
+-            let _ = pet.set_always_on_top(settings.behavior != "desktop");
++        if let (Ok(Some(monitor)), Ok(size)) = (pet.current_monitor(), pet.outer_size()) {
++            let origin = monitor.position();
++            let bounds = monitor.size();
++            let margin = 24i32;
++            let x = origin
++                .x
++                .saturating_add(bounds.width as i32)
++                .saturating_sub(size.width as i32)
++                .saturating_sub(margin);
++            let y = origin
++                .y
++                .saturating_add(bounds.height as i32)
++                .saturating_sub(size.height as i32)
++                .saturating_sub(margin);
++            let _ = pet.set_position(tauri::PhysicalPosition::new(x, y));
+         }
+-    }
+-    let _ = pet.set_ignore_cursor_events(true);
+-    // Criada escondida e reconciliada pela política: sem sala ativa continua oculta.
+-    let _ = apply_pet_visibility(&handle);
+-    let pet = pet.clone();
+-    thread::spawn(move || {
+-        let mut ignoring = true;
+-        let mut outside_since: Option<Instant> = None;
+-        // A janela nasce escondida: a primeira volta reconcilia com a política.
+-        let mut was_hidden_for_anchor = true;
+-        let mut last_anchor: Option<(i32, i32)> = None;
+-        let mut last_facing: Option<&'static str> = None;
+-        loop {
+-            let behavior = behavior_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
+-            let policy_visible = read_visibility().effective_visible();
+-            let skin = skin_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
+-            if !policy_visible {
+-                let _ = pet.hide();
+-                was_hidden_for_anchor = true;
+-                last_anchor = None;
+-            } else if behavior == "discord" {
+-                let target_window_title = target_window_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
+-                match discord_window_rect(target_window_title.as_deref()) {
+-                    Some((_left, top, right, _bottom, minimized)) if !minimized => {
+-                        let target = (right.saturating_sub(170), top.saturating_add(10));
+-                        if last_anchor != Some(target) {
+-                            let _ = pet.set_position(tauri::PhysicalPosition::new(target.0, target.1));
+-                            last_anchor = Some(target);
++        if let Ok(saved) = load_settings_file(&handle) {
++            if let Some(settings) = saved {
++                *behavior_slot().lock().unwrap_or_else(|e| e.into_inner()) =
++                    settings.behavior.clone();
++                update_visibility(|visibility| visibility.set_user_preference(settings.visible));
++                *skin_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.skin.clone();
++                *target_window_slot()
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner()) = settings.target_window_title.clone();
++                *scale_slot().lock().unwrap_or_else(|e| e.into_inner()) =
++                    if settings.scale.is_finite() {
++                        settings.scale.clamp(0.7, 1.5)
++                    } else {
++                        1.0
++                    };
++                let _ = move_pet_to_corner(handle.clone(), settings.position.clone());
++                let _ = pet.set_always_on_top(settings.behavior != "desktop");
++            }
++        }
++        let _ = pet.set_ignore_cursor_events(true);
++        // Criada escondida e reconciliada pela política: sem sala ativa continua oculta.
++        let _ = apply_pet_visibility(&handle);
++        let pet = pet.clone();
++        thread::spawn(move || {
++            let mut ignoring = true;
++            let mut outside_since: Option<Instant> = None;
++            // A janela nasce escondida: a primeira volta reconcilia com a política.
++            let mut was_hidden_for_anchor = true;
++            let mut last_anchor: Option<(i32, i32)> = None;
++            let mut last_facing: Option<&'static str> = None;
++            loop {
++                let behavior = behavior_slot()
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner())
++                    .clone();
++                let policy_visible = read_visibility().effective_visible();
++                let skin = skin_slot()
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner())
++                    .clone();
++                if !policy_visible {
++                    let _ = pet.hide();
++                    was_hidden_for_anchor = true;
++                    last_anchor = None;
++                } else if behavior == "discord" {
++                    let target_window_title = target_window_slot()
++                        .lock()
++                        .unwrap_or_else(|e| e.into_inner())
++                        .clone();
++                    match discord_window_rect(target_window_title.as_deref()) {
++                        Some((_left, top, right, _bottom, minimized)) if !minimized => {
++                            let target = (right.saturating_sub(170), top.saturating_add(10));
++                            if last_anchor != Some(target) {
++                                let _ = pet
++                                    .set_position(tauri::PhysicalPosition::new(target.0, target.1));
++                                last_anchor = Some(target);
++                            }
++                            let _ = pet.show();
++                            was_hidden_for_anchor = false;
++                        }
++                        _ => {
++                            let _ = pet.hide();
++                            was_hidden_for_anchor = true;
++                            last_anchor = None;
+                         }
+-                        let _ = pet.show();
+-                        was_hidden_for_anchor = false;
+-                    }
+-                    _ => {
+-                        let _ = pet.hide();
+-                        was_hidden_for_anchor = true;
+-                        last_anchor = None;
+                     }
++                } else if was_hidden_for_anchor {
++                    let _ = pet.show();
++                    was_hidden_for_anchor = false;
++                    last_anchor = None;
+                 }
+-            } else if was_hidden_for_anchor {
+-                let _ = pet.show();
+-                was_hidden_for_anchor = false;
+-                last_anchor = None;
+-            }
+-            let cursor_state = (|| {
+-                let position = pet.outer_position().ok()?;
+-                let size = pet.outer_size().ok()?;
+-                let cursor = pet.cursor_position().ok()?;
+-                let scale = pet.scale_factor().ok()?;
+-                let facing = if cursor.x < f64::from(position.x) + f64::from(size.width) / 2.0 { "left" } else { "right" };
+-                let x = cursor.x - f64::from(position.x);
+-                let y = cursor.y - f64::from(position.y);
+-                let inside =
+-                    x >= 0.0 && y >= 0.0 && x < f64::from(size.width) && y < f64::from(size.height);
+-                let hit = if ignoring && skin == "none" {
+-                    x >= 32.0 * scale && x <= 348.0 * scale && y >= 380.0 * scale && y <= 435.0 * scale
+-                } else if ignoring {
+-                    { let pet_scale = *scale_slot().lock().unwrap_or_else(|e| e.into_inner());
+-                      x >= 120.0 * pet_scale * scale && x <= 260.0 * pet_scale * scale && y >= 255.0 * pet_scale * scale && y <= 395.0 * pet_scale * scale }
++                let cursor_state = (|| {
++                    let position = pet.outer_position().ok()?;
++                    let size = pet.outer_size().ok()?;
++                    let cursor = pet.cursor_position().ok()?;
++                    let scale = pet.scale_factor().ok()?;
++                    let facing = if cursor.x < f64::from(position.x) + f64::from(size.width) / 2.0 {
++                        "left"
++                    } else {
++                        "right"
++                    };
++                    let x = cursor.x - f64::from(position.x);
++                    let y = cursor.y - f64::from(position.y);
++                    let inside = x >= 0.0
++                        && y >= 0.0
++                        && x < f64::from(size.width)
++                        && y < f64::from(size.height);
++                    let hit = if ignoring && skin == "none" {
++                        x >= 32.0 * scale
++                            && x <= 348.0 * scale
++                            && y >= 380.0 * scale
++                            && y <= 435.0 * scale
++                    } else if ignoring {
++                        {
++                            let pet_scale = *scale_slot().lock().unwrap_or_else(|e| e.into_inner());
++                            x >= 120.0 * pet_scale * scale
++                                && x <= 260.0 * pet_scale * scale
++                                && y >= 255.0 * pet_scale * scale
++                                && y <= 395.0 * pet_scale * scale
++                        }
++                    } else {
++                        x >= 40.0 * scale
++                            && x <= 340.0 * scale
++                            && y >= 110.0 * scale
++                            && y <= 435.0 * scale
++                    };
++                    Some((inside && hit, facing))
++                })();
++                let interactive = if let Some((interactive, facing)) = cursor_state {
++                    if last_facing != Some(facing) {
++                        let _ = pet.emit("telinha-pet-facing", facing);
++                        last_facing = Some(facing);
++                    }
++                    interactive
+                 } else {
+-                    x >= 40.0 * scale && x <= 340.0 * scale && y >= 110.0 * scale && y <= 435.0 * scale
++                    false
+                 };
+-                Some((inside && hit, facing))
+-            })()
+-            ;
+-            let interactive = if let Some((interactive, facing)) = cursor_state {
+-                if last_facing != Some(facing) {
+-                    let _ = pet.emit("telinha-pet-facing", facing);
+-                    last_facing = Some(facing);
+-                }
+-                interactive
+-            } else {
+-                false
+-            };
+-            if interactive {
+-                outside_since = None;
+-                if ignoring {
+-                    let _ = pet.set_ignore_cursor_events(false);
+-                    ignoring = false;
+-                }
+-            } else if !ignoring {
+-                let since = outside_since.get_or_insert_with(Instant::now);
+-                if since.elapsed() >= Duration::from_millis(180) {
+-                    let _ = pet.set_ignore_cursor_events(true);
+-                    ignoring = true;
++                if interactive {
+                     outside_since = None;
++                    if ignoring {
++                        let _ = pet.set_ignore_cursor_events(false);
++                        ignoring = false;
++                    }
++                } else if !ignoring {
++                    let since = outside_since.get_or_insert_with(Instant::now);
++                    if since.elapsed() >= Duration::from_millis(180) {
++                        let _ = pet.set_ignore_cursor_events(true);
++                        ignoring = true;
++                        outside_since = None;
++                    }
+                 }
++                thread::sleep(Duration::from_millis(30));
+             }
+-            thread::sleep(Duration::from_millis(30));
+-        }
+-    });
++        });
+     });
+     Ok(())
+ }
+@@ -234,29 +310,58 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
+ fn discord_window_rect(target_window_title: Option<&str>) -> Option<(i32, i32, i32, i32, bool)> {
+     use windows::core::BOOL;
+     use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
+-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible};
+-    struct Found { rect: Option<(i32, i32, i32, i32, bool)>, needle: String }
++    use windows::Win32::UI::WindowsAndMessaging::{
++        EnumWindows, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible,
++    };
++    struct Found {
++        rect: Option<(i32, i32, i32, i32, bool)>,
++        needle: String,
++    }
+     unsafe extern "system" fn find(hwnd: windows::Win32::Foundation::HWND, data: LPARAM) -> BOOL {
+-        let Some(found) = (data.0 as *mut Found).as_mut() else { return TRUE; };
+-        if !IsWindowVisible(hwnd).as_bool() { return TRUE; }
++        let Some(found) = (data.0 as *mut Found).as_mut() else {
++            return TRUE;
++        };
++        if !IsWindowVisible(hwnd).as_bool() {
++            return TRUE;
++        }
+         let mut title = [0u16; 512];
+         let len = GetWindowTextW(hwnd, &mut title);
+-        if len <= 0 || !String::from_utf16_lossy(&title[..len as usize]).to_lowercase().contains(&found.needle) { return TRUE; }
++        if len <= 0
++            || !String::from_utf16_lossy(&title[..len as usize])
++                .to_lowercase()
++                .contains(&found.needle)
++        {
++            return TRUE;
++        }
+         let mut rect = RECT::default();
+         if GetWindowRect(hwnd, &mut rect).is_ok() {
+-            found.rect = Some((rect.left, rect.top, rect.right, rect.bottom, IsIconic(hwnd).as_bool()));
++            found.rect = Some((
++                rect.left,
++                rect.top,
++                rect.right,
++                rect.bottom,
++                IsIconic(hwnd).as_bool(),
++            ));
+             return BOOL(0);
+         }
+         TRUE
+     }
+-    let needle = target_window_title.map(str::trim).filter(|title| !title.is_empty()).unwrap_or("discord").to_lowercase();
++    let needle = target_window_title
++        .map(str::trim)
++        .filter(|title| !title.is_empty())
++        .unwrap_or("discord")
++        .to_lowercase();
+     let mut found = Found { rect: None, needle };
+-    unsafe { let _ = EnumWindows(Some(find), LPARAM(&mut found as *mut Found as isize)); }
++    unsafe {
++        let _ = EnumWindows(Some(find), LPARAM(&mut found as *mut Found as isize));
++    }
+     found.rect
+ }
+ 
+ #[cfg(not(windows))]
+-fn discord_window_rect(_target_window_title: Option<&str>) -> Option<(i32, i32, i32, i32, bool)> { None }
++fn discord_window_rect(_target_window_title: Option<&str>) -> Option<(i32, i32, i32, i32, bool)> {
++    None
++}
+ 
+ pub fn show_pet(app: &AppHandle) {
+     // Pedido explícito: limpa só o esconde manual. Sala ativa e preferência
+@@ -270,6 +375,33 @@ pub fn show_pet(app: &AppHandle) {
+     }
+ }
+ 
++#[tauri::command]
++pub async fn set_main_window_mode(
++    app: AppHandle,
++    compact: bool,
++    mode: Option<String>,
++) -> Result<(), String> {
++    use tauri::LogicalSize;
++    // Entrar em uma sala usa a janela principal do jeito que ela já está: o
++    // formulário ocupa a janela inteira, sem tamanho compacto nem recentralizar.
++    if mode.as_deref() == Some("join-room") {
++        return Ok(());
++    }
++    let window = app
++        .get_webview_window("main")
++        .ok_or("Janela principal indisponível.")?;
++    if compact {
++        window
++            .set_size(LogicalSize::new(820.0, 620.0))
++            .map_err(|error| error.to_string())?;
++    } else {
++        window
++            .set_size(LogicalSize::new(1280.0, 800.0))
++            .map_err(|error| error.to_string())?;
++    }
++    Ok(())
++}
++
+ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+         if window.label() == "main" && tauri::is_dev() {
+@@ -295,9 +427,27 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+ #[tauri::command]
+ pub async fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), String> {
+     let (label, title, width, height, page) = match tool.as_str() {
+-        "preview" => ("pet-tool-preview", "Prévia da transmissão", 960.0, 600.0, "pet-tool-preview.html"),
+-        "chat" => ("pet-tool-chat", "Chat da sala", 420.0, 640.0, "pet-tool-chat.html"),
+-        "diagnostics" => ("pet-tool-diagnostics", "Diagnóstico da transmissão", 520.0, 760.0, "pet-tool-diagnostics.html"),
++        "preview" => (
++            "pet-tool-preview",
++            "Prévia da transmissão",
++            960.0,
++            600.0,
++            "pet-tool-preview.html",
++        ),
++        "chat" => (
++            "pet-tool-chat",
++            "Chat da sala",
++            420.0,
++            640.0,
++            "pet-tool-chat.html",
++        ),
++        "diagnostics" => (
++            "pet-tool-diagnostics",
++            "Diagnóstico da transmissão",
++            520.0,
++            760.0,
++            "pet-tool-diagnostics.html",
++        ),
+         _ => return Err("Janela auxiliar desconhecida.".into()),
+     };
+     if let Some(window) = app.get_webview_window(label) {
+@@ -308,7 +458,10 @@ pub async fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), St
+     }
+ 
+     let url = if tauri::is_dev() {
+-        app.config().build.dev_url.as_ref()
++        app.config()
++            .build
++            .dev_url
++            .as_ref()
+             .and_then(|dev| dev.join(page).ok())
+             .map(WebviewUrl::External)
+             .unwrap_or_else(|| WebviewUrl::App(page.into()))
+@@ -372,25 +525,12 @@ pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
+ /// estado atual da tela decide a moldura.
+ #[tauri::command]
+ pub async fn set_main_window_decorations(app: AppHandle, decorated: bool) -> Result<(), String> {
+-    let window = app.get_webview_window("main").ok_or("Janela principal indisponível.")?;
+-    window.set_decorations(decorated).map_err(|error| error.to_string())
+-}
+-
+-#[tauri::command]
+-pub async fn set_main_window_mode(app: AppHandle, compact: bool, mode: Option<String>) -> Result<(), String> {
+-    use tauri::LogicalSize;
+-    // Entrar em uma sala usa a janela principal do jeito que ela já está: o
+-    // formulário ocupa a janela inteira, sem tamanho compacto nem recentralizar.
+-    if mode.as_deref() == Some("join-room") {
+-        return Ok(());
+-    }
+-    let window = app.get_webview_window("main").ok_or("Janela principal indisponível.")?;
+-    if compact {
+-        window.set_size(LogicalSize::new(820.0, 620.0)).map_err(|error| error.to_string())?;
+-    } else {
+-        window.set_size(LogicalSize::new(1280.0, 800.0)).map_err(|error| error.to_string())?;
+-    }
+-    window.center().map_err(|error| error.to_string())
++    let window = app
++        .get_webview_window("main")
++        .ok_or("Janela principal indisponível.")?;
++    window
++        .set_decorations(decorated)
++        .map_err(|error| error.to_string())
+ }
+ 
+ #[tauri::command]
+@@ -429,9 +569,16 @@ fn valid_pet_mood(mood: &str) -> Option<&'static str> {
+ }
+ 
+ #[tauri::command]
+-pub fn save_pet_sprite(app: AppHandle, mood: String, bytes: Vec<u8>, ext: String) -> Result<String, String> {
++pub fn save_pet_sprite(
++    app: AppHandle,
++    mood: String,
++    bytes: Vec<u8>,
++    ext: String,
++) -> Result<String, String> {
+     let mood = valid_pet_mood(&mood).ok_or("Estado de Pet inválido.")?;
+-    if bytes.len() > 2 * 1024 * 1024 { return Err("A imagem pode ter no máximo 2 MB.".into()); }
++    if bytes.len() > 2 * 1024 * 1024 {
++        return Err("A imagem pode ter no máximo 2 MB.".into());
++    }
+     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+     let signature_matches = match ext.as_str() {
+         "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+@@ -439,8 +586,14 @@ pub fn save_pet_sprite(app: AppHandle, mood: String, bytes: Vec<u8>, ext: String
+         "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+         _ => return Err("Formato de imagem inválido. Use PNG, WebP ou GIF.".into()),
+     };
+-    if !signature_matches { return Err("O conteúdo do arquivo não corresponde ao formato informado.".into()); }
+-    let directory = app.path().app_config_dir().map_err(|error| error.to_string())?.join("pet-sprites");
++    if !signature_matches {
++        return Err("O conteúdo do arquivo não corresponde ao formato informado.".into());
++    }
++    let directory = app
++        .path()
++        .app_config_dir()
++        .map_err(|error| error.to_string())?
++        .join("pet-sprites");
+     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+     let path = directory.join(format!("{mood}.{ext}"));
+     std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+@@ -450,12 +603,16 @@ pub fn save_pet_sprite(app: AppHandle, mood: String, bytes: Vec<u8>, ext: String
+ #[tauri::command]
+ pub fn remove_pet_sprite(app: AppHandle, mood: String) -> Result<(), String> {
+     let mood = valid_pet_mood(&mood).ok_or("Estado de Pet inválido.")?;
+-    let directory = app.path().app_config_dir().map_err(|error| error.to_string())?.join("pet-sprites");
++    let directory = app
++        .path()
++        .app_config_dir()
++        .map_err(|error| error.to_string())?
++        .join("pet-sprites");
+     for ext in ["png", "webp", "gif"] {
+         let path = directory.join(format!("{mood}.{ext}"));
+         match std::fs::remove_file(path) {
+-            Ok(()) => {},
+-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
++            Ok(()) => {}
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+             Err(error) => return Err(error.to_string()),
+         }
+     }
+@@ -479,13 +636,23 @@ pub struct PetSettingsPayload {
+     position: String,
+ }
+ 
+-fn default_pet_skin() -> String { "retro".into() }
+-fn default_pet_scale() -> f64 { 1.0 }
+-fn default_pet_position() -> String { "bottom-right".into() }
++fn default_pet_skin() -> String {
++    "retro".into()
++}
++fn default_pet_scale() -> f64 {
++    1.0
++}
++fn default_pet_position() -> String {
++    "bottom-right".into()
++}
+ 
+ #[tauri::command]
+ pub fn apply_pet_settings(app: AppHandle, mut settings: PetSettingsPayload) -> Result<(), String> {
+-    settings.scale = if settings.scale.is_finite() { settings.scale.clamp(0.7, 1.5) } else { 1.0 };
++    settings.scale = if settings.scale.is_finite() {
++        settings.scale.clamp(0.7, 1.5)
++    } else {
++        1.0
++    };
+     if let Some(pet) = app.get_webview_window(PET_LABEL) {
+         pet.set_always_on_top(settings.behavior != "desktop")
+             .map_err(|error| error.to_string())?;
+@@ -493,9 +660,14 @@ pub fn apply_pet_settings(app: AppHandle, mut settings: PetSettingsPayload) -> R
+     *behavior_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.behavior.clone();
+     update_visibility(|visibility| visibility.set_user_preference(settings.visible));
+     *skin_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.skin.clone();
+-    *target_window_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.target_window_title.clone();
++    *target_window_slot()
++        .lock()
++        .unwrap_or_else(|e| e.into_inner()) = settings.target_window_title.clone();
+     *scale_slot().lock().unwrap_or_else(|e| e.into_inner()) = settings.scale;
+-    let config = app.path().app_config_dir().map_err(|error| error.to_string())?;
++    let config = app
++        .path()
++        .app_config_dir()
++        .map_err(|error| error.to_string())?;
+     std::fs::create_dir_all(&config).map_err(|error| error.to_string())?;
+     let path = config.join("pet-settings.json");
+     let json = serde_json::to_vec(&settings).map_err(|error| error.to_string())?;
+@@ -506,12 +678,16 @@ pub fn apply_pet_settings(app: AppHandle, mut settings: PetSettingsPayload) -> R
+ 
+ #[tauri::command]
+ pub fn move_pet_to_corner(app: AppHandle, corner: String) -> Result<(), String> {
+-    let pet = app.get_webview_window(PET_LABEL).ok_or("Janela do Pet indisponível.")?;
++    let pet = app
++        .get_webview_window(PET_LABEL)
++        .ok_or("Janela do Pet indisponível.")?;
+     let corner = match corner.as_str() {
+         "top-left" | "top-right" | "bottom-left" | "bottom-right" => corner.as_str(),
+         _ => return Err("Posição do Pet inválida.".into()),
+     };
+-    let monitor = pet.primary_monitor().map_err(|error| error.to_string())?
++    let monitor = pet
++        .primary_monitor()
++        .map_err(|error| error.to_string())?
+         .ok_or("Monitor principal indisponível.")?;
+     let origin = monitor.position();
+     let bounds = monitor.size();
+@@ -519,13 +695,24 @@ pub fn move_pet_to_corner(app: AppHandle, corner: String) -> Result<(), String>
+     let margin = 24i32;
+     let left = origin.x.saturating_add(margin);
+     let top = origin.y.saturating_add(margin);
+-    let right = origin.x.saturating_add(bounds.width as i32).saturating_sub(size.width as i32).saturating_sub(margin);
+-    let bottom = origin.y.saturating_add(bounds.height as i32).saturating_sub(size.height as i32).saturating_sub(margin);
++    let right = origin
++        .x
++        .saturating_add(bounds.width as i32)
++        .saturating_sub(size.width as i32)
++        .saturating_sub(margin);
++    let bottom = origin
++        .y
++        .saturating_add(bounds.height as i32)
++        .saturating_sub(size.height as i32)
++        .saturating_sub(margin);
+     let position = match corner {
+-        "top-left" => (left, top), "top-right" => (right, top),
+-        "bottom-left" => (left, bottom), _ => (right, bottom),
++        "top-left" => (left, top),
++        "top-right" => (right, top),
++        "bottom-left" => (left, bottom),
++        _ => (right, bottom),
+     };
+-    pet.set_position(tauri::PhysicalPosition::new(position.0, position.1)).map_err(|error| error.to_string())
++    pet.set_position(tauri::PhysicalPosition::new(position.0, position.1))
++        .map_err(|error| error.to_string())
+ }
+ 
+ #[tauri::command]
+@@ -534,10 +721,18 @@ pub fn load_pet_settings(app: AppHandle) -> Result<Option<PetSettingsPayload>, S
+ }
+ 
+ fn load_settings_file(app: &AppHandle) -> Result<Option<PetSettingsPayload>, String> {
+-    let path = app.path().app_config_dir().map_err(|error| error.to_string())?.join("pet-settings.json");
+-    if !path.exists() { return Ok(None); }
++    let path = app
++        .path()
++        .app_config_dir()
++        .map_err(|error| error.to_string())?
++        .join("pet-settings.json");
++    if !path.exists() {
++        return Ok(None);
++    }
+     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+-    serde_json::from_slice(&bytes).map(Some).map_err(|error| error.to_string())
++    serde_json::from_slice(&bytes)
++        .map(Some)
++        .map_err(|error| error.to_string())
+ }
+ 
+ #[cfg(test)]
+diff --git a/web/src/components/PartyPlayer.tsx b/web/src/components/PartyPlayer.tsx
+index db455fa..568b815 100644
+--- a/web/src/components/PartyPlayer.tsx
++++ b/web/src/components/PartyPlayer.tsx
+@@ -722,7 +722,8 @@ export default function PartyPlayer({
+   const shown = displayedPlaybackTime(current, null, isSeeking ? pendingSeekTime : null);
+   const effectiveMuted = muted || forceMuted;
+   const watchCopy = splitWatchTitle(party.source.title);
+-  const showOpening = Boolean(openingLabel);
++  const showOpening = !playbackReady && !playError &&
++    (Boolean(openingLabel) || Boolean(src));
+   const showPausedInfo = !party.playing && !showOpening && !needsGesture && !playbackEnd.showing;
+   const showChrome = !chromeIdle || chromeHeld || isSeeking || !party.playing || settingsOpen || speedOpen || audioOpen || subtitlesOpen || Boolean(playError);
+   const playbackRate = party.playbackRate ?? 1;
+@@ -885,6 +886,13 @@ export default function PartyPlayer({
+         )}
+       </div>
+ 
++      {(Boolean(openingLabel) || Boolean(src)) && !playbackReady && !playError && (
++        <div className="pointer-events-none absolute bottom-4 right-4 z-30 text-white/90" role="status" aria-label="Carregando o vídeo">
++          <Icon name="progress_activity" size={24} className="animate-spin" />
++        </div>
++      )}
++
++      {playbackReady && !playError && (
+       <div
+         onMouseEnter={() => setChromeHeld(true)}
+         onMouseLeave={() => setChromeHeld(false)}
+@@ -1039,6 +1047,7 @@ export default function PartyPlayer({
+           )}
+         />
+       </div>
++      )}
+     </div>
+   );
+ }

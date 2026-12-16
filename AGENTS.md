@@ -1,109 +1,125 @@
-# AGENTS.md — Telinha do Botecao
+# Repository Guidelines
 
-## Missao do Projeto
-Projeto **open source e totalmente gratuito**, que funciona como **laboratorio** para criar um algoritmo de transmissao entre varias pessoas **sem investir em infraestrutura**. O algoritmo precisa entregar **qualidade de video e audio para todos que estao assistindo**, sem pesar para quem transmite.
-- A capacidade vem dos proprios participantes (P2P, relays entre apps desktop), nao de servidores pagos. SFU, TURN pago ou VPS de midia estao fora do escopo; o servidor so faz sinalizacao (plano gratuito do Render).
-- Toda decisao de arquitetura deve ser medida (CPU e upload de quem transmite, FPS e qualidade de quem assiste) antes de ser anunciada no README.
-- A sinalizacao no Render e o TURN gratuito do Open Relay sao provisorios, so para dar inicio ao projeto. A substituicao sera avaliada no futuro (ver "Infraestrutura provisoria" no roadmap).
-- **Web e desktop tem tratamentos diferentes.** O app desktop (Tauri) e a plataforma de desempenho: captura nativa, encode em hardware, relay e jogos. A versao web e a porta de entrada: compatibilidade e simplicidade, com presets limitados (`clampWebPreset`), sem prometer a mesma performance para quem transmite. Quem **assiste** pela web continua precisando receber boa qualidade. Mudancas pensadas para o desktop nao podem quebrar a web; separe por `isTauriDesktop()` e meca cada plataforma separadamente (ver "Web e desktop" no roadmap).
-- Roadmap atual em `docs/roadmap-desempenho.md`.
+Guidance for AI assistants working on **Telinha do Botecão** — a free, open-source, no-signup P2P screen-sharing app (WebRTC frontend + Node signaling server + Tauri/Rust desktop). Repo: `cleberrandreazza/telinha-do-botecao`, MIT.
 
-## Visao Geral
-Compartilhador de tela P2P gratuito via WebRTC (sem cadastro).
-- **Frontend (`web/`):** React 18, TypeScript, Vite 6, Tailwind CSS 3 + Material Design 3 tokens.
-- **Sinalizacao (`server/`):** Node.js + WebSocket (`ws`) em `server/index.mjs` (porta `4000`).
-- **Documentacao Tecnica (`docs/`):** Leia `docs/diagnostics.md` e `docs/audio.md` antes de alterar metricas de player, FPS, bitrate RTP ou negociacao Opus.
+## Project Overview
 
-## Comandos Essenciais
-- Instalar dependencias: `npm run install:all`
-- Rodar dev (frontend :3000 + server :4000): `npm run dev`
-- Rodar testes de diagnostico (em `web/`): `npm test`
-- Build de producao (em `web/`): `npm run build`
+- **Purpose**: watch someone's screen without installing anything, without an account, without paying. Video flows peer-to-peer via WebRTC; the signaling server only makes the initial connection — no video passes through it.
+- **Mission** (`docs/missao.md`): an open-source, fully free **laboratory** for a multi-person transmission algorithm with no paid infrastructure. Capacity comes from the participants themselves (P2P, relays between desktop apps) — SFU, paid TURN, or a media VPS are out of scope; the server only signals (Render free plan). Every architecture decision must be **measured** (CPU/upload of the sharer, FPS/quality of viewers) before being announced in the README. Render signaling + Open Relay free TURN are provisional.
+- **Web and desktop are different platforms.** Desktop (Tauri) is the performance platform: native capture, hardware encode, relay, games. Web is the entry point: compatibility and simplicity, limited presets (`clampWebPreset` in `web/src/lib/desktopPrompt.ts`), no promise of the same performance for the sharer — but viewers on web still need good quality. Separate by `isTauriDesktop()` (`web/src/lib/utils.ts:141`) and measure each platform separately.
+- **Deploy**: frontend → Vercel (`web/`), signaling server → Render (`server/`), desktop exe → GitHub Releases (tag `v*`). A plain `git push` on `main` updates web only (Vercel) and must not create tags or trigger a desktop release.
 
-## Regras para os Agentes
-1. **Sempre consulte `docs/`:** Nunca altere `web/src/lib/diagnostics/` ou `webrtc.ts` sem respeitar as regras documentadas em `docs/diagnostics.md` e `docs/audio.md` (ex.: valores ausentes devem ficar vazios, nunca copiados de outra metrica).
-2. **Validacao obrigatoria (`@QA`):** Toda alteracao no frontend deve passar por `npm test` e `npm run build` dentro de `web/`. Use `http://localhost:3000/?mock` para validar visualmente os estados do player sem precisar abrir transmissao real.
-3. **Escopo enxuto:** Modifique apenas os arquivos estritamente necessarios para a tarefa atual. Mantenha a tipagem TypeScript estrita em `web/src/lib/types.ts`.
-4. **Deploy:** Frontend vai para Vercel (`web/`, usa `VITE_SIGNAL_HOST`) e servidor para Render (`render.yaml`). Nao quebre variaveis de ambiente existentes. `git push` comum na `main` serve apenas para atualizacoes web (Vercel) e nao deve criar tags nem disparar release desktop.
-5. **Release desktop:** So quando o usuario pedir explicitamente para "publicar uma nova release desktop" ou "lancar versao do app":
-   1. Incremente a versao semantica (patch, ou o nivel que ele pediu) sincronizada em `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` e `package.json`.
-   2. Valide com `npm --prefix web test` e `cargo check --manifest-path src-tauri/Cargo.toml`.
-   3. Crie o commit `chore(desktop): release vX.Y.Z`, a tag `vX.Y.Z` e rode `git push origin main --tags`. O GitHub Actions compila e publica o `telinha-do-botecao.exe` nessa tag.
-   
-# Regras de Animação (Framer Motion / Motion)
+## Architecture & Data Flow
 
-- Stack: Vite + React + TypeScript + Tailwind CSS.
-- Use estritamente `framer-motion` (nunca misture com `motion/react` nem CSS `@keyframes` manuais).
-- NUNCA anime `width: "auto"` ou `height: "auto"` diretamente; use medição explícita em pixels (`ResizeObserver`) ou `layout`.
-- NUNCA reescreva variantes, springs ou delays existentes a menos que o usuário peça explicitamente para alterar a física da animação.
-- Ao editar componentes animados, faça apenas diffs pontuais nas linhas solicitadas. Preserve o restante do arquivo intacto.
-- Sempre adicione `initial={false}` em elementos internos controlados por estado para evitar bugs na montagem inicial.
+```mermaid
+flowchart LR
+  S["server/index.mjs :4000\nsignaling only"]
+  W["web/ React frontend"]
+  D["src-tauri/ Rust desktop"]
+  V["viewer"]
+  W <-->|WebSocket signaling| S
+  D <-->|WebSocket signaling| S
+  W -->|WebRTC P2P video+audio| V
+  D -->|WebRTC P2P video+audio| V
+```
 
+- **Signaling**: sharer ↔ server ↔ viewer over WebSocket (`server/index.mjs`, port 4000). A client connects and sends `hello` → `create-room`/`join-room`; the server assigns a `peerId` and broadcasts `room-state`/`peer-joined`/`peer-left`. `start-sharing` makes the server relay `offer`/`answer`/`ice-candidate` between peers, then media flows P2P. Rooms live **in server memory** and vanish on restart — no DB, no accounts; the 6-char code is the invite. Empty rooms wait `ROOM_EMPTY_GRACE_MS` (30 s default, env-adjustable) before removal.
+- **Web frontend**: `App.tsx` holds global state → `Room`/`Home`/`WatchPartyStage`. `lib/webrtc.ts` (`WebRTCManager`) owns `RTCPeerConnection`s, ABR and the monitor; `lib/signaling.ts` is the WS client; `lib/roomComms.ts` is the isolated room voice chat (PTT, ducking, voice/live volume 0–200%); `lib/diagnostics/` builds a `ConnectionMonitor` per connection (always-on light collection at 1 s `getStats()` + recording only while a `StatsPanel` is mounted).
+- **Desktop (Rust)**: `native_stream/` is the native transmission core — WGC source enumeration → D3D11 texture → NVENC-direct or Media Foundation encode (no FFmpeg on the default path) → Opus audio → WebRTC via `str0m`, WASAPI loopback audio, TURN RFC 5766 with clean fallback, bitrate policy with `JOIN_GRACE`. Plus `capture.rs` (WGC enumerators), `pet_overlay.rs` (pet + pet-tool windows, main window show/hide/mode), `updater.rs` (portable auto-update), `party_guard.rs`/`party_local.rs` (watch-party gateway + local playback), `ai_router.rs` (peer telemetry → routing plan), `packet_buffer.rs` (P2P packet fragmentation/reassembly), `deep_link.rs` (`telinha://` handler), `discord_rpc.rs`, `desktop_prefs.rs` (autostart, close-to-tray).
+- **Server modules**: `index.mjs` (HTTP + WS signaling, rooms/peers/chat/party/voice) imports ~12 siblings — `relay-protocol.mjs` (peer serialization/telemetry), `room-presence.mjs` (nickname/avatar/presence), `voice-channels.mjs` (voice channel CRUD, holds, claims), `party.mjs` (watch-party constants/limits), `discord-*.mjs` (OAuth + pg store, AES-256-GCM), `moderation.mjs` (kick/ban), `client-version.mjs` (`MIN_CLIENT_VERSION`), `release-note.mjs`, `youtube-storyboard.mjs`, `link-preview.mjs` (SSRF-guarded URL preview), `chat-attachments.mjs` (attachment validation), `native-host.mjs` (encoder selection).
+- **Version flow**: `tauri.conf.json.version` → read at Vite build time → `__DESKTOP_VERSION__` define → sent in the signaling `hello` message (`web/src/lib/signaling.ts`) → server compares against `MIN_CLIENT_VERSION` (`server/client-version.mjs`). Separately `__APP_VERSION__` (build ISO timestamp) powers `version.json` and the web update banner (`useVersionCheck`).
+- **Desktop window state bridge**: the `main` window is the **single source of truth** for room/calls/transmissions/Watch Party. Pop-out `WebviewWindow`s are reactive mirrors via `@tauri-apps/api/event` (`emitTo`/`emit`/`listen`); `MediaStream` is not serializable, so sync via frames or native/loopback WebRTC. Every pop-out emits `telinha-pet-tool-ready` on mount and `main` replies with a full snapshot.
+- **Watch Party**: the player stays a `<video>`; a room clock drives play/pause/seek (`expectedPosition`/`planCorrection` in `web/src/lib/party/partyClock.ts`, jump from 1.5 s). Signaling: `party-start` → `party-control` (play/pause/seek) → `party-queue-*` (add/remove/move/clear) → `party-join`/`party-leave` → `party-end`. Sources: single files via the Rust gateway on `127.0.0.1` (Range + up to 5 GB cache), HLS VOD via `hls.js`, BitTorrent BTIH via `librqbit` (desktop only), YouTube via IFrame Player API, Vimeo, and Stremio addons. Queue max 50 items, host-only reorder.
 
-## Padrão Obrigatório para Janelas Soltas (Pop-out Windows no Tauri)
+## Key Directories
 
-Sempre que um componente ou modal existente precisar ser aberto como uma janela solta (`WebviewWindow` no Tauri), **É ESTRITAMENTE PROIBIDO criar um novo componente de UI ou reescrever o JSX/layout**. Siga obrigatoriamente esta arquitetura:
+```
+telinha-do-botecao/
+├── web/                    # React 18 frontend (telinha-web)
+│   ├── src/
+│   │   ├── App.tsx         # global app state (~4900 lines)
+│   │   ├── main.tsx        # entry; pet-tool-main.tsx / pet-tool-chat.tsx for pop-outs
+│   │   ├── components/     # ~70 UI components (Room, StreamViewer, Party*, Pet*, ui/ primitives)
+│   │   ├── hooks/          # useDesktopUpdate.ts, useVersionCheck.ts
+│   │   └── lib/            # business logic + 93 *.test.ts (webrtc, signaling, roomComms, diagnostics/, party/)
+│   ├── vite.config.ts      # 4 rollup inputs (index + 3 pet-tool html), version.json manifest
+│   └── tailwind.config.js  # MD3 design tokens
+├── server/                 # Node ESM signaling server (telinha-server), flat .mjs + colocated tests
+├── src-tauri/              # Rust/Tauri 2 desktop (native_stream/, capture, pet_overlay, updater)
+├── scripts/                # load-test.mjs, viewer-bot/, post-release-note.mjs, check-exe-dlls.ps1, chrome probes
+├── docs/                   # Portuguese technical docs (diagnostics, audio, media-engine, rooms, desktop, …)
+├── .github/workflows/      # ci, release-desktop, relay-validation, stress-desktop, viewer-bot, release-note-discord
+└── reports/                # bot output dir (gitignored)
+```
 
-1. **Componente Único (Single Source of Truth) e Encaixe na Janela:**
-   - A janela solta DEVE importar e renderizar exatamente o mesmo componente React já usado na interface principal (ex: `StatsPanel.tsx`, `BroadcasterSelfPip.tsx`, `ChatPanel.tsx`, etc.).
-   - Use uma prop booleana de modo janela no componente existente (ex: `fillWindow?: boolean` ou `standalone?: boolean`), mantendo 100% dos tokens de tema, cores, badges e tipografia originais.
-   - Quando essa prop estiver ativa (`true`):
-     - **Remova estilos de card/modal flutuante:** retire `rounded-xl`, `rounded-2xl`, `border`, `shadow-modal`, `animate-pop-in`, `aspect-video` fixo, `max-w-*`, `max-h-*` e fundos translúcidos (`bg-black/85`, `backdrop-blur-*`).
-     - **Preencha 100% da janela:** o container raiz do componente deve ocupar `h-full w-full` com `bg-background` sólido, sem wrappers externos de centralização (`items-center justify-center`) ou margens/paddings sobrando.
-   - Nunca crie cabeçalhos HTML duplicados; reutilize o cabeçalho do próprio componente.
+## Development Commands
 
-2. **Janela Sem Bordas (Frameless) e Arrasto Nativo no Windows (WebView2 + Tauri v2):**
-   - TODA janela solta (`WebviewWindow`), criada em Rust ou TypeScript, DEVE usar **`decorations: false`** (igual à janela principal em `tauri.conf.json`).
-   - Use `<AppTitlebar>` de `web/src/components/ui/AppWindowControls.tsx` como barra superior padrão em toda tela ou janela desktop. O componente aplica `data-tauri-drag-region` e inicia `startDragging()` ao clicar na área livre; botões, campos e elementos com `[data-no-drag]` continuam interativos.
-   - Use `<AppWindowControls>` do mesmo arquivo para Minimizar, Maximizar/Restaurar e Fechar em toda tela ou janela desktop. Não crie botões `X` ou de maximizar personalizados em cabeçalhos desktop. Passe `onClose` quando o fechamento precisar executar uma ação específica do fluxo; sem essa prop, o controle oculta a janela `main` ou fecha a janela secundária atual.
-   - Configure `tone="theme"` para controles sobre superfícies do tema e `tone="overlay"` sobre vídeo ou fundos escuros. O wrapper usa controles Windows de `46px × 32px`, com ícones de `10px`.
+**Root** (`package.json`):
 
-3. **Permissões Obrigatórias (`src-tauri/capabilities/default.json`):**
-   - Garanta que `src-tauri/capabilities/default.json` tenha `"windows": ["*"]` (ou o `label` explícito da nova janela) e inclua `"core:window:allow-start-dragging"`, `"core:window:allow-close"`, `"core:window:allow-minimize"`, `"core:window:allow-maximize"`, `"core:window:allow-toggle-maximize"` e `"core:window:allow-is-maximized"` em `"permissions"`.
-   - Se `AppWindowControls` estiver ativo, conceda também `"os:allow-platform"` para a detecção de plataforma feita por `tauri-controls`.
+| Command | Does |
+|---|---|
+| `npm run install:all` | installs `server/` + `web/` deps |
+| `npm run dev` | concurrently: `dev:server` (`node index.mjs`, :4000) + `dev:web` (Vite, :3000) |
+| `npm test` | **web tests only** (`npm test --prefix web`) |
+| `npm run test:load` | `node scripts/load-test.mjs` (signaling load) |
+| `npm run test:relay` | `node scripts/viewer-bot/relay-bot.mjs` (phase 3b E2E) |
+| `npm run tauri:dev` / `tauri:build` | `tauri dev` / `tauri build --no-bundle` (portable exe) |
 
-4. **Ponte de Estado (State Bridge) em Tempo Real:**
-   - Como cada `WebviewWindow` no Tauri roda em um processo web isolado, a janela principal (`main`) deve publicar o estado/props do componente via `@tauri-apps/api/event` (`emitTo` / `emit`), enquanto a janela solta atua apenas como *espelho reativo* (via `listen`), repassando os dados recebidos diretamente para as props do componente original.
-   - Para mídia/vídeo (`MediaStream`), como objetos de stream não são serializáveis em eventos JSON, sincronize via frames (`canvas`/dataUrl/ImageBitmap) ou canal nativo/loopback WebRTC — nunca deixe a janela sem conexão com a fonte ativa.
+**`web/`**: `npm run dev` (Vite :3000, host `0.0.0.0`) · `npm run build` (`tsc -b && vite build`) · `npm test` (Node test runner over 90 explicit `.test.ts` files) · `npm run preview`.
 
-5. **Telas da janela principal abertas pelo Pet:**
-   - Toda tela controlada pelo Pet na janela `main` deve usar `PetWindowTransition` (`web/src/components/ui/PetWindowTransition.tsx`) para entrada e saída. Ao fechar, mantenha `petLockedAction` até o `onExitComplete`, então oculte a janela e limpe a ação.
-   - Antes de revelar a janela para uma ação do Pet, aplique `set_main_window_mode` no tamanho correto (compacto `820×620` para modais e expandido `1280×800` para Watch Party/Assistir Live), aguarde um `requestAnimationFrame` e chame `show_main_window`; inicie a entrada de `PetWindowTransition` somente depois que a janela estiver visível.
-   - A janela `main` deve usar `backgroundColor: "#0f0f12"` para evitar o flash branco do WebView2 durante resize e exibição.
+**`server/`**: `npm start`/`dev` (`node index.mjs`) · `npm test` (`node --test` over 12 explicit `.test.mjs`) · `npm run build` (`node --check` syntax check only).
 
-## Sincronização Global de Estado da Sala (Host ↔ Janelas Soltas & Pet)
+**Rust** (run in `src-tauri/`): `cargo test --lib --locked` · release validation `cargo check --manifest-path src-tauri/Cargo.toml`. CI runs `-- --skip three_viewers_drain` then the drain test alone with `-- --test-threads=1` (it measures 12 Mbps × 3 viewers in real time).
 
-A janela principal (`main`) é a **única fonte da verdade** para o estado da sala, chamadas, transmissões e Watch Party. Qualquer janela auxiliar (`pet-tool-preview`, `pet-tool-diagnostics`, janela do Pet ou futuras janelas soltas) deve permanecer 100% sincronizada com os seguintes eventos em tempo real:
+**Desktop dev**: `npm run dev:server` in one terminal + `npm run tauri:dev` in another (`tauri dev` does NOT start the signaling server; Vite must be running).
 
-1. **Ciclo de Vida da Transmissão (Início e Encerramento):**
-   - Ao iniciar ou **encerrar** uma transmissão (seja pelo botão da barra, pelo encerramento da captura nativa no Rust/WGC ou pelo fim da track `onended` no navegador), a janela principal DEVE imediatamente:
-     - Atualizar a flag local de transmissão (`isStreaming: false`) e remover a badge `AO VIVO` da listagem de participantes (notificando os peers da sala);
-     - Emitir o evento atualizado para o Pet e para as janelas auxiliares para que o boneco saia da animação de transmissão e a prévia limpe o quadro/feche;
-     - Na listagem de participantes, clicar no **próprio card** enquanto `AO VIVO` deve abrir a **Prévia da própria transmissão** (`BroadcasterSelfPip` / janela de prévia), enquanto clicar em outro usuário `AO VIVO` abre a visualização da stream remota.
+**Mock mode** (no real transmission needed): `http://localhost:3000/?mock` (fake room: 3 broadcasters, 4 viewers, voice channels, watch-party snapshot) · `?mock&share` (simulates you streaming) · `?mock&cancel` (share-selector cancellation notice).
 
-2. **Presença na Sala e Espectadores da Live:**
-   - Sempre que alguém entrar/sair da sala, entrar/sair para assistir à live do usuário local (contagem/lista de espectadores) ou alternar câmera/áudio/screen-share, a janela principal deve emitir o snapshot atualizado de presença para o Pet e janelas auxiliares.
+## Code Conventions & Common Patterns
 
-3. **Watch Party:**
-   - Mudanças de estado do Watch Party (início, pausa, troca de mídia/URL, sincronia de tempo ou encerramento da sessão) devem ser publicadas pelo host para manter o Pet e eventuais janelas soltas sempre sincronizados, limpando o estado assim que o Watch Party for fechado.
+- **Language**: ESM everywhere (`"type": "module"` in web + server). TypeScript strict in `web/` (`tsc -b`; `strict`, `moduleResolution: bundler`, `allowImportingTsExtensions`, `noFallthroughCasesInSwitch`, `forceConsistentCasingInFileNames`; `noUnusedLocals`/`noUnusedParameters` off). Server is plain `.mjs`. Rust edition 2021.
+- **Portuguese comments/docs/test names**: comments, docs and test titles are PT-BR (web test names unaccented, server accented).
+- **Tests colocated**: `<module>.test.ts` / `.test.mjs` beside the source; no `__tests__` dirs. **Explicit file lists** in the `test` script — a new test file must be appended to `scripts.test` in `web/package.json` and `server/package.json` (no globbing). Web tests import source with an explicit `.ts` extension (works via `allowImportingTsExtensions` + `--experimental-strip-types`).
+- **Test framework**: `node:test` + `node:assert/strict`; no mocking library — hand-rolled `deferred()` promise helpers and `setTimeout(resolve, 0)` flushes.
+- **Platform split**: `isTauriDesktop()` / `isDesktopProduction()` (`web/src/lib/utils.ts`); desktop changes must not break web; web presets clamped by `clampWebPreset`.
+- **Design tokens / UI**: MD3 color roles read from `--c-*` CSS variables (`web/src/index.css`, mirroring `tailwind.config.js`) for live theme switching; fonts Plus Jakarta Sans (headlines) / Geist (body) / JetBrains Mono (code); `components/ui/Button.tsx` exposes `ButtonVariant = 'primary'|'secondary'|'ghost'|'danger'` and `ButtonSize = 'sm'|'md'|'lg'` via a `buttonClasses()` helper.
+- **Diagnostics rules** (`docs/diagnostics.md`, `docs/audio.md`): a missing value stays **empty** — `null` in JSON means "the browser didn't expose it" and shows as **n/d**; never fill a missing metric from another metric (requested FPS ≠ measured; 1080p label ≠ track size ≠ encoder size ≠ received size). Zero is a real measurement and stays zero. Valid interval 200 ms–5 s; counter reset → `countersReset` (interval discarded, not a spike).
+- **Audio rules** (`docs/audio.md`): `maxaveragebitrate=192000`/`usedtx=0` are receive preferences, not sent-bitrate config; `windowAudio` never omitted when audio present; the processing trio (`echoCancellation/noiseSuppression/autoGainControl: false`) is applied on the returned track, never inside `getDisplayMedia`; `track.label` never used for policy; `NotAllowedError` (cancel) never retried.
+- **Animation** (`docs/animacoes.md`): strictly `motion/react` (the `motion` package, ^15) — never mix with `framer-motion` or manual CSS `@keyframes`. Never animate `width/height: "auto"` (use ResizeObserver px measurement or `layout`). Never rewrite existing variants/springs/delays unless asked — point diffs only. `initial={false}` on state-controlled inner elements. Pet-opened screens use `PetWindowTransition` as the only animation layer.
+- **Pop-out windows** (`docs/janelas-desktop.md`): a pop-out reuses the **exact same React component** with a boolean mode prop (`fillWindow?`/`standalone?`) — drop card/modal styles (`rounded-xl`, `border`, `shadow-modal`, `bg-black/85`, `backdrop-blur-*`), root becomes `h-full w-full` + `bg-background`. All pop-outs use `decorations: false` and `<AppTitlebar>`/`<AppWindowControls>` from `web/src/components/ui/AppWindowControls.tsx` (`data-tauri-drag-region`, `startDragging()`, `[data-no-drag]`). Capabilities need `core:window:allow-start-dragging/close/minimize/maximize/toggle-maximize/is-maximized` + `os:allow-platform`.
+- **Pet actions** (`telinha-pet-action`): `watch`, `party`, `join-party`, `live-preview` open **directly in the final screen**, never in an intermediate lobby/list.
+- **State management**: no Redux/Zustand — pure React state (`useState`/`useRef` in `App.tsx` and components) + the signaling messages (`ClientMessage`/`ServerMessage` unions in `lib/types.ts`) as the event bus + `emitTo`/`listen` for the pet-window bridge. `main` window is the source of truth for desktop windows; `sessionStorage` for room session (`telinha-room-session`, 12 h TTL) + chat identity (`telinha-client-id`); `localStorage` for `audioMode`, addon config, desktop prefs.
+- **Naming**: components PascalCase `.tsx`, one per file; lib modules camelCase `.ts`; types PascalCase in `lib/types.ts`; server modules kebab/camel `.mjs`; tests `*.test.*`.
+- **Dependency injection**: Tauri uses `tauri::State<'_, T>` for managed state (`RouterState`, `PacketHub`, `PendingJoin`, `PartyGateway`); the server uses module-level `Map`/`Set` for rooms/peers/invites and a `createDiscordStore(databaseUrl)` factory.
+- **Error handling**: Rust commands return `Result<T, String>` (`eprintln!` for setup errors); the server uses `.catch(() => null)` for optional operations and JSON `{ error: string }` responses; TS uses try/catch in async functions.
+- **Bots/scripts**: ESM `.mjs` with header comment blocks documenting usage; env-var-driven config in CI (room codes never on the CLI in Actions, masked via `::add-mask::`); `FORBIDDEN` sets reject password flags; `shuttingDown` flag tolerates deliberate child kills.
 
-4. **Handshake de Inicialização (`ready`):**
-   - Toda janela solta, ao montar (`useEffect`), DEVE emitir um evento de pronto (ex: `telinha-pet-tool-ready`) para a janela `main`, e a `main` DEVE responder imediatamente com o snapshot completo do estado atual — nunca deixando uma janela recém-aberta esperando a próxima mudança para exibir dados.
+## Important Files
 
+- **Entry points**: `server/index.mjs` (signaling, :4000, `/health`) · `web/src/main.tsx` + `App.tsx` · `src-tauri/src/main.rs` + `lib.rs` · `web/src/pet-tool-main.tsx` / `pet-tool-chat.tsx` (+ `pet-tool-*.html` entries).
+- **Config**: `package.json` (root, v0.1.27) · `web/package.json` · `server/package.json` (v0.1.7) · `web/vite.config.ts` · `web/tailwind.config.js` · `web/tsconfig.json` · `src-tauri/tauri.conf.json` (v0.1.27) · `src-tauri/Cargo.toml` · `src-tauri/capabilities/default.json` · `render.yaml` · `web/vercel.json` · `web/.env.example`.
+- **Key modules**: `web/src/lib/types.ts` (`ClientMessage`/`ServerMessage` unions, `PeerInfo`, `ChatMessage`) · `webrtc.ts` · `signaling.ts` · `roomComms.ts` · `diagnostics/` · `party/partyClock.ts` · `server/relay-protocol.mjs` · `src-tauri/src/native_stream/webrtc.rs` (str0m) · `capture.rs` · `party_guard.rs`.
+- **Workflows**: `ci.yml` (web tests+build on ubuntu Node 22; rust `cargo test` on windows) · `release-desktop.yml` (tag `v*` → exe) · `relay-validation.yml`, `stress-desktop.yml`, `viewer-bot.yml` (manual E2E/stress) · `release-note-discord.yml`.
 
-5. **Telas da janela principal abertas pelo Pet (Sem Flickada e Transição Única):**
-   - Toda tela controlada pelo Pet na janela `main` (`SettingsModal`, `DesktopSourcePicker`, `StreamSettings`, `WatchPartyStage`/palco, modais de entrada/participantes) DEVE usar `<PetWindowTransition>` (`web/src/components/ui/PetWindowTransition.tsx`) como única camada de animação de entrada e saída (`screenKey={`${petLockedAction}-${petTransitionSeq}`}` para forçar remontagem animada mesmo quando o `Room` já estiver montado por baixo).
-   - **Proibido duplicar animações internas:** quando `externalTransition={true}` for passado a um modal (`SettingsModal`, `DesktopSourcePicker`, `StreamSettings`), desative `initial`/`animate`/`exit` e `backdrop-blur`/`bg-black/60` internos do modal, deixando 100% da animação por conta do `<PetWindowTransition>`.
-   - **Ordem sem flickada ao abrir:** primeiro aplique `await invoke('set_main_window_mode', { compact })` (compacto `820×620` para modais; expandido `1280×800` para Watch Party e Assistir Live), aguarde um `requestAnimationFrame` para a janela assumir o tamanho/posição final, chame `await invoke('show_main_window')` e só então inicie a entrada do `<PetWindowTransition>`.
-   - **Fechamento limpo:** ao clicar em fechar/`Esc`/`Cancelar`, chame **apenas** `clearPetLockedAction(true)` — **nunca** desmonte o modal (`setShowProfileSettings(false)`, `setShowDesktopPicker(false)`, etc.) antes da saída terminar; deixe `finishPetWindowClose` ocultar a janela (`hide_main_window`) e limpar os estados somente no `onExitComplete` do `<PetWindowTransition>`.
-   - A janela `main` em `src-tauri/tauri.conf.json` deve manter `"backgroundColor": "#0f0f12"` para evitar flash branco do WebView2.
+## Runtime/Tooling Preferences
 
+- **Node 22** (CI pins `node-version: 22`; web tests need ≥ 22.6 for `--experimental-strip-types`). README says 18+; release workflow uses Node 20. No `engines` field, no `.nvmrc`.
+- **npm only** — lockfiles in root, `web/`, `server/`, `scripts/viewer-bot/`. CI uses `npm ci` / `npm ci --prefix web`. No yarn/bun/pnpm.
+- **Rust**: stable via rustup, edition 2021, `rust-version = "1.77"`; MSVC Build Tools (C++ desktop workload) + WebView2 on Windows. Vendored patched crate via `[patch.crates-io] windows-capture`.
+- **Key versions**: TypeScript ^5.6.3 · Vite ^6.0.0 · React 18.3.1 · Tailwind CSS ^3.4.15 (v3, not v4) · motion ^15.0.1 · video.js ^8.24.2 · lucide-react ^1.86.0 · tauri-controls ^0.4.0 · `ws` ^8.18.0 · `pg` ^8.16.3 · playwright ^1.49.1 · Tauri v2 (CLI ^2.12.6, api ^2.12.5).
+- **Version sync rule**: `src-tauri/Cargo.toml` + `src-tauri/tauri.conf.json` + root `package.json` all carry the same version (0.1.27); the release workflow validates the tag against Cargo.toml + tauri.conf.json. `server/package.json` (0.1.7) is an independent floor (`MIN_CLIENT_VERSION` default); `web/package.json` (1.0.0) is independent.
+- **Env vars — web** (`web/.env.example`, all optional): `VITE_SIGNAL_HOST` (host only, no scheme/port; set on Vercel to the Render host; fallback `${hostname}:4000`) · `VITE_SIGNALING_URL` (full ws URL, packaged desktop in production; fallback `wss://telinha-do-botecao.onrender.com`) · `VITE_GIPHY_API_KEY` (baked at build) · `VITE_TURN_*` (read in `web/src/lib/icePolicy.ts`).
+- **Env vars — server** (`server/.env`, custom parser fills only *unset* vars so the Render panel wins): `DISCORD_CLIENT_ID/SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_REDIRECT_URI`, `DISCORD_TOKEN_ENCRYPTION_KEY`, `DATABASE_URL` (pg, gates the Discord store), `PUBLIC_WEB_URL`, `PUBLIC_APP_REDIRECT_URL`. Runtime: `PORT` (default 4000; Render sets 10000), `MIN_CLIENT_VERSION`, `ROOM_EMPTY_GRACE_MS`, `MAX_WEB_VIEWERS_PER_STREAM` (2).
 
-## Abertura Direta de Fluxos pelo Pet (Sem Telas Intermediárias)
+## Testing & QA
 
-Sempre que o usuário acionar um destino específico pelo Pet (`telinha-pet-action`), a interface DEVE abrir diretamente na tela final daquela ação — **nunca em telas intermediárias de lista, destaque ou lobby**:
-
-- **`action: 'watch'` (Assistir live de um participante):** deve abrir o palco da sala (`Room.tsx`) diretamente em `stageView: 'watch'` com o `peerId` selecionado em tela cheia (nunca em `stageView: 'lobby'` / "Lives em destaque na sala").
-- **`action: 'party'` (Iniciar Watch Party):** deve abrir `WatchPartyStage` diretamente em `mode: 'new'` ("Colar link" / "Filmes"), nunca em `mode: 'list'`.
-- **`action: 'join-party'` (Entrar em Watch Party ativo):** deve conectar e abrir diretamente no player da sessão (`partyId`), sem passar pela lista de sessões.
-- **`action: 'live-preview'` (Prévia da própria transmissão):** deve abrir/focar diretamente a janela solta `pet-tool-preview` já conectada à captura ativa.
+- **Frameworks**: `node:test` (web + server) and `cargo test` (Rust). **No vitest/jest, no coverage tooling.**
+- **Web**: `npm test --prefix web` → `node --experimental-strip-types --test` over 90 explicit `.test.ts` files under `web/src/lib/**` (incl. `party/`, `diagnostics/` subdirs); 625 `test()` calls. Lib-level only — no component tests.
+- **Server**: `npm test --prefix server` → `node --test` over 12 explicit `.test.mjs` files; 92 tests. Untested: `index.mjs` and `chat-attachments.mjs`. **Not wired into root `npm test`.**
+- **Rust**: `cargo test --lib --locked` in `src-tauri/` (290 `#[test]` across 34 files + 1 `#[tokio::test]`); the `three_viewers_drain_*` throughput test runs alone with `--test-threads=1`. Requires `web/dist` to exist (`tauri::generate_context!`).
+- **The `@QA` rule**: every frontend change must pass `npm test` **and** `npm run build` inside `web/`. Use `http://localhost:3000/?mock` to visually validate player states without a real transmission.
+- **CI** (`ci.yml`, PRs touching `src-tauri/**`, `web/**`): job `web` (ubuntu, Node 22: `npm ci --prefix web` → `npm test` → `npm run build`) + job `rust` (windows-latest, builds web dist first, then `cargo test`).
+- **Manual QA docs**: `docs/diagnostics.md` § Testes (10-step Chrome/Edge walkthrough) · `docs/audio.md` tests A–E (A–D require human listening) · `docs/media-engine.md` phase-validation checklists · `docs/estresse-desktop.md` (stress workflow).
+- **E2E/bot QA**: `viewer-bot` (headless Playwright viewers, diagnostics export every 5 min) · `relay-bot` (phase 3b, 3 desktop instances) · `stress-desktop` (cloud stress, runners × clients) · chrome probes (str0m late-join paint). All use disposable no-password rooms, masked codes, 7-day artifacts in `reports/`.
+- **Release QA gate** (`docs/missao.md`): validate `npm --prefix web test` + `cargo check --manifest-path src-tauri/Cargo.toml` before tagging. `ROADMAP.md` gate: no phase may be marked `[x]` without real-execution evidence.
+- **Release process**: bump version in 3 files → commit `chore(desktop): release vX.Y.Z` → tag `vX.Y.Z` → `git push origin main --tags` → workflow builds the exe, checks DLLs (`scripts/check-exe-dlls.ps1`), uploads to GitHub Release, posts `docs/release-notes/<version>.md` to Discord.
