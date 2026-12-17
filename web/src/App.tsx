@@ -4585,11 +4585,6 @@ export default function App() {
     mainWindowChromeRef.current?.request(nativeMainChrome);
   }, [nativeMainChrome]);
 
-  useLayoutEffect(() => {
-    if (!isTauriDesktop() || petLockedAction) return;
-    void invoke('set_main_window_mode', { compact: showSettings || showDesktopPicker || showProfileSettings }).catch(() => {});
-  }, [petLockedAction, showSettings, showDesktopPicker, showProfileSettings]);
-
   return (
     <>
       <PetWindowTransition
