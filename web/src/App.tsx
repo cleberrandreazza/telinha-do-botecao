@@ -4875,7 +4875,6 @@ export default function App() {
             setShowProfileSettings(false);
             setSettingsInitialTab('profile');
             setSettingsInitialAnchor(null);
-            if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
           }}
           onSave={handleProfileSettingsSave}
           showDiscordHide={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
@@ -4910,7 +4909,6 @@ export default function App() {
             }
             setShowDesktopPicker(false);
             petCaptureActionRef.current = false;
-            if (isTauriDesktop()) void invoke('hide_main_window').catch(() => {});
           }}
         />
       )}
