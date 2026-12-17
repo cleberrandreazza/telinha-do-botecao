@@ -493,9 +493,6 @@ export default function Room({
   const [appAudioMuted, setAppAudioMuted] = useState(false);
   const duckingFactor = roomComms?.attenuationFactor ?? 1;
   const [watchedPeerIds, setWatchedPeerIds] = useState<string[]>([]);
-  /** Live cujo chat está aberto quando há mais de uma no palco. */
-  const [liveChatPeerId, setLiveChatPeerId] = useState<string | null>(null);
-  const [eventChatPick, setEventChatPick] = useState<string | null>(null);
   const [addLiveOpen, setAddLiveOpen] = useState(false);
   /** Voltar da live não cria o mini player. O PiP é que pede a miniatura. */
   const [hideLiveMini, setHideLiveMini] = useState(false);
@@ -1063,7 +1060,6 @@ export default function Room({
 
   /** Fecha a conversa da live: a coluna some e a seleção do fio também. O assento de voz fica. */
   const leaveLiveChat = useCallback(() => {
-    setLiveChatPeerId(null);
   }, []);
 
   const handleStopWatchingPeer = useCallback(
