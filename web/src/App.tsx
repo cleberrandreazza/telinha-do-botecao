@@ -154,6 +154,14 @@ async function revealMainAfterPaint(compact: boolean, mode?: string) {
   await invoke('show_main_window');
 }
 
+/** Revela a janela principal preservando integralmente sua geometria atual. */
+async function revealMainWithoutResize() {
+  await new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => resolve());
+  });
+  await invoke('show_main_window');
+}
+
 /** Mensagem do aviso global quando uma revelação da `main` falha. */
 function describePetTransitionError(cause: unknown): string {
   if (typeof cause === 'string' && cause.trim()) return cause;
@@ -460,6 +468,11 @@ export default function App() {
     // `petTransitionReady` só sobe após `set_main_window_mode` e
     // `show_main_window` concluírem com sucesso: as rejeições propagam.
     await revealMainAfterPaint(compact, mode);
+    if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
+  };
+  const revealPetMainWithoutResize = async () => {
+    const sequence = petTransitionSeqRef.current;
+    await revealMainWithoutResize();
     if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
   };
   /**
@@ -1353,7 +1366,7 @@ export default function App() {
           if (action === 'share') window.setTimeout(() => {
             setDesktopPickerMode('start');
             setShowDesktopPicker(true);
-            void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
+            void revealPetMainWithoutResize().catch(reportPetTransitionError);
           }, 500);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 500);
         }
@@ -4786,7 +4799,7 @@ export default function App() {
             setSettingsInitialTab(tab ?? 'profile');
             setSettingsInitialAnchor(anchor ?? null);
             setShowProfileSettings(true);
-            if (petLockedAction) void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
+            if (petLockedAction) void revealPetMainWithoutResize().catch(reportPetTransitionError);
           }}
           petLockedAction={petLockedAction}
           petWatchPeerId={petWatchPeerId}
