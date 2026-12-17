@@ -1639,6 +1639,7 @@ export default function Room({
             ) : stageScreen === 'party' && party ? (
               <div className="absolute inset-x-0 top-0 bottom-20 min-h-0 lg:bottom-0">
                 <WatchPartyStage
+                  embeddedInRoom
                   snapshot={{ ...party.snapshot, parties: visibleParties }}
                   actions={party.actions}
                   myPeerId={myPeerId}
