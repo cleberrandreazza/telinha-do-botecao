@@ -703,12 +703,6 @@ export default function Room({
     else if (transition === 'close-pet') onPetLockedActionCloseRef.current?.();
     else if (transition === 'back-to-lives') setStageView((view) => (view === 'watch' ? 'lives' : view));
   }, [watchedPeerIds.length]);
-  useEffect(() => {
-    setLiveChatPeerId((current) => (
-      current && watchedPeerIds.includes(current) ? current : (watchedPeerIds[0] ?? null)
-    ));
-  }, [watchedPeerIds]);
-
   const myStreamAudience = useMemo(
     () => collectStreamViewers(peers, myPeerId, myPeerId, watchedPeerIds),
     [peers, myPeerId, watchedPeerIds],
