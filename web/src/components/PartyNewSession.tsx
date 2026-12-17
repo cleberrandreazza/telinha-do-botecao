@@ -18,6 +18,8 @@ import { isTauriDesktop } from '../lib/utils';
 import { AppTitlebar } from './ui/AppWindowControls';
 
 interface PartyNewSessionProps {
+  /** Reutiliza a barra da Room; não desenha uma segunda barra de janela. */
+  embeddedInRoom?: boolean;
   onBack: () => void;
   onClose?: () => void;
   onPickUrl: (url: string, options?: PartyStartOptions) => void;
@@ -83,7 +85,7 @@ interface CatalogRow {
 }
 
 /** Nova sessão: arquivo, link ou catálogo dos plugins que a pessoa instalou. */
-export default function PartyNewSession({ onBack, onClose, onPickUrl, onPickUrls, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
+export default function PartyNewSession({ embeddedInRoom = false, onBack, onClose, onPickUrl, onPickUrls, onOpenItem, onOpenSettings, error = null, queueMode = false, initialScreen = 'home', suspended = false }: PartyNewSessionProps) {
   const [installed, setInstalled] = useState(() => loadInstalledPlugins());
   const plugins = useMemo(() => installed.map((item) => ({ key: pluginKey(item), plugin: toPlugin(item) })), [installed]);
   const catalogs = useMemo(
@@ -233,8 +235,8 @@ export default function PartyNewSession({ onBack, onClose, onPickUrl, onPickUrls
   const playable = isPlayablePartyLink(trimmedUrl);
   const linkError = trimmedUrl && !playable ? PLAYABLE_LINK_ERROR : null;
   const ready = choice === 'link' && links.length > 0;
-  const hideDesktopHomeHeader = isTauriDesktop() && !queueMode && screen === 'home';
-  const hideDesktopCatalogHeader = isTauriDesktop() && !queueMode && screen === 'catalog';
+  const hideDesktopHomeHeader = isTauriDesktop() && !embeddedInRoom && !queueMode && screen === 'home';
+  const hideDesktopCatalogHeader = isTauriDesktop() && !embeddedInRoom && !queueMode && screen === 'catalog';
 
   function backFromCatalog() {
     setQuery('');
