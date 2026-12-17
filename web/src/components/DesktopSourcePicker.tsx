@@ -88,7 +88,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
   };
 
   return (
-    <div className={`fixed inset-0 z-[70] flex items-center justify-center p-0 ${externalTransition ? '' : 'bg-black/60 backdrop-blur-sm'}`} role="presentation">
+    <div className={`fixed inset-0 z-[70] flex items-center justify-center ${externalTransition ? 'bg-black/45 p-6 backdrop-blur-[2px]' : 'p-0 bg-black/60 backdrop-blur-sm'}`} role="presentation">
       <m.div
         initial={externalTransition || skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 }}
         animate={externalTransition ? { opacity: 1, scale: 1, y: 0 } : closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
@@ -98,7 +98,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
         role="dialog"
         aria-modal="true"
         aria-labelledby="desktop-source-title"
-        className="flex h-full w-full max-h-screen flex-col overflow-hidden bg-background"
+        className={`flex flex-col overflow-hidden bg-background ${externalTransition ? 'h-[min(620px,calc(100vh-3rem))] w-[min(820px,calc(100vw-3rem))] max-h-[calc(100vh-3rem)] rounded-xl border border-overlay/15 shadow-2xl' : 'h-full w-full max-h-screen'}`}
       >
         <AppTitlebar onClose={requestClose} tone="overlay" className="border-b border-overlay/10 px-4 py-3">
           <div>
