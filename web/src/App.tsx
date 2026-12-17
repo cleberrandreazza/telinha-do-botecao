@@ -4515,9 +4515,9 @@ export default function App() {
   }, []);
 
   // ── Render ──
-  const petRoomVisible = screen === 'room' && !(
-    isTauriDesktop() && ['share', 'switch-capture', 'settings', 'live-settings', 'show-participants'].includes(petLockedAction ?? '')
-  );
+  // A Room é a superfície principal e permanece visível durante ações do PET.
+  // Os seletores e painéis são overlays; não substituem nem desmontam a sala.
+  const petRoomVisible = screen === 'room';
   // Mesma regra da transição persistente: a Room só é interativa quando está
   // aberta e já revelada. Escondida, ela continua montada mas sem foco/teclado.
   const petRoomContent = petContentState(
