@@ -532,7 +532,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
         {queueBrowseOpen && (
           <m.div
             key="queue-browse"
-            className="absolute inset-0 z-40 flex items-stretch justify-center bg-black/70 p-4 md:p-8"
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4 md:p-8"
             variants={modalBackdrop}
             initial="closed"
             animate="open"
@@ -551,7 +551,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
               variants={modalPanel}
               transition={MODAL_TRANSITION}
               onClick={(event) => event.stopPropagation()}
-              className="relative h-full w-full max-w-6xl overflow-hidden rounded-3xl border border-line bg-background shadow-modal"
+              className="relative h-[min(90vh,52rem)] max-h-full w-full max-w-6xl overflow-hidden rounded-3xl border border-line bg-background shadow-modal"
             >
               <DetailPush
                 open={view.name === 'detail'}
