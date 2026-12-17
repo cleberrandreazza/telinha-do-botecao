@@ -4,6 +4,8 @@ import { isTauriDesktop } from '../lib/utils';
 import { AppTitlebar } from './ui/AppWindowControls';
 
 interface PartyHeaderProps {
+  /** Renderiza dentro da Room, que já fornece a barra da janela. */
+  embeddedInRoom?: boolean;
   /** Onde o voltar leva, para o leitor de tela e a dica. */
   backTo: string;
   onBack: () => void;
@@ -20,7 +22,7 @@ interface PartyHeaderProps {
  * Fica grudado no topo do scroll. O pai usa px-6 (md:px-10); a margem negativa puxa a faixa
  * até a borda para o conteúdo não passar pelos lados.
  */
-export default function PartyHeader({ backTo, onBack, trail = [], title, children, onClose, showControls = true }: PartyHeaderProps) {
+export default function PartyHeader({ embeddedInRoom = false, backTo, onBack, trail = [], title, children, onClose, showControls = true }: PartyHeaderProps) {
   const className = 'sticky top-0 z-20 -mx-6 flex min-h-11 shrink-0 items-center gap-3 bg-background/95 px-6 pt-8 pb-[20px] backdrop-blur md:-mx-10 md:px-10';
   const content = (
     <>
@@ -36,6 +38,6 @@ export default function PartyHeader({ backTo, onBack, trail = [], title, childre
       {children && <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>}
     </>
   );
-  if (isTauriDesktop()) return <AppTitlebar onClose={onClose} showControls={showControls} className={className}>{content}</AppTitlebar>;
+  if (isTauriDesktop() && !embeddedInRoom) return <AppTitlebar onClose={onClose} showControls={showControls} className={className}>{content}</AppTitlebar>;
   return <header className={className}>{content}</header>;
 }
