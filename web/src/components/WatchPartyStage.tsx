@@ -307,7 +307,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
       className="relative h-full w-full overflow-hidden"
     >
       {child}
-      {showWindowControls && (isTauriDesktop() || Boolean(onCloseFlow)) && (
+      {showWindowControls && !embeddedInRoom && (isTauriDesktop() || Boolean(onCloseFlow)) && (
         <AppTitlebar onClose={closeFlow} tone="overlay" className="absolute inset-x-0 top-0 z-[100] h-8" />
       )}
     </ScreenTransition>
@@ -367,7 +367,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
         adminPeers.push({ id: admin.peerId, nickname: 'Fora da sala' });
       }
     }
-    const inviteButton = isTauriDesktop() ? (
+    const inviteButton = isTauriDesktop() && !embeddedInRoom ? (
       <AppWindowControls tone="overlay" onClose={closeFlow} />
     ) : (
       <>
@@ -386,7 +386,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
             Convidar
           </Button>
         )}
-        {Boolean(onCloseFlow) && (
+        {Boolean(onCloseFlow) && !embeddedInRoom && (
           <AppWindowControls tone="overlay" onClose={closeFlow} />
         )}
       </>
