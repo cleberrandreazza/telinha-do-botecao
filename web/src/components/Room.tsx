@@ -209,44 +209,6 @@ function StageLivesDialog({
   );
 }
 
-/** Canal de voz em que a live conversa. Ausente e Ausente não têm chat. */
-function openVoiceChatChannel(
-  peer: PeerInfo | null | undefined,
-  channels: readonly VoiceChannelInfo[],
-): VoiceChannelInfo | null {
-  const id = peer?.voiceChannelId ?? null;
-  if (!id) return null;
-  const channel = channels.find((item) => item.id === id);
-  if (!channel || channel.kind === 'away') return null;
-  return channel;
-}
-
-/** Lives abertas no palco. Cada opção é o apelido; o fio da conversa é o canal de voz dessa live. */
-function LiveChatPicker({
-  options,
-  value,
-  onChange,
-}: {
-  options: { id: string; label: string }[];
-  value: string;
-  onChange: (id: string) => void;
-}) {
-  if (options.length < 2) return null;
-  return (
-    <div className="mb-2 flex flex-col gap-2">
-      <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Canal</span>
-      <Select
-        size="sm"
-        placement="top"
-        ariaLabel="Canal"
-        value={value}
-        options={options.map((option) => ({ value: option.id, label: option.label }))}
-        onChange={onChange}
-      />
-    </div>
-  );
-}
-
 interface RoomProps {
   /** Room escondida pela transição do PET: sem foco e sem ações de teclado próprias. */
   hidden?: boolean;
@@ -1200,7 +1162,6 @@ export default function Room({
     setAddLiveOpen(false);
     setHideLiveMini(true);
     if (watchedPeerIds.length > 0) stopWatchingAll();
-    else setLiveChatPeerId(null);
     setStageView('home');
   }, [stopWatchingAll, watchedPeerIds.length]);
 
