@@ -21,6 +21,8 @@ import IconButton from './ui/IconButton';
 import { AppTitlebar } from './ui/AppWindowControls';
 
 interface PartyMovieDetailProps {
+  /** Reutiliza a barra da Room em vez de desenhar outra barra de janela. */
+  embeddedInRoom?: boolean;
   plugin: PartyPlugin;
   item: PluginItem;
   onBack: () => void;
@@ -42,7 +44,7 @@ function playbackTarget(item: PluginItem, kind: TitleShape['kind'], episode: Ser
 }
 
 /** Detalhe do título. A lista de torrents só abre no play. */
-export default function PartyMovieDetail({ plugin, item, onBack, onClose, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
+export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item, onBack, onClose, onWatch, queueMode = false, onQueue }: PartyMovieDetailProps) {
   const [sources, setSources] = useState<DiscoveredPlaybackSource[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(-1);
@@ -293,7 +295,7 @@ export default function PartyMovieDetail({ plugin, item, onBack, onClose, onWatc
 
   return (
     <div className="absolute inset-0 overflow-hidden bg-background">
-      {onClose && !sourcesOpen && (
+      {onClose && !embeddedInRoom && !sourcesOpen && (
         <AppTitlebar onClose={onClose} tone="overlay" className="absolute inset-x-0 top-0 z-40 h-8" />
       )}
       {hero && (
