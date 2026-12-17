@@ -3904,7 +3904,7 @@ export default function App() {
         } else {
           setShowSettings(true);
         }
-        void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
+        void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'manual') {
