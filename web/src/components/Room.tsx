@@ -322,6 +322,7 @@ interface RoomProps {
   petWatchPeerId?: string | null;
   petWatchSeq?: number;
   petPartyNavigation?: PetPartyNavigation | null;
+  petChatNavigation?: { sequence: number } | null;
   onPetLockedActionClose?: () => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
@@ -404,6 +405,7 @@ export default function Room({
   petWatchPeerId = null,
   petWatchSeq = 0,
   petPartyNavigation = null,
+  petChatNavigation = null,
   onPetLockedActionClose,
   onVoiceSettingsChanged,
   captureLabel = null,
@@ -471,6 +473,18 @@ export default function Room({
   const [chatCollapsed, setChatCollapsed] = useState(() => loadRoomPanels().chatCollapsed);
   const [theaterMode, setTheaterMode] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  /** Chat da sala solicitado pelo PET, ainda dentro da composição principal. */
+  const [petRoomChatOpen, setPetRoomChatOpen] = useState(false);
+  const petChatNavConsumedRef = useRef(0);
+  useEffect(() => {
+    if (!petChatNavigation || petChatNavigation.sequence <= petChatNavConsumedRef.current) return;
+    petChatNavConsumedRef.current = petChatNavigation.sequence;
+    setPetRoomChatOpen(true);
+    setChatDismissed(false);
+    setChatCollapsed(false);
+    setChatOpen(true);
+    setTheaterMode(false);
+  }, [petChatNavigation]);
   /** Coluna fechada de vez ao sair da live ou do evento. Recolher continua sendo só a faixa estreita. */
   const [chatDismissed, setChatDismissed] = useState(false);
   /** Player do evento na tela. A lista e Nova sessão avisam falso. */
@@ -1475,7 +1489,7 @@ export default function Room({
   // Nova sessão, o canal de voz sozinho e o mini player não abrem coluna.
   const liveDetailChat = liveFull;
   const eventDetailChat = stageScreen === 'party' && eventPlayerOpen;
-  const showChatColumn = liveDetailChat || eventDetailChat;
+  const showChatColumn = liveDetailChat || eventDetailChat || petRoomChatOpen;
   // Teatro recolhe o chat no palco da live também, no mesmo critério da sidebar.
   const chatColumnCollapsed = chatRailCollapsed;
   const selectedLiveId = liveChatPeerId && watchedPeerIds.includes(liveChatPeerId)
@@ -1915,7 +1929,7 @@ export default function Room({
             onDownloadFile={onDownloadChatFile}
             onRetry={onRetryChat}
             open
-            onClose={() => setChatDismissed(true)}
+            onClose={() => { setChatDismissed(true); setPetRoomChatOpen(false); }}
             roomCode={code}
             hideRoomCode={hideRoomCode}
             onLeaveRoom={onLeaveRoom}
@@ -1952,7 +1966,7 @@ export default function Room({
               onDownloadFile={onDownloadChatFile}
               onRetry={onRetryChat}
               open={chatOpen}
-              onClose={() => setChatOpen(false)}
+              onClose={() => { setChatOpen(false); setPetRoomChatOpen(false); }}
               roomCode={code}
               hideRoomCode={hideRoomCode}
               onLeaveRoom={onLeaveRoom}
