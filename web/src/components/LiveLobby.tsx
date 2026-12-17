@@ -51,7 +51,7 @@ export default function LiveLobby({ lives, onWatch, onBack, watchingIds = [] }: 
   const { featured, rest } = splitLiveLobby(lives);
   return (
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 md:px-10">
-      <PartyHeader backTo="Home" onBack={onBack} trail={['Home']} title="Lives" />
+      <PartyHeader embeddedInRoom backTo="Home" onBack={onBack} trail={['Home']} title="Lives" />
 
       {featured && (
         <section className="relative mt-5 flex aspect-video max-h-[62vh] w-full flex-col justify-end overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/60 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
