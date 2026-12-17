@@ -219,3 +219,14 @@ export interface StreamPreviewSnapshot {
   height: number;
   fps?: number | null;
 }
+
+// ── PET ────────────────────────────────────────────────
+/**
+ * Comando de navegação explícita à Party, emitido pelo App para a Room depois
+ * que a janela principal é revelada. `sequence` identifica a entrega: a Room
+ * consome cada sequência uma única vez.
+ */
+export interface PetPartyNavigation {
+  sequence: number;
+  destination: 'party';
+}

@@ -31,6 +31,7 @@ import type {
   ClientMessage,
   GridMode,
   PeerInfo,
+  PetPartyNavigation,
   StreamInfo,
   StreamPreviewSnapshot,
   ServerMessage,
@@ -385,6 +386,9 @@ export default function App() {
   })());
   const petWatchSeqRef = useRef(0);
   const [petWatchSeq, setPetWatchSeq] = useState(0);
+  /** Última sequência de navegação à Party emitida para a Room. */
+  const petPartyNavSeqRef = useRef(0);
+  const [petPartyNav, setPetPartyNav] = useState<PetPartyNavigation | null>(null);
   /**
    * Estado confirmado da sala que libera a janela nativa do PET. Só grava no
    * Rust em entrada/saída confirmadas, nunca a cada atualização de peers,
@@ -455,10 +459,21 @@ export default function App() {
     await revealMainAfterPaint(compact, mode);
     if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
   };
+  /**
+   * Emite um comando de navegação explícita à Party para a Room. A sequência
+   * identifica a entrega: a Room consome cada sequência uma única vez.
+   */
+  const issuePetPartyNavigation = () => {
+    petPartyNavSeqRef.current += 1;
+    setPetPartyNav({ sequence: petPartyNavSeqRef.current, destination: 'party' });
+  };
   const openPetPartyFromPet = () => {
     const sequence = petTransitionSeqRef.current;
     openPetParty(() => {
-      if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
+      if (sequence === petTransitionSeqRef.current) {
+        setPetTransitionReady(true);
+        issuePetPartyNavigation();
+      }
     }).catch(reportPetTransitionError);
   };
   const markPetLockedAction = (action: PetLockedAction) => {
@@ -515,6 +530,7 @@ export default function App() {
     setPetWindowClosing(false);
     setPetLockedAction(null);
     setPetWatchPeerId(null);
+    setPetPartyNav(null);
     pendingPetActionRef.current = null;
     pendingPetPartyIdRef.current = null;
     pendingPetWatchPeerRef.current = null;
@@ -4768,6 +4784,7 @@ export default function App() {
           petLockedAction={petLockedAction}
           petWatchPeerId={petWatchPeerId}
           petWatchSeq={petWatchSeq}
+          petPartyNavigation={petPartyNav}
           onPetLockedActionClose={() => clearPetLockedAction(true)}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
           latencyMs={signalLatency}

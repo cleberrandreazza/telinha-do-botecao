@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
-import type { ChatMessage, ChatOutgoing, PeerInfo, StreamInfo, VoiceChannelInfo } from '../lib/types';
+import type { ChatMessage, ChatOutgoing, PeerInfo, PetPartyNavigation, StreamInfo, VoiceChannelInfo } from '../lib/types';
 import { detectScreenShareSupport, readScreenShareEnvironment } from '../lib/screenShare';
 import { DEFAULT_LIVE_STREAM_GAIN, clampStreamGain } from '../lib/streamVolumeGraph';
 import StreamViewer from './StreamViewer';
@@ -321,6 +321,7 @@ interface RoomProps {
   petLockedAction?: string | null;
   petWatchPeerId?: string | null;
   petWatchSeq?: number;
+  petPartyNavigation?: PetPartyNavigation | null;
   onPetLockedActionClose?: () => void;
   onVoiceSettingsChanged?: () => void;
   captureLabel?: string | null;
@@ -402,6 +403,7 @@ export default function Room({
   petLockedAction = null,
   petWatchPeerId = null,
   petWatchSeq = 0,
+  petPartyNavigation = null,
   onPetLockedActionClose,
   onVoiceSettingsChanged,
   captureLabel = null,
@@ -444,10 +446,17 @@ export default function Room({
     }
   }, []);
   useEffect(() => {
-    if (petLockedAction === 'party') openPartyStage('new');
-    else if (petLockedAction === 'join-party') openPartyStage('session');
+    if (petLockedAction === 'join-party') openPartyStage('session');
     else if (petLockedAction === 'watch') setStageView('watch');
   }, [petLockedAction]);
+  /** A maior sequência de navegação à Party já consumida. */
+  const petPartyNavConsumedRef = useRef(0);
+  useEffect(() => {
+    if (!petPartyNavigation || petPartyNavigation.destination !== 'party') return;
+    if (petPartyNavigation.sequence <= petPartyNavConsumedRef.current) return;
+    petPartyNavConsumedRef.current = petPartyNavigation.sequence;
+    openPartyStage('new');
+  }, [petPartyNavigation]);
 
   const [dismissedInviteKey, setDismissedInviteKey] = useState<string | null>(null);
   const prevWatchedCount = useRef(0);
