@@ -3665,10 +3665,8 @@ export default function App() {
     if (isTauriDesktop()) {
       void emitTo('pet', 'telinha-pet-room-state', { active: false, discordRoom: false, participants: [] }).catch(() => {});
       void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true }).catch(() => {});
-      if (petLockedActionRef.current) {
-        clearPetLockedAction(false);
-        void invoke('hide_main_window').catch(() => {});
-      }
+      // A queda da sinalização pertence ao ciclo de vida da sala, não ao PET.
+      // Mantém a janela principal e a ação visíveis enquanto a Room reconecta.
     }
     const wasSharing = isSharingRef.current;
     if (nativeActiveRef.current) {
