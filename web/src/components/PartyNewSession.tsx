@@ -364,6 +364,7 @@ export default function PartyNewSession({ embeddedInRoom = false, onBack, onClos
         )}
         {!hideDesktopHomeHeader && !hideDesktopCatalogHeader && (
           <PartyHeader
+            embeddedInRoom={embeddedInRoom}
             onClose={onClose}
             showControls={!queueMode}
             backTo={screen === 'category' ? (bothKinds ? 'Filmes e séries' : 'Filmes') : screen === 'catalog' ? 'Nova sessão' : queueMode ? 'Fila' : 'Watch party'}
