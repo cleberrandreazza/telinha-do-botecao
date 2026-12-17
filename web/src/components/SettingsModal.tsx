@@ -463,7 +463,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
 
   return (
     <m.div
-      className={`fixed inset-0 z-50 flex items-center justify-center ${externalTransition ? 'p-0' : desktop ? 'bg-black/60 p-0 backdrop-blur-sm' : 'bg-surface-container-lowest/80 p-4 backdrop-blur-md'}`}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-surface-container-lowest/80 p-4 backdrop-blur-md ${externalTransition ? '' : ''}`}
       variants={externalTransition || desktop ? undefined : modalBackdrop}
       initial={externalTransition || desktop ? false : 'closed'}
       animate={externalTransition ? { opacity: 1, scale: 1, y: 0 } : desktop ? { opacity: 1 } : closing ? 'closed' : 'open'}
@@ -486,7 +486,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
           : closing ? 'closed' : 'open'}
         exit={externalTransition ? undefined : { opacity: 0, scale: 0.96, y: 8 }}
         transition={externalTransition ? { duration: 0 } : desktop ? { type: 'spring', stiffness: 360, damping: 28 } : MODAL_TRANSITION}
-        className={`relative flex flex-col overflow-hidden bg-surface-container-low ${desktop ? 'h-full w-full max-w-none rounded-none border-0 shadow-none' : 'h-[min(90vh,680px)] w-full max-w-3xl rounded-2xl border border-line shadow-modal'}`}
+        className="relative flex h-[min(90vh,680px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface-container-low shadow-modal"
       >
         <AppTitlebar onClose={requestClose} className="shrink-0 gap-3 px-6 h-panel-head">
           <div className="flex items-center gap-2 text-on-surface shrink-0">
