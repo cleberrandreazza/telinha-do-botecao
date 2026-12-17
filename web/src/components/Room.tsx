@@ -1475,7 +1475,7 @@ export default function Room({
   // Nova sessão, o canal de voz sozinho e o mini player não abrem coluna.
   const liveDetailChat = liveFull;
   const eventDetailChat = stageScreen === 'party' && eventPlayerOpen;
-  const showChatColumn = true;
+  const showChatColumn = liveDetailChat || eventDetailChat;
   // Teatro recolhe o chat no palco da live também, no mesmo critério da sidebar.
   const chatColumnCollapsed = chatRailCollapsed;
   const selectedLiveId = liveChatPeerId && watchedPeerIds.includes(liveChatPeerId)
@@ -1548,58 +1548,6 @@ export default function Room({
   useEffect(() => {
     onChatOpenChange?.(chatVisible);
   }, [chatVisible, onChatOpenChange]);
-
-  if (isTauriDesktop() && stageView === 'watch' && watchedPeerIds.length > 0) {
-    return <div className="flex h-full w-full flex-col overflow-hidden bg-black">
-      {/* Tela cheia esconde a barra; os modais da Room (z-50) cobrem a barra normal. */}
-      {!isRoomFullscreen && <AppTitlebar tone="overlay" showControls={!nativeTitlebar} className="z-20 h-10 shrink-0 px-4">
-        <div className="pointer-events-none min-w-0 truncate text-sm font-medium text-white/85">Sala {code} · AO VIVO</div>
-        {addableLives.length > 0 && <button type="button" aria-label="Adicionar live ao palco" onClick={() => setAddLiveOpen(true)} className="group grid h-8 w-8 shrink-0 place-items-center rounded-full bg-black/60 text-white hover:bg-white/15">
-          <Icon name="add" size={18} />
-          <span role="tooltip" className="pointer-events-none absolute right-full mr-2 hidden whitespace-nowrap rounded bg-zinc-900 px-2 py-1 text-xs group-hover:block">Adicionar live</span>
-        </button>}
-      </AppTitlebar>}
-      <div className={`${stageSlotsLayoutClass(stageSlotCount, false, true)} flex-1`}>
-        {watchedPeerIds.map((peerId) => {
-          void receiverStreamEpoch[peerId];
-          const active = remoteStreams.find((stream) => stream.peerId === peerId);
-          const peer = peers.find((item) => item.id === peerId);
-          const stream = getReceiverStream?.(peerId) ?? active?.stream ?? null;
-          return <div key={peerId} className="relative h-full min-h-0 w-full overflow-hidden bg-black">
-            {!stream && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black text-white/70">Conectando à live de {active?.nickname ?? peer?.nickname ?? 'Transmissão'}…</div>}
-            <StreamViewer stream={stream ?? placeholderReceiverStreamForMount()} stagePeerId={peerId} nickname={active?.nickname ?? peer?.nickname ?? 'Transmissão'} audienceViewers={collectStreamViewers(peers, peerId, myPeerId, watchedPeerIds)} onClose={() => { const closingLast = watchedPeerIds.length <= 1; handleStopWatchingPeer(peerId); if (closingLast && !petLockedAction) void invoke('hide_main_window').catch(() => {}); }} mouseInactive={mouseInactive} volume={(volumeByPeer[peerId] ?? DEFAULT_LIVE_STREAM_GAIN) * duckingFactor} onVolumeChange={(level) => setPeerVolume(peerId, level)} forceMuted={appAudioMuted} onToggleTheater={toggleTheater} theater={theaterMode} onReconnect={onReconnectStream ? () => onReconnectStream(peerId) : undefined} subscribeStats={subscribeStats ? (cb) => subscribeStats(peerId, cb) : undefined} pushPlayback={pushPlayback ? (sample) => pushPlayback(peerId, sample) : undefined} pushAudioPlayback={pushAudioPlayback ? (report) => pushAudioPlayback(peerId, report) : undefined} onExportDiagnostics={exportDiagnostics ? () => exportDiagnostics(peerId) : undefined} />
-          </div>;
-        })}
-      </div>
-      {addLiveOpen && <StageLivesDialog stage={stageLives} available={addableLives} onAdd={handleWatch} onRemove={handleStopWatchingPeer} onMove={moveWatchedPeer} onClose={() => setAddLiveOpen(false)} hidden={hidden} />}
-    </div>;
-  }
-
-  if (isTauriDesktop() && stageView === 'party' && party) {
-    return <div className="h-screen w-screen overflow-hidden bg-black">
-      <WatchPartyStage
-        snapshot={{ ...party.snapshot, parties: visibleParties }}
-        actions={party.actions}
-        myPeerId={myPeerId}
-        forceMuted={appAudioMuted}
-        hidden={hidden}
-        onBack={() => {
-          if (petLockedAction) onPetLockedActionClose?.();
-          setStageView('home');
-        }}
-        onCloseFlow={() => {
-          if (petLockedAction) onPetLockedActionClose?.();
-          else void invoke('hide_main_window').catch(() => {});
-          setStageView('home');
-        }}
-        onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
-        roomPeers={peers}
-        voiceChannels={[]}
-        entry={partyEntry}
-        onPlayerOpenChange={handlePlayerOpenChange}
-      />
-    </div>;
-  }
 
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
