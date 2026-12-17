@@ -470,7 +470,7 @@ export default function Room({
   const [isRoomFullscreen, setIsRoomFullscreen] = useState(false);
   // Lista e chat lembram o último estado (nesta máquina) e voltam assim na próxima sala.
   const [leftCollapsed, setLeftCollapsed] = useState(() => loadRoomPanels().leftCollapsed);
-  const [chatCollapsed, setChatCollapsed] = useState(() => loadRoomPanels().chatCollapsed);
+  const [chatCollapsed, setChatCollapsed] = useState(true);
   const [theaterMode, setTheaterMode] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   /** Chat da sala solicitado pelo PET, ainda dentro da composição principal. */
@@ -1485,69 +1485,15 @@ export default function Room({
     const session = partyOf(peerId);
     if (session) onKickFromParty?.(session.partyId, peerId, minutes);
   };
-  // Chat só no palco cheio da live e no player do evento. Home, listas,
-  // Nova sessão, o canal de voz sozinho e o mini player não abrem coluna.
-  const liveDetailChat = liveFull;
-  const eventDetailChat = stageScreen === 'party' && eventPlayerOpen;
-  const showChatColumn = liveDetailChat || eventDetailChat || petRoomChatOpen;
-  // Teatro recolhe o chat no palco da live também, no mesmo critério da sidebar.
+  // O chat é sempre da sala. Lives, Watch Party e canais de voz não criam conversas próprias.
+  const showChatColumn = true;
   const chatColumnCollapsed = chatRailCollapsed;
-  const selectedLiveId = liveChatPeerId && watchedPeerIds.includes(liveChatPeerId)
-    ? liveChatPeerId
-    : (watchedPeerIds[0] ?? null);
-  const selectedLivePeer = peers.find((peer) => peer.id === selectedLiveId) ?? null;
-  const seatChannel = myVoiceChannel && myVoiceChannel.kind !== 'away' ? myVoiceChannel : null;
-  const seatChannelId = seatChannel?.id ?? null;
-  const streamerChannel = liveDetailChat ? openVoiceChatChannel(selectedLivePeer, voiceChannels) : null;
-  // Sem canal de voz, a live ainda conversa: o fio é dela, não o assento de quem assiste.
-  const liveThreadId = liveDetailChat && selectedLiveId && !streamerChannel ? `live:${selectedLiveId}` : null;
-  const liveChatChannelId = streamerChannel?.id ?? liveThreadId;
-  const eventParty = eventDetailChat && party?.snapshot.joined ? party.snapshot.party ?? null : null;
-  const eventVoice = eventParty?.channelId
-    ? voiceChannels.find((channel) => channel.id === eventParty.channelId && channel.kind !== 'away') ?? null
-    : null;
-  const eventChatChannelId = eventParty ? (eventVoice?.id ?? `party:${eventParty.partyId}`) : null;
-  // No evento, o seletor é o chat do próprio evento e o canal de voz em que a pessoa está.
-  // Outros eventos e canais em que ela não está não entram.
-  const eventSeatOption = seatChannel && seatChannel.kind === 'voice' && seatChannel.id !== eventChatChannelId
-    ? [{ id: seatChannel.id, label: channelTitle(seatChannel) }]
-    : [];
-  const eventChatOptions = eventParty && eventChatChannelId
-    ? [
-      { id: eventChatChannelId, label: partyEventTitle(eventParty) },
-      ...eventSeatOption,
-    ]
-    : [];
-  const selectedEventChatId = eventChatPick && eventChatOptions.some((option) => option.id === eventChatPick)
-    ? eventChatPick
-    : eventChatChannelId;
-  const detailChannelId = liveDetailChat ? liveChatChannelId : eventDetailChat ? selectedEventChatId : null;
-  const outgoingChatChannel = detailChannelId ?? 'room';
-  const visibleChatMessages = messagesForChannel(chatMessages, outgoingChatChannel, outgoingChatChannel === 'room');
-  const chatChannelLabel = liveDetailChat
-    ? (selectedLivePeer?.nickname?.trim() || (streamerChannel ? channelTitle(streamerChannel) : null))
-    : eventDetailChat
-      ? (eventChatOptions.find((option) => option.id === selectedEventChatId)?.label ?? (eventParty ? partyEventTitle(eventParty) : null))
-      : myVoiceChannelName;
-  const liveChatOptions = watchedPeerIds.map((id) => ({
-    id,
-    label: peers.find((peer) => peer.id === id)?.nickname?.trim() || 'Transmissão',
-  }));
-  const liveChatLeading = liveDetailChat && liveChatOptions.length > 1 ? (
-    <LiveChatPicker options={liveChatOptions} value={selectedLiveId ?? ''} onChange={setLiveChatPeerId} />
-  ) : eventDetailChat ? (
-    <LiveChatPicker options={eventChatOptions} value={selectedEventChatId ?? ''} onChange={setEventChatPick} />
-  ) : null;
+  const outgoingChatChannel = 'room';
+  const visibleChatMessages = messagesForChannel(chatMessages, 'room', true);
+  const chatChannelLabel = 'Chat da sala';
+  const liveChatLeading = null;
   const chatLocked = false;
-  const chatThreadKey = liveDetailChat
-    ? (selectedLiveId ?? 'live')
-    : eventDetailChat
-      ? (selectedEventChatId ?? eventParty?.partyId ?? 'event')
-      : 'room';
-  useEffect(() => {
-    if (!detailChannelId || detailChannelId === seatChannelId) return;
-    onSyncChat?.(detailChannelId);
-  }, [detailChannelId, seatChannelId, onSyncChat]);
+  const chatThreadKey = 'room';
   const chatVisible = showChatColumn
     && !(wideRoom && chatDismissed)
     && chatIsVisible(wideRoom, chatColumnCollapsed, chatOpen);
