@@ -389,6 +389,9 @@ export default function App() {
   /** Última sequência de navegação à Party emitida para a Room. */
   const petPartyNavSeqRef = useRef(0);
   const [petPartyNav, setPetPartyNav] = useState<PetPartyNavigation | null>(null);
+  /** Comando versionado para abrir o chat dentro da Room. */
+  const petChatNavSeqRef = useRef(0);
+  const [petChatNav, setPetChatNav] = useState<{ sequence: number } | null>(null);
   /**
    * Estado confirmado da sala que libera a janela nativa do PET. Só grava no
    * Rust em entrada/saída confirmadas, nunca a cada atualização de peers,
@@ -466,6 +469,10 @@ export default function App() {
   const issuePetPartyNavigation = () => {
     petPartyNavSeqRef.current += 1;
     setPetPartyNav({ sequence: petPartyNavSeqRef.current, destination: 'party' });
+  };
+  const issuePetChatNavigation = () => {
+    petChatNavSeqRef.current += 1;
+    setPetChatNav({ sequence: petChatNavSeqRef.current });
   };
   const openPetPartyFromPet = () => {
     const sequence = petTransitionSeqRef.current;
@@ -3773,7 +3780,9 @@ export default function App() {
       if (payload.action === 'chat') {
         setChatUnread(0);
         void emitTo('pet', 'telinha-pet-chat-state', { unread: 0 }).catch(() => {});
-        void invoke('open_pet_tool_window', { tool: 'chat' });
+        void revealPetMainAfterPaint(false)
+          .then(issuePetChatNavigation)
+          .catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'create-room') {
@@ -3805,7 +3814,7 @@ export default function App() {
         markPetLockedAction('settings');
         setSettingsInitialTab('profile');
         setShowProfileSettings(true);
-        void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
+        void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'live-settings') {
@@ -3813,7 +3822,7 @@ export default function App() {
         markPetLockedAction('live-settings');
         setSettingsInitialTab('stream');
         setShowProfileSettings(true);
-        void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
+        void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'switch-capture') {
@@ -4777,12 +4786,13 @@ export default function App() {
             setSettingsInitialTab(tab ?? 'profile');
             setSettingsInitialAnchor(anchor ?? null);
             setShowProfileSettings(true);
-            if (petLockedAction) void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
+            if (petLockedAction) void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
           }}
           petLockedAction={petLockedAction}
           petWatchPeerId={petWatchPeerId}
           petWatchSeq={petWatchSeq}
           petPartyNavigation={petPartyNav}
+          petChatNavigation={petChatNav}
           onPetLockedActionClose={() => clearPetLockedAction(true)}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
           latencyMs={signalLatency}
