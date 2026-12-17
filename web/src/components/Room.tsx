@@ -1686,7 +1686,7 @@ export default function Room({
               </div>
             ) : stageScreen === 'preview' && previewPeer ? (
               <div className="absolute inset-x-0 top-0 bottom-20 flex min-h-0 flex-col px-6 pb-6 md:px-10 lg:bottom-0">
-                <PartyHeader backTo="Home" onBack={backHomeFromLives} trail={['Home']} title="Lives" />
+                <PartyHeader embeddedInRoom backTo="Home" onBack={backHomeFromLives} trail={['Home']} title="Lives" />
                 <div className="flex min-h-0 flex-1 items-center justify-center">
                   <StreamPreviewStage
                     peer={previewPeer}
