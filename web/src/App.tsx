@@ -1466,7 +1466,7 @@ export default function App() {
           if (action === 'share') window.setTimeout(() => {
             setDesktopPickerMode('start');
             setShowDesktopPicker(true);
-            void revealPetMainAfterPaint(true).catch(reportPetTransitionError);
+            void revealPetMainWithoutResize().catch(reportPetTransitionError);
           }, 250);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 250);
         }
@@ -3827,7 +3827,7 @@ export default function App() {
         markPetLockedAction('settings');
         setSettingsInitialTab('profile');
         setShowProfileSettings(true);
-        void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
+        void revealPetMainWithoutResize().catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'live-settings') {
@@ -3835,7 +3835,7 @@ export default function App() {
         markPetLockedAction('live-settings');
         setSettingsInitialTab('stream');
         setShowProfileSettings(true);
-        void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
+        void revealPetMainWithoutResize().catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'switch-capture') {
@@ -3926,7 +3926,7 @@ export default function App() {
         } else {
           setShowSettings(true);
         }
-        void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
+        void revealPetMainWithoutResize().catch(reportPetTransitionError);
         return;
       }
       if (payload.action === 'manual') {
