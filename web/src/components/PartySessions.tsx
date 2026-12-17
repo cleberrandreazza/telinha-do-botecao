@@ -115,7 +115,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, deskt
   const [featured, ...others] = [...parties].sort((x, y) => y.participants.length - x.participants.length);
   return (
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 md:px-10">
-      <PartyHeader backTo="Home" onBack={onBack} trail={['Home']} title="Watch party">
+      <PartyHeader backTo="Home" onBack={onBack} trail={['Home']} title="Watch party" showControls={false}>
         <Button variant="primary" icon="add" onClick={onCreate}>Criar nova sessão</Button>
       </PartyHeader>
 
