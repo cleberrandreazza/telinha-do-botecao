@@ -62,6 +62,8 @@ export interface WatchPartyActions {
 }
 
 interface WatchPartyStageProps {
+  /** O palco está dentro da Room e reutiliza a barra de janela dela. */
+  embeddedInRoom?: boolean;
   snapshot: PartySnapshot;
   actions: WatchPartyActions;
   myPeerId: string;
@@ -116,7 +118,7 @@ function ProgressBar({ value }: { value: number }) {
 }
 
 /** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
-export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], voiceChannels = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow, hidden = false }: WatchPartyStageProps) {
+export default function WatchPartyStage({ embeddedInRoom = false, snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], voiceChannels = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow, hidden = false }: WatchPartyStageProps) {
   const myVoiceChannelId = roomPeers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
   const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
   const inVoiceChannel = Boolean(myVoiceChannel && myVoiceChannel.kind !== 'away');
@@ -556,6 +558,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 direction={detailDirection}
                 list={(
                 <PartyNewSession
+                  embeddedInRoom={embeddedInRoom}
                   key={browseEpoch}
                   queueMode
                   suspended={view.name === 'detail'}
@@ -590,6 +593,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
                 )}
                 detail={view.name === 'detail' ? (
                 <PartyMovieDetail
+                  embeddedInRoom={embeddedInRoom}
                   key={`${view.plugin.id}:${view.item.id}`}
                   plugin={view.plugin}
                   item={view.item}
@@ -633,6 +637,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           direction={detailDirection}
           list={(
           <PartyNewSession
+            embeddedInRoom={embeddedInRoom}
             key={browseEpoch}
             onClose={isTauriDesktop() || Boolean(onCloseFlow) ? closeFlow : undefined}
             suspended={showingDetail}
@@ -672,6 +677,7 @@ export default function WatchPartyStage({ snapshot, actions, myPeerId, forceMute
           )}
           detail={view.name === 'detail' ? (
           <PartyMovieDetail
+            embeddedInRoom={embeddedInRoom}
             key={`${view.plugin.id}:${view.item.id}`}
             plugin={view.plugin}
             item={view.item}
