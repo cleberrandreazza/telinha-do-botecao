@@ -91,14 +91,14 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
     if (capped.frameRate !== frameRate) setFrameRate(capped.frameRate);
   }, [desktop, qualityLimited, resolution, frameRate]);
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
       <m.div
         initial={skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 }}
         animate={closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
         transition={{ type: 'spring', stiffness: 360, damping: 28 }}
         onAnimationComplete={() => { if (closing && !externalTransition) onCancel(); }}
-        className="bg-surface-container border border-outline-variant/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-5 shadow-modal"
+        className="max-h-[min(90vh,42rem)] w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-outline-variant/30 bg-surface-container p-5 shadow-modal"
       >
         {/* Header */}
         <AppTitlebar onClose={requestClose} className="mb-4">
