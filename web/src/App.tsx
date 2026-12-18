@@ -3729,10 +3729,6 @@ export default function App() {
       discordSessionRef.current = readStoredDiscordSession(window.localStorage, window.sessionStorage);
       if (discordSessionRef.current) window.localStorage.setItem(DISCORD_SESSION_KEY, discordSessionRef.current);
     } catch { /* storage indisponível */ }
-    if (discordSessionRef.current) {
-      setDiscordFollowPreference(true);
-      setDiscordFollow(true);
-    }
     setDiscordEntry(false);
     // Retorno do login avulso no navegador: troca o código pela sessão e reabre as Configurações.
     const accountCode = params.get('source') === 'discord-account' ? params.get('discord_code') : null;
