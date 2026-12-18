@@ -123,7 +123,7 @@ export type ClientMessage =
   | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
   | { type: 'create-room-invite' }
   | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
-  | { type: 'discord-voice-state'; discordSession: string; guildId: string | null; channelId: string | null }
+  | { type: 'discord-voice-state'; discordSession: string; follow: boolean; guildId?: string | null; channelId?: string | null }
   | { type: 'update-profile'; nickname?: string; avatarUrl?: string | null }
   | { type: 'leave-room' }
   | { type: 'start-sharing'; audience?: 'room' | 'channel' }

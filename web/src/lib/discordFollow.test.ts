@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { discordFollowSubscription, shouldFollowJoin } from './discordFollow.ts';
+import { discordFollowMessage, discordFollowSubscription, shouldFollowJoin } from './discordFollow.ts';
 
 const TOKEN = 'a'.repeat(43);
 const base = { enabled: true, code: 'ABC234', inRoom: false, currentCode: '', suppressedCode: null };
@@ -9,6 +9,12 @@ test('inscrição exige o modo ligado e uma sessão válida', () => {
   assert.equal(discordFollowSubscription(false, TOKEN), null);
   assert.equal(discordFollowSubscription(true, ''), null);
   assert.equal(discordFollowSubscription(true, TOKEN), TOKEN);
+});
+
+test('mensagem de inscricao pede ao servidor para seguir pelo gateway', () => {
+  assert.equal(discordFollowMessage(false, TOKEN), null);
+  assert.equal(discordFollowMessage(true, 'curto'), null);
+  assert.deepEqual(discordFollowMessage(true, TOKEN), { type: 'discord-voice-state', discordSession: TOKEN, follow: true });
 });
 
 test('modo desligado nunca entra automaticamente, mesmo com código válido', () => {

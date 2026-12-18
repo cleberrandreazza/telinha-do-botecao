@@ -44,7 +44,7 @@ import { loadPetSettings } from './lib/petSettings';
 import { readStoredTheme } from './lib/theme';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
-import { discordFollowSubscription, shouldFollowJoin } from './lib/discordFollow';
+import { discordFollowMessage, shouldFollowJoin } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setDiscordFollowPreference, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
 import PetWindowTransition from './components/ui/PetWindowTransition';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
@@ -1930,6 +1930,8 @@ export default function App() {
       // à conexão: mensagens atrasadas de um socket antigo ficam com a sala dele.
       const roomGeneration = { current: petRoomGenerationRef.current };
       signal.onMessage((msg) => handleSignalMessage(msg, roomGeneration));
+      // "Seguir o Discord" vale para toda conexão nova, não só para a que existia ao ligar o modo.
+      if (isTauriDesktop()) signal.setDiscordVoiceState(discordFollowMessage(discordFollowRef.current, readDiscordSessionToken()));
 
       await signal.connect();
 
@@ -4198,48 +4200,23 @@ export default function App() {
 
   useEffect(() => {
     if (!isTauriDesktop()) return;
-    let cancelled = false;
-    const publishVoiceState = async () => {
-      const rawSessionToken = readDiscordSessionToken();
-      const sessionToken = discordFollowSubscription(discordFollowRef.current, rawSessionToken);
-      if (!sessionToken) {
-        const signal = signalRef.current;
-        // Informa explicitamente ao servidor que o acompanhamento foi desligado.
-        // Depois remove o estado retido para não reaplicar a call em reconexões.
-        if (rawSessionToken && discordVoiceStateKeyRef.current && signal?.connected) {
-          signal.send({
-            type: 'discord-voice-state',
-            discordSession: rawSessionToken,
-            guildId: null,
-            channelId: null,
-          });
-        }
-        signal?.setDiscordVoiceState(null);
-        discordVoiceStateKeyRef.current = null;
-        return;
-      }
-      try {
-        const state = await invoke<{ guildId: string | null; channelId: string | null }>('get_discord_rpc_voice_state');
-        if (cancelled) return;
-        const guildId = state.guildId || null;
-        const channelId = state.channelId || null;
-        const key = `${guildId || ''}:${channelId || ''}`;
-        const signal = signalRef.current;
-        if (!signal?.connected || discordVoiceStateKeyRef.current === key) return;
-        signal.setDiscordVoiceState({
-          type: 'discord-voice-state',
-          discordSession: sessionToken,
-          guildId,
-          channelId,
-        });
-        discordVoiceStateKeyRef.current = key;
-      } catch {
-        // A janela RPC tem seu próprio grace period para reinícios rápidos do Discord.
-      }
-    };
-    void publishVoiceState();
-    const timer = window.setInterval(() => { void publishVoiceState(); }, 3000);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    // O servidor lê a call pelo bot do Discord (gateway) e avisa cada troca de canal com
+    // `discord-follow-room`. Aqui o desktop só se inscreve; o estado retido no SignalingClient
+    // é reenviado a cada reconexão.
+    const signal = signalRef.current;
+    const rawSessionToken = readDiscordSessionToken();
+    const subscription = discordFollowMessage(discordFollowRef.current, rawSessionToken);
+    if (subscription) {
+      signal?.setDiscordVoiceState(subscription);
+      discordVoiceStateKeyRef.current = subscription.discordSession;
+      return;
+    }
+    // Informa explicitamente ao servidor que o acompanhamento foi desligado.
+    if (rawSessionToken && discordVoiceStateKeyRef.current && signal?.connected) {
+      signal.send({ type: 'discord-voice-state', discordSession: rawSessionToken, follow: false });
+    }
+    signal?.setDiscordVoiceState(null);
+    discordVoiceStateKeyRef.current = null;
   }, [discordFollow, discordFollowRev]);
 
   useEffect(() => {
@@ -4270,8 +4247,6 @@ export default function App() {
       discordRpcGraceRef.current = null;
       if (discordRpcConnectedRef.current) return;
       void emitTo('pet', 'telinha-discord-call-state', { active: false }).catch(() => {});
-      const sessionToken = readDiscordSessionToken();
-      if (sessionToken) signalRef.current?.setDiscordVoiceState({ type: 'discord-voice-state', discordSession: sessionToken, guildId: null, channelId: null });
       if (screenRef.current === 'room') void handleLeaveRoom();
       void invoke('hide_main_window').catch(() => {});
     }, 10_000);

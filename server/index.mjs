@@ -74,6 +74,7 @@ import { addBan, banRemainingMs, formatBanWait, partyBans, sanitizeKickMinutes }
 import { encoderFor, readEncoder, relaySpeaker, signalDestination, visibleHost } from './native-host.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
+import { createDiscordGateway, createVoiceStateTracker } from './discord-gateway.mjs';
 import { ensureVoiceRoom, restoreVoiceRoom, normalizeWebOrigin } from './discord-rooms.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
@@ -206,6 +207,7 @@ const roomInvites = new Map();
 
 let discordStore = null;
 let discordOAuth = null;
+const discordVoiceTracker = createVoiceStateTracker({ onChange: (userId, state) => onDiscordVoiceChange(userId, state) });
 
 /** @type {Map<WebSocket, PeerInfo>} */
 const peers = new Map();
@@ -213,7 +215,7 @@ const peers = new Map();
 let nextPeerId = 1;
 
 /**
- * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, transmissionId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordGuildId: string|null, discordVoiceChannelId: string|null, discordGraceTimer: NodeJS.Timeout|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
+ * @typedef {{ id: string, ws: WebSocket, nickname: string, avatarUrl: string, clientId: string, presenceKey: string, roomCode: string|null, isSharing: boolean, isDesktop: boolean, clientType: 'web'|'desktop', encoder: boolean, encoderHostId: string|null, transmissionId: string|null, lastSeen: number, lastChatAt: number, discordUserId: string|null, discordGuildId: string|null, discordVoiceChannelId: string|null, discordFollow: boolean, discordGraceTimer: NodeJS.Timeout|null, micMuted: boolean, deafened: boolean, camOn: boolean, speaking: boolean }} PeerInfo
  * @typedef {{ id: string, from: string, nickname: string, text: string, ts: number, clientId: string|null }} ChatEntry
  * @typedef {{ code: string, password: string|null, peers: Map<string, PeerInfo>, createdAt: number, history: ChatEntry[], emptySince: number|null, cleanupTimer: NodeJS.Timeout|null, voiceChannelId: string|null, discordPrivate: boolean, discordRestricted: boolean, discordHoldTimer: NodeJS.Timeout|null, streamPreviews: Map<string, { dataUrl: string, width: number, height: number, fps: number|null }> }} Room
  */
@@ -786,6 +788,7 @@ wss.on('connection', (ws) => {
     discordUserId: null,
     discordGuildId: null,
     discordVoiceChannelId: null,
+    discordFollow: false,
     discordGraceTimer: null,
     micMuted: true,
     deafened: false,
@@ -838,7 +841,9 @@ wss.on('connection', (ws) => {
         break;
       }
 
-      // ── O desktop reporta a call lida pelo Discord Local IPC após validar OAuth ──
+      // ── O desktop se inscreve no "Seguir o Discord" depois de validar o OAuth ──
+      // Com o bot no gateway, o canal vem do Discord; guildId/channelId do cliente (IPC local)
+      // só valem quando o gateway não está disponível.
       case 'discord-voice-state': {
         const token = typeof msg.discordSession === 'string' ? msg.discordSession : '';
         if (!peer.isDesktop || !token || !discordStore || !discordOAuth) {
@@ -851,39 +856,26 @@ wss.on('connection', (ws) => {
           send(ws, { type: 'error', message: 'Conecte novamente sua conta Discord.' });
           break;
         }
+        peer.discordUserId = identity.discordUserId;
+        if (msg.follow === false) {
+          peer.discordFollow = false;
+          await applyDiscordVoiceState(peer, null, null);
+          break;
+        }
+        peer.discordFollow = true;
+        if (discordVoiceTracker.ready) {
+          const state = discordVoiceTracker.get(identity.discordUserId);
+          console.log(`[discord] ${peer.id} segue o Discord; em call: ${state ? 'sim' : 'não'}`);
+          await applyDiscordVoiceState(peer, state?.guildId ?? null, state?.channelId ?? null);
+          break;
+        }
         const channelId = typeof msg.channelId === 'string' && /^\d{17,22}$/.test(msg.channelId) ? msg.channelId : null;
         const guildId = typeof msg.guildId === 'string' && /^\d{17,22}$/.test(msg.guildId) ? msg.guildId : null;
         if ((msg.channelId != null && !channelId) || (msg.guildId != null && !guildId) || Boolean(channelId) !== Boolean(guildId)) {
           send(ws, { type: 'error', message: 'O estado de voz recebido do Discord é inválido.' });
           break;
         }
-        peer.discordUserId = identity.discordUserId;
-        peer.discordGuildId = guildId;
-        peer.discordVoiceChannelId = channelId;
-        if (!channelId || !guildId) {
-          send(ws, { type: 'discord-follow-room', code: null });
-          const room = peer.roomCode ? rooms.get(peer.roomCode) : null;
-          if (room?.discordRestricted && !peer.discordGraceTimer) {
-            const roomCode = room.code;
-            peer.discordGraceTimer = setTimeout(() => {
-              peer.discordGraceTimer = null;
-              if (peer.roomCode !== roomCode || peer.discordVoiceChannelId) return;
-              console.log(`[discord] ${peer.nickname} ficou 10 s fora da call; encerrando sala ${roomCode}`);
-              removeFromRoom(peer);
-              send(peer.ws, { type: 'left-room' });
-            }, DISCORD_VOICE_GRACE_MS);
-            peer.discordGraceTimer.unref?.();
-          }
-          break;
-        }
-        if (peer.discordGraceTimer) clearTimeout(peer.discordGraceTimer);
-        peer.discordGraceTimer = null;
-        try {
-          const room = await ensureDiscordVoiceRoom(guildId, channelId);
-          send(ws, { type: 'discord-follow-room', code: room.code });
-        } catch (error) {
-          send(ws, { type: 'error', message: error?.message || 'Não foi possível vincular a sala Discord.' });
-        }
+        await applyDiscordVoiceState(peer, guildId, channelId);
         break;
       }
 
@@ -1876,7 +1868,70 @@ httpServer.listen(PORT, () => {
   console.log(`  ➜ Health check: http://localhost:${PORT}/health\n`);
 });
 
-/** Cria/reutiliza sala vinculada a guild + canal reportados pelo IPC local. */
+/**
+ * Aplica a call atual do Discord a um peer: dentro de um canal, manda a sala do canal; fora, avisa e,
+ * numa sala Discord, tira o peer depois de DISCORD_VOICE_GRACE_MS.
+ */
+async function applyDiscordVoiceState(peer, guildId, channelId) {
+  const ws = peer.ws;
+  peer.discordGuildId = guildId;
+  peer.discordVoiceChannelId = channelId;
+  if (!channelId || !guildId) {
+    send(ws, { type: 'discord-follow-room', code: null });
+    const room = peer.roomCode ? rooms.get(peer.roomCode) : null;
+    if (room?.discordRestricted && !peer.discordGraceTimer) {
+      const roomCode = room.code;
+      peer.discordGraceTimer = setTimeout(() => {
+        peer.discordGraceTimer = null;
+        if (peer.roomCode !== roomCode || peer.discordVoiceChannelId) return;
+        console.log(`[discord] ${peer.nickname} ficou 10 s fora da call; encerrando sala ${roomCode}`);
+        removeFromRoom(peer);
+        send(peer.ws, { type: 'left-room' });
+      }, DISCORD_VOICE_GRACE_MS);
+      peer.discordGraceTimer.unref?.();
+    }
+    return;
+  }
+  if (peer.discordGraceTimer) clearTimeout(peer.discordGraceTimer);
+  peer.discordGraceTimer = null;
+  try {
+    const room = await ensureDiscordVoiceRoom(guildId, channelId);
+    // Outra mudança de canal pode ter chegado enquanto a sala era criada.
+    if (peer.discordVoiceChannelId !== channelId) return;
+    send(ws, { type: 'discord-follow-room', code: room.code });
+  } catch (error) {
+    send(ws, { type: 'error', message: error?.message || 'Não foi possível vincular a sala Discord.' });
+  }
+}
+
+/** Mudança de canal vista pelo bot: chega a todo desktop inscrito daquele usuário. */
+function onDiscordVoiceChange(discordUserId, state) {
+  if (!discordStore) return;
+  for (const peer of peers.values()) {
+    if (!peer.discordFollow || peer.discordUserId !== discordUserId) continue;
+    console.log(`[discord] ${peer.id} ${state ? 'entrou/trocou de canal' : 'saiu da call'}`);
+    void applyDiscordVoiceState(peer, state?.guildId ?? null, state?.channelId ?? null);
+  }
+}
+
+function startDiscordGateway() {
+  const token = process.env.DISCORD_BOT_TOKEN?.trim();
+  if (!token) {
+    console.warn('[discord] gateway desativado: DISCORD_BOT_TOKEN não configurado; "Seguir o Discord" depende do IPC local');
+    return;
+  }
+  createDiscordGateway({
+    token,
+    onDispatch: (type, data) => {
+      if (type === 'READY') console.log(`[discord] gateway pronto (${data?.guilds?.length ?? 0} servidores)`);
+      discordVoiceTracker.apply(type, data);
+    },
+    onStatus: (up) => { if (!up) discordVoiceTracker.reset(); },
+  }).start();
+}
+startDiscordGateway();
+
+/** Cria/reutiliza sala vinculada a guild + canal do canal de voz. */
 async function ensureDiscordVoiceRoom(guildId, channelId) {
   const storedCode = await discordStore.getVoiceRoom(guildId, channelId);
   if (storedCode) {
