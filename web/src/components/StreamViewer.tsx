@@ -135,10 +135,10 @@ export default function StreamViewer({
     videoRef.current = node;
     setFitVideo(node);
     if (!node || !stream) return;
-    // No Desktop (WebView2) o `stream` já chega sintetizado por
-    // `publishReceiverVideo` com a faixa recebida; embrulhar de novo em
-    // `new MediaStream(stream.getTracks())` criava um decoder preto.
-    node.srcObject = stream;
+    // No Desktop (WebView2) o elemento recebe um MediaStream novo com as
+    // faixas: é assim que a v0.1.27 pintava. O stream remoto atribuído direto
+    // deixa o decoder preto.
+    node.srcObject = isTauriDesktop() ? new MediaStream(stream.getTracks()) : stream;
     void node.play().catch(() => {});
   }, [stream]);
 
@@ -201,8 +201,9 @@ export default function StreamViewer({
       const bindCanonical = () => {
         if (shouldWaitForUnmute(liveVideoTrack(), video.srcObject === stream || streamOnElement() !== null)) return;
         if (!receiverStreamHasLiveVideo(stream) && stream.getTracks().length === 0) return;
-        // Mesmo stream em todas as plataformas (o Desktop também pinta o do ontrack).
-        video.srcObject = stream;
+        // No Desktop (WebView2) um MediaStream novo com as mesmas faixas é o
+        // que pinta; atribuir o stream do ontrack direto deixa o decoder preto.
+        video.srcObject = isTauriDesktop() ? new MediaStream(stream.getTracks()) : stream;
         void video.play().catch(() => {});
       };
       const describePlayError = (err: unknown) => {
