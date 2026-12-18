@@ -26,9 +26,9 @@ interface RoomMeetDockProps {
   onToggleSelfPip?: () => void;
   appAudioMuted: boolean;
   onToggleAppAudioMute: () => void;
-  /** Sai do canal de voz. A pessoa continua na sala. */
+  /** Desconectar: sai da sala. Sem a ação o botão fica desabilitado. */
   onDisconnectVoice?: () => void;
-  /** Há um canal de voz conectado. Sem isso, Desconectar não aparece. */
+  /** Há um canal de voz conectado. */
   inVoiceChannel?: boolean;
   /** Ping e status da transmissão só aparecem dentro de um canal de voz. */
   showConnection?: boolean;

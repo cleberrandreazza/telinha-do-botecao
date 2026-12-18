@@ -1883,7 +1883,7 @@ export default function Room({
       </div>
 
       {/* Dock de transmissão e prévia do Pet */}
-        {!discordMode && <RoomMeetDock
+        <RoomMeetDock
           hidden={hidden}
           isSharing={isSharing}
           canShare={canShare}
@@ -1916,7 +1916,7 @@ export default function Room({
           }
           appAudioMuted={appAudioMuted}
           onToggleAppAudioMute={() => setAppAudioMuted((m) => !m)}
-          onDisconnectVoice={undefined}
+          onDisconnectVoice={onLeaveRoom}
           inVoiceChannel={false}
           showConnection={false}
           onOpenSettings={onOpenProfileSettings}
@@ -1937,7 +1937,7 @@ export default function Room({
           sidebarCollapsed={sidebarCollapsed}
           latencyMs={latencyMs}
           peerPings={peerPings}
-        />}
+        />
 
       {canSelfPip && selfPipOpen && selfPipExpanded && petLockedAction !== 'live-preview' && (
         <BroadcasterSelfPip

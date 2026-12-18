@@ -184,92 +184,72 @@ function metaLine(meta?: PeerStreamMeta): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+/** "Sala temporária": um clique copia o código da sala e o ícone vira um check por um instante. */
 function RoomOptionsMenu({
   roomCode,
   hideRoomCode,
-  onLeaveRoom,
 }: {
   roomCode: string;
   hideRoomCode: boolean;
-  onLeaveRoom?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const resetRef = useRef<number | null>(null);
   const canCopy = !hideRoomCode && roomCode.trim().length > 0;
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
+  useEffect(() => () => {
+    if (resetRef.current !== null) window.clearTimeout(resetRef.current);
+  }, []);
+
+  // Sala do Discord não expõe o código: o título fica só como rótulo.
+  if (!canCopy) {
+    return (
+      <div className="min-w-0 flex-1 px-1 py-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">
+        <span className="block min-w-0 truncate">Sala temporária</span>
+      </div>
+    );
+  }
 
   const copyCode = async () => {
     try {
       await navigator.clipboard.writeText(roomCode);
-      setCopied(true);
-      window.setTimeout(() => {
-        setCopied(false);
-        setOpen(false);
-      }, 1200);
     } catch {
-      setOpen(false);
+      return;
     }
+    setCopied(true);
+    if (resetRef.current !== null) window.clearTimeout(resetRef.current);
+    resetRef.current = window.setTimeout(() => {
+      resetRef.current = null;
+      setCopied(false);
+    }, 1400);
   };
 
   return (
-    <div ref={rootRef} className="relative min-w-0 flex-1">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-haspopup="menu"
-        onClick={() => setOpen((value) => !value)}
-        className="flex w-full min-w-0 items-center gap-1 rounded-md px-1 py-1 text-left text-caption font-semibold uppercase tracking-wider text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface"
-      >
-        <span className="min-w-0 truncate">Sala temporária</span>
-        <Icon name={open ? 'expand_less' : 'expand_more'} size={16} className="shrink-0" />
-      </button>
-      {open && (
-        <div
-          role="menu"
-          aria-label="Opções da sala"
-          className="absolute left-0 top-full z-30 mt-1 w-56 rounded-xl border border-line bg-surface-container-low py-1 shadow-modal"
+    <div className="min-w-0 flex-1">
+      <HoverHint hint={copied ? 'Código copiado' : 'Copiar código da sala'} placement="bottom" className="w-full min-w-0">
+        <button
+          type="button"
+          aria-label={copied ? 'Código da sala copiado' : 'Copiar código da sala'}
+          onClick={() => void copyCode()}
+          className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-1 text-left text-caption font-semibold uppercase tracking-wider transition-colors hover:bg-overlay/[0.06] ${copied ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface'}`}
         >
-          {canCopy && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => void copyCode()}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-label text-on-surface hover:bg-overlay/[0.06]"
-            >
-              <Icon name={copied ? 'check' : 'content_copy'} size={16} className="text-on-surface-variant" />
-              {copied ? 'Código copiado' : 'Copiar código da sala'}
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              onLeaveRoom?.();
-            }}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-label text-error hover:bg-overlay/[0.06]"
-          >
-            <Icon name="logout" size={16} />
-            Sair da sala
-          </button>
-        </div>
-      )}
+          <span className="min-w-0 truncate">Sala temporária</span>
+          <span className="relative grid h-4 w-4 shrink-0 place-items-center" aria-hidden>
+            <AnimatePresence initial={false} mode="popLayout">
+              <m.span
+                key={copied ? 'check' : 'copy'}
+                initial={{ opacity: 0, scale: 0.4, rotate: copied ? -45 : 0 }}
+                animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                exit={{ opacity: 0, scale: 0.4 }}
+                transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+                className="absolute inset-0 grid place-items-center"
+              >
+                <Icon name={copied ? 'check' : 'content_copy'} size={copied ? 16 : 14} />
+              </m.span>
+            </AnimatePresence>
+          </span>
+        </button>
+      </HoverHint>
+      <span className="sr-only" aria-live="polite">{copied ? 'Código da sala copiado' : ''}</span>
     </div>
   );
 }
@@ -291,7 +271,7 @@ function SidebarHeader({
 }) {
   return (
     <div className="shrink-0 h-panel-head flex items-center justify-between gap-2 border-b border-line-soft">
-      <RoomOptionsMenu roomCode={roomCode} hideRoomCode={hideRoomCode} onLeaveRoom={onLeaveRoom} />
+      <RoomOptionsMenu roomCode={roomCode} hideRoomCode={hideRoomCode} />
       <IconButton
         icon={collapseGlyph === '|<' ? 'dock_to_left' : 'dock_to_right'}
         label={collapseLabel}
