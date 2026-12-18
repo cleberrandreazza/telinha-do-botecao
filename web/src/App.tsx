@@ -3380,6 +3380,11 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     void listen('telinha-pet-ready', () => {
       void emitTo('pet', 'telinha-theme-changed', { id: readStoredTheme(), animate: false }).catch(() => {});
+      const soundSettings = loadSettings();
+      void emitTo('pet', 'telinha-sound-settings', {
+        eventSounds: soundSettings.eventSounds,
+        soundVolumes: soundSettings.soundVolumes,
+      }).catch(() => {});
       const active = screenRef.current === 'room';
       const selfId = myPeerIdRef.current;
       const partyHosts = new Set(partySnapshotRef.current.parties.map((party) => party.hostId));

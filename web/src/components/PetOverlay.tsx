@@ -301,6 +301,8 @@ export default function PetOverlay() {
   }, []);
 
   useEffect(() => {
+    // O Pet tem perfil próprio do WebView2: este localStorage não é o da janela principal. As
+    // preferências reais chegam por `telinha-sound-settings` (no telinha-pet-ready e ao salvar).
     const syncSoundSettings = () => {
       const saved = loadSettings();
       setSoundsEnabled(saved.eventSounds);
@@ -311,19 +313,8 @@ export default function PetOverlay() {
       if (event.key === 'botecao-settings' || event.key === null) syncSoundSettings();
     };
     globalThis.window.addEventListener('storage', onStorage);
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    void listen<{ eventSounds?: unknown; soundVolumes?: unknown }>('telinha-sound-settings', ({ payload }) => {
-      setSoundsEnabled(payload.eventSounds !== false);
-      setSoundVolumes(payload.soundVolumes);
-    }).then((stop) => {
-      if (cancelled) stop();
-      else unlisten = stop;
-    }).catch(() => {});
     return () => {
-      cancelled = true;
       globalThis.window.removeEventListener('storage', onStorage);
-      unlisten?.();
     };
   }, []);
 
@@ -497,6 +488,11 @@ export default function PetOverlay() {
     let cancelled = false;
     const stops: Array<() => void> = [];
     void Promise.all([
+      // Registrado antes do telinha-pet-ready: a resposta da janela principal traz as preferências.
+      listen<{ eventSounds?: unknown; soundVolumes?: unknown }>('telinha-sound-settings', ({ payload }) => {
+        setSoundsEnabled(payload.eventSounds !== false);
+        setSoundVolumes(payload.soundVolumes);
+      }),
        listen<{ reconnecting: boolean }>('telinha-pet-connection-state', ({ payload }) => {
         const nextReconnecting = payload.reconnecting === true;
         if (nextReconnecting && !previousReconnectingRef.current && petVisibleRef.current) {
