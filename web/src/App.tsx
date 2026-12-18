@@ -3740,8 +3740,6 @@ export default function App() {
       void completeDiscordLogin(accountCode)
         .then(() => {
           discordSessionRef.current = readDiscordSessionToken();
-          setSettingsInitialTab('integrations');
-          setShowProfileSettings(true);
         })
         .catch((cause) => setError(cause instanceof Error ? cause.message : 'Não foi possível conectar o Discord.'));
     }
@@ -3973,8 +3971,6 @@ export default function App() {
       if (discordCode) {
         void completeDiscordLogin(discordCode).then(() => {
           discordSessionRef.current = readDiscordSessionToken();
-          setSettingsInitialTab('integrations');
-          setShowProfileSettings(true);
           void emitTo('pet', 'telinha-discord-auth', { connected: true }).catch(() => {});
         }).catch((cause) => setError(cause instanceof Error ? cause.message : 'Não foi possível conectar o Discord.'));
       }
