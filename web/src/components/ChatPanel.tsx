@@ -324,7 +324,7 @@ export default function ChatPanel({
   };
 
   const asideClass = column
-    ? 'relative w-80 min-w-80 h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden'
+    ? `relative h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden ${collapsed ? 'w-full' : 'w-80 min-w-80'}`
     : fillWindow ? 'h-full w-full bg-background flex flex-col min-h-0 overflow-hidden' : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-80 lg:shrink-0 lg:my-3 lg:mr-3 bg-surface/95 backdrop-blur-2xl border border-line rounded-2xl shadow-modal flex flex-col min-h-0 overflow-hidden';
 
   const content = (
