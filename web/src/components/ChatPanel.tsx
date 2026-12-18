@@ -303,26 +303,6 @@ export default function ChatPanel({
 
   const slide = slideMotion('right');
 
-  if (column && collapsed) {
-    return (
-      <m.aside {...slide} key="rail" className="w-full h-full flex flex-col items-center border-l border-line bg-surface/95 backdrop-blur-xl min-h-0">
-        <button
-          type="button"
-          onClick={() => onCollapsedChange?.(false)}
-          className="relative mt-3 mx-auto w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
-          aria-label="Expandir chat"
-        >
-          <Icon name="panel_right_open" size={18} />
-          {chatUnread > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-micro font-bold flex items-center justify-center">
-              {chatUnread > 99 ? '99+' : chatUnread}
-            </span>
-          )}
-        </button>
-      </m.aside>
-    );
-  }
-
   const trimmed = draft.trim();
   const remaining = CHAT_MAX_LENGTH - draft.length;
   const showCounter = draft.length > COUNTER_THRESHOLD;
@@ -347,8 +327,8 @@ export default function ChatPanel({
     ? 'relative w-80 min-w-80 h-full border-l border-line bg-surface/95 backdrop-blur-xl flex flex-col min-h-0 overflow-hidden'
     : fillWindow ? 'h-full w-full bg-background flex flex-col min-h-0 overflow-hidden' : 'absolute inset-0 z-[55] lg:relative lg:inset-auto lg:z-auto lg:w-80 lg:shrink-0 lg:my-3 lg:mr-3 bg-surface/95 backdrop-blur-2xl border border-line rounded-2xl shadow-modal flex flex-col min-h-0 overflow-hidden';
 
-  return (
-    <m.aside {...(fillWindow ? {} : slide)} key={fillWindow ? 'standalone' : column ? 'column' : 'overlay'} className={asideClass}>
+  const content = (
+    <>
       {/* ── Topo ── */}
       {!fillWindow && <div className="h-panel-head flex items-center justify-between px-3 border-b border-line-soft shrink-0 gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -696,6 +676,33 @@ export default function ChatPanel({
             document.body,
           )
         : null}
+    </>
+  );
+
+  return (
+    <m.aside {...(fillWindow ? {} : slide)} className={asideClass}>
+      {column && collapsed ? (
+        <div className="w-full h-full flex flex-col items-center">
+          <button
+            type="button"
+            onClick={() => onCollapsedChange?.(false)}
+            className="relative mt-3 mx-auto w-9 h-9 rounded-lg flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-surface-container-high cursor-pointer"
+            aria-label="Expandir chat"
+          >
+            <Icon name="panel_right_open" size={18} />
+            {chatUnread > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-micro font-bold flex items-center justify-center">
+                {chatUnread > 99 ? '99+' : chatUnread}
+              </span>
+            )}
+          </button>
+          <div aria-hidden="true" className="invisible flex-1 min-h-0 overflow-hidden flex flex-col w-full">
+            {content}
+          </div>
+        </div>
+      ) : (
+        content
+      )}
     </m.aside>
   );
 }

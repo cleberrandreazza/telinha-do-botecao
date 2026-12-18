@@ -1811,13 +1811,10 @@ export default function Room({
 
         {showChatColumn && !chatDismissed && (
         <div
-          className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden ${
-            chatColumnCollapsed ? 'w-14' : 'w-80'
-          }`}
+          className="hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden transition-[width] duration-240 ease-out"
+          style={{ width: chatColumnCollapsed ? 56 : 320 }}
         >
-          <AnimatePresence initial={false}>
           <ChatPanel
-            key={chatColumnCollapsed ? 'chat-rail' : 'chat-column'}
             messages={visibleChatMessages}
             myPeerId={myPeerId}
             myClientId={myClientId}
@@ -1847,7 +1844,6 @@ export default function Room({
             threadKey={chatThreadKey}
             leading={liveChatLeading}
           />
-          </AnimatePresence>
         </div>
         )}
 
