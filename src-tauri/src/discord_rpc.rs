@@ -323,7 +323,7 @@ mod ipc {
                 format!(r"\\?\pipe\discord-ipc-{index}"),
                 format!(r"\\.\pipe\discord-ipc-{index}"),
             ] {
-                match OpenOptions::new().access_mode(0x3).open(&path) {
+                match OpenOptions::new().access_mode(0x3).share_mode(0).open(&path) {
                     Ok(file) => {
                         pipe_admin_required_store(false);
                         return Ok(file);
@@ -357,7 +357,7 @@ mod ipc {
                 CreateFileW(
                     name,
                     GENERIC_READ.0 | GENERIC_WRITE.0,
-                    FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0),
+                    FILE_SHARE_MODE(0),
                     None,
                     OPEN_EXISTING,
                     FILE_FLAGS_AND_ATTRIBUTES(PIPE_QOS),
