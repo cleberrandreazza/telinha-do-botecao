@@ -9,9 +9,9 @@ export function discordFollowSubscription(enabled: boolean, sessionToken: string
  * O servidor diz em que sala o canal de voz está. Entra se ainda não está nela e se a pessoa não
  * saiu dela de propósito (saída manual vale até o canal de voz mudar).
  */
-export function shouldFollowJoin(input: { code: string | null; inRoom: boolean; currentCode: string; suppressedCode: string | null }): boolean {
+export function shouldFollowJoin(input: { enabled: boolean; code: string | null; inRoom: boolean; currentCode: string; suppressedCode: string | null }): boolean {
   const { code } = input;
-  if (!code || !/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return false;
+  if (!input.enabled || !code || !/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return false;
   if (input.inRoom && input.currentCode === code) return false;
   return input.suppressedCode !== code;
 }
