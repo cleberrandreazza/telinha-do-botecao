@@ -3,12 +3,16 @@ import { test } from 'node:test';
 import { discordFollowSubscription, shouldFollowJoin } from './discordFollow.ts';
 
 const TOKEN = 'a'.repeat(43);
-const base = { code: 'ABC234', inRoom: false, currentCode: '', suppressedCode: null };
+const base = { enabled: true, code: 'ABC234', inRoom: false, currentCode: '', suppressedCode: null };
 
 test('inscrição exige o modo ligado e uma sessão válida', () => {
   assert.equal(discordFollowSubscription(false, TOKEN), null);
   assert.equal(discordFollowSubscription(true, ''), null);
   assert.equal(discordFollowSubscription(true, TOKEN), TOKEN);
+});
+
+test('modo desligado nunca entra automaticamente, mesmo com código válido', () => {
+  assert.equal(shouldFollowJoin({ ...base, enabled: false }), false);
 });
 
 test('fora de sala entra na sala do canal', () => {
