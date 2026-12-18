@@ -44,7 +44,7 @@ import { loadPetSettings } from './lib/petSettings';
 import { readStoredTheme } from './lib/theme';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
-import { shouldFollowJoin } from './lib/discordFollow';
+import { discordFollowSubscription, shouldFollowJoin } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setDiscordFollowPreference, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
 import PetWindowTransition from './components/ui/PetWindowTransition';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
@@ -607,6 +607,8 @@ export default function App() {
   const [discordEntry, setDiscordEntry] = useState(false);
   const discordEntryRef = useRef(discordEntry);
   const [discordFollow, setDiscordFollow] = useState(() => loadSettings().discordFollow);
+  const discordFollowRef = useRef(discordFollow);
+  discordFollowRef.current = discordFollow;
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({ connected: false, adminRequired: false, isElevated: false });
@@ -1809,6 +1811,7 @@ export default function App() {
         followTargetRef.current = msg.code ?? null;
         void emitTo('pet', 'telinha-discord-call-state', { active: Boolean(msg.code) }).catch(() => {});
         if (shouldFollowJoin({
+          enabled: discordFollowRef.current,
           code: msg.code,
           inRoom: screenRef.current === 'room',
           currentCode: roomCodeRef.current,
@@ -4201,9 +4204,21 @@ export default function App() {
     if (!isTauriDesktop()) return;
     let cancelled = false;
     const publishVoiceState = async () => {
-      const sessionToken = readDiscordSessionToken();
+      const rawSessionToken = readDiscordSessionToken();
+      const sessionToken = discordFollowSubscription(discordFollowRef.current, rawSessionToken);
       if (!sessionToken) {
-        signalRef.current?.setDiscordVoiceState(null);
+        const signal = signalRef.current;
+        // Informa explicitamente ao servidor que o acompanhamento foi desligado.
+        // Depois remove o estado retido para não reaplicar a call em reconexões.
+        if (rawSessionToken && discordVoiceStateKeyRef.current && signal?.connected) {
+          signal.send({
+            type: 'discord-voice-state',
+            discordSession: rawSessionToken,
+            guildId: null,
+            channelId: null,
+          });
+        }
+        signal?.setDiscordVoiceState(null);
         discordVoiceStateKeyRef.current = null;
         return;
       }
