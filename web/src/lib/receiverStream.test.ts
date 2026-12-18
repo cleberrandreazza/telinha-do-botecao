@@ -194,11 +194,13 @@ test('faixa muda entra no player e o quadro só conta depois do unmute', () => {
   assert.equal(receiverTrackCanPlay({ readyState: 'ended', muted: false }), false);
 });
 
-test('a faixa com stream associado usa o MediaStream do ontrack, no Chrome e no Desktop', () => {
+test('a faixa com stream associado usa o event no navegador e a cópia local no Desktop', () => {
   assert.equal(playerStreamChoice(false, true, false), 'event');
   assert.equal(playerStreamChoice(false, true, true), 'event');
-  assert.equal(playerStreamChoice(true, true, false), 'event');
-  assert.equal(playerStreamChoice(true, true, true), 'event');
+  // No Desktop (WebView2) o stream remoto do ontrack não pinta a live
+  // recebida pelo relay: a cópia local com a faixa recebida é a que pinta.
+  assert.equal(playerStreamChoice(true, true, false), 'local');
+  assert.equal(playerStreamChoice(true, true, true), 'local');
   // Sem stream associado (loopback local do relay) só resta a cópia local.
   assert.equal(playerStreamChoice(false, false, true), 'local');
   assert.equal(playerStreamChoice(true, false, true), 'local');

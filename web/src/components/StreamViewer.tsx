@@ -135,9 +135,9 @@ export default function StreamViewer({
     videoRef.current = node;
     setFitVideo(node);
     if (!node || !stream) return;
-    // O `MediaStream` do `ontrack` é a fonte original: no Desktop (WebView2) ele
-    // pinta igual à Web. Embrulhar em `new MediaStream(stream.getTracks())`
-    // criava um stream novo cujo decoder ficava preto.
+    // No Desktop (WebView2) o `stream` já chega sintetizado por
+    // `publishReceiverVideo` com a faixa recebida; embrulhar de novo em
+    // `new MediaStream(stream.getTracks())` criava um decoder preto.
     node.srcObject = stream;
     void node.play().catch(() => {});
   }, [stream]);

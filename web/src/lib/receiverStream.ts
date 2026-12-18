@@ -206,15 +206,15 @@ export function receiverTrackShouldBind(track: Pick<MediaStreamTrack, 'readyStat
 }
 
 export function playerStreamChoice(
-  _desktop: boolean,
+  desktop: boolean,
   eventHasTrack: boolean,
   _trackMuted: boolean,
 ): 'event' | 'local' {
-  // O `MediaStream` do `ontrack` é a fonte original da faixa (vídeo + áudio).
-  // Vale também para o Desktop (WebView2): a cópia local deixava a live preta
-  // com a track muda. Só sintetizamos quando `event.streams` vem vazio
-  // (loopback local do `relay_node`, onde não existe msid).
-  if (eventHasTrack) return 'event';
+  // No Desktop (WebView2) o `MediaStream` remoto que veio no `ontrack` não
+  // pinta (a live recebida pelo relay fica preta). Um MediaStream local com a
+  // faixa recebida pinta — é o que a v0.1.27 usava no app. No navegador a
+  // fonte original (vídeo + áudio) continua sendo a melhor.
+  if (!desktop && eventHasTrack) return 'event';
   return 'local';
 }
 

@@ -1615,9 +1615,9 @@ export class WebRTCManager {
 
   /**
    * A faixa que o `<video>` precisa é a que o receptor está usando agora.
-   * Quando o `ontrack` trouxe um `MediaStream` com a faixa, ele é a fonte
-   * (também no Desktop). Sem stream associado (loopback local do relay),
-   * montamos um MediaStream local com essa faixa.
+   * No navegador, quando o `ontrack` trouxe um `MediaStream` com a faixa, ele
+   * é a fonte. No Desktop (WebView2) o stream remoto não pinta a live recebida
+   * pelo relay: montamos um MediaStream local com essa faixa.
    */
   private publishReceiverVideo(peerId: string, key: string, track: MediaStreamTrack, carried?: MediaStream) {
     const desktop = isTauriDesktop();
@@ -1625,8 +1625,6 @@ export class WebRTCManager {
       && carried.getTracks().length > 0
       && carried.getTracks().some((item) => item.id === track.id);
     const pc = this.connections.get(key);
-    // O stream do `ontrack` é a fonte original e pinta também no Desktop.
-    // Só sintetizamos quando não veio stream associado à faixa.
     if (carried && carriedHasTrack && playerStreamChoice(desktop, carriedHasTrack, track.muted) === 'event') {
       this.syntheticStreams.delete(key);
       this.realStreams.set(key, carried);
@@ -1634,6 +1632,9 @@ export class WebRTCManager {
       console.log(`[WebRTC] vídeo de ${peerId}: ${track.readyState}${track.muted ? ' mudo' : ''}`);
       this.onStream({ peerId, nickname: '', stream: carried });
       this.emitReceiverStreamListeners(peerId);
+      // Publicar pelo stream do `ontrack` também fecha a troca de rota do
+      // relay no host; sem isso ele mantém a rota direta viva em paralelo.
+      this.maybeAnnounceRelayPathReady();
       if (pc) this.armReceiverStallGuard(key, pc, track);
       return;
     }
@@ -1665,6 +1666,7 @@ export class WebRTCManager {
       if (carried && carried !== stream) {
         this.onStream({ peerId, nickname: '', stream: carried });
         this.emitReceiverStreamListeners(peerId);
+        this.maybeAnnounceRelayPathReady();
       }
       return;
     }
@@ -2414,6 +2416,15 @@ export class WebRTCManager {
       if (ice !== 'connected' && ice !== 'completed') return;
       const track = pc.getReceivers().find((receiver) => receiver.track?.kind === 'video')?.track ?? null;
       if (!track || track.readyState !== 'live' || !track.muted) return;
+      // Atrás do relay, este receptor é a ligação com o pai do relay (ou o
+      // loopback local do relay_node), não com o sharer. Pedir `request-stream`
+      // ao host abriria uma offer direta concorrente com a rota do relay; quem
+      // pede quadro novo ao host é o próprio relay_node (`relay-keyframe-request`).
+      const linkPeerId = parseLinkKey(key)?.peerId;
+      if (this.awaitingRelayParentOffer.has(sharerId) || (linkPeerId && linkPeerId !== sharerId)) {
+        console.log(`[WebRTC] vídeo de ${sharerId} continua mudo após ICE: rota pelo relay, sem pedir offer direta`);
+        return;
+      }
       this.receiverKeyframeRequestedAt.set(sharerId, Date.now());
       console.log(`[WebRTC] vídeo de ${sharerId} continua mudo após ICE: pedindo quadro novo`);
       this.signal.send({ type: 'request-stream', sharerId });
