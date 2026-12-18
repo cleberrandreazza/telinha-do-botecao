@@ -15,7 +15,7 @@ import Button from './ui/Button';
 type State = 'loading' | 'out' | 'in';
 
 /** Conectar e desconectar a conta do Discord (a mesma sessão usada pelos links de sala do Discord). */
-export default function DiscordAccountSection() {
+export default function DiscordAccountSection({ connectLabel = 'Conectar' }: { connectLabel?: string }) {
   const [state, setState] = useState<State>(() => (peekDiscordProfile() ? 'in' : readDiscordSessionToken() ? 'loading' : 'out'));
   const [profile, setProfile] = useState<DiscordProfile | null>(() => peekDiscordProfile());
   const [waiting, setWaiting] = useState(false);
@@ -89,7 +89,7 @@ export default function DiscordAccountSection() {
         <Button size="sm" variant="secondary" loading={busy} onClick={() => void disconnect()} className="shrink-0">Desconectar</Button>
       ) : (
         <Button size="sm" variant="primary" loading={busy} disabled={state === 'loading'} onClick={() => void connect()} className="shrink-0">
-          {waiting ? 'Tentar de novo' : 'Conectar'}
+          {waiting ? 'Tentar de novo' : connectLabel}
         </Button>
       )}
     </div>
