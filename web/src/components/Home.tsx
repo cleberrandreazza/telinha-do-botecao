@@ -397,7 +397,7 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
 
           <div className="border-t border-overlay/[0.06] pt-4 space-y-3">
             <p className={LABEL}>Conectar com Discord</p>
-            <DiscordAccountSection />
+            <DiscordAccountSection connectLabel="Conectar com Discord" />
           </div>
         </section>
 
