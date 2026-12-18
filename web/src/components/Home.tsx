@@ -3,6 +3,7 @@ import { cleanCode, formatCode, isTauriDesktop } from '../lib/utils';
 import { loadProfile, saveProfile } from '../lib/profile';
 import { codeFromPastedText } from '../lib/roomLink';
 import { DesktopDownloadModal } from './DesktopAppPrompt';
+import DiscordAccountSection from './DiscordAccountSection';
 
 import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
@@ -393,6 +394,11 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
               {createWithPassword ? 'Criar sem senha' : 'Criar com senha'}
             </Button>
           </form>
+
+          <div className="border-t border-overlay/[0.06] pt-4 space-y-3">
+            <p className={LABEL}>Conectar com Discord</p>
+            <DiscordAccountSection />
+          </div>
         </section>
 
         {/* Motivos + app desktop: só no site */}
