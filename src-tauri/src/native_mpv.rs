@@ -1,0 +1,231 @@
+//! Primeiro adaptador libmpv: reprodução local em uma janela filha Win32.
+//! Mantido separado do PartyPlayer e do gateway party_local.
+
+use std::{
+    ffi::{c_char, c_int, c_void, CString},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use tauri::State;
+
+#[cfg(windows)]
+use windows::{
+    core::w,
+    Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, HWND_BOTTOM,
+            SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE,
+        },
+    },
+};
+
+type MpvCreate = unsafe extern "C" fn() -> *mut c_void;
+type MpvSetOptionString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+type MpvInitialize = unsafe extern "C" fn(*mut c_void) -> c_int;
+type MpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
+type MpvTerminateDestroy = unsafe extern "C" fn(*mut c_void);
+
+#[cfg(windows)]
+struct MpvApi {
+    create: MpvCreate,
+    set_option_string: MpvSetOptionString,
+    initialize: MpvInitialize,
+    command: MpvCommand,
+    terminate_destroy: MpvTerminateDestroy,
+}
+
+#[cfg(windows)]
+struct MpvInstance {
+    _library: libloading::Library,
+    api: MpvApi,
+    handle: *mut c_void,
+    child_hwnd: isize,
+}
+
+#[cfg(windows)]
+unsafe impl Send for MpvInstance {}
+
+#[derive(Default)]
+pub struct NativeMpvState {
+    #[cfg(windows)]
+    instance: Mutex<Option<MpvInstance>>,
+}
+
+fn mpv_error(operation: &str, code: c_int) -> String {
+    format!("libmpv: {operation} falhou (código {code})")
+}
+
+#[cfg(windows)]
+fn dll_path() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("TELINHA_LIBMPV_PATH") {
+        let path = PathBuf::from(path);
+        return if path.is_file() {
+            Ok(path)
+        } else {
+            Err(format!("TELINHA_LIBMPV_PATH não aponta para um arquivo: {}", path.display()))
+        };
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("Não foi possível localizar o executável: {e}"))?;
+    let path = exe.parent().ok_or_else(|| "Não foi possível localizar a pasta do executável".to_string())?.join("libmpv-2.dll");
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("libmpv-2.dll não encontrada em {}. Copie a DLL para a pasta do executável ou defina TELINHA_LIBMPV_PATH.", path.display()))
+    }
+}
+
+#[cfg(windows)]
+unsafe fn load_symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Result<T, String> {
+    library.get::<T>(name).map(|symbol| *symbol).map_err(|e| {
+        format!("Símbolo {} ausente na libmpv: {e}", String::from_utf8_lossy(&name[..name.len() - 1]))
+    })
+}
+
+#[cfg(windows)]
+fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
+    use windows_core::Interface;
+
+    let result = std::sync::Arc::new(Mutex::new(Err("A criação da superfície do mpv não foi executada".to_string())));
+    let callback_result = std::sync::Arc::clone(&result);
+    window.with_webview(move |webview| unsafe {
+        let created = (|| -> Result<isize, String> {
+            let controller = webview.controller();
+            let mut parent = HWND::default();
+            controller.ParentWindow(&mut parent).map_err(|e| format!("Falha ao obter a janela pai do WebView2: {e}"))?;
+            if parent.0.is_null() {
+                return Err("O WebView2 retornou uma janela pai nula".into());
+            }
+            let mut rect = RECT::default();
+            GetClientRect(parent, &mut rect).map_err(|e| format!("GetClientRect falhou: {e}"))?;
+            let width = (rect.right - rect.left).max(1);
+            let height = (rect.bottom - rect.top).max(1);
+            let child = CreateWindowExW(
+                Default::default(), w!("STATIC"), w!("TELINHA LIBMPV SURFACE"),
+                WS_CHILD | WS_VISIBLE, 0, 0, width, height,
+                Some(parent), None, None, None,
+            ).map_err(|e| format!("CreateWindowExW falhou: {e}"))?;
+            SetWindowPos(child, Some(HWND_BOTTOM), 0, 0, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+                .map_err(|e| format!("SetWindowPos falhou: {e}"))?;
+            if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+                let _ = controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 });
+            }
+            Ok(child.0 as isize)
+        })();
+        if let Ok(mut slot) = callback_result.lock() {
+            *slot = created;
+        }
+    }).map_err(|e| e.to_string())?;
+    result.lock().map_err(|e| e.to_string())?.clone()
+}
+
+#[cfg(windows)]
+fn restore_webview_background(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
+        use windows_core::Interface;
+        if let Ok(controller2) = webview.controller().cast::<ICoreWebView2Controller2>() {
+            let _ = controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 15, G: 15, B: 18 });
+        }
+    });
+}
+
+#[tauri::command]
+pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>, path: String) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (window, state, path);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        let mut slot = state.instance.lock().map_err(|e| e.to_string())?;
+        if slot.is_some() {
+            return Err("Já existe uma instância libmpv ativa; encerre-a antes de abrir outro arquivo".into());
+        }
+        let media_path = Path::new(&path).canonicalize().map_err(|e| format!("Não foi possível acessar o arquivo: {e}"))?;
+        if !media_path.is_file() {
+            return Err("O caminho informado não é um arquivo".into());
+        }
+        let media = CString::new(media_path.to_string_lossy().as_bytes()).map_err(|_| "O caminho contém caractere NUL".to_string())?;
+        let child_hwnd = create_child(&window)?;
+        let setup = (|| -> Result<MpvInstance, String> {
+            let library_path = dll_path()?;
+            let library = unsafe { libloading::Library::new(&library_path).map_err(|e| format!("Não foi possível carregar {}: {e}", library_path.display()))? };
+            let api = unsafe {
+                MpvApi {
+                    create: load_symbol(&library, b"mpv_create\0")?,
+                    set_option_string: load_symbol(&library, b"mpv_set_option_string\0")?,
+                    initialize: load_symbol(&library, b"mpv_initialize\0")?,
+                    command: load_symbol(&library, b"mpv_command\0")?,
+                    terminate_destroy: load_symbol(&library, b"mpv_terminate_destroy\0")?,
+                }
+            };
+            let handle = unsafe { (api.create)() };
+            if handle.is_null() {
+                return Err("mpv_create retornou um handle nulo".into());
+            }
+            let hwnd_text = CString::new(child_hwnd.to_string()).expect("HWND decimal não contém NUL");
+            let options: [(&str, &std::ffi::CStr); 7] = [
+                ("wid", hwnd_text.as_c_str()),
+                ("config", c"no"),
+                ("terminal", c"no"),
+                ("osc", c"no"),
+                ("input-default-bindings", c"no"),
+                ("keep-open", c"yes"),
+                ("force-window", c"yes"),
+            ];
+            for (name, value) in options {
+                let name = CString::new(name).expect("nome de opção estático");
+                let code = unsafe { (api.set_option_string)(handle, name.as_ptr(), value.as_ptr()) };
+                if code < 0 {
+                    unsafe { (api.terminate_destroy)(handle) };
+                    return Err(mpv_error("mpv_set_option_string", code));
+                }
+            }
+            let initialized = unsafe { (api.initialize)(handle) };
+            if initialized < 0 {
+                unsafe { (api.terminate_destroy)(handle) };
+                return Err(mpv_error("mpv_initialize", initialized));
+            }
+            let command = [CString::new("loadfile").unwrap(), media, CString::new("replace").unwrap()];
+            let argv = [command[0].as_ptr(), command[1].as_ptr(), command[2].as_ptr(), std::ptr::null()];
+            let loaded = unsafe { (api.command)(handle, argv.as_ptr()) };
+            if loaded < 0 {
+                unsafe { (api.terminate_destroy)(handle) };
+                return Err(mpv_error("loadfile", loaded));
+            }
+            Ok(MpvInstance { _library: library, api, handle, child_hwnd })
+        })();
+        match setup {
+            Ok(instance) => { *slot = Some(instance); Ok(()) }
+            Err(error) => {
+                unsafe { let _ = DestroyWindow(HWND(child_hwnd as *mut _)); }
+                restore_webview_background(&window);
+                Err(error)
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn native_mpv_stop(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (window, state);
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        let instance = state.instance.lock().map_err(|e| e.to_string())?.take();
+        if let Some(instance) = instance {
+            unsafe {
+                (instance.api.terminate_destroy)(instance.handle);
+                let _ = DestroyWindow(HWND(instance.child_hwnd as *mut _));
+            }
+        }
+        restore_webview_background(&window);
+        Ok(())
+    }
+}
