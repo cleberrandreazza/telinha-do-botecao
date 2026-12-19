@@ -97,3 +97,22 @@ A implementação foi publicada na branch, mas ainda precisa de compilação/tes
 - Reprodução de `infoHash` Torrentio com `fileIdx` explícito, incluindo início rápido, seek para frente/para trás e saída/limpeza da sessão.
 - Teste com dois desktops na mesma Watch Party: cada cliente deve resolver o torrent localmente e permanecer sincronizado pelo relógio da sala.
 - Confirmar codecs suportados pelo WebView2 para MP4, WebM e MKV; MIME correto não garante que o codec seja decodificável.
+
+## Fase 2D — Renderização nativa de torrents com libmpv (Windows)
+
+- A seleção de motor acontece no adaptador PartyPlayer: fontes kind=stream cujo cliente recebeu media.src do gateway 127.0.0.1 usam NativeMpvPartyPlayer no Windows desktop.
+- party_local_start continua sendo o responsável por criar a sessão librqbit, selecionar infoHash/fileIdx, conectar aos seeders e disponibilizar os bytes sob demanda no endpoint local com suporte a Range.
+- O libmpv recebe somente a URL local http://127.0.0.1:<port>/m/<token>. Ele não conhece magnet, infoHash, trackers nem peers e não participa do swarm.
+- Cada participante desktop cria sua própria sessão torrent e seu próprio gateway local. O servidor da Watch Party continua compartilhando apenas estado e relógio; não retransmite o vídeo.
+- O relógio da sala é autoritativo. O adaptador nativo aplica pausa, velocidade e correções de posição a partir do estado da sala, e reporta prontidão após o libmpv obter a duração do arquivo.
+- O PartyPlayer original permanece como fallback para HLS, YouTube, Vimeo, URL direta e clientes fora do Windows desktop.
+- A superfície HWND é redimensionada junto ao contêiner do player. Os controles React permanecem sobrepostos no WebView2.
+- Limitações atuais: menus de faixas de áudio/legendas e telemetria detalhada de buffering ainda não foram conectados ao libmpv.
+
+### Validação pendente da fase 2D
+
+- cargo check e cargo test --manifest-path src-tauri/Cargo.toml --lib --locked no Windows.
+- npm test --prefix web e npm run build --prefix web.
+- Teste real com torrent de addon (sem URL HTTP direta), confirmando que o gateway recebe bytes dos seeders e o libmpv reproduz por Range sem conversão.
+- Dois clientes Windows: play/pause, seek para frente e para trás, retomada após buffering, fim do vídeo e troca de item.
+- Redimensionar, maximizar, restaurar e fechar a janela; confirmar que a superfície nativa acompanha o contêiner e que o PET continua apenas como controle da janela principal.
