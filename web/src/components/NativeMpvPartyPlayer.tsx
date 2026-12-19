@@ -315,7 +315,7 @@ export default function NativeMpvPartyPlayer({
       )}
       {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} actionLabel="Usar player do navegador" onAction={onFallback} secondaryActionLabel="Sair da sessão" onSecondaryAction={onLeave} /></div>}
       {!error && !starting && !party.playing && !party.ended && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-20 z-10 bg-gradient-to-t from-black/85 via-black/35 to-transparent px-6 pb-6 pt-20">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-6 pb-28 pt-6">
           {cinema?.logo && <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="mb-2 max-h-16 max-w-xs object-contain object-left" />}
           <p className="text-title font-bold text-white">{party.source.title}</p>
           {cinema?.description && <p className="mt-1 max-w-xl text-label text-white/75 line-clamp-3">{cinema.description}</p>}
