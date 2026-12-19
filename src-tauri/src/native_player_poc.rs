@@ -1,7 +1,7 @@
 //! POC isolado de superfície nativa filha para o player.
 //!
-//! Não conecta libmpv e não altera o player atual. A superfície é criada atrás
-//! do WebView2 e serve apenas para validar a composição HWND/WebView2 no Windows.
+//! Não conecta libmpv e não altera o player atual. Cria um retângulo branco
+//! Win32 sobre o WebView2 para confirmar visualmente a composição HWND.
 
 use std::sync::Mutex;
 use tauri::State;
@@ -12,8 +12,8 @@ use windows::{
     Win32::{
         Foundation::{HWND, RECT},
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, HWND_BOTTOM,
-            SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, HWND_TOP,
+            SWP_NOACTIVATE, SWP_SHOWWINDOW, WINDOW_STYLE, WS_CHILD, WS_VISIBLE,
         },
     },
 };
@@ -47,8 +47,8 @@ pub fn native_player_poc_start(
             return Ok(());
         }
 
-        // with_webview exige callback Send + 'static. Não transportamos HWND
-        // entre threads: somente o valor numérico do handle sai do callback.
+        // with_webview exige callback Send + 'static. Somente o valor numérico
+        // do HWND sai do callback; o ponteiro permanece no contexto Win32.
         let creation_result = std::sync::Arc::new(Mutex::new(
             Err("A criação da superfície nativa não foi executada".to_string()),
         ));
@@ -70,18 +70,19 @@ pub fn native_player_poc_start(
                     let mut rect = RECT::default();
                     GetClientRect(parent, &mut rect)
                         .map_err(|e| format!("GetClientRect falhou: {e}"))?;
-                    let width = (rect.right - rect.left).max(1);
-                    let height = (rect.bottom - rect.top).max(1);
 
+                    // STATIC style 0x00000006 = SS_WHITERECT. A constante não
+                    // é exportada pela versão de windows usada neste projeto.
+                    let white_rect = WINDOW_STYLE(0x0000_0006);
                     let child = CreateWindowExW(
                         Default::default(),
                         w!("STATIC"),
                         w!("TELINHA NATIVE PLAYER POC"),
-                        WS_CHILD | WS_VISIBLE,
+                        WS_CHILD | WS_VISIBLE | white_rect,
                         0,
                         0,
-                        width,
-                        height,
+                        480.min((rect.right - rect.left).max(1)),
+                        270.min((rect.bottom - rect.top).max(1)),
                         Some(parent),
                         None,
                         None,
@@ -89,17 +90,21 @@ pub fn native_player_poc_start(
                     )
                     .map_err(|e| format!("CreateWindowExW falhou: {e}"))?;
 
+                    let x = ((rect.right - rect.left) - 480).max(0) / 2;
+                    let y = ((rect.bottom - rect.top) - 270).max(0) / 2;
                     SetWindowPos(
                         child,
-                        Some(HWND_BOTTOM),
-                        0,
-                        0,
-                        width,
-                        height,
+                        Some(HWND_TOP),
+                        x,
+                        y,
+                        480.min((rect.right - rect.left).max(1)),
+                        270.min((rect.bottom - rect.top).max(1)),
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     )
                     .map_err(|e| format!("SetWindowPos falhou: {e}"))?;
 
+                    // Mantém o WebView2 transparente durante o teste de
+                    // sobreposição. A restauração ocorre em native_player_poc_stop.
                     if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
                         let _ = controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
                             A: 0,
