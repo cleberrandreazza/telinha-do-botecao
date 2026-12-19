@@ -53,11 +53,6 @@ export default function NativeMpvPartyPlayer({
   const [fullscreen, setFullscreen] = useState(false);
   const [seeking, setSeeking] = useState<number | null>(null);
   const [speedOpen, setSpeedOpen] = useState(false);
-  useEffect(() => { endedRef.current = false; }, [party.seq]);
-  const onReadyRef = useRef(onReadyChange);
-  const onQueueEndedRef = useRef(onQueueEnded);
-  onReadyRef.current = onReadyChange;
-  onQueueEndedRef.current = onQueueEnded;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
@@ -67,6 +62,7 @@ export default function NativeMpvPartyPlayer({
   const onQueueEndedRef = useRef(onQueueEnded);
   onReadyRef.current = onReadyChange;
   onQueueEndedRef.current = onQueueEnded;
+  useEffect(() => { endedRef.current = false; }, [party.seq]);
   const lastCorrectionRef = useRef(0);
   partyRef.current = party;
   statusRef.current = status;
@@ -102,7 +98,7 @@ export default function NativeMpvPartyPlayer({
         void serializeMpvLifecycle(() => invoke('native_mpv_stop').then(() => undefined));
       }
     };
-  }, [src, party.partyId, stop]);
+  }, [src, party.partyId]);
 
   useEffect(() => {
     if (starting || error) return;
@@ -221,7 +217,7 @@ export default function NativeMpvPartyPlayer({
   const playbackLocked = party.playing ? !canSteer : !canStart;
 
   return (
-    <div ref={wrapperRef} className="relative h-full w-full overflow-hidden bg-black" onMouseMove={() => undefined}>
+    <div ref={wrapperRef} className="relative h-full w-full overflow-hidden bg-black">
       <SessionPlayerHeader
         title={partyEventTitle(party)}
         onBack={onLeave}
@@ -271,9 +267,13 @@ export default function NativeMpvPartyPlayer({
             fullscreen={{
               active: fullscreen,
               onToggle: () => {
-                if (document.fullscreenElement) void document.exitFullscreen();
-                else void wrapperRef.current?.requestFullscreen();
-                setFullscreen(Boolean(!document.fullscreenElement));
+                if (document.fullscreenElement) {
+                  void document.exitFullscreen();
+                  setFullscreen(false);
+                } else {
+                  void wrapperRef.current?.requestFullscreen();
+                  setFullscreen(true);
+                }
               },
             }}
             extras={(
