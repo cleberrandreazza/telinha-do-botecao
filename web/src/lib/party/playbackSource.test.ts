@@ -63,6 +63,20 @@ test('o play espera alguns segundos contínuos à frente', () => {
   assert.equal(mediaBuffered(thin), false);
   const ready = { ...thin, buffered: { length: 1, start: () => 0, end: () => 3 } };
   assert.equal(mediaBuffered(ready), true);
+  const staleReadyState = {
+    duration: 3600,
+    currentTime: 120,
+    readyState: 4,
+    buffered: { length: 1, start: () => 0, end: () => 30 },
+  };
+  assert.equal(mediaBuffered(staleReadyState), false);
+  const noRangesButDecoded = {
+    duration: 3600,
+    currentTime: 120,
+    readyState: 4,
+    buffered: { length: 0, start: () => 0, end: () => 0 },
+  };
+  assert.equal(mediaBuffered(noRangesButDecoded), true);
   const tail = { duration: 10, currentTime: 9.7, readyState: 2, buffered: { length: 1, start: () => 0, end: () => 10 } };
   assert.equal(mediaBuffered(tail), true);
 });
