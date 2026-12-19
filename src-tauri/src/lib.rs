@@ -2,7 +2,6 @@ mod ai_router;
 mod capture;
 #[allow(dead_code)]
 mod native_stream;
-#[cfg(windows)]
 mod native_player_poc;
 mod deep_link;
 mod desktop_prefs;
