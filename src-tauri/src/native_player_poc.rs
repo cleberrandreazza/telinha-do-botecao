@@ -4,7 +4,7 @@
 //! do WebView2 e serve apenas para validar a composição HWND/WebView2 no Windows.
 
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::State;
 
 #[cfg(windows)]
 use windows::{
@@ -13,7 +13,7 @@ use windows::{
         Foundation::{HWND, RECT},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, HWND_BOTTOM,
-            SS_BLACKRECT, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE,
+            SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE,
         },
     },
 };
@@ -47,63 +47,76 @@ pub fn native_player_poc_start(
             return Ok(());
         }
 
-        let mut created: Option<HWND> = None;
+        // with_webview exige callback sem retorno. O resultado das operações
+        // Win32 é capturado e propagado depois que o callback termina.
+        let mut creation_result: Result<HWND, String> =
+            Err("A criação da superfície nativa não foi executada".into());
+
         window
             .with_webview(|webview| unsafe {
-                let controller = webview.controller();
-                let mut parent = HWND::default();
-                controller.ParentWindow(&mut parent)?;
-                if parent.0.is_null() {
-                    return Err(windows_core::Error::from_win32());
-                }
+                creation_result = (|| -> Result<HWND, String> {
+                    let controller = webview.controller();
+                    let mut parent = HWND::default();
+                    controller
+                        .ParentWindow(&mut parent)
+                        .map_err(|e| format!("Falha ao obter a janela pai do WebView2: {e}"))?;
 
-                let mut rect = RECT::default();
-                GetClientRect(parent, &mut rect)?;
-                let width = (rect.right - rect.left).max(1);
-                let height = (rect.bottom - rect.top).max(1);
+                    if parent.0.is_null() {
+                        return Err("O WebView2 retornou uma janela pai nula".into());
+                    }
 
-                let child = CreateWindowExW(
-                    Default::default(),
-                    w!("STATIC"),
-                    w!("TELINHA NATIVE PLAYER POC"),
-                    WS_CHILD | WS_VISIBLE | SS_BLACKRECT,
-                    0,
-                    0,
-                    width,
-                    height,
-                    parent,
-                    None,
-                    None,
-                    None,
-                )?;
-                SetWindowPos(
-                    child,
-                    HWND_BOTTOM,
-                    0,
-                    0,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                )?;
+                    let mut rect = RECT::default();
+                    GetClientRect(parent, &mut rect)
+                        .map_err(|e| format!("GetClientRect falhou: {e}"))?;
+                    let width = (rect.right - rect.left).max(1);
+                    let height = (rect.bottom - rect.top).max(1);
 
-                // A transparência é experimental e restrita a esta janela.
-                // O CSS da aplicação também precisa permitir transparência
-                // para que o conteúdo nativo possa ser visto.
-                if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
-                    let _ = controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-                        A: 0,
-                        R: 0,
-                        G: 0,
-                        B: 0,
-                    });
-                }
+                    // STATIC sem estilo SS_* específico: evita depender de
+                    // constantes que não são exportadas por todas as versões
+                    // da crate windows.
+                    let child = CreateWindowExW(
+                        Default::default(),
+                        w!("STATIC"),
+                        w!("TELINHA NATIVE PLAYER POC"),
+                        WS_CHILD | WS_VISIBLE,
+                        0,
+                        0,
+                        width,
+                        height,
+                        Some(parent),
+                        None,
+                        None,
+                        None,
+                    )
+                    .map_err(|e| format!("CreateWindowExW falhou: {e}"))?;
 
-                created = Some(child);
-                Ok(())
+                    SetWindowPos(
+                        child,
+                        Some(HWND_BOTTOM),
+                        0,
+                        0,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    )
+                    .map_err(|e| format!("SetWindowPos falhou: {e}"))?;
+
+                    // A transparência é experimental e restrita a esta janela.
+                    if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+                        let _ = controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                            A: 0,
+                            R: 0,
+                            G: 0,
+                            B: 0,
+                        });
+                    }
+
+                    Ok(child)
+                })();
             })
             .map_err(|e| e.to_string())?;
 
-        let child = created.ok_or_else(|| "Não foi possível criar a superfície nativa".to_string())?;
+        let child = creation_result?;
         *child_slot = Some(child.0 as isize);
         Ok(())
     }
