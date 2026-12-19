@@ -1482,7 +1482,7 @@ export default function Room({
       )}
       <div className="relative z-10 flex-1 flex min-h-0 w-full">
         <div
-          className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden transition-[width] duration-medium ease-out ${
+          className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden bg-background transition-[width] duration-medium ease-out ${
             sidebarCollapsed ? 'w-16' : 'w-60'
           }`}
         >
@@ -1811,7 +1811,7 @@ export default function Room({
 
         {showChatColumn && !chatDismissed && (
         <div
-          className="hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden transition-[width] duration-240 ease-out"
+          className="hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden bg-background transition-[width] duration-240 ease-out"
           style={{ width: chatColumnCollapsed ? 56 : 320 }}
         >
           <ChatPanel
