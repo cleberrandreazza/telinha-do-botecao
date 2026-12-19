@@ -12,6 +12,7 @@ import {
   loadExcludingOwnRelay,
   planWithDirectFallback,
   relayLinkId,
+  failedLinksForSharer,
   parsePacket,
   supportsEncodedStreams,
   topologyView,
@@ -208,4 +209,16 @@ test('par que falhou com outro pai nao tira o espectador do relay atual', () => 
     ],
   };
   assert.equal(planWithDirectFallback(plan, new Set([relayLinkId('c', 'p9')]), 'p1'), plan);
+});
+
+test('pares que falharam sao filtrados pela live de quem transmite', () => {
+  const announcements: [string, { relayFailedLinks: { sharerId: string; parentId: string }[] }][] = [
+    ['c1', { relayFailedLinks: [{ sharerId: 'h', parentId: 'p9' }, { sharerId: 'outra', parentId: 'p8' }] }],
+    ['c2', { relayFailedLinks: [] }],
+    ['c3', { relayFailedLinks: [{ sharerId: 'h', parentId: 'p7' }] }],
+  ];
+  assert.deepEqual(
+    [...failedLinksForSharer(announcements, 'h')].sort(),
+    [relayLinkId('c1', 'p9'), relayLinkId('c3', 'p7')],
+  );
 });

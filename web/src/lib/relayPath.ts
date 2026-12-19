@@ -149,6 +149,20 @@ export function relayLinkId(peerId: string, parentId: string): string {
   return `${peerId}|${parentId}`;
 }
 
+/** Pares (filho, pai) que falharam na live de `sharerId`, segundo a telemetria de cada espectador. */
+export function failedLinksForSharer(
+  announcements: Iterable<[string, { relayFailedLinks: { sharerId: string; parentId: string }[] }]>,
+  sharerId: string,
+): Set<string> {
+  const links = new Set<string>();
+  for (const [peerId, announced] of announcements) {
+    for (const link of announced.relayFailedLinks) {
+      if (link.sharerId === sharerId) links.add(relayLinkId(peerId, link.parentId));
+    }
+  }
+  return links;
+}
+
 /**
  * Plano B por par: quem anunciou que o relay daquele pai não entregou vídeo
  * passa a receber direto do host. Outros pares do mesmo filho continuam valendo.
