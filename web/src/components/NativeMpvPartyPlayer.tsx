@@ -46,12 +46,13 @@ interface NativeMpvPartyPlayerProps {
   forceMuted?: boolean;
   topActions?: ReactNode;
   hidden?: boolean;
+  onFallback: () => void;
 }
 
 export default function NativeMpvPartyPlayer({
   party, src, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
-  forceMuted = false, topActions,
+  forceMuted = false, topActions, onFallback,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -255,7 +256,7 @@ export default function NativeMpvPartyPlayer({
           <p className="text-label">Abrindo a fonte local e aguardando os metadados do vídeo…</p>
         </div>
       )}
-      {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} /></div>}
+      {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} actionLabel="Usar player do navegador" onAction={onFallback} secondaryActionLabel="Sair da sessão" onSecondaryAction={onLeave} /></div>}
       {!error && !starting && !party.playing && !party.ended && (
         <div className="pointer-events-none absolute inset-x-0 bottom-20 z-10 bg-gradient-to-t from-black/80 to-transparent px-6 pb-6 pt-16">
           <p className="text-title font-bold text-white">{party.source.title}</p>
