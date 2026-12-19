@@ -327,6 +327,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
       );
     }
     const streamVisual = party.source.kind === 'stream';
+    const nativeMpvVisual = streamVisual && isTauriDesktop() && /Windows/i.test(navigator.userAgent) && Boolean(media.src?.startsWith('http://127.0.0.1:'));
     const embedVisual = party.source.kind === 'youtube' || party.source.kind === 'vimeo';
     if (!streamVisual && (media.status !== 'ready' || (!embedVisual && !media.src))) {
       const searching = media.links === 0 && media.progress === 0;
@@ -382,7 +383,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
       <div className="relative h-full w-full">
         {/* Sem contêiner com rolagem em volta do player: no WebView2 o vídeo dentro de área rolável
             era pintado pela metade (faixas pretas cortando a cena). */}
-        <div className="flex h-full w-full flex-col bg-background">
+        <div className={`flex h-full w-full flex-col ${nativeMpvVisual ? "bg-transparent" : "bg-background"}`}>
           <div className="relative min-h-0 flex-1">
             {party.source.kind === 'youtube' ? (
               <PartyYouTubePlayer
