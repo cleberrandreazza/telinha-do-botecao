@@ -42,7 +42,7 @@ cpal = "0.15"
 sysinfo = "0.33"
 rfd = "0.15"
 parking_lot = "0.12.5"
-libloading = "0.8.9"
+libloading = "0.7.4"
 # Opus em Rust puro (BSD). O app não carrega as DLLs do FFmpeg.
 opus-pure = "0.2.6"
 hmac = "0.12"
