@@ -182,6 +182,7 @@ export default function PartyPlayer({
     };
   }, [armChrome]);
   const [bufferReady, setBufferReady] = useState(false);
+  const [mediaSeeking, setMediaSeeking] = useState(false);
   partyRef.current = party;
   const playbackEnd = usePlaybackFinished(party);
   const {
@@ -214,6 +215,8 @@ export default function PartyPlayer({
 
   // Aplica o estado da sala ao vídeo (play, pause e salto).
   const followRoom = useCallback((video: HTMLVideoElement) => {
+    // Não disputa o seek que o navegador ainda está resolvendo.
+    if (video.seeking) return;
     const state = partyRef.current;
     if (playbackEnd.replayingRef.current) return;
     if (!state.playing && (state.ended || playbackEnd.localRef.current)) {
@@ -333,9 +336,11 @@ export default function PartyPlayer({
     const onSeeked = () => {
       // Parado não há `playing`: o salto conta até o trecho chegar.
       if (player.paused()) noteSeekLanded();
+      setMediaSeeking(false);
       endedSentRef.current = false;
       paintTime(player.currentTime() || 0, true);
     };
+    const onSeeking = () => setMediaSeeking(true);
     const onBuffer = () => {
       const node = useVideo();
       if (node) setBufferReady(mediaBuffered(node));
@@ -344,6 +349,7 @@ export default function PartyPlayer({
     player.on('timeupdate', onTime);
     player.on('playing', onPlaying);
     player.on('ended', onEnded);
+    player.on('seeking', onSeeking);
     player.on('seeked', onSeeked);
     player.on('progress', onBuffer);
     player.on('canplay', onBuffer);
@@ -704,6 +710,7 @@ export default function PartyPlayer({
   useEffect(() => {
     setPictureReady(false);
     setBufferReady(false);
+    setMediaSeeking(false);
     // Vídeo novo: o tempo de salto medido era da fonte anterior.
     lastSeekAtRef.current = 0;
     seekStartedAtRef.current = null;
@@ -735,7 +742,7 @@ export default function PartyPlayer({
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
-  const playbackReady = Boolean(src) && !openingLabel && duration > 0 && bufferReady;
+  const playbackReady = Boolean(src) && !openingLabel && duration > 0 && bufferReady && !mediaSeeking;
   // Depois do primeiro carregamento deste vídeo, recarregar (salto, buffer) não tira
   // os controles nem volta à tela de abertura: só aparece o indicador de carregamento.
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
@@ -961,7 +968,7 @@ export default function PartyPlayer({
 
         {playError && <PlayerErrorState message={playError} />}
 
-        {audioOpen && shownAudio.length > 0 && (
+        {audioOpen && Boolean(src) && (
           <div className="absolute inset-0 z-30 flex items-end justify-center p-3" onClick={() => setAudioOpen(false)}>
             <div
               role="dialog"
@@ -1122,10 +1129,11 @@ export default function PartyPlayer({
             </div>
           )}
         </div>
-        {shownAudio.length > 0 && (
+        {Boolean(src) && (
           <Button
             variant={audioOpen ? 'primary' : 'secondary'}
             size="sm"
+            icon="volume_up"
             iconRight="expand_more"
             aria-expanded={audioOpen}
             aria-haspopup="dialog"
