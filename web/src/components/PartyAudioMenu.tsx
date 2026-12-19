@@ -17,6 +17,11 @@ export default function PartyAudioMenu({ tracks, selectedIndex, onSelect, onClos
         <IconButton icon="close" label="Fechar áudio" size="sm" onClick={onClose} />
       </div>
       <div className="flex max-h-[min(18rem,60vh)] flex-col gap-2 overflow-y-auto overscroll-contain">
+        {tracks.length === 0 && (
+          <p className="px-3 py-4 text-label text-on-surface-variant">
+            Nenhuma faixa de áudio adicional foi identificada nesta fonte.
+          </p>
+        )}
         {tracks.map((track, index) => {
           const lines = audioTrackLines(track);
           const active = index === selectedIndex;
