@@ -119,6 +119,31 @@ export function allowedDirectPeersFromHops(plan: RelayPlan | null, hostId: strin
   return plan.hops.filter((hop) => hop.parentId === hostId).map((hop) => hop.peerId);
 }
 
+export interface AnnouncedRelayLoad {
+  activeChildren: number;
+  activeRelayedStreams: number;
+}
+
+/**
+ * Carga anunciada pelo peer, vista por quem calcula o plano desta live.
+ * Se o plano atual já põe filhos sob esse peer, um dos relays anunciados é
+ * esta própria live: contá-lo como carga tirava a vaga do relay no plano
+ * seguinte, ele largava, voltava a parecer livre e a árvore trocava a cada
+ * 2 s — sem nenhuma conexão chegar a fechar.
+ */
+export function loadExcludingOwnRelay(
+  announced: AnnouncedRelayLoad,
+  peerId: string,
+  plan: RelayPlan | null,
+): AnnouncedRelayLoad {
+  const relaysThisLive = (plan?.hops ?? []).some((hop) => hop.parentId === peerId);
+  if (!relaysThisLive) return { ...announced };
+  return {
+    activeChildren: Math.max(0, announced.activeChildren - 1),
+    activeRelayedStreams: Math.max(0, announced.activeRelayedStreams - 1),
+  };
+}
+
 export function hopForPeer(plan: RelayPlan | null, peerId: string) {
   return plan?.hops?.find((hop) => hop.peerId === peerId) ?? null;
 }

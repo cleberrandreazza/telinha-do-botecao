@@ -9,6 +9,7 @@ import {
   shouldRefreshUplinkCap,
   directSenderIds,
   fragmentPayload,
+  loadExcludingOwnRelay,
   parsePacket,
   supportsEncodedStreams,
   topologyView,
@@ -106,4 +107,43 @@ test('sem relay eleito a topologia continua a rota direta', () => {
   assert.equal(active.relayNodeId, 'p9 / p4');
   assert.equal(canPlayEncodedLocally(), false);
   assert.equal(supportsEncodedStreams({}), false);
+});
+
+test('quem calcula o plano nao conta como carga o relay da propria live', () => {
+  const plan = {
+    primaryRelayId: 'p24',
+    secondaryRelayId: 'p23',
+    splitEvenOdd: false,
+    canLocalNodeRelay: true,
+    hops: [
+      { peerId: 'p24', parentId: 'p10', hop: 1 },
+      { peerId: 'p23', parentId: 'p24', hop: 2 },
+      { peerId: 'p46', parentId: 'p24', hop: 2 },
+      { peerId: 'p22', parentId: 'p23', hop: 3 },
+    ],
+  };
+  // p23 repassa esta live: o anúncio dele não pode tirar a vaga que o próprio plano deu.
+  assert.deepEqual(
+    loadExcludingOwnRelay({ activeChildren: 1, activeRelayedStreams: 1 }, 'p23', plan),
+    { activeChildren: 0, activeRelayedStreams: 0 },
+  );
+  // Relay de outra live continua contando.
+  assert.deepEqual(
+    loadExcludingOwnRelay({ activeChildren: 2, activeRelayedStreams: 2 }, 'p24', plan),
+    { activeChildren: 1, activeRelayedStreams: 1 },
+  );
+  // Folha do plano: o anúncio vale inteiro.
+  assert.deepEqual(
+    loadExcludingOwnRelay({ activeChildren: 1, activeRelayedStreams: 1 }, 'p46', plan),
+    { activeChildren: 1, activeRelayedStreams: 1 },
+  );
+  // Sem plano ou sem anúncio: nada a descontar, nunca negativo.
+  assert.deepEqual(
+    loadExcludingOwnRelay({ activeChildren: 0, activeRelayedStreams: 0 }, 'p23', plan),
+    { activeChildren: 0, activeRelayedStreams: 0 },
+  );
+  assert.deepEqual(
+    loadExcludingOwnRelay({ activeChildren: 1, activeRelayedStreams: 1 }, 'p23', null),
+    { activeChildren: 1, activeRelayedStreams: 1 },
+  );
 });

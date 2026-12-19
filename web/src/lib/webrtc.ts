@@ -20,6 +20,7 @@ import {
   directBitrateCeiling,
   shouldRefreshUplinkCap,
   allowedDirectPeersFromHops,
+  loadExcludingOwnRelay,
   directSenderIds,
   hopForPeer,
   gamingModeForFrameRate,
@@ -95,6 +96,20 @@ const EXPERIMENTAL_RELAY_ENABLED = false;
 function nativeRelayEnabled(): boolean {
   if (isTauriDesktop()) return true;
   return relayQaMode();
+}
+
+/**
+ * Árvore de relay publicada por quem transmite para espectadores reais.
+ * Desligada: entre redes de verdade (NAT, sem TURN), o elo amigo → amigo do
+ * relay nativo não fecha o ICE e a live fica preta para todos (validado em
+ * 2026-12-19: com a árvore, ninguém recebia; sem ela, envio direto chegou).
+ * Só volta depois de medida entre máquinas em redes diferentes (docs/missao.md).
+ * O QA da fase 3b (`__telinhaRelayQa`) continua montando a árvore.
+ */
+const RELAY_TREE_FOR_USERS = false;
+
+function relayTreePublishEnabled(): boolean {
+  return RELAY_TREE_FOR_USERS || relayQaMode();
 }
 
 /** Esteira E2E marca a página com `__telinhaRelayQa` para forçar a árvore. */
@@ -3307,10 +3322,9 @@ export class WebRTCManager {
             uploadKbps: announced?.uploadKbps ?? 0,
             cpuPercent: announced?.cpuPercent ?? 100,
             isDesktop: true,
-            activeChildren: announced?.activeChildren ?? 0,
+            ...this.announcedLoadForMyPlan(peerId, announced),
             isDesktopRelayCapable: false,
             isCurrentlyBroadcasting: announced?.isCurrentlyBroadcasting === true,
-            activeRelayedStreams: announced?.activeRelayedStreams ?? 0,
           },
         });
       }
@@ -3353,13 +3367,30 @@ export class WebRTCManager {
           uploadKbps,
           cpuPercent,
           isDesktop: true,
-          activeChildren: announced?.activeChildren ?? 0,
+          ...this.announcedLoadForMyPlan(peerId, announced),
           isDesktopRelayCapable: false,
           isCurrentlyBroadcasting: announced?.isCurrentlyBroadcasting === true,
-          activeRelayedStreams: announced?.activeRelayedStreams ?? 0,
         },
       });
     }
+  }
+
+  /**
+   * Carga anunciada pelo peer sem o relay desta própria live: o plano não pode
+   * penalizar quem ele mesmo escolheu como relay (ver `loadExcludingOwnRelay`).
+   */
+  private announcedLoadForMyPlan(
+    peerId: string,
+    announced: { activeChildren?: number; activeRelayedStreams?: number } | undefined,
+  ) {
+    return loadExcludingOwnRelay(
+      {
+        activeChildren: announced?.activeChildren ?? 0,
+        activeRelayedStreams: announced?.activeRelayedStreams ?? 0,
+      },
+      peerId,
+      this.relayPlan,
+    );
   }
 
   /** Peer que era relay, filho ou pai na árvore atual. */
@@ -3389,6 +3420,8 @@ export class WebRTCManager {
 
   private async publishRoutingPlan(force: boolean) {
     if (!nativeHostIsBroadcasting(this.nativeHost, this.localStream != null)) return;
+    // A árvore só é publicada no QA da fase 3b (ver `RELAY_TREE_FOR_USERS`).
+    if (!relayTreePublishEnabled()) return;
     const generation = ++this.planGeneration;
     for (const peerId of this.departedPeers) {
       await this.tauriInvoke('forget_routing_peer', { peerId });
