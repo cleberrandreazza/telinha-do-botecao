@@ -260,8 +260,10 @@ export default function NativeMpvPartyPlayer({
   const waitingLabel = partyReadyWaitLabel(party);
   const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
 
+  // Fundo preto até o mpv ter o vídeo aberto: antes disso a área transparente mostraria o que há atrás.
+  const videoOpen = !starting && !error && Boolean(status?.duration);
   return (
-    <div ref={wrapperRef} className="relative h-full w-full overflow-hidden bg-transparent">
+    <div ref={wrapperRef} data-native-mpv-viewport className={`relative h-full w-full overflow-hidden ${videoOpen ? 'bg-transparent' : 'bg-black'}`}>
       <SessionPlayerHeader
         title={partyEventTitle(party)}
         onBack={onLeave}
@@ -271,7 +273,7 @@ export default function NativeMpvPartyPlayer({
         hidden={fullscreen}
       />
       {(starting || (!error && !status?.duration)) && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/70 text-white">
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black text-white">
           <Icon name="progress_activity" size={28} className="animate-spin" />
           <p className="text-label">{status?.buffering ? 'Aguardando dados do torrent…' : 'Abrindo a fonte local e aguardando os metadados do vídeo…'}</p>
         </div>

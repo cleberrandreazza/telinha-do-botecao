@@ -129,6 +129,13 @@ html.native-mpv-active #root {
   background-image: none !important;
 }
 
+/* Todo ancestral do player nativo também fica sem fundo: a sala e o palco pintam
+   bg-background, e qualquer camada opaca no caminho esconde o vídeo do mpv. */
+html.native-mpv-active *:has([data-native-mpv-viewport]) {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
 html.pet-overlay-window,
 html.pet-overlay-window body,
 html.pet-overlay-window #root {

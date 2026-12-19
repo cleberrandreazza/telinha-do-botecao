@@ -108,7 +108,7 @@ fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
             let width = (rect.right - rect.left).max(1);
             let height = (rect.bottom - rect.top).max(1);
             let child = CreateWindowExW(
-                Default::default(), w!("STATIC"), w!("TELINHA LIBMPV SURFACE"),
+                Default::default(), w!("STATIC"), w!(""),
                 WS_CHILD | WS_VISIBLE, 0, 0, width, height,
                 Some(parent), None, None, None,
             ).map_err(|e| format!("CreateWindowExW falhou: {e}"))?;
