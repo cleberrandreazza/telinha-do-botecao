@@ -35,6 +35,9 @@ struct MpvApi {
     set_option_string: MpvSetOptionString,
     initialize: MpvInitialize,
     command: MpvCommand,
+    get_property_string: MpvGetPropertyString,
+    set_property_string: MpvSetPropertyString,
+    free: MpvFree,
     terminate_destroy: MpvTerminateDestroy,
 }
 
@@ -163,6 +166,9 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                     set_option_string: load_symbol(&library, b"mpv_set_option_string\0")?,
                     initialize: load_symbol(&library, b"mpv_initialize\0")?,
                     command: load_symbol(&library, b"mpv_command\0")?,
+                    get_property_string: load_symbol(&library, b"mpv_get_property_string\0")?,
+                    set_property_string: load_symbol(&library, b"mpv_set_property_string\0")?,
+                    free: load_symbol(&library, b"mpv_free\0")?,
                     terminate_destroy: load_symbol(&library, b"mpv_terminate_destroy\0")?,
                 }
             };
