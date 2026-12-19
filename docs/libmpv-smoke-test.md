@@ -1,6 +1,6 @@
 # libmpv local smoke test (Windows)
 
-This is an isolated playback backend. It does not replace PartyPlayer, the party clock, the local HTTP gateway, or PET.
+The native backend is selected by PartyPlayer for local torrent-gateway streams on Windows desktop. The torrent engine and room clock remain the existing sources of truth.
 
 ## Runtime DLL
 
