@@ -9,6 +9,7 @@ import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
 import PartyPlaybackEnded from './PartyPlaybackEnded';
 import Icon from './ui/Icon';
+import { PlayerButton } from './StreamControls';
 
 let mpvLifecycleQueue: Promise<unknown> = Promise.resolve();
 
@@ -37,6 +38,8 @@ interface NativeMpvPartyPlayerProps {
   onLeave: () => void;
   onEnd: () => void;
   onNext?: () => void;
+  onOpenEpisodes?: () => void;
+  onOpenSources?: () => void;
   canEnd?: boolean;
   canSteer?: boolean;
   canStart?: boolean;
@@ -47,7 +50,7 @@ interface NativeMpvPartyPlayerProps {
 
 export default function NativeMpvPartyPlayer({
   party, src, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
-  onLeave, onEnd, onNext, canEnd = false, canSteer = true, canStart = true,
+  onLeave, onEnd, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
   forceMuted = false, topActions,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
@@ -300,20 +303,25 @@ export default function NativeMpvPartyPlayer({
               },
             }}
             extras={(
-              <div className="relative">
-                <button type="button" className="rounded-lg px-3 py-2 text-label text-white hover:bg-white/10" onClick={() => setSpeedOpen((open) => !open)}>
-                  {party.playbackRate ?? 1}x
-                </button>
-                {speedOpen && (
-                  <div className="absolute bottom-12 right-0 z-40 grid min-w-24 gap-1 rounded-xl border border-white/15 bg-[#17191f] p-2">
-                    {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
-                      <button key={rate} type="button" className="rounded px-3 py-2 text-left text-label text-white hover:bg-white/10" onClick={() => { setSpeedOpen(false); onControl(partyRef.current.playing, current, rate); }}>
-                        {rate}x
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <>
+                <div className="relative">
+                  <button type="button" className="rounded-lg px-3 py-2 text-label text-white hover:bg-white/10" onClick={() => setSpeedOpen((open) => !open)}>
+                    {party.playbackRate ?? 1}x
+                  </button>
+                  {speedOpen && (
+                    <div className="absolute bottom-12 right-0 z-40 grid min-w-24 gap-1 rounded-xl border border-white/15 bg-[#17191f] p-2">
+                      {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
+                        <button key={rate} type="button" className="rounded px-3 py-2 text-left text-label text-white hover:bg-white/10" onClick={() => { setSpeedOpen(false); onControl(partyRef.current.playing, current, rate); }}>
+                          {rate}x
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {onOpenEpisodes && <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />}
+                {onOpenSources && <PlayerButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />}
+                {onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
+              </>
             )}
           />
         </div>
