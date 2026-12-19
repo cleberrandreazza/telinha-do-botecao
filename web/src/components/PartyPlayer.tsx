@@ -456,7 +456,10 @@ export default function PartyPlayer({
     const blocked = { message: '' };
     const hls = isHlsUrl(src);
     const fail = (message: string) => {
-      if (!stopped) setPlayError(message);
+      if (stopped) return;
+      cancelSeek();
+      setMediaSeeking(false);
+      setPlayError(message);
     };
     const failureOf = (code: number | undefined): HlsFailure => {
       if (code === 2) return 'network';
@@ -594,7 +597,7 @@ export default function PartyPlayer({
       setHlsAudioTracks([]);
       setHlsAudioIndex(-1);
     };
-  }, [engineReady, src]);
+  }, [cancelSeek, engineReady, src]);
 
   useEffect(() => {
     setFileTracks([]);
