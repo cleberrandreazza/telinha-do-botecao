@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { expectedPosition, formatClock } from '../lib/party/partyClock';
+import { expectedPosition } from '../lib/party/partyClock';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { SessionPlayerHeader } from './PartySessionExit';
@@ -28,14 +28,14 @@ interface NativeMpvPartyPlayerProps {
   canEnd?: boolean;
   canSteer?: boolean;
   canStart?: boolean;
-  topActions?: React.ReactNode;
+  topActions?: ReactNode;
   hidden?: boolean;
 }
 
 export default function NativeMpvPartyPlayer({
   party, src, media, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, canEnd = false, canSteer = true, canStart = true,
-  topActions, hidden = false,
+  topActions,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +49,10 @@ export default function NativeMpvPartyPlayer({
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
   const endedRef = useRef(false);
+  const onReadyRef = useRef(onReadyChange);
+  const onQueueEndedRef = useRef(onQueueEnded);
+  onReadyRef.current = onReadyChange;
+  onQueueEndedRef.current = onQueueEnded;
   const lastCorrectionRef = useRef(0);
   partyRef.current = party;
   statusRef.current = status;
@@ -59,32 +63,35 @@ export default function NativeMpvPartyPlayer({
 
   useEffect(() => {
     let cancelled = false;
+    let started = false;
     setStarting(true);
     setError(null);
     setStatus(null);
+    statusRef.current = null;
     endedRef.current = false;
     void (async () => {
       try {
         await invoke('native_mpv_start', { source: src });
+        started = true;
         if (cancelled) {
           await stop();
           return;
         }
         setStarting(false);
-        onReadyChange?.(party.partyId, true);
+        onReadyRef.current?.(party.partyId, true);
       } catch (reason) {
         if (cancelled) return;
         setStarting(false);
         setError(String(reason));
-        onReadyChange?.(party.partyId, false);
+        onReadyRef.current?.(party.partyId, false);
       }
     })();
     return () => {
       cancelled = true;
-      onReadyChange?.(party.partyId, null);
-      void stop();
+      onReadyRef.current?.(party.partyId, null);
+      if (started) void stop();
     };
-  }, [src, party.partyId, onReadyChange, stop]);
+  }, [src, party.partyId, stop]);
 
   useEffect(() => {
     if (starting || error || !src) return;
@@ -100,7 +107,7 @@ export default function NativeMpvPartyPlayer({
         setStatus(next);
         if (next.eof_reached && !endedRef.current) {
           endedRef.current = true;
-          onQueueEnded(partyRef.current.seq, next.duration ?? next.time_pos ?? 0);
+          onQueueEndedRef.current(partyRef.current.seq, next.duration ?? next.time_pos ?? 0);
         }
       } catch (reason) {
         if (!cancelled) setError(String(reason));
@@ -114,29 +121,41 @@ export default function NativeMpvPartyPlayer({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [starting, error, src, onQueueEnded]);
+  }, [starting, error, src]);
 
-  // O relógio da sala continua autoritativo. O mpv só executa play/pause/seek.
+  // O relógio da sala continua autoritativo. Corrige o mpv em intervalos limitados.
   useEffect(() => {
-    if (starting || error || !status) return;
-    const state = party;
-    const expected = expectedPosition(state, serverNow(), status.duration ?? Number.POSITIVE_INFINITY);
-    if (state.ended && !state.playing) {
-      if (!status.paused) void invoke('native_mpv_set_pause', { paused: true }).catch(setError);
-      return;
-    }
-    if (status.paused === state.playing) {
-      void invoke('native_mpv_set_pause', { paused: !state.playing }).catch(setError);
-    }
-    if (state.playing && Number.isFinite(expected) && status.time_pos !== null) {
-      const drift = status.time_pos - expected;
-      const now = Date.now();
-      if (Math.abs(drift) > 1.5 && now - lastCorrectionRef.current > 2500) {
-        lastCorrectionRef.current = now;
-        void invoke('native_mpv_seek', { seconds: Math.max(0, expected) }).catch(setError);
+    if (starting || error) return;
+    let busy = false;
+    const synchronize = async () => {
+      const state = partyRef.current;
+      const actual = statusRef.current;
+      if (busy || !actual) return;
+      busy = true;
+      try {
+        const shouldPause = !state.playing || Boolean(state.ended);
+        if (actual.paused !== shouldPause) {
+          await invoke('native_mpv_set_pause', { paused: shouldPause });
+        }
+        if (!shouldPause && actual.time_pos !== null) {
+          const expected = expectedPosition(state, serverNow(), actual.duration ?? Number.POSITIVE_INFINITY);
+          const drift = actual.time_pos - expected;
+          const now = Date.now();
+          if (Number.isFinite(expected) && Math.abs(drift) > 1.5 && now - lastCorrectionRef.current > 2500) {
+            lastCorrectionRef.current = now;
+            await invoke('native_mpv_seek', { seconds: Math.max(0, expected) });
+          }
+        }
+      } catch (reason) {
+        setError(String(reason));
+      } finally {
+        busy = false;
       }
-    }
-  }, [party.playing, party.position, party.serverTs, party.seq, party.ended, party.playbackRate, status, starting, error, serverNow]);
+    };
+    void synchronize();
+    const timer = window.setInterval(() => void synchronize(), 500);
+    return () => window.clearInterval(timer);
+  }, [starting, error, serverNow]);
 
   useEffect(() => {
     if (starting || error) return;
@@ -197,6 +216,7 @@ export default function NativeMpvPartyPlayer({
           <PlayerControlsBar
             playing={party.playing}
             onTogglePlay={togglePlay}
+            playDisabled={playbackLocked || !status}
             currentTime={seeking ?? current}
             duration={duration}
             seek={{
