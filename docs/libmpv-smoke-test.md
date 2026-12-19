@@ -31,10 +31,11 @@ The start command creates a child HWND under the WebView2 host, makes the WebVie
 ## Scope and limitations of this smoke test
 
 - Windows x64 only.
-- One local file at a time.
-- The player surface initially occupies the WebView2 host client area; resize tracking and video-region layout are not implemented yet.
-- No Watch Party synchronization, track selection, subtitle bridge, playback telemetry, or PET integration.
-- PartyPlayer remains the existing path for browser/HLS/YouTube/Vimeo playback.
+- The command accepts a local file path or the client's `http://127.0.0.1:<port>/m/<token>` playback URL returned by `party_local_start`.
+- Torrent data still comes from the per-client `librqbit` session. libmpv reads the local Range-enabled gateway; it does not join the BitTorrent swarm itself.
+- The Watch Party adapter uses the room clock for play/pause/seek correction and exposes volume and speed controls.
+- HLS, YouTube, Vimeo, direct browser URLs, and non-Windows clients remain on the existing browser player.
+- Audio/subtitle track menus and deeper buffering telemetry are not yet bridged to libmpv.
 - The native POC rectangle commands remain separate and are not required for libmpv.
 
-Do not treat this backend as production-ready until it has been built and exercised on Windows with video, audio, stop/restart, window resize, and missing-DLL cases.
+The native Watch Party route is implemented but not yet validated on Windows with a real torrent source and two participants. Build and exercise it locally before treating the integration as complete.
