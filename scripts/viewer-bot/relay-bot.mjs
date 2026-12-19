@@ -17,7 +17,7 @@
 
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -954,7 +954,8 @@ async function shutdown(sessions, closeLoggers, crashPages = []) {
     if (!child.killed) {
       try {
         if (child.pid && process.platform === 'win32') {
-          spawn('taskkill', ['/pid', String(child.pid), '/f', '/t'], { stdio: 'ignore' });
+          // Síncrono: o bot sai logo em seguida e os apps (detached) ficariam abertos.
+          spawnSync('taskkill', ['/pid', String(child.pid), '/f', '/t'], { stdio: 'ignore' });
         } else {
           child.kill('SIGTERM');
         }
