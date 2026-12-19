@@ -7,6 +7,7 @@ import { mergeVimeoQualities, vimeoEmbedUrl, vimeoPlayingQuality, vimeoQualityIs
 import { outputMasterGain } from '../lib/streamVolumeGraph';
 import { VOICE_SETTINGS_EVENT } from '../lib/voiceSettings';
 import { usePartyToggleGate } from '../lib/party/partySteer';
+import { partyReadyWaitLabel } from '../lib/party/partyReady';
 import Button from './ui/Button';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { SessionPlayerHeader } from './PartySessionExit';
@@ -153,6 +154,8 @@ interface PartyVimeoPlayerProps {
   serverNow: () => number;
   forceMuted?: boolean;
   onControl: (playing: boolean, position: number, playbackRate?: number) => void;
+  /** Avisa a sala quando este player carregou o vídeo (ou saiu do player, com null). */
+  onReadyChange?: (partyId: string, ready: boolean | null) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   onEnd: () => void;
@@ -171,6 +174,7 @@ export default function PartyVimeoPlayer({
   serverNow,
   forceMuted = false,
   onControl,
+  onReadyChange,
   onQueueEnded,
   onLeave,
   onEnd,
@@ -497,11 +501,20 @@ export default function PartyVimeoPlayer({
   }, []);
 
   const gate = usePartyToggleGate(canSteer);
+  const waitingLabel = partyReadyWaitLabel(party);
+  const waitingForPeers = waitingLabel !== null;
+  const reportedReady: boolean | null = error ? null : ready;
+  // Prontidão para a sala: o play de todos espera este iframe carregar.
+  useEffect(() => {
+    onReadyChange?.(party.partyId, reportedReady);
+  }, [onReadyChange, party.partyId, reportedReady]);
+  // Saiu do player: não segura mais ninguém.
+  useEffect(() => () => onReadyChange?.(party.partyId, null), [onReadyChange, party.partyId]);
   const togglePlay = () => {
     const player = playerRef.current;
     if (!player) return;
     if ((partyRef.current.ended || playbackEnd.localRef.current) && !playbackEnd.replayingRef.current) {
-      if (!canStartRef.current || !gate.take()) return;
+      if (!canStartRef.current || waitingForPeers || !gate.take()) return;
       playbackEnd.beginReplay();
       commitSeekTime(0);
       void player.setCurrentTime(0).then(() => player.play()).catch(() => setNeedsGesture(true));
@@ -509,7 +522,7 @@ export default function PartyVimeoPlayer({
       return;
     }
     const next = !partyRef.current.playing;
-    if (next ? !canStartRef.current : !canSteer) return;
+    if (next ? (!canStartRef.current || waitingForPeers) : !canSteer) return;
     if (!gate.take()) return;
     void player.getCurrentTime().then((position) => {
       if (next) void player.play().catch(() => setNeedsGesture(true));
@@ -537,7 +550,7 @@ export default function PartyVimeoPlayer({
   const qualityLevels = vimeoQualityMenu(qualities);
   const playingQuality = vimeoPlayingQuality(qualities, playbackQuality);
   const chosenQuality = qualityLevels.some((level) => level.id === quality) ? quality : 'auto';
-  const playbackLocked = party.playing ? !canSteer : !canStart;
+  const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
   const effectiveMuted = muted || forceMuted;
 
   return (
@@ -561,7 +574,7 @@ export default function PartyVimeoPlayer({
         <div className="party-vimeo-mask party-vimeo-mask-corner" aria-hidden="true" />
         {playbackEnd.showing && (
           <PartyPlaybackEnded
-            canReplay={canStart}
+            canReplay={canStart && !waitingForPeers}
             canNext={Boolean(onNext)}
             onReplay={togglePlay}
             onNext={onNext}
@@ -578,7 +591,7 @@ export default function PartyVimeoPlayer({
         {cover && !loading && !error && !playbackEnd.showing && (
           <button
             type="button"
-            aria-label={playbackLocked ? 'Só o anfitrião ou um administrador controla o play/pause' : party.playing ? 'Pausar para todos' : 'Tocar para todos'}
+            aria-label={waitingLabel ?? (playbackLocked ? 'Só o anfitrião ou um administrador controla o play/pause' : party.playing ? 'Pausar para todos' : 'Tocar para todos')}
             onClick={togglePlay}
             disabled={playbackLocked}
             className="absolute inset-0 z-10 flex cursor-pointer items-center justify-center bg-black disabled:cursor-default"
@@ -629,7 +642,7 @@ export default function PartyVimeoPlayer({
               cooldownLeft={playbackLocked ? 0 : gate.left}
               onToggle={togglePlay}
               disabled={playbackLocked}
-              disabledLabel="Só o anfitrião ou um administrador controla o play/pause"
+              disabledLabel={waitingLabel ?? 'Só o anfitrião ou um administrador controla o play/pause'}
             />
           )}
           seek={{

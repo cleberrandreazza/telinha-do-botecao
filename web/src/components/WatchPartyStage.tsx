@@ -24,13 +24,10 @@ import PartySessions from './PartySessions';
 import PartySessionSetup, { type PendingSessionStart } from './PartySessionSetup';
 import { isTauriDesktop } from '../lib/utils';
 import { invoke } from '@tauri-apps/api/core';
-import { inviteResultLabel } from '../lib/party/partyInvite';
-import type { PeerInfo, VoiceChannelInfo } from '../lib/types';
-import PartyAdminsDialog from './PartyAdminsDialog';
-import PartyInviteDialog from './PartyInviteDialog';
-import Icon from './ui/Icon';
 import ScreenTransition, { DetailPush, useScreenDirection } from './ScreenTransition';
 import { AppTitlebar, AppWindowControls } from './ui/AppWindowControls';
+import type { PeerInfo } from '../lib/types';
+import PartyAdminsDialog from './PartyAdminsDialog';
 
 export interface WatchPartyActions {
   startFile: (file: File, options?: PartyStartOptions) => void;
@@ -40,6 +37,8 @@ export interface WatchPartyActions {
   leave: () => void;
   end: () => void;
   control: (playing: boolean, position: number, playbackRate?: number) => void;
+  /** Estado do vídeo neste cliente: carregado, carregando ou fora do player (null). */
+  reportReady: (partyId: string, ready: boolean | null) => void;
   addQueueUrl: (url: string, position?: 'next' | 'end') => void;
   addPlaybackToQueue: (source: PluginSource, title: string, position?: 'next' | 'end') => void;
   replacePlayback: (source: PluginSource, title: string, overview?: string) => void;
@@ -50,14 +49,13 @@ export interface WatchPartyActions {
   playQueueItem: (itemId: string) => void;
   queueEnded: (expectedSeq: number, position: number) => void;
   clearQueueError: () => void;
-  /** Convida um canal de voz inteiro ou pessoas escolhidas para a sessão em que estou. */
-  invite: (target: { channelId: string } | { peerIds: string[] }) => void;
   /** O anfitrião escolhe os administradores. */
   setAdmins: (admins: PartyAdmin[]) => void;
   /** Anfitrião e administradores mudam o que os viewers podem fazer. */
   setAccess: (patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean }) => void;
-  dismissInvite: () => void;
   dismissError: () => void;
+  /** Reabre a fonte atual depois de um erro (torrent sem peers, rede caiu). */
+  retryMedia?: () => void;
   serverNow: () => number;
 }
 
@@ -72,9 +70,8 @@ interface WatchPartyStageProps {
   onBack: () => void;
   /** Abre Configurações > Watch party. */
   onOpenSettings?: () => void;
-  /** Gente e canais de voz da sala, para o Convidar. */
+  /** Gente e canais de voz da sala, para o seletor de administradores. */
   roomPeers?: readonly PeerInfo[];
-  voiceChannels?: readonly VoiceChannelInfo[];
   /**
    * Para onde esta abertura do palco vai.
    * `list` é a listagem de sessões, `new` é criar, `session` é o player.
@@ -118,33 +115,13 @@ function ProgressBar({ value }: { value: number }) {
 }
 
 /** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
-export default function WatchPartyStage({ embeddedInRoom = false, snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], voiceChannels = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow, hidden = false }: WatchPartyStageProps) {
-  const myVoiceChannelId = roomPeers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
-  const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
-  const inVoiceChannel = Boolean(myVoiceChannel && myVoiceChannel.kind !== 'away');
+export default function WatchPartyStage({ embeddedInRoom = false, snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow, hidden = false }: WatchPartyStageProps) {
+  const inVoiceChannel = Boolean(roomPeers.find((peer) => peer.id === myPeerId)?.voiceChannelId);
   const { party, joined, media, parties } = snapshot;
-  // Convite manual: a janela fica fora do player (o canto do player some com os controles parados).
-  const [inviteOpen, setInviteOpen] = useState(false);
   const [adminsOpen, setAdminsOpen] = useState(false);
-  const [inviteSentAt, setInviteSentAt] = useState(0);
-  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
-  const inviteResult = snapshot.inviteResult;
   useEffect(() => {
-    if (!inviteResult || inviteResult.at < inviteSentAt) return undefined;
-    setInviteNotice(inviteResultLabel(inviteResult));
-    const timer = window.setTimeout(() => setInviteNotice(null), 4000);
-    return () => window.clearTimeout(timer);
-  }, [inviteResult, inviteSentAt]);
-  const canInvite = Boolean(party && isPartyStaff(party, myPeerId));
-  useEffect(() => {
-    if (!joined) {
-      setInviteOpen(false);
-      setAdminsOpen(false);
-    }
+    if (!joined) setAdminsOpen(false);
   }, [joined]);
-  useEffect(() => {
-    if (!canInvite) setInviteOpen(false);
-  }, [canInvite]);
   const [view, setView] = useState<View>(() => viewForEntry(entry.mode));
   const seenEntry = useRef(entry.seq);
   useEffect(() => {
@@ -198,6 +175,21 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
   useLayoutEffect(() => () => onPlayerOpenChangeRef.current?.(false), []);
   const [resumeCatalog, setResumeCatalog] = useState(false);
   const [librarySheet, setLibrarySheet] = useState<'episodes' | 'sources' | null>(null);
+  // Fim de sessão (encerrada pelo anfitrião, saída ou expulsão): a tela de "entrando" não pode ficar presa.
+  const wasInSessionRef = useRef(false);
+  useEffect(() => {
+    if (joined && party) {
+      wasInSessionRef.current = true;
+      return;
+    }
+    if (!joined && wasInSessionRef.current) {
+      wasInSessionRef.current = false;
+      setQueueBrowseOpen(false);
+      setResumeCatalog(false);
+      setLibrarySheet(null);
+      setView({ name: 'list' });
+    }
+  }, [joined, party]);
   // O pedido vem de fora (cartão, + da barra, convite). Um token antigo não pode
   // reabrir "Nova sessão" quando a pessoa volta para a listagem.
   useLayoutEffect(() => {
@@ -317,14 +309,17 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
   // uma sessão (ou pelo convite). Criar outro evento abre por cima; o catálogo da fila fica no player.
   if (joined && party && (queueBrowseOpen || (view.name !== 'list' && view.name !== 'new'))) {
     if (media.status === 'error') {
+      const retry = party.source.kind !== 'file' ? actions.retryMedia : undefined;
       return present(
         <Panel>
           <Card>
             <PlayerErrorState
               placement="inline"
               message={media.error ?? 'Não consegui carregar o vídeo.'}
-              actionLabel="Sair da sessão"
-              onAction={leaveSession}
+              actionLabel={retry ? 'Tentar de novo' : 'Sair da sessão'}
+              onAction={retry ?? leaveSession}
+              secondaryActionLabel={retry ? 'Sair da sessão' : undefined}
+              onSecondaryAction={retry ? leaveSession : undefined}
             />
           </Card>
         </Panel>,
@@ -376,16 +371,6 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
             Permissões
           </Button>
         )}
-        {staff && (
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="group"
-            onClick={() => setInviteOpen(true)}
-          >
-            Convidar
-          </Button>
-        )}
         {Boolean(onCloseFlow) && !embeddedInRoom && (
           <AppWindowControls tone="overlay" onClose={closeFlow} />
         )}
@@ -406,6 +391,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 serverNow={actions.serverNow}
                 forceMuted={forceMuted}
                 onControl={actions.control}
+                onReadyChange={actions.reportReady}
                 onQueueEnded={actions.queueEnded}
                 onLeave={leaveSession}
                 onEnd={actions.end}
@@ -422,6 +408,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 serverNow={actions.serverNow}
                 forceMuted={forceMuted}
                 onControl={actions.control}
+                onReadyChange={actions.reportReady}
                 onQueueEnded={actions.queueEnded}
                 onLeave={leaveSession}
                 onEnd={actions.end}
@@ -441,6 +428,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 serverNow={actions.serverNow}
                 forceMuted={forceMuted}
                 onControl={actions.control}
+                onReadyChange={actions.reportReady}
                 onQueueEnded={actions.queueEnded}
                 onLeave={leaveSession}
                 onEnd={actions.end}
@@ -474,28 +462,6 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
               />
             )}
             </AnimatePresence>
-            <AnimatePresence>
-            {inviteOpen && staff && (
-              <PartyInviteDialog
-                key="invite"
-                party={party}
-                myPeerId={myPeerId}
-                peers={roomPeers}
-                channels={voiceChannels}
-                onSend={(target) => {
-                  setInviteSentAt(Date.now());
-                  actions.invite(target);
-                }}
-                onClose={() => setInviteOpen(false)}
-              />
-            )}
-            </AnimatePresence>
-            {inviteNotice && (
-              <div role="status" className="pointer-events-none absolute left-1/2 top-28 z-50 flex max-w-[90%] -translate-x-1/2 animate-fade-in items-center gap-2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 shadow-modal backdrop-blur-xl">
-                <Icon name="check_circle" size={16} className="shrink-0 text-primary" />
-                <span className="text-label leading-snug text-on-surface">{inviteNotice}</span>
-              </div>
-            )}
             {librarySheet && catalog && (
               <PartyPlaybackSheets
                 mode={librarySheet}
@@ -740,7 +706,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
         <Card>
           <p className="text-body font-semibold text-on-surface">Entrando na sessão…</p>
           <div className="mt-4 flex justify-center">
-            <Button variant="ghost" onClick={closeFlow}>Cancelar</Button>
+            <Button variant="ghost" onClick={leaveSession}>Cancelar</Button>
           </div>
         </Card>
       </Panel>,

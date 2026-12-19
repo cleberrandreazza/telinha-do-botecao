@@ -101,7 +101,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
         className="max-h-[min(90vh,42rem)] w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-outline-variant/30 bg-surface-container p-5 shadow-modal"
       >
         {/* Header */}
-        <AppTitlebar onClose={requestClose} className="mb-4">
+        <AppTitlebar onClose={requestClose} showMinimize={false} showMaximize={false} className="mb-4">
           <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center">
             <Icon name="screen_share" size={20} className="text-primary" />
           </div>

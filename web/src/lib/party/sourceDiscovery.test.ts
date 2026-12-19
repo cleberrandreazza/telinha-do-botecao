@@ -232,3 +232,23 @@ test('consulta legendas de série usando o defaultVideoId do episódio', async (
   ]);
   assert.ok(requested.some((url) => url.includes('/subtitles/series/tt1234567%3A1%3A2/') && url.includes('videoHash=0123456789abcdef') && url.includes('videoSize=921910000') && url.includes('filename=The.Wire.S01E02.1080p.mkv')));
 });
+
+test('fontes alem da 12a tambem recebem legendas, com uma consulta geral por addon', async () => {
+  const streamAddon = addon('streamer', 'Streamer', [{ name: 'stream' }]);
+  const subtitlesAddon = addon('opensubtitles', 'OpenSubtitles', [{ name: 'subtitles', types: ['movie'], idPrefixes: ['tt'] }]);
+  const streams = Array.from({ length: 20 }, (_, index) => ({ url: `https://cdn.test/movie-${index}.mp4`, title: `Fonte ${index}` }));
+  let genericCalls = 0;
+  const result = await discoverPlaybackSources(primary, item, [streamAddon, subtitlesAddon], async (url) => {
+    if (url.includes('/subtitles/') && !url.includes('filename=')) genericCalls += 1;
+    return {
+      ok: true,
+      json: async () => url.includes('/subtitles/')
+        ? { subtitles: [{ url: 'https://subs.test/movie.en.srt', lang: 'eng' }] }
+        : { streams },
+    };
+  });
+
+  assert.equal(result.sources.length, 20);
+  for (const entry of result.sources) assert.equal(entry.source.subtitles?.length, 1);
+  assert.equal(genericCalls, 1);
+});

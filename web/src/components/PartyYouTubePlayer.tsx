@@ -45,6 +45,7 @@ import { PlayerErrorState } from './ui/PlayerErrorState';
 import PartyPlayToggle from './PartyPlayToggle';
 import PartyPlaybackEnded, { usePlaybackFinished } from './PartyPlaybackEnded';
 import { usePartyToggleGate } from '../lib/party/partySteer';
+import { partyReadyWaitLabel } from '../lib/party/partyReady';
 
 interface YouTubePlayerApi {
   playVideo(): void;
@@ -203,6 +204,8 @@ interface PartyYouTubePlayerProps {
   serverNow: () => number;
   forceMuted?: boolean;
   onControl: (playing: boolean, position: number, playbackRate?: number) => void;
+  /** Avisa a sala quando este player carregou o vídeo (ou saiu do player, com null). */
+  onReadyChange?: (partyId: string, ready: boolean | null) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   onEnd: () => void;
@@ -212,7 +215,7 @@ interface PartyYouTubePlayerProps {
   canSteer?: boolean;
   /** Quem pode tirar a sessão do pause. Os demais não iniciam a reprodução. */
   canStart?: boolean;
-  /** Botões extras do canto superior direito (Convidar). */
+  /** Botões extras do canto superior direito (Encerrar, Permissões). */
   topActions?: ReactNode;
   /** Passa para o próximo da fila. Só existe quando há item e a pessoa pode conduzir a fila. */
   onNext?: () => void;
@@ -274,6 +277,7 @@ export default function PartyYouTubePlayer({
   serverNow,
   forceMuted = false,
   onControl,
+  onReadyChange,
   onQueueEnded,
   onLeave,
   onEnd,
@@ -757,11 +761,20 @@ export default function PartyYouTubePlayer({
   }, [hoverSheet, brokenSheets]);
 
   const gate = usePartyToggleGate(canSteer);
+  const waitingLabel = partyReadyWaitLabel(party);
+  const waitingForPeers = waitingLabel !== null;
+  const reportedReady: boolean | null = error ? null : ready;
+  // Prontidão para a sala: o play de todos espera este iframe carregar.
+  useEffect(() => {
+    onReadyChange?.(party.partyId, reportedReady);
+  }, [onReadyChange, party.partyId, reportedReady]);
+  // Saiu do player: não segura mais ninguém.
+  useEffect(() => () => onReadyChange?.(party.partyId, null), [onReadyChange, party.partyId]);
   const togglePlay = () => {
     const player = playerRef.current;
     if (!player) return;
     if ((partyRef.current.ended || playbackEnd.localRef.current) && !playbackEnd.replayingRef.current) {
-      if (!canStart || !gate.take()) return;
+      if (!canStart || waitingForPeers || !gate.take()) return;
       playbackEnd.beginReplay();
       commitSeekTime(0);
       player.seekTo(0, true);
@@ -770,7 +783,7 @@ export default function PartyYouTubePlayer({
       return;
     }
     const next = !partyRef.current.playing;
-    if (next ? !canStart : !canSteer) return;
+    if (next ? (!canStart || waitingForPeers) : !canSteer) return;
     if (!gate.take()) return;
     const position = player.getCurrentTime() || 0;
     if (!next) liveEdgeHoldRef.current = false;
@@ -836,7 +849,7 @@ export default function PartyYouTubePlayer({
   };
   const playbackRate = party.playbackRate ?? 1;
   const coverYouTube = !showingVideo;
-  const playbackLocked = party.playing ? !canSteer : !canStart;
+  const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
   const loading = !error && !needsGesture && !playbackEnd.showing && (!ready || buffering || (party.playing && !showingVideo));
   const showChrome = chromeHover || settingsOpen || speedOpen || scrubbing || isSeeking;
   const effectiveMuted = muted || forceMuted;
@@ -860,7 +873,7 @@ export default function PartyYouTubePlayer({
         <div ref={mountRef} className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-black" />
         {playbackEnd.showing && !live && (
           <PartyPlaybackEnded
-            canReplay={canStart}
+            canReplay={canStart && !waitingForPeers}
             canNext={Boolean(onNext)}
             onReplay={togglePlay}
             onNext={onNext}
@@ -877,7 +890,7 @@ export default function PartyYouTubePlayer({
         {coverYouTube && !loading && !error && !playbackEnd.showing && (
           <button
             type="button"
-            aria-label={playbackLocked ? 'Só o anfitrião ou um administrador controla o play/pause' : party.playing ? 'Pausar para todos' : 'Tocar para todos'}
+            aria-label={waitingLabel ?? (playbackLocked ? 'Só o anfitrião ou um administrador controla o play/pause' : party.playing ? 'Pausar para todos' : 'Tocar para todos')}
             onClick={togglePlay}
             disabled={playbackLocked}
             className="absolute inset-0 z-10 flex cursor-pointer items-center justify-center bg-black disabled:cursor-default"
@@ -930,7 +943,7 @@ export default function PartyYouTubePlayer({
               cooldownLeft={playbackLocked ? 0 : gate.left}
               onToggle={togglePlay}
               disabled={playbackLocked}
-              disabledLabel="Só o anfitrião ou um administrador controla o play/pause"
+              disabledLabel={waitingLabel ?? 'Só o anfitrião ou um administrador controla o play/pause'}
             />
           )}
           seek={{
@@ -1010,24 +1023,22 @@ export default function PartyYouTubePlayer({
             )}
           </div>
         )}
-        {captionTracks.length > 0 && (
-          <PlayerButton
-            icon="closed_caption"
-            label={captionLang ? `Legendas: ${captionTracks.find((track) => track.languageCode === captionLang)?.label ?? 'Ativadas'}` : 'Legendas'}
-            variant={settingsOpen && settingsPage === 'captions' ? 'active' : 'ghost'}
-            onClick={() => {
-              setSpeedOpen(false);
-              setSettingsOpen((open) => {
-                if (open && settingsPage === 'captions') {
-                  setSettingsPage('home');
-                  return false;
-                }
-                setSettingsPage('captions');
-                return true;
-              });
-            }}
-          />
-        )}
+        <PlayerButton
+          icon="closed_caption"
+          label={captionLang ? `Legendas: ${captionTracks.find((track) => track.languageCode === captionLang)?.label ?? 'Ativadas'}` : 'Legendas'}
+          variant={settingsOpen && settingsPage === 'captions' ? 'active' : 'ghost'}
+          onClick={() => {
+            setSpeedOpen(false);
+            setSettingsOpen((open) => {
+              if (open && settingsPage === 'captions') {
+                setSettingsPage('home');
+                return false;
+              }
+              setSettingsPage('captions');
+              return true;
+            });
+          }}
+        />
         <div className="relative shrink-0">
           <PlayerButton
             icon="settings"
@@ -1062,7 +1073,7 @@ export default function PartyYouTubePlayer({
                   onBack={() => setSettingsPage('home')}
                   current={captionTracks.some((track) => track.languageCode === captionLang) ? captionLang : ''}
                   options={[{ value: '', label: 'Desativadas' }, ...captionTracks.map((track) => ({ value: track.languageCode, label: track.label }))]}
-                  empty=""
+                  empty={captionTracks.length === 0 ? 'Nenhuma legenda disponível' : ''}
                   onPick={(next) => {
                     setCaptionLang(next);
                     writeStored(CAPTION_LANG_KEY, next);

@@ -91,15 +91,11 @@ import {
   canSteerParty,
   canStartPartyPlayback,
   canKickPartyViewer,
+  partyEveryoneReady,
   partyKickWaitMs,
   partyPositionAt,
   prunePartyKicks,
   readPartyKick,
-  canInviteToParty,
-  partyInviteTargets,
-  partyJoinAnnounces,
-  PARTY_INVITE_GAP_MS,
-  PARTY_INVITE_MAX_TARGETS,
   clearPartyQueue,
   canManagePartyQueue,
   canEditPartyQueue,
@@ -120,6 +116,7 @@ import {
   sanitizePartyOverview,
   sanitizePartyPoster,
   sanitizePartySource,
+  setPartyReady,
   withParticipant,
 } from './party.mjs';
 
@@ -732,34 +729,6 @@ const httpServer = createServer(async (req, res) => {
 // maxPayload: SDP e ICE cabem em poucos KB; o teto maior permite foto do chat.
 const wss = new WebSocketServer({ server: httpServer, maxPayload: CHAT_WS_MAX_PAYLOAD });
 
-function inviteVoiceChannels(room) {
-  if (!room?.voiceChannels) return [];
-  return [...room.voiceChannels.values()].map((channel) => ({
-    id: channel.id,
-    kind: channel.kind,
-    partyId: channel.partyId,
-  }));
-}
-
-/**
- * Convite de uma sessão da watch party. Sessão "Só o canal" leva o canal junto: o Entrar põe a
- * pessoa nele antes de entrar na sessão.
- */
-function sendPartyInvite(room, party, from, targetIds, auto) {
-  const channel = partyAudienceChannel(room, party);
-  for (const id of targetIds) {
-    const dest = room.peers.get(id);
-    if (!dest?.ws) continue;
-    send(dest.ws, {
-      type: 'party-invite',
-      partyId: party.partyId,
-      byName: from.nickname || 'Anônimo',
-      auto,
-      ...(channel ? { channelId: channel.id } : {}),
-    });
-  }
-}
-
 wss.on('connection', (ws) => {
   if (peers.size >= MAX_CONNECTIONS) {
     send(ws, { type: 'error', message: 'Servidor lotado. Tente novamente mais tarde.' });
@@ -1353,6 +1322,8 @@ wss.on('connection', (ws) => {
         const now = Date.now();
         if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
         if (msg.playing === true && party.playing !== true && !canStartPartyPlayback(party, peer)) return;
+        // Ninguém sai do pause enquanto alguém dentro do player ainda está carregando o vídeo.
+        if (msg.playing === true && party.playing !== true && !partyEveryoneReady(party)) return;
         const steer = canSteerParty(party, peer);
         // Quem não conduz não pausa nem busca. A exceção da live só inicia.
         const starting = !steer && msg.playing === true && party.playing !== true && canStartPartyPlayback(party, peer);
@@ -1367,6 +1338,32 @@ wss.on('connection', (ws) => {
         peer.lastPartyAt = now;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
+        break;
+      }
+
+      case 'party-ready': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party) return;
+        if (msg.ready !== true && msg.ready !== false && msg.ready !== null) return;
+        const now = Date.now();
+        // O estado vale sempre: descartar um "carregando" liberava o play com o vídeo
+        // ainda carregando (o cliente só avisa na mudança). O anti-flood só adia o envio.
+        const pending = Array.isArray(party.readyPendingIds) && party.readyPendingIds.includes(peer.id);
+        const unblocks = pending && msg.ready !== false;
+        const next = setPartyReady(party, peer.id, msg.ready);
+        if (next === party) return;
+        room.parties.set(party.partyId, next);
+        if (unblocks || now - (peer.lastPartyReadyAt || 0) >= PARTY_MIN_CONTROL_GAP_MS) {
+          peer.lastPartyReadyAt = now;
+          sendPartyState(room);
+        } else if (!room.partyReadyFlush) {
+          room.partyReadyFlush = setTimeout(() => {
+            room.partyReadyFlush = null;
+            if (rooms.get(room.code) === room) sendPartyState(room);
+          }, PARTY_MIN_CONTROL_GAP_MS);
+        }
         break;
       }
 
@@ -1387,18 +1384,6 @@ wss.on('connection', (ws) => {
         if (msg.type === 'party-join') clearPartyEmptyTimer(room, party.partyId);
         else if (updated.participants.length === 0) schedulePartyEmptyEnd(room, party.partyId);
         sendPartyState(room);
-        // A sessão começou (primeira pessoa entrou): a sala inteira recebe o convite, uma vez.
-        if (msg.type === 'party-join' && partyJoinAnnounces(party, peer)) {
-          if (!room.announcedParties) room.announcedParties = new Set();
-          if (!room.announcedParties.has(party.partyId)) {
-            room.announcedParties.add(party.partyId);
-            const targets = partyInviteTargets(room.parties.get(party.partyId), [...room.peers.values()], {
-              senderId: peer.id,
-              channels: inviteVoiceChannels(room),
-            });
-            sendPartyInvite(room, party, peer, targets, true);
-          }
-        }
         if (msg.type === 'party-join' && party.voiceChannel !== false && ensurePartyChannel(room, peer, party.partyId, party.name || party.source?.title)) {
           syncVoiceMove(room, peer);
         }
@@ -1710,38 +1695,6 @@ wss.on('connection', (ws) => {
         removeFromRoom(target, { kicked: true });
         target.roomCode = null;
         console.log(`[sala] ${peer.roomCode}: ${target.nickname} removido por ${peer.nickname} (${minutes} min)`);
-        break;
-      }
-
-      case 'party-invite': {
-        if (!peer.roomCode || peer.encoder) return;
-        const room = rooms.get(peer.roomCode);
-        const party = room?.parties?.get(msg.partyId);
-        if (!room || !party) return;
-        const now = Date.now();
-        if (!canInviteToParty(party, peer)) {
-          if (now - (peer.lastPartyInviteAt || 0) < PARTY_INVITE_GAP_MS) return;
-          peer.lastPartyInviteAt = now;
-          send(ws, { type: 'error', code: 'party-invite', message: 'Só o anfitrião e os administradores podem convidar.' });
-          return;
-        }
-        if (now - (peer.lastPartyInviteAt || 0) < PARTY_INVITE_GAP_MS) {
-          send(ws, { type: 'error', code: 'party-invite', message: 'Espere alguns segundos para convidar de novo.' });
-          return;
-        }
-        const channelId = typeof msg.channelId === 'string' ? msg.channelId : null;
-        const peerIds = Array.isArray(msg.peerIds) ? msg.peerIds.slice(0, PARTY_INVITE_MAX_TARGETS) : null;
-        if (!channelId && !peerIds) return;
-        peer.lastPartyInviteAt = now;
-        const targets = partyInviteTargets(party, [...room.peers.values()], {
-          senderId: peer.id,
-          channelId,
-          peerIds,
-          now,
-          channels: inviteVoiceChannels(room),
-        });
-        sendPartyInvite(room, party, peer, targets, false);
-        send(ws, { type: 'party-invite-sent', partyId: party.partyId, count: targets.length });
         break;
       }
 

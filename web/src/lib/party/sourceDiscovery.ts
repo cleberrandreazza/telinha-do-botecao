@@ -188,8 +188,48 @@ export async function attachPlaybackSubtitles(
     discovered.source = { ...source, subtitles: presentSubtitles(merged) };
     if (!discovered.providers.includes(addon.manifest.name)) discovered.providers.push(addon.manifest.name);
   })));
+  // Da 13ª fonte em diante não há consulta por arquivo: recebem a lista geral do
+  // título, uma consulta por addon e por vídeo. Sem isso, essas fontes abriam sem legenda.
+  const rest = discovery.sources.slice(12).map((entry) => ({
+    ...entry,
+    providers: [...entry.providers],
+    source: { ...entry.source },
+  }));
+  const generic = new Map<string, Promise<NonNullable<PluginSource['subtitles']>>>();
+  const genericFor = (addon: (typeof subtitleAddons)[number], videoId: string | undefined) => {
+    const key = `${addon.url}|${videoId ?? ''}`;
+    let pending = generic.get(key);
+    if (!pending) {
+      const ids = [...new Set([videoId, ...lookupIds].filter((id): id is string => Boolean(id)))]
+        .sort((a, b) => subtitleQueryRank(a) - subtitleQueryRank(b));
+      pending = (async () => {
+        for (const id of ids) {
+          try {
+            const found = await fetchStremioSubtitles(addon, item.stremio!.type, id, fetchFn);
+            if (found.length) return found;
+          } catch {
+            // Erro já aparece (se houver) pela consulta das primeiras fontes.
+          }
+        }
+        return [];
+      })();
+      generic.set(key, pending);
+    }
+    return pending;
+  };
+  await Promise.all(subtitleAddons.flatMap((addon) => rest.map(async (discovered) => {
+    const source = discovered.source;
+    const subtitles = await genericFor(addon, source.subtitleVideoId);
+    if (!subtitles.length) return;
+    const merged = [...(discovered.source.subtitles ?? [])];
+    for (const subtitle of subtitles) {
+      if (!merged.some((entry) => entry.url === subtitle.url)) merged.push(subtitle);
+    }
+    discovered.source = { ...discovered.source, subtitles: presentSubtitles(merged) };
+    if (!discovered.providers.includes(addon.manifest.name)) discovered.providers.push(addon.manifest.name);
+  })));
   return {
-    sources: [...sources, ...discovery.sources.slice(12)],
+    sources: [...sources, ...rest],
     errors,
   };
 }

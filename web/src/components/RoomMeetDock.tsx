@@ -34,6 +34,10 @@ interface RoomMeetDockProps {
   showConnection?: boolean;
   /** `anchor` rola até uma opção da seção (o `data-setting` dela). */
   onOpenSettings?: (tab?: SectionId, anchor?: string) => void;
+  /** Alterna a visibilidade do Pet na sala (Desktop), sincronizado com as configuracoes. */
+  onTogglePet?: () => void;
+  /** Estado atual do Pet (aparecendo ou oculto) para o botao refletir o toggle. */
+  petVisible?: boolean;
   /** Preferência de voz mudou pelo atalho rápido: a sala reaplica ao vivo. */
   onVoiceSettingsChanged?: () => void;
   micMuted?: boolean;
@@ -70,7 +74,7 @@ type PanelVariant = 'default' | 'active' | 'off' | 'danger' | 'plain';
 const PANEL_VARIANT: Record<PanelVariant, string> = {
   default: 'text-on-surface-variant hover:text-on-surface hover:bg-overlay/[0.06]',
   active: 'bg-primary-container text-on-primary hover:bg-primary-container-hover',
-  off: 'text-red-300 bg-red-500/15 hover:bg-red-500/25',
+  off: 'bg-red-500 text-white hover:bg-red-600',
   danger: 'text-red-300 hover:bg-red-600 hover:text-white',
   /** Dentro de um botão dividido: o fundo e o hover ficam no grupo. */
   plain: '',
@@ -123,7 +127,7 @@ function PanelButton({
 const WIDE_VARIANT: Record<PanelVariant, string> = {
   default: 'bg-surface-container-high text-on-surface hover:bg-surface-container-highest',
   active: 'bg-primary-container text-on-primary hover:bg-primary-container-hover',
-  off: 'bg-red-500/15 text-red-300 hover:bg-red-500/25',
+  off: 'bg-red-500 text-white hover:bg-red-600',
   danger: 'bg-red-600 text-white hover:bg-red-500',
   plain: '',
 };
@@ -279,6 +283,8 @@ export default function RoomMeetDock({
   inVoiceChannel = false,
   showConnection = false,
   onOpenSettings,
+  onTogglePet,
+  petVisible = false,
   onVoiceSettingsChanged,
   micMuted = true,
   onToggleMic,
@@ -401,7 +407,7 @@ export default function RoomMeetDock({
        <div className="flex h-14 items-center border-t border-line-soft px-3">
         <div className="flex w-full items-center justify-around gap-0.5">
         {!hideVoiceControls && onToggleMic && (
-          <VoiceSplitButton kind="input" hidden={hidden} tone={micMuted && !pttEnabled ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
+          <VoiceSplitButton kind="input" hidden={hidden} tone={micMuted ? 'off' : 'default'} onChanged={onVoiceSettingsChanged} onOpenVoiceSettings={onOpenSettings ? () => onOpenSettings('voice') : undefined}>
             <PanelButton
               icon={micMuted ? 'mic_off' : 'mic'}
               label={micLabel}
@@ -418,6 +424,14 @@ export default function RoomMeetDock({
             variant="plain"
           />
         </VoiceSplitButton>
+        {onTogglePet && (
+          <PanelButton
+            icon="pets"
+            label={petVisible ? 'Esconder Pet' : 'Exibir Pet'}
+            onClick={onTogglePet}
+            variant={petVisible ? 'active' : 'default'}
+          />
+        )}
         {onOpenSettings && <PanelButton icon="settings" label="Configurações" onClick={() => onOpenSettings()} />}
         </div>
       </div>

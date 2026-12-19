@@ -1,10 +1,10 @@
 /**
  * Moldura da janela principal.
  *
- * A Home usa a barra nativa do Windows; a Room e as telas do PET desenham a
- * própria barra e precisam da janela sem moldura. O estado desejado vem da tela
- * atual, mas a chamada ao processo nativo é assíncrona: uma resposta atrasada de
- * um pedido antigo não pode sobrescrever o pedido mais novo.
+ * A Home e a Room usam a barra nativa do Windows; as telas modais e do PET
+ * desenham a própria barra e precisam da janela sem moldura. O estado desejado
+ * vem da tela atual, mas a chamada ao processo nativo é assíncrona: uma resposta
+ * atrasada de um pedido antigo não pode sobrescrever o pedido mais novo.
  *
  * Três estados são mantidos separados:
  * - `actual`: a última moldura aplicada com sucesso no processo nativo;

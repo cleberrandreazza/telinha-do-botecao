@@ -1043,6 +1043,11 @@ export default function App() {
       }
       partyRef.current?.control(playing, position, playbackRate);
     },
+    reportReady: (partyId, ready) => {
+      // No mock não há servidor: o estado falso já nasce com todos prontos.
+      if (isMockMode()) return;
+      partyRef.current?.reportReady(partyId, ready);
+    },
     addQueueUrl: (url, position) => partyRef.current?.addQueueUrl(url, undefined, position),
     addPlaybackToQueue: (source, title, position) => partyRef.current?.addPlaybackToQueue(source, title, position),
     replacePlayback: (source, title, overview) => partyRef.current?.replacePlayback(source, title, overview),
@@ -1053,7 +1058,6 @@ export default function App() {
     playQueueItem: (itemId) => partyRef.current?.playQueueItem(itemId),
     queueEnded: (expectedSeq, position) => partyRef.current?.queueEnded(expectedSeq, position),
     clearQueueError: () => partyRef.current?.clearQueueError(),
-    invite: (target) => partyRef.current?.invite(target),
     setAdmins: (admins) => {
       if (isMockMode()) {
         setPartySnapshot((current) => {
@@ -1093,14 +1097,8 @@ export default function App() {
       }
       partyRef.current?.setAccess(patch);
     },
-    dismissInvite: () => {
-      if (isMockMode()) {
-        setPartySnapshot((current) => ({ ...current, invite: null }));
-        return;
-      }
-      partyRef.current?.dismissInvite();
-    },
     dismissError: () => partyRef.current?.dismissError(),
+    retryMedia: () => partyRef.current?.retryMedia(),
     serverNow: () => partyRef.current?.serverNow() ?? Date.now(),
     };
   }, []);
@@ -4556,12 +4554,12 @@ export default function App() {
     setMainWindowDecorated(chrome.applied());
     return unsubscribe;
   }, []);
-  // Só a Home sem sobreposição usa a barra nativa. Room, Join Room, ajustes,
-  // seletor de captura e participantes desenham a própria barra e precisam da
-  // janela sem moldura.
+  // A Home e a Room sem sobreposição usam a barra nativa. As telas de Join Room,
+  // ajustes, seletor de captura e participantes desenham a própria barra e
+  // precisam da janela sem moldura.
   const nativeMainChrome = isTauriDesktop()
-    && screen === 'home'
-    && !petLockedAction
+    && (screen === 'home' || screen === 'room')
+    && petLockedAction !== 'join-room'
     && !petWindowClosing
     && !showSettings
     && !showProfileSettings
@@ -4583,18 +4581,20 @@ export default function App() {
         className="fixed inset-0 z-[115]"
       >
         {isTauriDesktop() && petLockedAction === 'join-room' && (
-        <div className="fixed inset-0 z-[115] h-full w-full text-on-surface">
-          <section role="dialog" aria-modal="true" aria-labelledby="pet-join-room-title" className="flex h-full w-full flex-col bg-surface-container-low text-on-surface">
+        <div className="fixed inset-0 z-[115] flex items-center justify-center bg-black/60 p-4 text-on-surface backdrop-blur-sm">
+          <section role="dialog" aria-modal="true" aria-labelledby="pet-join-room-title" className="flex max-h-[min(90vh,42rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-line bg-surface-container-low text-on-surface shadow-modal">
             <AppTitlebar
               onClose={() => clearPetLockedAction(true)}
-              className="h-12 border-b border-line px-4"
+              showMinimize={false}
+              showMaximize={false}
+              className="shrink-0 border-b border-line-soft px-5 py-4"
             >
               <div className="pointer-events-none select-none min-w-0">
-                <p className="text-label text-on-surface-variant">Sala</p>
+                <p className="text-caption text-subtle">Sala</p>
                 <h2 id="pet-join-room-title" className="truncate text-title font-semibold">Entrar em uma sala</h2>
               </div>
             </AppTitlebar>
-            <form className="flex-1 flex flex-col justify-between p-6" onSubmit={(event) => void handlePetJoinRoom(event)}>
+            <form className="flex flex-col gap-4 overflow-y-auto p-5" onSubmit={(event) => void handlePetJoinRoom(event)}>
               <label className="block space-y-2 text-sm font-medium">
                 <span>Código ou link da sala</span>
                 <input
@@ -4909,15 +4909,15 @@ export default function App() {
         className="fixed inset-0 z-[110]"
       >
       {showPetParticipants && (
-        <div className="fixed inset-0 z-[110] h-full w-full">
-          <section role="dialog" aria-modal="true" aria-labelledby="pet-participants-title" className="flex h-full w-full flex-col overflow-hidden bg-[#17171b] text-white">
-            <header className="flex items-center justify-between border-b border-white/10 px-5 py-4">
-              <h2 id="pet-participants-title" className="text-lg font-semibold">Pessoas na sala</h2>
-              <button type="button" aria-label="Fechar participantes" onClick={() => clearPetLockedAction(true)} className="rounded-lg p-2 text-white/65 hover:bg-white/10 hover:text-white">×</button>
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <section role="dialog" aria-modal="true" aria-labelledby="pet-participants-title" className="flex max-h-[min(90vh,42rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-line bg-surface text-on-surface shadow-modal">
+            <header className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <h2 id="pet-participants-title" className="text-title font-semibold">Pessoas na sala</h2>
+              <button type="button" aria-label="Fechar participantes" onClick={() => clearPetLockedAction(true)} className="rounded-lg p-2 text-on-surface-variant hover:bg-overlay/10 hover:text-on-surface">×</button>
             </header>
             <div className="overflow-y-auto p-3">
               {peers.length === 0 ? (
-                <p className="p-4 text-center text-sm text-white/55">Sem participantes na sala</p>
+                <p className="p-4 text-center text-body text-on-surface-variant">Sem participantes na sala</p>
               ) : peers.map((peer) => {
                 const isLive = peer.id === myPeerId ? isSharing : Boolean(peer.isSharing);
                 const status = isLive ? 'Transmissão ao vivo' : peer.id === myPeerId ? 'Você' : 'Na sala';
@@ -4947,10 +4947,22 @@ export default function App() {
                         window.dispatchEvent(new CustomEvent('telinha-room-watch-peer', { detail: { peerId: peer.id, seq } }));
                       }).catch(reportPetTransitionError);
                     }}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/[0.07] disabled:cursor-default"
+                    className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left hover:bg-overlay/[0.06] disabled:cursor-default"
                   >
-                    <span className="min-w-0 truncate font-medium">{peer.nickname}</span>
-                    <span className={`shrink-0 text-xs ${isLive ? 'text-red-300' : 'text-white/50'}`}>{status}</span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="min-w-0 truncate font-medium">{peer.nickname}</span>
+                      {peer.micMuted !== false && (
+                        <span role="img" aria-label="Microfone mutado" title="Microfone mutado" className="inline-flex shrink-0 text-red-400">
+                          <Icon name="mic_off" size={14} strokeWidth={2.25} />
+                        </span>
+                      )}
+                      {peer.deafened === true && (
+                        <span role="img" aria-label="Áudio da sala desligado" title="Áudio da sala desligado" className="inline-flex shrink-0 text-red-400">
+                          <Icon name="headset_off" size={14} strokeWidth={2.25} />
+                        </span>
+                      )}
+                    </span>
+                    <span className={`shrink-0 text-xs ${isLive ? 'text-red-400' : 'text-subtle'}`}>{status}</span>
                   </button>
                 );
               })}

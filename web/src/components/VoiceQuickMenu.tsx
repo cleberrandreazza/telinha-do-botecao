@@ -65,7 +65,7 @@ export default function VoiceSplitButton({ kind, tone = 'default', children, onC
       ref={wrapRef}
       className={`relative flex items-center shrink-0 rounded-lg transition-colors duration-quick ease-out ${
         tone === 'off'
-          ? 'bg-red-500/15 text-red-300 hover:bg-red-500/25'
+          ? 'bg-red-500 text-white hover:bg-red-600'
           : `text-on-surface-variant hover:text-on-surface hover:bg-overlay/[0.06] ${open ? 'bg-overlay/[0.06] text-on-surface' : ''}`
       }`}
     >

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import 'video.js/dist/video-js.css';
-import { expectedPosition, formatClock, planBufferedPlayback, spansFromBuffered } from '../lib/party/partyClock';
+import { expectedPosition, formatClock, guardCorrectionSeek, planBufferedPlayback, spansFromBuffered } from '../lib/party/partyClock';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
 import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, type FileAudioTrack } from '../lib/party/audioTracks';
-import { partyLocalAudioFlags, partyLocalSubtitle } from '../lib/party/partyLocal';
+import { partyLocalAudioFlags, partyLocalStatus, partyLocalSubtitle } from '../lib/party/partyLocal';
+import { localStatusCopy, type PartyLocalStatus } from '../lib/party/localStatus';
 import { presentSubtitles, subtitleLanguageName } from '../lib/party/subtitleLabels';
 import { isTauriDesktop } from '../lib/utils';
 import { partyEventTitle } from '../lib/party/partyPoster';
@@ -46,6 +47,7 @@ import { PlayerButton } from './StreamControls';
 import PartyPlayToggle from './PartyPlayToggle';
 import PartyPlaybackEnded, { usePlaybackFinished } from './PartyPlaybackEnded';
 import { usePartyToggleGate } from '../lib/party/partySteer';
+import { partyReadyAgrees, partyReadyWaitLabel } from '../lib/party/partyReady';
 import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
 
@@ -79,6 +81,8 @@ interface PartyPlayerProps {
   /** Room escondida pelo PET: sem atalhos de teclado próprios. */
   hidden?: boolean;
   onControl: (playing: boolean, position: number, playbackRate?: number) => void;
+  /** Avisa a sala quando este player carregou o vídeo (ou saiu do player, com null). */
+  onReadyChange?: (partyId: string, ready: boolean | null) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   onEnd: () => void;
@@ -88,7 +92,7 @@ interface PartyPlayerProps {
   canSteer?: boolean;
   /** Quem pode tirar a sessão do pause. Os demais não iniciam a reprodução. */
   canStart?: boolean;
-  /** Botões extras do canto superior direito (Convidar). */
+  /** Botões extras do canto superior direito (Encerrar, Permissões). */
   topActions?: ReactNode;
   /** Arte do addon enquanto o torrent abre e quando o vídeo está pausado. */
   cinema?: { background?: string; logo?: string; description?: string };
@@ -109,6 +113,7 @@ export default function PartyPlayer({
   forceMuted = false,
   hidden = false,
   onControl,
+  onReadyChange,
   onQueueEnded,
   onLeave,
   onEnd,
@@ -191,6 +196,15 @@ export default function PartyPlayer({
   } = usePendingSeek();
   const serverNowRef = useRef(serverNow);
   serverNowRef.current = serverNow;
+  // Saltos: quando foi o último e quanto o trecho levou para voltar a tocar.
+  const lastSeekAtRef = useRef(0);
+  const seekStartedAtRef = useRef<number | null>(null);
+  const seekLatencyRef = useRef(0);
+  const markSeek = useCallback(() => {
+    const now = Date.now();
+    lastSeekAtRef.current = now;
+    seekStartedAtRef.current = now;
+  }, []);
 
   const tryPlay = useCallback(() => {
     const video = videoRef.current;
@@ -214,8 +228,9 @@ export default function PartyPlayer({
       } else if (!video.paused) video.pause();
       return;
     }
-    const decision = planBufferedPlayback(
-      video.currentTime - expected,
+    const drift = video.currentTime - expected;
+    const planned = planBufferedPlayback(
+      drift,
       state.playing,
       expected,
       video.currentTime,
@@ -223,19 +238,35 @@ export default function PartyPlayer({
       spansFromBuffered(video.buffered),
       video.duration,
       state.playbackRate ?? 1,
+      undefined,
+      video.readyState,
     );
+    const decision = guardCorrectionSeek(planned, {
+      drift,
+      playing: state.playing,
+      expected,
+      now: Date.now(),
+      lastSeekAt: lastSeekAtRef.current,
+      seekLatencyS: seekLatencyRef.current,
+      currentRate: video.playbackRate,
+      baseRate: state.playbackRate ?? 1,
+      duration: video.duration,
+    });
     if (decision.action === 'wait') {
       if (!video.paused) video.pause();
       return;
     }
-    if (decision.action === 'seek') video.currentTime = decision.to;
+    if (decision.action === 'seek') {
+      markSeek();
+      video.currentTime = decision.to;
+    }
     else if (decision.action === 'rate') video.playbackRate = decision.rate;
     if (state.playing) {
       if (video.paused && !video.ended) tryPlay();
     } else if (!video.paused) {
       video.pause();
     }
-  }, [holdRoomSync, observe, playbackEnd.localRef, serverNow, tryPlay]);
+  }, [holdRoomSync, markSeek, observe, playbackEnd.localRef, serverNow, tryPlay]);
 
   const applyState = useCallback(() => {
     const video = videoRef.current;
@@ -278,7 +309,17 @@ export default function PartyPlayer({
       if (observe(reported, expected, settled)) setCurrent(reported);
     };
     const onTime = () => paintTime(player.currentTime() || 0);
+    const noteSeekLanded = () => {
+      const started = seekStartedAtRef.current;
+      if (started === null) return;
+      seekStartedAtRef.current = null;
+      const took = (Date.now() - started) / 1000;
+      if (!(took >= 0 && took <= 15)) return;
+      // Média suave: um salto lento isolado não domina, mas uma fonte lenta pesa.
+      seekLatencyRef.current = seekLatencyRef.current > 0 ? seekLatencyRef.current * 0.5 + took * 0.5 : took;
+    };
     const onPlaying = () => {
+      noteSeekLanded();
       setNeedsGesture(false);
       setPictureReady(true);
       paintTime(player.currentTime() || 0, true);
@@ -290,6 +331,8 @@ export default function PartyPlayer({
       onQueueEndedRef.current(partyRef.current.seq, player.duration() || player.currentTime() || 0);
     };
     const onSeeked = () => {
+      // Parado não há `playing`: o salto conta até o trecho chegar.
+      if (player.paused()) noteSeekLanded();
       endedSentRef.current = false;
       paintTime(player.currentTime() || 0, true);
     };
@@ -579,11 +622,20 @@ export default function PartyPlayer({
     void (async () => {
       try {
         let sourceUrl = track.url;
+        let response: Response | null = null;
         if (isTauriDesktop() && !sourceUrl.startsWith('http://127.0.0.1:')) {
-          const local = await partyLocalSubtitle(track);
-          sourceUrl = local.url;
+          // HLS e link direto não abrem sessão local: aí a legenda vem direto da fonte.
+          try {
+            const local = await partyLocalSubtitle(track);
+            response = await fetch(local.url);
+            if (response.ok) sourceUrl = local.url;
+            else response = null;
+          } catch {
+            response = null;
+          }
+          if (cancelled) return;
         }
-        const response = await fetch(sourceUrl);
+        response ??= await fetch(sourceUrl);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const body = await response.text();
         let playUrl = sourceUrl;
@@ -638,6 +690,10 @@ export default function PartyPlayer({
   useEffect(() => {
     setPictureReady(false);
     setBufferReady(false);
+    // Vídeo novo: o tempo de salto medido era da fonte anterior.
+    lastSeekAtRef.current = 0;
+    seekStartedAtRef.current = null;
+    seekLatencyRef.current = 0;
   }, [src]);
 
   useEffect(() => {
@@ -666,13 +722,54 @@ export default function PartyPlayer({
   }, []);
 
   const playbackReady = Boolean(src) && !openingLabel && duration > 0 && bufferReady;
+  // Depois do primeiro carregamento deste vídeo, recarregar (salto, buffer) não tira
+  // os controles nem volta à tela de abertura: só aparece o indicador de carregamento.
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (playbackReady) setLoadedSrc(src);
+  }, [playbackReady, src]);
+  const controlsReady = playbackReady || (Boolean(src) && !openingLabel && loadedSrc === src && duration > 0);
+
+  // Torrent no desktop: enquanto carrega, mostra peers e progresso em vez de só girar.
+  const [localStatus, setLocalStatus] = useState<{ status: PartyLocalStatus | null; waitedMs: number } | null>(null);
+  const watchLocal = !playbackReady && !playError && src.startsWith('http://127.0.0.1:');
+  useEffect(() => {
+    setLocalStatus(null);
+    if (!watchLocal) return;
+    const startedAt = Date.now();
+    let stopped = false;
+    const poll = async () => {
+      const status = await partyLocalStatus(src);
+      if (!stopped) setLocalStatus({ status, waitedMs: Date.now() - startedAt });
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1_000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [watchLocal, src]);
+  const localCopy = localStatus ? localStatusCopy(localStatus.status, localStatus.waitedMs) : null;
+  // Prontidão para a sala: o play de todos espera este vídeo carregar. Com erro no
+  // player não há o que esperar: sai da lista (null) em vez de travar a sessão.
+  const reportedReady: boolean | null = playError ? null : playbackReady;
+  // O servidor pode perder um aviso (anti-flood, ou listas zeradas na troca de fonte).
+  // Quando o estado que ele mostra para mim não bate com o meu, o aviso é reenviado.
+  const serverAgrees = partyReadyAgrees(party, myPeerId, reportedReady);
+  useEffect(() => {
+    onReadyChange?.(party.partyId, reportedReady);
+  }, [onReadyChange, party.partyId, reportedReady, serverAgrees]);
+  // Saiu do player: não segura mais ninguém.
+  useEffect(() => () => onReadyChange?.(party.partyId, null), [onReadyChange, party.partyId]);
+  const waitingLabel = partyReadyWaitLabel(party);
+  const waitingForPeers = waitingLabel !== null;
   const gate = usePartyToggleGate(canSteer);
   const takeToggle = gate.take;
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
-    if (!video || !playbackReady) return;
+    if (!video || !controlsReady) return;
     if (partyRef.current.ended || playbackEnd.localRef.current) {
-      if (!canStart || !takeToggle()) return;
+      if (!canStart || waitingForPeers || !takeToggle()) return;
       playbackEnd.beginReplay();
       endedSentRef.current = false;
       commitSeekTime(0);
@@ -682,12 +779,12 @@ export default function PartyPlayer({
       return;
     }
     const next = !partyRef.current.playing;
-    if (next ? !canStart : !canSteer) return;
+    if (next ? (!canStart || waitingForPeers) : !canSteer) return;
     if (!takeToggle()) return;
     if (next) tryPlay();
     else video.pause();
     onControl(next, video.currentTime);
-  }, [canStart, canSteer, commitSeekTime, onControl, playbackEnd.localRef, playbackReady, takeToggle, tryPlay]);
+  }, [canStart, canSteer, commitSeekTime, controlsReady, onControl, playbackEnd.localRef, takeToggle, tryPlay, waitingForPeers]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -715,6 +812,7 @@ export default function PartyPlayer({
       return;
     }
     commitSeekTime(value);
+    markSeek();
     video.currentTime = value;
     onControl(partyRef.current.playing, value);
   };
@@ -722,12 +820,12 @@ export default function PartyPlayer({
   const shown = displayedPlaybackTime(current, null, isSeeking ? pendingSeekTime : null);
   const effectiveMuted = muted || forceMuted;
   const watchCopy = splitWatchTitle(party.source.title);
-  const showOpening = !playbackReady && !playError &&
+  const showOpening = !controlsReady && !playError &&
     (Boolean(openingLabel) || Boolean(src));
   const showPausedInfo = !party.playing && !showOpening && !needsGesture && !playbackEnd.showing;
   const showChrome = !chromeIdle || chromeHeld || isSeeking || !party.playing || settingsOpen || speedOpen || audioOpen || subtitlesOpen || Boolean(playError);
   const playbackRate = party.playbackRate ?? 1;
-  const playbackLocked = party.playing ? !canSteer : !canStart;
+  const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
   const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
   const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
   const audioIndex = fileTracks.length
@@ -739,7 +837,15 @@ export default function PartyPlayer({
 
   const chooseAudio = (index: number) => {
     if (index === audioIndex) return;
+    const nativeTracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
     if (fileTracks.length) {
+      // O WebView2 (flag AudioVideoTracks) troca a faixa na hora, sem recarregar.
+      // A lista do navegador segue a ordem do arquivo; só confia nela com a mesma contagem.
+      if (nativeTracks && nativeTracks.length === fileTracks.length && nativeTracks.length > 1) {
+        for (let trackIndex = 0; trackIndex < nativeTracks.length; trackIndex += 1) nativeTracks[trackIndex]!.enabled = trackIndex === index;
+        setFilePick(index);
+        return;
+      }
       const flags = audioSwitchFlags(fileTracks, index);
       if (!flags) return;
       const player = playerRef.current;
@@ -761,9 +867,8 @@ export default function PartyPlayer({
       setHlsAudioIndex(index);
       return;
     }
-    const tracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
-    if (!tracks) return;
-    for (let trackIndex = 0; trackIndex < tracks.length; trackIndex += 1) tracks[trackIndex]!.enabled = trackIndex === index;
+    if (!nativeTracks) return;
+    for (let trackIndex = 0; trackIndex < nativeTracks.length; trackIndex += 1) nativeTracks[trackIndex]!.enabled = trackIndex === index;
     setAudioTrackIndex(index);
   };
 
@@ -792,9 +897,9 @@ export default function PartyPlayer({
         <div
           ref={mountRef}
           onClick={() => {
-            if (playbackReady) togglePlay();
+            if (controlsReady) togglePlay();
           }}
-          className={`party-videojs-mount relative z-[1] h-full w-full bg-black ${playbackReady && !playbackLocked ? 'cursor-pointer' : ''}`}
+          className={`party-videojs-mount relative z-[1] h-full w-full bg-black ${controlsReady && !playbackLocked ? 'cursor-pointer' : ''}`}
         />
 
         {showOpening && (
@@ -803,6 +908,14 @@ export default function PartyPlayer({
               <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="max-h-40 max-w-md object-contain" />
             ) : (
               <p className="max-w-xl text-hero font-bold text-white">{watchCopy.title}</p>
+            )}
+            {(localCopy || openingLabel) && (
+              <p
+                role="status"
+                className={`max-w-md text-label ${localCopy?.stalled ? 'text-amber-200' : 'text-white/80'}`}
+              >
+                {localCopy?.line ?? openingLabel}
+              </p>
             )}
           </div>
         )}
@@ -818,7 +931,7 @@ export default function PartyPlayer({
           </div>
         )}
 
-        {needsGesture && !playError && (
+        {needsGesture && playbackReady && !playError && (
           <button
             type="button"
             onClick={() => {
@@ -853,26 +966,28 @@ export default function PartyPlayer({
         )}
 
         {subtitlesOpen && subtitleOptions.length > 0 && (
-          <div className="absolute inset-0 z-30 flex items-end justify-center p-3" onClick={() => setSubtitlesOpen(false)}>
-            <div
-              role="dialog"
-              aria-label="Legendas"
-              onClick={(event) => event.stopPropagation()}
-              className="h-[min(24rem,70%)] w-full max-w-3xl overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal"
-            >
-              <PartySubtitleMenu
-                tracks={subtitleOptions}
-                selectedIndex={subtitleIndex}
-                onSelect={setSubtitleIndex}
-                onClose={() => setSubtitlesOpen(false)}
-              />
+          <div className="absolute inset-x-0 bottom-24 top-0 z-40" onClick={() => setSubtitlesOpen(false)}>
+            <div className="absolute inset-x-3 bottom-0 top-3 flex items-end justify-center">
+              <div
+                role="dialog"
+                aria-label="Legendas"
+                onClick={(event) => event.stopPropagation()}
+                className="h-[min(24rem,100%)] w-full max-w-3xl overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal"
+              >
+                <PartySubtitleMenu
+                  tracks={subtitleOptions}
+                  selectedIndex={subtitleIndex}
+                  onSelect={setSubtitleIndex}
+                  onClose={() => setSubtitlesOpen(false)}
+                />
+              </div>
             </div>
           </div>
         )}
 
         {playbackEnd.showing && (
           <PartyPlaybackEnded
-            canReplay={canStart}
+            canReplay={canStart && !waitingForPeers}
             canNext={Boolean(onNext)}
             onReplay={togglePlay}
             onNext={onNext}
@@ -892,7 +1007,7 @@ export default function PartyPlayer({
         </div>
       )}
 
-      {playbackReady && !playError && (
+      {controlsReady && !playError && (
       <div
         onMouseEnter={() => setChromeHeld(true)}
         onMouseLeave={() => setChromeHeld(false)}
@@ -911,13 +1026,13 @@ export default function PartyPlayer({
           duration={duration}
           showFit
           fitVideo={fitVideo}
-          play={playbackReady ? (
+          play={controlsReady ? (
             <PartyPlayToggle
               playing={party.playing}
               cooldownLeft={playbackLocked ? 0 : gate.left}
               onToggle={togglePlay}
               disabled={playbackLocked}
-              disabledLabel="Só o anfitrião ou um administrador controla o play/pause"
+              disabledLabel={waitingLabel ?? 'Só o anfitrião ou um administrador controla o play/pause'}
             />
           ) : (
             <button
@@ -961,35 +1076,38 @@ export default function PartyPlayer({
     showMute={false}
           extras={(
             <>
-        {(subtitleOptions.length > 0 || hlsSubtitleTracks.length > 0) && (
-          <div className="relative shrink-0">
-            <PlayerButton
-              icon="closed_caption"
-              label={
-                subtitleIndex >= 0
-                  ? `Legendas: ${subtitleLanguageName(subtitleOptions[subtitleIndex]?.lang ?? '')}`
-                  : hlsSubtitleIndex >= 0
-                    ? `Legendas: ${hlsSubtitleTracks.find((track) => track.index === hlsSubtitleIndex)?.label ?? 'Ativadas'}`
-                    : 'Legendas'
-              }
-              variant={subtitlesOpen || subtitleIndex >= 0 || hlsSubtitleIndex >= 0 ? 'active' : 'ghost'}
-              onClick={() => {
-                setAudioOpen(false);
-                setSettingsOpen(false);
-                setSpeedOpen(false);
-                setSubtitlesOpen((open) => !open);
-              }}
-            />
-            {subtitlesOpen && subtitleOptions.length === 0 && hlsSubtitleTracks.length > 0 && (
-              <div className="absolute bottom-12 right-0 z-30 grid min-w-44 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
-                <button type="button" onClick={() => { const player = playerRef.current; if (player) selectManifestSubtitle(player, -1); setHlsSubtitleIndex(-1); setSubtitlesOpen(false); }} className={`rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${hlsSubtitleIndex < 0 ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>Desativadas</button>
-                {hlsSubtitleTracks.map((track) => (
-                  <button key={track.index} type="button" onClick={() => { const player = playerRef.current; if (player) selectManifestSubtitle(player, track.index); setHlsSubtitleIndex(track.index); setSubtitlesOpen(false); }} className={`rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${hlsSubtitleIndex === track.index ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>{track.label}</button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        <div className="relative shrink-0">
+          <PlayerButton
+            icon="closed_caption"
+            label={
+              subtitleIndex >= 0
+                ? `Legendas: ${subtitleLanguageName(subtitleOptions[subtitleIndex]?.lang ?? '')}`
+                : hlsSubtitleIndex >= 0
+                  ? `Legendas: ${hlsSubtitleTracks.find((track) => track.index === hlsSubtitleIndex)?.label ?? 'Ativadas'}`
+                  : 'Legendas'
+            }
+            variant={subtitlesOpen || subtitleIndex >= 0 || hlsSubtitleIndex >= 0 ? 'active' : 'ghost'}
+            onClick={() => {
+              setAudioOpen(false);
+              setSettingsOpen(false);
+              setSpeedOpen(false);
+              setSubtitlesOpen((open) => !open);
+            }}
+          />
+          {subtitlesOpen && subtitleOptions.length === 0 && hlsSubtitleTracks.length > 0 && (
+            <div className="absolute bottom-12 right-0 z-30 grid min-w-44 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
+              <button type="button" onClick={() => { const player = playerRef.current; if (player) selectManifestSubtitle(player, -1); setHlsSubtitleIndex(-1); setSubtitlesOpen(false); }} className={`rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${hlsSubtitleIndex < 0 ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>Desativadas</button>
+              {hlsSubtitleTracks.map((track) => (
+                <button key={track.index} type="button" onClick={() => { const player = playerRef.current; if (player) selectManifestSubtitle(player, track.index); setHlsSubtitleIndex(track.index); setSubtitlesOpen(false); }} className={`rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${hlsSubtitleIndex === track.index ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>{track.label}</button>
+              ))}
+            </div>
+          )}
+          {subtitlesOpen && subtitleOptions.length === 0 && hlsSubtitleTracks.length === 0 && (
+            <div role="status" className="absolute bottom-12 right-0 z-30 min-w-44 rounded-xl border border-line bg-surface px-3 py-2 text-label text-on-surface-variant shadow-modal">
+              Nenhuma legenda disponível
+            </div>
+          )}
+        </div>
         {shownAudio.length > 0 && (
           <Button
             variant={audioOpen ? 'primary' : 'secondary'}

@@ -86,6 +86,7 @@ pub fn run() {
             desktop_prefs::desktop_prefs_set,
             party_local::party_local_start,
             party_local::party_local_subtitle,
+            party_local::party_local_status,
             party_local::party_local_audio_flags,
             party_local::party_local_stop,
             party_local::party_local_clear,
@@ -98,6 +99,8 @@ pub fn run() {
             pet_overlay::open_pet_tool_window,
             pet_overlay::set_main_window_mode,
             pet_overlay::set_main_window_decorations,
+            pet_overlay::show_pet_window,
+            pet_overlay::get_pet_visible,
             pet_overlay::hide_pet_window,
             pet_overlay::set_pet_room_active,
             pet_overlay::apply_pet_settings,
@@ -181,6 +184,7 @@ fn recreate_main_for_profile(app: &tauri::App, profile: &str) -> tauri::Result<(
         .and_then(|win| win.additional_browser_args.as_deref())
         .unwrap_or(
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,ThirdPartyStoragePartitioning,TrackingPrevention \
+             --enable-blink-features=AudioVideoTracks \
              --autoplay-policy=no-user-gesture-required \
              --disable-background-timer-throttling \
              --disable-backgrounding-occluded-windows \

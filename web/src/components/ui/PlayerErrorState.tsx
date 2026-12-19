@@ -13,6 +13,8 @@ interface PlayerErrorStateProps {
   icon?: 'movie' | 'error';
   actionLabel?: string;
   onAction?: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryAction?: () => void;
   /** Grade de 2–4 lives: o cartão fica menor para caber no quadrante. */
   compact?: boolean;
   /** `inline` ocupa o fluxo do painel. O padrão flutua no centro do vídeo. */
@@ -27,6 +29,8 @@ export function PlayerErrorState({
   icon = 'movie',
   actionLabel,
   onAction,
+  secondaryActionLabel,
+  onSecondaryAction,
   compact = false,
   placement = 'overlay',
   className = '',
@@ -53,11 +57,20 @@ export function PlayerErrorState({
         <Icon name={icon} size={compact ? 18 : 22} className="mx-auto text-rose-300" />
         <p className={`mt-2 font-semibold ${compact ? 'text-label' : 'text-body'}`}>{heading}</p>
         <p className={`mt-1 leading-snug text-white/80 ${compact ? 'text-caption' : 'text-label'}`}>{detail}</p>
-        {onAction && actionLabel && (
-          <Button variant="secondary" size="sm" className="mt-3" onClick={onAction}>
-            {actionLabel}
-          </Button>
-        )}
+        {(onAction && actionLabel) || (onSecondaryAction && secondaryActionLabel) ? (
+          <div className="mt-3 flex flex-wrap justify-center gap-2">
+            {onAction && actionLabel && (
+              <Button variant="secondary" size="sm" onClick={onAction}>
+                {actionLabel}
+              </Button>
+            )}
+            {onSecondaryAction && secondaryActionLabel && (
+              <Button variant="ghost" size="sm" onClick={onSecondaryAction}>
+                {secondaryActionLabel}
+              </Button>
+            )}
+          </div>
+        ) : null}
       </m.div>
     </div>
   );

@@ -73,7 +73,12 @@ export function planBufferedPlayback(
   duration: number,
   baseRate = 1,
   cushion = BUFFER_CUSHION_S,
+  readyState = 0,
 ): PartyPlayback {
+  // Alguns contêineres (MKV no Chromium) dizem que há dados para tocar
+  // (readyState >= 3) e reportam `buffered` vazio até o vídeo tocar ou saltar.
+  // Esperar pelo buffer aí trava para sempre em 0:00: segue o relógio da sala.
+  if (spans.length === 0 && readyState >= 3) return planCorrection(drift, playing, expected, currentRate, baseRate);
   const hold = playing ? cushion : 0.2;
   if (!spanCovers(spans, expected, duration, hold)) {
     if (playing && spanCovers(spans, currentTime, duration, cushion)) {
@@ -113,4 +118,49 @@ export function formatClock(seconds: number): string {
   const s = total % 60;
   const ss = String(s).padStart(2, '0');
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/** Depois de um salto, outro salto só se a diferença for grande. */
+export const SEEK_COOLDOWN_MS = 4_000;
+/** Diferença que ainda justifica saltar dentro do intervalo acima. */
+export const SEEK_COOLDOWN_MAX_DRIFT_S = 8;
+/** Quanto um salto pode mirar à frente para compensar o tempo de carregar o trecho. */
+export const SEEK_LEAD_MAX_S = 4;
+/** Aceleração para alcançar a sala sem saltar de novo. */
+export const CATCHUP_RATE = 0.1;
+
+export interface SeekGuardState {
+  drift: number;
+  playing: boolean;
+  expected: number;
+  now: number;
+  /** Último salto (do usuário ou da sincronia), em ms. 0 = nunca. */
+  lastSeekAt: number;
+  /** Quanto o último salto levou até voltar a tocar, em segundos. */
+  seekLatencyS: number;
+  currentRate: number;
+  baseRate?: number;
+  duration?: number;
+}
+
+/**
+ * Evita a perseguição: cada salto leva um tempo para carregar o trecho (torrent,
+ * rede lenta). Nesse tempo a sala anda, o vídeo fica atrás de novo e a sincronia
+ * saltava outra vez, sem fim. Agora o salto mira à frente pelo tempo medido de
+ * carregamento, e logo depois de um salto a diferença pequena é corrigida acelerando.
+ */
+export function guardCorrectionSeek(decision: PartyPlayback, state: SeekGuardState): PartyPlayback {
+  if (decision.action !== 'seek' || !state.playing) return decision;
+  const baseRate = state.baseRate ?? 1;
+  const abs = Math.abs(state.drift);
+  const latency = Number.isFinite(state.seekLatencyS) ? Math.max(0, state.seekLatencyS) : 0;
+  const cooldown = Math.max(SEEK_COOLDOWN_MS, latency * 2_000);
+  if (state.lastSeekAt > 0 && state.now - state.lastSeekAt < cooldown && abs < SEEK_COOLDOWN_MAX_DRIFT_S) {
+    const rate = Number((baseRate * (state.drift > 0 ? 1 - CATCHUP_RATE : 1 + CATCHUP_RATE)).toFixed(3));
+    return rate === state.currentRate ? { action: 'none' } : { action: 'rate', rate };
+  }
+  const lead = Math.min(SEEK_LEAD_MAX_S, latency) * baseRate;
+  const target = decision.to + lead;
+  const to = state.duration && Number.isFinite(state.duration) && state.duration > 0 ? Math.min(target, state.duration) : target;
+  return { action: 'seek', to };
 }

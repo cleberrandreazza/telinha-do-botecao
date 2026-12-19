@@ -37,8 +37,13 @@ export function SessionPlayerHeader({
               void getCurrentWebviewWindow().startDragging();
             }
           }}
-          className="flex h-10 w-full items-center justify-end bg-black/20 px-1"
+          className="flex h-10 w-full items-center gap-1 bg-black/20 px-1"
         >
+          <Button variant="ghost" size="sm" icon="arrow_back" onClick={onBack} className="!text-white hover:!bg-white/10">
+            Sair da sessão
+          </Button>
+          <div className="min-w-0 flex-1" />
+          {canEnd && <EndSessionControl onEnd={onEnd} />}
           {actions}
         </div>
       </div>

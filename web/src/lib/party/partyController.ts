@@ -3,7 +3,7 @@ import type { ServerMessage } from '../types';
 import { isTauriDesktop } from '../utils';
 import { partyBlockedHere } from './browserSupport';
 import { estimateServerOffset } from './partyClock';
-import { partyLocalClear, partyLocalStart, partyLocalStop } from './partyLocal';
+import { partyLocalClear, partyLocalStart, partyLocalStop, partyLocalSuperseded } from './partyLocal';
 import { presentSubtitles } from './subtitleLabels';
 import { isConsciousLocalUrl, planStreamOpen, vetPlaybackUrl } from './playbackSource';
 import type { PluginSource } from './plugins';
@@ -25,6 +25,7 @@ import { PARTY_PIECE_BYTES } from './swarmProtocol';
 import { isDirectPlayableMediaUrl, PLAYABLE_LINK_ERROR } from './playableLink';
 import { isVimeoUrl, loadVimeoMeta, titleNeedsVimeoLookup, VIMEO_LINK_ERROR, vimeoPartySource } from './vimeo';
 import { canStartPartyPlayback } from './partyStart';
+import { partyEveryoneReady } from './partyReady';
 import { canManagePartyQueue, canSteerParty, isPartyStaff } from './partySteer';
 import { isYouTubeUrl, loadYouTubeTitle, titleNeedsYouTubeLookup, youtubePartySource } from './youtube';
 
@@ -73,6 +74,8 @@ export class PartyController {
   private preparing = 0;
   /** Invalida um openStream que ainda não voltou (sair do player ou da sala). */
   private playbackGen = 0;
+  /** Parada do motor local em andamento: o próximo início espera, senão ela o cancelaria. */
+  private localStopping: Promise<void> = Promise.resolve();
   /** A pessoa que apertou play escolheu um IP local de propósito. Convidados ficam em false. */
   private localOptIn = false;
 
@@ -423,18 +426,6 @@ export class PartyController {
     this.signal.send({ type: 'party-access', partyId: party.partyId, ...patch });
   }
 
-  /** Convida um canal de voz inteiro ou pessoas escolhidas. Só anfitrião e administradores. */
-  invite(target: { channelId: string } | { peerIds: string[] }): void {
-    const party = this.snapshot.party;
-    if (!party || !this.snapshot.joined || !isPartyStaff(party, this.getMyPeerId())) return;
-    this.signal.send({ type: 'party-invite', partyId: party.partyId, ...target });
-  }
-
-  /** Fecha o cartão de convite recebido. */
-  dismissInvite(): void {
-    if (this.snapshot.invite) this.update({ invite: null });
-  }
-
   nextQueue(position = 0): void {
     const party = this.snapshot.party;
     if (!party) return;
@@ -642,7 +633,27 @@ export class PartyController {
     const liveStart = !steer && playing && party.playing !== true && canStartPartyPlayback(party, me);
     if (!steer && !liveStart) return;
     if (playing && party.playing !== true && !canStartPartyPlayback(party, me)) return;
+    // O servidor também recusa: ninguém sai do pause antes de todos carregarem.
+    if (playing && party.playing !== true && !partyEveryoneReady(party)) return;
     this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position, playbackRate: playbackRate ?? party.playbackRate ?? 1 });
+  }
+
+  /**
+   * O player avisou o estado do vídeo local: `true` carregado, `false` carregando,
+   * `null` fora do player. Só vale para a sessão em que estou.
+   */
+  reportReady(partyId: string, ready: boolean | null): void {
+    if (!this.snapshot.joined || this.snapshot.party?.partyId !== partyId) return;
+    this.signal.send({ type: 'party-ready', partyId, ready });
+  }
+
+  /** Reabre a fonte da sessão em que estou (depois de um erro ao abrir). */
+  retryMedia(): void {
+    const party = this.snapshot.party;
+    if (!party || !this.snapshot.joined || this.snapshot.media.status !== 'error') return;
+    // Arquivo vem do enxame da sala: reabrir é entrar de novo, não daqui.
+    if (party.source.kind === 'file') return;
+    void this.prepareNextSource(party.source);
   }
 
   /** Limpa o erro da tela de escolha. */
@@ -653,23 +664,6 @@ export class PartyController {
   // ── Servidor ───────────────────────────────────────────
 
   private onSignal(msg: ServerMessage) {
-    if (msg.type === 'party-invite') {
-      // Já estou nessa sessão: o convite não serve para nada.
-      if (this.snapshot.joined && this.currentId === msg.partyId) return;
-      this.update({
-        invite: { partyId: msg.partyId, byName: msg.byName, auto: msg.auto, channelId: msg.channelId, at: Date.now() },
-      });
-      return;
-    }
-    if (msg.type === 'party-invite-sent') {
-      this.update({ inviteResult: { partyId: msg.partyId, count: msg.count, at: Date.now() } });
-      return;
-    }
-    if (msg.type === 'error' && msg.code === 'party-invite') {
-      const partyId = this.snapshot.party?.partyId ?? '';
-      this.update({ inviteResult: { partyId, count: null, message: msg.message, at: Date.now() } });
-      return;
-    }
     if (msg.type === 'party-kicked') {
       if (this.currentId !== msg.partyId) return;
       this.resetLocal();
@@ -764,7 +758,8 @@ export class PartyController {
     this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
     // O motor local (torrent/gateway) fecha antes da próxima fonte. Se o fechamento falhar, a
     // próxima segue mesmo assim: antes a sessão ficava presa em "baixando" (até no YouTube).
-    await partyLocalStop().catch(() => undefined);
+    this.localStopping = partyLocalStop().catch(() => undefined);
+    await this.localStopping;
     if (generation !== this.playbackGen) return;
     if (source.kind === 'youtube' || source.kind === 'vimeo') {
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'ready', progress: 100, src: null });
@@ -801,14 +796,15 @@ export class PartyController {
         return;
       }
       this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
-      void partyLocalStart({
+      void this.afterLocalStop(gen, () => partyLocalStart({
         infoHash: source.infoHash,
         fileIdx: source.fileIdx,
         subtitles: source.subtitles,
-      })
+      }))
         .then((started) => {
           if (gen !== this.playbackGen) {
-            void partyLocalStop();
+            // Só esta sessão obsoleta: a parada geral cancelaria o início mais novo.
+            void partyLocalStop(started.playbackUrl);
             return;
           }
           this.setMedia({
@@ -821,7 +817,7 @@ export class PartyController {
           });
         })
         .catch((error: unknown) => {
-          if (gen !== this.playbackGen) return;
+          if (gen !== this.playbackGen || partyLocalSuperseded(error)) return;
           const message = error instanceof Error
             ? error.message
             : typeof error === 'string'
@@ -861,16 +857,16 @@ export class PartyController {
       return;
     }
     this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
-    void partyLocalStart({
+    void this.afterLocalStop(gen, () => partyLocalStart({
       url: source.url,
       infoHash: source.infoHash,
       fileIdx: source.fileIdx,
       subtitles: source.subtitles,
       allowLocal: plan.allowLocal,
-    })
+    }))
       .then((started) => {
         if (gen !== this.playbackGen) {
-          void partyLocalStop();
+          void partyLocalStop(started.playbackUrl);
           return;
         }
           this.setMedia({
@@ -883,13 +879,24 @@ export class PartyController {
           });
       })
       .catch((error: unknown) => {
-        if (gen !== this.playbackGen) return;
+        if (gen !== this.playbackGen || partyLocalSuperseded(error)) return;
         this.setMedia({
           ...EMPTY_PARTY_MEDIA,
           status: 'error',
-          error: error instanceof Error ? error.message : 'Não consegui abrir o vídeo neste computador.',
+          error: error instanceof Error
+            ? error.message
+            : typeof error === 'string' && error
+              ? error
+              : 'Não consegui abrir o vídeo neste computador.',
         });
       });
+  }
+
+  /** Começa o motor local só depois da parada anterior, e só se este pedido ainda vale. */
+  private async afterLocalStop<T>(gen: number, start: () => Promise<T>): Promise<T> {
+    await this.localStopping.catch(() => undefined);
+    if (gen !== this.playbackGen) throw new Error('party-local-superseded');
+    return start();
   }
 
   private attachHost(party: PartyState, host: PendingHost) {
@@ -919,7 +926,7 @@ export class PartyController {
     this.awaitingOwnStart = false;
     this.swarm.stop();
     this.revokeUrl();
-    void partyLocalStop();
+    this.localStopping = partyLocalStop().catch(() => undefined);
     this.update({ joined: false, party: null, media: EMPTY_PARTY_MEDIA, queueError: null });
   }
 

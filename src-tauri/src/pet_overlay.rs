@@ -105,15 +105,22 @@ fn update_visibility(change: impl FnOnce(&mut PetVisibility)) -> PetVisibility {
 
 /// Aplica a decisão central só na janela nativa do Pet: mostra ou esconde,
 /// nunca fecha/destrói, não mexe na sala nem na mídia.
+fn emit_pet_visibility(app: &AppHandle) {
+    let visible = read_visibility().effective_visible();
+    let _ = app.emit("telinha-pet-visibility", visible);
+}
+
 fn apply_pet_visibility(app: &AppHandle) -> Result<(), String> {
     let Some(pet) = app.get_webview_window(PET_LABEL) else {
         return Ok(());
     };
     if read_visibility().effective_visible() {
-        pet.show().map_err(|error| error.to_string())
+        pet.show().map_err(|error| error.to_string())?;
     } else {
-        pet.hide().map_err(|error| error.to_string())
+        pet.hide().map_err(|error| error.to_string())?;
     }
+    emit_pet_visibility(app);
+    Ok(())
 }
 
 pub fn init(app: &tauri::App) -> tauri::Result<()> {
@@ -144,13 +151,7 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
             // liberado, o AudioContext do Pet nasce suspenso e os sons só tocam depois de um clique,
             // que a janela click-through quase nunca recebe.
             .additional_browser_args(PET_BROWSER_ARGS)
-            .data_directory(
-                handle
-                    .path()
-                    .app_data_dir()
-                    .unwrap_or_else(|_| std::env::temp_dir())
-                    .join("pet-webview"),
-            )
+            .data_directory(pet_data_directory(&handle))
             .resizable(false)
             .decorations(false)
             .transparent(true)
@@ -389,6 +390,24 @@ const PET_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartSc
      --disable-backgrounding-occluded-windows \
      --disable-renderer-backgrounding";
 
+/// Pasta do WebView2 do Pet. Com `TELINHA_PROFILE` (QA com várias instâncias na mesma máquina),
+/// cada perfil tem a sua: uma pasta compartilhada junta os Pets de todas as instâncias num só
+/// processo do navegador.
+fn pet_data_directory(app: &AppHandle) -> std::path::PathBuf {
+    let profile = std::env::var("TELINHA_PROFILE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    match profile {
+        Some(profile) => std::env::temp_dir().join(format!("telinha-profile-{profile}-pet")),
+        None => app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("pet-webview"),
+    }
+}
+
 /// Posição da janela do Pet que põe o bicho no canto pedido da área, a `PET_MARGIN` das bordas.
 fn corner_position(area: (i32, i32, i32, i32), corner: &str, content: (i32, i32, i32, i32)) -> (i32, i32) {
     let (left, top, right, bottom) = area;
@@ -534,6 +553,7 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                 // Fechar o Pet é escondê-lo na bandeja, nunca destruir a janela.
                 // Janelas `pet-tool-*` não passam por aqui.
                 update_visibility(|visibility| visibility.request_hide());
+                emit_pet_visibility(window.app_handle());
             }
             let _ = window.hide();
         } else if let Some(tool) = window.label().strip_prefix("pet-tool-") {
@@ -651,6 +671,19 @@ pub async fn set_main_window_decorations(app: AppHandle, decorated: bool) -> Res
         .map_err(|error| error.to_string())
 }
 
+/// Desfaz o esconde manual da sala atual (como o "Mostrar Pet" da bandeja).
+/// Sala ativa e preferência salva continuam valendo na decisão final.
+#[tauri::command]
+pub fn show_pet_window(app: AppHandle) -> Result<(), String> {
+    show_pet(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_pet_visible(_app: AppHandle) -> bool {
+    read_visibility().effective_visible()
+}
+
 #[tauri::command]
 pub fn hide_pet_window(app: AppHandle) -> Result<(), String> {
     // Esconde manual da sala atual: não altera a preferência salva.
@@ -658,7 +691,9 @@ pub fn hide_pet_window(app: AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window(PET_LABEL)
         .ok_or("Janela do Pet indisponível.")?;
-    window.hide().map_err(|error| error.to_string())
+    window.hide().map_err(|error| error.to_string())?;
+    emit_pet_visibility(&app);
+    Ok(())
 }
 
 /// Atualiza a sala ativa para a política de visibilidade do Pet.

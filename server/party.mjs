@@ -267,6 +267,9 @@ export function createParty({ partyId, source, byId, byName, now, name = '', pos
     hostId: byId,
     // Sem "Iniciar agora" a sessão nasce vazia. Arquivo local sempre inclui quem cria (é a fonte).
     participants: joinNow !== false || source?.kind === 'file' ? [byId] : [],
+    // Quem já carregou o vídeo e quem está carregando (dentro do player). Ver setPartyReady.
+    readyPeerIds: [],
+    readyPendingIds: [],
     queue: [],
     queueSeq: 0,
     currentQueueItemId: null,
@@ -312,7 +315,59 @@ export function withParticipant(party, peerId, present) {
       ? party.createdById
       : (participants[0] ?? '');
   }
-  return { ...party, participants, hostId };
+  return {
+    ...party,
+    participants,
+    hostId,
+    ...(present ? {} : {
+      ...(Array.isArray(party.readyPeerIds)
+        ? { readyPeerIds: party.readyPeerIds.filter((id) => id !== peerId) }
+        : {}),
+      ...(Array.isArray(party.readyPendingIds)
+        ? { readyPendingIds: party.readyPendingIds.filter((id) => id !== peerId) }
+        : {}),
+    }),
+  };
+}
+
+/**
+ * O cliente avisa o estado do vídeo local: `true` carregado, `false` carregando e
+ * `null` quando saiu do player (não conta mais para ninguém). Quem nunca avisou
+ * (cliente antigo, ou fora do player) não entra na espera.
+ */
+export function setPartyReady(party, peerId, ready) {
+  if (!party || !peerId || !Array.isArray(party.participants) || !party.participants.includes(peerId)) return party;
+  if (ready !== true && ready !== false && ready !== null) return party;
+  const readyIds = Array.isArray(party.readyPeerIds) ? party.readyPeerIds : [];
+  const pendingIds = Array.isArray(party.readyPendingIds) ? party.readyPendingIds : [];
+  let nextReady;
+  let nextPending;
+  if (ready === null) {
+    nextReady = readyIds.filter((id) => id !== peerId);
+    nextPending = pendingIds.filter((id) => id !== peerId);
+  } else if (ready) {
+    nextReady = readyIds.includes(peerId) ? readyIds : [...readyIds, peerId];
+    nextPending = pendingIds.filter((id) => id !== peerId);
+  } else {
+    nextReady = readyIds.filter((id) => id !== peerId);
+    nextPending = pendingIds.includes(peerId) ? pendingIds : [...pendingIds, peerId];
+  }
+  if (nextReady.length === readyIds.length && nextPending.length === pendingIds.length) return party;
+  return { ...party, readyPeerIds: nextReady, readyPendingIds: nextPending };
+}
+
+/** Live do YouTube não espera carregamento: cada cliente entra na borda ao vivo. */
+export function partyWaitsForReadiness(party) {
+  return !(party?.source?.kind === 'youtube' && party.source.live === true);
+}
+
+/**
+ * Ninguém está carregando o vídeo dentro do player. Quem está fora do player
+ * (ou cliente antigo, que nunca avisa) fica de fora da espera.
+ */
+export function partyEveryoneReady(party) {
+  if (!party || !partyWaitsForReadiness(party)) return true;
+  return !(Array.isArray(party.readyPendingIds) && party.readyPendingIds.length > 0);
 }
 
 /** Quem troca o vídeo, pula e toca agora: anfitrião, host da sessão ou administrador. */
@@ -356,64 +411,6 @@ export function canSteerParty(party, peer) {
   if (party.viewersCanPlay === true && peer.id && party.participants?.includes(peer.id)) return true;
   const creatorHere = party.createdById && party.participants.includes(party.createdById);
   return !creatorHere && party.hostId === peer.id;
-}
-
-/** Intervalo mínimo entre convites manuais do mesmo peer (contra spam). */
-export const PARTY_INVITE_GAP_MS = 5000;
-/** Teto de pessoas por convite. */
-export const PARTY_INVITE_MAX_TARGETS = 64;
-
-/**
- * Sessão de canal só aparece para quem está no canal dela. O anfitrião sempre vê.
- * Ausente não esconde uma sessão da sala inteira.
- */
-function peerCanSeeParty(party, peer, channels) {
-  if (!party || !peer) return false;
-  if (peer.id && party.createdById === peer.id) return true;
-  if (party.audience !== 'channel') return true;
-  const voiceChannelId = peer.voiceChannelId || null;
-  if (!voiceChannelId) return false;
-  if (party.channelId) return voiceChannelId === party.channelId;
-  if (!Array.isArray(channels)) return false;
-  const channel = channels.find((item) => item?.id === voiceChannelId);
-  return Boolean(channel && channel.kind === 'party' && channel.partyId === party.partyId);
-}
-
-/**
- * Quem recebe o convite de uma sessão: gente da sala que ainda não está nela, sem quem convida
- * nem o encoder nativo, sem expulsos ou banidos, e só quem consegue ver a sessão.
- * `channelId` restringe a um canal de voz; `peerIds`, a pessoas escolhidas;
- * sem os dois, a sala toda (o aviso de que a sessão começou).
- */
-export function partyInviteTargets(party, peers, { senderId = null, channelId = null, peerIds = null, now = Date.now(), channels = null } = {}) {
-  if (!party) return [];
-  const inside = new Set(party.participants || []);
-  const wanted = Array.isArray(peerIds) ? new Set(peerIds.filter((id) => typeof id === 'string')) : null;
-  const targets = [];
-  for (const peer of peers) {
-    if (!peer?.id || peer.id === senderId || peer.encoder || inside.has(peer.id)) continue;
-    if (partyKickWaitMs(party, peer, now) > 0) continue;
-    if (!peerCanSeeParty(party, peer, channels)) continue;
-    if (channelId && (peer.voiceChannelId || null) !== channelId) continue;
-    if (wanted && !wanted.has(peer.id)) continue;
-    targets.push(peer.id);
-    if (targets.length >= PARTY_INVITE_MAX_TARGETS) break;
-  }
-  return targets;
-}
-
-/** Só o anfitrião e os administradores convidam. Quem só assiste, não. */
-export function canInviteToParty(party, peer) {
-  if (!party || !peer?.id) return false;
-  if (peerOwnsParty(party, peer)) return true;
-  return Boolean(partyAdmin(party, peer.id));
-}
-
-/** A sessão começa quando a primeira pessoa entra: é a hora de avisar a sala (uma vez por sessão). */
-export function partyJoinAnnounces(partyBefore, joining) {
-  if (!partyBefore || !joining) return false;
-  if (partyBefore.audience === 'channel') return false;
-  return (partyBefore.participants || []).length === 0;
 }
 
 /**
@@ -594,11 +591,21 @@ export function publicParties(parties, livePeerIds) {
     const publicAdmins = Array.isArray(admins)
       ? admins.filter((admin) => admin?.peerId).map((admin) => ({ peerId: admin.peerId }))
       : [];
+    const participants = party.participants.filter((id) => livePeerIds.has(id));
+    const live = new Set(participants);
+    const waits = partyWaitsForReadiness(party);
     return {
       ...rest,
       ...(publicAdmins.length ? { admins: publicAdmins } : {}),
       ...(visible ? { kicks: visible } : {}),
-      participants: party.participants.filter((id) => livePeerIds.has(id)),
+      participants,
+      // Live do YouTube não espera: todos aparecem prontos.
+      readyPeerIds: waits && Array.isArray(party.readyPeerIds)
+        ? party.readyPeerIds.filter((id) => live.has(id))
+        : participants,
+      readyPendingIds: waits && Array.isArray(party.readyPendingIds)
+        ? party.readyPendingIds.filter((id) => live.has(id))
+        : [],
     };
   });
 }
@@ -685,6 +692,8 @@ export function advancePartyQueue(party, msg, { byId, byName, now }) {
     queue: remaining,
     queueSeq: next ? (party.queueSeq ?? 0) + 1 : (party.queueSeq ?? 0),
     currentQueueItemId: next?.id ?? null,
+    readyPeerIds: [],
+    readyPendingIds: [],
   };
 }
 
@@ -705,6 +714,8 @@ export function replacePartySource(party, source, { byId, byName, now, overview 
     byId,
     byName,
     currentQueueItemId: null,
+    readyPeerIds: [],
+    readyPendingIds: [],
   };
 }
 
@@ -730,5 +741,7 @@ export function playPartyQueueItem(party, msg, { byId, byName, now }) {
     queue,
     queueSeq: (party.queueSeq ?? 0) + 1,
     currentQueueItemId: item.id,
+    readyPeerIds: [],
+    readyPendingIds: [],
   };
 }

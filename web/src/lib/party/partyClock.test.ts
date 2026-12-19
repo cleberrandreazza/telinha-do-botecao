@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { estimateServerOffset, expectedPosition, formatClock, planBufferedPlayback, planCorrection } from './partyClock.ts';
+import { estimateServerOffset, expectedPosition, formatClock, guardCorrectionSeek, planBufferedPlayback, planCorrection } from './partyClock.ts';
 
 test('posição esperada avança com o relógio do servidor só enquanto toca', () => {
   const base = { playing: true, position: 10, serverTs: 1_000 };
@@ -50,4 +50,37 @@ test('formata o relógio', () => {
   assert.equal(formatClock(65), '1:05');
   assert.equal(formatClock(3725), '1:02:05');
   assert.equal(formatClock(NaN), '0:00');
+});
+
+test('buffered vazio com readyState alto (MKV no Chromium) nao trava a sala em 0:00', () => {
+  // Sala tocando no início: toca daqui, sem esperar um buffer que nunca aparece.
+  assert.deepEqual(planBufferedPlayback(0 - 0.2, true, 0.2, 0, 1, [], 7473, 1, 2, 4), { action: 'none' });
+  // Sala longe: salta para o ponto da sala (o salto passa a reportar o buffer).
+  assert.deepEqual(planBufferedPlayback(0 - 600, true, 600, 0, 1, [], 7473, 1, 2, 4), { action: 'seek', to: 600 });
+  // Sem dados de verdade (readyState baixo), continua esperando.
+  assert.deepEqual(planBufferedPlayback(0 - 600, true, 600, 0, 1, [], 7473, 1, 2, 1), { action: 'wait' });
+});
+
+test('salto de correcao nao entra em perseguicao quando o trecho demora a carregar', () => {
+  const base = { playing: true, expected: 600, currentRate: 1, duration: 7473 };
+  // Primeiro salto mira à frente pelo tempo medido de carregamento.
+  assert.deepEqual(
+    guardCorrectionSeek({ action: 'seek', to: 600 }, { ...base, drift: -10, now: 10_000, lastSeekAt: 0, seekLatencyS: 2.6 }),
+    { action: 'seek', to: 602.6 },
+  );
+  // Logo depois de um salto, atraso pequeno acelera em vez de saltar de novo.
+  assert.deepEqual(
+    guardCorrectionSeek({ action: 'seek', to: 600 }, { ...base, drift: -2.6, now: 12_000, lastSeekAt: 10_000, seekLatencyS: 2.6 }),
+    { action: 'rate', rate: 1.1 },
+  );
+  // Diferença grande (alguém pulou) salta mesmo no intervalo.
+  assert.deepEqual(
+    guardCorrectionSeek({ action: 'seek', to: 900 }, { ...base, drift: -300, now: 12_000, lastSeekAt: 10_000, seekLatencyS: 0 }),
+    { action: 'seek', to: 900 },
+  );
+  // Pausado não mexe: o salto parado é exato.
+  assert.deepEqual(
+    guardCorrectionSeek({ action: 'seek', to: 30 }, { ...base, playing: false, drift: -5, now: 12_000, lastSeekAt: 10_000, seekLatencyS: 3 }),
+    { action: 'seek', to: 30 },
+  );
 });

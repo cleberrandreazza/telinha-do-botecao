@@ -128,6 +128,10 @@ export interface PartyState {
   /** Expulsões e banimentos desta sessão. */
   kicks?: PartyKick[];
   participants: string[];
+  /** Quem já carregou o vídeo nesta fonte (o servidor limpa ao trocar o vídeo). */
+  readyPeerIds?: string[];
+  /** Quem está com o player aberto e ainda carregando. Enquanto houver alguém, o play espera. */
+  readyPendingIds?: string[];
   /** Próximas fontes; o item atual continua em source. */
   queue?: PartyQueueItem[];
   /** Muda quando a fila muda, sem forçar seek no player atual. */
@@ -154,27 +158,6 @@ export interface PartyMedia {
   mimeType?: string;
 }
 
-/** Convite recebido para uma sessão (cartão "Quer entrar?"). */
-export interface PartyInviteNotice {
-  partyId: string;
-  byName: string;
-  /** A sessão acabou de começar (aviso para a sala); senão alguém convidou de propósito. */
-  auto: boolean;
-  /** Sessão só do canal: entrar passa por este canal de voz. */
-  channelId?: string;
-  /** Quando chegou (ms locais): convites repetidos viram cartões novos. */
-  at: number;
-}
-
-/** Resultado do último convite enviado por esta pessoa. */
-export interface PartyInviteResult {
-  partyId: string;
-  /** Quantas pessoas receberam; null quando o servidor recusou. */
-  count: number | null;
-  message?: string;
-  at: number;
-}
-
 export interface PartySnapshot {
   /** Todas as sessões abertas na sala. */
   parties: PartyState[];
@@ -184,10 +167,6 @@ export interface PartySnapshot {
   joined: boolean;
   media: PartyMedia;
   queueError?: string | null;
-  /** Último convite recebido. */
-  invite?: PartyInviteNotice | null;
-  /** Último convite enviado. */
-  inviteResult?: PartyInviteResult | null;
 }
 
 export const EMPTY_PARTY_MEDIA: PartyMedia = {

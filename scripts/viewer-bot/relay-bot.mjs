@@ -261,11 +261,27 @@ async function reloadPageWithDiagnostics(profileId, page) {
   await page.reload({ waitUntil: 'networkidle' });
 }
 
-function findReadyPage(browser) {
+/**
+ * Label Tauri da janela: o Pet usa a mesma URL (`index.html`) da principal. Com TELINHA_PROFILE a
+ * principal é recriada como `main-<perfil>`.
+ */
+function isMainLabel(label) {
+  return label === 'main' || (typeof label === 'string' && label.startsWith('main-'));
+}
+
+async function windowLabel(page) {
+  try {
+    return await page.evaluate(() => window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? null);
+  } catch {
+    return null;
+  }
+}
+
+async function findReadyPage(browser) {
   for (const context of browser.contexts()) {
     for (const page of context.pages()) {
-      if (page.isClosed()) continue;
-      if (isUsableAppUrl(page.url())) return page;
+      if (page.isClosed() || !isUsableAppUrl(page.url())) continue;
+      if (isMainLabel(await windowLabel(page))) return page;
     }
   }
   return null;
@@ -274,11 +290,11 @@ function findReadyPage(browser) {
 async function pickMainPage(browser) {
   const deadline = Date.now() + PAGE_READY_MS;
   while (Date.now() < deadline) {
-    const page = findReadyPage(browser);
+    const page = await findReadyPage(browser);
     if (page) return page;
     await sleep(250);
   }
-  const fallback = findReadyPage(browser);
+  const fallback = await findReadyPage(browser);
   if (fallback) return fallback;
   for (const context of browser.contexts()) {
     for (const page of context.pages()) {
@@ -293,6 +309,8 @@ async function connectProfile(cdpPort) {
   await waitForCdp(cdpPort);
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
   const page = await pickMainPage(browser);
+  page.on('close', () => console.log(`[relay-bot] cdp ${cdpPort}: página fechou (${page.url()})`));
+  browser.on('disconnected', () => console.log(`[relay-bot] cdp ${cdpPort}: navegador desconectou`));
   await page.addInitScript(qaInitScript());
   return { browser, page };
 }
@@ -307,8 +325,10 @@ async function dismissPrompts(page) {
 }
 
 async function dismissStartupModals(page) {
+  // Só dentro de diálogos: a barra de título tem um botão "Fechar" (AppWindowControls) que, com
+  // TELINHA_PROFILE (janela `main-<perfil>`), fecha a janela de verdade.
   for (const name of ['Agora não', 'Depois', 'Fechar']) {
-    const button = page.getByRole('button', { name });
+    const button = page.getByRole('dialog').getByRole('button', { name, exact: true }).first();
     try {
       if (await button.isVisible()) await button.click();
     } catch {
@@ -423,7 +443,12 @@ async function joinExistingRoom(page, nickname, roomCode) {
  */
 async function joinVoiceChannelByName(page, channelName, profileId) {
   const channel = page.getByRole('button', { name: channelName, exact: true });
-  await channel.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  // Desde a v0.1.28 a sala temporária não tem canais de voz: a live vale para a sala toda.
+  const hasChannel = await channel.waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false);
+  if (!hasChannel) {
+    console.log(`[relay-bot] ${profileId}: sala sem canais de voz; assiste direto`);
+    return;
+  }
   if ((await channel.getAttribute('aria-pressed')) !== 'true') {
     await channel.click();
   }
@@ -889,6 +914,7 @@ async function main() {
       ({ sessions, closeLoggers } = await runIsolated());
     }
   } catch (error) {
+    if (error instanceof Error && error.stack) console.error(error.stack);
     noteFailure(error instanceof Error ? error.message : String(error));
     await captureCrashScreenshots(sessions, profiles);
     crashPages = Object.values(sessions).map((s) => s.page).filter(Boolean);

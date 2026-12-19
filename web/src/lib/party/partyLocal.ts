@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { PartySubtitle } from './partyTypes';
+import type { PartyLocalStatus } from './localStatus';
 import { loadPartyTorrentSettings } from './torrentSettings';
 import { isTauriDesktop } from '../utils';
 
@@ -63,10 +64,34 @@ export function partyLocalSubtitle(subtitle: PartySubtitle): Promise<PartySubtit
   });
 }
 
-/** Apaga o arquivo da sessão atual (fechar o player ou sair da sessão). */
-export function partyLocalStop(): Promise<void> {
+/**
+ * Apaga o arquivo da sessão atual (fechar o player ou sair da sessão) e cancela
+ * um início pendente. Com `playbackUrl`, para só aquela sessão (início obsoleto),
+ * sem derrubar a atual.
+ */
+export function partyLocalStop(playbackUrl?: string): Promise<void> {
   if (!isTauriDesktop()) return Promise.resolve();
-  return invoke('party_local_stop').then(() => undefined).catch(() => undefined);
+  const token = playbackUrl ? partyLocalToken(playbackUrl) : null;
+  if (playbackUrl && !token) return Promise.resolve();
+  return invoke('party_local_stop', { token }).then(() => undefined).catch(() => undefined);
+}
+
+/** Peers e progresso do torrent da sessão `playbackUrl`. `null` fora do desktop ou sem sessão. */
+export function partyLocalStatus(playbackUrl: string): Promise<PartyLocalStatus | null> {
+  if (!isTauriDesktop()) return Promise.resolve(null);
+  const token = partyLocalToken(playbackUrl);
+  if (!token) return Promise.resolve(null);
+  return invoke<PartyLocalStatus | null>('party_local_status', { token }).catch(() => null);
+}
+
+/** Token da sessão local em `http://127.0.0.1:{porta}/m/{token}`. */
+export function partyLocalToken(playbackUrl: string): string | null {
+  return /\/m\/([0-9a-f]{16,64})(?:[/?#]|$)/i.exec(playbackUrl)?.[1] ?? null;
+}
+
+/** Início substituído por outro mais novo (ou cancelado pela saída). Não é erro para mostrar. */
+export function partyLocalSuperseded(error: unknown): boolean {
+  return error === 'party-local-superseded' || (error instanceof Error && error.message === 'party-local-superseded');
 }
 
 /** Apaga a pasta de cache (sair da sala). */

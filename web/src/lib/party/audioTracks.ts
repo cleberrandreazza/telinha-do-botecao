@@ -139,6 +139,12 @@ function parseEbml(data: Uint8Array): AudioScan {
     if (!id || !size) return { done: false, tracks };
     const unknown = size.value === 2 ** (7 * (size.next - id.next)) - 1;
     const body = size.next;
+    // O Segment ocupa o arquivo inteiro: num trecho do começo ele sempre "passa" do fim
+    // dos dados. Entra nele mesmo assim (as faixas ficam no início).
+    if (id.value === ID_SEGMENT && !unknown && body + size.value > data.length) {
+      const inner = parseSegment(data, body, data.length, true);
+      return { done: inner.done, tracks: [...tracks, ...inner.tracks] };
+    }
     if (!unknown && body + size.value > data.length) {
       if (id.value === ID_TRACKS) return { done: false, tracks: [...tracks, ...parseTrackList(data, body, data.length, false)] };
       return { done: sawSegment && id.value === ID_CLUSTER, tracks };

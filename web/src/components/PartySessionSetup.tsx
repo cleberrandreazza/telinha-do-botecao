@@ -86,7 +86,7 @@ export default function PartySessionSetup({
   if (isTauriDesktop()) return (
     <m.div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" initial="closed" animate="open" exit="closed" variants={modalBackdrop} transition={MODAL_TRANSITION}>
       <m.form role="dialog" aria-modal="true" aria-labelledby="party-setup-title" variants={modalPanel} transition={MODAL_TRANSITION} onSubmit={(event) => { event.preventDefault(); confirm(); }} className="flex max-h-[min(90vh,42rem)] w-[min(32rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-line bg-surface text-on-surface shadow-modal">
-        <AppTitlebar onClose={onCancel} className="border-b border-line-soft px-5 py-4">
+        <AppTitlebar onClose={onCancel} showMinimize={false} showMaximize={false} className="border-b border-line-soft px-5 py-4">
           <div className="min-w-0 flex-1"><p className="text-caption text-subtle">{KIND_LABEL[pending.kind]}</p><h2 id="party-setup-title" className="truncate text-title font-semibold">{pending.title}</h2></div>
         </AppTitlebar>
         <div className="flex flex-1 items-center justify-center text-caption text-on-surface-variant">Pronto para iniciar a Watch Party</div>

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { PartyPlugin, PluginItem } from './plugins.ts';
+import type { PartyPlugin, PluginItem, PluginSource } from './plugins.ts';
 import type { PlaybackSourceDiscovery } from './sourceDiscovery.ts';
 import {
   dropPlaybackSources,
   loadPlaybackSources,
   peekPlaybackSources,
   playbackSourceKey,
+  playbackSourceWithSubtitles,
   resetPlaybackSourceCache,
   watchPlaybackSources,
 } from './playbackSourceCache.ts';
@@ -84,4 +85,30 @@ test('descartar a chave busca de novo', async () => {
   dropPlaybackSources(playbackSourceKey(plugin.id, item));
   await loadPlaybackSources(plugin, item, discover);
   assert.equal(calls, 2);
+});
+
+test('fonte escolhida antes das legendas espera a lista com legendas', async () => {
+  resetPlaybackSourceCache();
+  const source: PluginSource = { label: 'Fonte', url: '', type: 'mp4', infoHash: 'a'.repeat(40), fileIdx: 1 };
+  const partial: PlaybackSourceDiscovery = { sources: [{ source, providers: ['p'] }], errors: [] };
+  const subtitles = [{ url: 'https://example.com/pt.srt', lang: 'por', label: 'por' }];
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const stop = watchPlaybackSources(plugin, item, () => undefined, async () => partial, async (): Promise<PlaybackSourceDiscovery> => {
+    await gate;
+    return { sources: [{ source: { ...source, subtitles }, providers: ['p'] }], errors: [] };
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const key = playbackSourceKey(plugin.id, item);
+  const waiting = playbackSourceWithSubtitles(key, source);
+  release();
+  const result = await waiting;
+  assert.deepEqual(result.subtitles, subtitles);
+  stop();
+});
+
+test('sem busca em andamento devolve a fonte como veio', async () => {
+  resetPlaybackSourceCache();
+  const source: PluginSource = { label: 'Fonte', url: 'https://example.com/v.mp4', type: 'mp4' };
+  assert.equal(await playbackSourceWithSubtitles('nada', source), source);
 });

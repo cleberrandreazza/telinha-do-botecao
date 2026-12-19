@@ -100,7 +100,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
         aria-labelledby="desktop-source-title"
         className="flex h-[min(90vh,680px)] max-h-[calc(100vh-2rem)] w-[min(56rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-overlay/15 bg-background shadow-2xl"
       >
-        <AppTitlebar onClose={requestClose} tone="overlay" className="border-b border-overlay/10 px-4 py-3">
+        <AppTitlebar onClose={requestClose} showMinimize={false} showMaximize={false} tone="overlay" className="border-b border-overlay/10 px-4 py-3">
           <div>
             <h2 id="desktop-source-title" className="font-sans text-callout font-semibold text-white">
               Compartilhar tela

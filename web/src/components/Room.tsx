@@ -28,6 +28,7 @@ import { titleNeedsYouTubeLookup, youtubeDisplayTitle, youtubeIdFromTitle, YOUTU
 import { useYouTubeTitleResolver } from '../lib/party/youtubeTitles';
 import { collectStreamViewers, viewerCanWatchStream } from '../lib/streamAudience';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
+import { loadPetSettings, savePetSettings } from '../lib/petSettings';
 import StreamPreviewStage from './StreamPreviewStage';
 import LiveLobby from './LiveLobby';
 import { DESKTOP_ONLY_PARTY_MESSAGE, partyBlockedHere } from '../lib/party/browserSupport';
@@ -453,6 +454,7 @@ export default function Room({
   const [eventPlayerOpen, setEventPlayerOpen] = useState(false);
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
   const [appAudioMuted, setAppAudioMuted] = useState(false);
+  const [petVisible, setPetVisible] = useState(() => loadPetSettings().visible);
   const duckingFactor = roomComms?.attenuationFactor ?? 1;
   const [watchedPeerIds, setWatchedPeerIds] = useState<string[]>([]);
   const [addLiveOpen, setAddLiveOpen] = useState(false);
@@ -622,39 +624,48 @@ export default function Room({
       partyId: linkedPartyId,
       art: sessionArt(linkedParty, 'card'),
       blocked: partyBlockedHere(linkedParty.source, isTauriDesktop()),
-      message: 'Quer se juntar a esta sessão?',
-      channelId: null as string | null,
-      received: false,
     }
     : null;
-  // Convite que chegou pelo servidor: a sessão começou ou alguém chamou de propósito.
-  const receivedInvite = party?.snapshot.invite ?? null;
-  const receivedParty = receivedInvite
-    ? party?.snapshot.parties.find((item) => item.partyId === receivedInvite.partyId) ?? null
-    : null;
-  const alreadyInReceivedParty = Boolean(
-    receivedInvite && party?.snapshot.joined && party.snapshot.party?.partyId === receivedInvite.partyId,
-  );
-  const inviteCard = partyInvite ?? (receivedInvite && receivedParty && !alreadyInReceivedParty
-    ? {
-      key: `invite:${receivedInvite.partyId}:${receivedInvite.at}`,
-      title: partyEventTitle(receivedParty),
-      partyId: receivedInvite.partyId,
-      art: sessionArt(receivedParty, 'card'),
-      blocked: partyBlockedHere(receivedParty.source, isTauriDesktop()),
-      message: receivedInvite.auto
-        ? `${receivedInvite.byName} começou esta sessão. Quer entrar?`
-        : `${receivedInvite.byName} chamou você para esta sessão.`,
-      channelId: receivedInvite.channelId ?? null,
-      received: true,
-    }
-    : null);
   useEffect(() => {
     if (dismissedInviteKey && dismissedInviteKey !== partyInviteKey) setDismissedInviteKey(null);
   }, [dismissedInviteKey, partyInviteKey]);
   useEffect(() => {
     onCommsAppAudioMuted?.(appAudioMuted);
   }, [appAudioMuted, onCommsAppAudioMuted]);
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    let alive = true;
+    const refresh = () => {
+      void invoke<boolean>('get_pet_visible')
+        .then((visible) => { if (alive) setPetVisible(Boolean(visible)); })
+        .catch(() => {});
+    };
+    refresh();
+    const unlisten = listen<boolean>('telinha-pet-visibility', ({ payload }) => {
+      if (alive) setPetVisible(Boolean(payload));
+    });
+    return () => {
+      alive = false;
+      void unlisten.then((stop) => stop()).catch(() => {});
+    };
+  }, []);
+
+  const handleTogglePet = useCallback(async () => {
+    if (!isTauriDesktop()) return;
+    try {
+      const currentlyVisible = await invoke<boolean>('get_pet_visible');
+      const nextVisible = !currentlyVisible;
+      const next = { ...loadPetSettings(), visible: nextVisible };
+      savePetSettings(next);
+      await invoke('apply_pet_settings', { settings: next });
+      if (nextVisible) await invoke('show_pet_window');
+      void emitTo('pet', 'telinha-pet-settings', next).catch(() => {});
+      setPetVisible(nextVisible);
+    } catch {
+      // Sem resposta do backend o botao mantem o estado atual.
+    }
+  }, []);
 
   useEffect(() => {
     if (!notice) {
@@ -1567,7 +1578,6 @@ export default function Room({
                   } : undefined}
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                   roomPeers={peers}
-                  voiceChannels={[]}
                   entry={partyEntry}
                   onPlayerOpenChange={handlePlayerOpenChange}
                 />
@@ -1596,7 +1606,7 @@ export default function Room({
               </div>
             ) : stageScreen === 'empty' ? (
               <div className="absolute inset-x-0 top-0 bottom-20 flex min-h-0 flex-col bg-background px-6 pb-6 md:px-10 lg:bottom-0">
-                <PartyHeader backTo="Home" onBack={backHomeFromLives} trail={['Home']} title="Lives" />
+                <PartyHeader embeddedInRoom backTo="Home" onBack={backHomeFromLives} trail={['Home']} title="Lives" />
                 <div className="flex flex-1 items-center justify-center">
                   <p className="text-body text-subtle">
                     {watching ? 'Nenhuma outra live aberta na sala' : 'Nenhuma transmissão aberta'}
@@ -1608,7 +1618,7 @@ export default function Room({
 
             {showLiveHeader && (
               <div className="relative z-30 shrink-0 px-6 md:px-10">
-                <PartyHeader backTo="Lives" onBack={backToLives} trail={liveStageTrail} title={liveStageTitle}>
+                <PartyHeader embeddedInRoom backTo="Lives" onBack={backToLives} trail={liveStageTrail} title={liveStageTitle}>
                   <Button variant="primary" icon="add" onClick={() => setAddLiveOpen(true)}>Adicionar</Button>
                 </PartyHeader>
               </div>
@@ -1707,38 +1717,28 @@ export default function Room({
               remoteCamStreams={roomComms.remoteCamStreams}
               remoteCommsState={roomComms.remoteCommsState}
               localSpeaking={roomComms.speaking}
-              voiceChannelId={myVoiceChannelId}
             />
           )}
 
-          {inviteCard && (
-            <div key={inviteCard.key} className="absolute right-4 top-4 z-30 w-[min(92%,26rem)]">
+          {partyInvite && (
+            <div key={partyInvite.key} className="absolute right-4 top-4 z-30 w-[min(92%,26rem)]">
               <InviteNotice
                 icon="theaters"
-                media={inviteCard.art.length ? <PartyThumb sources={inviteCard.art} className="absolute inset-0 h-full w-full object-cover" /> : undefined}
-                title={inviteCard.title}
-                message={inviteCard.blocked ? DESKTOP_ONLY_PARTY_MESSAGE : inviteCard.message}
-                actionLabel={inviteCard.blocked ? 'Baixar o app' : 'Entrar'}
+                media={partyInvite.art.length ? <PartyThumb sources={partyInvite.art} className="absolute inset-0 h-full w-full object-cover" /> : undefined}
+                title={partyInvite.title}
+                message={partyInvite.blocked ? DESKTOP_ONLY_PARTY_MESSAGE : 'Quer se juntar a esta sessão?'}
+                actionLabel={partyInvite.blocked ? 'Baixar o app' : 'Entrar'}
                 onAction={() => {
-                  const close = () => {
-                    if (inviteCard.received) party?.actions.dismissInvite();
-                    else setDismissedInviteKey(inviteCard.key);
-                  };
-                  if (inviteCard.blocked) {
+                  if (partyInvite.blocked) {
                     window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener');
-                    close();
+                    setDismissedInviteKey(partyInvite.key);
                     return;
                   }
-                  // Sessão só do canal: entra no canal antes, senão o servidor recusa a entrada.
-                  if (inviteCard.channelId && inviteCard.channelId !== myVoiceChannelId) onJoinVoiceChannel?.(inviteCard.channelId);
-                  if (inviteCard.partyId) party?.actions.join(inviteCard.partyId);
+                  if (partyInvite.partyId) party?.actions.join(partyInvite.partyId);
                   openPartyStage('session');
-                  close();
+                  setDismissedInviteKey(partyInvite.key);
                 }}
-                onDismiss={() => {
-                  if (inviteCard.received) party?.actions.dismissInvite();
-                  else setDismissedInviteKey(inviteCard.key);
-                }}
+                onDismiss={() => setDismissedInviteKey(partyInvite.key)}
                 timeoutMs={20_000}
               />
             </div>
@@ -1920,6 +1920,8 @@ export default function Room({
           inVoiceChannel={false}
           showConnection={false}
           onOpenSettings={onOpenProfileSettings}
+          onTogglePet={isTauriDesktop() ? () => { void handleTogglePet(); } : undefined}
+          petVisible={petVisible}
           onVoiceSettingsChanged={onVoiceSettingsChanged}
           micMuted={roomComms?.micMuted}
           onToggleMic={onToggleCommsMic}

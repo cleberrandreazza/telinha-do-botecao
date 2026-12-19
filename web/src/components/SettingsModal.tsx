@@ -488,7 +488,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
         transition={externalTransition ? { duration: 0 } : desktop ? { type: 'spring', stiffness: 360, damping: 28 } : MODAL_TRANSITION}
         className="relative flex h-[min(90vh,680px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface-container-low shadow-modal"
       >
-        <AppTitlebar onClose={requestClose} className="shrink-0 gap-3 px-6 h-panel-head">
+        <AppTitlebar onClose={requestClose} showMinimize={false} showMaximize={false} className="shrink-0 gap-3 px-6 h-panel-head">
           <div className="flex items-center gap-2 text-on-surface shrink-0">
             <Icon name="tune" size={20} className="text-primary" />
             <h2 id="settings-title" className="font-headline-md text-title font-semibold tracking-tight text-on-surface">Configurações</h2>

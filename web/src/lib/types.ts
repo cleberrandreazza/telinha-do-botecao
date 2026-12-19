@@ -144,14 +144,14 @@ export type ClientMessage =
   | { type: 'party-start'; source: PartySource; name?: string; poster?: string; background?: string; logo?: string; overview?: string; voiceChannel?: boolean; audience?: 'room' | 'channel'; joinNow?: boolean; admins?: PartyAdmin[]; viewersCanPlay?: boolean; viewersCanQueue?: boolean }
   | { type: 'party-replace-source'; partyId: string; source: PartySource; overview?: string }
   | { type: 'party-control'; partyId: string; playing: boolean; position: number; playbackRate?: number }
+  /** Estado do vídeo neste cliente: `true` carregado, `false` carregando, `null` fora do player. */
+  | { type: 'party-ready'; partyId: string; ready: boolean | null }
   | { type: 'party-join'; partyId: string }
   | { type: 'party-leave'; partyId: string }
   | { type: 'party-end'; partyId: string }
   | { type: 'party-admins'; partyId: string; admins: PartyAdmin[] }
   | { type: 'party-access'; partyId: string; viewersCanPlay?: boolean; viewersCanQueue?: boolean }
   | { type: 'party-kick'; partyId: string; peerId: string; minutes: number; ban?: boolean }
-  /** Convite manual: um canal de voz inteiro ou pessoas escolhidas. */
-  | { type: 'party-invite'; partyId: string; channelId?: string; peerIds?: string[] }
   | { type: 'room-kick'; peerId: string; minutes: number }
   | { type: 'party-queue-add'; partyId: string; source: PartySource; position?: 'next' | 'end' }
   | { type: 'party-queue-remove'; partyId: string; itemId: string }
@@ -174,9 +174,6 @@ export type ServerMessage =
   | { type: 'left-room' }
   | { type: 'room-kicked'; minutes: number; by?: string }
   | { type: 'party-kicked'; partyId: string; minutes: number; by?: string; ban?: boolean }
-  /** Convite para uma sessão. `auto`: a sessão acabou de começar. `channelId`: sessão só do canal. */
-  | { type: 'party-invite'; partyId: string; byName: string; auto: boolean; channelId?: string }
-  | { type: 'party-invite-sent'; partyId: string; count: number }
   | { type: 'peer-joined'; peer: PeerInfo }
   | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string }

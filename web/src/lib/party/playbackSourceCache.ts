@@ -1,4 +1,4 @@
-import type { PartyPlugin, PluginItem } from './plugins.ts';
+import type { PartyPlugin, PluginItem, PluginSource } from './plugins.ts';
 import {
   attachPlaybackSubtitles,
   discoverPlaybackSources,
@@ -18,6 +18,8 @@ interface PlaybackFlight {
 export type PlaybackSourceListener = (update: { discovery: PlaybackSourceDiscovery } | { error: string }) => void;
 
 const flights = new Map<string, PlaybackFlight>();
+/** Resolve quando as legendas da busca terminam (ou `null` se a busca falhou ou foi descartada). */
+const subtitlesSettled = new Map<string, Promise<PlaybackSourceDiscovery | null>>();
 
 export function playbackSourceKey(pluginId: string, item: PluginItem): string {
   const type = item.stremio?.type ?? 'item';
@@ -59,6 +61,9 @@ export function watchPlaybackSources(
     flight = { partial: null, error: null, dropped: false, listeners: new Set() };
     flights.set(key, flight);
     const current = flight;
+    let settle: (value: PlaybackSourceDiscovery | null) => void = () => undefined;
+    const settled = new Promise<PlaybackSourceDiscovery | null>((resolve) => { settle = resolve; });
+    subtitlesSettled.set(key, settled);
     void discover(plugin, item, undefined, undefined, { attachSubtitles: false })
       .then(async (partial) => {
         if (current.dropped) return;
@@ -67,6 +72,7 @@ export function watchPlaybackSources(
         const full = await attach(partial, item).catch(() => partial);
         if (current.dropped) return;
         ready.set(key, full);
+        settle(full);
         if (full === partial) return;
         current.partial = full;
         for (const subscriber of current.listeners) subscriber({ discovery: full });
@@ -78,6 +84,8 @@ export function watchPlaybackSources(
         for (const subscriber of current.listeners) subscriber({ error: message });
       })
       .finally(() => {
+        settle(null);
+        if (subtitlesSettled.get(key) === settled) subtitlesSettled.delete(key);
         if (flights.get(key) === current) flights.delete(key);
       });
   }
@@ -87,6 +95,38 @@ export function watchPlaybackSources(
   return () => {
     flight?.listeners.delete(listener);
   };
+}
+
+function sameSource(a: PluginSource, b: PluginSource): boolean {
+  if (a.infoHash || b.infoHash) {
+    return (a.infoHash ?? '').toLowerCase() === (b.infoHash ?? '').toLowerCase() && (a.fileIdx ?? 0) === (b.fileIdx ?? 0);
+  }
+  return Boolean(a.url) && a.url === b.url;
+}
+
+/**
+ * A lista de fontes aparece antes das legendas. Quem escolhe a fonte nesse
+ * intervalo espera as legendas (até `timeoutMs`) para não abrir o filme sem elas.
+ */
+export async function playbackSourceWithSubtitles(
+  key: string,
+  source: PluginSource,
+  timeoutMs = 8000,
+): Promise<PluginSource> {
+  let full = ready.get(key) ?? null;
+  if (!full) {
+    const pending = subtitlesSettled.get(key);
+    if (!pending) return source;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    full = await Promise.race([
+      pending,
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+    ]);
+    clearTimeout(timer);
+  }
+  const match = full?.sources.find((entry) => sameSource(entry.source, source))?.source;
+  if (!match?.subtitles?.length) return source;
+  return { ...source, subtitles: match.subtitles };
 }
 
 /** Uma busca por título. A segunda leitura reaproveita o resultado ou a busca em andamento. */
@@ -117,4 +157,5 @@ export function resetPlaybackSourceCache(): void {
   inflight.clear();
   for (const flight of flights.values()) flight.dropped = true;
   flights.clear();
+  subtitlesSettled.clear();
 }

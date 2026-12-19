@@ -29,6 +29,21 @@ const RANGE_CHUNK: u64 = 1024 * 1024;
 const TORRENT_SLICE: usize = 256 * 1024;
 const SUBTITLE_LIMIT: usize = 512 * 1024;
 const MAX_SUBTITLES: usize = 32;
+/// Trackers públicos somados a todo torrent (o magnet do Torrentio vem sem nenhum).
+const PUBLIC_TRACKERS: &[&str] = &[
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.tiny-vps.com:6969/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "https://tracker.tamersunion.org:443/announce",
+];
+/// Erro de um início substituído por outro mais novo. O front ignora.
+const SUPERSEDED_START: &str = "party-local-superseded";
 
 pub struct PartyGateway {
     inner: Mutex<GatewayInner>,
@@ -37,7 +52,7 @@ pub struct PartyGateway {
 impl Default for PartyGateway {
     fn default() -> Self {
         Self {
-            inner: Mutex::new(GatewayInner { dir: None, port: 0, shared: None, token: None }),
+            inner: Mutex::new(GatewayInner { dir: None, port: 0, shared: None, token: None, latest_start: None }),
         }
     }
 }
@@ -47,6 +62,9 @@ struct GatewayInner {
     port: u16,
     shared: Option<Arc<Shared>>,
     token: Option<String>,
+    /// Último `party_local_start` pedido. Um início mais antigo que termine depois
+    /// não pode derrubar a sessão nova: ele se descarta. `party_local_stop` limpa.
+    latest_start: Option<String>,
 }
 
 struct Shared {
@@ -460,7 +478,48 @@ async fn finish_torrent(torrent: Arc<TorrentPlayback>) {
     if keep || !is_ephemeral_torrent_dir(&directory) {
         return;
     }
-    let _ = fs::remove_dir_all(directory);
+    remove_dir_with_retry(directory);
+}
+
+/// No Windows, arquivo aberto não é apagado. Conexões antigas do player ainda
+/// seguram o torrent por alguns segundos: tenta de novo em segundo plano.
+fn remove_dir_with_retry(directory: PathBuf) {
+    if fs::remove_dir_all(&directory).is_ok() || !directory.exists() {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("torrent-dir-cleanup".into())
+        .spawn(move || {
+            for _ in 0..30 {
+                thread::sleep(Duration::from_secs(2));
+                if fs::remove_dir_all(&directory).is_ok() || !directory.exists() {
+                    return;
+                }
+            }
+            eprintln!("[party_local] não consegui apagar {}", directory.display());
+        });
+}
+
+/// Pastas `torrent-*` que sobraram de sessões anteriores (falha ao apagar, app fechado no meio).
+fn sweep_stale_torrent_dirs(base: &Path, current: &Path) {
+    let Ok(read) = fs::read_dir(base) else { return };
+    for item in read.flatten() {
+        let path = item.path();
+        if path == current || !path.is_dir() || !is_ephemeral_torrent_dir(&path) {
+            continue;
+        }
+        remove_dir_with_retry(path);
+    }
+}
+
+/// Metadados (.torrent) por infoHash. Fica fora das pastas de download, que são apagadas.
+fn torrent_meta_path(app: &AppHandle, hash: &str) -> Option<PathBuf> {
+    if hash.len() != 40 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let dir = cache_dir(app).ok()?.join("torrent-meta");
+    fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("{}.torrent", hash.to_ascii_lowercase())))
 }
 
 fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -900,6 +959,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
     }
     let dir = cache_dir(&app)?;
     let session_token = token();
+    gateway.inner.lock().latest_start = Some(session_token.clone());
     let keep_download = request.keep_download.unwrap_or(false);
     let torrent = if url.is_none() {
         let base = torrent_base_dir(&app, request.save_dir.as_deref())?;
@@ -927,12 +987,38 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         .map_err(|_| "tempo esgotado ao inicializar o motor BitTorrent (DHT/rede).".to_string())?
         .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
         let magnet = format!("magnet:?xt=urn:btih:{}", hash);
-        let options = AddTorrentOptions { only_files: Some(vec![file_idx as usize]), ..Default::default() };
-        let added = tokio::time::timeout(
-            Duration::from_secs(30),
-            torrent_session.add_torrent(AddTorrent::from_url(magnet), Some(options)),
-        )
-        .await;
+        // Trackers públicos além do DHT: o DHT começa do zero a cada sessão e, sem eles,
+        // fontes do Torrentio (magnet sem trackers) ficavam sem nenhum peer.
+        let options = || AddTorrentOptions {
+            only_files: Some(vec![file_idx as usize]),
+            trackers: Some(PUBLIC_TRACKERS.iter().map(|tracker| tracker.to_string()).collect()),
+            ..Default::default()
+        };
+        // Metadados guardados da abertura anterior: reabrir não depende de achar peers
+        // (DHT) só para ler a lista de arquivos. Arquivo inválido cai no magnet.
+        let meta_path = torrent_meta_path(&app, &hash);
+        let cached_meta = meta_path.as_ref().and_then(|path| fs::read(path).ok()).filter(|bytes| !bytes.is_empty());
+        let mut added = None;
+        if let Some(bytes) = cached_meta {
+            let attempt = tokio::time::timeout(
+                Duration::from_secs(30),
+                torrent_session.add_torrent(AddTorrent::from_bytes(bytes), Some(options())),
+            )
+            .await;
+            if matches!(attempt, Ok(Ok(_))) {
+                added = Some(attempt);
+            } else if let Some(path) = &meta_path {
+                let _ = fs::remove_file(path);
+            }
+        }
+        let added = match added {
+            Some(attempt) => attempt,
+            None => tokio::time::timeout(
+                Duration::from_secs(30),
+                torrent_session.add_torrent(AddTorrent::from_url(magnet), Some(options())),
+            )
+            .await,
+        };
         let handle = match added {
             Err(_) => {
                 stop_and_drop_torrent_session(torrent_session).await;
@@ -961,6 +1047,15 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
                 return Err(format!("aguardar metadados do torrent: {err}"));
             }
             Ok(Ok(())) => {}
+        }
+        if let Some(path) = &meta_path {
+            if !path.exists() {
+                if let Ok(bytes) = handle.with_metadata(|metadata| metadata.torrent_bytes.clone()) {
+                    if !bytes.is_empty() {
+                        let _ = fs::write(path, &bytes);
+                    }
+                }
+            }
         }
         let mime = match handle.with_metadata(|metadata| {
             let extension = metadata.file_infos.get(file_idx as usize)
@@ -1005,8 +1100,11 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         "video/mp4".to_string()
     };
 
-    let (port, shared, previous_torrent) = {
+    let committed = {
         let mut inner = gateway.inner.lock();
+        if inner.latest_start.as_deref() != Some(session_token.as_str()) {
+            None
+        } else {
         let mut previous_torrent = None;
         if let Some(shared) = &inner.shared {
             let mut sessions = shared.sessions.lock();
@@ -1034,10 +1132,25 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
             audio_flags: Vec::new(),
         });
         inner.token = Some(session_token.clone());
-        (port, shared, previous_torrent)
+        Some((port, shared, previous_torrent))
+        }
+    };
+    let Some((port, shared, previous_torrent)) = committed else {
+        // Outro início (ou uma saída) veio depois deste: descarta o que abriu aqui.
+        if let Some(torrent) = torrent {
+            finish_torrent(torrent).await;
+        }
+        return Err(SUPERSEDED_START.into());
     };
     if let Some(previous) = previous_torrent {
         finish_torrent(previous).await;
+    }
+    if let Some(torrent) = &torrent {
+        if !torrent.keep {
+            if let Some(base) = torrent.directory.parent() {
+                sweep_stale_torrent_dirs(base, &torrent.directory);
+            }
+        }
     }
     let published = request.subtitles.unwrap_or_default().into_iter().filter_map(|subtitle| {
         let url = http_url(&subtitle.url)?;
@@ -1120,6 +1233,66 @@ pub async fn party_local_subtitle(gateway: State<'_, PartyGateway>, request: Par
     })
 }
 
+/// Estado do motor local para a tela de carregamento: peers e quanto do arquivo já chegou.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalStatus {
+    pub torrent: bool,
+    /// Peers conectados trocando dados.
+    pub peers_live: usize,
+    /// Peers sendo contatados agora.
+    pub peers_connecting: usize,
+    /// Peers conhecidos (DHT/trackers), conectados ou não.
+    pub peers_seen: usize,
+    /// MiB/s.
+    pub download_mibps: f64,
+    /// Bytes do arquivo escolhido já baixados e conferidos.
+    pub file_done: u64,
+    pub file_total: u64,
+}
+
+/// Progresso da sessão `playback_url` (ou da atual). `None` quando não há sessão.
+#[tauri::command]
+pub fn party_local_status(gateway: State<'_, PartyGateway>, token: Option<String>) -> Result<Option<PartyLocalStatus>, String> {
+    let torrent = {
+        let inner = gateway.inner.lock();
+        let Some(current) = inner.token.clone() else { return Ok(None) };
+        if token.as_deref().is_some_and(|wanted| wanted != current) {
+            return Ok(None);
+        }
+        let Some(shared) = inner.shared.clone() else { return Ok(None) };
+        let sessions = shared.sessions.lock();
+        let Some(session) = sessions.iter().find(|session| session.token == current) else { return Ok(None) };
+        session.torrent.clone()
+    };
+    let Some(torrent) = torrent else {
+        return Ok(Some(PartyLocalStatus {
+            torrent: false,
+            peers_live: 0,
+            peers_connecting: 0,
+            peers_seen: 0,
+            download_mibps: 0.0,
+            file_done: 0,
+            file_total: 0,
+        }));
+    };
+    let stats = torrent.handle.stats();
+    let peers = stats.live.as_ref().map(|live| &live.snapshot.peer_stats);
+    let file_total = torrent
+        .handle
+        .with_metadata(|metadata| metadata.file_infos.get(torrent.file_idx).map(|file| file.len).unwrap_or(0))
+        .unwrap_or(0);
+    Ok(Some(PartyLocalStatus {
+        torrent: true,
+        peers_live: peers.map(|p| p.live).unwrap_or(0),
+        peers_connecting: peers.map(|p| p.connecting).unwrap_or(0),
+        peers_seen: peers.map(|p| p.seen).unwrap_or(0),
+        download_mibps: stats.live.as_ref().map(|live| live.download_speed.mbps).unwrap_or(0.0),
+        file_done: stats.file_progress.get(torrent.file_idx).copied().unwrap_or(0),
+        file_total,
+    }))
+}
+
 /// Guarda quais bytes do cabeçalho escolhem a faixa de áudio. Vale só nesta sessão local.
 #[tauri::command]
 pub async fn party_local_audio_flags(gateway: State<'_, PartyGateway>, flags: Vec<PartyAudioFlagIn>) -> Result<(), String> {
@@ -1142,9 +1315,19 @@ pub async fn party_local_audio_flags(gateway: State<'_, PartyGateway>, flags: Ve
 }
 
 #[tauri::command]
-pub async fn party_local_stop(gateway: State<'_, PartyGateway>) -> Result<(), String> {
+pub async fn party_local_stop(gateway: State<'_, PartyGateway>, token: Option<String>) -> Result<(), String> {
     let removed = {
         let mut inner = gateway.inner.lock();
+        match token.as_deref() {
+            // Parada de uma sessão específica (obsoleta): não mexe na atual nem num início pendente.
+            Some(wanted) => {
+                if inner.token.as_deref() != Some(wanted) {
+                    return Ok(());
+                }
+            }
+            // Parada geral (fechar o player, sair): cancela também o início pendente.
+            None => inner.latest_start = None,
+        }
         inner.token.take().and_then(|token| {
             inner.shared.as_ref().and_then(|shared| {
                 let mut sessions = shared.sessions.lock();
@@ -1247,6 +1430,7 @@ pub fn party_pick_torrent_dir() -> Result<Option<String>, String> {
 pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), String> {
     let (removed, dir) = {
         let mut inner = gateway.inner.lock();
+        inner.latest_start = None;
         let removed = inner.token.take().and_then(|token| {
             inner.shared.as_ref().and_then(|shared| {
                 let mut sessions = shared.sessions.lock();
@@ -1344,6 +1528,23 @@ mod tests {
         assert!(!is_ephemeral_torrent_dir(Path::new(r"C:\Filmes")));
         assert!(!is_ephemeral_torrent_dir(Path::new(r"C:\cache\torrent-")));
         assert!(!is_ephemeral_torrent_dir(Path::new(r"C:\cache\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")));
+    }
+
+    #[test]
+    fn varredura_apaga_pastas_torrent_antigas_e_preserva_a_atual() {
+        let base = std::env::temp_dir().join(format!("telinha-sweep-{}", token()));
+        let atual = base.join("torrent-atual");
+        let velha = base.join("torrent-velha");
+        let filmes = base.join("Filmes");
+        for dir in [&atual, &velha, &filmes] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("a.mkv"), b"x").unwrap();
+        }
+        sweep_stale_torrent_dirs(&base, &atual);
+        assert!(atual.exists());
+        assert!(!velha.exists());
+        assert!(filmes.exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

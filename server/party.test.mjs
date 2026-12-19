@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  partyInviteTargets,
-  canInviteToParty,
-  partyJoinAnnounces,
   addPartyQueueItem,
   advancePartyQueue,
   finishPartyPlayback,
@@ -13,6 +10,7 @@ import {
   canKickPartyViewer,
   canSteerParty,
   canStartPartyPlayback,
+  partyEveryoneReady,
   partyKickWaitMs,
   prunePartyKicks,
   publicParties,
@@ -39,6 +37,7 @@ import {
   sanitizePartyName,
   sanitizePartyPoster,
   sanitizePartySource,
+  setPartyReady,
   withParticipant,
 } from './party.mjs';
 
@@ -139,6 +138,66 @@ test('participantes entram, saem e são filtrados pelos peers vivos', () => {
   party = withParticipant(party, 'p1', false);
   assert.deepEqual(party.participants, ['p2']);
   assert.deepEqual(publicParties(undefined, new Set()), []);
+});
+
+test('play espera quem está carregando o vídeo dentro do player', () => {
+  const base = createParty({ partyId: 'pt1', source: { kind: 'url', title: 't', url: 'https://x.test/a.mp4' }, byId: 'p1', byName: 'Ana', now: 1 });
+  assert.equal(partyEveryoneReady(base), true);
+  const loading = setPartyReady(base, 'p1', false);
+  assert.deepEqual(loading.readyPendingIds, ['p1']);
+  assert.equal(partyEveryoneReady(loading), false);
+  const ready = setPartyReady(loading, 'p1', true);
+  assert.deepEqual(ready.readyPeerIds, ['p1']);
+  assert.deepEqual(ready.readyPendingIds, []);
+  assert.equal(partyEveryoneReady(ready), true);
+  // Repetir o mesmo aviso não muda nada.
+  assert.equal(setPartyReady(ready, 'p1', true), ready);
+  // Quem não está na sessão não mexe no estado.
+  assert.equal(setPartyReady(base, 'p9', false), base);
+  // Valor estranho é descartado.
+  assert.equal(setPartyReady(base, 'p1', 'talvez'), base);
+});
+
+test('sair do player libera a espera e trocar de vídeo zera a prontidão', () => {
+  const base = createParty({ partyId: 'pt1', source: { kind: 'url', title: 't', url: 'https://x.test/a.mp4' }, byId: 'p1', byName: 'Ana', now: 1 });
+  const loading = setPartyReady(base, 'p1', false);
+  const away = setPartyReady(loading, 'p1', null);
+  assert.deepEqual(away.readyPendingIds, []);
+  assert.equal(partyEveryoneReady(away), true);
+  const ready = setPartyReady(away, 'p1', true);
+  const swapped = replacePartySource(ready, { kind: 'url', title: 'outro', url: 'https://x.test/b.mp4' }, { byId: 'p1', byName: 'Ana', now: 5 });
+  assert.deepEqual(swapped.readyPeerIds, []);
+  assert.deepEqual(swapped.readyPendingIds, []);
+  const queued = playPartyQueueItem(
+    addPartyQueueItem(swapped, { id: 'q1', source: { kind: 'stream', title: 'fila', infoHash: '', fileIdx: 0, url: 'https://x.test/c.mp4', subtitles: [] } }),
+    { itemId: 'q1', expectedSeq: swapped.seq },
+    { byId: 'p1', byName: 'Ana', now: 10 },
+  );
+  assert.deepEqual(queued.readyPeerIds, []);
+  assert.deepEqual(queued.readyPendingIds, []);
+});
+
+test('live do YouTube não espera carregamento', () => {
+  const live = createParty({
+    partyId: 'pt1',
+    source: { kind: 'youtube', title: 'ao vivo', videoId: 'dQw4w9WgXcQ', live: true },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 1,
+  });
+  const loading = setPartyReady(live, 'p1', false);
+  assert.equal(partyEveryoneReady(loading), true);
+  assert.deepEqual(publicParties(new Map([['pt1', loading]]), new Set(['p1']))[0].readyPendingIds, []);
+});
+
+test('quem sai da sessão some da prontidão', () => {
+  let party = createParty({ partyId: 'pt1', source: { kind: 'url', title: 't', url: 'https://x.test/a.mp4' }, byId: 'p1', byName: 'Ana', now: 1 });
+  party = withParticipant(party, 'p2', true);
+  party = setPartyReady(party, 'p2', false);
+  assert.deepEqual(party.readyPendingIds, ['p2']);
+  party = withParticipant(party, 'p2', false);
+  assert.deepEqual(party.readyPendingIds, []);
+  assert.equal(partyEveryoneReady(party), true);
 });
 
 
@@ -591,95 +650,6 @@ test('só o criador conduz; se ele saiu da sessão, o host assume', () => {
   const left = { ...party, hostId: 'p2', participants: ['p2', 'p3'] };
   assert.equal(canSteerParty(left, { id: 'p2' }), true);
   assert.equal(canSteerParty(left, { id: 'p3' }), false);
-});
-
-test('convite vai para quem está fora da sessão, por canal ou por pessoa', () => {
-  const party = { partyId: 'i1', createdById: 'p1', hostId: 'p1', participants: ['p1', 'p2'], audience: 'room' };
-  const peers = [
-    { id: 'p1', voiceChannelId: 'vc1' },
-    { id: 'p2', voiceChannelId: 'vc1' },
-    { id: 'p3', voiceChannelId: 'vc1' },
-    { id: 'p4', voiceChannelId: 'vc2' },
-    { id: 'enc', voiceChannelId: 'vc1', encoder: true },
-    { id: 'p5', voiceChannelId: null },
-  ];
-  assert.deepEqual(partyInviteTargets(party, peers, { senderId: 'p2' }), ['p3', 'p4', 'p5']);
-  assert.deepEqual(partyInviteTargets(party, peers, { senderId: 'p2', channelId: 'vc1' }), ['p3']);
-  assert.deepEqual(partyInviteTargets(party, peers, { senderId: 'p2', peerIds: ['p5', 'p1', 'nope'] }), ['p5']);
-  assert.deepEqual(partyInviteTargets(null, peers), []);
-});
-
-test('só anfitrião e administrador convidam; a sala é avisada quando a primeira pessoa entra', () => {
-  const party = {
-    partyId: 'i2',
-    createdById: 'p1',
-    hostId: 'p2',
-    participants: ['p1', 'p2', 'p3'],
-    admins: [{ peerId: 'p3' }],
-    audience: 'room',
-    viewersCanPlay: true,
-  };
-  assert.equal(canInviteToParty(party, { id: 'p1' }), true);
-  assert.equal(canInviteToParty(party, { id: 'p3' }), true);
-  assert.equal(canInviteToParty(party, { id: 'p2' }), false);
-  assert.equal(canInviteToParty(party, { id: 'p9' }), false);
-  const handed = { ...party, participants: ['p2'], admins: [] };
-  assert.equal(canInviteToParty(handed, { id: 'p2' }), false);
-  assert.equal(canInviteToParty(handed, { id: 'p1' }), true);
-  const returned = { ...party, createdById: 'old', createdByClientId: 'ana-browser', participants: ['p2'], admins: [] };
-  assert.equal(canInviteToParty(returned, { id: 'p8', clientId: 'ana-browser' }), true);
-  assert.equal(partyJoinAnnounces({ ...party, participants: [] }, { id: 'p1' }), true);
-  assert.equal(partyJoinAnnounces(party, { id: 'p3' }), false);
-  assert.equal(partyJoinAnnounces({ ...party, participants: [], audience: 'channel' }, { id: 'p1' }), false);
-});
-
-test('convite pula quem já está, quem foi expulso e quem não vê a sessão de canal', () => {
-  const now = 10_000;
-  const party = {
-    partyId: 'i1',
-    createdById: 'host',
-    hostId: 'host',
-    participants: ['host', 'dentro'],
-    audience: 'channel',
-    channelId: 'vc-filme',
-    kicks: [
-      { peerId: 'expulso', until: now + 60_000 },
-      { peerId: 'banido', clientId: 'c-ban', until: null },
-      { peerId: 'velho', until: now - 1 },
-    ],
-  };
-  const channels = [
-    { id: 'vc-filme', kind: 'party', partyId: 'i1' },
-    { id: 'vc-geral', kind: 'voice' },
-    { id: 'vc-away', kind: 'away' },
-  ];
-  const peers = [
-    { id: 'host', voiceChannelId: 'vc-geral' },
-    { id: 'dentro', voiceChannelId: 'vc-filme' },
-    { id: 'no-canal', voiceChannelId: 'vc-filme' },
-    { id: 'fora', voiceChannelId: 'vc-geral' },
-    { id: 'ausente', voiceChannelId: 'vc-away' },
-    { id: 'expulso', voiceChannelId: 'vc-filme' },
-    { id: 'banido', voiceChannelId: 'vc-filme' },
-    { id: 'outro-ban', clientId: 'c-ban', voiceChannelId: 'vc-filme' },
-    { id: 'velho', voiceChannelId: 'vc-filme' },
-    { id: 'sem-canal', voiceChannelId: null },
-    { id: 'enc', voiceChannelId: 'vc-filme', encoder: true },
-  ];
-  assert.deepEqual(
-    partyInviteTargets(party, peers, { senderId: 'mod', now, channels }),
-    ['no-canal', 'velho'],
-  );
-  const semHost = { ...party, participants: ['dentro'] };
-  assert.deepEqual(
-    partyInviteTargets(semHost, peers, { senderId: 'mod', now, channels }),
-    ['host', 'no-canal', 'velho'],
-  );
-  const publica = { ...party, audience: 'room', channelId: undefined, kicks: [] };
-  assert.deepEqual(
-    partyInviteTargets(publica, peers, { senderId: 'host', now, channels }),
-    ['no-canal', 'fora', 'ausente', 'expulso', 'banido', 'outro-ban', 'velho', 'sem-canal'],
-  );
 });
 
 test('administrador tem os poderes do anfitrião e não encerra a sessão', () => {

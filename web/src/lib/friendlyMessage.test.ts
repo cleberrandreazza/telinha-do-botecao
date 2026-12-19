@@ -29,10 +29,30 @@ test('addon sem fonte não pede arquivo MP4', () => {
   assert.equal(copy.body.includes('MP4'), false);
 });
 
-test('torrent sem link pede o app desktop', () => {
+test('fonte torrent inválida não pede o app desktop para quem já está no app', () => {
   const copy = friendlyCopy('A fonte não trouxe URL HTTP(S) nem um infoHash BitTorrent válido.');
-  assert.equal(copy.title, 'Esta fonte precisa do aplicativo');
+  assert.equal(copy.title, 'Esta fonte não pode ser usada');
   assert.equal(copy.body.includes('infoHash'), false);
+  assert.equal(copy.body.includes('app desktop'), false);
+});
+
+test('falha do motor de torrent no app não manda abrir o app desktop', () => {
+  const copy = friendlyCopy('tempo esgotado ao inicializar o motor BitTorrent (DHT/rede).');
+  assert.equal(copy.title, 'O torrent não respondeu a tempo');
+  assert.equal(copy.body.includes('app desktop'), false);
+  assert.equal(copy.body.includes('DHT'), false);
+});
+
+test('erro ao adicionar torrent no app não manda abrir o app desktop', () => {
+  const copy = friendlyCopy('adicionar torrent: erro interno do motor');
+  assert.equal(copy.title, 'Não foi possível abrir esta fonte');
+  assert.equal(copy.body.includes('app desktop'), false);
+});
+
+test('sessão só-torrent no navegador continua pedindo o app desktop', () => {
+  const copy = friendlyCopy('Esta sessão usa torrent e só abre no app desktop.');
+  assert.equal(copy.title, 'Esta fonte precisa do aplicativo');
+  assert.equal(copy.body.includes('app desktop'), true);
 });
 
 test('frase curta e humana permanece', () => {

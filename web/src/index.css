@@ -518,7 +518,7 @@ html[data-theme='light'] :is(.text-violet-100, .text-violet-300, .text-violet-10
 }
 
 /* Player do Vimeo na sessão. Mesmo recorte do YouTube: título, logo e compartilhar
-   saem do quadro. Convidar, Encerrar e Voltar ficam fora destas classes. */
+   saem do quadro. Encerrar e Voltar ficam fora destas classes. */
 .party-vimeo-frame {
   --party-vimeo-crop-top: max(4.5rem, 7%);
   --party-vimeo-crop-bottom: max(3.5rem, 6%);

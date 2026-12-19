@@ -26,9 +26,27 @@ const RULES: FriendlyRule[] = [
     tone: 'error',
   },
   {
-    test: /infoHash|BitTorrent|fonte torrent/i,
+    test: /precisa do aplicativo|só abre no app desktop|só abre no aplicativo/i,
     title: 'Esta fonte precisa do aplicativo',
     body: 'Abra o título no app desktop para reproduzir, ou escolha outra fonte.',
+    tone: 'error',
+  },
+  {
+    test: /infoHash.*válido|URL HTTP\(S\).*infoHash|não trouxe.*(infoHash|torrent)/i,
+    title: 'Esta fonte não pode ser usada',
+    body: 'Ela não trouxe um arquivo ou link que dê para reproduzir. Escolha outra fonte.',
+    tone: 'error',
+  },
+  {
+    test: /tempo esgotado.*(torrent|BitTorrent)|metadados do torrent/i,
+    title: 'O torrent não respondeu a tempo',
+    body: 'Verifique sua conexão e tente de novo, ou escolha outra fonte.',
+    tone: 'error',
+  },
+  {
+    test: /BitTorrent|torrent|infoHash/i,
+    title: 'Não foi possível abrir esta fonte',
+    body: 'O arquivo não abriu pelo torrent. Tente de novo ou escolha outra fonte.',
     tone: 'error',
   },
   {

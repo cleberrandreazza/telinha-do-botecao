@@ -177,6 +177,36 @@ function StatusPill({ kind }: { kind: 'live' | 'watching' }) {
   );
 }
 
+function PeerVoiceStatus({ peer }: { peer: PeerInfo }) {
+  const micMuted = peer.micMuted !== false;
+  const deafened = peer.deafened === true;
+  if (!micMuted && !deafened) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      {micMuted && (
+        <span
+          role="img"
+          aria-label="Microfone mutado"
+          title="Microfone mutado"
+          className="inline-flex text-red-400"
+        >
+          <Icon name="mic_off" size={14} strokeWidth={2.25} />
+        </span>
+      )}
+      {deafened && (
+        <span
+          role="img"
+          aria-label="Áudio da sala desligado"
+          title="Áudio da sala desligado"
+          className="inline-flex text-red-400"
+        >
+          <Icon name="headset_off" size={14} strokeWidth={2.25} />
+        </span>
+      )}
+    </span>
+  );
+}
+
 function metaLine(meta?: PeerStreamMeta): string | null {
   const parts: string[] = [];
   if (meta?.resolution) parts.push(meta.resolution);
@@ -607,6 +637,7 @@ export default function RoomParticipantsSidebar({
           >
             <PersonAvatar peer={peer} showStatusDot={isLive} size="sm" />
             <span className="min-w-0 flex-1 truncate text-label font-medium text-on-surface">{label}</span>
+            <PeerVoiceStatus peer={peer} />
             {isLive && <StatusPill kind={!isSelf && selected ? 'watching' : 'live'} />}
             {trailing}
           </div>
@@ -636,6 +667,7 @@ export default function RoomParticipantsSidebar({
           >
             <PersonAvatar peer={peer} size="sm" />
             <span className="min-w-0 flex-1 truncate text-label font-medium text-on-surface">{label}</span>
+            <PeerVoiceStatus peer={peer} />
             {trailing}
           </div>
         </li>
@@ -646,6 +678,7 @@ export default function RoomParticipantsSidebar({
       <li key={peer.id} className={rowClass}>
         <PersonAvatar peer={peer} size="sm" />
         <span className="min-w-0 flex-1 truncate text-label font-medium text-on-surface">{label}</span>
+        <PeerVoiceStatus peer={peer} />
         {trailing}
       </li>
     );
@@ -776,6 +809,7 @@ export default function RoomParticipantsSidebar({
         >
           <PersonAvatar peer={peer} size="sm" showStatusDot={live} />
           <span className="min-w-0 flex-1 truncate">{peer.nickname}{self ? ' (você)' : ''}</span>
+          <PeerVoiceStatus peer={peer} />
           {live && (
             <span className={`shrink-0 rounded px-2 text-micro font-bold ${watching ? 'bg-surface-container-highest text-on-surface' : 'bg-red-500 text-white'}`}>
               {watching ? 'ASSISTINDO' : 'AO VIVO'}

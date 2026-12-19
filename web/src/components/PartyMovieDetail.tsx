@@ -6,6 +6,7 @@ import { isTauriDesktop } from '../lib/utils';
 import {
   dropPlaybackSources,
   playbackSourceKey,
+  playbackSourceWithSubtitles,
   watchPlaybackSources,
 } from '../lib/party/playbackSourceCache';
 import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
@@ -203,7 +204,18 @@ export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item,
     openSources(`${item.id}:${id}`);
   }
 
-  function startWatch(source: PluginSource) {
+  async function startWatch(picked: PluginSource) {
+    if (opening) return;
+    // Legendas chegam depois da lista de fontes: espera por elas antes de abrir.
+    let source = picked;
+    if (playbackKey) {
+      setOpening(true);
+      try {
+        source = await playbackSourceWithSubtitles(playbackKey, picked);
+      } finally {
+        setOpening(false);
+      }
+    }
     stagePartyCatalog({ plugin, item, shape, episodeId: episode?.id ?? null });
     onWatch(source, watchTitle, {
       poster: episode?.thumbnail || shape?.poster || item.poster,
@@ -239,7 +251,7 @@ export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item,
     // Fonte só-torrent não abre no navegador (o cartão já aparece travado).
     if (source && !isTauriDesktop() && pluginSourceDesktopOnly(source)) return;
     setSelected(index);
-    if (source && !queueMode) startWatch(source);
+    if (source && !queueMode) void startWatch(source);
   }
 
   function playSelected() {
@@ -247,7 +259,7 @@ export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item,
       openSources();
       return;
     }
-    if (chosen) startWatch(chosen);
+    if (chosen) void startWatch(chosen);
     else refreshSources();
   }
 
@@ -257,8 +269,15 @@ export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item,
       openSources();
       return;
     }
-    if (chosen) onQueue?.(chosen, watchTitle, position);
-    else refreshSources();
+    if (!chosen) {
+      refreshSources();
+      return;
+    }
+    if (!playbackKey) {
+      onQueue?.(chosen, watchTitle, position);
+      return;
+    }
+    void playbackSourceWithSubtitles(playbackKey, chosen).then((source) => onQueue?.(source, watchTitle, position));
   }
 
   const actions = queueMode ? (

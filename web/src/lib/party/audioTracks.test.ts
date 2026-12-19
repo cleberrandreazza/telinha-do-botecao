@@ -102,3 +102,25 @@ test('mp4 lista a faixa de áudio do moov', () => {
   assert.equal(audioTrackLines(scan.tracks[0]!).title, 'eng (2.0, AAC)');
   assert.equal(audioSwitchFlags(scan.tracks, 0), null);
 });
+
+test('mkv real: Segment declara o arquivo inteiro e so o comeco foi lido', () => {
+  const audio = (lang: string, flagDefault: number | null) => element([0xae], [
+    ...uint([0xd7], lang === 'eng' ? 2 : 3),
+    ...uint([0x83], 2),
+    ...(flagDefault === null ? [] : uint([0x88], flagDefault)),
+    ...text([0x22, 0xb5, 0x9c], lang),
+    ...text([0x86], 'A_AAC'),
+  ]);
+  const video = element([0xae], [...uint([0xd7], 1), ...uint([0x83], 1), ...text([0x86], 'V_MPEG4/ISO/AVC')]);
+  const ebmlHeader = element([0x1a, 0x45, 0xdf, 0xa3], uint([0x42, 0x82], 1));
+  const info = element([0x15, 0x49, 0xa9, 0x66], uint([0x2a, 0xd7, 0xb1], 1_000_000));
+  const tracks = element([0x16, 0x54, 0xae, 0x6b], [...video, ...audio('eng', null), ...audio('por', 0)]);
+  // Cluster cortado no meio, como num trecho de 1 MB de um filme de vários GB.
+  const clusterStart = [0x1f, 0x43, 0xb6, 0x75, 0x01, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0xe7, 0x81, 0x00];
+  const body = [...info, ...tracks, ...clusterStart];
+  // Tamanho de 8 bytes do Segment: 6,9 GB, muito além dos dados.
+  const segment = [0x18, 0x53, 0x80, 0x67, 0x01, 0x00, 0x00, 0x01, 0x9c, 0x00, 0x00, 0x00, ...body];
+  const scan = scanAudioTracks(Uint8Array.from([...ebmlHeader, ...segment]));
+  assert.equal(scan.done, true);
+  assert.deepEqual(scan.tracks.map((track) => [track.lang, track.isDefault]), [['eng', true], ['por', false]]);
+});
