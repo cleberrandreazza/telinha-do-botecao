@@ -81,7 +81,8 @@ export function summarizeTelemetry(msg) {
     return null;
   }
   const children = finite(msg.activeChildren);
-  const relayFailedSharerIds = relayFailedSharers(msg.relayFailedSharerIds);
+  const relayFailedLinks = relayFailedLinkPairs(msg.relayFailedLinks);
+  const relayReadySharerIds = relayReadySharers(msg.relayReadySharerIds);
   return {
     rttMs,
     jitterMs,
@@ -92,14 +93,15 @@ export function summarizeTelemetry(msg) {
     isDesktop: msg.isDesktop === true,
     isCurrentlyBroadcasting: msg.isCurrentlyBroadcasting === true,
     activeRelayedStreams: Math.max(0, Math.min(255, Math.floor(finite(msg.activeRelayedStreams) ?? 0))),
-    ...(relayFailedSharerIds.length > 0 ? { relayFailedSharerIds } : {}),
+    ...(relayFailedLinks.length > 0 ? { relayFailedLinks } : {}),
+    ...(relayReadySharerIds.length > 0 ? { relayReadySharerIds } : {}),
   };
 }
 
 const RELAY_FAILED_MAX = 8;
 
-/** Lives cujo relay não entregou vídeo a este espectador: quem transmite o põe direto. */
-function relayFailedSharers(value) {
+/** Lives cujo relay já entrega vídeo a este espectador: quem transmite avisa o host. */
+function relayReadySharers(value) {
   if (!Array.isArray(value)) return [];
   const ids = [];
   for (const item of value) {
@@ -108,6 +110,25 @@ function relayFailedSharers(value) {
     if (ids.length >= RELAY_FAILED_MAX) break;
   }
   return ids;
+}
+
+/** Pares (live, pai) cujo relay não entregou vídeo: a árvore não repete esse pai. */
+function relayFailedLinkPairs(value) {
+  if (!Array.isArray(value)) return [];
+  const pairs = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const sharerId = peerIdOrNull(item.sharerId);
+    const parentId = peerIdOrNull(item.parentId);
+    if (!sharerId || !parentId) continue;
+    const key = `${sharerId}|${parentId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pairs.push({ sharerId, parentId });
+    if (pairs.length >= RELAY_FAILED_MAX) break;
+  }
+  return pairs;
 }
 
 function peerIdOrNull(value) {

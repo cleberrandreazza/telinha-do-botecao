@@ -121,15 +121,27 @@ test('sharerId segue o mesmo limite de peer id', () => {
   assert.equal(relaySharerId(null), null);
 });
 
-test('telemetria repassa as lives cujo relay falhou para o espectador', () => {
+test('telemetria repassa os pares de relay que falharam', () => {
   const base = { rttMs: 1, jitterMs: 1, loss: 0, uploadKbps: 1, cpuPercent: 1 };
   assert.deepEqual(
-    summarizeTelemetry({ ...base, relayFailedSharerIds: ['p10', ' p22 ', '', 7, 'p10', 'x'.repeat(200)] }).relayFailedSharerIds,
-    ['p10', 'p22'],
+    summarizeTelemetry({
+      ...base,
+      relayFailedLinks: [{ sharerId: 'p1', parentId: 'p2' }, { sharerId: 'p1', parentId: 'p2' }, { sharerId: 'p1' }, 'x'],
+    }).relayFailedLinks,
+    [{ sharerId: 'p1', parentId: 'p2' }],
   );
-  const many = Array.from({ length: 20 }, (_, index) => `p${index}`);
-  assert.equal(summarizeTelemetry({ ...base, relayFailedSharerIds: many }).relayFailedSharerIds.length, 8);
+  const many = Array.from({ length: 9 }, (_, index) => ({ sharerId: 'p1', parentId: `p${index + 10}` }));
+  assert.equal(summarizeTelemetry({ ...base, relayFailedLinks: many }).relayFailedLinks.length, 8);
   // Sem falha o campo nem aparece: o resumo antigo continua igual.
-  assert.equal('relayFailedSharerIds' in summarizeTelemetry({ ...base, relayFailedSharerIds: [] }), false);
-  assert.equal('relayFailedSharerIds' in summarizeTelemetry({ ...base, relayFailedSharerIds: 'p10' }), false);
+  assert.equal('relayFailedLinks' in summarizeTelemetry({ ...base, relayFailedLinks: 'x' }), false);
+  assert.equal('relayFailedLinks' in summarizeTelemetry({ ...base, relayFailedLinks: [] }), false);
+});
+
+test('telemetria repassa as lives cujo relay ficou pronto', () => {
+  const base = { rttMs: 1, jitterMs: 1, loss: 0, uploadKbps: 1, cpuPercent: 1 };
+  assert.deepEqual(
+    summarizeTelemetry({ ...base, relayReadySharerIds: ['p1', 'p1', ' ', 3] }).relayReadySharerIds,
+    ['p1'],
+  );
+  assert.equal('relayReadySharerIds' in summarizeTelemetry({ ...base }), false);
 });
