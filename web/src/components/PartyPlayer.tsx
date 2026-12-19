@@ -50,6 +50,7 @@ import { usePartyToggleGate } from '../lib/party/partySteer';
 import { partyReadyAgrees, partyReadyWaitLabel } from '../lib/party/partyReady';
 import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
+import NativeMpvPartyPlayer from './NativeMpvPartyPlayer';
 
 const VOLUME_KEY = 'botecao-party-volume';
 const SYNC_INTERVAL_MS = 500;
@@ -71,7 +72,7 @@ function saveVolume(volume: number) {
   }
 }
 
-interface PartyPlayerProps {
+export interface PartyPlayerProps {
   party: PartyState;
   src: string;
   media: PartyMedia;
@@ -104,7 +105,7 @@ interface PartyPlayerProps {
 }
 
 /** Video.js toca o arquivo e o HLS. A barra, os menus e o fim do vídeo continuam os do app. */
-export default function PartyPlayer({
+function PartyVideoJsPlayer({
   party,
   src,
   media,
@@ -1245,4 +1246,22 @@ function listedAudio(lang: string, name: string): FileAudioTrack {
 
 function trackLang(lang: string): string {
   return /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(lang) ? lang : 'und';
+}
+
+/**
+ * Torrents/streams da Watch Party usam o gateway local do cliente. No Windows desktop,
+ * o libmpv consome essa URL; o player WebView2 permanece como fallback para as demais fontes.
+ */
+export default function PartyPlayer(props: PartyPlayerProps) {
+  const useNativeMpv =
+    isTauriDesktop() &&
+    /Windows/i.test(navigator.userAgent) &&
+    props.party.source.kind === 'stream' &&
+    props.src.startsWith('http://127.0.0.1:');
+
+  if (useNativeMpv) {
+    return <NativeMpvPartyPlayer {...props} />;
+  }
+
+  return <PartyVideoJsPlayer {...props} />;
 }
