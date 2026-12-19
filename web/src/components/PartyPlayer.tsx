@@ -465,9 +465,10 @@ export default function PartyPlayer({
       }
        const code = player.error()?.code ?? video.error?.code ?? null;
        // Addon HTTP sem extensão: o player nativo recusa a playlist. Uma tentativa como HLS resolve.
-       // For MKV streams, ignore the automatic HLS promotion on error code 4.
+       // Matroska is not decoded by the embedded Chromium/WebView player.
+       // Do not silently swallow MEDIA_ERR_SRC_NOT_SUPPORTED: leave a useful error.
        if (media.mimeType === 'video/x-matroska' && code === 4) {
-         // MKV does not support HLS; just ignore.
+         fail('Este player não consegue decodificar MKV neste dispositivo. A reprodução MKV sem conversão exige um backend nativo (por exemplo, libmpv).');
          return;
        }
        if (!hls && !promotedHls && code === 4) {
