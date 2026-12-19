@@ -3,7 +3,7 @@ import { SEEK_THRESHOLD_S } from './partyClock.ts';
 /** A barra só solta quando o playhead está a menos de meio segundo do clique. */
 export const PENDING_SEEK_TOLERANCE_S = 0.5;
 /** Se o seek não confirmar, a trava cai e a sala volta a mandar. */
-export const PENDING_SEEK_TIMEOUT_MS = 2_500;
+export const PENDING_SEEK_TIMEOUT_MS = 15_000;
 
 export interface PendingSeekLock {
   /** Tempo clicado ou solto no arraste. A barra mostra este valor até confirmar. */
