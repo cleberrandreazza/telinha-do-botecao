@@ -45,6 +45,10 @@ export default function NativeMpvPartyPlayer({
   const [fullscreen, setFullscreen] = useState(false);
   const [seeking, setSeeking] = useState<number | null>(null);
   const [speedOpen, setSpeedOpen] = useState(false);
+  const onReadyRef = useRef(onReadyChange);
+  const onQueueEndedRef = useRef(onQueueEnded);
+  onReadyRef.current = onReadyChange;
+  onQueueEndedRef.current = onQueueEnded;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
