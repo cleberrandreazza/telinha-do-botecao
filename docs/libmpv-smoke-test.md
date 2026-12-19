@@ -17,7 +17,7 @@ The DLL is deliberately not committed to Git. The archive inspected for this int
 Start playback:
 
 ```ts
-await invoke('native_mpv_start', { path: 'D:\\Media\\sample.mkv' });
+await invoke('native_mpv_start', { source: 'D:\\Media\\sample.mkv' });
 ```
 
 Stop playback:
