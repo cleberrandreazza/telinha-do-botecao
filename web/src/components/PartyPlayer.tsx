@@ -436,11 +436,14 @@ export default function PartyPlayer({
       setHlsAudioIndex(active);
     };
     const publishCaptions = () => {
-      if (!stopped && hls) setHlsSubtitleTracks(manifestSubtitles(player));
+      if (!stopped) setHlsSubtitleTracks(manifestSubtitles(player));
     };
     player.audioTracks().addEventListener('addtrack', publishAudio);
     player.audioTracks().addEventListener('change', publishAudio);
     player.textTracks().addEventListener('addtrack', publishCaptions);
+    player.textTracks().addEventListener('change', publishCaptions);
+    // Algumas fontes publicam as faixas antes de os listeners serem anexados.
+    publishCaptions();
     const onLoaded = () => {
       if (stopped || !hls || !hlsPlaylistIsLive(player)) return;
       player.pause();
@@ -519,6 +522,7 @@ export default function PartyPlayer({
       player.audioTracks().removeEventListener('addtrack', publishAudio);
       player.audioTracks().removeEventListener('change', publishAudio);
       player.textTracks().removeEventListener('addtrack', publishCaptions);
+      player.textTracks().removeEventListener('change', publishCaptions);
       player.off('loadedmetadata', onLoaded);
       player.off('error', onError);
       setQualityLevels([]);
