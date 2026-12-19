@@ -290,8 +290,8 @@ export default function NativeMpvPartyPlayer({
         hidden={fullscreen}
       />
       {(starting || (!error && !status?.duration)) && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/70 px-8 text-center text-white">
-          {cinema?.background && <img src={cinema.background} alt="" referrerPolicy="no-referrer" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35" />}
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/45 px-8 text-center text-white">
+          {cinema?.background && <img src={cinema.background} alt="" referrerPolicy="no-referrer" className="pointer-events-none absolute inset-0 h-full w-full object-cover" />}
           <div className="relative z-[1] flex flex-col items-center gap-4">
             {cinema?.logo ? <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="max-h-40 max-w-md object-contain" /> : <p className="max-w-xl text-hero font-bold">{party.source.title}</p>}
             <Icon name="progress_activity" size={28} className="animate-spin" />
@@ -361,8 +361,8 @@ export default function NativeMpvPartyPlayer({
                     </div>
                   )}
                 </div>
-                <PlayerButton icon="audio_file" label="Próxima faixa de áudio" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'audio' }).catch(setError)} />
-                <PlayerButton icon="subtitles" label="Alternar legenda" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'sub' }).catch(setError)} />
+                <PlayerButton icon="headset" label="Próxima faixa de áudio" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'audio' }).catch(setError)} />
+                <PlayerButton icon="closed_caption" label="Alternar legenda" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'sub' }).catch(setError)} />
                 {onOpenEpisodes && <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />}
                 {onOpenSources && <PlayerButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />}
                 {onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
