@@ -103,6 +103,8 @@ pub fn run() {
             #[cfg(windows)]
             native_mpv::native_mpv_stop,
             #[cfg(windows)]
+            native_mpv::native_mpv_resize,
+            #[cfg(windows)]
             native_mpv::native_mpv_get_status,
             #[cfg(windows)]
             native_mpv::native_mpv_set_pause,
