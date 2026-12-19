@@ -70,10 +70,6 @@ export default function NativeMpvPartyPlayer({
   partyRef.current = party;
   statusRef.current = status;
 
-  const stop = useCallback(async () => {
-    try { await invoke('native_mpv_stop'); } catch { /* já encerrado */ }
-  }, []);
-
   useEffect(() => {
     let cancelled = false;
     let started = false;
