@@ -32,6 +32,7 @@ export function videoSourceType(url: string): string | undefined {
   if (path.includes('.m3u8')) return 'application/x-mpegURL';
   if (file.endsWith('.mp4') || file.endsWith('.m4v')) return 'video/mp4';
   if (file.endsWith('.webm')) return 'video/webm';
+  if (file.endsWith('.mkv')) return 'video/x-matroska';
   if (file.endsWith('.mov')) return 'video/quicktime';
   if (file.endsWith('.mpd') || path.includes('.mpd')) return 'application/dash+xml';
   return undefined;
@@ -55,7 +56,7 @@ export function createPartyVideo(mount: HTMLElement): PartyVideoPlayer {
     userActions: { click: false, doubleClick: false, hotkeys: false },
     html5: {
       vhs: { overrideNative: true },
-      nativeTextTracks: false,
+      nativeTextTracks: true,
       nativeAudioTracks: true,
     },
   }) as PartyVideoPlayer;

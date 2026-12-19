@@ -364,7 +364,16 @@ export default function PartyPlayer({
 
   useEffect(() => {
     applyState();
-  }, [party.seq, party.partyId, src, applyState]);
+  }, [
+    party.partyId,
+    party.seq,
+    party.playing,
+    party.position,
+    party.serverTs,
+    party.playbackRate,
+    src,
+    applyState,
+  ]);
 
   // Aviso de quem mexeu.
   useEffect(() => {
@@ -479,11 +488,14 @@ export default function PartyPlayer({
       setHlsAudioIndex(active);
     };
     const publishCaptions = () => {
-      if (!stopped && hls) setHlsSubtitleTracks(manifestSubtitles(player));
+      if (!stopped) setHlsSubtitleTracks(manifestSubtitles(player));
     };
     player.audioTracks().addEventListener('addtrack', publishAudio);
     player.audioTracks().addEventListener('change', publishAudio);
     player.textTracks().addEventListener('addtrack', publishCaptions);
+    player.textTracks().addEventListener('change', publishCaptions);
+    // Algumas fontes publicam as faixas antes de os listeners serem anexados.
+    publishCaptions();
     const onLoaded = () => {
       if (stopped || !hls || !hlsPlaylistIsLive(player)) return;
       player.pause();
@@ -505,9 +517,10 @@ export default function PartyPlayer({
       }
        const code = player.error()?.code ?? video.error?.code ?? null;
        // Addon HTTP sem extensão: o player nativo recusa a playlist. Uma tentativa como HLS resolve.
-       // For MKV streams, ignore the automatic HLS promotion on error code 4.
+       // Matroska is not decoded by the embedded Chromium/WebView player.
+       // Do not silently swallow MEDIA_ERR_SRC_NOT_SUPPORTED: leave a useful error.
        if (media.mimeType === 'video/x-matroska' && code === 4) {
-         // MKV does not support HLS; just ignore.
+         fail('Este player não consegue decodificar MKV neste dispositivo. A reprodução MKV sem conversão exige um backend nativo (por exemplo, libmpv).');
          return;
        }
        if (!hls && !promotedHls && code === 4) {
@@ -562,6 +575,7 @@ export default function PartyPlayer({
       player.audioTracks().removeEventListener('addtrack', publishAudio);
       player.audioTracks().removeEventListener('change', publishAudio);
       player.textTracks().removeEventListener('addtrack', publishCaptions);
+      player.textTracks().removeEventListener('change', publishCaptions);
       player.off('loadedmetadata', onLoaded);
       player.off('error', onError);
       setQualityLevels([]);
