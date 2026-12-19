@@ -120,6 +120,15 @@ body {
   overscroll-behavior: none;
 }
 
+/* O HWND do libmpv fica atrás do WebView2. Durante a reprodução nativa,
+   a página precisa deixar transparente a área sem pintura para revelar o vídeo. */
+html.native-mpv-active,
+html.native-mpv-active body,
+html.native-mpv-active #root {
+  background: transparent !important;
+  background-image: none !important;
+}
+
 html.pet-overlay-window,
 html.pet-overlay-window body,
 html.pet-overlay-window #root {
