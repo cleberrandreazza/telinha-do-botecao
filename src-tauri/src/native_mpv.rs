@@ -241,6 +241,7 @@ pub struct NativeMpvStatus {
     pub time_pos: Option<f64>,
     pub duration: Option<f64>,
     pub eof_reached: bool,
+    pub buffering: bool,
 }
 
 #[cfg(windows)]
@@ -270,7 +271,8 @@ pub fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<NativeM
         let time_pos = read_property(instance, "time-pos")?.and_then(|v| v.parse().ok());
         let duration = read_property(instance, "duration")?.and_then(|v| v.parse().ok());
         let eof_reached = read_property(instance, "eof-reached")?.as_deref() == Some("yes");
-        Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached })
+        let buffering = read_property(instance, "paused-for-cache")?.as_deref() == Some("yes");
+        Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached, buffering })
     }
 }
 
