@@ -334,11 +334,12 @@ export default function PartyPlayer({
       onQueueEndedRef.current(partyRef.current.seq, player.duration() || player.currentTime() || 0);
     };
     const onSeeked = () => {
-      // Parado não há `playing`: o salto conta até o trecho chegar.
-      if (player.paused()) noteSeekLanded();
+      // `seeked` confirma a chegada mesmo quando a reprodução não emite outro `playing`.
+      noteSeekLanded();
       setMediaSeeking(false);
       endedSentRef.current = false;
       paintTime(player.currentTime() || 0, true);
+      onBuffer();
     };
     const onSeeking = () => setMediaSeeking(true);
     const onBuffer = () => {
@@ -353,6 +354,8 @@ export default function PartyPlayer({
     player.on('seeked', onSeeked);
     player.on('progress', onBuffer);
     player.on('canplay', onBuffer);
+    player.on('canplaythrough', onBuffer);
+    player.on('playing', onBuffer);
     player.on('waiting', onBuffer);
     return () => {
       gone = true;
@@ -708,14 +711,22 @@ export default function PartyPlayer({
   }, [engineReady, renderedSubtitles]);
 
   useEffect(() => {
+    // Uma nova fonte é uma nova sessão de reprodução: nenhum estado do filme anterior
+    // (posição, duração, buffer ou seek pendente) pode contaminar a prontidão desta.
+    cancelSeek();
+    setDuration(0);
+    setCurrent(0);
+    setLoadedSrc(null);
     setPictureReady(false);
     setBufferReady(false);
     setMediaSeeking(false);
-    // Vídeo novo: o tempo de salto medido era da fonte anterior.
+    setNeedsGesture(false);
+    setPlayError(null);
+    endedSentRef.current = false;
     lastSeekAtRef.current = 0;
     seekStartedAtRef.current = null;
     seekLatencyRef.current = 0;
-  }, [src]);
+  }, [src, cancelSeek]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -729,6 +740,9 @@ export default function PartyPlayer({
     video.addEventListener('waiting', mark);
     video.addEventListener('seeked', mark);
     video.addEventListener('stalled', mark);
+    video.addEventListener('playing', mark);
+    video.addEventListener('canplaythrough', mark);
+    video.addEventListener('loadeddata', mark);
     return () => {
       video.removeEventListener('progress', mark);
       video.removeEventListener('canplay', mark);
@@ -737,6 +751,9 @@ export default function PartyPlayer({
       video.removeEventListener('waiting', mark);
       video.removeEventListener('seeked', mark);
       video.removeEventListener('stalled', mark);
+      video.removeEventListener('playing', mark);
+      video.removeEventListener('canplaythrough', mark);
+      video.removeEventListener('loadeddata', mark);
     };
   }, [engineReady, src]);
 
@@ -777,7 +794,9 @@ export default function PartyPlayer({
   const localCopy = localStatus ? localStatusCopy(localStatus.status, localStatus.waitedMs) : null;
   // Prontidão para a sala: o play de todos espera este vídeo carregar. Com erro no
   // player não há o que esperar: sai da lista (null) em vez de travar a sessão.
-  const reportedReady: boolean | null = playError ? null : playbackReady;
+  // Prontidão da sessão é diferente de buffer momentâneo: seek e rebuffer não
+  // devem recolocar um participante na lista de quem ainda nem abriu o filme.
+  const reportedReady: boolean | null = playError ? null : controlsReady;
   // O servidor pode perder um aviso (anti-flood, ou listas zeradas na troca de fonte).
   // Quando o estado que ele mostra para mim não bate com o meu, o aviso é reenviado.
   const serverAgrees = partyReadyAgrees(party, myPeerId, reportedReady);
@@ -832,14 +851,22 @@ export default function PartyPlayer({
 
   const commitSeek = (value: number) => {
     const video = videoRef.current;
-    if (!video || !canSteer) {
+    if (!video || !canSteer || !Number.isFinite(value)) {
       cancelSeek();
       return;
     }
-    commitSeekTime(value);
+    const target = Math.max(0, Number.isFinite(video.duration) && video.duration > 0
+      ? Math.min(value, video.duration)
+      : value);
+    if (Math.abs(video.currentTime - target) < 0.05) {
+      cancelSeek();
+      return;
+    }
+    commitSeekTime(target);
     markSeek();
-    video.currentTime = value;
-    onControl(partyRef.current.playing, value);
+    endedSentRef.current = false;
+    video.currentTime = target;
+    onControl(partyRef.current.playing, target);
   };
 
   const shown = displayedPlaybackTime(current, null, isSeeking ? pendingSeekTime : null);
@@ -877,12 +904,15 @@ export default function PartyPlayer({
       void partyLocalAudioFlags(flags).then(() => {
         setFilePick(index);
         if (!player) return;
-        const time = player.currentTime() || 0;
-        player.one('loadedmetadata', () => {
-          if (time > 0) player.currentTime(time);
-          if (partyRef.current.playing) tryPlay();
-        });
-        player.src(partySource(`${src.split('?')[0]}?a=${index}`));
+        // Preserva query params do gateway (token, sessão e demais opções).
+        // Ao abrir a nova variante, o relógio da sala escolhe a posição autoritativa;
+        // não reaplicamos um currentTime capturado antes do reload.
+        const nextUrl = new URL(src, window.location.href);
+        nextUrl.searchParams.set('a', String(index));
+        const source = nextUrl.toString();
+        const type = media.mimeType || partySource(src).type;
+        player.one('loadedmetadata', () => applyStateRef.current());
+        player.src(type ? { src: source, type } : { src: source });
       }).catch(() => undefined);
       return;
     }
