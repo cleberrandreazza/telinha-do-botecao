@@ -2,6 +2,8 @@ mod ai_router;
 mod capture;
 #[allow(dead_code)]
 mod native_stream;
+#[cfg(windows)]
+mod native_player_poc;
 mod deep_link;
 mod desktop_prefs;
 mod discord_rpc;
@@ -51,6 +53,7 @@ pub fn run() {
         .manage(packet_buffer::PacketHub::default())
         .manage(deep_link::PendingJoin::default())
         .manage(party_local::PartyGateway::default())
+        .manage(native_player_poc::NativePlayerPocState::default())
         .invoke_handler(tauri::generate_handler![
             system_idle::system_idle_ms,
             updater::check_for_update,
@@ -90,6 +93,10 @@ pub fn run() {
             party_local::party_local_audio_flags,
             party_local::party_local_stop,
             party_local::party_local_clear,
+            #[cfg(windows)]
+            native_player_poc::native_player_poc_start,
+            #[cfg(windows)]
+            native_player_poc::native_player_poc_stop,
             party_local::party_pick_torrent_dir,
             party_local::party_open_torrent_dir,
             party_local::party_clear_torrent_cache,
