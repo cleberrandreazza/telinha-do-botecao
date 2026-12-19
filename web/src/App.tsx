@@ -4922,7 +4922,62 @@ export default function App() {
                 const isLive = peer.id === myPeerId ? isSharing : Boolean(peer.isSharing);
                 const status = isLive ? 'Transmissão ao vivo' : peer.id === myPeerId ? 'Você' : 'Na sala';
                 const canOpen = isLive;
-                return (
+                // Controles temporários para validar o backend libmpv no Windows.
+  const startNativeMpvTest = async () => {
+    const path = window.prompt('Caminho completo do arquivo MKV');
+    if (!path?.trim()) return;
+    try {
+      await invoke('native_mpv_start', { path: path.trim() });
+      console.info('[libmpv] Reprodução iniciada');
+    } catch (error) {
+      console.error('[libmpv] Falha ao iniciar:', error);
+      window.alert(`Falha ao iniciar libmpv: ${String(error)}`);
+    }
+  };
+
+  const stopNativeMpvTest = async () => {
+    try {
+      await invoke('native_mpv_stop');
+      console.info('[libmpv] Reprodução encerrada');
+    } catch (error) {
+      console.error('[libmpv] Falha ao encerrar:', error);
+    }
+  };
+
+  const readNativeMpvStatus = async () => {
+    try {
+      const status = await invoke<{
+        paused: boolean;
+        time_pos: number | null;
+        duration: number | null;
+        eof_reached: boolean;
+      }>('native_mpv_get_status');
+      console.info('[libmpv] Status:', status);
+    } catch (error) {
+      console.error('[libmpv] Falha ao consultar status:', error);
+    }
+  };
+
+  const toggleNativeMpvPause = async () => {
+    try {
+      const status = await invoke<{ paused: boolean }>('native_mpv_get_status');
+      await invoke('native_mpv_set_pause', { paused: !status.paused });
+      console.info(`[libmpv] ${status.paused ? 'Retomada' : 'Pausada'}`);
+    } catch (error) {
+      console.error('[libmpv] Falha ao alternar pausa:', error);
+    }
+  };
+
+  const seekNativeMpvTest = async () => {
+    try {
+      await invoke('native_mpv_seek', { seconds: 120 });
+      console.info('[libmpv] Seek solicitado: 120 segundos');
+    } catch (error) {
+      console.error('[libmpv] Falha no seek:', error);
+    }
+  };
+
+  return (
                   <button
                     key={peer.id}
                     type="button"
@@ -4971,6 +5026,26 @@ export default function App() {
         </div>
       )}
       </PetWindowTransition>
+      {isTauriDesktop() && (
+        <div className="fixed bottom-3 right-3 z-[200] flex flex-wrap items-center gap-2 rounded-xl border border-white/15 bg-[#17191f]/95 p-2 shadow-xl">
+          <span className="px-1 text-xs font-semibold text-white/70">MPV TESTE</span>
+          <button type="button" onClick={() => void startNativeMpvTest()} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500">
+            Abrir MKV
+          </button>
+          <button type="button" onClick={() => void stopNativeMpvTest()} className="rounded-lg bg-white/10 px-3 py-2 text-xs font-medium text-white hover:bg-white/20">
+            Encerrar
+          </button>
+          <button type="button" onClick={() => void readNativeMpvStatus()} className="rounded-lg bg-white/10 px-3 py-2 text-xs font-medium text-white hover:bg-white/20">
+            Status
+          </button>
+          <button type="button" onClick={() => void toggleNativeMpvPause()} className="rounded-lg bg-white/10 px-3 py-2 text-xs font-medium text-white hover:bg-white/20">
+            Pausar/Retomar
+          </button>
+          <button type="button" onClick={() => void seekNativeMpvTest()} className="rounded-lg bg-white/10 px-3 py-2 text-xs font-medium text-white hover:bg-white/20">
+            Seek 2 min
+          </button>
+        </div>
+      )}
     </>
   );
 }
