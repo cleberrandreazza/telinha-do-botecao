@@ -219,6 +219,89 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
     }
 }
 
+
+#[derive(serde::Serialize)]
+pub struct NativeMpvStatus {
+    pub paused: bool,
+    pub time_pos: Option<f64>,
+    pub duration: Option<f64>,
+    pub eof_reached: bool,
+}
+
+#[cfg(windows)]
+fn read_property(instance: &MpvInstance, name: &str) -> Result<Option<String>, String> {
+    let name = CString::new(name).map_err(|e| e.to_string())?;
+    let raw = unsafe { (instance.api.get_property_string)(instance.handle, name.as_ptr()) };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let value = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+    unsafe { (instance.api.free)(raw.cast()) };
+    Ok(Some(value))
+}
+
+#[tauri::command]
+pub fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<NativeMpvStatus, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        let guard = state.instance.lock().map_err(|e| e.to_string())?;
+        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        let paused = read_property(instance, "pause")?.as_deref() == Some("yes");
+        let time_pos = read_property(instance, "time-pos")?.and_then(|v| v.parse().ok());
+        let duration = read_property(instance, "duration")?.and_then(|v| v.parse().ok());
+        let eof_reached = read_property(instance, "eof-reached")?.as_deref() == Some("yes");
+        Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached })
+    }
+}
+
+#[tauri::command]
+pub fn native_mpv_set_pause(state: State<'_, NativeMpvState>, paused: bool) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, paused);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        let guard = state.instance.lock().map_err(|e| e.to_string())?;
+        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        let name = CString::new("pause").unwrap();
+        let value = CString::new(if paused { "yes" } else { "no" }).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set pause", code)); }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn native_mpv_seek(state: State<'_, NativeMpvState>, seconds: f64) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, seconds);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err("A posição de seek precisa ser um número finito não negativo".into());
+        }
+        let guard = state.instance.lock().map_err(|e| e.to_string())?;
+        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        let command = CString::new("seek").unwrap();
+        let position = CString::new(seconds.to_string()).map_err(|e| e.to_string())?;
+        let mode = CString::new("absolute+exact").unwrap();
+        let argv = [command.as_ptr(), position.as_ptr(), mode.as_ptr(), std::ptr::null()];
+        let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
+        if code < 0 { return Err(mpv_error("seek", code)); }
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub fn native_mpv_stop(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>) -> Result<(), String> {
     #[cfg(not(windows))]
