@@ -199,7 +199,7 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 return Err("mpv_create retornou um handle nulo".into());
             }
             let hwnd_text = CString::new(child_hwnd.to_string()).expect("HWND decimal não contém NUL");
-            let options: [(&str, &std::ffi::CStr); 8] = [
+            let options: [(&str, &std::ffi::CStr); 9] = [
                 ("wid", hwnd_text.as_c_str()),
                 ("config", c"no"),
                 ("terminal", c"no"),
@@ -208,6 +208,7 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 ("keep-open", c"yes"),
                 ("force-window", c"yes"),
                 ("pause", c"yes"),
+                ("volume-max", c"200"),
             ];
             for (name, value) in options {
                 let name = CString::new(name).expect("nome de opção estático");
