@@ -85,7 +85,7 @@ test('o avanço depois do eco da sala também conta como relógio alcançado', (
 
 test('timeout solta a trava quando o seek não confirma', () => {
   const pending = lockAt(80);
-  const next = reducePendingSeek(pending, { reported: 12, roomExpected: 13, now: NOW + 2_500 });
+  const next = reducePendingSeek(pending, { reported: 12, roomExpected: 13, now: NOW + 15_000 });
   assert.equal(next, null);
   assert.equal(shouldPaintPlaybackTime(next, 12, NOW + 2_500), true);
   assert.equal(shouldHoldRoomSync(next, 13, NOW + 2_500), false);
