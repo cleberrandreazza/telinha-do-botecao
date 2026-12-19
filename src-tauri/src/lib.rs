@@ -102,6 +102,12 @@ pub fn run() {
             native_mpv::native_mpv_start,
             #[cfg(windows)]
             native_mpv::native_mpv_stop,
+            #[cfg(windows)]
+            native_mpv::native_mpv_get_status,
+            #[cfg(windows)]
+            native_mpv::native_mpv_set_pause,
+            #[cfg(windows)]
+            native_mpv::native_mpv_seek,
             party_local::party_pick_torrent_dir,
             party_local::party_open_torrent_dir,
             party_local::party_clear_torrent_cache,
