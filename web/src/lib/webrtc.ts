@@ -21,6 +21,7 @@ import {
   shouldRefreshUplinkCap,
   allowedDirectPeersFromHops,
   loadExcludingOwnRelay,
+  planWithDirectFallback,
   directSenderIds,
   hopForPeer,
   gamingModeForFrameRate,
@@ -111,6 +112,12 @@ const RELAY_TREE_FOR_USERS = false;
 function relayTreePublishEnabled(): boolean {
   return RELAY_TREE_FOR_USERS || relayQaMode();
 }
+
+/** Prazo para o vídeo chegar pelo relay antes de o espectador voltar ao envio direto. */
+const RELAY_PATH_DEADLINE_MS = 12_000;
+/** Pedidos da live direta depois da falha do relay (o host pode recusar até o plano novo). */
+const RELAY_DIRECT_RETRY_MAX = 10;
+const RELAY_DIRECT_RETRY_MS = 3_000;
 
 /** Esteira E2E marca a página com `__telinhaRelayQa` para forçar a árvore. */
 function relayQaMode(): boolean {
@@ -312,7 +319,12 @@ export class WebRTCManager {
     isDesktop: boolean;
     isCurrentlyBroadcasting: boolean;
     activeRelayedStreams: number;
+    relayFailedSharerIds: string[];
   }>();
+  /** Lives em que o relay não entregou vídeo a este espectador (plano B: direto). */
+  private readonly relayFailedSharers = new Set<string>();
+  /** Prazo do relay por live: `sharerId|parentId` já armado e o timer. */
+  private readonly relayPathDeadlines = new Map<string, { token: string; timer: number }>();
   private readonly relayChannels = new Map<string, RTCDataChannel>();
   private readonly relayPumps = new Map<string, { stop: () => void }>();
   private readonly fanoutPcs = new Map<string, RTCPeerConnection>();
@@ -1345,6 +1357,7 @@ export class WebRTCManager {
           isDesktop: msg.isDesktop,
           isCurrentlyBroadcasting: msg.isCurrentlyBroadcasting === true,
           activeRelayedStreams: msg.activeRelayedStreams ?? 0,
+          relayFailedSharerIds: Array.isArray(msg.relayFailedSharerIds) ? msg.relayFailedSharerIds : [],
         });
         break;
       case 'relay-plan':
@@ -1363,6 +1376,8 @@ export class WebRTCManager {
         this.previewWatchingPeers.delete(msg.peerId);
         this.forgetDesktopPeer(msg.peerId);
         this.stopRelayPump(msg.peerId);
+        this.relayFailedSharers.delete(msg.peerId);
+        this.clearRelayPathDeadline(msg.peerId);
         if (this.nativeRelaySharers.has(msg.peerId)) {
           void this.tauriInvoke('stop_native_relay_node', { sharerId: msg.peerId });
           this.nativeRelaySharers.delete(msg.peerId);
@@ -3299,6 +3314,7 @@ export class WebRTCManager {
         isDesktop: true,
         isCurrentlyBroadcasting: isActiveSharer,
         activeRelayedStreams: this.relayedStreamCount(),
+        ...(this.relayFailedSharers.size > 0 ? { relayFailedSharerIds: [...this.relayFailedSharers] } : {}),
       });
     }
     if (!load) return;
@@ -3428,7 +3444,7 @@ export class WebRTCManager {
     }
     if (generation !== this.planGeneration) return;
     const streamId = streamIdFor(this.myPeerId);
-    const plan = await this.tauriInvoke<RelayPlan>('compute_routing_plan', {
+    const computed = await this.tauriInvoke<RelayPlan>('compute_routing_plan', {
       gamingMode: gamingModeForFrameRate(this.currentConfig.frameRate),
       localPeerId: this.myPeerId,
       localChildren: Math.min(
@@ -3442,12 +3458,16 @@ export class WebRTCManager {
       activeRelayedStreams: this.relayedStreamCount(),
       qaRelay: relayQaMode(),
     });
-    if (!plan || generation !== this.planGeneration) return;
+    if (!computed || generation !== this.planGeneration) return;
+    // Plano B: quem anunciou que o relay não entregou vídeo recebe direto.
+    const plan = planWithDirectFallback(computed, this.viewersWithFailedRelay(), this.myPeerId);
     this.relayPlan = { ...plan, streamId, sharerId: this.myPeerId };
     this.rememberPlan(this.relayPlan);
     const state = await this.syncRelayPath();
     if (generation !== this.planGeneration) return;
-    if (state === 'waiting' && !force) return;
+    // O plano B mudou a árvore (pode até tê-la desmontado): os espectadores
+    // precisam do plano novo para sair da espera pelo relay.
+    if (state === 'waiting' && !force && plan === computed) return;
     const published = state === 'fallback' ? {
       primaryRelayId: null,
       secondaryRelayId: null,
@@ -3522,6 +3542,15 @@ export class WebRTCManager {
     }
 
     const myHop = hops.find((hop) => hop.peerId === this.myPeerId);
+    // Plano B: se o relay já falhou para esta live, este espectador fica no
+    // envio direto até quem transmite publicar o plano corrigido.
+    const relayBypassed = this.relayFailedSharers.has(sharerId);
+    const behindRelayHop = !!myHop && myHop.parentId !== sharerId;
+    if (behindRelayHop && !relayBypassed) {
+      this.armRelayPathDeadline(sharerId, myHop!.parentId);
+    } else if (!behindRelayHop) {
+      this.clearRelayPathDeadline(sharerId);
+    }
     const childPeerIds = hops
       .filter((hop) => hop.parentId === this.myPeerId)
       .map((hop) => hop.peerId)
@@ -3546,7 +3575,7 @@ export class WebRTCManager {
         });
       }
       this.awaitingRelayParentOffer.delete(sharerId);
-    } else if (myHop && myHop.parentId !== sharerId) {
+    } else if (behindRelayHop && !relayBypassed) {
       if (this.nativeRelaySharers.has(sharerId)) {
         await this.tauriInvoke('stop_native_relay_node', { sharerId });
         this.nativeRelaySharers.delete(sharerId);
@@ -3558,7 +3587,10 @@ export class WebRTCManager {
       this.clearReceiverStallGuard(hostKey);
       this.awaitingRelayParentOffer.add(sharerId);
     } else {
-      if (this.nativeRelaySharers.has(sharerId)) {
+      // Quem era nó relay desta live assistia por ele (loopback do relay_node):
+      // ao desligar o nó, a live direta tem de ser pedida na hora.
+      const wasRelaying = this.nativeRelaySharers.has(sharerId);
+      if (wasRelaying) {
         await this.tauriInvoke('stop_native_relay_node', { sharerId });
         this.nativeRelaySharers.delete(sharerId);
         this.nativeRelayConfig.delete(sharerId);
@@ -3576,12 +3608,12 @@ export class WebRTCManager {
           !!current && (current.connectionState === 'connected' || current.connectionState === 'connecting');
         // Só pede a live se alguém está realmente assistindo (receiver aberto).
         const receiverOpen = this.receiverStreamListeners.has(sharerId);
-        if (!linkHealthy && receiverOpen) this.requestStream(sharerId);
+        if (!linkHealthy && (receiverOpen || wasRelaying)) this.requestStream(sharerId);
       }
     }
 
     const relaying = childPeerIds.length > 0;
-    const behindRelay = !!myHop && myHop.parentId !== sharerId;
+    const behindRelay = behindRelayHop && !relayBypassed;
     const desktopNativeRelayNode =
       isTauriDesktop() &&
       nativeRelayEnabled() &&
@@ -3596,6 +3628,78 @@ export class WebRTCManager {
     if (this.nativeHost) {
       await this.applyNativeHostRelayTree(incoming);
     }
+  }
+
+  /** Espectadores que anunciaram falha no relay da minha live. */
+  private viewersWithFailedRelay(): Set<string> {
+    const failed = new Set<string>();
+    for (const [peerId, announced] of this.relayAnnouncements) {
+      if (this.departedPeers.has(peerId)) continue;
+      if (announced.relayFailedSharerIds.includes(this.myPeerId)) failed.add(peerId);
+    }
+    return failed;
+  }
+
+  /**
+   * Atrás de um relay, o vídeo tem de chegar em `RELAY_PATH_DEADLINE_MS`.
+   * Entre redes diferentes (NAT, sem TURN) o elo relay → filho pode nunca
+   * fechar o ICE; sem este prazo o espectador esperava o pai para sempre.
+   */
+  private armRelayPathDeadline(sharerId: string, parentId: string) {
+    const token = `${sharerId}|${parentId}`;
+    if (this.relayPathDeadlines.get(sharerId)?.token === token) return;
+    this.clearRelayPathDeadline(sharerId);
+    const timer = window.setTimeout(() => {
+      if (this.relayPathDeadlines.get(sharerId)?.token !== token) return;
+      this.relayPathDeadlines.delete(sharerId);
+      if (this.relayPathDelivering(sharerId, parentId)) return;
+      this.failRelayPath(sharerId, parentId);
+    }, RELAY_PATH_DEADLINE_MS);
+    this.relayPathDeadlines.set(sharerId, { token, timer });
+  }
+
+  private clearRelayPathDeadline(sharerId: string) {
+    const armed = this.relayPathDeadlines.get(sharerId);
+    if (armed) window.clearTimeout(armed.timer);
+    this.relayPathDeadlines.delete(sharerId);
+  }
+
+  /** Vídeo vivo e destravado chegando pelo relay (pai remoto ou loopback do relay_node). */
+  private relayPathDelivering(sharerId: string, parentId: string): boolean {
+    const keys = this.nativeRelaySharers.has(sharerId)
+      ? [linkKey('receiver', NATIVE_RELAY_LOCAL_VIEWER)]
+      : [linkKey('receiver', parentId)];
+    return keys.some((key) => {
+      const pc = this.connections.get(key);
+      if (!pc || pc.connectionState !== 'connected') return false;
+      const track = pc.getReceivers().find((receiver) => receiver.track?.kind === 'video')?.track;
+      return !!track && track.readyState === 'live' && !track.muted;
+    });
+  }
+
+  /**
+   * O relay não entregou: anuncia na telemetria (quem transmite me põe direto
+   * no próximo plano), para de esperar o pai e já pede a live direta.
+   */
+  private failRelayPath(sharerId: string, parentId: string) {
+    console.log(`[WebRTC] relay de ${sharerId} via ${parentId} não entregou vídeo em ${RELAY_PATH_DEADLINE_MS / 1000}s: voltando ao envio direto`);
+    this.relayFailedSharers.add(sharerId);
+    this.awaitingRelayParentOffer.delete(sharerId);
+    if (!this.nativeRelaySharers.has(sharerId)) {
+      this.closeLink('receiver', parentId);
+      // Estar nos hops do plano já é estar assistindo. O host pode recusar o
+      // primeiro pedido até publicar o plano corrigido: insiste até abrir.
+      this.requestDirectUntilHealthy(sharerId, 0);
+    }
+    void this.refreshRelayPlan();
+  }
+
+  private requestDirectUntilHealthy(sharerId: string, attempt: number) {
+    if (!this.relayFailedSharers.has(sharerId) || attempt >= RELAY_DIRECT_RETRY_MAX) return;
+    const current = this.connections.get(linkKey('receiver', sharerId));
+    if (current?.connectionState === 'connected') return;
+    if (current?.connectionState !== 'connecting') this.requestStream(sharerId);
+    window.setTimeout(() => this.requestDirectUntilHealthy(sharerId, attempt + 1), RELAY_DIRECT_RETRY_MS);
   }
 
   private async applyNativeHostRelayTree(plan: RelayPlan) {

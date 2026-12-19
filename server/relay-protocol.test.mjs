@@ -120,3 +120,16 @@ test('sharerId segue o mesmo limite de peer id', () => {
   assert.equal(relaySharerId('x'.repeat(65)), null);
   assert.equal(relaySharerId(null), null);
 });
+
+test('telemetria repassa as lives cujo relay falhou para o espectador', () => {
+  const base = { rttMs: 1, jitterMs: 1, loss: 0, uploadKbps: 1, cpuPercent: 1 };
+  assert.deepEqual(
+    summarizeTelemetry({ ...base, relayFailedSharerIds: ['p10', ' p22 ', '', 7, 'p10', 'x'.repeat(200)] }).relayFailedSharerIds,
+    ['p10', 'p22'],
+  );
+  const many = Array.from({ length: 20 }, (_, index) => `p${index}`);
+  assert.equal(summarizeTelemetry({ ...base, relayFailedSharerIds: many }).relayFailedSharerIds.length, 8);
+  // Sem falha o campo nem aparece: o resumo antigo continua igual.
+  assert.equal('relayFailedSharerIds' in summarizeTelemetry({ ...base, relayFailedSharerIds: [] }), false);
+  assert.equal('relayFailedSharerIds' in summarizeTelemetry({ ...base, relayFailedSharerIds: 'p10' }), false);
+});

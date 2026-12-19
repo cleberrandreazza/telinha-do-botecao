@@ -81,6 +81,7 @@ export function summarizeTelemetry(msg) {
     return null;
   }
   const children = finite(msg.activeChildren);
+  const relayFailedSharerIds = relayFailedSharers(msg.relayFailedSharerIds);
   return {
     rttMs,
     jitterMs,
@@ -91,7 +92,22 @@ export function summarizeTelemetry(msg) {
     isDesktop: msg.isDesktop === true,
     isCurrentlyBroadcasting: msg.isCurrentlyBroadcasting === true,
     activeRelayedStreams: Math.max(0, Math.min(255, Math.floor(finite(msg.activeRelayedStreams) ?? 0))),
+    ...(relayFailedSharerIds.length > 0 ? { relayFailedSharerIds } : {}),
   };
+}
+
+const RELAY_FAILED_MAX = 8;
+
+/** Lives cujo relay não entregou vídeo a este espectador: quem transmite o põe direto. */
+function relayFailedSharers(value) {
+  if (!Array.isArray(value)) return [];
+  const ids = [];
+  for (const item of value) {
+    const id = peerIdOrNull(item);
+    if (id && !ids.includes(id)) ids.push(id);
+    if (ids.length >= RELAY_FAILED_MAX) break;
+  }
+  return ids;
 }
 
 function peerIdOrNull(value) {

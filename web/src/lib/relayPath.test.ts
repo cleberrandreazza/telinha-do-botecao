@@ -10,6 +10,7 @@ import {
   directSenderIds,
   fragmentPayload,
   loadExcludingOwnRelay,
+  planWithDirectFallback,
   parsePacket,
   supportsEncodedStreams,
   topologyView,
@@ -146,4 +147,50 @@ test('quem calcula o plano nao conta como carga o relay da propria live', () => 
     loadExcludingOwnRelay({ activeChildren: 1, activeRelayedStreams: 1 }, 'p23', null),
     { activeChildren: 1, activeRelayedStreams: 1 },
   );
+});
+
+test('quem anunciou falha no relay passa a receber direto do host', () => {
+  const plan = {
+    primaryRelayId: 'p26',
+    secondaryRelayId: 'p27',
+    splitEvenOdd: false,
+    canLocalNodeRelay: true,
+    hops: [
+      { peerId: 'p26', parentId: 'p25', hop: 1 },
+      { peerId: 'p27', parentId: 'p26', hop: 2 },
+      { peerId: 'p23', parentId: 'p26', hop: 2 },
+    ],
+  };
+  const fixed = planWithDirectFallback(plan, new Set(['p23']), 'p25');
+  assert.deepEqual(fixed.hops, [
+    { peerId: 'p26', parentId: 'p25', hop: 1 },
+    { peerId: 'p27', parentId: 'p26', hop: 2 },
+    { peerId: 'p23', parentId: 'p25', hop: 1 },
+  ]);
+  assert.equal(fixed.primaryRelayId, 'p26');
+  // O plano original não muda.
+  assert.equal(plan.hops[2].parentId, 'p26');
+  // Sem falha, ou quem já é direto: o mesmo plano.
+  assert.equal(planWithDirectFallback(plan, new Set(), 'p25'), plan);
+  assert.equal(planWithDirectFallback(plan, new Set(['p26']), 'p25'), plan);
+});
+
+test('se todos os filhos de um relay cairam para o direto, o relay sai do plano', () => {
+  const plan = {
+    primaryRelayId: 'p26',
+    secondaryRelayId: null,
+    splitEvenOdd: false,
+    canLocalNodeRelay: true,
+    hops: [
+      { peerId: 'p26', parentId: 'p25', hop: 1 },
+      { peerId: 'p23', parentId: 'p26', hop: 2 },
+    ],
+  };
+  const fixed = planWithDirectFallback(plan, new Set(['p23']), 'p25');
+  assert.equal(fixed.primaryRelayId, null);
+  assert.equal(fixed.secondaryRelayId, null);
+  assert.deepEqual(fixed.hops, [
+    { peerId: 'p26', parentId: 'p25', hop: 1 },
+    { peerId: 'p23', parentId: 'p25', hop: 1 },
+  ]);
 });

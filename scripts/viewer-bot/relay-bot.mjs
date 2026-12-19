@@ -4,8 +4,14 @@
  * Modo isolado (sem --sala / RELAY_BOT_SALA vazio): host + p2 + p3, server local :3001.
  * Modo sala externa: p1 + p2 + p3 entram na sala já transmitindo (sinalização do build).
  *
+ * Plano B (RELAY_BOT_BLACKHOLE=1, só no modo isolado): p2 e p3 sobem com
+ * TELINHA_QA_RELAY_BLACKHOLE=1, o nó relay descarta o elo com os filhos (imita o
+ * NAT entre espectadores em redes diferentes) e o teste exige que os dois
+ * continuem recebendo quadros novos — pelo envio direto do host.
+ *
  * Uso:
  *   node scripts/viewer-bot/relay-bot.mjs
+ *   RELAY_BOT_BLACKHOLE=1 node scripts/viewer-bot/relay-bot.mjs
  *   node scripts/viewer-bot/relay-bot.mjs --sala AB234C
  */
 
@@ -24,6 +30,9 @@ const reportsDir = join(repoRoot, 'reports');
 const SIGNAL_PORT = String(process.env.RELAY_BOT_SIGNAL_PORT || '3001').trim();
 const CONVERGE_MS = Number(process.env.RELAY_BOT_CONVERGE_MS || 25_000);
 const LIVE_WAIT_MS = 120_000;
+const BLACKHOLE = String(process.env.RELAY_BOT_BLACKHOLE || '').trim() === '1';
+/** Prazo, após a convergência, para quem ficou sem relay voltar a receber quadros. */
+const BLACKHOLE_RECOVERY_MS = 60_000;
 const JOIN_WAIT_MS = 45_000;
 const PAGE_READY_MS = 15_000;
 const CDP_PORTS = { a: 9222, b: 9223, c: 9224 };
@@ -493,6 +502,20 @@ async function videoIsLive(page) {
   });
 }
 
+/** Quadros novos de verdade: um vídeo congelado mantém readyState >= 2. */
+async function videoFramesAdvancing(page, windowMs = 4000) {
+  const count = () => page.evaluate(() => {
+    let total = 0;
+    for (const video of document.querySelectorAll('video')) {
+      total += video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
+    }
+    return total;
+  });
+  const before = await count();
+  await sleep(windowMs);
+  return (await count()) > before;
+}
+
 async function hasAiRelayIndicator(page) {
   // O selo usa `uppercase`: o innerText devolve "VIA NÓ RELAY IA". textContent não
   // aplica o text-transform.
@@ -696,7 +719,12 @@ async function launchApps(profiles) {
     const extraEnv =
       profiles === ISOLATED_PROFILES && index === 0
         ? { TELINHA_SYNTHETIC_HOST: '1' }
-        : {};
+        : profiles === ISOLATED_PROFILES && BLACKHOLE
+          ? { TELINHA_QA_RELAY_BLACKHOLE: '1' }
+          : {};
+    if (extraEnv.TELINHA_QA_RELAY_BLACKHOLE === '1') {
+      console.log(`[relay-bot] ${profile.id}: TELINHA_QA_RELAY_BLACKHOLE=1 (elo relay → filho descartado)`);
+    }
     if (extraEnv.TELINHA_SYNTHETIC_HOST === '1') {
       console.log(`[relay-bot] ${profile.id}: TELINHA_SYNTHETIC_HOST=1 (vídeo H.264 + Opus sintético, sem WGC/WASAPI)`);
     }
@@ -748,14 +776,37 @@ async function runIsolated() {
   console.log(`[relay-bot] aguardando ${CONVERGE_MS / 1000}s para a árvore P2P convergir…`);
   await sleep(CONVERGE_MS);
 
-  if (!(await hasAiRelayIndicator(p3Page))) {
-    noteFailure('p3 não exibe indicador "Via Nó Relay IA" (modo ai-relay).');
-  }
-  if (!(await videoIsLive(p2Page))) {
-    noteFailure('p2: vídeo não está vivo após convergência.');
-  }
-  if (!(await videoIsLive(p3Page))) {
-    noteFailure('p3: vídeo não está vivo após convergência.');
+  if (BLACKHOLE) {
+    // Plano B: com o elo relay → filho bloqueado, quem ficou sem quadros tem de
+    // ter voltado ao envio direto do host dentro da janela de convergência.
+    // Mede quanto tempo cada um leva para voltar a receber quadros (prazo do
+    // relay no espectador + plano novo + reconexão direta).
+    const started = Date.now();
+    for (const [id, page] of [['p2', p2Page], ['p3', p3Page]]) {
+      let recovered = false;
+      while (Date.now() - started < BLACKHOLE_RECOVERY_MS) {
+        if (await videoFramesAdvancing(page)) {
+          recovered = true;
+          break;
+        }
+      }
+      const elapsed = ((Date.now() - started) / 1000).toFixed(1);
+      if (recovered) {
+        console.log(`[relay-bot] plano B: ${id} recebendo quadros (${elapsed}s após a convergência)`);
+      } else {
+        noteFailure(`plano B: ${id} sem quadros novos em ${BLACKHOLE_RECOVERY_MS / 1000}s com o relay bloqueado (não voltou ao envio direto).`);
+      }
+    }
+  } else {
+    if (!(await hasAiRelayIndicator(p3Page))) {
+      noteFailure('p3 não exibe indicador "Via Nó Relay IA" (modo ai-relay).');
+    }
+    if (!(await videoIsLive(p2Page))) {
+      noteFailure('p2: vídeo não está vivo após convergência.');
+    }
+    if (!(await videoIsLive(p3Page))) {
+      noteFailure('p3: vídeo não está vivo após convergência.');
+    }
   }
 
   await exportViewerArtifacts([
@@ -763,7 +814,8 @@ async function runIsolated() {
     { page: p2Page, saved: savedByRole.p2, png: 'p2.png', json: 'p2-receiver.json', optional: true },
     { page: p3Page, saved: savedByRole.p3, png: 'p3.png', json: 'p3-receiver.json', optional: true },
   ]);
-  await validateHostSenderArtifact();
+  // Com o relay bloqueado o host termina com envios diretos, não com um só.
+  if (!BLACKHOLE) await validateHostSenderArtifact();
 
   return { sessions, closeLoggers };
 }

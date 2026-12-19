@@ -666,6 +666,22 @@ fn request_parent_keyframe(now: Instant) {
     }));
 }
 
+/// QA do plano B: com `TELINHA_QA_RELAY_BLACKHOLE=1` o nó descarta tudo que
+/// chega dos filhos remotos e só atende o pai e o loopback local. Imita o NAT entre espectadores em redes
+/// diferentes (o elo relay → filho nunca fecha o ICE), o que numa máquina só
+/// não acontece. Fora do QA a variável não existe e nada muda.
+fn qa_blackhole_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| raw.trim() == "1")
+}
+
+static QA_BLACKHOLE_CHILDREN: LazyLock<bool> = LazyLock::new(|| {
+    let on = qa_blackhole_flag(std::env::var("TELINHA_QA_RELAY_BLACKHOLE").ok().as_deref());
+    if on {
+        eprintln!("[native-relay] QA: TELINHA_QA_RELAY_BLACKHOLE=1 — elo com os filhos descartado");
+    }
+    on
+});
+
 fn receive_udp(session: &mut RelaySession, now: Instant) {
     let mut buf = [0u8; 2048];
     loop {
@@ -673,11 +689,20 @@ fn receive_udp(session: &mut RelaySession, now: Instant) {
             Ok((n, source)) => {
                 let payload: &[u8] = &buf[..n];
                 let hosts = &session.hosts;
-                let mut links = session
+                let from_parent = session
                     .parent
-                    .iter_mut()
-                    .chain(session.children.values_mut());
-                links.any(|link| ingest(link, hosts, now, source, payload));
+                    .as_mut()
+                    .is_some_and(|link| ingest(link, hosts, now, source, payload));
+                if !from_parent {
+                    // O loopback do player local (`__local_self__`) não passa por NAT:
+                    // o blackhole do QA só corta os filhos remotos.
+                    let blackhole = *QA_BLACKHOLE_CHILDREN;
+                    session
+                        .children
+                        .iter_mut()
+                        .filter(|(peer, _)| !blackhole || peer.as_str() == LOCAL_VIEWER_PEER_ID)
+                        .any(|(_, link)| ingest(link, hosts, now, source, payload));
+                }
             }
             Err(err)
                 if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
@@ -929,4 +954,19 @@ fn candidate_line(value: &Value) -> Option<String> {
         return None;
     }
     Some(text.strip_prefix("a=").unwrap_or(text).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::qa_blackhole_flag;
+
+    #[test]
+    fn blackhole_do_qa_so_liga_com_valor_1() {
+        assert!(qa_blackhole_flag(Some("1")));
+        assert!(qa_blackhole_flag(Some(" 1 ")));
+        assert!(!qa_blackhole_flag(None));
+        assert!(!qa_blackhole_flag(Some("")));
+        assert!(!qa_blackhole_flag(Some("0")));
+        assert!(!qa_blackhole_flag(Some("true")));
+    }
 }

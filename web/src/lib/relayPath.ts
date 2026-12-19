@@ -144,6 +144,38 @@ export function loadExcludingOwnRelay(
   };
 }
 
+/**
+ * Plano B do relay: quem anunciou que o relay não entregou vídeo passa a
+ * receber direto do host. Relay que ficou sem filhos deixa de ser relay.
+ * Sem mudança, devolve o mesmo objeto.
+ */
+export function planWithDirectFallback(
+  plan: RelayPlan,
+  failedPeerIds: ReadonlySet<string>,
+  hostId: string,
+): RelayPlan {
+  const hops = plan.hops ?? [];
+  if (failedPeerIds.size === 0 || !hops.some((hop) => failedPeerIds.has(hop.peerId) && hop.parentId !== hostId)) {
+    return plan;
+  }
+  const nextHops = hops.map((hop) => (
+    failedPeerIds.has(hop.peerId) && hop.parentId !== hostId
+      ? { peerId: hop.peerId, parentId: hostId, hop: 1 }
+      : hop
+  ));
+  const parents = new Set(nextHops.filter((hop) => hop.parentId !== hostId).map((hop) => hop.parentId));
+  const stillRelay = (id: string | null) => (id && parents.has(id) ? id : null);
+  const primaryRelayId = stillRelay(plan.primaryRelayId) ?? ([...parents][0] ?? null);
+  const secondary = stillRelay(plan.secondaryRelayId);
+  return {
+    ...plan,
+    primaryRelayId,
+    secondaryRelayId: secondary && secondary !== primaryRelayId ? secondary : null,
+    splitEvenOdd: false,
+    hops: nextHops,
+  };
+}
+
 export function hopForPeer(plan: RelayPlan | null, peerId: string) {
   return plan?.hops?.find((hop) => hop.peerId === peerId) ?? null;
 }
