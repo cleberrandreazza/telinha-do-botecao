@@ -38,6 +38,7 @@ interface NativeMpvPartyPlayerProps {
   canEnd?: boolean;
   canSteer?: boolean;
   canStart?: boolean;
+  forceMuted?: boolean;
   topActions?: ReactNode;
   hidden?: boolean;
 }
@@ -45,7 +46,7 @@ interface NativeMpvPartyPlayerProps {
 export default function NativeMpvPartyPlayer({
   party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, canEnd = false, canSteer = true, canStart = true,
-  topActions,
+  forceMuted = false, topActions,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -200,8 +201,8 @@ export default function NativeMpvPartyPlayer({
 
   useEffect(() => {
     if (starting || error) return;
-    void invoke('native_mpv_set_volume', { volume: muted ? 0 : volume }).catch(setError);
-  }, [volume, muted, starting, error]);
+    void invoke('native_mpv_set_volume', { volume: muted || forceMuted ? 0 : volume }).catch(setError);
+  }, [volume, muted, forceMuted, starting, error]);
 
   const togglePlay = () => {
     if (!status || (party.playing ? !canSteer : (!canStart || waitingForPeers))) return;
@@ -268,11 +269,11 @@ export default function NativeMpvPartyPlayer({
               onCommit: commitSeek,
             }}
             volume={{
-              muted,
+              muted: muted || forceMuted,
               value: volume / 100,
               gainMax: 1,
               label: 'Volume local',
-              onToggleMute: () => setMuted((value) => !value),
+              onToggleMute: () => { if (!forceMuted) setMuted((value) => !value); },
               onChange: (value) => { setVolume(Math.round(value * 100)); setMuted(false); },
             }}
             fullscreen={{
