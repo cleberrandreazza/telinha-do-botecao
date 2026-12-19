@@ -13,6 +13,7 @@ import {
   planWithDirectFallback,
   relayLinkId,
   failedLinksForSharer,
+  sharerOfRelayParent,
   parsePacket,
   supportsEncodedStreams,
   topologyView,
@@ -221,4 +222,14 @@ test('pares que falharam sao filtrados pela live de quem transmite', () => {
     [...failedLinksForSharer(announcements, 'h')].sort(),
     [relayLinkId('c1', 'p9'), relayLinkId('c3', 'p7')],
   );
+});
+
+test('elo que caiu identifica a live que o pai do relay entregava', () => {
+  const pending = new Map([['h1', 'p8']]);
+  const active = new Map([['h2', 'p9']]);
+  assert.equal(sharerOfRelayParent('p9', pending, active), 'h2');
+  assert.equal(sharerOfRelayParent('p8', pending, active), 'h1');
+  // O próprio host (elo direto) ou um peer qualquer não é pai de relay.
+  assert.equal(sharerOfRelayParent('h2', pending, active), null);
+  assert.equal(sharerOfRelayParent('p5', pending, active), null);
 });

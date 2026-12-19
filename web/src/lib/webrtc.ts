@@ -23,6 +23,7 @@ import {
   loadExcludingOwnRelay,
   planWithDirectFallback,
   failedLinksForSharer,
+  sharerOfRelayParent,
   relayLinkId,
   directSenderIds,
   hopForPeer,
@@ -1398,7 +1399,7 @@ export class WebRTCManager {
         this.clearRelayPathDeadline(msg.peerId);
         // O pai do relay saiu: volta ao direto sem esperar o prazo.
         for (const [sharerId, parentId] of [...this.pendingRelaySwitch, ...this.relayActiveParent]) {
-          if (parentId === msg.peerId) this.failRelayPath(sharerId, parentId);
+          if (parentId === msg.peerId) this.failRelayPath(sharerId, parentId, 'saiu');
         }
         for (const token of [...this.relayReadyForwarded]) {
           if (token.startsWith(`${msg.peerId}|`) || token.endsWith(`|${msg.peerId}`)) this.relayReadyForwarded.delete(token);
@@ -1739,11 +1740,7 @@ export class WebRTCManager {
   private holdRelayVideo(peerId: string, key: string, track: MediaStreamTrack, carried?: MediaStream): boolean {
     const parentId = this.pendingRelaySwitch.get(peerId);
     if (!parentId || key !== linkKey('receiver', parentId)) return false;
-    const direct = this.connections.get(linkKey('receiver', peerId));
-    if (direct?.connectionState !== 'connected') {
-      this.pendingRelaySwitch.delete(peerId);
-      return false;
-    }
+    // Segura mesmo com o direto oscilando: o pai só vai para a tela quando entrega.
     this.heldRelayVideo.set(peerId, { key, track, carried });
     track.addEventListener('unmute', () => this.completeRelaySwitch(peerId, parentId), { once: true });
     this.completeRelaySwitch(peerId, parentId);
@@ -1762,7 +1759,9 @@ export class WebRTCManager {
     // Fechar o direto apaga o estado de exibição desta live: os ouvintes do
     // player continuam, e o vídeo do pai entra logo em seguida.
     const listeners = this.receiverStreamListeners.get(sharerId);
-    this.closeLink('receiver', sharerId);
+    const previousParent = this.relayActiveParent.get(sharerId);
+    if (this.connections.has(linkKey('receiver', sharerId))) this.closeLink('receiver', sharerId);
+    if (previousParent && previousParent !== parentId) this.closeLink('receiver', previousParent);
     if (listeners) this.receiverStreamListeners.set(sharerId, listeners);
     this.publishReceiverVideo(sharerId, held.key, held.track, held.carried);
   }
@@ -1775,6 +1774,32 @@ export class WebRTCManager {
     if (this.relayReadySharers.has(peerId)) return;
     this.relayReadySharers.add(peerId);
     void this.refreshRelayPlan();
+  }
+
+  /** O que está na tela ainda entrega: o direto ou o pai do relay já em uso. */
+  private relaySourceHealthy(sharerId: string): boolean {
+    const active = this.relayActiveParent.get(sharerId);
+    const keys = [linkKey('receiver', sharerId), ...(active ? [linkKey('receiver', active)] : [])];
+    return keys.some((key) => this.connections.get(key)?.connectionState === 'connected');
+  }
+
+  /** Elo com um pai de relay caiu: volta ao direto em vez de deixar o vídeo congelado. */
+  private relayParentLost(parentId: string): boolean {
+    const sharerId = sharerOfRelayParent(parentId, this.pendingRelaySwitch, this.relayActiveParent);
+    if (!sharerId) return false;
+    this.failRelayPath(sharerId, parentId, 'caiu');
+    return true;
+  }
+
+  /** Volta a exibir o vídeo do elo direto que continuou aberto. */
+  private republishDirect(sharerId: string): boolean {
+    const key = linkKey('receiver', sharerId);
+    const pc = this.connections.get(key);
+    if (pc?.connectionState !== 'connected') return false;
+    const track = pc.getReceivers().find((receiver) => receiver.track?.kind === 'video')?.track;
+    if (!track || track.readyState !== 'live') return false;
+    this.publishReceiverVideo(sharerId, key, track, this.realStreams.get(key));
+    return true;
   }
 
   private forgetRelaySwitch(sharerId: string) {
@@ -2366,7 +2391,8 @@ export class WebRTCManager {
             this.publishReceiverVideo(tilePeerId, key, event.track, remoteStream);
             // Reemite o stream para o tile religar o `<video>` e chamar play()
             // assim que a track sair de `muted`.
-            if (!event.track.muted && remoteStream) {
+            const holding = this.pendingRelaySwitch.get(tilePeerId) === parseLinkKey(key)?.peerId;
+            if (!event.track.muted && remoteStream && !holding) {
               this.onStream({ peerId: tilePeerId, nickname: '', stream: remoteStream });
               this.emitReceiverStreamListeners(tilePeerId);
             }
@@ -2392,6 +2418,7 @@ export class WebRTCManager {
         const track = event.track;
         track.onended = () => {
           if (this.connections.get(key) !== pc) return;
+          if (role === 'receiver' && this.relayParentLost(remotePeerId)) return;
           this.closeLink(role, remotePeerId);
           this.onStreamEnd(tilePeerId);
         };
@@ -2401,6 +2428,7 @@ export class WebRTCManager {
           setTimeout(() => {
             if (this.connections.get(key) !== pc) return;
             if (track.muted && (track.readyState === 'ended' || pc.connectionState !== 'connected')) {
+              if (role === 'receiver' && this.relayParentLost(remotePeerId)) return;
               this.closeLink(role, remotePeerId);
               this.onStreamEnd(remotePeerId);
             }
@@ -2410,6 +2438,7 @@ export class WebRTCManager {
         remoteStream.onremovetrack = () => {
           if (this.connections.get(key) !== pc) return;
           if (remoteStream.getTracks().filter(t => t.readyState === 'live').length === 0) {
+            if (role === 'receiver' && this.relayParentLost(remotePeerId)) return;
             this.closeLink(role, remotePeerId);
             this.onStreamEnd(remotePeerId);
           }
@@ -2428,6 +2457,7 @@ export class WebRTCManager {
         this.cancelLinkDrop(key);
       } else if (pc.connectionState === 'failed') {
         this.cancelLinkDrop(key);
+        if (role === 'receiver' && this.relayParentLost(remotePeerId)) return;
         this.closeLink(role, remotePeerId, 'failed');
         this.onStreamEnd(remotePeerId);
       } else if (pc.connectionState === 'disconnected') {
@@ -2943,6 +2973,7 @@ export class WebRTCManager {
       const pc = this.connections.get(key);
       if (!pc) return;
       if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        if (role === 'receiver' && this.relayParentLost(peerId)) return;
         this.closeLink(role, peerId, 'failed');
         this.onStreamEnd(peerId);
       }
@@ -3528,10 +3559,7 @@ export class WebRTCManager {
       isCurrentlyBroadcasting: true,
       activeRelayedStreams: this.relayedStreamCount(),
       qaRelay: relayQaMode(),
-      excludedLinks: [...failedLinks].map((link) => {
-        const [peerId, parentId] = link.split('|');
-        return { peerId, parentId };
-      }),
+      excludedLinks: this.failedRelayLinkPairs(),
     });
     if (!computed || generation !== this.planGeneration) return;
     // Plano B: quem anunciou que o relay não entregou vídeo recebe direto.
@@ -3657,21 +3685,21 @@ export class WebRTCManager {
         this.nativeRelayConfig.delete(sharerId);
       }
       const parentId = myHop!.parentId;
-      // O plano trocou o pai: o elo com o pai antigo não serve mais.
-      for (const previous of [this.pendingRelaySwitch.get(sharerId), this.relayActiveParent.get(sharerId)]) {
-        if (previous && previous !== parentId) {
-          this.closeLink('receiver', previous);
-          this.forgetRelaySwitch(sharerId);
-          this.relayReadySharers.delete(sharerId);
-        }
+      // O plano trocou o pai em teste: o elo com ele não serve mais.
+      const pendingParent = this.pendingRelaySwitch.get(sharerId);
+      if (pendingParent && pendingParent !== parentId) {
+        this.closeLink('receiver', pendingParent);
+        this.pendingRelaySwitch.delete(sharerId);
+        this.heldRelayVideo.delete(sharerId);
       }
       const hostKey = linkKey('receiver', sharerId);
-      const directHealthy = this.connections.get(hostKey)?.connectionState === 'connected';
-      if (directHealthy && this.relayActiveParent.get(sharerId) !== parentId) {
-        // Troca sem corte: o direto segue na tela até o pai entregar quadros.
+      if (this.relayActiveParent.get(sharerId) === parentId) {
+        // Já assiste por este pai.
+      } else if (this.relaySourceHealthy(sharerId)) {
+        // Troca sem corte: o direto (ou o pai atual) segue na tela até o novo pai entregar.
         this.pendingRelaySwitch.set(sharerId, parentId);
-      } else if (!directHealthy) {
-        this.closeLink('receiver', sharerId);
+      } else {
+        if (this.connections.has(hostKey)) this.closeLink('receiver', sharerId);
         this.receiverStallAnnounced.delete(hostKey);
         this.clearReceiverStallGuard(hostKey);
         this.awaitingRelayParentOffer.add(sharerId);
@@ -3724,6 +3752,18 @@ export class WebRTCManager {
     if (this.nativeHost) {
       await this.applyNativeHostRelayTree(incoming);
     }
+  }
+
+  /** Os mesmos pares como objetos (ids podem conter qualquer caractere). */
+  private failedRelayLinkPairs(): { peerId: string; parentId: string }[] {
+    const pairs: { peerId: string; parentId: string }[] = [];
+    for (const [peerId, announced] of this.relayAnnouncements) {
+      if (this.departedPeers.has(peerId)) continue;
+      for (const link of announced.relayFailedLinks) {
+        if (link.sharerId === this.myPeerId) pairs.push({ peerId, parentId: link.parentId });
+      }
+    }
+    return pairs;
   }
 
   /** Pares (filho, pai) que falharam no relay da minha live. */
@@ -3794,28 +3834,40 @@ export class WebRTCManager {
    * O relay não entregou: anuncia na telemetria (quem transmite me põe direto
    * no próximo plano), para de esperar o pai e já pede a live direta.
    */
-  private failRelayPath(sharerId: string, parentId: string) {
-    console.log(`[WebRTC] relay de ${sharerId} via ${parentId} não entregou vídeo em ${RELAY_PATH_DEADLINE_MS / 1000}s: voltando ao envio direto`);
-    const failed = this.relayFailedLinks.get(sharerId) ?? new Set<string>();
-    failed.add(parentId);
-    this.relayFailedLinks.set(sharerId, failed);
-    this.clearRelayPathDeadline(sharerId);
-    this.awaitingRelayParentOffer.delete(sharerId);
-    this.relayReadySharers.delete(sharerId);
+  private failRelayPath(sharerId: string, parentId: string, reason: 'prazo' | 'caiu' | 'saiu' = 'prazo') {
+    const why = reason === 'prazo'
+      ? `não entregou vídeo em ${RELAY_PATH_DEADLINE_MS / 1000}s`
+      : reason === 'caiu' ? 'perdeu o elo' : 'saiu da sala';
+    console.log(`[WebRTC] relay de ${sharerId} via ${parentId} ${why}: voltando ao envio direto`);
+    // Quem saiu da sala não é um par ruim: não ocupa a lista de falhas.
+    if (reason !== 'saiu') {
+      const failed = this.relayFailedLinks.get(sharerId) ?? new Set<string>();
+      failed.add(parentId);
+      this.relayFailedLinks.set(sharerId, failed);
+    }
     const wasShowingRelay = this.relayActiveParent.get(sharerId) === parentId;
-    this.forgetRelaySwitch(sharerId);
+    if (this.pendingRelaySwitch.get(sharerId) === parentId) {
+      this.pendingRelaySwitch.delete(sharerId);
+      this.heldRelayVideo.delete(sharerId);
+      this.clearRelayPathDeadline(sharerId);
+    }
+    if (wasShowingRelay) {
+      this.forgetRelaySwitch(sharerId);
+      this.clearRelayPathDeadline(sharerId);
+      this.relayReadySharers.delete(sharerId);
+    }
+    this.awaitingRelayParentOffer.delete(sharerId);
     if (!this.nativeRelaySharers.has(sharerId)) {
+      // Preserva os ouvintes do player: a live continua, só muda a rota.
+      const listeners = this.receiverStreamListeners.get(sharerId);
+      this.closeLink('receiver', parentId);
+      if (listeners) this.receiverStreamListeners.set(sharerId, listeners);
       if (wasShowingRelay) {
-        // O pai era quem estava na tela: preserva os ouvintes do player.
-        const listeners = this.receiverStreamListeners.get(sharerId);
-        this.closeLink('receiver', parentId);
-        if (listeners) this.receiverStreamListeners.set(sharerId, listeners);
-      } else {
-        this.closeLink('receiver', parentId);
+        // O pai estava na tela: o direto (se ainda aberto) volta a ela; senão, pede.
+        if (!this.republishDirect(sharerId)) this.requestDirectUntilHealthy(sharerId, 0);
+      } else if (!this.relaySourceHealthy(sharerId)) {
+        this.requestDirectUntilHealthy(sharerId, 0);
       }
-      // Troca sem corte: com o direto vivo não há nada a pedir.
-      const direct = this.connections.get(linkKey('receiver', sharerId));
-      if (direct?.connectionState !== 'connected') this.requestDirectUntilHealthy(sharerId, 0);
     }
     void this.refreshRelayPlan();
   }

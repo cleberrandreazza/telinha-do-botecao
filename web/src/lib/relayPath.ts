@@ -163,6 +163,20 @@ export function failedLinksForSharer(
   return links;
 }
 
+/** Live cuja rota passa por `parentId` (troca em teste ou relay já na tela); null se não é pai de relay. */
+export function sharerOfRelayParent(
+  parentId: string,
+  pending: ReadonlyMap<string, string>,
+  active: ReadonlyMap<string, string>,
+): string | null {
+  for (const map of [active, pending]) {
+    for (const [sharerId, parent] of map) {
+      if (parent === parentId) return sharerId;
+    }
+  }
+  return null;
+}
+
 /**
  * Plano B por par: quem anunciou que o relay daquele pai não entregou vídeo
  * passa a receber direto do host. Outros pares do mesmo filho continuam valendo.
