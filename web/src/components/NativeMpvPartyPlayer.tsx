@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { expectedPosition } from '../lib/party/partyClock';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
@@ -53,6 +53,7 @@ export default function NativeMpvPartyPlayer({
   const [fullscreen, setFullscreen] = useState(false);
   const [seeking, setSeeking] = useState<number | null>(null);
   const [speedOpen, setSpeedOpen] = useState(false);
+  useEffect(() => { endedRef.current = false; }, [party.seq]);
   const onReadyRef = useRef(onReadyChange);
   const onQueueEndedRef = useRef(onQueueEnded);
   onReadyRef.current = onReadyChange;
