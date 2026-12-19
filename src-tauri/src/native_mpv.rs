@@ -139,10 +139,10 @@ fn restore_webview_background(window: &tauri::WebviewWindow) {
 }
 
 #[tauri::command]
-pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>, path: String) -> Result<(), String> {
+pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>, source: String) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        let _ = (window, state, path);
+        let _ = (window, state, source);
         return Err("O player libmpv está disponível somente no Windows".into());
     }
     #[cfg(windows)]
@@ -151,11 +151,25 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
         if slot.is_some() {
             return Err("Já existe uma instância libmpv ativa; encerre-a antes de abrir outro arquivo".into());
         }
-        let media_path = Path::new(&path).canonicalize().map_err(|e| format!("Não foi possível acessar o arquivo: {e}"))?;
-        if !media_path.is_file() {
-            return Err("O caminho informado não é um arquivo".into());
+        if source.trim().is_empty() || source.len() > 4096 || source.contains('\0') {
+            return Err("A fonte de reprodução é inválida".into());
         }
-        let media = CString::new(media_path.to_string_lossy().as_bytes()).map_err(|_| "O caminho contém caractere NUL".to_string())?;
+        let media_value = if source.starts_with("http://127.0.0.1:") {
+            let authority = source.strip_prefix("http://").and_then(|value| value.split('/').next()).unwrap_or_default();
+            if authority.contains('@') || !authority.contains(':') || source.contains('#') {
+                return Err("A URL do gateway local é inválida".into());
+            }
+            source.clone()
+        } else {
+            let media_path = Path::new(&source).canonicalize()
+                .map_err(|e| format!("Não foi possível acessar a fonte: {e}"))?;
+            if !media_path.is_file() {
+                return Err("A fonte não é um arquivo nem uma URL do gateway local".into());
+            }
+            media_path.to_string_lossy().into_owned()
+        };
+        let media = CString::new(media_value.as_bytes())
+            .map_err(|_| "A fonte contém caractere NUL".to_string())?;
         let child_hwnd = create_child(&window)?;
         let setup = (|| -> Result<MpvInstance, String> {
             let library_path = dll_path()?;
@@ -298,6 +312,51 @@ pub fn native_mpv_seek(state: State<'_, NativeMpvState>, seconds: f64) -> Result
         let argv = [command.as_ptr(), position.as_ptr(), mode.as_ptr(), std::ptr::null()];
         let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
         if code < 0 { return Err(mpv_error("seek", code)); }
+        Ok(())
+    }
+}
+
+
+#[tauri::command]
+pub fn native_mpv_set_speed(state: State<'_, NativeMpvState>, speed: f64) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, speed);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        if !speed.is_finite() || !(0.25..=2.0).contains(&speed) {
+            return Err("A velocidade precisa estar entre 0,25x e 2x".into());
+        }
+        let guard = state.instance.lock().map_err(|e| e.to_string())?;
+        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        let name = CString::new("speed").unwrap();
+        let value = CString::new(speed.to_string()).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set speed", code)); }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn native_mpv_set_volume(state: State<'_, NativeMpvState>, volume: f64) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, volume);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        if !volume.is_finite() || !(0.0..=100.0).contains(&volume) {
+            return Err("O volume precisa estar entre 0 e 100".into());
+        }
+        let guard = state.instance.lock().map_err(|e| e.to_string())?;
+        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        let name = CString::new("volume").unwrap();
+        let value = CString::new(volume.to_string()).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set volume", code)); }
         Ok(())
     }
 }
