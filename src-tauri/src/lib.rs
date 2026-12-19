@@ -3,6 +3,7 @@ mod capture;
 #[allow(dead_code)]
 mod native_stream;
 mod native_player_poc;
+mod native_mpv;
 mod deep_link;
 mod desktop_prefs;
 mod discord_rpc;
@@ -53,6 +54,7 @@ pub fn run() {
         .manage(deep_link::PendingJoin::default())
         .manage(party_local::PartyGateway::default())
         .manage(native_player_poc::NativePlayerPocState::default())
+        .manage(native_mpv::NativeMpvState::default())
         .invoke_handler(tauri::generate_handler![
             system_idle::system_idle_ms,
             updater::check_for_update,
@@ -96,6 +98,10 @@ pub fn run() {
             native_player_poc::native_player_poc_start,
             #[cfg(windows)]
             native_player_poc::native_player_poc_stop,
+            #[cfg(windows)]
+            native_mpv::native_mpv_start,
+            #[cfg(windows)]
+            native_mpv::native_mpv_stop,
             party_local::party_pick_torrent_dir,
             party_local::party_open_torrent_dir,
             party_local::party_clear_torrent_cache,
