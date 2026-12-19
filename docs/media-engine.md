@@ -30,7 +30,7 @@ A sala não guarda usuário/senha de URL nem a configuração do addon (isso fic
 
 ## Limitações
 
-- Sem DASH e sem libmpv. Torrent v1 por `infoHash` está implementado no app desktop; magnet v2 e fontes torrent sem `fileIdx` confiável ainda precisam de validação.
+- Sem DASH. Torrent v1 por `infoHash` é servido pelo gateway local no app desktop; no Windows, fontes de addon encaminhadas pelo gateway usam libmpv nativo. Magnet v2 e fontes torrent sem `fileIdx` confiável ainda precisam de validação.
 - HLS ao vivo não toca nesta fase.
 - O filtro de segmento do `hls.js` recusa IP literal proibido ou local (salvo opt-in) e nome de metadata. Um segmento com nome de domínio é pedido pelo `hls.js`; o gateway não vê esse pedido.
 - No caminho do `<video>` (web, ou HLS no desktop), o navegador resolve o DNS. O pin de IP vale para o gateway de arquivo único.
