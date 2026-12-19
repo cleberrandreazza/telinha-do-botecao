@@ -2,7 +2,7 @@
 //! Mantido separado do PartyPlayer e do gateway party_local.
 
 use std::{
-    ffi::{c_char, c_int, c_void, CString},
+    ffi::{c_char, c_int, c_void, CStr, CString},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -24,6 +24,9 @@ type MpvCreate = unsafe extern "C" fn() -> *mut c_void;
 type MpvSetOptionString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
 type MpvInitialize = unsafe extern "C" fn(*mut c_void) -> c_int;
 type MpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
+type MpvGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
+type MpvSetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+type MpvFree = unsafe extern "C" fn(*mut c_void);
 type MpvTerminateDestroy = unsafe extern "C" fn(*mut c_void);
 
 #[cfg(windows)]
