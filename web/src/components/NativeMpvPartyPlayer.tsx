@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { expectedPosition } from '../lib/party/partyClock';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
@@ -46,6 +47,7 @@ interface NativeMpvPartyPlayerProps {
   canStart?: boolean;
   forceMuted?: boolean;
   topActions?: ReactNode;
+  cinema?: { background?: string; logo?: string; description?: string };
   hidden?: boolean;
   onFallback: () => void;
 }
@@ -53,7 +55,7 @@ interface NativeMpvPartyPlayerProps {
 export default function NativeMpvPartyPlayer({
   party, src, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
-  forceMuted = false, topActions, onFallback,
+  forceMuted = false, topActions, cinema, onFallback,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -115,6 +117,21 @@ export default function NativeMpvPartyPlayer({
       }
     };
   }, [src, party.partyId]);
+
+  useEffect(() => {
+    const win = getCurrentWebviewWindow();
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const syncMaximized = () => {
+      void win.isMaximized().then((value) => { if (!disposed) setFullscreen(value); }).catch(() => {});
+    };
+    syncMaximized();
+    void win.onResized(syncMaximized).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.add('native-mpv-active');
@@ -273,16 +290,21 @@ export default function NativeMpvPartyPlayer({
         hidden={fullscreen}
       />
       {(starting || (!error && !status?.duration)) && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black text-white">
-          <Icon name="progress_activity" size={28} className="animate-spin" />
-          <p className="text-label">{status?.buffering ? 'Aguardando dados do torrent…' : 'Abrindo a fonte local e aguardando os metadados do vídeo…'}</p>
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/70 px-8 text-center text-white">
+          {cinema?.background && <img src={cinema.background} alt="" referrerPolicy="no-referrer" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35" />}
+          <div className="relative z-[1] flex flex-col items-center gap-4">
+            {cinema?.logo ? <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="max-h-40 max-w-md object-contain" /> : <p className="max-w-xl text-hero font-bold">{party.source.title}</p>}
+            <Icon name="progress_activity" size={28} className="animate-spin" />
+            <p role="status" className="text-label text-white/80">{status?.buffering ? 'Aguardando dados do torrent…' : 'Abrindo vídeo…'}</p>
+          </div>
         </div>
       )}
       {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} actionLabel="Usar player do navegador" onAction={onFallback} secondaryActionLabel="Sair da sessão" onSecondaryAction={onLeave} /></div>}
       {!error && !starting && !party.playing && !party.ended && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-20 z-10 bg-gradient-to-t from-black/80 to-transparent px-6 pb-6 pt-16">
+        <div className="pointer-events-none absolute inset-x-0 bottom-20 z-10 bg-gradient-to-t from-black/85 via-black/35 to-transparent px-6 pb-6 pt-20">
+          {cinema?.logo && <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="mb-2 max-h-16 max-w-xs object-contain object-left" />}
           <p className="text-title font-bold text-white">{party.source.title}</p>
-          <p className="mt-1 text-label text-white/65">Reprodução nativa · libmpv</p>
+          {cinema?.description && <p className="mt-1 max-w-xl text-label text-white/75 line-clamp-3">{cinema.description}</p>}
         </div>
       )}
       {!error && !starting && party.ended && (
@@ -316,13 +338,11 @@ export default function NativeMpvPartyPlayer({
             fullscreen={{
               active: fullscreen,
               onToggle: () => {
-                if (document.fullscreenElement) {
-                  void document.exitFullscreen();
-                  setFullscreen(false);
-                } else {
-                  void wrapperRef.current?.requestFullscreen();
-                  setFullscreen(true);
-                }
+                const win = getCurrentWebviewWindow();
+                void win.toggleMaximize()
+                  .then(() => win.isMaximized())
+                  .then(setFullscreen)
+                  .catch(setError);
               },
             }}
             extras={(
@@ -341,6 +361,8 @@ export default function NativeMpvPartyPlayer({
                     </div>
                   )}
                 </div>
+                <PlayerButton icon="audio_file" label="Próxima faixa de áudio" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'audio' }).catch(setError)} />
+                <PlayerButton icon="subtitles" label="Alternar legenda" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'sub' }).catch(setError)} />
                 {onOpenEpisodes && <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />}
                 {onOpenSources && <PlayerButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />}
                 {onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}

@@ -329,6 +329,29 @@ pub fn native_mpv_seek(state: State<'_, NativeMpvState>, seconds: f64) -> Result
 
 
 #[tauri::command]
+pub fn native_mpv_cycle_track(state: State<'_, NativeMpvState>, track: String) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, track);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        if track != "audio" && track != "sub" {
+            return Err("Tipo de faixa inválido".into());
+        }
+        let guard = state.instance.lock().map_err(|e| e.to_string())?;
+        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        let command = CString::new("cycle").unwrap();
+        let property = CString::new(track).map_err(|e| e.to_string())?;
+        let argv = [command.as_ptr(), property.as_ptr(), std::ptr::null()];
+        let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
+        if code < 0 { return Err(mpv_error("cycle track", code)); }
+        Ok(())
+    }
+}
+
+#[tauri::command]
 pub fn native_mpv_set_speed(state: State<'_, NativeMpvState>, speed: f64) -> Result<(), String> {
     #[cfg(not(windows))]
     {
