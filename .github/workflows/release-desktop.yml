@@ -75,9 +75,15 @@ jobs:
           mkdir -p libmpv-dist && cd libmpv-dist
           curl -sSfL -o libmpv.zip "$LIBMPV_URL"
           echo "${LIBMPV_ZIP_SHA256}  libmpv.zip" | sha256sum -c -
-          unzip -q -o libmpv.zip libmpv-2.dll LICENSE.LGPL
+          # O Git Bash do runner Windows não traz unzip; o 7z vem instalado.
+          7z e -y libmpv.zip libmpv-2.dll LICENSE.LGPL > /dev/null
           echo "$(tr -d '[:space:]' < ../src-tauri/libmpv.sha256)  libmpv-2.dll" | sha256sum -c -
-          gzip -9 -c libmpv-2.dll > libmpv-2.dll.gz
+          if command -v gzip > /dev/null; then
+            gzip -9 -c libmpv-2.dll > libmpv-2.dll.gz
+          else
+            7z a -tgzip -mx=9 libmpv-2.dll.gz libmpv-2.dll > /dev/null
+          fi
+          gzip -t libmpv-2.dll.gz 2>/dev/null || 7z t libmpv-2.dll.gz > /dev/null
           mv LICENSE.LGPL libmpv-LICENSE.LGPL.txt
           ls -la
 
