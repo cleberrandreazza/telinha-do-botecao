@@ -53,6 +53,7 @@ export default function NativeMpvPartyPlayer({
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
   const endedRef = useRef(false);
+  const readyReportedRef = useRef(false);
   const onReadyRef = useRef(onReadyChange);
   const onQueueEndedRef = useRef(onQueueEnded);
   onReadyRef.current = onReadyChange;
@@ -73,6 +74,7 @@ export default function NativeMpvPartyPlayer({
     setStatus(null);
     statusRef.current = null;
     endedRef.current = false;
+    readyReportedRef.current = false;
     void (async () => {
       try {
         await invoke('native_mpv_start', { source: src });
@@ -82,7 +84,6 @@ export default function NativeMpvPartyPlayer({
           return;
         }
         setStarting(false);
-        onReadyRef.current?.(party.partyId, true);
       } catch (reason) {
         if (cancelled) return;
         setStarting(false);
@@ -109,6 +110,10 @@ export default function NativeMpvPartyPlayer({
         if (cancelled) return;
         statusRef.current = next;
         setStatus(next);
+        if (!readyReportedRef.current && next.duration !== null && next.duration > 0) {
+          readyReportedRef.current = true;
+          onReadyRef.current?.(partyRef.current.partyId, true);
+        }
         if (next.eof_reached && !endedRef.current) {
           endedRef.current = true;
           onQueueEndedRef.current(partyRef.current.seq, next.duration ?? next.time_pos ?? 0);
@@ -202,10 +207,10 @@ export default function NativeMpvPartyPlayer({
         actions={topActions}
         hidden={fullscreen}
       />
-      {starting && (
+      {(starting || (!error && !status?.duration)) && (
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/70 text-white">
           <Icon name="progress_activity" size={28} className="animate-spin" />
-          <p className="text-label">Abrindo reprodução nativa…</p>
+          <p className="text-label">Aguardando o torrent e o libmpv abrirem o vídeo…</p>
         </div>
       )}
       {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} /></div>}
