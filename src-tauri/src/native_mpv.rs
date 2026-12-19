@@ -155,9 +155,17 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
             return Err("A fonte de reprodução é inválida".into());
         }
         let media_value = if source.starts_with("http://127.0.0.1:") {
-            let authority = source.strip_prefix("http://").and_then(|value| value.split('/').next()).unwrap_or_default();
-            if authority.contains('@') || !authority.contains(':') || source.contains('#') {
-                return Err("A URL do gateway local é inválida".into());
+            let rest = source.strip_prefix("http://").unwrap_or_default();
+            let (authority, route) = rest.split_once('/')
+                .ok_or_else(|| "A URL do gateway local não contém rota".to_string())?;
+            let (host, port) = authority.rsplit_once(':')
+                .ok_or_else(|| "A URL do gateway local não contém porta".to_string())?;
+            let token = route.strip_prefix("m/").unwrap_or_default();
+            let valid_port = port.parse::<u16>().is_ok_and(|value| value != 0);
+            let valid_token = (16..=64).contains(&token.len())
+                && token.chars().all(|ch| ch.is_ascii_hexdigit());
+            if host != "127.0.0.1" || !valid_port || !valid_token {
+                return Err("A fonte HTTP precisa ser a rota de mídia do gateway local do Telinha".into());
             }
             source.clone()
         } else {
