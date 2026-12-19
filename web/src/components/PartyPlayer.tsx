@@ -1253,14 +1253,19 @@ function trackLang(lang: string): string {
  * o libmpv consome essa URL; o player WebView2 permanece como fallback para as demais fontes.
  */
 export default function PartyPlayer(props: PartyPlayerProps) {
+  const [nativeFallback, setNativeFallback] = useState(false);
   const useNativeMpv =
     isTauriDesktop() &&
     /Windows/i.test(navigator.userAgent) &&
     props.party.source.kind === 'stream' &&
     props.src.startsWith('http://127.0.0.1:');
 
-  if (useNativeMpv) {
-    return <NativeMpvPartyPlayer {...props} />;
+  useEffect(() => {
+    setNativeFallback(false);
+  }, [props.party.partyId, props.src]);
+
+  if (useNativeMpv && !nativeFallback) {
+    return <NativeMpvPartyPlayer {...props} onFallback={() => setNativeFallback(true)} />;
   }
 
   return <PartyVideoJsPlayer {...props} />;
