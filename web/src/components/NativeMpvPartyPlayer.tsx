@@ -117,19 +117,38 @@ export default function NativeMpvPartyPlayer({
   }, [src, party.partyId]);
 
   useEffect(() => {
+    document.documentElement.classList.add('native-mpv-active');
+    return () => document.documentElement.classList.remove('native-mpv-active');
+  }, []);
+
+  useEffect(() => {
     if (starting || error) return;
     const element = wrapperRef.current;
     if (!element) return;
+    let frame = 0;
     const resize = () => {
-      void invoke('native_mpv_resize').catch((reason) => setError(String(reason)));
+      if (frame) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const rect = element.getBoundingClientRect();
+        const scale = window.devicePixelRatio || 1;
+        void invoke('native_mpv_resize', {
+          x: rect.left * scale,
+          y: rect.top * scale,
+          width: rect.width * scale,
+          height: rect.height * scale,
+        }).catch((reason) => setError(String(reason)));
+      });
     };
     resize();
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     observer?.observe(element);
     window.addEventListener('resize', resize);
+    window.addEventListener('scroll', resize, true);
     return () => {
+      if (frame) window.cancelAnimationFrame(frame);
       observer?.disconnect();
       window.removeEventListener('resize', resize);
+      window.removeEventListener('scroll', resize, true);
     };
   }, [starting, error]);
 
@@ -242,7 +261,7 @@ export default function NativeMpvPartyPlayer({
   const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
 
   return (
-    <div ref={wrapperRef} className="relative h-full w-full overflow-hidden bg-black">
+    <div ref={wrapperRef} className="relative h-full w-full overflow-hidden bg-transparent">
       <SessionPlayerHeader
         title={partyEventTitle(party)}
         onBack={onLeave}
