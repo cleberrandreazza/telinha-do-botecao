@@ -321,7 +321,16 @@ export default function PartyPlayer({
 
   useEffect(() => {
     applyState();
-  }, [party.seq, party.partyId, src, applyState]);
+  }, [
+    party.partyId,
+    party.seq,
+    party.playing,
+    party.position,
+    party.serverTs,
+    party.playbackRate,
+    src,
+    applyState,
+  ]);
 
   // Aviso de quem mexeu.
   useEffect(() => {
