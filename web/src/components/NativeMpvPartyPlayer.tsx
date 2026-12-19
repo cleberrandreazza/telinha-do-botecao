@@ -178,9 +178,6 @@ export default function NativeMpvPartyPlayer({
       busy = true;
       try {
         const shouldPause = !state.playing || Boolean(state.ended);
-        if (actual.paused !== shouldPause) {
-          await invoke('native_mpv_set_pause', { paused: shouldPause });
-        }
         if (!shouldPause && !actual.buffering && actual.time_pos !== null) {
           const expected = expectedPosition(state, serverNow(), actual.duration ?? Number.POSITIVE_INFINITY);
           const drift = actual.time_pos - expected;
@@ -189,6 +186,9 @@ export default function NativeMpvPartyPlayer({
             lastCorrectionRef.current = now;
             await invoke('native_mpv_seek', { seconds: Math.max(0, expected) });
           }
+        }
+        if (actual.paused !== shouldPause) {
+          await invoke('native_mpv_set_pause', { paused: shouldPause });
         }
       } catch (reason) {
         setError(String(reason));
