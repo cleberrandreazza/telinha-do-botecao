@@ -727,12 +727,16 @@ export default function PartyPlayer({
     video.addEventListener('loadedmetadata', mark);
     video.addEventListener('timeupdate', mark);
     video.addEventListener('waiting', mark);
+    video.addEventListener('seeked', mark);
+    video.addEventListener('stalled', mark);
     return () => {
       video.removeEventListener('progress', mark);
       video.removeEventListener('canplay', mark);
       video.removeEventListener('loadedmetadata', mark);
       video.removeEventListener('timeupdate', mark);
       video.removeEventListener('waiting', mark);
+      video.removeEventListener('seeked', mark);
+      video.removeEventListener('stalled', mark);
     };
   }, [engineReady, src]);
 
@@ -742,7 +746,7 @@ export default function PartyPlayer({
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
-  const playbackReady = Boolean(src) && !openingLabel && duration > 0 && bufferReady && !mediaSeeking;
+  const playbackReady = Boolean(src) && !openingLabel && duration > 0 && bufferReady;
   // Depois do primeiro carregamento deste vídeo, recarregar (salto, buffer) não tira
   // os controles nem volta à tela de abertura: só aparece o indicador de carregamento.
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
@@ -1022,7 +1026,7 @@ export default function PartyPlayer({
         )}
       </div>
 
-      {(Boolean(openingLabel) || Boolean(src)) && !playbackReady && !playError && (
+      {(Boolean(openingLabel) || Boolean(src)) && (!playbackReady || mediaSeeking) && !playError && (
         <div className="pointer-events-none absolute bottom-4 right-4 z-30 text-white/90" role="status" aria-label="Carregando o vídeo">
           <Icon name="progress_activity" size={24} className="animate-spin" />
         </div>
