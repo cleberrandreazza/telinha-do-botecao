@@ -117,7 +117,8 @@ fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
             *slot = created;
         }
     }).map_err(|e| e.to_string())?;
-    result.lock().map_err(|e| e.to_string())?.clone()
+    let outcome = result.lock().map_err(|e| e.to_string())?.clone();
+    outcome
 }
 
 #[cfg(windows)]
