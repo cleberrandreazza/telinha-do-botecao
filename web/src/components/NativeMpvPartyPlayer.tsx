@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { expectedPosition } from '../lib/party/partyClock';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
-import { partyEveryoneReady, partyReadyWaitLabel } from '../lib/party/partyReady';
+import { partyEveryoneReady, partyReadyAgrees, partyReadyWaitLabel } from '../lib/party/partyReady';
 import { SessionPlayerHeader } from './PartySessionExit';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
@@ -43,7 +43,7 @@ interface NativeMpvPartyPlayerProps {
 }
 
 export default function NativeMpvPartyPlayer({
-  party, src, media, serverNow, onControl, onReadyChange, onQueueEnded,
+  party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, canEnd = false, canSteer = true, canStart = true,
   topActions,
 }: NativeMpvPartyPlayerProps) {
@@ -66,7 +66,12 @@ export default function NativeMpvPartyPlayer({
   onQueueEndedRef.current = onQueueEnded;
   useEffect(() => { endedRef.current = false; }, [party.seq]);
   const lastCorrectionRef = useRef(0);
+  const reportedReady: boolean | null = error ? null : readyReportedRef.current;
+  const serverAgrees = partyReadyAgrees(party, myPeerId, reportedReady);
   partyRef.current = party;
+  useEffect(() => {
+    if (!serverAgrees) onReadyRef.current?.(party.partyId, reportedReady);
+  }, [party.partyId, myPeerId, reportedReady, serverAgrees]);
   statusRef.current = status;
 
   useEffect(() => {
@@ -92,7 +97,7 @@ export default function NativeMpvPartyPlayer({
       if (cancelled) return;
       setStarting(false);
       setError(String(reason));
-      onReadyRef.current?.(party.partyId, false);
+      onReadyRef.current?.(party.partyId, null);
     });
     return () => {
       cancelled = true;
