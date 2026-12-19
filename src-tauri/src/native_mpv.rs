@@ -397,7 +397,8 @@ pub fn native_mpv_resize(window: tauri::WebviewWindow, state: State<'_, NativeMp
             })();
             if let Ok(mut slot) = callback_result.lock() { *slot = updated; }
         }).map_err(|e| e.to_string())?;
-        result.lock().map_err(|e| e.to_string())?.clone()
+        let outcome = result.lock().map_err(|e| e.to_string())?.clone();
+        outcome
     }
 }
 
