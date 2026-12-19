@@ -144,25 +144,24 @@ export function loadExcludingOwnRelay(
   };
 }
 
+/** Identificador de um elo do relay: filho e pai. */
+export function relayLinkId(peerId: string, parentId: string): string {
+  return `${peerId}|${parentId}`;
+}
+
 /**
- * Plano B do relay: quem anunciou que o relay não entregou vídeo passa a
- * receber direto do host. Relay que ficou sem filhos deixa de ser relay.
- * Sem mudança, devolve o mesmo objeto.
+ * Plano B por par: quem anunciou que o relay daquele pai não entregou vídeo
+ * passa a receber direto do host. Outros pares do mesmo filho continuam valendo.
  */
 export function planWithDirectFallback(
   plan: RelayPlan,
-  failedPeerIds: ReadonlySet<string>,
+  failedLinks: ReadonlySet<string>,
   hostId: string,
 ): RelayPlan {
   const hops = plan.hops ?? [];
-  if (failedPeerIds.size === 0 || !hops.some((hop) => failedPeerIds.has(hop.peerId) && hop.parentId !== hostId)) {
-    return plan;
-  }
-  const nextHops = hops.map((hop) => (
-    failedPeerIds.has(hop.peerId) && hop.parentId !== hostId
-      ? { peerId: hop.peerId, parentId: hostId, hop: 1 }
-      : hop
-  ));
+  const failed = (hop: { peerId: string; parentId: string }) => hop.parentId !== hostId && failedLinks.has(relayLinkId(hop.peerId, hop.parentId));
+  if (failedLinks.size === 0 || !hops.some(failed)) return plan;
+  const nextHops = hops.map((hop) => (failed(hop) ? { peerId: hop.peerId, parentId: hostId, hop: 1 } : hop));
   const parents = new Set(nextHops.filter((hop) => hop.parentId !== hostId).map((hop) => hop.parentId));
   const stillRelay = (id: string | null) => (id && parents.has(id) ? id : null);
   const primaryRelayId = stillRelay(plan.primaryRelayId) ?? ([...parents][0] ?? null);

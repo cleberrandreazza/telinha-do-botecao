@@ -33,8 +33,10 @@ export interface PeerTelemetryReport {
   isCurrentlyBroadcasting?: boolean;
   /** Streams diferentes que este peer já retransmite. */
   activeRelayedStreams?: number;
-  /** Lives cujo relay não entregou vídeo a este espectador: quem transmite o põe direto. */
-  relayFailedSharerIds?: string[];
+  /** Pares (live, pai) cujo relay não entregou vídeo: a árvore não repete esse pai. */
+  relayFailedLinks?: { sharerId: string; parentId: string }[];
+  /** Lives cujo relay já entrega vídeo a este espectador: quem transmite avisa o host. */
+  relayReadySharerIds?: string[];
 }
 
 export interface RelayHopReport {

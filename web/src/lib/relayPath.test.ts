@@ -11,6 +11,7 @@ import {
   fragmentPayload,
   loadExcludingOwnRelay,
   planWithDirectFallback,
+  relayLinkId,
   parsePacket,
   supportsEncodedStreams,
   topologyView,
@@ -161,7 +162,7 @@ test('quem anunciou falha no relay passa a receber direto do host', () => {
       { peerId: 'p23', parentId: 'p26', hop: 2 },
     ],
   };
-  const fixed = planWithDirectFallback(plan, new Set(['p23']), 'p25');
+  const fixed = planWithDirectFallback(plan, new Set([relayLinkId('p23', 'p26')]), 'p25');
   assert.deepEqual(fixed.hops, [
     { peerId: 'p26', parentId: 'p25', hop: 1 },
     { peerId: 'p27', parentId: 'p26', hop: 2 },
@@ -172,7 +173,7 @@ test('quem anunciou falha no relay passa a receber direto do host', () => {
   assert.equal(plan.hops[2].parentId, 'p26');
   // Sem falha, ou quem já é direto: o mesmo plano.
   assert.equal(planWithDirectFallback(plan, new Set(), 'p25'), plan);
-  assert.equal(planWithDirectFallback(plan, new Set(['p26']), 'p25'), plan);
+  assert.equal(planWithDirectFallback(plan, new Set([relayLinkId('p26', 'p25')]), 'p25'), plan);
 });
 
 test('se todos os filhos de um relay cairam para o direto, o relay sai do plano', () => {
@@ -186,11 +187,25 @@ test('se todos os filhos de um relay cairam para o direto, o relay sai do plano'
       { peerId: 'p23', parentId: 'p26', hop: 2 },
     ],
   };
-  const fixed = planWithDirectFallback(plan, new Set(['p23']), 'p25');
+  const fixed = planWithDirectFallback(plan, new Set([relayLinkId('p23', 'p26')]), 'p25');
   assert.equal(fixed.primaryRelayId, null);
   assert.equal(fixed.secondaryRelayId, null);
   assert.deepEqual(fixed.hops, [
     { peerId: 'p26', parentId: 'p25', hop: 1 },
     { peerId: 'p23', parentId: 'p25', hop: 1 },
   ]);
+});
+
+test('par que falhou com outro pai nao tira o espectador do relay atual', () => {
+  const plan = {
+    primaryRelayId: 'p8',
+    secondaryRelayId: null,
+    splitEvenOdd: false,
+    canLocalNodeRelay: true,
+    hops: [
+      { peerId: 'p8', parentId: 'p1', hop: 1 },
+      { peerId: 'c', parentId: 'p8', hop: 2 },
+    ],
+  };
+  assert.equal(planWithDirectFallback(plan, new Set([relayLinkId('c', 'p9')]), 'p1'), plan);
 });
