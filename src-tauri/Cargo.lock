@@ -6261,6 +6261,7 @@ dependencies = [
  "hmac",
  "image",
  "librqbit",
+ "libloading",
  "md-5",
  "opus-pure",
  "parking_lot 0.12.5",
