@@ -8,6 +8,14 @@ import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
 import Icon from './ui/Icon';
 
+let mpvLifecycleQueue: Promise<unknown> = Promise.resolve();
+
+function serializeMpvLifecycle<T>(operation: () => Promise<T>): Promise<T> {
+  const next = mpvLifecycleQueue.then(operation, operation);
+  mpvLifecycleQueue = next.catch(() => undefined);
+  return next;
+}
+
 interface NativeMpvStatus {
   paused: boolean;
   time_pos: number | null;
@@ -75,29 +83,46 @@ export default function NativeMpvPartyPlayer({
     statusRef.current = null;
     endedRef.current = false;
     readyReportedRef.current = false;
-    void (async () => {
-      try {
-        await stop();
-        await invoke('native_mpv_start', { source: src });
-        started = true;
-        if (cancelled) {
-          await stop();
-          return;
-        }
-        setStarting(false);
-      } catch (reason) {
-        if (cancelled) return;
-        setStarting(false);
-        setError(String(reason));
-        onReadyRef.current?.(party.partyId, false);
+    void serializeMpvLifecycle(async () => {
+      await invoke('native_mpv_stop').catch(() => undefined);
+      await invoke('native_mpv_start', { source: src });
+      started = true;
+      if (cancelled) {
+        await invoke('native_mpv_stop').catch(() => undefined);
+        return;
       }
-    })();
+      setStarting(false);
+    }).catch((reason) => {
+      if (cancelled) return;
+      setStarting(false);
+      setError(String(reason));
+      onReadyRef.current?.(party.partyId, false);
+    });
     return () => {
       cancelled = true;
       onReadyRef.current?.(party.partyId, null);
-      if (started) void stop();
+      if (started) {
+        void serializeMpvLifecycle(() => invoke('native_mpv_stop').then(() => undefined));
+      }
     };
   }, [src, party.partyId, stop]);
+
+  useEffect(() => {
+    if (starting || error) return;
+    const element = wrapperRef.current;
+    if (!element) return;
+    const resize = () => {
+      void invoke('native_mpv_resize').catch((reason) => setError(String(reason)));
+    };
+    resize();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    observer?.observe(element);
+    window.addEventListener('resize', resize);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', resize);
+    };
+  }, [starting, error]);
 
   useEffect(() => {
     if (starting || error || !src) return;
