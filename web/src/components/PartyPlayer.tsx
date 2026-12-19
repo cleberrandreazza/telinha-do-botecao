@@ -183,6 +183,7 @@ export default function PartyPlayer({
   }, [armChrome]);
   const [bufferReady, setBufferReady] = useState(false);
   const [mediaSeeking, setMediaSeeking] = useState(false);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   partyRef.current = party;
   const playbackEnd = usePlaybackFinished(party);
   const {
@@ -769,7 +770,6 @@ export default function PartyPlayer({
   const playbackReady = Boolean(src) && !openingLabel && duration > 0 && bufferReady;
   // Depois do primeiro carregamento deste vídeo, recarregar (salto, buffer) não tira
   // os controles nem volta à tela de abertura: só aparece o indicador de carregamento.
-  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   useEffect(() => {
     if (playbackReady) setLoadedSrc(src);
   }, [playbackReady, src]);
