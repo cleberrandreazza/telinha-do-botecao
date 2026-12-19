@@ -43,7 +43,7 @@ interface NativeMpvPartyPlayerProps {
 }
 
 export default function NativeMpvPartyPlayer({
-  party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
+  party, src, media, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, canEnd = false, canSteer = true, canStart = true,
   topActions,
 }: NativeMpvPartyPlayerProps) {
