@@ -107,15 +107,17 @@ interface PartySessionsProps {
   onJoin: (partyId: string) => void;
   /** App desktop? No navegador, sessões de torrent ficam bloqueadas. */
   desktop?: boolean;
+  /** Dentro da Room, que já tem a barra da janela. */
+  embeddedInRoom?: boolean;
 }
 
 /** Sessões abertas na sala: entrar numa ou criar outra. */
-export default function PartySessions({ parties, onBack, onCreate, onJoin, desktop = isTauriDesktop() }: PartySessionsProps) {
+export default function PartySessions({ parties, onBack, onCreate, onJoin, desktop = isTauriDesktop(), embeddedInRoom = false }: PartySessionsProps) {
   // A mais assistida vai para o destaque e não se repete na lista de baixo.
   const [featured, ...others] = [...parties].sort((x, y) => y.participants.length - x.participants.length);
   return (
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 md:px-10">
-      <PartyHeader backTo="Home" onBack={onBack} trail={['Home']} title="Watch party" showControls={false}>
+      <PartyHeader embeddedInRoom={embeddedInRoom} backTo="Home" onBack={onBack} trail={['Home']} title="Watch party" showControls={false}>
         <Button variant="primary" icon="add" onClick={onCreate}>Criar nova sessão</Button>
       </PartyHeader>
 

@@ -9,6 +9,7 @@ import { isTauriDesktop } from './lib/utils';
 import './index.css';
 import { applyStoredTheme, loadThemePreference, watchSystemTheme } from './lib/theme';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { invoke } from '@tauri-apps/api/core';
 
 type EditableField = HTMLInputElement | HTMLTextAreaElement | HTMLElement;
 const currentWindowLabel = isTauriDesktop() ? getCurrentWindow().label : '';
@@ -109,17 +110,31 @@ if (isTauriDesktop()) {
 applyStoredTheme();
 watchSystemTheme(() => loadThemePreference());
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <LazyMotion features={domAnimation}>
-      {/* O carrossel de destaque continua em CSS (.hero-anim), também com menos movimento. */}
-      <MotionConfig reducedMotion="never">
-        {petTool
-          ? <PetToolWindow tool={petTool} />
-          : petWindow
-          ? <PetOverlay />
-          : <App />}
-      </MotionConfig>
-    </LazyMotion>
-  </React.StrictMode>,
-);
+function renderApp() {
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <LazyMotion features={domAnimation}>
+        {/* O carrossel de destaque continua em CSS (.hero-anim), também com menos movimento. */}
+        <MotionConfig reducedMotion="never">
+          {petTool
+            ? <PetToolWindow tool={petTool} />
+            : petWindow
+            ? <PetOverlay />
+            : <App />}
+        </MotionConfig>
+      </LazyMotion>
+    </React.StrictMode>,
+  );
+}
+
+// QA no desktop: com TELINHA_MOCK no ambiente, a janela principal abre a sala mock (?mock).
+if (currentWindowLabel === 'main' && !new URLSearchParams(window.location.search).has('mock')) {
+  void invoke<string | null>('desktop_mock_mode')
+    .then((query) => {
+      if (query) window.location.replace(`${window.location.pathname}?${query}`);
+      else renderApp();
+    })
+    .catch(() => renderApp());
+} else {
+  renderApp();
+}

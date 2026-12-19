@@ -28,9 +28,13 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
   const [error, setError] = useState<string | null>(null);
   const visible = episodes.filter((episode) => episode.season === season);
   const picked = episodes.find((episode) => episode.id === episodeId) ?? current;
+  // Filme não tem episódio: as fontes são do próprio título.
+  const isSeries = context.shape?.kind === 'series';
+  const target = picked ? episodeItem(context.item, picked) : isSeries ? null : context.item;
+  const targetKey = target ? `${target.stremio?.id ?? target.id}` : null;
 
   useEffect(() => {
-    if (mode !== 'sources' || !picked) {
+    if (mode !== 'sources' || !target) {
       setSources(null);
       return;
     }
@@ -38,7 +42,7 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
     setSources(null);
     setError(null);
     setSelected(-1);
-    loadPlaybackSources(context.plugin, episodeItem(context.item, picked))
+    loadPlaybackSources(context.plugin, target)
       .then((result) => {
         if (!cancelled) setSources(result.sources);
       })
@@ -48,7 +52,7 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
     return () => {
       cancelled = true;
     };
-  }, [mode, picked, context.plugin, context.item]);
+  }, [mode, targetKey, context.plugin, context.item]);
 
   function chooseEpisode(episode: SeriesEpisode) {
     setEpisodeId(episode.id);
@@ -57,9 +61,9 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
 
   function chooseSource(index: number) {
     const source = sources?.[index]?.source;
-    if (!source || !picked) return;
+    if (!source || !target) return;
     setSelected(index);
-    onPickSource(source, episodeItem(context.item, picked).title, picked.overview || context.item.description);
+    onPickSource(source, target.title, picked?.overview || context.item.description);
     onClose();
   }
 
@@ -133,7 +137,7 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
                 Procurando fontes…
               </p>
             )}
-            {sources && sources.length === 0 && <p className="py-6 text-label text-on-surface-variant">Nenhuma fonte compatível para este episódio.</p>}
+            {sources && sources.length === 0 && <p className="py-6 text-label text-on-surface-variant">{isSeries ? 'Nenhuma fonte compatível para este episódio.' : 'Nenhuma fonte compatível para este título.'}</p>}
             {sources && sources.length > 0 && (
               <PartySourceList sources={sources} selected={selected} onSelect={chooseSource} />
             )}

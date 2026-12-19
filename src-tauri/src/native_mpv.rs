@@ -55,7 +55,24 @@ unsafe impl Send for MpvInstance {}
 #[derive(Default)]
 pub struct NativeMpvState {
     #[cfg(windows)]
-    instance: Mutex<Option<MpvInstance>>,
+    instance: std::sync::Arc<Mutex<Option<MpvInstance>>>,
+}
+
+/// Roda a chamada ao mpv fora da thread principal. Comando Tauri síncrono roda na thread
+/// da janela, e `mpv_get_property` espera o core do mpv (demux, cache, seek): o mouse travava.
+#[cfg(windows)]
+async fn with_instance<T: Send + 'static>(
+    state: &NativeMpvState,
+    work: impl FnOnce(&MpvInstance) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let slot = std::sync::Arc::clone(&state.instance);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = slot.lock().map_err(|e| e.to_string())?;
+        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        work(instance)
+    })
+    .await
+    .map_err(|e| format!("chamada ao mpv interrompida: {e}"))?
 }
 
 fn mpv_error(operation: &str, code: c_int) -> String {
@@ -199,7 +216,7 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 return Err("mpv_create retornou um handle nulo".into());
             }
             let hwnd_text = CString::new(child_hwnd.to_string()).expect("HWND decimal não contém NUL");
-            let options: [(&str, &std::ffi::CStr); 9] = [
+            let options: [(&str, &std::ffi::CStr); 13] = [
                 ("wid", hwnd_text.as_c_str()),
                 ("config", c"no"),
                 ("terminal", c"no"),
@@ -209,6 +226,12 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 ("force-window", c"yes"),
                 ("pause", c"yes"),
                 ("volume-max", c"200"),
+                // GPU decodifica: menos CPU e menos quadros na RAM.
+                ("hwdec", c"auto-safe"),
+                // O gateway é 127.0.0.1 (conta como rede): o padrão guardava até 200 MiB.
+                ("demuxer-max-bytes", c"64MiB"),
+                ("demuxer-max-back-bytes", c"16MiB"),
+                ("cache-secs", c"60"),
             ];
             for (name, value) in options {
                 let name = CString::new(name).expect("nome de opção estático");
@@ -266,7 +289,7 @@ fn read_property(instance: &MpvInstance, name: &str) -> Result<Option<String>, S
 }
 
 #[tauri::command]
-pub fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<NativeMpvStatus, String> {
+pub async fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<NativeMpvStatus, String> {
     #[cfg(not(windows))]
     {
         let _ = state;
@@ -274,19 +297,20 @@ pub fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<NativeM
     }
     #[cfg(windows)]
     {
-        let guard = state.instance.lock().map_err(|e| e.to_string())?;
-        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        with_instance(&state, move |instance| {
         let paused = read_property(instance, "pause")?.as_deref() == Some("yes");
         let time_pos = read_property(instance, "time-pos")?.and_then(|v| v.parse().ok());
         let duration = read_property(instance, "duration")?.and_then(|v| v.parse().ok());
         let eof_reached = read_property(instance, "eof-reached")?.as_deref() == Some("yes");
         let buffering = read_property(instance, "paused-for-cache")?.as_deref() == Some("yes");
         Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached, buffering })
+        })
+        .await
     }
 }
 
 #[tauri::command]
-pub fn native_mpv_set_pause(state: State<'_, NativeMpvState>, paused: bool) -> Result<(), String> {
+pub async fn native_mpv_set_pause(state: State<'_, NativeMpvState>, paused: bool) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (state, paused);
@@ -294,18 +318,19 @@ pub fn native_mpv_set_pause(state: State<'_, NativeMpvState>, paused: bool) -> R
     }
     #[cfg(windows)]
     {
-        let guard = state.instance.lock().map_err(|e| e.to_string())?;
-        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        with_instance(&state, move |instance| {
         let name = CString::new("pause").unwrap();
         let value = CString::new(if paused { "yes" } else { "no" }).unwrap();
         let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
         if code < 0 { return Err(mpv_error("set pause", code)); }
         Ok(())
+        })
+        .await
     }
 }
 
 #[tauri::command]
-pub fn native_mpv_seek(state: State<'_, NativeMpvState>, seconds: f64) -> Result<(), String> {
+pub async fn native_mpv_seek(state: State<'_, NativeMpvState>, seconds: f64) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (state, seconds);
@@ -316,8 +341,7 @@ pub fn native_mpv_seek(state: State<'_, NativeMpvState>, seconds: f64) -> Result
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("A posição de seek precisa ser um número finito não negativo".into());
         }
-        let guard = state.instance.lock().map_err(|e| e.to_string())?;
-        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        with_instance(&state, move |instance| {
         let command = CString::new("seek").unwrap();
         let position = CString::new(seconds.to_string()).map_err(|e| e.to_string())?;
         let mode = CString::new("absolute+exact").unwrap();
@@ -325,12 +349,14 @@ pub fn native_mpv_seek(state: State<'_, NativeMpvState>, seconds: f64) -> Result
         let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
         if code < 0 { return Err(mpv_error("seek", code)); }
         Ok(())
+        })
+        .await
     }
 }
 
 
 #[tauri::command]
-pub fn native_mpv_cycle_track(state: State<'_, NativeMpvState>, track: String) -> Result<(), String> {
+pub async fn native_mpv_cycle_track(state: State<'_, NativeMpvState>, track: String) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (state, track);
@@ -341,19 +367,131 @@ pub fn native_mpv_cycle_track(state: State<'_, NativeMpvState>, track: String) -
         if track != "aid" && track != "sid" {
             return Err("Tipo de faixa inválido".into());
         }
-        let guard = state.instance.lock().map_err(|e| e.to_string())?;
-        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        with_instance(&state, move |instance| {
         let command = CString::new("cycle").unwrap();
         let property = CString::new(track).map_err(|e| e.to_string())?;
         let argv = [command.as_ptr(), property.as_ptr(), std::ptr::null()];
         let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
         if code < 0 { return Err(mpv_error("cycle track", code)); }
         Ok(())
+        })
+        .await
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeMpvTrack {
+    pub id: i64,
+    pub kind: String,
+    pub lang: Option<String>,
+    pub title: Option<String>,
+    pub codec: Option<String>,
+    pub channels: Option<i64>,
+    pub selected: bool,
+    pub external: bool,
+    pub external_filename: Option<String>,
+}
+
+/// Faixas de áudio e legenda que o mpv achou no arquivo (e as legendas externas adicionadas).
+#[tauri::command]
+pub async fn native_mpv_tracks(state: State<'_, NativeMpvState>) -> Result<Vec<NativeMpvTrack>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        let count = read_property(instance, "track-list/count")?
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(256);
+        let mut tracks = Vec::new();
+        for index in 0..count {
+            let field = |name: &str| read_property(instance, &format!("track-list/{index}/{name}"));
+            let kind = field("type")?.unwrap_or_default();
+            if kind != "audio" && kind != "sub" {
+                continue;
+            }
+            let Some(id) = field("id")?.and_then(|v| v.parse::<i64>().ok()) else { continue };
+            let text = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+            tracks.push(NativeMpvTrack {
+                id,
+                kind,
+                lang: text(field("lang")?),
+                title: text(field("title")?),
+                codec: text(field("codec")?),
+                channels: field("demux-channel-count")?.and_then(|v| v.parse().ok()),
+                selected: field("selected")?.as_deref() == Some("yes"),
+                external: field("external")?.as_deref() == Some("yes"),
+                external_filename: text(field("external-filename")?),
+            });
+        }
+        Ok(tracks)
+        })
+        .await
+    }
+}
+
+/// Escolhe a faixa de áudio (`aid`) ou legenda (`sid`); `id` vazio desliga a legenda.
+#[tauri::command]
+pub async fn native_mpv_select_track(state: State<'_, NativeMpvState>, track: String, id: Option<i64>) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, track, id);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        if track != "aid" && track != "sid" {
+            return Err("Tipo de faixa inválido".into());
+        }
+        with_instance(&state, move |instance| {
+        let name = CString::new(track).map_err(|e| e.to_string())?;
+        let value = CString::new(id.map(|v| v.to_string()).unwrap_or_else(|| "no".into())).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("select track", code)); }
+        Ok(())
+        })
+        .await
+    }
+}
+
+/// Adiciona uma legenda externa (dos addons) e já a seleciona.
+#[tauri::command]
+pub async fn native_mpv_add_subtitle(state: State<'_, NativeMpvState>, url: String, title: String, lang: String) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, url, title, lang);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        let scheme_ok = url.starts_with("https://") || url.starts_with("http://");
+        if !scheme_ok || url.len() > 4096 || url.contains('\0') || title.len() > 256 || lang.len() > 32 {
+            return Err("Legenda externa inválida".into());
+        }
+        with_instance(&state, move |instance| {
+        let parts = [
+            CString::new("sub-add").unwrap(),
+            CString::new(url).map_err(|e| e.to_string())?,
+            CString::new("select").unwrap(),
+            CString::new(title.replace('\0', "")).unwrap(),
+            CString::new(lang.replace('\0', "")).unwrap(),
+        ];
+        let argv = [parts[0].as_ptr(), parts[1].as_ptr(), parts[2].as_ptr(), parts[3].as_ptr(), parts[4].as_ptr(), std::ptr::null()];
+        let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
+        if code < 0 { return Err(mpv_error("sub-add", code)); }
+        Ok(())
+        })
+        .await
     }
 }
 
 #[tauri::command]
-pub fn native_mpv_set_speed(state: State<'_, NativeMpvState>, speed: f64) -> Result<(), String> {
+pub async fn native_mpv_set_speed(state: State<'_, NativeMpvState>, speed: f64) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (state, speed);
@@ -364,18 +502,19 @@ pub fn native_mpv_set_speed(state: State<'_, NativeMpvState>, speed: f64) -> Res
         if !speed.is_finite() || !(0.25..=2.0).contains(&speed) {
             return Err("A velocidade precisa estar entre 0,25x e 2x".into());
         }
-        let guard = state.instance.lock().map_err(|e| e.to_string())?;
-        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        with_instance(&state, move |instance| {
         let name = CString::new("speed").unwrap();
         let value = CString::new(speed.to_string()).unwrap();
         let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
         if code < 0 { return Err(mpv_error("set speed", code)); }
         Ok(())
+        })
+        .await
     }
 }
 
 #[tauri::command]
-pub fn native_mpv_set_volume(state: State<'_, NativeMpvState>, volume: f64) -> Result<(), String> {
+pub async fn native_mpv_set_volume(state: State<'_, NativeMpvState>, volume: f64) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (state, volume);
@@ -386,13 +525,14 @@ pub fn native_mpv_set_volume(state: State<'_, NativeMpvState>, volume: f64) -> R
         if !volume.is_finite() || !(0.0..=200.0).contains(&volume) {
             return Err("O volume precisa estar entre 0 e 200".into());
         }
-        let guard = state.instance.lock().map_err(|e| e.to_string())?;
-        let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
+        with_instance(&state, move |instance| {
         let name = CString::new("volume").unwrap();
         let value = CString::new(volume.to_string()).unwrap();
         let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
         if code < 0 { return Err(mpv_error("set volume", code)); }
         Ok(())
+        })
+        .await
     }
 }
 

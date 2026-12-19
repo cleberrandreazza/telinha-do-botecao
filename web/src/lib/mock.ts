@@ -30,13 +30,10 @@ export const MOCK_VOICE_CHANNEL_ID = 'vc-mock-geral';
 export const MOCK_LUCAS_CHANNEL_ID = 'vc-mock-lucas';
 /** Canal do evento de watch party, listado abaixo do de voz. */
 export const MOCK_PARTY_CHANNEL_ID = 'vc-mock-party';
-/** Canal Ausente do ?mock, com uma pessoa. */
-export const MOCK_AWAY_CHANNEL_ID = 'vc-mock-away';
 export const MOCK_PARTY_ID = 'party-mock';
 
 const MOCK_VOICE_MEMBER_IDS = [mockBroadcasterId(0)] as const;
 const MOCK_PARTY_MEMBER_IDS = [mockViewerId(0), mockViewerId(1), mockViewerId(2)] as const;
-const MOCK_AWAY_MEMBER_IDS = [mockViewerId(3)] as const;
 
 /** Create a fake MediaStream from a canvas with animated content */
 function createFakeStream(label: string, color: string): MediaStream {
@@ -167,12 +164,10 @@ export function generateMockData(): MockData {
 
   const voiceMemberIds = new Set<string>(MOCK_VOICE_MEMBER_IDS);
   const partyMemberIds = new Set<string>(MOCK_PARTY_MEMBER_IDS);
-  const awayMemberIds = new Set<string>(MOCK_AWAY_MEMBER_IDS);
   const channelFor = (peerId: string): string | undefined => {
     if (peerId === mockBroadcasterId(1)) return MOCK_LUCAS_CHANNEL_ID;
     if (voiceMemberIds.has(peerId)) return MOCK_VOICE_CHANNEL_ID;
     if (partyMemberIds.has(peerId)) return MOCK_PARTY_CHANNEL_ID;
-    if (awayMemberIds.has(peerId)) return MOCK_AWAY_CHANNEL_ID;
     return undefined;
   };
 
@@ -204,6 +199,10 @@ export function generateMockData(): MockData {
     { id: mockBroadcasterId(2), name: 'Bia' },
     { id: mockViewerId(3), name: 'Dina' },
   ];
+  // Filmes abertos da Blender Foundation no Wikimedia Commons (CORS liberado e Range):
+  // as sessões de link e de fonte tocam de verdade, inclusive para testar o player e a legenda.
+  const commons = (path: string, name: string) => `https://upload.wikimedia.org/wikipedia/commons/transcoded/${path}/${name}/${name}.720p.vp9.webm`;
+  const commonsThumb = (path: string, name: string) => `https://upload.wikimedia.org/wikipedia/commons/thumb/${path}/${name}/1280px-${name}.jpg`;
   const mockEvents: Array<{ title: string; source: PartySource; poster?: string; background?: string; participants: string[] }> = [
     {
       title: partyTitle,
@@ -224,23 +223,23 @@ export function generateMockData(): MockData {
       participants: [mockBroadcasterId(0)],
     },
     {
-      title: 'Mad Max: Estrada da Fúria',
-      source: { kind: 'url', title: 'Mad Max: Estrada da Fúria', url: 'https://example.com/mad-max.mp4' },
-      poster: 'https://i.ytimg.com/vi/hEJnMQG9ev8/hq720.jpg',
+      title: 'Big Buck Bunny',
+      source: { kind: 'url', title: 'Big Buck Bunny', url: commons('c/c0', 'Big_Buck_Bunny_4K.webm') },
+      poster: commonsThumb('c/c0', 'Big_Buck_Bunny_4K.webm'),
       participants: [mockBroadcasterId(1)],
     },
     {
-      title: 'Oppenheimer',
+      title: 'Tears of Steel',
       source: {
         kind: 'stream',
-        title: 'Oppenheimer',
+        title: 'Tears of Steel',
         infoHash: '',
         fileIdx: 0,
-        url: 'https://example.com/oppenheimer.mp4',
+        url: commons('c/cb', 'Tears_of_Steel_1080p.webm'),
         subtitles: [],
       },
-      poster: 'https://i.ytimg.com/vi/uYPbbksJxIg/hq720.jpg',
-      background: 'https://i.ytimg.com/vi/uYPbbksJxIg/maxresdefault.jpg',
+      poster: commonsThumb('c/cb', 'Tears_of_Steel_1080p.webm'),
+      background: commonsThumb('c/cb', 'Tears_of_Steel_1080p.webm'),
       participants: [mockViewerId(2)],
     },
     {
@@ -276,16 +275,16 @@ export function generateMockData(): MockData {
       participants: [mockViewerId(0)],
     },
     {
-      title: 'A Chegada',
+      title: 'Sintel',
       source: {
         kind: 'stream',
-        title: 'A Chegada',
+        title: 'Sintel',
         infoHash: '',
         fileIdx: 1,
-        url: 'https://example.com/arrival.mkv',
-        subtitles: [{ lang: 'pt', label: 'Português', url: 'https://example.com/arrival.vtt' }],
+        url: commons('f/f1', 'Sintel_movie_4K.webm'),
+        subtitles: [{ lang: 'en', label: 'English', url: 'https://durian.blender.org/wp-content/content/subtitles/sintel_en.srt' }],
       },
-      poster: 'https://i.ytimg.com/vi/tFMo3UJ4B4g/hq720.jpg',
+      poster: commonsThumb('f/f1', 'Sintel_movie_4K.webm'),
       participants: [mockBroadcasterId(0), mockViewerId(3)],
     },
     {
@@ -319,7 +318,6 @@ export function generateMockData(): MockData {
     { id: MOCK_VOICE_CHANNEL_ID, name: 'Geral', kind: 'voice', ownerId: myPeerId },
     { id: MOCK_LUCAS_CHANNEL_ID, name: 'Lucas', kind: 'voice', ownerId: mockBroadcasterId(1) },
     { id: MOCK_PARTY_CHANNEL_ID, name: partyTitle, kind: 'party', partyId: MOCK_PARTY_ID, ownerId: myPeerId },
-    { id: MOCK_AWAY_CHANNEL_ID, name: 'Ausente', kind: 'away' },
   ];
   const party: PartySnapshot = {
     parties,

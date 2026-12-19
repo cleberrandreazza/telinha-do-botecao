@@ -40,7 +40,6 @@ import {
   createVoiceChannel,
   deleteChannelIfEmpty,
   emptyVoiceChannelNamed,
-  ensureAwayChannel,
   ensurePartyChannel,
   findChannelByKind,
   partyAudienceChannel,
@@ -1754,15 +1753,6 @@ wss.on('connection', (ws) => {
         }
         const action = order.ban ? 'banido' : `expulso (${order.minutes} min)`;
         console.log(`[sessão] ${party.partyId}: ${target.nickname || target.id} ${action} por ${peer.nickname || peer.id}`);
-        break;
-      }
-
-      case 'voice-away': {
-        if (!peer.roomCode || peer.encoder) return;
-        const room = rooms.get(peer.roomCode);
-        if (!room) return;
-        if (!ensureAwayChannel(room, peer)) return;
-        syncVoiceMove(room, peer);
         break;
       }
 

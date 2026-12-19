@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  AWAY_CHANNEL_NAME,
   canWatchStream,
   channelHistory,
   claimVoiceHold,
@@ -9,7 +8,6 @@ import {
   createVoiceChannel,
   deleteChannelIfEmpty,
   emptyVoiceChannelNamed,
-  ensureAwayChannel,
   ensurePartyChannel,
   partyAudienceChannel,
   peerVoiceRoom,
@@ -100,22 +98,6 @@ test('canal do evento pode nascer sem puxar quem criou', () => {
   assert.equal(listChannels(room).some((item) => item.id === channel.id), true);
 });
 
-test('ausente é um canal só e some quando o último sai', () => {
-  const ana = { id: 'a', voiceChannelId: null };
-  const bia = { id: 'b', voiceChannelId: null };
-  const room = roomWith(ana, bia);
-  const away = ensureAwayChannel(room, ana);
-  const same = ensureAwayChannel(room, bia);
-  assert.equal(same.id, away.id);
-  assert.equal(away.name, AWAY_CHANNEL_NAME);
-  assert.equal(listChannels(room).length, 1);
-
-  movePeerToChannel(room, ana, null);
-  movePeerToChannel(room, bia, null);
-  assert.equal(deleteChannelIfEmpty(room, away.id), false);
-  assert.deepEqual(listChannels(room), []);
-});
-
 test('chat e vídeo de audiência canal ficam no mesmo canal', () => {
   const history = [
     { id: '1', text: 'sala antiga' },
@@ -201,16 +183,13 @@ test('só quem criou o canal renomeia, e continua depois de atualizar a página'
   assert.equal(peerOwnsChannel(room.voiceChannels.get(channel.id), bia), false);
 });
 
-test('renomear canal troca o nome e não mexe em Ausente', () => {
+test('renomear canal troca o nome e não mexe no canal do evento', () => {
   const ana = { id: 'a', voiceChannelId: null };
   const room = roomWith(ana);
   const channel = createVoiceChannel(room, { name: 'Mesa' });
   assert.equal(renameVoiceChannel(room, channel.id, '  Varanda  ')?.name, 'Varanda');
   assert.equal(renameVoiceChannel(room, channel.id, '   '), null);
   assert.equal(channel.name, 'Varanda');
-  const away = ensureAwayChannel(room, ana);
-  assert.equal(renameVoiceChannel(room, away.id, 'Outro'), null);
-  assert.equal(away.name, AWAY_CHANNEL_NAME);
   const event = ensurePartyChannel(room, ana, 'pt1', 'Odisseia');
   assert.equal(renameVoiceChannel(room, event.id, 'Outro filme'), null);
   assert.equal(event.name, 'Odisseia');
@@ -285,7 +264,4 @@ test('quem já está num canal não precisa de canal novo para a sessão só do 
   const party = { partyId: 'pt1', audience: 'channel', channelId: voice.id };
   assert.equal(partyAudienceChannel(room, party)?.id, voice.id);
   assert.equal(partyAudienceChannel(room, { partyId: 'pt1', audience: 'room', channelId: voice.id }), null);
-  const away = ensureAwayChannel(room, ana);
-  assert.equal(away.kind, 'away');
-  assert.equal(peerVoiceRoom(room, ana), null);
 });

@@ -69,6 +69,7 @@ import {
   type PipPoint,
 } from '../lib/livePip';
 import LivePipFrame from './LivePipFrame';
+import { openVideoPip, videoPipAvailable } from '../lib/videoPip';
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 /** Profundidade de cada tela do palco: ir mais fundo entra pela direita, voltar entra pela esquerda. */
 const STAGE_DEPTH = { home: 0, party: 1, lobby: 1, empty: 1, preview: 2, watch: 2 } as const;
@@ -310,6 +311,24 @@ interface RoomProps {
   onRenameVoiceChannel?: (channelId: string, name: string) => void;
 }
 
+/** Estado da coluna do chat (recolhida/fechada) como a pessoa deixou, entre sessões. */
+function loadChatPref(key: 'collapsed' | 'dismissed', fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(`botecao-chat-${key}`);
+    return raw === null ? fallback : raw === '1';
+  } catch {
+    return fallback;
+  }
+}
+
+function saveChatPref(key: 'collapsed' | 'dismissed', value: boolean): void {
+  try {
+    localStorage.setItem(`botecao-chat-${key}`, value ? '1' : '0');
+  } catch {
+    // armazenamento indisponível
+  }
+}
+
 export default function Room({
   hidden = false,
   nativeTitlebar = false,
@@ -433,7 +452,8 @@ export default function Room({
   const [isRoomFullscreen, setIsRoomFullscreen] = useState(false);
   // Lista e chat lembram o último estado (nesta máquina) e voltam assim na próxima sala.
   const [leftCollapsed, setLeftCollapsed] = useState(() => loadRoomPanels().leftCollapsed);
-  const [chatCollapsed, setChatCollapsed] = useState(true);
+  const [chatCollapsed, setChatCollapsed] = useState(() => loadChatPref('collapsed', true));
+  useEffect(() => saveChatPref('collapsed', chatCollapsed), [chatCollapsed]);
   const [theaterMode, setTheaterMode] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   /** Chat da sala solicitado pelo PET, ainda dentro da composição principal. */
@@ -449,7 +469,8 @@ export default function Room({
     setTheaterMode(false);
   }, [petChatNavigation]);
   /** Coluna fechada de vez ao sair da live ou do evento. Recolher continua sendo só a faixa estreita. */
-  const [chatDismissed, setChatDismissed] = useState(false);
+  const [chatDismissed, setChatDismissed] = useState(() => loadChatPref('dismissed', false));
+  useEffect(() => saveChatPref('dismissed', chatDismissed), [chatDismissed]);
   /** Player do evento na tela. A lista e Nova sessão avisam falso. */
   const [eventPlayerOpen, setEventPlayerOpen] = useState(false);
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
@@ -551,6 +572,11 @@ export default function Room({
   const pipWindowRef = useRef<Window | null>(null);
   const pipOpeningRef = useRef(false);
   const viewedStageRef = useRef<StageView>('home');
+  /** Desktop: mini player no PiP de vídeo (janela do sistema, fora do app). */
+  const [videoPipActive, setVideoPipActive] = useState(false);
+  const videoPipCloseRef = useRef<(() => void) | null>(null);
+  const videoPipOpeningRef = useRef(false);
+  const videoPipSourcesRef = useRef<() => Array<{ stream: MediaStream | null; label: string }>>(() => []);
   const mouseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -968,14 +994,6 @@ export default function Room({
 
   const onPipFullscreen = useCallback((active: boolean) => setPipFullscreen(active), []);
 
-  /** Abre a coluna ao entrar no detalhe. Não mexe no teatro de quem já está no palco. */
-  const openDetailChat = useCallback(() => {
-    setChatDismissed(false);
-    setChatCollapsed(false);
-    setChatOpen(true);
-    setTheaterMode(false);
-  }, []);
-
   const handleWatch = useCallback(
     (peerId: string): boolean => {
       if (peerId === myPeerId) return false;
@@ -1020,9 +1038,8 @@ export default function Room({
       });
       setHideLiveMini(true);
       setStageView('watch');
-      openDetailChat();
     },
-    [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, onStreamRemoved, consumeInitialStagePreview, openDetailChat],
+    [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, onStreamRemoved, consumeInitialStagePreview],
   );
 
   /** Fecha a conversa da live: a coluna some e a seleção do fio também. O assento de voz fica. */
@@ -1102,6 +1119,7 @@ export default function Room({
       return;
     }
     if (pipOpeningRef.current) return;
+    if (videoPipCloseRef.current || videoPipOpeningRef.current) return;
 
     const start = initialPipGain(watchedPeerIds.map((id) => volumeByPeer[id] ?? DEFAULT_LIVE_STREAM_GAIN));
     setPipLevel(start);
@@ -1111,6 +1129,22 @@ export default function Room({
       for (const id of watchedPeerIds) next[id] = start;
       return next;
     });
+
+    // No desktop o WebView2 recusa a janela do Document PiP ("no window"): o mini player
+    // sai do app pelo PiP de vídeo. Se nem isso der, fica flutuando dentro do app.
+    if (isTauriDesktop() && videoPipAvailable()) {
+      videoPipOpeningRef.current = true;
+      setVideoPipActive(true);
+      void openVideoPip(() => videoPipSourcesRef.current(), () => {
+        videoPipCloseRef.current = null;
+        setVideoPipActive(false);
+        if (viewedStageRef.current !== 'watch') setHideLiveMini(true);
+      })
+        .then((close) => { videoPipCloseRef.current = close; })
+        .catch(() => { setVideoPipActive(false); })
+        .finally(() => { videoPipOpeningRef.current = false; });
+      return;
+    }
 
     const api = documentPictureInPicture();
     if (!api) {
@@ -1197,21 +1231,18 @@ export default function Room({
   const liveShown = liveFull || liveMini;
   useEffect(() => {
     if (liveShown) return;
+    videoPipCloseRef.current?.();
     const pip = pipWindowRef.current;
     if (!pip || pip.closed) return;
     pip.close();
   }, [liveShown]);
+  useEffect(() => () => videoPipCloseRef.current?.(), []);
   /** Um cabeçalho para o palco inteiro, com uma live ou várias. Some na tela cheia da sala. */
   const showLiveHeader = liveFull && !isRoomFullscreen;
   useEffect(() => {
     if (!liveFull) setAddLiveOpen(false);
   }, [liveFull]);
-  const detailChatOpen = liveFull || eventPlayerOpen;
-  const detailChatWasOpen = useRef(false);
-  useEffect(() => {
-    if (detailChatOpen && !detailChatWasOpen.current) openDetailChat();
-    detailChatWasOpen.current = detailChatOpen;
-  }, [detailChatOpen, openDetailChat]);
+  // O chat fica como a pessoa deixou: abrir live ou evento não força a coluna aberta.
   useEffect(() => {
     if (view === 'watch') setHideLiveMini(false);
   }, [view]);
@@ -1243,13 +1274,12 @@ export default function Room({
         && current.getVideoTracks().some((track) => track.readyState === 'live');
       if (!hasLiveVideo) onRequestStream?.(peerId);
       else onReconnectStream?.(peerId);
-      openDetailChat();
       return true;
     }
     if (onStage) return false;
     enterLiveFromList(peerId);
     return true;
-  }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, openDetailChat, getReceiverStream, onRequestStream, onReconnectStream]);
+  }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, getReceiverStream, onRequestStream, onReconnectStream]);
   // Um comando lógico do PET = uma execução. O effect e o evento carregam a
   // mesma chave `petWatchSeq:peerId`; só consome quando o comando agiu de fato,
   // para um early-return (peer indisponível) não engolir a próxima entrega.
@@ -1335,6 +1365,13 @@ export default function Room({
   const liveStageTitle = stageSlotCount > 1 ? 'Lives' : (watchedNames[0] ?? 'Transmissão');
   const liveStageTrail = stageSlotCount > 1 ? ['Home'] : ['Home', 'Lives'];
   const pipFill = liveMini && (pipWindow != null || pipFullscreen);
+  videoPipSourcesRef.current = () => watchedPeerIds.map((peerId) => {
+    const active = remoteStreams.find((item) => item.peerId === peerId);
+    return {
+      stream: getReceiverStream?.(peerId) ?? active?.stream ?? null,
+      label: active?.nickname ?? peers.find((peer) => peer.id === peerId)?.nickname ?? 'Transmissão',
+    };
+  });
   const stageDirection = useScreenDirection(STAGE_DEPTH[stageScreen]);
   const joinedKind = party?.snapshot.joined ? party.snapshot.party?.source.kind : undefined;
   const stageEmbed = joinedKind === 'youtube' || joinedKind === 'vimeo';
@@ -1499,7 +1536,17 @@ export default function Room({
             watchingPeerIds={watchedPeerIds}
             watchStageOpen={liveFull}
             peerStreamMeta={peerStreamMeta}
-            onWatch={openWatchedOrWatch}
+            // Já assistindo alguma live: a nova se junta às que estão no palco.
+            onWatch={(peerId) => {
+              if (peerId !== myPeerId && watchedPeerIds.length > 0 && !watchedPeerIds.includes(peerId)) {
+                if (handleWatch(peerId)) {
+                  setHideLiveMini(true);
+                  setStageView('watch');
+                }
+                return;
+              }
+              openWatchedOrWatch(peerId);
+            }}
             onStopWatching={handleStopWatchingPeer}
             streamPreviews={streamPreviews}
             resolveHoverStreamPreview={resolveHoverStreamPreview}
@@ -1629,7 +1676,7 @@ export default function Room({
               <LivePipFrame
                 host={ensureLivePipHost()}
                 mini={liveMini}
-                opening={pipOpening}
+                opening={pipOpening || videoPipActive}
                 pipWindow={pipWindow}
                 count={stageSlotCount}
                 position={pipPosition}

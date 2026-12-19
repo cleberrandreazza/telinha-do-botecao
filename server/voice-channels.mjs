@@ -3,7 +3,6 @@
 import { banRemainingMs } from './moderation.mjs';
 import { partyKickWaitMs } from './party.mjs';
 
-export const AWAY_CHANNEL_NAME = 'Ausente';
 export const MAX_VOICE_CHANNELS = 20;
 export const MAX_VOICE_CHANNEL_NAME = 32;
 
@@ -235,14 +234,6 @@ function partyVoiceBlocked(room, peer, channelId) {
   const session = room.parties?.get(channel.partyId);
   if (session && partyKickWaitMs(session, peer, now) > 0) return true;
   return banRemainingMs(room.partyBans?.get(channel.partyId), peer, now) > 0;
-}
-
-export function ensureAwayChannel(room, peer) {
-  let channel = findChannelByKind(room, 'away');
-  if (!channel) channel = createVoiceChannel(room, { name: AWAY_CHANNEL_NAME, kind: 'away' });
-  if (!channel) return null;
-  movePeerToChannel(room, peer, channel.id);
-  return channel;
 }
 
 /** Canal de voz de verdade. Ausente e quem está fora de canal não contam. */

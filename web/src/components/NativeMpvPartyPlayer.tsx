@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { expectedPosition } from '../lib/party/partyClock';
 import { STREAM_VIEWER_GAIN_MAX, clampStreamGain } from '../lib/streamVolumeGraph';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
@@ -12,6 +11,9 @@ import { PlayerErrorState } from './ui/PlayerErrorState';
 import PartyPlaybackEnded from './PartyPlaybackEnded';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
+import PartyAudioMenu from './PartyAudioMenu';
+import PartySubtitleMenu from './PartySubtitleMenu';
+import { nativeAudioMenu, nativeSubtitleMenu, sameNativeStatus, sameNativeTracks, type NativeMpvTrack } from '../lib/party/nativeMpvTracks';
 
 const VOLUME_KEY = 'botecao-party-volume';
 
@@ -67,7 +69,7 @@ interface NativeMpvPartyPlayerProps {
 }
 
 export default function NativeMpvPartyPlayer({
-  party, src, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
+  party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
   forceMuted = false, topActions, cinema, onFallback,
 }: NativeMpvPartyPlayerProps) {
@@ -79,6 +81,9 @@ export default function NativeMpvPartyPlayer({
   const [fullscreen, setFullscreen] = useState(false);
   const [seeking, setSeeking] = useState<number | null>(null);
   const [speedOpen, setSpeedOpen] = useState(false);
+  const [tracks, setTracks] = useState<NativeMpvTrack[]>([]);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [subtitlesOpen, setSubtitlesOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
@@ -132,20 +137,26 @@ export default function NativeMpvPartyPlayer({
     };
   }, [src, party.partyId]);
 
+  // Tela cheia de verdade: o player ocupa a página inteira (sem sala/chat). O Tauri já põe
+  // a janela em tela cheia do Windows quando o WebView2 tem um elemento em tela cheia.
   useEffect(() => {
-    const win = getCurrentWebviewWindow();
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    const syncMaximized = () => {
-      void win.isMaximized().then((value) => { if (!disposed) setFullscreen(value); }).catch(() => {});
+    const onChange = () => setFullscreen(document.fullscreenElement === wrapperRef.current && wrapperRef.current !== null);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     };
-    syncMaximized();
-    void win.onResized(syncMaximized).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    }).catch(() => {});
-    return () => { disposed = true; unlisten?.(); };
   }, []);
+
+  // O pedido de tela cheia do elemento precisa sair direto do clique: depois de um await
+  // (chamada ao Tauri) o navegador já não considera gesto do usuário e recusa.
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+      return;
+    }
+    void wrapperRef.current?.requestFullscreen().catch(() => {});
+  };
 
   useEffect(() => {
     document.documentElement.classList.add('native-mpv-active');
@@ -193,8 +204,10 @@ export default function NativeMpvPartyPlayer({
       try {
         const next = await invoke<NativeMpvStatus>('native_mpv_get_status');
         if (cancelled) return;
+        const changed = !sameNativeStatus(statusRef.current, next);
         statusRef.current = next;
-        setStatus(next);
+        // Só redesenha quando muda algo visível: o hover não disputa com renders a cada leitura.
+        if (changed) setStatus(next);
         if (!readyReportedRef.current && next.duration !== null && next.duration > 0) {
           readyReportedRef.current = true;
           onReadyRef.current?.(partyRef.current.partyId, true);
@@ -210,7 +223,7 @@ export default function NativeMpvPartyPlayer({
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 300);
+    const timer = window.setInterval(() => void poll(), 500);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -260,6 +273,68 @@ export default function NativeMpvPartyPlayer({
     if (starting || error) return;
     void invoke('native_mpv_set_volume', { volume: muted || forceMuted ? 0 : volume * 100 }).catch(setError);
   }, [volume, muted, forceMuted, starting, error]);
+
+  // Faixas de áudio/legenda do mpv. A lista muda quando o arquivo abre ou uma legenda externa entra.
+  const tracksStableRef = useRef(0);
+  const refreshTracks = () => {
+    void invoke<NativeMpvTrack[]>('native_mpv_tracks')
+      .then((next) => {
+        setTracks((current) => {
+          if (sameNativeTracks(current, next)) {
+            tracksStableRef.current += 1;
+            return current;
+          }
+          tracksStableRef.current = 0;
+          return next;
+        });
+      })
+      .catch(() => undefined);
+  };
+  useEffect(() => {
+    setTracks([]);
+    setAudioOpen(false);
+    setSubtitlesOpen(false);
+    tracksStableRef.current = 0;
+    if (starting || error) return;
+    refreshTracks();
+    // A cada 2 s até a lista parar de mudar; depois a cada 10 s.
+    let timer = 0;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        refreshTracks();
+        schedule();
+      }, tracksStableRef.current >= 3 ? 10_000 : 2_000);
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, [starting, error, src]);
+
+  const audioMenu = nativeAudioMenu(tracks);
+  const subtitleMenu = nativeSubtitleMenu(tracks, media.subtitles ?? []);
+
+  const chooseAudio = (index: number) => {
+    const id = audioMenu.ids[index];
+    if (id === undefined) return;
+    setAudioOpen(false);
+    void invoke('native_mpv_select_track', { track: 'aid', id }).then(refreshTracks).catch(setError);
+  };
+
+  const chooseSubtitle = (index: number) => {
+    setSubtitlesOpen(false);
+    const option = index >= 0 ? subtitleMenu.options[index] : undefined;
+    if (!option) {
+      void invoke('native_mpv_select_track', { track: 'sid', id: null }).then(refreshTracks).catch(setError);
+      return;
+    }
+    if (option.sid !== null) {
+      void invoke('native_mpv_select_track', { track: 'sid', id: option.sid }).then(refreshTracks).catch(setError);
+      return;
+    }
+    // Legenda de addon ainda não carregada: o mpv baixa e já seleciona.
+    void invoke('native_mpv_add_subtitle', { url: option.url, title: option.label, lang: option.lang })
+      .then(refreshTracks)
+      .catch(() => undefined);
+  };
 
   const togglePlay = () => {
     if (!status || (party.playing ? !canSteer : (!canStart || waitingForPeers))) return;
@@ -324,6 +399,22 @@ export default function NativeMpvPartyPlayer({
       {!error && !starting && party.ended && (
         <PartyPlaybackEnded canReplay={canStart && !waitingForPeers} canNext={Boolean(onNext)} onReplay={togglePlay} onNext={onNext} />
       )}
+      {audioOpen && !error && !starting && (
+        <div className="absolute inset-0 z-40 flex items-end justify-center p-3 pb-24" onClick={() => setAudioOpen(false)}>
+          <div role="dialog" aria-label="Áudio" onClick={(event) => event.stopPropagation()} className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal">
+            <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={chooseAudio} onClose={() => setAudioOpen(false)} />
+          </div>
+        </div>
+      )}
+      {subtitlesOpen && !error && !starting && (
+        <div className="absolute inset-x-0 bottom-24 top-0 z-40" onClick={() => setSubtitlesOpen(false)}>
+          <div className="absolute inset-x-3 bottom-0 top-3 flex items-end justify-center">
+            <div role="dialog" aria-label="Legendas" onClick={(event) => event.stopPropagation()} className="h-[min(24rem,100%)] w-full max-w-3xl overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal">
+              <PartySubtitleMenu tracks={subtitleMenu.options} selectedIndex={subtitleMenu.selected} onSelect={chooseSubtitle} onClose={() => setSubtitlesOpen(false)} />
+            </div>
+          </div>
+        </div>
+      )}
       {!error && !starting && (
         <div className="player-chrome player-scrim absolute inset-x-0 bottom-0 z-30">
           <PlayerControlsBar
@@ -351,13 +442,7 @@ export default function NativeMpvPartyPlayer({
             }}
             fullscreen={{
               active: fullscreen,
-              onToggle: () => {
-                const win = getCurrentWebviewWindow();
-                void win.toggleMaximize()
-                  .then(() => win.isMaximized())
-                  .then(setFullscreen)
-                  .catch(setError);
-              },
+              onToggle: toggleFullscreen,
             }}
             extras={(
               <>
@@ -375,8 +460,12 @@ export default function NativeMpvPartyPlayer({
                     </div>
                   )}
                 </div>
-                <PlayerButton icon="headset" label="Próxima faixa de áudio" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'aid' }).catch(setError)} />
-                <PlayerButton icon="closed_caption" label="Alternar legenda" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'sid' }).catch(setError)} />
+                {audioMenu.tracks.length > 0 && (
+                  <PlayerButton icon="headset" label="Áudio" variant={audioOpen ? 'active' : 'ghost'} onClick={() => { setSubtitlesOpen(false); setAudioOpen((open) => !open); }} />
+                )}
+                {subtitleMenu.options.length > 0 && (
+                  <PlayerButton icon="closed_caption" label="Legendas" variant={subtitlesOpen || subtitleMenu.selected >= 0 ? 'active' : 'ghost'} onClick={() => { setAudioOpen(false); setSubtitlesOpen((open) => !open); }} />
+                )}
                 {onOpenEpisodes && <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />}
                 {onOpenSources && <PlayerButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />}
                 {onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}

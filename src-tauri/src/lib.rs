@@ -115,6 +115,12 @@ pub fn run() {
             #[cfg(windows)]
             native_mpv::native_mpv_set_volume,
             native_mpv::native_mpv_cycle_track,
+            #[cfg(windows)]
+            native_mpv::native_mpv_tracks,
+            #[cfg(windows)]
+            native_mpv::native_mpv_select_track,
+            #[cfg(windows)]
+            native_mpv::native_mpv_add_subtitle,
             party_local::party_pick_torrent_dir,
             party_local::party_open_torrent_dir,
             party_local::party_clear_torrent_cache,
@@ -134,6 +140,7 @@ pub fn run() {
             pet_overlay::save_pet_sprite,
             pet_overlay::remove_pet_sprite,
             pet_overlay::exit_application,
+            desktop_mock_mode,
         ])
         .setup(move |app| {
             use tauri::Manager;
@@ -178,6 +185,20 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Telinha do Botecao");
+}
+
+/// QA local: `TELINHA_MOCK=1` abre a sala mock (`?mock`) no app, com lives e watch parties
+/// falsas e sem servidor. `TELINHA_MOCK=share` também simula que você está transmitindo.
+/// A página pergunta ao iniciar e recarrega com a query; trocar a URL pelo Rust durante o
+/// setup deixava a janela em branco.
+#[tauri::command]
+fn desktop_mock_mode() -> Option<String> {
+    let mode = std::env::var("TELINHA_MOCK").ok()?.trim().to_ascii_lowercase();
+    match mode.as_str() {
+        "" | "0" | "false" => None,
+        "share" => Some("mock&share".into()),
+        _ => Some("mock".into()),
+    }
 }
 
 /// QA local: perfil próprio do WebView2 (`TELINHA_PROFILE`) e sem instância única.

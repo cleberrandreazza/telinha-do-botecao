@@ -136,6 +136,20 @@ html.native-mpv-active *:has([data-native-mpv-viewport]) {
   background-image: none !important;
 }
 
+/* Em tela cheia o player vira camada do topo; o fundo padrão (preto) dela cobriria o vídeo. */
+[data-native-mpv-viewport]::backdrop {
+  background: transparent !important;
+}
+
+/* O player é transparente para revelar o vídeo nativo: em tela cheia, o resto do app
+   continuaria aparecendo através dele. Esconde tudo menos o player. */
+html:has([data-native-mpv-viewport]:fullscreen) #root {
+  visibility: hidden;
+}
+html:has([data-native-mpv-viewport]:fullscreen) [data-native-mpv-viewport] {
+  visibility: visible;
+}
+
 html.pet-overlay-window,
 html.pet-overlay-window body,
 html.pet-overlay-window #root {

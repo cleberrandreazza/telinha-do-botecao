@@ -9,7 +9,7 @@ import { viewerCanWatchStream } from '../lib/streamAudience';
 import VolumeSlider from './ui/VolumeSlider';
 
 import Icon from './ui/Icon';
-import KickMenu, { type KickScope, type KickTargets } from './KickMenu';
+import type { KickScope, KickTargets } from './KickMenu';
 import IconButton from './ui/IconButton';
 export interface PeerStreamMeta {
   resolution?: string | null;
@@ -742,19 +742,6 @@ export default function RoomParticipantsSidebar({
 
   const voicePercentFor = (peerId: string) => peerVoiceVolumes[peerId] ?? 100;
 
-  const kickTargets = hoveredPeer && hoveredPeer.id !== myPeerId ? kickTargetsFor?.(hoveredPeer.id) ?? null : null;
-  const kickFooter = hoveredPeer && kickTargets && onKick ? (
-    <KickMenu
-      key={hoveredPeer.id}
-      nickname={hoveredPeer.nickname}
-      targets={kickTargets}
-      onKick={(scope, minutes) => {
-        onKick(hoveredPeer.id, scope, minutes);
-        setHoverPeerId(null);
-        setAnchorRect(null);
-      }}
-    />
-  ) : null;
 
   const hoverPopover =
     hoveredPeer && anchorRect ? (
@@ -779,12 +766,10 @@ export default function RoomParticipantsSidebar({
           onWatch={onWatch}
           onStopWatching={onStopWatching}
           canWatch={viewerCanWatchStream(hoveredPeer, null)}
-          allowAdd={!stageOpen}
           voicePercent={voicePercentFor(hoveredPeer.id)}
           onVoiceVolumeChange={onPeerVoiceVolumeChange}
           onPointerEnter={clearCloseTimer}
           onPointerLeave={scheduleClose}
-          footer={kickFooter}
         />
       ) : null
     ) : null;
@@ -799,10 +784,10 @@ export default function RoomParticipantsSidebar({
         <button
           key={peer.id}
           type="button"
-          disabled={!live || self || (live && !watching && stageOpen)}
+          disabled={!live || self}
           onClick={() => {
             if (watching) onStopWatching(peer.id);
-            else if (!stageOpen) onWatch(peer.id);
+            else onWatch(peer.id);
             close();
           }}
           className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-label text-on-surface enabled:hover:bg-overlay/[0.06] disabled:cursor-default"
@@ -883,7 +868,6 @@ export default function RoomParticipantsSidebar({
         <div ref={scrollRef} className={`flex-1 min-h-0 overflow-y-auto overflow-x-visible ${dockTall ? 'pb-72' : 'pb-32'} flex flex-col gap-1`}>
           <div className="mt-3 flex items-center gap-1 px-2 py-1"><span className="min-w-0 flex-1 truncate text-caption font-semibold uppercase tracking-wider text-on-surface-variant">Pessoas na sala</span></div>
           <ul className="flex flex-col gap-0.5">{participants.map((peer) => participantRow(peer))}</ul>
-          <div className="flex flex-col gap-0.5">{events.map((event) => <button key={event.partyId} type="button" onClick={() => onOpenEvent?.(event.partyId)} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label text-on-surface-variant transition-colors duration-quick ease-out hover:bg-overlay/[0.04]"><Icon name="theaters" size={15} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{event.title}</span></button>)}</div>
         </div>
       </aside>
       {hoverPopover}

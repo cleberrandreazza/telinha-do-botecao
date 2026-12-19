@@ -21,7 +21,7 @@ import PartyVimeoPlayer from './PartyVimeoPlayer';
 import PartyYouTubePlayer from './PartyYouTubePlayer';
 import PartyQueuePanel from './PartyQueuePanel';
 import PartySessions from './PartySessions';
-import PartySessionSetup, { type PendingSessionStart } from './PartySessionSetup';
+import type { PendingSessionStart } from './PartySessionSetup';
 import { isTauriDesktop } from '../lib/utils';
 import { invoke } from '@tauri-apps/api/core';
 import ScreenTransition, { DetailPush, useScreenDirection } from './ScreenTransition';
@@ -116,7 +116,6 @@ function ProgressBar({ value }: { value: number }) {
 
 /** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
 export default function WatchPartyStage({ embeddedInRoom = false, snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow, hidden = false }: WatchPartyStageProps) {
-  const inVoiceChannel = Boolean(roomPeers.find((peer) => peer.id === myPeerId)?.voiceChannelId);
   const { party, joined, media, parties } = snapshot;
   const [adminsOpen, setAdminsOpen] = useState(false);
   useEffect(() => {
@@ -129,10 +128,13 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
       setView({ name: 'session' });
     }
   }, [joined, party, entry.mode, view.name]);
-  // Último passo de todos os fluxos: confirmar nome, capa e canal antes de abrir a sessão.
-  const [pendingStart, setPendingStart] = useState<PendingSessionStart | null>(null);
   /** Sessões que já existiam ao confirmar. A lista só abre quando a nova entra de fato. */
   const [createWatch, setCreateWatch] = useState<{ joinNow: boolean; ids: ReadonlySet<string> } | null>(null);
+  // Sem modal de confirmação: escolher o filme ou o vídeo já cria a sessão e entra nela.
+  const startSession = (pending: PendingSessionStart) => {
+    pending.start({ audience: 'room', voiceChannel: false, joinNow: true });
+    setCreateWatch({ joinNow: true, ids: new Set(parties.map((item) => item.partyId)) });
+  };
   // Links extras da nova sessão: entram na fila da sala assim que a sessão abre.
   const startQueueRef = useRef<string[]>([]);
   const startQueueTimers = useRef<number[]>([]);
@@ -196,7 +198,6 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
     if (seenEntry.current === entry.seq) return;
     seenEntry.current = entry.seq;
     setResumeCatalog(false);
-    setPendingStart(null);
     setCreateWatch(null);
     setQueueBrowseOpen(false);
     setLibrarySheet(null);
@@ -615,7 +616,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
               actions.dismissError();
               setView({ name: 'list' });
             }}
-            onPickUrl={(url) => setPendingStart({
+            onPickUrl={(url) => startSession({
               title: decodeURIComponent(url.split(/[?#]/)[0]?.split('/').pop() || url),
               kind: 'link',
               start: (options) => actions.startUrl(url, options),
@@ -624,7 +625,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
               const [first, ...rest] = urls;
               if (!first) return;
               const name = decodeURIComponent(first.split(/[?#]/)[0]?.split('/').pop() || first);
-              setPendingStart({
+              startSession({
                 title: name,
                 ...(rest.length ? { note: `+ ${rest.length} ${rest.length === 1 ? 'link entra' : 'links entram'} na fila da sala, nesta ordem` } : {}),
                 kind: 'link',
@@ -657,7 +658,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
               const background = art?.background || item.background || '';
               const logo = art?.logo || item.logo || '';
               const overview = art?.overview || item.description || '';
-              setPendingStart({
+              startSession({
                 title,
                 kind: 'catalog',
                 art: background || poster,
@@ -682,21 +683,6 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
             <span className="rounded-full bg-surface px-4 py-2 text-label text-on-surface shadow-modal">Criando a sessão…</span>
           </p>
         )}
-        <AnimatePresence>
-        {pendingStart && (
-          <PartySessionSetup
-            key="session-setup"
-            pending={pendingStart}
-            inVoiceChannel={inVoiceChannel}
-            peers={roomPeers.filter((peer) => peer.id !== myPeerId).map((peer) => ({ id: peer.id, nickname: peer.nickname }))}
-            onCancel={() => setPendingStart(null)}
-            onConfirm={(joinNow) => {
-              setCreateWatch({ joinNow, ids: new Set(parties.map((item) => item.partyId)) });
-              setPendingStart(null);
-            }}
-          />
-        )}
-        </AnimatePresence>
       </div>
     );
   }
@@ -717,6 +703,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
 
   return present(
     <PartySessions
+      embeddedInRoom={embeddedInRoom}
       parties={parties}
       onBack={onBack}
       onCreate={() => {

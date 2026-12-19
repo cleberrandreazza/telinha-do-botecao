@@ -140,7 +140,6 @@ export type ClientMessage =
   | { type: 'voice-channel-create'; name: string }
   | { type: 'voice-channel-join'; channelId: string | null }
   | { type: 'voice-channel-rename'; channelId: string; name: string }
-  | { type: 'voice-away' }
   | { type: 'party-start'; source: PartySource; name?: string; poster?: string; background?: string; logo?: string; overview?: string; voiceChannel?: boolean; audience?: 'room' | 'channel'; joinNow?: boolean; admins?: PartyAdmin[]; viewersCanPlay?: boolean; viewersCanQueue?: boolean }
   | { type: 'party-replace-source'; partyId: string; source: PartySource; overview?: string }
   | { type: 'party-control'; partyId: string; playing: boolean; position: number; playbackRate?: number }

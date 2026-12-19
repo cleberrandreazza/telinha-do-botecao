@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canStartPartyPlayback } from './partyStart.ts';
-import { isYouTubeLiveStyleUrl, isYouTubeUrl, parseYouTubeVideoId, titleExposesYouTubeId, titleFromYouTubeOEmbed, titleNeedsYouTubeLookup, youtubeAtLiveEdge, youtubeBroadcastIsLive, youtubeDisplayTitle, youtubeEmbedHost, youtubeEmbedUrl, youtubeLiveHead, youtubeLiveShouldTakeEdge, youtubePartySource, youtubePosterUrl, youtubeRoomFollowsLiveEdge, youtubeThumbSources, youtubeVideoIdFromPoster, YOUTUBE_UNTITLED } from './youtube.ts';
+import { isYouTubeLiveStyleUrl, isYouTubeUrl, parseYouTubeVideoId, titleExposesYouTubeId, titleFromYouTubeOEmbed, titleNeedsYouTubeLookup, youtubeAtLiveEdge, youtubeBroadcastIsLive, youtubeDisplayTitle, youtubeEmbedHost, youtubeEmbedUrl, youtubeFrameBox, youtubeLiveHead, youtubeLiveShouldTakeEdge, youtubePartySource, youtubePosterUrl, youtubeRoomFollowsLiveEdge, youtubeThumbSources, youtubeVideoIdFromPoster, YOUTUBE_UNTITLED } from './youtube.ts';
 
 const ID = 'dQw4w9WgXcQ';
 
@@ -212,4 +212,13 @@ test('ponto ao vivo vem do progressState, não da duração adiantada do YouTube
   // Com a borda certa, quem está no ponto ao vivo conta como sincronizado.
   assert.equal(youtubeAtLiveEdge(12832.33, youtubeLiveHead({ seekableEnd: 12836.38 }, 16408.5)), true);
   assert.equal(youtubeAtLiveEdge(12528, youtubeLiveHead({ seekableEnd: 12828.38 }, 16408.5)), false);
+});
+
+test('iframe do youtube corta titulo e marca sem mudar o tamanho do video', () => {
+  // Área mais estreita que 16:9: o vídeo ocupa a largura toda.
+  assert.deepEqual(youtubeFrameBox(1360, 860, 80), { left: 0, top: -80, width: 1360, height: 1020 });
+  // Área mais larga que 16:9: o iframe fica com a largura do vídeo, centralizado.
+  assert.deepEqual(youtubeFrameBox(2000, 900, 80), { left: 200, top: -80, width: 1600, height: 1060 });
+  // Em ambos o iframe é mais estreito que 16:9, então o vídeo não cresce: 1360/1020 e 1600/1060 < 16/9.
+  assert.deepEqual(youtubeFrameBox(0, 500), { left: 0, top: 0, width: 0, height: 500 });
 });

@@ -7,6 +7,7 @@ import {
   youtubeAtLiveEdge,
   youtubeBroadcastIsLive,
   youtubeEmbedUrl,
+  youtubeFrameBox,
   youtubeLiveShouldTakeEdge,
   youtubeRoomFollowsLiveEdge,
   youtubeLiveEdgeTarget,
@@ -153,11 +154,20 @@ function writeStored(key: string, value: string) {
 function clipYouTubeFrame(frame: HTMLIFrameElement) {
   frame.style.pointerEvents = 'none';
   frame.style.position = 'absolute';
-  frame.style.inset = '0';
-  frame.style.width = '100%';
-  frame.style.height = '100%';
   frame.style.border = '0';
   frame.style.zIndex = '0';
+  const area = frame.parentElement;
+  const box = youtubeFrameBox(area?.clientWidth ?? 0, area?.clientHeight ?? 0);
+  if (box.width > 0 && box.height > 0) {
+    frame.style.left = `${box.left}px`;
+    frame.style.top = `${box.top}px`;
+    frame.style.width = `${box.width}px`;
+    frame.style.height = `${box.height}px`;
+  } else {
+    frame.style.inset = '0';
+    frame.style.width = '100%';
+    frame.style.height = '100%';
+  }
 }
 
 function loadYouTubeApi(): Promise<YouTubeNamespace> {
@@ -290,6 +300,17 @@ export default function PartyYouTubePlayer({
   const wrapRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
+  // Mantém o iframe recortado (sem título/canal/marca do YouTube) quando a área muda de tamanho.
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const frame = mount.querySelector('iframe');
+      if (frame) clipYouTubeFrame(frame);
+    });
+    observer.observe(mount);
+    return () => observer.disconnect();
+  }, []);
   const playerRef = useRef<YouTubePlayerApi | null>(null);
   const partyRef = useRef(party);
   const endedSeqRef = useRef<number | null>(null);
@@ -530,6 +551,7 @@ export default function PartyYouTubePlayer({
           desktop,
         });
         mountRef.current.replaceChildren(iframe);
+        clipYouTubeFrame(iframe);
         player = new api.Player(iframe, {
           events: {
             onReady: () => {
