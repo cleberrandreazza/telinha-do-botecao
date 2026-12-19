@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { expectedPosition } from '../lib/party/partyClock';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
+import { partyEveryoneReady, partyReadyWaitLabel } from '../lib/party/partyReady';
 import { SessionPlayerHeader } from './PartySessionExit';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
@@ -27,6 +28,7 @@ interface NativeMpvPartyPlayerProps {
   party: PartyState;
   src: string;
   media: PartyMedia;
+  myPeerId: string;
   serverNow: () => number;
   onControl: (playing: boolean, position: number, playbackRate?: number) => void;
   onReadyChange?: (partyId: string, ready: boolean | null) => void;
@@ -41,7 +43,7 @@ interface NativeMpvPartyPlayerProps {
 }
 
 export default function NativeMpvPartyPlayer({
-  party, src, media, serverNow, onControl, onReadyChange, onQueueEnded,
+  party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, canEnd = false, canSteer = true, canStart = true,
   topActions,
 }: NativeMpvPartyPlayerProps) {
@@ -73,6 +75,7 @@ export default function NativeMpvPartyPlayer({
     setStarting(true);
     setError(null);
     setStatus(null);
+    onReadyRef.current?.(party.partyId, false);
     statusRef.current = null;
     endedRef.current = false;
     readyReportedRef.current = false;
@@ -196,7 +199,7 @@ export default function NativeMpvPartyPlayer({
   }, [volume, muted, starting, error]);
 
   const togglePlay = () => {
-    if (!status || (party.playing ? !canSteer : !canStart)) return;
+    if (!status || (party.playing ? !canSteer : (!canStart || waitingForPeers))) return;
     const next = !party.playing;
     const position = status.time_pos ?? party.position;
     void invoke('native_mpv_set_pause', { paused: !next }).catch(setError);
@@ -214,7 +217,9 @@ export default function NativeMpvPartyPlayer({
 
   const current = status?.time_pos ?? 0;
   const duration = status?.duration ?? 0;
-  const playbackLocked = party.playing ? !canSteer : !canStart;
+  const waitingForPeers = !partyEveryoneReady(party);
+  const waitingLabel = partyReadyWaitLabel(party);
+  const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
 
   return (
     <div ref={wrapperRef} className="relative h-full w-full overflow-hidden bg-black">
@@ -246,6 +251,7 @@ export default function NativeMpvPartyPlayer({
             playing={party.playing}
             onTogglePlay={togglePlay}
             playDisabled={playbackLocked || !status}
+            playLabel={waitingLabel ?? undefined}
             currentTime={seeking ?? current}
             duration={duration}
             seek={{
