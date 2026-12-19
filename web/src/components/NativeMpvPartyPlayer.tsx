@@ -77,6 +77,7 @@ export default function NativeMpvPartyPlayer({
     readyReportedRef.current = false;
     void (async () => {
       try {
+        await stop();
         await invoke('native_mpv_start', { source: src });
         started = true;
         if (cancelled) {
@@ -211,6 +212,7 @@ export default function NativeMpvPartyPlayer({
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/70 text-white">
           <Icon name="progress_activity" size={28} className="animate-spin" />
           <p className="text-label">Aguardando o torrent e o libmpv abrirem o vídeo…</p>
+          <p className="text-caption text-white/65">{media.links} {media.links === 1 ? 'par conectado' : 'pares conectados'} · {media.progress}% baixado</p>
         </div>
       )}
       {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} /></div>}
