@@ -337,7 +337,7 @@ pub fn native_mpv_cycle_track(state: State<'_, NativeMpvState>, track: String) -
     }
     #[cfg(windows)]
     {
-        if track != "audio" && track != "sub" {
+        if track != "aid" && track != "sid" {
             return Err("Tipo de faixa inválido".into());
         }
         let guard = state.instance.lock().map_err(|e| e.to_string())?;
@@ -382,8 +382,8 @@ pub fn native_mpv_set_volume(state: State<'_, NativeMpvState>, volume: f64) -> R
     }
     #[cfg(windows)]
     {
-        if !volume.is_finite() || !(0.0..=100.0).contains(&volume) {
-            return Err("O volume precisa estar entre 0 e 100".into());
+        if !volume.is_finite() || !(0.0..=200.0).contains(&volume) {
+            return Err("O volume precisa estar entre 0 e 200".into());
         }
         let guard = state.instance.lock().map_err(|e| e.to_string())?;
         let instance = guard.as_ref().ok_or_else(|| "Nenhuma reprodução libmpv ativa".to_string())?;
