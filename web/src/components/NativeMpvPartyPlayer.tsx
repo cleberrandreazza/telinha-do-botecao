@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { expectedPosition } from '../lib/party/partyClock';
 import { STREAM_VIEWER_GAIN_MAX, clampStreamGain } from '../lib/streamVolumeGraph';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
@@ -76,6 +77,8 @@ export default function NativeMpvPartyPlayer({
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
+  /** Download do libmpv na primeira vez (app portátil sem a DLL). */
+  const [runtimeProgress, setRuntimeProgress] = useState<{ received: number; total: number | null } | null>(null);
   const [volume, setVolume] = useState(loadNativeVolume);
   const [muted, setMuted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -115,6 +118,17 @@ export default function NativeMpvPartyPlayer({
     readyReportedRef.current = false;
     void serializeMpvLifecycle(async () => {
       await invoke('native_mpv_stop').catch(() => undefined);
+      const stopProgress = await listen<{ received: number; total: number | null }>(
+        'native-mpv-runtime-progress',
+        (event) => { if (!cancelled) setRuntimeProgress(event.payload); },
+      );
+      try {
+        await invoke<boolean>('native_mpv_ensure_runtime');
+      } finally {
+        stopProgress();
+        setRuntimeProgress(null);
+      }
+      if (cancelled) return;
       await invoke('native_mpv_start', { source: src });
       started = true;
       if (cancelled) {
@@ -384,7 +398,9 @@ export default function NativeMpvPartyPlayer({
           <div className="relative z-[1] flex flex-col items-center gap-4">
             {cinema?.logo ? <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="max-h-40 max-w-md object-contain" /> : <p className="max-w-xl text-hero font-bold">{party.source.title}</p>}
             <Icon name="progress_activity" size={28} className="animate-spin" />
-            <p role="status" className="text-label text-white/80">{status?.buffering ? 'Aguardando dados do torrent…' : 'Abrindo vídeo…'}</p>
+            <p role="status" className="text-label text-white/80">{runtimeProgress
+              ? `Baixando o player de vídeo (só na primeira vez)…${runtimeProgress.total ? ` ${Math.min(100, Math.round((runtimeProgress.received / runtimeProgress.total) * 100))}%` : ''}`
+              : status?.buffering ? 'Aguardando dados do torrent…' : 'Abrindo vídeo…'}</p>
           </div>
         </div>
       )}

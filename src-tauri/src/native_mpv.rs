@@ -79,8 +79,35 @@ fn mpv_error(operation: &str, code: c_int) -> String {
     format!("libmpv: {operation} falhou (código {code})")
 }
 
+/// SHA-256 do `libmpv-2.dll` (mpv 0.42.0, x86_64, LGPL). O workflow de release confere o mesmo valor.
 #[cfg(windows)]
-fn dll_path() -> Result<PathBuf, String> {
+const LIBMPV_SHA256: &str = include_str!("../libmpv.sha256");
+#[cfg(windows)]
+const LIBMPV_ASSET: &str = "libmpv-2.dll.gz";
+#[cfg(windows)]
+const RELEASES: &str = "https://github.com/cleberrandreazza/telinha-do-botecao/releases";
+#[cfg(windows)]
+const RUNTIME_PROGRESS_EVENT: &str = "native-mpv-runtime-progress";
+
+/// Pasta do app onde fica a DLL baixada (o exe é portátil: a pasta dele pode não ser gravável).
+#[cfg(windows)]
+fn runtime_dll(app: &tauri::AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    app.path().app_local_data_dir().ok().map(|dir| dir.join("libmpv").join("libmpv-2.dll"))
+}
+
+/// `TELINHA_LIBMPV_PATH`, depois a pasta do exe (dev), depois a DLL baixada pelo app.
+#[cfg(windows)]
+fn dll_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    match dll_beside_exe() {
+        Ok(path) => Ok(path),
+        Err(error) if std::env::var_os("TELINHA_LIBMPV_PATH").is_some() => Err(error),
+        Err(error) => runtime_dll(app).filter(|path| path.is_file()).ok_or(error),
+    }
+}
+
+#[cfg(windows)]
+fn dll_beside_exe() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("TELINHA_LIBMPV_PATH") {
         let path = PathBuf::from(path);
         return if path.is_file() {
@@ -197,7 +224,7 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
             .map_err(|_| "A fonte contém caractere NUL".to_string())?;
         let child_hwnd = create_child(&window)?;
         let setup = (|| -> Result<MpvInstance, String> {
-            let library_path = dll_path()?;
+            let library_path = { use tauri::Manager; dll_path(window.app_handle())? };
             let library = unsafe { libloading::Library::new(&library_path).map_err(|e| format!("Não foi possível carregar {}: {e}", library_path.display()))? };
             let api = unsafe {
                 MpvApi {
@@ -608,5 +635,157 @@ pub fn native_mpv_stop(window: tauri::WebviewWindow, state: State<'_, NativeMpvS
         }
         restore_webview_background(&window);
         Ok(())
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct RuntimeProgress {
+    received: u64,
+    total: Option<u64>,
+}
+
+/// Garante o `libmpv-2.dll`. Sem ele (app portátil recém-baixado), baixa da release do Telinha,
+/// descomprime e confere o SHA-256 antes de usar. Devolve `true` quando precisou baixar.
+#[tauri::command]
+pub async fn native_mpv_ensure_runtime(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        static DOWNLOAD: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        let _busy = DOWNLOAD.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        if dll_path(&app).is_ok() {
+            return Ok(false);
+        }
+        let target = runtime_dll(&app).ok_or_else(|| "pasta de dados do app indisponível".to_string())?;
+        let dir = target.parent().ok_or_else(|| "pasta do player inválida".to_string())?.to_path_buf();
+        tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("pasta do player: {e}"))?;
+        let packed = dir.join(format!("{LIBMPV_ASSET}.part"));
+        let urls = [
+            format!("{RELEASES}/download/v{}/{LIBMPV_ASSET}", env!("CARGO_PKG_VERSION")),
+            format!("{RELEASES}/latest/download/{LIBMPV_ASSET}"),
+        ];
+        let mut last_error = String::new();
+        let mut fetched = false;
+        for url in &urls {
+            match download_runtime(&app, url, &packed).await {
+                Ok(()) => {
+                    fetched = true;
+                    break;
+                }
+                Err(error) => last_error = error,
+            }
+        }
+        if !fetched {
+            let _ = tokio::fs::remove_file(&packed).await;
+            return Err(format!("Não foi possível baixar o player de vídeo: {last_error}"));
+        }
+        let unpacked = dir.join("libmpv-2.dll.part");
+        let (packed_job, unpacked_job) = (packed.clone(), unpacked.clone());
+        let result = tauri::async_runtime::spawn_blocking(move || unpack_runtime(&packed_job, &unpacked_job))
+            .await
+            .map_err(|e| format!("descompressão interrompida: {e}"))?;
+        let _ = std::fs::remove_file(&packed);
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&unpacked);
+            return Err(error);
+        }
+        std::fs::rename(&unpacked, &target).map_err(|e| format!("instalar o player de vídeo: {e}"))?;
+        Ok(true)
+    }
+}
+
+#[cfg(windows)]
+async fn download_runtime(app: &tauri::AppHandle, url: &str, destination: &Path) -> Result<(), String> {
+    use futures_util::StreamExt;
+    use tauri::Emitter;
+    use tokio::io::AsyncWriteExt;
+    let client = reqwest::Client::builder()
+        .user_agent("telinha-do-botecao")
+        .redirect(reqwest::redirect::Policy::custom(|attempt| match attempt.url().host_str() {
+            Some(host) if crate::updater::github_host(host) => attempt.follow(),
+            _ => attempt.stop(),
+        }))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("o download respondeu {}", response.status()));
+    }
+    let total = response.content_length();
+    let mut stream = response.bytes_stream();
+    let mut file = tokio::fs::File::create(destination).await.map_err(|e| e.to_string())?;
+    let mut received = 0u64;
+    let mut last_mark = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        received += chunk.len() as u64;
+        if received - last_mark >= 512 * 1024 || Some(received) == total {
+            last_mark = received;
+            let _ = app.emit(RUNTIME_PROGRESS_EVENT, RuntimeProgress { received, total });
+        }
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Descomprime o `.gz` e só aceita a DLL com o SHA-256 fixado no código.
+#[cfg(windows)]
+fn unpack_runtime(packed: &Path, unpacked: &Path) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let input = std::fs::File::open(packed).map_err(|e| e.to_string())?;
+    let mut decoder = flate2::read::GzDecoder::new(std::io::BufReader::new(input));
+    let mut output = std::fs::File::create(unpacked).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = decoder.read(&mut buffer).map_err(|e| format!("arquivo do player corrompido: {e}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        output.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
+    }
+    output.flush().map_err(|e| e.to_string())?;
+    drop(output);
+    let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    if digest != LIBMPV_SHA256.trim() {
+        return Err("O player de vídeo baixado não confere com a versão esperada".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod runtime_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn dll_baixada_com_hash_diferente_e_recusada() {
+        let dir = std::env::temp_dir().join(format!("telinha-libmpv-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let packed = dir.join("x.gz");
+        let unpacked = dir.join("x.dll");
+        let mut encoder = flate2::write::GzEncoder::new(std::fs::File::create(&packed).unwrap(), flate2::Compression::fast());
+        encoder.write_all(b"nao e o libmpv").unwrap();
+        encoder.finish().unwrap();
+        assert!(unpack_runtime(&packed, &unpacked).is_err());
+        std::fs::write(&packed, b"nao e gzip").unwrap();
+        assert!(unpack_runtime(&packed, &unpacked).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hash_fixado_tem_64_hex() {
+        let hash = LIBMPV_SHA256.trim();
+        assert_eq!(hash.len(), 64);
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
     }
 }

@@ -63,11 +63,32 @@ jobs:
         shell: pwsh
         run: ./scripts/check-exe-dlls.ps1
 
+      # O player nativo do Watch Party carrega o libmpv em tempo de execução. O exe portátil
+      # baixa este .gz da própria release na primeira vez e confere o SHA-256 da DLL.
+      - name: Empacotar o libmpv (mpv 0.42.0, LGPL)
+        shell: bash
+        env:
+          LIBMPV_URL: https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip
+          LIBMPV_ZIP_SHA256: 8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce
+        run: |
+          set -euo pipefail
+          mkdir -p libmpv-dist && cd libmpv-dist
+          curl -sSfL -o libmpv.zip "$LIBMPV_URL"
+          echo "${LIBMPV_ZIP_SHA256}  libmpv.zip" | sha256sum -c -
+          unzip -q -o libmpv.zip libmpv-2.dll LICENSE.LGPL
+          echo "$(tr -d '[:space:]' < ../src-tauri/libmpv.sha256)  libmpv-2.dll" | sha256sum -c -
+          gzip -9 -c libmpv-2.dll > libmpv-2.dll.gz
+          mv LICENSE.LGPL libmpv-LICENSE.LGPL.txt
+          ls -la
+
       - name: Publicar na Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: "src-tauri/target/release/Telinha do Botecão.exe"
+          files: |
+            src-tauri/target/release/Telinha do Botecão.exe
+            libmpv-dist/libmpv-2.dll.gz
+            libmpv-dist/libmpv-LICENSE.LGPL.txt
           fail_on_unmatched_files: true
 
 

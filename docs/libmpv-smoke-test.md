@@ -10,6 +10,8 @@ The tested package is the official libmpv 0.42.0 x86_64 Windows LGPL archive.
 2. For `cargo tauri dev`, copy it to `src-tauri/target/debug/libmpv-2.dll`.
 3. Alternatively, set `TELINHA_LIBMPV_PATH` to the absolute path of the DLL before starting the app.
 
+In release builds the portable exe looks for the DLL in this order: `TELINHA_LIBMPV_PATH`, the exe folder, then `%LOCALAPPDATA%\com.botecao.telinha\libmpv\libmpv-2.dll`. When none exists, `native_mpv_ensure_runtime` downloads `libmpv-2.dll.gz` from the Telinha GitHub release (same tag, then `latest`), decompresses it and only accepts it if its SHA-256 matches `src-tauri/libmpv.sha256`. The release workflow downloads the official archive (pinned SHA-256), checks the same DLL hash and publishes `libmpv-2.dll.gz` plus `libmpv-LICENSE.LGPL.txt`. To upgrade libmpv, change the URL/zip hash in `release-desktop.yml` and the DLL hash in `src-tauri/libmpv.sha256` together.
+
 The DLL is deliberately not committed to Git. The archive inspected for this integration imports Windows system DLLs; no additional non-system DLL imports were listed in its PE import table.
 
 ## Tauri commands

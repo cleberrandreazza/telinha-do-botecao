@@ -101,6 +101,8 @@ pub fn run() {
             #[cfg(windows)]
             native_mpv::native_mpv_start,
             #[cfg(windows)]
+            native_mpv::native_mpv_ensure_runtime,
+            #[cfg(windows)]
             native_mpv::native_mpv_stop,
             #[cfg(windows)]
             native_mpv::native_mpv_resize,

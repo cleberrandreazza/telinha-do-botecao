@@ -6253,10 +6253,11 @@ dependencies = [
 
 [[package]]
 name = "telinha-do-botecao"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "base64 0.22.1",
  "cpal",
+ "flate2",
  "futures-util",
  "hmac",
  "image",
@@ -6271,6 +6272,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2 0.10.9",
  "str0m",
  "sysinfo",
  "tauri",

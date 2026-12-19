@@ -87,7 +87,7 @@ fn is_portable_exe_name(name: &str) -> bool {
         && !name.contains("uninstall")
 }
 
-fn github_host(host: &str) -> bool {
+pub(crate) fn github_host(host: &str) -> bool {
     matches!(
         host,
         "github.com"
