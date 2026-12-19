@@ -46,7 +46,7 @@ interface NativeMpvPartyPlayerProps {
 }
 
 export default function NativeMpvPartyPlayer({
-  party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
+  party, src, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onEnd, onNext, canEnd = false, canSteer = true, canStart = true,
   forceMuted = false, topActions,
 }: NativeMpvPartyPlayerProps) {
@@ -249,8 +249,7 @@ export default function NativeMpvPartyPlayer({
       {(starting || (!error && !status?.duration)) && (
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/70 text-white">
           <Icon name="progress_activity" size={28} className="animate-spin" />
-          <p className="text-label">Aguardando o torrent e o libmpv abrirem o vídeo…</p>
-          <p className="text-caption text-white/65">Fonte local · {media.links} {media.links === 1 ? 'par conectado' : 'pares conectados'}</p>
+          <p className="text-label">Abrindo a fonte local e aguardando os metadados do vídeo…</p>
         </div>
       )}
       {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} /></div>}
