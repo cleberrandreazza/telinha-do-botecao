@@ -4,7 +4,7 @@
 //! suaviza RTT e jitter antes da recompensa. Quem não roda o Tauri, está
 //! com CPU alta, sem upload ou já tem 2 filhos não entra na eleição.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -213,6 +213,14 @@ impl PeerTelemetry {
     }
 }
 
+/// Par (filho, pai) cujo relay não entregou vídeo: a árvore não repete esse pai para esse filho.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcludedRelayLink {
+    pub peer_id: String,
+    pub parent_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayHop {
@@ -342,6 +350,8 @@ pub struct AiTopologyEngine {
     exploration: f64,
     /// Esteira QA: desktop com telemetria ruim ainda entra na árvore.
     qa_relay: bool,
+    /// Pares (filho, pai) que já falharam nesta live.
+    excluded_links: HashSet<(String, String)>,
     probe: SystemProbe,
 }
 
@@ -363,8 +373,13 @@ impl AiTopologyEngine {
             local_children: 0,
             exploration: std::f64::consts::SQRT_2,
             qa_relay: false,
+            excluded_links: HashSet::new(),
             probe: SystemProbe::new(),
         }
+    }
+
+    pub fn set_excluded_links(&mut self, links: Vec<ExcludedRelayLink>) {
+        self.excluded_links = links.into_iter().map(|link| (link.peer_id, link.parent_id)).collect();
     }
 
     pub fn update_peer(&mut self, mut telemetry: PeerTelemetry) {
@@ -513,7 +528,8 @@ impl AiTopologyEngine {
                 let parent = hops
                     .iter()
                     .filter(|hop| {
-                        self.peers.get(&hop.peer_id).is_some_and(|arm| can_relay(&arm.telemetry))
+                        !self.excluded_links.contains(&(peer_id.clone(), hop.peer_id.clone()))
+                            && self.peers.get(&hop.peer_id).is_some_and(|arm| can_relay(&arm.telemetry))
                             && hop.hop < max_hops
                             && child_count.get(&hop.peer_id).copied().unwrap_or(0) < MAX_RELAY_CHILDREN
                     })
@@ -521,6 +537,9 @@ impl AiTopologyEngine {
                     .map(|hop| (hop.peer_id.clone(), hop.hop));
                 if let Some((parent_id, parent_hop)) = parent {
                     place(&mut hops, &mut child_count, peer_id, &parent_id, parent_hop.saturating_add(1));
+                } else if self.excluded_links.iter().any(|(child, _)| child == &peer_id) {
+                    // Sem pai permitido (todos já falharam com ele): fica direto no host.
+                    place(&mut hops, &mut child_count, peer_id, &host_id, 1);
                 }
             }
         }
@@ -609,10 +628,12 @@ pub fn compute_routing_plan(
     is_currently_broadcasting: bool,
     active_relayed_streams: u8,
     qa_relay: Option<bool>,
+    excluded_links: Option<Vec<ExcludedRelayLink>>,
 ) -> Result<RoutingPlan, String> {
     let mut engine = state.0.lock().map_err(|err| err.to_string())?;
     engine.set_local_children(local_children);
     engine.qa_relay = qa_relay.unwrap_or(false);
+    engine.set_excluded_links(excluded_links.unwrap_or_default());
     Ok(engine.compute_plan(
         stream_id,
         gaming_mode,
@@ -771,6 +792,45 @@ mod tests {
         assert_eq!(plan.host_desktop_streams, 1);
         assert_eq!(parent_of(&plan, "solo"), Some("host"));
         assert_eq!(plan.hops[0].hop, 1);
+    }
+
+    fn qa_engine(ids: &[&str]) -> AiTopologyEngine {
+        let mut engine = AiTopologyEngine::new();
+        engine.qa_relay = true;
+        engine.local_cpu = 40.0;
+        engine.local_upload_kbps = 8_000.0;
+        for (index, id) in ids.iter().enumerate() {
+            engine.update_peer(peer(id, 40.0 + index as f64, 8.0, 95.0, 100.0, 0, true));
+        }
+        engine
+    }
+
+    fn excluded(peer_id: &str, parent_id: &str) -> ExcludedRelayLink {
+        ExcludedRelayLink { peer_id: peer_id.to_string(), parent_id: parent_id.to_string() }
+    }
+
+    #[test]
+    fn par_excluido_nao_vira_filho_daquele_pai() {
+        let mut engine = qa_engine(&["v1", "v2", "v3"]);
+        let before = engine.compute_plan(1, true, "host", true, 0);
+        let relayed = before.hops.iter().find(|hop| hop.parent_id != "host").expect("filho de relay").clone();
+        engine.set_excluded_links(vec![excluded(&relayed.peer_id, &relayed.parent_id)]);
+        let after = engine.compute_plan(1, true, "host", true, 0);
+        let parent = parent_of(&after, &relayed.peer_id).expect("continua no plano");
+        assert_ne!(parent, relayed.parent_id);
+    }
+
+    #[test]
+    fn filho_sem_pai_permitido_fica_no_host() {
+        let mut engine = qa_engine(&["v1", "v2"]);
+        let before = engine.compute_plan(1, true, "host", true, 0);
+        let primary = before.primary_relay_id.clone().expect("relay");
+        let child = before.hops.iter().find(|hop| hop.peer_id != primary).expect("filho").peer_id.clone();
+        engine.set_excluded_links(vec![excluded(&child, &primary)]);
+        let after = engine.compute_plan(1, true, "host", true, 0);
+        let hop = after.hops.iter().find(|hop| hop.peer_id == child).expect("filho continua no plano");
+        assert_eq!(hop.parent_id, "host");
+        assert_eq!(hop.hop, 1);
     }
 
     #[test]
