@@ -374,17 +374,33 @@ pub fn native_mpv_set_volume(state: State<'_, NativeMpvState>, volume: f64) -> R
 
 
 #[tauri::command]
-pub fn native_mpv_resize(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>) -> Result<(), String> {
+pub fn native_mpv_resize(
+    window: tauri::WebviewWindow,
+    state: State<'_, NativeMpvState>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        let _ = (window, state);
+        let _ = (window, state, x, y, width, height);
         return Ok(());
     }
     #[cfg(windows)]
     {
+        if ![x, y, width, height].iter().all(|value| value.is_finite())
+            || width <= 0.0 || height <= 0.0
+        {
+            return Err("Os limites da superfície libmpv são inválidos".into());
+        }
         let raw = state.instance.lock().map_err(|e| e.to_string())?
             .as_ref().map(|instance| instance.child_hwnd);
         let Some(raw) = raw else { return Ok(()); };
+        let left = x.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+        let top = y.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+        let width = width.round().clamp(1.0, i32::MAX as f64) as i32;
+        let height = height.round().clamp(1.0, i32::MAX as f64) as i32;
         let result = std::sync::Arc::new(Mutex::new(Ok(())));
         let callback_result = std::sync::Arc::clone(&result);
         window.with_webview(move |webview| unsafe {
@@ -392,17 +408,15 @@ pub fn native_mpv_resize(window: tauri::WebviewWindow, state: State<'_, NativeMp
                 let mut parent = HWND::default();
                 webview.controller().ParentWindow(&mut parent)
                     .map_err(|e| format!("Falha ao obter a janela pai do WebView2: {e}"))?;
-                let mut rect = RECT::default();
-                GetClientRect(parent, &mut rect).map_err(|e| format!("GetClientRect falhou: {e}"))?;
                 SetWindowPos(
                     HWND(raw as *mut _),
                     Some(HWND_BOTTOM),
-                    0,
-                    0,
-                    (rect.right - rect.left).max(1),
-                    (rect.bottom - rect.top).max(1),
+                    left,
+                    top,
+                    width,
+                    height,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                ).map_err(|e| format!("Não foi possível redimensionar a superfície libmpv: {e}"))?;
+                ).map_err(|e| format!("Não foi possível posicionar a superfície libmpv: {e}"))?;
                 Ok(())
             })();
             if let Ok(mut slot) = callback_result.lock() { *slot = updated; }
