@@ -33,6 +33,8 @@ const LIVE_WAIT_MS = 120_000;
 const BLACKHOLE = String(process.env.RELAY_BOT_BLACKHOLE || '').trim() === '1';
 /** Prazo, após a convergência, para quem ficou sem relay voltar a receber quadros. */
 const BLACKHOLE_RECOVERY_MS = 60_000;
+/** Maior intervalo aceito sem quadro novo no espectador folha durante a troca. */
+const MAX_FRAME_GAP_MS = 3_000;
 const JOIN_WAIT_MS = 45_000;
 const PAGE_READY_MS = 15_000;
 const CDP_PORTS = { a: 9222, b: 9223, c: 9224 };
@@ -516,6 +518,60 @@ async function videoFramesAdvancing(page, windowMs = 4000) {
   return (await count()) > before;
 }
 
+/** Maior intervalo (ms) sem quadro novo em cada página, amostrado a cada 1 s por `durationMs`. */
+async function longestFrameGaps(pages, durationMs) {
+  const frames = (page) => page.evaluate(() => {
+    let total = 0;
+    for (const video of document.querySelectorAll('video')) {
+      total += video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
+    }
+    return total;
+  }).catch(() => 0);
+  const state = {};
+  const started = Date.now();
+  for (const id of Object.keys(pages)) state[id] = { last: -1, since: started, gap: 0 };
+  while (Date.now() - started < durationMs) {
+    for (const [id, page] of Object.entries(pages)) {
+      const now = Date.now();
+      const count = await frames(page);
+      const entry = state[id];
+      if (count > entry.last) {
+        entry.last = count;
+        entry.since = now;
+      } else {
+        entry.gap = Math.max(entry.gap, now - entry.since);
+      }
+    }
+    await sleep(1000);
+  }
+  return Object.fromEntries(Object.entries(state).map(([id, entry]) => [id, entry.gap]));
+}
+
+/**
+ * Sem bloqueio, o host tem de cortar o direto porque o "relay pronto" chegou
+ * (não por estourar o prazo). Com bloqueio, o par que falhou não é tentado de novo.
+ */
+async function validateRelayHandshake() {
+  const read = (name) => readFile(join(reportsDir, name), 'utf8').catch(() => '');
+  if (!BLACKHOLE) {
+    if (!(await read('rust-host.log')).includes('motivo=relay-tree-ready')) {
+      noteFailure('host não concluiu a troca para o relay (sem motivo=relay-tree-ready no rust-host.log).');
+    }
+    if (!(await read('console-host.log')).includes('pronto: avisando o host')) {
+      noteFailure('o "relay pronto" do espectador não chegou a quem transmite.');
+    }
+    if (/reoffer para \S+ tentativa/.test(await read('rust-host.log'))) {
+      noteFailure('host reofertou o direto durante a troca para o relay.');
+    }
+    return;
+  }
+  for (const log of ['console-p2.log', 'console-p3.log']) {
+    const failures = (await read(log)).match(/relay de \S+ via \S+ não entregou vídeo/g) ?? [];
+    const repeated = failures.filter((line, index) => failures.indexOf(line) !== index);
+    if (repeated.length > 0) noteFailure(`${log}: par que falhou foi tentado de novo (${repeated[0]}).`);
+  }
+}
+
 async function hasAiRelayIndicator(page) {
   // O selo usa `uppercase`: o innerText devolve "VIA NÓ RELAY IA". textContent não
   // aplica o text-transform.
@@ -774,7 +830,13 @@ async function runIsolated() {
   }
 
   console.log(`[relay-bot] aguardando ${CONVERGE_MS / 1000}s para a árvore P2P convergir…`);
-  await sleep(CONVERGE_MS);
+  // Troca sem corte: o espectador folha (p2) não pode ficar sem quadros
+  // enquanto testa o relay. p3 é nó relay e mantém a troca atual (só medido).
+  const gaps = await longestFrameGaps({ p2: p2Page, p3: p3Page }, CONVERGE_MS);
+  console.log(`[relay-bot] maior intervalo sem quadros: p2=${(gaps.p2 / 1000).toFixed(1)}s p3=${(gaps.p3 / 1000).toFixed(1)}s`);
+  if (gaps.p2 > MAX_FRAME_GAP_MS) {
+    noteFailure(`troca sem corte: p2 ficou ${(gaps.p2 / 1000).toFixed(1)}s sem quadros.`);
+  }
 
   if (BLACKHOLE) {
     // Plano B: com o elo relay → filho bloqueado, quem ficou sem quadros tem de
@@ -816,6 +878,7 @@ async function runIsolated() {
   ]);
   // Com o relay bloqueado o host termina com envios diretos, não com um só.
   if (!BLACKHOLE) await validateHostSenderArtifact();
+  await validateRelayHandshake();
 
   return { sessions, closeLoggers };
 }

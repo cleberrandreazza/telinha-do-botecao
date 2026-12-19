@@ -3369,6 +3369,14 @@ fn remove_viewer_for_peer(
     }
 }
 
+/// Espectador com troca de rota pendente fechou o direto: a migração para o relay terminou.
+fn relay_switch_completed_by_viewer(
+    pending: &mut HashMap<String, PendingRelayDisconnect>,
+    peer: &str,
+) -> bool {
+    pending.remove(peer).is_some()
+}
+
 fn purge_failed_viewers(
     state: &mut RtcLoop,
     viewers: &mut Vec<Viewer>,
@@ -3387,6 +3395,15 @@ fn purge_failed_viewers(
             .unwrap_or_else(|| "desconectou".to_string());
         let peer = viewer.key.clone();
         state.close(viewer, now, &why);
+        // O espectador só larga o direto depois que o relay entrega quadros
+        // (troca sem corte): com a troca pendente, fechar o direto conclui a
+        // migração. Reofertar aqui abriria um direto concorrente com o relay.
+        if let Some(peer) = peer.as_deref() {
+            if relay_switch_completed_by_viewer(&mut state.pending_relay_disconnects, peer) {
+                eprintln!("[encode-poc] troca de rota peer={peer} motivo=relay-tree-ready origem=espectador");
+                continue;
+            }
+        }
         let Some(peer) = peer.filter(|_| recoverable_disconnect(&why)) else {
             continue;
         };
@@ -4965,6 +4982,18 @@ mod tests {
             }
             other => panic!("tamanho novo não reabre: {other:?}"),
         }
+    }
+
+    #[test]
+    fn espectador_que_fecha_o_direto_com_troca_pendente_conclui_a_migracao() {
+        let mut pending = HashMap::new();
+        pending.insert(
+            "p7".to_string(),
+            PendingRelayDisconnect { relay_parent: "p9".to_string(), since: Instant::now() },
+        );
+        assert!(relay_switch_completed_by_viewer(&mut pending, "p7"));
+        assert!(pending.is_empty());
+        assert!(!relay_switch_completed_by_viewer(&mut pending, "p7"));
     }
 
     #[test]
