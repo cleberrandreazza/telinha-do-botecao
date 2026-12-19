@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { expectedPosition } from '../lib/party/partyClock';
+import { STREAM_VIEWER_GAIN_MAX, clampStreamGain } from '../lib/streamVolumeGraph';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { partyEveryoneReady, partyReadyAgrees, partyReadyWaitLabel } from '../lib/party/partyReady';
@@ -11,6 +12,19 @@ import { PlayerErrorState } from './ui/PlayerErrorState';
 import PartyPlaybackEnded from './PartyPlaybackEnded';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
+
+const VOLUME_KEY = 'botecao-party-volume';
+
+function loadNativeVolume(): number {
+  try {
+    const raw = Number(localStorage.getItem(VOLUME_KEY));
+    return localStorage.getItem(VOLUME_KEY) !== null ? clampStreamGain(raw) : 1;
+  } catch { return 1; }
+}
+
+function saveNativeVolume(value: number): void {
+  try { localStorage.setItem(VOLUME_KEY, String(clampStreamGain(value))); } catch { /* armazenamento indisponível */ }
+}
 
 let mpvLifecycleQueue: Promise<unknown> = Promise.resolve();
 
@@ -60,7 +74,7 @@ export default function NativeMpvPartyPlayer({
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
-  const [volume, setVolume] = useState(100);
+  const [volume, setVolume] = useState(loadNativeVolume);
   const [muted, setMuted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [seeking, setSeeking] = useState<number | null>(null);
@@ -244,7 +258,7 @@ export default function NativeMpvPartyPlayer({
 
   useEffect(() => {
     if (starting || error) return;
-    void invoke('native_mpv_set_volume', { volume: muted || forceMuted ? 0 : volume }).catch(setError);
+    void invoke('native_mpv_set_volume', { volume: muted || forceMuted ? 0 : volume * 100 }).catch(setError);
   }, [volume, muted, forceMuted, starting, error]);
 
   const togglePlay = () => {
@@ -329,11 +343,11 @@ export default function NativeMpvPartyPlayer({
             }}
             volume={{
               muted: muted || forceMuted,
-              value: volume / 100,
-              gainMax: 1,
+              value: volume,
+              gainMax: STREAM_VIEWER_GAIN_MAX,
               label: 'Volume local',
               onToggleMute: () => { if (!forceMuted) setMuted((value) => !value); },
-              onChange: (value) => { setVolume(Math.round(value * 100)); setMuted(false); },
+              onChange: (value) => { const next = clampStreamGain(value); setVolume(next); saveNativeVolume(next); setMuted(false); },
             }}
             fullscreen={{
               active: fullscreen,
@@ -361,8 +375,8 @@ export default function NativeMpvPartyPlayer({
                     </div>
                   )}
                 </div>
-                <PlayerButton icon="headset" label="Próxima faixa de áudio" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'audio' }).catch(setError)} />
-                <PlayerButton icon="closed_caption" label="Alternar legenda" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'sub' }).catch(setError)} />
+                <PlayerButton icon="headset" label="Próxima faixa de áudio" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'aid' }).catch(setError)} />
+                <PlayerButton icon="closed_caption" label="Alternar legenda" variant="ghost" onClick={() => void invoke('native_mpv_cycle_track', { track: 'sid' }).catch(setError)} />
                 {onOpenEpisodes && <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />}
                 {onOpenSources && <PlayerButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />}
                 {onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
