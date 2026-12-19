@@ -55,7 +55,7 @@ export function createPartyVideo(mount: HTMLElement): PartyVideoPlayer {
     userActions: { click: false, doubleClick: false, hotkeys: false },
     html5: {
       vhs: { overrideNative: true },
-      nativeTextTracks: false,
+      nativeTextTracks: true,
       nativeAudioTracks: true,
     },
   }) as PartyVideoPlayer;
