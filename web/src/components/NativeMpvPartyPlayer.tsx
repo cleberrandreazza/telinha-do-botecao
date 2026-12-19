@@ -24,6 +24,7 @@ interface NativeMpvStatus {
   time_pos: number | null;
   duration: number | null;
   eof_reached: boolean;
+  buffering: boolean;
 }
 
 interface NativeMpvPartyPlayerProps {
@@ -180,7 +181,7 @@ export default function NativeMpvPartyPlayer({
         if (actual.paused !== shouldPause) {
           await invoke('native_mpv_set_pause', { paused: shouldPause });
         }
-        if (!shouldPause && actual.time_pos !== null) {
+        if (!shouldPause && !actual.buffering && actual.time_pos !== null) {
           const expected = expectedPosition(state, serverNow(), actual.duration ?? Number.POSITIVE_INFINITY);
           const drift = actual.time_pos - expected;
           const now = Date.now();
@@ -253,7 +254,7 @@ export default function NativeMpvPartyPlayer({
       {(starting || (!error && !status?.duration)) && (
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/70 text-white">
           <Icon name="progress_activity" size={28} className="animate-spin" />
-          <p className="text-label">Abrindo a fonte local e aguardando os metadados do vídeo…</p>
+          <p className="text-label">{status?.buffering ? 'Aguardando dados do torrent…' : 'Abrindo a fonte local e aguardando os metadados do vídeo…'}</p>
         </div>
       )}
       {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} actionLabel="Usar player do navegador" onAction={onFallback} secondaryActionLabel="Sair da sessão" onSecondaryAction={onLeave} /></div>}
