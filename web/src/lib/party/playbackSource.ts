@@ -98,13 +98,18 @@ export interface BufferedMedia {
 /** Só libera o play quando já há um trecho contínuo à frente, para não começar em solavancos. */
 export function mediaBuffered(video: BufferedMedia, cushion = 2): boolean {
   if (video.readyState < 2 || !Number.isFinite(video.duration) || video.duration <= 0) return false;
-  if (video.readyState >= 4) return true;
+  // readyState 4 pode continuar refletindo o trecho anterior logo após um seek.
+  // Só confiamos nele se o buffer atual cobrir a posição pedida. Alguns WebViews
+  // não expõem ranges para certos contêineres; nesse caso preservamos o fallback.
+  if (video.buffered.length === 0) return video.readyState >= 4;
   let ahead = 0;
   for (let index = 0; index < video.buffered.length; index += 1) {
     const start = video.buffered.start(index);
     const end = video.buffered.end(index);
     if (start - 0.05 <= video.currentTime && end >= video.currentTime) ahead = Math.max(ahead, end - video.currentTime);
   }
+  if (ahead <= 0) return false;
+  if (video.readyState >= 4) return true;
   const tail = Math.max(0, video.duration - video.currentTime);
   return ahead >= Math.min(cushion, Math.max(tail, 0.2));
 }
