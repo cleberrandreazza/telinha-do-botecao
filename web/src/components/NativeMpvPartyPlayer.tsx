@@ -7,6 +7,7 @@ import { partyEveryoneReady, partyReadyAgrees, partyReadyWaitLabel } from '../li
 import { SessionPlayerHeader } from './PartySessionExit';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
+import PartyPlaybackEnded from './PartyPlaybackEnded';
 import Icon from './ui/Icon';
 
 let mpvLifecycleQueue: Promise<unknown> = Promise.resolve();
@@ -35,6 +36,7 @@ interface NativeMpvPartyPlayerProps {
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   onEnd: () => void;
+  onNext?: () => void;
   canEnd?: boolean;
   canSteer?: boolean;
   canStart?: boolean;
@@ -45,7 +47,7 @@ interface NativeMpvPartyPlayerProps {
 
 export default function NativeMpvPartyPlayer({
   party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
-  onLeave, onEnd, canEnd = false, canSteer = true, canStart = true,
+  onLeave, onEnd, onNext, canEnd = false, canSteer = true, canStart = true,
   forceMuted = false, topActions,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
@@ -206,6 +208,13 @@ export default function NativeMpvPartyPlayer({
 
   const togglePlay = () => {
     if (!status || (party.playing ? !canSteer : (!canStart || waitingForPeers))) return;
+    if (party.ended || status.eof_reached) {
+      endedRef.current = false;
+      void invoke('native_mpv_seek', { seconds: 0 }).catch(setError);
+      void invoke('native_mpv_set_pause', { paused: false }).catch(setError);
+      onControl(true, 0);
+      return;
+    }
     const next = !party.playing;
     const position = status.time_pos ?? party.position;
     void invoke('native_mpv_set_pause', { paused: !next }).catch(setError);
@@ -245,11 +254,14 @@ export default function NativeMpvPartyPlayer({
         </div>
       )}
       {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} /></div>}
-      {!error && !starting && !party.playing && (
+      {!error && !starting && !party.playing && !party.ended && (
         <div className="pointer-events-none absolute inset-x-0 bottom-20 z-10 bg-gradient-to-t from-black/80 to-transparent px-6 pb-6 pt-16">
           <p className="text-title font-bold text-white">{party.source.title}</p>
           <p className="mt-1 text-label text-white/65">Reprodução nativa · libmpv</p>
         </div>
+      )}
+      {!error && !starting && party.ended && (
+        <PartyPlaybackEnded canReplay={canStart && !waitingForPeers} canNext={Boolean(onNext)} onReplay={togglePlay} onNext={onNext} />
       )}
       {!error && !starting && (
         <div className="player-chrome player-scrim absolute inset-x-0 bottom-0 z-30">
