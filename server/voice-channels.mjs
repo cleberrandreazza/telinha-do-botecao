@@ -273,6 +273,22 @@ export function ensurePartyChannel(room, peer, partyId, title, move = true) {
   return channel;
 }
 
+/** O canal da watch party ganha o título do que está tocando. Devolve o canal só se mudou. */
+export function retitlePartyChannel(room, partyId, title) {
+  if (!partyId) return null;
+  ensureVoiceRoom(room);
+  const channel = findChannelByKind(room, 'party', partyId);
+  const clean = sanitizeChannelName(title);
+  if (!channel || !clean || channel.name === clean) return null;
+  channel.name = clean;
+  if (room.voiceHolds) {
+    for (const hold of room.voiceHolds.values()) {
+      if (hold.channel?.id === channel.id) hold.channel.name = clean;
+    }
+  }
+  return channel;
+}
+
 /** O evento acabou. O canal do evento sai da sala e quem estava nele fica sem canal. */
 export function releasePartyChannel(room, partyId) {
   if (!partyId) return null;

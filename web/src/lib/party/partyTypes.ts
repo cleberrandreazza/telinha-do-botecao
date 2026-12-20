@@ -38,9 +38,18 @@ export type PartySource =
     };
 
 /** Item futuro da fila. Arquivos locais P2P ainda não entram na fila nesta fase. */
+/** Arte do título que entrou na fila. Vira a arte da sessão quando o item tocar. */
+export interface PartyQueueArt {
+  poster?: string;
+  background?: string;
+  logo?: string;
+  overview?: string;
+}
+
 export interface PartyQueueItem {
   id: string;
   source: Exclude<PartySource, { kind: 'file' | 'url' }>;
+  art?: PartyQueueArt;
   addedById: string;
   addedByName: string;
   addedAt: number;

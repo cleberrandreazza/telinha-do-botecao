@@ -11,7 +11,8 @@ import {
 } from '../lib/party/playbackSourceCache';
 import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
 import { type DiscoveredPlaybackSource, type PlaybackSourceDiscovery } from '../lib/party/sourceDiscovery';
-import { stagePartyCatalog } from '../lib/party/partyCatalog';
+import { stagePartyCatalog, type PartyCatalogContext } from '../lib/party/partyCatalog';
+import type { PartyQueueArt } from '../lib/party/partyTypes';
 import { episodeCode, episodeHeading, episodeRuntime, isSeriesType, seasonNumbers, type SeriesEpisode, type TitleShape } from '../lib/party/titleShape';
 import SeriesEpisodes from './SeriesEpisodes';
 import PartySourceList, { SourceCardSkeleton } from './PartySourceList';
@@ -30,7 +31,8 @@ interface PartyMovieDetailProps {
   onClose?: () => void;
   onWatch: (source: PluginSource, title: string, art?: { poster?: string; background?: string; logo?: string; overview?: string }) => void;
   queueMode?: boolean;
-  onQueue?: (source: PluginSource, title: string, position: 'next' | 'end') => void;
+  /** `art` e `catalog` acompanham o item: a sessão troca para eles quando ele tocar. */
+  onQueue?: (source: PluginSource, title: string, position: 'next' | 'end', extra: { art: PartyQueueArt; catalog: PartyCatalogContext }) => void;
 }
 
 /** Filme devolve o próprio item. Série só toca o episódio escolhido. */
@@ -216,13 +218,21 @@ export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item,
         setOpening(false);
       }
     }
-    stagePartyCatalog({ plugin, item, shape, episodeId: episode?.id ?? null });
-    onWatch(source, watchTitle, {
+    stagePartyCatalog(catalogContext());
+    onWatch(source, watchTitle, watchArt());
+  }
+
+  function watchArt(): PartyQueueArt {
+    return {
       poster: episode?.thumbnail || shape?.poster || item.poster,
       background: shape?.background || item.background,
       logo: shape?.logo || item.logo,
       overview: episode?.overview || item.description,
-    });
+    };
+  }
+
+  function catalogContext(): PartyCatalogContext {
+    return { plugin, item, shape, episodeId: episode?.id ?? null };
   }
 
   function refreshSources() {
@@ -273,11 +283,12 @@ export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item,
       refreshSources();
       return;
     }
+    const extra = { art: watchArt(), catalog: catalogContext() };
     if (!playbackKey) {
-      onQueue?.(chosen, watchTitle, position);
+      onQueue?.(chosen, watchTitle, position, extra);
       return;
     }
-    void playbackSourceWithSubtitles(playbackKey, chosen).then((source) => onQueue?.(source, watchTitle, position));
+    void playbackSourceWithSubtitles(playbackKey, chosen).then((source) => onQueue?.(source, watchTitle, position, extra));
   }
 
   const actions = queueMode ? (

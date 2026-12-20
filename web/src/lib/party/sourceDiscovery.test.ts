@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { PartyPlugin } from './plugins.ts';
-import { discoverPlaybackSources } from './sourceDiscovery.ts';
+import { discoverPlaybackSources, fetchHashedSubtitles } from './sourceDiscovery.ts';
 import type { StremioInstalled } from './stremio/types.ts';
 
 function addon(id: string, name: string, resources: StremioInstalled['manifest']['resources']): StremioInstalled {
@@ -251,4 +251,41 @@ test('fontes alem da 12a tambem recebem legendas, com uma consulta geral por add
   assert.equal(result.sources.length, 20);
   for (const entry of result.sources) assert.equal(entry.source.subtitles?.length, 1);
   assert.equal(genericCalls, 1);
+});
+
+test('legendas pelo hash do arquivo: consulta com videoHash e videoSize e traz pt-BR', async () => {
+  const subtitlesAddon = addon('opensubtitles', 'OpenSubtitles', [{ name: 'subtitles', types: ['movie'], idPrefixes: ['tt'] }]);
+  const asked: string[] = [];
+  const found = await fetchHashedSubtitles(
+    { type: 'movie', id: 'tt38973703' },
+    { videoHash: 'a79f39a3de8b517d', videoSize: 2461857175 },
+    [subtitlesAddon],
+    async (url) => {
+      asked.push(url);
+      return {
+        ok: true,
+        json: async () => (url.includes('videoHash=a79f39a3de8b517d') && url.includes('videoSize=2461857175')
+          ? { subtitles: [{ url: 'https://subs.test/pob', lang: 'pob' }, { url: 'https://subs.test/en', lang: 'eng' }] }
+          : { subtitles: [] }),
+      };
+    },
+  );
+  assert.equal(asked.length, 1);
+  assert.deepEqual(found.map((item) => item.lang), ['pob', 'eng']);
+  assert.equal(found[0]?.label, 'Português (Brasil)');
+});
+
+test('legendas pelo hash ignoram addon que falha e id que o addon nao aceita', async () => {
+  const subtitlesAddon = addon('opensubtitles', 'OpenSubtitles', [{ name: 'subtitles', types: ['movie'], idPrefixes: ['tt'] }]);
+  const broken = addon('quebrado', 'Quebrado', [{ name: 'subtitles', types: ['movie'] }]);
+  const found = await fetchHashedSubtitles(
+    { type: 'movie', id: 'tmdb:1469471', lookupIds: ['tmdb:1469471', 'tt38973703'] },
+    { videoHash: 'a79f39a3de8b517d', videoSize: 2461857175 },
+    [broken, subtitlesAddon],
+    async (url) => {
+      if (url.includes('quebrado')) throw new Error('rede');
+      return { ok: true, json: async () => ({ subtitles: url.includes('tt38973703') ? [{ url: 'https://subs.test/pob', lang: 'pob' }] : [] }) };
+    },
+  );
+  assert.deepEqual(found.map((item) => item.url), ['https://subs.test/pob']);
 });

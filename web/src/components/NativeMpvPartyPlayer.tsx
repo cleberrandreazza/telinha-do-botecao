@@ -15,6 +15,7 @@ import { PlayerButton } from './StreamControls';
 import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
 import { nativeAudioMenu, nativeSubtitleMenu, sameNativeStatus, sameNativeTracks, type NativeMpvTrack } from '../lib/party/nativeMpvTracks';
+import { subtitleFailureNotice } from '../lib/party/subtitleLabels';
 
 const VOLUME_KEY = 'botecao-party-volume';
 
@@ -87,6 +88,8 @@ export default function NativeMpvPartyPlayer({
   const [tracks, setTracks] = useState<NativeMpvTrack[]>([]);
   const [audioOpen, setAudioOpen] = useState(false);
   const [subtitlesOpen, setSubtitlesOpen] = useState(false);
+  /** Legenda que não carregou: aviso curto, o vídeo continua. */
+  const [subtitleNotice, setSubtitleNotice] = useState<string | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
@@ -323,6 +326,12 @@ export default function NativeMpvPartyPlayer({
     return () => window.clearTimeout(timer);
   }, [starting, error, src]);
 
+  useEffect(() => {
+    if (!subtitleNotice) return;
+    const timer = window.setTimeout(() => setSubtitleNotice(null), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [subtitleNotice]);
+
   const audioMenu = nativeAudioMenu(tracks);
   const subtitleMenu = nativeSubtitleMenu(tracks, media.subtitles ?? []);
 
@@ -336,18 +345,24 @@ export default function NativeMpvPartyPlayer({
   const chooseSubtitle = (index: number) => {
     setSubtitlesOpen(false);
     const option = index >= 0 ? subtitleMenu.options[index] : undefined;
+    setSubtitleNotice(null);
+    // Legenda que falha não derruba o player: só avisa e deixa escolher outra.
     if (!option) {
-      void invoke('native_mpv_select_track', { track: 'sid', id: null }).then(refreshTracks).catch(setError);
+      void invoke('native_mpv_select_track', { track: 'sid', id: null }).then(refreshTracks).catch(() => undefined);
       return;
     }
+    const failed = () => {
+      setSubtitleNotice(subtitleFailureNotice(option));
+      refreshTracks();
+    };
     if (option.sid !== null) {
-      void invoke('native_mpv_select_track', { track: 'sid', id: option.sid }).then(refreshTracks).catch(setError);
+      void invoke('native_mpv_select_track', { track: 'sid', id: option.sid }).then(refreshTracks).catch(failed);
       return;
     }
     // Legenda de addon ainda não carregada: o mpv baixa e já seleciona.
     void invoke('native_mpv_add_subtitle', { url: option.url, title: option.label, lang: option.lang })
       .then(refreshTracks)
-      .catch(() => undefined);
+      .catch(failed);
   };
 
   const togglePlay = () => {
@@ -420,6 +435,11 @@ export default function NativeMpvPartyPlayer({
           <div role="dialog" aria-label="Áudio" onClick={(event) => event.stopPropagation()} className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal">
             <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={chooseAudio} onClose={() => setAudioOpen(false)} />
           </div>
+        </div>
+      )}
+      {subtitleNotice && !error && !starting && (
+        <div role="status" className="absolute left-1/2 top-28 z-30 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal">
+          {subtitleNotice}
         </div>
       )}
       {subtitlesOpen && !error && !starting && (

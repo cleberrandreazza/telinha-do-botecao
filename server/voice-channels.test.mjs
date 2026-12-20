@@ -9,6 +9,7 @@ import {
   deleteChannelIfEmpty,
   emptyVoiceChannelNamed,
   ensurePartyChannel,
+  retitlePartyChannel,
   partyAudienceChannel,
   peerVoiceRoom,
   expireVoiceHolds,
@@ -264,4 +265,21 @@ test('quem já está num canal não precisa de canal novo para a sessão só do 
   const party = { partyId: 'pt1', audience: 'channel', channelId: voice.id };
   assert.equal(partyAudienceChannel(room, party)?.id, voice.id);
   assert.equal(partyAudienceChannel(room, { partyId: 'pt1', audience: 'room', channelId: voice.id }), null);
+});
+
+test('canal da watch party acompanha o título do item que entrou da fila', () => {
+  const ana = { id: 'a', voiceChannelId: null };
+  const room = roomWith(ana);
+  const channel = ensurePartyChannel(room, ana, 'pt1', 'Filme A');
+  room.voiceHolds = new Map([[
+    'client-ana',
+    { channel: { id: channel.id, name: channel.name, kind: 'party', partyId: 'pt1' }, until: 10_000 },
+  ]]);
+  assert.equal(retitlePartyChannel(room, 'pt1', '  Filme B  ')?.name, 'Filme B');
+  assert.equal(channel.name, 'Filme B');
+  assert.equal(room.voiceHolds.get('client-ana').channel.name, 'Filme B');
+  // Mesmo nome, título vazio ou sessão sem canal: nada muda.
+  assert.equal(retitlePartyChannel(room, 'pt1', 'Filme B'), null);
+  assert.equal(retitlePartyChannel(room, 'pt1', '   '), null);
+  assert.equal(retitlePartyChannel(room, 'outra', 'X'), null);
 });

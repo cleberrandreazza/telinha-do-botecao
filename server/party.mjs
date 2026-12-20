@@ -179,6 +179,35 @@ export function sanitizePartyOverview(raw) {
   return cleanText(raw, 400);
 }
 
+/**
+ * Arte do item da fila (capa, fundo, logo, sinopse). Só URL http(s): JPEG
+ * embutido em até 50 itens deixaria o estado da sala pesado demais.
+ */
+export function sanitizePartyQueueArt(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const art = {};
+  for (const key of ['poster', 'background', 'logo']) {
+    const url = typeof raw[key] === 'string' && !raw[key].trim().startsWith('data:') ? httpUrl(raw[key]) : null;
+    if (url) art[key] = url;
+  }
+  const overview = sanitizePartyOverview(raw.overview);
+  if (overview) art.overview = overview;
+  return Object.keys(art).length ? art : null;
+}
+
+const PARTY_ART_KEYS = ['poster', 'background', 'logo', 'overview'];
+
+/** A sessão passa a mostrar a arte do item que entrou. O que o item não tem sai. */
+function withQueueItemArt(party, item) {
+  const next = { ...party };
+  for (const key of PARTY_ART_KEYS) {
+    const value = item?.art?.[key];
+    if (typeof value === 'string' && value) next[key] = value;
+    else delete next[key];
+  }
+  return next;
+}
+
 export function sanitizePartyPoster(raw) {
   if (typeof raw !== 'string') return '';
   const value = raw.trim();
@@ -621,6 +650,34 @@ function visibleKicks(kicks, now) {
   return visible;
 }
 
+/** O pedido fala da fonte que está tocando? Torrent + arquivo, ou o mesmo link. */
+function sameStreamSource(source, msg) {
+  if (source?.kind !== 'stream' || !msg || typeof msg !== 'object') return false;
+  const hash = typeof msg.infoHash === 'string' ? msg.infoHash.toLowerCase() : '';
+  if (source.infoHash) {
+    const fileIdx = msg.fileIdx == null ? 0 : Number(msg.fileIdx);
+    return hash === source.infoHash && fileIdx === source.fileIdx;
+  }
+  return !hash && Boolean(source.url) && httpUrl(msg.url) === source.url;
+}
+
+/**
+ * Legendas achadas depois que o vídeo abriu (hash do arquivo). Entram na fonte
+ * atual sem mudar o seq: ninguém reinicia o vídeo. `null` quando nada muda.
+ */
+export function addPartySourceSubtitles(party, msg, peerId) {
+  if (!party || !canEditPartyQueue(party, peerId) || !party.participants.includes(peerId)) return null;
+  if (!sameStreamSource(party.source, msg)) return null;
+  const current = Array.isArray(party.source.subtitles) ? party.source.subtitles : [];
+  const merged = [...current];
+  for (const item of sanitizeSubtitles(msg.subtitles)) {
+    if (merged.length >= MAX_SUBTITLES) break;
+    if (!merged.some((entry) => entry.url === item.url)) merged.push(item);
+  }
+  if (merged.length === current.length) return null;
+  return { ...party, source: { ...party.source, subtitles: merged } };
+}
+
 export const PARTY_QUEUE_LIMIT = 50;
 
 export function addPartyQueueItem(party, item, position = 'end') {
@@ -679,7 +736,7 @@ export function advancePartyQueue(party, msg, { byId, byName, now }) {
   const queue = Array.isArray(party.queue) ? party.queue : [];
   const [next, ...remaining] = queue;
   return {
-    ...party,
+    ...(next ? withQueueItemArt(party, next) : party),
     seq: party.seq + 1,
     source: next ? next.source : party.source,
     playing: Boolean(next),
@@ -728,7 +785,7 @@ export function playPartyQueueItem(party, msg, { byId, byName, now }) {
   if (index < 0) return null;
   const [item] = queue.splice(index, 1);
   return {
-    ...party,
+    ...withQueueItemArt(party, item),
     seq: party.seq + 1,
     source: item.source,
     playing: true,

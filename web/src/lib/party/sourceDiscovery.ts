@@ -240,3 +240,42 @@ function subtitleQueryRank(id: string): number {
   if (/^tt\d+$/.test(id)) return 1;
   return 2;
 }
+
+/**
+ * Legendas pelo hash do arquivo que está tocando (como o Nuvio). Sem o hash o
+ * OpenSubtitles pode não achar nada para o IMDb; com ele, acha as legendas
+ * enviadas para aquele arquivo. Addon que falha fica de fora, sem erro.
+ */
+export async function fetchHashedSubtitles(
+  title: { type: string; id: string; lookupIds?: string[] },
+  hash: { videoHash: string; videoSize: number },
+  installed: InstalledPlugin[] = loadInstalledPlugins(),
+  fetchFn?: FetchLike,
+  filename?: string,
+): Promise<NonNullable<PluginSource['subtitles']>> {
+  const subtitleAddons = installed.filter((entry): entry is Extract<InstalledPlugin, { kind: 'stremio' }> =>
+    entry.kind === 'stremio' && entry.manifest.resources.some((resource) => resource.name === 'subtitles'),
+  );
+  const ids = [...new Set([title.id, ...(title.lookupIds ?? [])].filter(Boolean))]
+    .sort((a, b) => subtitleQueryRank(a) - subtitleQueryRank(b));
+  const found = await Promise.all(subtitleAddons.map(async (addon) => {
+    for (const id of ids) {
+      try {
+        const list = await fetchStremioSubtitles(addon, title.type, id, fetchFn, {
+          videoHash: hash.videoHash,
+          videoSize: hash.videoSize,
+          ...(filename ? { filename } : {}),
+        });
+        if (list.length) return list;
+      } catch {
+        // Id não aceito ou addon fora do ar: tenta o próximo id.
+      }
+    }
+    return [];
+  }));
+  const merged: NonNullable<PluginSource['subtitles']> = [];
+  for (const subtitle of found.flat()) {
+    if (!merged.some((entry) => entry.url === subtitle.url)) merged.push(subtitle);
+  }
+  return presentSubtitles(merged);
+}

@@ -173,3 +173,11 @@ export function groupPresentedSubtitles<T extends SubtitleTrack>(items: Array<T 
   });
   return groups;
 }
+
+/** Aviso curto quando a legenda escolhida não carregou. O vídeo continua. */
+export function subtitleFailureNotice(track: { label?: string; lang?: string } | undefined): string {
+  const name = track?.label?.trim() || (track?.lang ? subtitleLanguageName(track.lang) : '');
+  return name
+    ? `Não consegui carregar a legenda ${name}. Escolha outra da lista.`
+    : 'Não consegui carregar essa legenda. Escolha outra da lista.';
+}

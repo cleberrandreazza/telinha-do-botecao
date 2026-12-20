@@ -45,6 +45,7 @@ import {
   partyAudienceChannel,
   peerVoiceRoom,
   releasePartyChannel,
+  retitlePartyChannel,
   liveChatChannelId,
   rememberWatch,
   resolveChatChannel,
@@ -82,6 +83,7 @@ import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments
 import {
   PARTY_MIN_CONTROL_GAP_MS,
   addPartyQueueItem,
+  addPartySourceSubtitles,
   advancePartyQueue,
   finishPartyPlayback,
   applyControl,
@@ -114,6 +116,7 @@ import {
   sanitizePartyName,
   sanitizePartyOverview,
   sanitizePartyPoster,
+  sanitizePartyQueueArt,
   sanitizePartySource,
   setPartyReady,
   withParticipant,
@@ -303,6 +306,12 @@ function broadcast(room, msg, excludeId = null) {
       send(peer.ws, msg);
     }
   }
+}
+
+/** Sem nome próprio, o canal da sessão leva o título do item que entrou da fila. */
+function retitlePartyAfterQueue(room, party) {
+  if (party.name) return;
+  if (retitlePartyChannel(room, party.partyId, party.source?.title)) broadcastVoice(room);
 }
 
 function broadcastVoice(room) {
@@ -1405,9 +1414,11 @@ wss.on('connection', (ws) => {
           send(ws, { type: 'error', message: 'Essa fonte não pode entrar na fila.', code: 'party-queue' });
           return;
         }
+        const art = sanitizePartyQueueArt(msg.art);
         const item = {
           id: `q${nextPartyQueueItemId++}`,
           source,
+          ...(art ? { art } : {}),
           addedById: peer.id,
           addedByName: peer.nickname || 'Anônimo',
           addedAt: now,
@@ -1440,6 +1451,21 @@ wss.on('connection', (ws) => {
         if (msg.type === 'party-queue-remove') next = removePartyQueueItem(party, msg.itemId);
         if (msg.type === 'party-queue-move') next = movePartyQueueItem(party, msg.itemId, Number(msg.toIndex));
         if (msg.type === 'party-queue-clear') next = clearPartyQueue(party);
+        if (!next) return;
+        peer.lastPartyAt = now;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-source-subtitles': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party) return;
+        const now = Date.now();
+        if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
+        const next = addPartySourceSubtitles(party, msg, peer.id);
         if (!next) return;
         peer.lastPartyAt = now;
         room.parties.set(party.partyId, next);
@@ -1484,6 +1510,7 @@ wss.on('connection', (ws) => {
         peer.lastPartyAt = now;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
+        retitlePartyAfterQueue(room, next);
         break;
       }
 
@@ -1510,6 +1537,7 @@ wss.on('connection', (ws) => {
         if (msg.type === 'party-queue-next') peer.lastPartyAt = now;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
+        if (next.source !== party.source) retitlePartyAfterQueue(room, next);
         break;
       }
 

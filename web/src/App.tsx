@@ -1049,7 +1049,7 @@ export default function App() {
       partyRef.current?.reportReady(partyId, ready);
     },
     addQueueUrl: (url, position) => partyRef.current?.addQueueUrl(url, undefined, position),
-    addPlaybackToQueue: (source, title, position) => partyRef.current?.addPlaybackToQueue(source, title, position),
+    addPlaybackToQueue: (source, title, position, art) => partyRef.current?.addPlaybackToQueue(source, title, position, art),
     replacePlayback: (source, title, overview) => partyRef.current?.replacePlayback(source, title, overview),
     removeQueueItem: (itemId) => partyRef.current?.removeQueueItem(itemId),
     moveQueueItem: (itemId, toIndex) => partyRef.current?.moveQueueItem(itemId, toIndex),

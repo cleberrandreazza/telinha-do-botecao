@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupPresentedSubtitles, presentSubtitles, subtitleLanguageName } from './subtitleLabels.ts';
+import { groupPresentedSubtitles, presentSubtitles, subtitleFailureNotice, subtitleLanguageName } from './subtitleLabels.ts';
 
 test('códigos do Stremio viram o nome da língua', () => {
   assert.equal(subtitleLanguageName('pob'), 'Português (Brasil)');
@@ -43,4 +43,10 @@ test('agrupa por idioma e guarda o índice da lista plana', () => {
   assert.deepEqual(groups.map((group) => group.tracks.length), [1, 2, 1]);
   assert.equal(groups[1]?.tracks[0]?.index, shown.findIndex((track) => track.url.endsWith('/a.vtt')));
   assert.equal(groups[1]?.tracks[1]?.index, shown.findIndex((track) => track.url.endsWith('/c.vtt')));
+});
+
+test('aviso de legenda que falhou diz qual e sugere outra da lista', () => {
+  assert.equal(subtitleFailureNotice({ label: 'Português (Brasil) · 2', lang: 'pob' }), 'Não consegui carregar a legenda Português (Brasil) · 2. Escolha outra da lista.');
+  assert.equal(subtitleFailureNotice({ label: '', lang: 'pob' }), 'Não consegui carregar a legenda Português (Brasil). Escolha outra da lista.');
+  assert.equal(subtitleFailureNotice(undefined), 'Não consegui carregar essa legenda. Escolha outra da lista.');
 });

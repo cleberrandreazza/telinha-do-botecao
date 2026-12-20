@@ -1,4 +1,4 @@
-import type { PartyAdmin, PartySource, PartyState } from './party/partyTypes';
+import type { PartyAdmin, PartyQueueArt, PartySource, PartyState, PartySubtitle } from './party/partyTypes';
 // ── Peers & Room ───────────────────────────────────────
 export interface PeerInfo {
   id: string;
@@ -146,6 +146,7 @@ export type ClientMessage =
   | { type: 'voice-channel-rename'; channelId: string; name: string }
   | { type: 'party-start'; source: PartySource; name?: string; poster?: string; background?: string; logo?: string; overview?: string; voiceChannel?: boolean; audience?: 'room' | 'channel'; joinNow?: boolean; admins?: PartyAdmin[]; viewersCanPlay?: boolean; viewersCanQueue?: boolean }
   | { type: 'party-replace-source'; partyId: string; source: PartySource; overview?: string }
+  | { type: 'party-source-subtitles'; partyId: string; infoHash: string; fileIdx: number; url: string; subtitles: PartySubtitle[] }
   | { type: 'party-control'; partyId: string; playing: boolean; position: number; playbackRate?: number }
   /** Estado do vídeo neste cliente: `true` carregado, `false` carregando, `null` fora do player. */
   | { type: 'party-ready'; partyId: string; ready: boolean | null }
@@ -156,7 +157,7 @@ export type ClientMessage =
   | { type: 'party-access'; partyId: string; viewersCanPlay?: boolean; viewersCanQueue?: boolean }
   | { type: 'party-kick'; partyId: string; peerId: string; minutes: number; ban?: boolean }
   | { type: 'room-kick'; peerId: string; minutes: number }
-  | { type: 'party-queue-add'; partyId: string; source: PartySource; position?: 'next' | 'end' }
+  | { type: 'party-queue-add'; partyId: string; source: PartySource; position?: 'next' | 'end'; art?: PartyQueueArt }
   | { type: 'party-queue-remove'; partyId: string; itemId: string }
   | { type: 'party-queue-move'; partyId: string; itemId: string; toIndex: number }
   | { type: 'party-queue-clear'; partyId: string }

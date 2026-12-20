@@ -4,10 +4,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { AnimatePresence, m } from 'motion/react';
 import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import { rememberContinueWatching } from '../lib/party/continueWatching';
-import { bindPartyCatalog, episodeItem, partyCatalog } from '../lib/party/partyCatalog';
+import { bindPartyCatalog, episodeItem, partyCatalog, rememberQueuedCatalog, syncPartyCatalog } from '../lib/party/partyCatalog';
 import { loadPlaybackSources } from '../lib/party/playbackSourceCache';
 import { discoverPlaybackSources } from '../lib/party/sourceDiscovery';
-import type { PartyAdmin, PartySnapshot, PartyStartOptions } from '../lib/party/partyTypes';
+import type { PartyAdmin, PartyQueueArt, PartySnapshot, PartyStartOptions } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { PARTY_PLUGINS_CHANGED_EVENT, type PartyPlugin, type PluginItem, type PluginSource } from '../lib/party/plugins';
 import { episodeHeading, nextEpisode, nextEpisodeByTitle } from '../lib/party/titleShape';
@@ -40,7 +40,7 @@ export interface WatchPartyActions {
   /** Estado do vídeo neste cliente: carregado, carregando ou fora do player (null). */
   reportReady: (partyId: string, ready: boolean | null) => void;
   addQueueUrl: (url: string, position?: 'next' | 'end') => void;
-  addPlaybackToQueue: (source: PluginSource, title: string, position?: 'next' | 'end') => void;
+  addPlaybackToQueue: (source: PluginSource, title: string, position?: 'next' | 'end', art?: PartyQueueArt) => void;
   replacePlayback: (source: PluginSource, title: string, overview?: string) => void;
   removeQueueItem: (itemId: string) => void;
   moveQueueItem: (itemId: string, toIndex: number) => void;
@@ -238,6 +238,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
   useEffect(() => {
     if (!joined || !party) return;
     bindPartyCatalog(party.partyId);
+    syncPartyCatalog(party.partyId, party.currentQueueItemId, party.source);
     const manageable = canManagePartyQueue(party, myPeerId);
     if (!manageable) return;
     const catalog = partyCatalog(party.partyId);
@@ -263,7 +264,13 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
         queuedNextRef.current.set(mark, Date.now());
         return;
       }
-      actions.addPlaybackToQueue(source, title, 'end');
+      rememberQueuedCatalog(party.partyId, source, { ...catalog, episodeId: next.id });
+      actions.addPlaybackToQueue(source, title, 'end', {
+        poster: next.thumbnail || catalog.shape?.poster || catalog.item.poster,
+        background: catalog.shape?.background || catalog.item.background,
+        logo: catalog.shape?.logo || catalog.item.logo,
+        overview: next.overview || catalog.item.description,
+      });
       queuedNextRef.current.set(mark, 'done');
     }).catch(() => {
       queuedNextRef.current.set(mark, Date.now());
@@ -352,6 +359,8 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
         true,
       );
     }
+    // Idempotente: o item da fila que entrou já aparece com a própria ficha neste render.
+    syncPartyCatalog(party.partyId, party.currentQueueItemId, party.source);
     const catalog = partyCatalog(party.partyId);
     const canManage = canManagePartyQueue(party, myPeerId);
     const host = canEndParty(party, myPeerId);
@@ -568,8 +577,9 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                   queueMode
                   onBack={() => setView({ name: 'new' })}
                   onWatch={() => undefined}
-                  onQueue={(source, title, position) => {
-                    actions.addPlaybackToQueue(source, title, position);
+                  onQueue={(source, title, position, { art, catalog: queuedCatalog }) => {
+                    if (party) rememberQueuedCatalog(party.partyId, source, queuedCatalog);
+                    actions.addPlaybackToQueue(source, title, position, art);
                     setQueueBrowseOpen(false);
                     setView({ name: 'session' });
                   }}

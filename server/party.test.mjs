@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addPartyQueueItem,
+  addPartySourceSubtitles,
   advancePartyQueue,
   finishPartyPlayback,
   applyControl,
@@ -36,6 +37,7 @@ import {
   sanitizePartyAudience,
   sanitizePartyName,
   sanitizePartyPoster,
+  sanitizePartyQueueArt,
   sanitizePartySource,
   setPartyReady,
   withParticipant,
@@ -757,4 +759,103 @@ test('expulsão com prazo vence e banimento dura a sessão', () => {
   assert.equal(shown[0].kicks[0].clientId, undefined);
   assert.equal(shown[0].kicks[0].until, null);
   assert.equal(shown[0].createdByClientId, undefined);
+});
+
+test('arte do item da fila aceita só http(s) e descarta o resto', () => {
+  assert.deepEqual(sanitizePartyQueueArt({
+    poster: 'https://img.test/p.jpg',
+    background: 'data:image/jpeg;base64,AAAA',
+    logo: 'javascript:alert(1)',
+    overview: ' Sinopse\n nova ',
+  }), { poster: 'https://img.test/p.jpg', overview: 'Sinopse  nova' });
+  assert.equal(sanitizePartyQueueArt({}), null);
+  assert.equal(sanitizePartyQueueArt(null), null);
+});
+
+test('item da fila que entra troca capa, fundo, logo e sinopse da sessão', () => {
+  let party = createParty({
+    partyId: 'pt1',
+    source: { kind: 'stream', title: 'Filme A', infoHash: 'b'.repeat(40), fileIdx: 0, url: '', subtitles: [] },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 10,
+    poster: 'https://img.test/a-poster.jpg',
+    background: 'https://img.test/a-bg.jpg',
+    logo: 'https://img.test/a-logo.png',
+    overview: 'Sinopse A',
+  });
+  party = addPartyQueueItem(party, {
+    id: 'q1',
+    source: { kind: 'stream', title: 'Filme B', infoHash: 'c'.repeat(40), fileIdx: 0, url: '', subtitles: [] },
+    art: { poster: 'https://img.test/b-poster.jpg', background: 'https://img.test/b-bg.jpg', overview: 'Sinopse B' },
+    addedById: 'p1',
+    addedByName: 'Ana',
+    addedAt: 11,
+  });
+  party = addPartyQueueItem(party, {
+    id: 'q2',
+    source: { kind: 'youtube', title: 'Clipe', videoId: 'dQw4w9WgXcQ' },
+    addedById: 'p1',
+    addedByName: 'Ana',
+    addedAt: 12,
+  });
+  const actor = { byId: 'p1', byName: 'Ana', now: 20 };
+  const b = advancePartyQueue(party, { expectedSeq: 1, position: 0 }, actor);
+  assert.equal(b.poster, 'https://img.test/b-poster.jpg');
+  assert.equal(b.background, 'https://img.test/b-bg.jpg');
+  // O logo do filme A não pode ficar por cima do título do filme B.
+  assert.equal('logo' in b, false);
+  assert.equal(b.overview, 'Sinopse B');
+  const clip = playPartyQueueItem(b, { itemId: 'q2', expectedSeq: b.seq }, actor);
+  assert.equal('poster' in clip, false);
+  assert.equal('background' in clip, false);
+  assert.equal('overview' in clip, false);
+  // Fim da fila sem próximo item: a sessão fica com a arte do que tocou por último.
+  const alone = removePartyQueueItem(b, 'q2');
+  const stopped = advancePartyQueue(alone, { expectedSeq: alone.seq, position: 5 }, actor);
+  assert.equal(stopped.poster, 'https://img.test/b-poster.jpg');
+});
+
+test('legendas achadas pelo hash entram na fonte atual sem mexer no seq', () => {
+  const hash = 'd'.repeat(40);
+  let party = createParty({
+    partyId: 'pt1',
+    source: { kind: 'stream', title: 'Proxies', infoHash: hash, fileIdx: 0, url: '', subtitles: [{ lang: 'eng', label: 'Inglês', url: 'https://subs.test/en' }] },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 10,
+  });
+  party = withParticipant(party, 'p2', true);
+  const msg = {
+    infoHash: hash.toUpperCase(),
+    fileIdx: 0,
+    subtitles: [
+      { lang: 'pob', label: 'Português (Brasil)', url: 'https://subs.test/pob' },
+      { lang: 'eng', label: 'Inglês', url: 'https://subs.test/en' },
+      { lang: 'x', url: 'javascript:alert(1)' },
+    ],
+  };
+  const next = addPartySourceSubtitles(party, msg, 'p1');
+  assert.deepEqual(next.source.subtitles.map((item) => item.url), ['https://subs.test/en', 'https://subs.test/pob']);
+  assert.equal(next.seq, party.seq);
+  // Nada novo: não reenvia o estado.
+  assert.equal(addPartySourceSubtitles(next, msg, 'p1'), null);
+  // Quem só assiste não mexe na lista da sessão.
+  assert.equal(addPartySourceSubtitles(party, msg, 'p2'), null);
+  // A fonte já mudou (outro arquivo do torrent): a lista antiga não entra.
+  assert.equal(addPartySourceSubtitles(party, { ...msg, fileIdx: 1 }, 'p1'), null);
+  assert.equal(addPartySourceSubtitles(party, { ...msg, infoHash: 'e'.repeat(40) }, 'p1'), null);
+});
+
+test('legendas por hash também valem para fonte por link', () => {
+  const party = createParty({
+    partyId: 'pt1',
+    source: { kind: 'stream', title: 'Filme', infoHash: '', fileIdx: 0, url: 'https://cdn.test/a.m3u8', subtitles: [] },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 10,
+  });
+  const next = addPartySourceSubtitles(party, { url: 'https://cdn.test/a.m3u8', subtitles: [{ lang: 'pob', url: 'https://subs.test/pob' }] }, 'p1');
+  assert.equal(next.source.subtitles.length, 1);
+  assert.equal(addPartySourceSubtitles(party, { url: 'https://cdn.test/b.m3u8', subtitles: [{ lang: 'pob', url: 'https://subs.test/pob' }] }, 'p1'), null);
 });

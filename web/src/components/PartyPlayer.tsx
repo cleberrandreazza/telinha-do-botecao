@@ -6,7 +6,7 @@ import { usePendingSeek } from '../lib/party/usePendingSeek';
 import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, type FileAudioTrack } from '../lib/party/audioTracks';
 import { partyLocalAudioFlags, partyLocalStatus, partyLocalSubtitle } from '../lib/party/partyLocal';
 import { localStatusCopy, type PartyLocalStatus } from '../lib/party/localStatus';
-import { presentSubtitles, subtitleLanguageName } from '../lib/party/subtitleLabels';
+import { presentSubtitles, subtitleFailureNotice, subtitleLanguageName } from '../lib/party/subtitleLabels';
 import { isTauriDesktop } from '../lib/utils';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { splitWatchTitle } from '../lib/party/titleShape';
@@ -153,6 +153,8 @@ function PartyVideoJsPlayer({
   const [speedOpen, setSpeedOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [subtitlesOpen, setSubtitlesOpen] = useState(false);
+  /** Legenda que não carregou: aviso curto, o vídeo continua. */
+  const [subtitleNotice, setSubtitleNotice] = useState<string | null>(null);
   const [audioOpen, setAudioOpen] = useState(false);
   const [fileTracks, setFileTracks] = useState<FileAudioTrack[]>([]);
   const [filePick, setFilePick] = useState<number | null>(null);
@@ -638,9 +640,16 @@ function PartyVideoJsPlayer({
     setSubtitleIndex(-1);
   }, [src]);
 
+  useEffect(() => {
+    if (!subtitleNotice) return;
+    const timer = window.setTimeout(() => setSubtitleNotice(null), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [subtitleNotice]);
+
   // Só a legenda escolhida é baixada. A lista inteira fica no menu, com o nome da língua.
   useEffect(() => {
     const track = subtitleIndex >= 0 ? subtitleOptions[subtitleIndex] : undefined;
+    setSubtitleNotice(null);
     if (!track) {
       setRenderedSubtitles([]);
       return;
@@ -670,7 +679,10 @@ function PartyVideoJsPlayer({
         if (!/^\uFEFF?\s*WEBVTT(?:\s|$)/i.test(body)) {
           if (!body.includes('-->') || !/\d{2}:\d{2}:\d{2}[,.]\d{3}/.test(body)) {
             if (/\.srt(?:$|[?#])/i.test(sourceUrl)) {
-              if (!cancelled) setRenderedSubtitles([]);
+              if (!cancelled) {
+                setRenderedSubtitles([]);
+                setSubtitleNotice(subtitleFailureNotice(track));
+              }
               return;
             }
           } else {
@@ -684,7 +696,10 @@ function PartyVideoJsPlayer({
         }
         if (!cancelled) setRenderedSubtitles([{ ...track, url: playUrl }]);
       } catch {
-        if (!cancelled) setRenderedSubtitles([]);
+        if (!cancelled) {
+          setRenderedSubtitles([]);
+          setSubtitleNotice(subtitleFailureNotice(track));
+        }
       }
     })();
     return () => {
@@ -1053,6 +1068,11 @@ function PartyVideoJsPlayer({
           />
         )}
 
+        {subtitleNotice && (
+          <div role="status" className="absolute left-1/2 top-40 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal">
+            {subtitleNotice}
+          </div>
+        )}
         {toast && (
           <div role="status" className="absolute left-1/2 top-28 z-20 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal">
             {toast}

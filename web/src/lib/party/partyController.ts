@@ -5,6 +5,11 @@ import { partyBlockedHere } from './browserSupport';
 import { estimateServerOffset } from './partyClock';
 import { partyLocalClear, partyLocalStart, partyLocalStop, partyLocalSuperseded } from './partyLocal';
 import { presentSubtitles } from './subtitleLabels';
+import { partyCatalog } from './partyCatalog';
+import { fetchOpenSubtitlesHash } from './openSubtitlesHash';
+import { fetchHashedSubtitles } from './sourceDiscovery';
+import { resolveStremioLookupIds } from './stremio/partyPlugin';
+import { loadInstalledPlugins } from './plugins';
 import { isConsciousLocalUrl, planStreamOpen, vetPlaybackUrl } from './playbackSource';
 import type { PluginSource } from './plugins';
 import { captureVideoPoster, partyPosterForSource } from './partyPoster';
@@ -18,6 +23,7 @@ import {
   type PartyStartOptions,
   type PartyState,
   type PartySubtitle,
+  type PartyQueueArt,
 } from './partyTypes';
 import { PartySwarm } from './partySwarm';
 import { buildManifest, manifestDigest, type PartyManifest } from './manifest';
@@ -333,7 +339,7 @@ export class PartyController {
   }
 
   /** Enfileira uma fonte resolvida por addon, sem abrir outra sessão. */
-  addPlaybackToQueue(source: PluginSource, title: string, position: 'next' | 'end' = 'end'): void {
+  addPlaybackToQueue(source: PluginSource, title: string, position: 'next' | 'end' = 'end', art?: PartyQueueArt): void {
     const party = this.snapshot.party;
     if (!party || !this.snapshot.joined) return;
     const fromUrl = source.url ? youtubePartySource(source.url, title) : null;
@@ -390,6 +396,7 @@ export class PartyController {
         subtitles,
       },
       position,
+      ...(queueArt(art) ? { art: queueArt(art) } : {}),
     });
   }
 
@@ -712,8 +719,18 @@ export class PartyController {
     const sourceChanged = Boolean(
       current
       && previousParty
-      && JSON.stringify(previousParty.source) !== JSON.stringify(current.source),
+      && sourceIdentity(previousParty.source) !== sourceIdentity(current.source),
     );
+    // Só as legendas mudaram (alguém achou mais pelo hash): o menu cresce, o vídeo segue.
+    if (
+      current?.source.kind === 'stream'
+      && previousParty?.source.kind === 'stream'
+      && !sourceChanged
+      && this.snapshot.joined
+      && JSON.stringify(previousParty.source.subtitles) !== JSON.stringify(current.source.subtitles)
+    ) {
+      this.mergeMediaSubtitles(current.source.subtitles ?? []);
+    }
     const queueItemChanged = Boolean(
       current?.currentQueueItemId
       && current.currentQueueItemId !== previousParty?.currentQueueItemId,
@@ -815,6 +832,7 @@ export class PartyController {
             subtitles: source.subtitles,
             mimeType: started.mimeType,
           });
+          void this.addHashedSubtitles(gen, source, started.playbackUrl);
         })
         .catch((error: unknown) => {
           if (gen !== this.playbackGen || partyLocalSuperseded(error)) return;
@@ -877,6 +895,7 @@ export class PartyController {
             subtitles: source.subtitles,
             mimeType: started.mimeType,
           });
+          void this.addHashedSubtitles(gen, source, started.playbackUrl);
       })
       .catch((error: unknown) => {
         if (gen !== this.playbackGen || partyLocalSuperseded(error)) return;
@@ -890,6 +909,59 @@ export class PartyController {
               : 'Não consegui abrir o vídeo neste computador.',
         });
       });
+  }
+
+  /**
+   * Como o Nuvio: com o vídeo aberto no motor local, calcula o hash do arquivo e
+   * pede legendas de novo aos addons. Só quem tem a ficha do título (quem escolheu
+   * ou enfileirou) busca; o servidor repassa para a sessão inteira.
+   */
+  private async addHashedSubtitles(gen: number, source: StreamSource, playbackUrl: string) {
+    const partyId = this.currentId;
+    const context = partyId ? partyCatalog(partyId) : null;
+    const stremio = context?.item.stremio;
+    if (!partyId || !stremio || !/^http:\/\/127\.0\.0\.1:/.test(playbackUrl)) return;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 120_000);
+      const hash = await fetchOpenSubtitlesHash(playbackUrl, undefined, controller.signal).finally(() => clearTimeout(timer));
+      if (!hash || gen !== this.playbackGen) return;
+      const installed = loadInstalledPlugins();
+      const id = context.episodeId || stremio.id;
+      const catalogAddon = installed.find((entry): entry is Extract<typeof entry, { kind: 'stremio' }> =>
+        entry.kind === 'stremio' && entry.manifest.id === context.plugin.id);
+      const lookupIds = catalogAddon && !/^tt\d+/.test(id)
+        ? await resolveStremioLookupIds(catalogAddon, stremio.type, id)
+        : [id];
+      const found = await fetchHashedSubtitles({ type: stremio.type, id, lookupIds }, hash, installed);
+      if (gen !== this.playbackGen || this.currentId !== partyId) return;
+      const known = new Set((this.snapshot.media.subtitles ?? []).map((item) => item.url));
+      const fresh = vttSubtitles(found).filter((item) => !known.has(item.url));
+      if (!fresh.length) return;
+      this.mergeMediaSubtitles(fresh);
+      this.signal.send({
+        type: 'party-source-subtitles',
+        partyId,
+        infoHash: source.infoHash,
+        fileIdx: source.fileIdx,
+        url: source.url,
+        subtitles: fresh,
+      });
+    } catch {
+      // Sem hash (arquivo pequeno, motor parado) a lista do addon continua como estava.
+    }
+  }
+
+  /** Junta legendas ao vídeo que já está tocando, sem reabrir. */
+  private mergeMediaSubtitles(extra: PartySubtitle[]) {
+    const media = this.snapshot.media;
+    if (media.status !== 'ready') return;
+    const merged = [...(media.subtitles ?? [])];
+    for (const item of extra) {
+      if (!merged.some((entry) => entry.url === item.url)) merged.push(item);
+    }
+    if (merged.length === (media.subtitles ?? []).length) return;
+    this.setMedia({ ...media, subtitles: presentSubtitles(merged) });
   }
 
   /** Começa o motor local só depois da parada anterior, e só se este pedido ainda vale. */
@@ -943,6 +1015,26 @@ export class PartyController {
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of this.listeners) listener();
   }
+}
+
+/** Só URL http(s): o servidor recusa imagem embutida na fila. */
+function queueArt(art: PartyQueueArt | undefined): PartyQueueArt | undefined {
+  if (!art) return undefined;
+  const out: PartyQueueArt = {};
+  for (const key of ['poster', 'background', 'logo'] as const) {
+    const value = art[key]?.trim();
+    if (value && /^https?:\/\//i.test(value)) out[key] = value.slice(0, 2048);
+  }
+  const overview = art.overview?.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 400);
+  if (overview) out.overview = overview;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** A fonte sem a lista de legendas: legenda nova não é vídeo novo. */
+function sourceIdentity(source: PartySource): string {
+  if (source.kind !== 'stream') return JSON.stringify(source);
+  const { subtitles: _subtitles, ...rest } = source;
+  return JSON.stringify(rest);
 }
 
 function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
