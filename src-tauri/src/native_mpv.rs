@@ -517,6 +517,40 @@ pub async fn native_mpv_add_subtitle(state: State<'_, NativeMpvState>, url: Stri
     }
 }
 
+/// Enquadramento igual ao do player do navegador: Ajustar (`contain`),
+/// Preencher (`cover`) e Esticar (`fill`), em propriedades do mpv.
+fn fit_properties(fit: &str) -> Option<[(&'static str, &'static str); 2]> {
+    match fit {
+        "contain" => Some([("keepaspect", "yes"), ("panscan", "0")]),
+        "cover" => Some([("keepaspect", "yes"), ("panscan", "1")]),
+        "fill" => Some([("keepaspect", "no"), ("panscan", "0")]),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub async fn native_mpv_set_fit(state: State<'_, NativeMpvState>, fit: String) -> Result<(), String> {
+    let properties = fit_properties(&fit).ok_or_else(|| "Enquadramento inválido".to_string())?;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, properties);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        for (name, value) in properties {
+            let name = CString::new(name).unwrap();
+            let value = CString::new(value).unwrap();
+            let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+            if code < 0 { return Err(mpv_error("set fit", code)); }
+        }
+        Ok(())
+        })
+        .await
+    }
+}
+
 #[tauri::command]
 pub async fn native_mpv_set_speed(state: State<'_, NativeMpvState>, speed: f64) -> Result<(), String> {
     #[cfg(not(windows))]
@@ -787,5 +821,18 @@ mod runtime_tests {
         let hash = LIBMPV_SHA256.trim();
         assert_eq!(hash.len(), 64);
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::fit_properties;
+
+    #[test]
+    fn enquadramento_vira_propriedades_do_mpv() {
+        assert_eq!(fit_properties("contain"), Some([("keepaspect", "yes"), ("panscan", "0")]));
+        assert_eq!(fit_properties("cover"), Some([("keepaspect", "yes"), ("panscan", "1")]));
+        assert_eq!(fit_properties("fill"), Some([("keepaspect", "no"), ("panscan", "0")]));
+        assert_eq!(fit_properties("zoom"), None);
     }
 }

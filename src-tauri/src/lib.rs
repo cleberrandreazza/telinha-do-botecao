@@ -115,6 +115,8 @@ pub fn run() {
             #[cfg(windows)]
             native_mpv::native_mpv_set_speed,
             #[cfg(windows)]
+            native_mpv::native_mpv_set_fit,
+            #[cfg(windows)]
             native_mpv::native_mpv_set_volume,
             native_mpv::native_mpv_cycle_track,
             #[cfg(windows)]

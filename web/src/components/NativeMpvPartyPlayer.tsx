@@ -16,6 +16,7 @@ import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
 import { nativeAudioMenu, nativeSubtitleMenu, sameNativeStatus, sameNativeTracks, type NativeMpvTrack } from '../lib/party/nativeMpvTracks';
 import { subtitleFailureNotice } from '../lib/party/subtitleLabels';
+import { nextVideoFitIndex, videoFitAt, videoFitLabel } from '../lib/videoFit';
 
 const VOLUME_KEY = 'botecao-party-volume';
 
@@ -88,6 +89,9 @@ export default function NativeMpvPartyPlayer({
   const [tracks, setTracks] = useState<NativeMpvTrack[]>([]);
   const [audioOpen, setAudioOpen] = useState(false);
   const [subtitlesOpen, setSubtitlesOpen] = useState(false);
+  /** Enquadramento, como no player do navegador: Ajustar → Preencher → Esticar. */
+  const [fitIndex, setFitIndex] = useState(0);
+  const fitMode = videoFitAt(fitIndex);
   /** Legenda que não carregou: aviso curto, o vídeo continua. */
   const [subtitleNotice, setSubtitleNotice] = useState<string | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -285,6 +289,13 @@ export default function NativeMpvPartyPlayer({
     if (starting || error) return;
     void invoke('native_mpv_set_speed', { speed: party.playbackRate ?? 1 }).catch(setError);
   }, [party.playbackRate, starting, error]);
+
+  // O mpv desenha numa janela nativa, sem `<video>`: o enquadramento vai como propriedade dele.
+  // Reaplica quando o vídeo troca (item da fila). Falha aqui não derruba o player.
+  useEffect(() => {
+    if (starting || error) return;
+    void invoke('native_mpv_set_fit', { fit: fitMode.id }).catch(() => undefined);
+  }, [fitMode.id, starting, error, src]);
 
   useEffect(() => {
     if (starting || error) return;
@@ -505,6 +516,7 @@ export default function NativeMpvPartyPlayer({
                 {onOpenEpisodes && <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />}
                 {onOpenSources && <PlayerButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />}
                 {onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
+                <PlayerButton icon={fitMode.icon} label={videoFitLabel(fitMode)} variant="ghost" onClick={() => setFitIndex((index) => nextVideoFitIndex(index))} />
               </>
             )}
           />
