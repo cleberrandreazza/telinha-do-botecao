@@ -67,6 +67,7 @@ pub fn run() {
             native_stream::host::stop_native_relay_node,
             native_stream::host::push_native_relay_signal,
             native_stream::host::native_stream_stats,
+            native_stream::host::native_viewer_paths,
             native_stream::host::native_pipeline_error,
             native_stream::host::set_native_broadcast_preview,
             capture::list_capture_sources,

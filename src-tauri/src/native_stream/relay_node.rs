@@ -100,6 +100,8 @@ struct RelaySession {
     hosts: Vec<SocketAddr>,
     srflx: Option<SocketAddr>,
     child_ids: Vec<String>,
+    /// Filhos que saíram do plano e ainda recebem até o prazo, enquanto abrem o direto.
+    leaving: HashMap<String, Instant>,
     last_keyframe: Option<Instant>,
 }
 
@@ -299,6 +301,7 @@ fn run_session(
         hosts: crate::native_stream::webrtc::announced_udp_hosts(local),
         srflx,
         child_ids,
+        leaving: HashMap::new(),
         last_keyframe: None,
     };
     if let Err(err) = originate_child(&mut session, LOCAL_VIEWER_PEER_ID) {
@@ -333,17 +336,32 @@ fn on_session_msg(session: &mut RelaySession, message: SessionMsg) {
         }
         SessionMsg::Children(wanted) => {
             let (removed, added) = children_diff(&session.child_ids, &wanted);
+            let deadline = Instant::now() + CHILD_LEAVE_GRACE;
             for child in removed {
-                session.children.remove(&child);
+                session.leaving.insert(child, deadline);
             }
             session.child_ids = wanted;
             for child in added {
+                session.leaving.remove(&child);
                 if let Err(err) = originate_child(session, &child) {
                     eprintln!("[native-relay] offer para {child}: {err}");
                 }
             }
         }
     }
+}
+
+/// Quanto o nó segue alimentando um filho que saiu do plano. Cobre abrir o direto
+/// (offer, ICE e primeiro quadro-chave) com folga; quem já trocou fecha antes.
+const CHILD_LEAVE_GRACE: Duration = Duration::from_secs(15);
+
+/// Filhos de saída que já podem ser largados: prazo vencido ou elo fechado.
+fn leaving_done(leaving: &HashMap<String, Instant>, now: Instant, gone: impl Fn(&str) -> bool) -> Vec<String> {
+    leaving
+        .iter()
+        .filter(|(child, deadline)| now >= **deadline || gone(child))
+        .map(|(child, _)| child.clone())
+        .collect()
 }
 
 /// `(saem, entram)` entre a lista atual de filhos e a nova.
@@ -587,6 +605,13 @@ fn pump(session: &mut RelaySession, now: Instant) {
         }
     }
     receive_udp(session, now);
+    let done = leaving_done(&session.leaving, now, |child| {
+        session.children.get(child).map_or(true, |link| link.gone)
+    });
+    for child in done {
+        session.leaving.remove(&child);
+        session.children.remove(&child);
+    }
 }
 
 fn forward_unit(child: &mut Link, unit: &MediaUnit, now: Instant, socket: &UdpSocket) {
@@ -1002,7 +1027,19 @@ fn candidate_line(value: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{children_diff, qa_blackhole_flag};
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    use super::{children_diff, leaving_done, qa_blackhole_flag, CHILD_LEAVE_GRACE};
+
+    #[test]
+    fn filho_que_sai_do_plano_segue_recebendo_ate_o_prazo() {
+        let now = Instant::now();
+        let leaving = HashMap::from([("b".to_string(), now + CHILD_LEAVE_GRACE)]);
+        assert!(leaving_done(&leaving, now, |_| false).is_empty());
+        assert_eq!(leaving_done(&leaving, now, |_| true), vec!["b".to_string()]);
+        assert_eq!(leaving_done(&leaving, now + CHILD_LEAVE_GRACE, |_| false), vec!["b".to_string()]);
+    }
 
     #[test]
     fn lista_nova_de_filhos_so_mexe_em_quem_mudou() {

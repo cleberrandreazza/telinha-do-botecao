@@ -9,6 +9,7 @@ import {
   shouldRefreshUplinkCap,
   directSenderIds,
   electionLoad,
+  pathForElection,
   relaySignalIsForMe,
   fragmentPayload,
   loadExcludingOwnRelay,
@@ -28,6 +29,27 @@ test('a arvore de relay so liga com a chave de build igual a 1', () => {
   assert.equal(relayTreeEnabledByBuild(''), false);
   assert.equal(relayTreeEnabledByBuild('0'), false);
   assert.equal(relayTreeEnabledByBuild('1'), true);
+});
+
+test('a latencia da eleicao vai para o peer certo, nao para a posicao da lista', () => {
+  const last = new Map();
+  const reports = [{ peerId: 'p52', rttMs: 150, loss: 0.01 }];
+  assert.deepEqual(pathForElection('p52', reports, last), { rttMs: 150, loss: 0.01 });
+});
+
+test('folha atras do relay nao ganha latencia otimista', () => {
+  const last = new Map();
+  const reports = [{ peerId: 'p50', rttMs: 150, loss: 0 }];
+  assert.equal(pathForElection('p52', reports, last).rttMs, 150);
+  // Ja teve envio direto: vale a medida dela, mesmo depois de sair da lista do host.
+  pathForElection('p52', [{ peerId: 'p52', rttMs: 180, loss: 0 }], last);
+  assert.equal(pathForElection('p52', reports, last).rttMs, 180);
+});
+
+test('sem nenhuma medida, todos entram na eleicao com o mesmo caminho', () => {
+  const last = new Map();
+  const reports = [{ peerId: 'p50', rttMs: null, loss: null }];
+  assert.deepEqual(pathForElection('p50', reports, last), pathForElection('p52', reports, last));
 });
 
 test('o teto direto divide o bitrate e não passa de um quarto do piso', () => {

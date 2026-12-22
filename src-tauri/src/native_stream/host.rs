@@ -126,6 +126,12 @@ pub fn native_stream_stats() -> Option<super::stats::NativeStreamReport> {
     super::stats::current()
 }
 
+/// RTT e perda por espectador, com o id da sala. Só para a eleição do relay.
+#[tauri::command]
+pub fn native_viewer_paths() -> Vec<super::stats::PeerPath> {
+    super::stats::peer_paths()
+}
+
 /// Liga/desliga a prévia ao vivo do próprio transmissor (evento `broadcaster-preview`).
 #[tauri::command]
 pub fn set_native_broadcast_preview(active: bool, expanded: Option<bool>) {

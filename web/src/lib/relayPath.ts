@@ -169,6 +169,37 @@ export function electionLoad(
   return { uploadKbps: upload ?? 0, cpuPercent: cpu ?? 100 };
 }
 
+export interface MeasuredPath {
+  rttMs: number;
+  loss: number;
+}
+
+const UNMEASURED_PATH: MeasuredPath = { rttMs: 10, loss: 0 };
+
+/**
+ * Caminho host → espectador que entra na eleição. Quem está atrás de relay não tem
+ * envio direto para medir: vale a última medida dele e, sem nenhuma, o pior caminho
+ * medido na sala. Um valor otimista fixo fazia a folha parecer melhor que o relay em
+ * uso e tomava o posto dele. `lastMeasured` guarda as medidas entre as chamadas.
+ */
+export function pathForElection(
+  peerId: string,
+  reports: readonly { peerId?: string | null; rttMs: number | null; loss: number | null }[],
+  lastMeasured: Map<string, MeasuredPath>,
+): MeasuredPath {
+  for (const report of reports) {
+    if (!report.peerId || report.rttMs == null) continue;
+    lastMeasured.set(report.peerId, { rttMs: report.rttMs, loss: report.loss ?? 0 });
+  }
+  const own = lastMeasured.get(peerId);
+  if (own) return own;
+  let worst: MeasuredPath | null = null;
+  for (const path of lastMeasured.values()) {
+    if (!worst || path.rttMs > worst.rttMs) worst = path;
+  }
+  return worst ?? UNMEASURED_PATH;
+}
+
 /** O servidor não repassa `to`: sem ele, a mensagem que chegou já é desta máquina. */
 export function relaySignalIsForMe(to: string | undefined, myPeerId: string): boolean {
   return to === undefined || to === myPeerId;

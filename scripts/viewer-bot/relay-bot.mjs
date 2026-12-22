@@ -73,6 +73,8 @@ const BOT_ID = String(process.env.RELAY_BOT_ID || 'p2').trim();
 const ROLE_CDP = Number(process.env.RELAY_BOT_CDP || CDP_PORTS.a);
 const WATCH_MS = Number(process.env.RELAY_BOT_WATCH_MS || 180_000);
 const LINGER_MS = Number(process.env.RELAY_BOT_LINGER_MS || 60_000);
+/** Papel host: depois deste tempo com relay no ar, piora a latência dele para forçar a troca. */
+const DEMOTE_MS = Number(process.env.RELAY_BOT_DEMOTE_MS || 0);
 const HOST_MS = Number(process.env.RELAY_BOT_HOST_MS || 20 * 60_000);
 const ROOM_FILE = process.env.RELAY_BOT_ROOM_FILE?.trim() || join(repoRoot, 'handoff', 'sala.txt');
 const STOP_FILE = process.env.RELAY_BOT_STOP_FILE?.trim() || join(repoRoot, 'handoff', 'encerrar');
@@ -149,6 +151,13 @@ function qaInitScript() {
       const Original = window.WebSocket;
       function Wrapped(url, protocols) {
         const socket = protocols === undefined ? new Original(url) : new Original(url, protocols);
+        const send = socket.send.bind(socket);
+        socket.send = (data) => {
+          if (typeof data === 'string' && data.includes('"relay-plan"')) {
+            try { bot.sentPlan = JSON.parse(data); } catch { /* ignore */ }
+          }
+          send(data);
+        };
         socket.addEventListener('message', (event) => {
           if (typeof event.data !== 'string') return;
           let message;
@@ -982,6 +991,24 @@ async function openRoleApp(id, extraEnv) {
   return { profile, sessions, closeLoggers, page: sessions[id].page };
 }
 
+/** Relay com filho no plano que o host publicou por último, ou null. */
+async function demoteRelay(page) {
+  return page.evaluate(async () => {
+    const plan = window.__relayBot?.sentPlan;
+    const relay = plan?.primaryRelayId;
+    if (!relay || !(plan.hops ?? []).some((hop) => hop.parentId === relay)) return null;
+    for (let i = 0; i < 300; i += 1) {
+      await window.__TAURI_INTERNALS__.invoke('update_peer_telemetry', {
+        telemetry: {
+          peerId: relay, rttMs: 5000, jitterMs: 500, loss: 1, uploadKbps: 25000, cpuPercent: 10,
+          isDesktop: true, activeChildren: 0, isDesktopRelayCapable: true,
+        },
+      });
+    }
+    return relay;
+  });
+}
+
 async function runHostRole() {
   console.log('[relay-bot] papel host (máquina própria, sinalização do build)');
   await rm(STOP_FILE, { force: true });
@@ -1002,9 +1029,23 @@ async function runHostRole() {
     throw error;
   }
   const deadline = Date.now() + HOST_MS;
+  let relayAt = 0;
+  let demoted = false;
   while (Date.now() < deadline && !(await exists(STOP_FILE))) {
     // Sinal de vida para a etapa seguinte da esteira.
     await writeFile(join(dirname(ROOM_FILE), 'vivo'), String(Date.now()), 'utf8');
+    if (DEMOTE_MS && !demoted) {
+      const active = await page.evaluate(() => {
+        const plan = window.__relayBot?.sentPlan;
+        return !!plan?.primaryRelayId && (plan.hops ?? []).some((hop) => hop.parentId === plan.primaryRelayId);
+      });
+      if (!active) relayAt = 0;
+      else if (!relayAt) relayAt = Date.now();
+      else if (Date.now() - relayAt >= DEMOTE_MS) {
+        demoted = !!(await demoteRelay(page));
+        if (demoted) console.log(`[relay-bot] host: relay piorado de propósito às ${new Date().toISOString().slice(11, 23)}`);
+      }
+    }
     await sleep(2000);
   }
   console.log('[relay-bot] host: encerrando a live');

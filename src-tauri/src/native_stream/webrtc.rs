@@ -2646,6 +2646,18 @@ impl RtcLoop {
                 }),
             }
         });
+        crate::native_stream::stats::set_peer_paths(
+            viewers
+                .iter()
+                .filter_map(|viewer| {
+                    Some(crate::native_stream::stats::PeerPath {
+                        peer_id: viewer.key.clone()?,
+                        rtt_ms: viewer.rtt.map(|rtt| rtt.as_secs_f64() * 1000.0),
+                        loss: viewer.loss.map(f64::from),
+                    })
+                })
+                .collect(),
+        );
         let viewer_rows = viewers
             .iter()
             .map(|viewer| {

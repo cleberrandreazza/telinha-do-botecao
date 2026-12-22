@@ -13,6 +13,26 @@ static ENCODER: Mutex<Option<String>> = Mutex::new(None);
 static PATH: Mutex<PathStatus> = Mutex::new(PathStatus::EMPTY);
 static PIPELINE_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
+/// Caminho medido até um espectador, com o id dele na sala. Uso interno da eleição do
+/// relay: fica fora do `NativeStreamReport`, que é exportável e não leva ids.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerPath {
+    pub peer_id: String,
+    pub rtt_ms: Option<f64>,
+    pub loss: Option<f64>,
+}
+
+static PEER_PATHS: Mutex<Vec<PeerPath>> = Mutex::new(Vec::new());
+
+pub fn set_peer_paths(paths: Vec<PeerPath>) {
+    *PEER_PATHS.lock().unwrap_or_else(|err| err.into_inner()) = paths;
+}
+
+pub fn peer_paths() -> Vec<PeerPath> {
+    PEER_PATHS.lock().unwrap_or_else(|err| err.into_inner()).clone()
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeStreamReport {
@@ -139,6 +159,7 @@ pub fn set_encoder(name: &str) {
 
 pub fn clear() {
     *LATEST.lock().expect("stats") = None;
+    set_peer_paths(Vec::new());
     *ENCODER.lock().expect("encoder") = None;
     *PATH.lock().expect("path") = PathStatus::EMPTY;
 }
