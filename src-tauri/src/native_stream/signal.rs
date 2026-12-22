@@ -564,8 +564,21 @@ pub fn chat_message(text: &str, client_id: Option<&str>) -> Option<String> {
 
 /// Anúncio de carga deste host/transmissor ou relay ativo.
 pub fn telemetry_message(cpu_percent: f64, upload_kbps: f64) -> String {
-    let active_children = super::relay_node::active_relay_children();
-    let active_relayed_streams = super::relay_node::active_relayed_streams();
+    telemetry_payload(
+        cpu_percent,
+        upload_kbps,
+        super::relay_node::active_relay_children(),
+        super::relay_node::active_relayed_streams(),
+    )
+}
+
+/// Os contadores do relay são globais; por parâmetro, o teste não disputa com os de `relay_node`.
+fn telemetry_payload(
+    cpu_percent: f64,
+    upload_kbps: f64,
+    active_children: u8,
+    active_relayed_streams: u8,
+) -> String {
     json!({
         "type": "peer-telemetry",
         "rttMs": 0,
@@ -1239,7 +1252,7 @@ mod tests {
         assert_eq!(sent["text"], "olá");
         assert_eq!(sent["clientId"], "cliente");
         assert!(chat_message("   ", None).is_none());
-        let telemetry = serde_json::from_str::<Value>(&telemetry_message(12.5, 800.0)).unwrap();
+        let telemetry = serde_json::from_str::<Value>(&telemetry_payload(12.5, 800.0, 0, 0)).unwrap();
         assert_eq!(telemetry["type"], "peer-telemetry");
         assert_eq!(telemetry["activeChildren"], 0);
         assert_eq!(telemetry["activeRelayedStreams"], 0);
