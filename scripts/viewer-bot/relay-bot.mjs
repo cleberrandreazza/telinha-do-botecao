@@ -575,6 +575,10 @@ async function longestFrameGaps(pages, durationMs) {
       const count = await frames(page);
       const entry = state[id];
       if (count !== null && count !== entry.last) {
+        if (now - entry.since >= 2000) {
+          const at = (ms) => new Date(ms).toISOString().slice(11, 23);
+          console.log(`[relay-bot] ${id}: sem quadros de ${at(entry.since)} a ${at(now)}`);
+        }
         entry.last = count;
         entry.since = now;
       } else {
