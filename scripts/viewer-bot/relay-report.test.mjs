@@ -17,6 +17,11 @@ test('relay entregou e o host cortou o direto', () => {
   assert.equal(verdict([viewer('p2', 'a', 'b', OK), root], null).status, 'RELAY OK');
   assert.equal(verdict([viewer('p2', 'a', 'b', OK), root], '').status, 'INCONCLUSIVO');
 });
+test('quem ja entra pelo relay tambem conta, sem repetir o evento', () => {
+  const direct = '[log] [WebRTC] relay de p1 via b entregando: em uso';
+  assert.equal(relayEvents(`${OK}\n${direct}`).length, 1);
+  assert.equal(verdict([viewer('p2', 'a', 'b', direct), root], READY).status, 'RELAY OK');
+});
 test('elo falhou sem tela preta, inclusive depois de ter entregado', () => {
   assert.equal(verdict([viewer('p2', 'a', 'b', BAD), root], '').status, 'PROTEÇÃO OK');
   assert.equal(verdict([viewer('p2', 'a', 'b', `${OK}\n${BAD}`), root], READY).status, 'PROTEÇÃO OK');

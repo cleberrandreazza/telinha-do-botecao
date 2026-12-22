@@ -72,6 +72,7 @@ const ROLE = String(process.env.RELAY_BOT_ROLE || '').trim();
 const BOT_ID = String(process.env.RELAY_BOT_ID || 'p2').trim();
 const ROLE_CDP = Number(process.env.RELAY_BOT_CDP || CDP_PORTS.a);
 const WATCH_MS = Number(process.env.RELAY_BOT_WATCH_MS || 180_000);
+const LINGER_MS = Number(process.env.RELAY_BOT_LINGER_MS || 60_000);
 const HOST_MS = Number(process.env.RELAY_BOT_HOST_MS || 20 * 60_000);
 const ROOM_FILE = process.env.RELAY_BOT_ROOM_FILE?.trim() || join(repoRoot, 'handoff', 'sala.txt');
 const STOP_FILE = process.env.RELAY_BOT_STOP_FILE?.trim() || join(repoRoot, 'handoff', 'encerrar');
@@ -1042,6 +1043,8 @@ async function runViewerRole(roomCode) {
   result.peerId = bot?.peerId || null;
   result.plans = bot?.plans ?? [];
   await writeFile(join(reportsDir, `result-${BOT_ID}.json`), JSON.stringify(result, null, 2), 'utf8');
+  // Continua na sala: se este for o relay, sair agora cortaria quem ainda está medindo.
+  await sleep(LINGER_MS);
   if (!result.joined) noteFailure(`${BOT_ID} não entrou na sala: ${result.error}`);
   return { sessions, closeLoggers };
 }

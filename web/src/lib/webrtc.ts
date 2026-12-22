@@ -361,6 +361,8 @@ export class WebRTCManager {
   /** Transmissões para as quais este desktop atua como nó relay nativo. */
   private readonly nativeRelaySharers = new Set<string>();
   private readonly nativeRelayConfig = new Map<string, string>();
+  /** Nó relay ainda abrindo (socket e STUN): o direto segue na tela até ele ficar pronto. */
+  private readonly relayNodeStarting = new Set<string>();
   /** Sharer cuja rota direta foi fechada; aguarda offer do nó relay pai (sem alerta P2P). */
   private readonly awaitingRelayParentOffer = new Set<string>();
   /** Folha atrás do relay que já avisou o host para cortar o direto (make-before-break). */
@@ -1235,6 +1237,13 @@ export class WebRTCManager {
         if (msg.purpose === 'native-relay' && nativeRelayEnabled()) {
           if (msg.from === NATIVE_RELAY_LOCAL_VIEWER) {
             const sharerId = ('sharerId' in msg && typeof msg.sharerId === 'string' && msg.sharerId) || msg.from;
+            // A primeira offer do nó prova que ele já atende: agora o direto pode
+            // fechar, e o host refaz a oferta para o nó.
+            if (this.relayNodeStarting.delete(sharerId)) {
+              const listeners = this.receiverStreamListeners.get(sharerId);
+              this.closeLink('receiver', sharerId);
+              if (listeners) this.receiverStreamListeners.set(sharerId, listeners);
+            }
             await this.handleOffer(msg.from, msg.sdp, {
               localRelayLoopback: true,
               streamPeerId: sharerId,
@@ -1411,6 +1420,7 @@ export class WebRTCManager {
         if (this.nativeRelaySharers.has(msg.peerId)) {
           void this.tauriInvoke('stop_native_relay_node', { sharerId: msg.peerId });
           this.nativeRelaySharers.delete(msg.peerId);
+          this.relayNodeStarting.delete(msg.peerId);
           this.nativeRelayConfig.delete(msg.peerId);
         }
         // O peer saiu: fecha só a live que eu assistia (papel `receiver`).
@@ -1791,7 +1801,28 @@ export class WebRTCManager {
       return;
     }
     this.relayReadySharers.add(sharerId);
+    console.log(`[WebRTC] relay de ${sharerId} via ${parentId} entregando: em uso`);
     void this.refreshRelayPlan();
+  }
+
+  private directIsOpening(sharerId: string): boolean {
+    const state = this.connections.get(linkKey('receiver', sharerId))?.connectionState;
+    return state === 'new' || state === 'connecting';
+  }
+
+  /**
+   * O direto chegou com o pai do relay já ligado, mas ainda sem quadros: o direto vai
+   * para a tela e o pai volta a esperar a vez dele.
+   */
+  private demoteSilentRelay(sharerId: string) {
+    const parentId = this.relayActiveParent.get(sharerId);
+    if (!parentId) return;
+    const key = linkKey('receiver', parentId);
+    const track = this.connections.get(key)?.getReceivers()
+      .find((receiver) => receiver.track?.kind === 'video')?.track;
+    this.relayActiveParent.delete(sharerId);
+    this.pendingRelaySwitch.set(sharerId, parentId);
+    if (track) this.holdRelayVideo(sharerId, key, track, this.realStreams.get(key));
   }
 
   /** O que está na tela ainda entrega: o direto ou o pai do relay já em uso. */
@@ -1947,10 +1978,26 @@ export class WebRTCManager {
   private async handleOfferBody(fromId: string, sdp: RTCSessionDescriptionInit, options?: NativeRelayOfferOptions) {
     let pc: RTCPeerConnection | null = null;
     let answered = false;
+    let closedOnTimeout = false;
     const connectionPeerId = options?.relayParentId ?? fromId;
     const streamPeerId = options?.streamPeerId ?? fromId;
     if (options?.relayParentId && options?.sharerId) {
       this.awaitingRelayParentOffer.delete(options.sharerId);
+      // Com o direto aberto (ou abrindo), o pai só assume quando entregar.
+      if (
+        !options.localRelayLoopback
+        && !this.relayActiveParent.has(options.sharerId)
+        && (this.directIsOpening(options.sharerId) || this.relaySourceHealthy(options.sharerId))
+      ) {
+        this.pendingRelaySwitch.set(options.sharerId, options.relayParentId);
+      }
+    } else if (!options?.relayParentId) {
+      const activeParent = this.relayActiveParent.get(fromId);
+      if (activeParent && this.relayPathDelivering(fromId, activeParent)) {
+        console.log(`[WebRTC] direto de ${fromId} dispensado: o relay já entrega`);
+        return;
+      }
+      this.demoteSilentRelay(fromId);
     }
     try {
       // No WebView2 o compositor/DXGI só acorda com a janela visível. Uma
@@ -1995,6 +2042,7 @@ export class WebRTCManager {
         // `createAnswer` preso no WebView2: fecha o PC na hora para liberar o
         // pipeline e a vez do peer (`withPeerTurn`), em vez de abandoná-lo em
         // segundo plano (era isso que deixava a próxima offer bloqueada).
+        closedOnTimeout = true;
         this.closeLink('receiver', connectionPeerId);
         throw error;
       }
@@ -2069,6 +2117,12 @@ export class WebRTCManager {
     } catch (error) {
       if (answered) return;
       const message = error instanceof Error ? error.message : String(error);
+      // A troca de rota fechou esta conexão no meio da negociação. A live já segue por
+      // outra: encerrar o player aqui apagava um vídeo que estava tocando.
+      if (pc && !closedOnTimeout && this.connections.get(linkKey('receiver', connectionPeerId)) !== pc) {
+        console.log(`[WebRTC] offer de ${connectionPeerId} vencida pela troca de rota: ${message}`);
+        return;
+      }
       console.error('[WebRTC] A offer não abriu o vídeo.', error);
       window.dispatchEvent(new CustomEvent('telinha-viewer-error', { detail: message }));
       this.closeLink('receiver', connectionPeerId);
@@ -3675,11 +3729,14 @@ export class WebRTCManager {
       const sig = `${parentId}|${childPeerIds.join(',')}`;
       const unchanged =
         this.nativeRelayConfig.get(sharerId) === sig && this.nativeRelaySharers.has(sharerId);
-      if (!unchanged) {
+      // O host só percebe que o direto fechou depois de conectado: virar nó no meio da
+      // abertura o deixava ~12 s preso à sessão morta. O plano volta a cada 2 s.
+      const directOpening = !this.nativeRelaySharers.has(sharerId) && this.directIsOpening(sharerId);
+      if (!unchanged && !directOpening) {
         // Nó já no ar com o mesmo pai: só a lista de filhos muda, a tela não.
         const sameParent = this.nativeRelaySharers.has(sharerId)
           && this.nativeRelayConfig.get(sharerId)?.startsWith(`${parentId}|`) === true;
-        if (!sameParent) this.closeLink('receiver', sharerId);
+        if (!sameParent) this.relayNodeStarting.add(sharerId);
         this.nativeRelaySharers.add(sharerId);
         this.nativeRelayConfig.set(sharerId, sig);
         logSinal('webrtc-js', 0, `sync_native_relay_node sharer=${sharerId} pai=${parentId}`);
@@ -3695,6 +3752,7 @@ export class WebRTCManager {
       if (this.nativeRelaySharers.has(sharerId)) {
         await this.tauriInvoke('stop_native_relay_node', { sharerId });
         this.nativeRelaySharers.delete(sharerId);
+        this.relayNodeStarting.delete(sharerId);
         this.nativeRelayConfig.delete(sharerId);
       }
       const parentId = myHop!.parentId;
@@ -3708,7 +3766,11 @@ export class WebRTCManager {
       const hostKey = linkKey('receiver', sharerId);
       if (this.relayActiveParent.get(sharerId) === parentId) {
         // Já assiste por este pai.
-      } else if (this.relaySourceHealthy(sharerId) || this.connections.get(hostKey)?.connectionState === 'connecting') {
+      } else if (
+        this.relaySourceHealthy(sharerId)
+        || this.directIsOpening(sharerId)
+      ) {
+        // Direto ainda abrindo também conta: fechá-lo aqui atrasava o primeiro vídeo.
         // Troca sem corte: o direto (ou o pai atual) segue na tela até o novo pai entregar.
         this.pendingRelaySwitch.set(sharerId, parentId);
         // O "pronto" era do pai anterior: não vale para este.
@@ -3751,6 +3813,7 @@ export class WebRTCManager {
       if (wasRelaying) {
         await this.tauriInvoke('stop_native_relay_node', { sharerId });
         this.nativeRelaySharers.delete(sharerId);
+        this.relayNodeStarting.delete(sharerId);
         this.nativeRelayConfig.delete(sharerId);
       }
       this.awaitingRelayParentOffer.delete(sharerId);

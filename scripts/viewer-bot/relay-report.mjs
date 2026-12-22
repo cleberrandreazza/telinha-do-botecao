@@ -10,7 +10,7 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const MAX_GAP_MS = 3_000;
-const DELIVERED = /relay de \S+ via (\S+) entregando: trocando sem corte/;
+const DELIVERED = /relay de \S+ via (\S+) entregando: (?:trocando sem corte|em uso)/;
 const FAILED = /relay de \S+ via (\S+) (.+): voltando ao envio direto/;
 
 /** Eventos de relay do console do espectador, em ordem. */
@@ -18,9 +18,11 @@ export function relayEvents(log) {
   const events = [];
   for (const line of String(log ?? '').split(/\r?\n/)) {
     const ok = DELIVERED.exec(line);
-    if (ok) events.push({ kind: 'ok', parent: ok[1] });
+    const last = events.at(-1);
+    if (ok && !(last?.kind === 'ok' && last.parent === ok[1])) events.push({ kind: 'ok', parent: ok[1] });
     const bad = FAILED.exec(line);
-    if (bad) events.push({ kind: 'falha', parent: bad[1], why: bad[2] });
+    // Fim do teste: o outro app fechou. Se fosse no meio, o intervalo sem quadros acusa.
+    if (bad && bad[2] !== 'saiu da sala') events.push({ kind: 'falha', parent: bad[1], why: bad[2] });
   }
   return events;
 }

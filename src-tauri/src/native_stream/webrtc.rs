@@ -1193,6 +1193,8 @@ struct RtcLoop {
     allowed_direct: Option<HashSet<String>>,
     /// Espectador que vai para trás do relay, mas ainda recebe direto (make-before-break).
     pending_relay_disconnects: HashMap<String, PendingRelayDisconnect>,
+    /// Pai no plano atual de cada peer atrás de relay.
+    relay_parents: HashMap<String, String>,
     /// Tentativas de reoffer para peers da perna relay em negociando.
     relay_negotiation_retries: HashMap<String, u32>,
 }
@@ -1254,6 +1256,7 @@ impl RtcLoop {
             session,
             allowed_direct: None,
             pending_relay_disconnects: HashMap::new(),
+            relay_parents: HashMap::new(),
             relay_negotiation_retries: HashMap::new(),
         })
     }
@@ -1674,6 +1677,11 @@ impl RtcLoop {
             eprintln!("[encode-poc] answer de {peer} sem offer");
             return;
         };
+        // Resposta de uma offer já substituída: aplicá-la matava a sessão nova.
+        if viewer.mid.is_some_and(|mid| !answer_has_mid(sdp, &mid.to_string())) {
+            eprintln!("[encode-poc] answer de {peer} vencida; a offer atual continua");
+            return;
+        }
         let Some(pending) = viewer.pending_offer.take() else {
             eprintln!("[encode-poc] answer de {peer} sem offer pendente");
             return;
@@ -3369,6 +3377,27 @@ fn remove_viewer_for_peer(
     }
 }
 
+fn answer_has_mid(sdp: &str, mid: &str) -> bool {
+    sdp.lines().any(|line| line.trim().strip_prefix("a=mid:") == Some(mid))
+}
+
+/// Marca o direto como provisório até o relay entregar. `false` se o plano não dá pai ao peer.
+fn open_direct_until_relay_delivers(
+    pending: &mut HashMap<String, PendingRelayDisconnect>,
+    relay_parents: &HashMap<String, String>,
+    peer: &str,
+    now: Instant,
+) -> bool {
+    let Some(parent) = relay_parents.get(peer) else {
+        return false;
+    };
+    pending.insert(
+        peer.to_string(),
+        PendingRelayDisconnect { relay_parent: parent.clone(), since: now },
+    );
+    true
+}
+
 /// O plano novo devolveu o peer ao direto (ou desmontou a árvore): o corte que o plano
 /// anterior deixou pendente não vale mais. Sem isso, o host derrubava o único envio.
 fn cancel_stale_disconnects(
@@ -3525,8 +3554,19 @@ fn rtc_loop(
             match message {
                 ToRtc::Watch { peer, transmission_id, link_id } => {
                     if !state.peer_allowed_direct(&peer) {
-                        eprintln!("[encode-poc] {peer} atrás de relay; o host não abre conexão direta");
-                        continue;
+                        // Quem pede está sem imagem: abre o direto já com o corte pendente. O
+                        // espectador o larga quando o relay entregar; se o elo falhar, não
+                        // houve tela preta no meio.
+                        if !open_direct_until_relay_delivers(
+                            &mut state.pending_relay_disconnects,
+                            &state.relay_parents,
+                            &peer,
+                            now,
+                        ) {
+                            eprintln!("[encode-poc] {peer} fora do plano; o host não abre conexão direta");
+                            continue;
+                        }
+                        eprintln!("[encode-poc] {peer} atrás de relay; direto até o relay entregar");
                     }
                     let existing = viewers
                         .iter()
@@ -3589,6 +3629,7 @@ fn rtc_loop(
                     state.allowed_direct =
                         allowed_direct_peers.map(|peers| peers.into_iter().collect());
                     cancel_stale_disconnects(&mut state.pending_relay_disconnects, state.allowed_direct.as_ref());
+                    state.relay_parents = pending_disconnects.iter().cloned().collect();
                     for (peer, relay_parent) in pending_disconnects {
                         if viewer_index_for_peer(&viewers, &peer).is_none() {
                             continue;
@@ -4998,6 +5039,23 @@ mod tests {
             }
             other => panic!("tamanho novo não reabre: {other:?}"),
         }
+    }
+
+    #[test]
+    fn answer_de_offer_substituida_e_reconhecida_pelo_mid() {
+        let sdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 118\r\na=mid:0ZE\r\n";
+        assert!(answer_has_mid(sdp, "0ZE"));
+        assert!(!answer_has_mid(sdp, "KIO"));
+    }
+
+    #[test]
+    fn quem_entra_atras_de_relay_recebe_o_direto_ate_o_relay_entregar() {
+        let mut pending = HashMap::new();
+        let parents = HashMap::from([("p6".to_string(), "p7".to_string())]);
+        assert!(open_direct_until_relay_delivers(&mut pending, &parents, "p6", Instant::now()));
+        assert_eq!(pending["p6"].relay_parent, "p7");
+        assert!(!open_direct_until_relay_delivers(&mut pending, &parents, "p9", Instant::now()));
+        assert!(!pending.contains_key("p9"));
     }
 
     #[test]
