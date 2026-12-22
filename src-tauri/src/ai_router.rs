@@ -488,13 +488,18 @@ impl AiTopologyEngine {
             cinema_reward: 0.0,
             pulls: 0,
             unfit_streak: 0,
-            load: LoadGuard::new(load_cap(telemetry.cpu_percent, telemetry.loop_gap_ms)),
+            // O laço engasga enquanto o app abre: esse pico não decide o começo.
+            load: LoadGuard::new(load_cap(telemetry.cpu_percent, None)),
             telemetry: telemetry.clone(),
         });
         let smoothed_rtt = arm.rtt_filter.update(reward_rtt);
         let smoothed_jitter = arm.jitter_filter.update(reward_jitter);
         arm.unfit_streak = if telemetry.is_desktop && telemetry.cpu_percent < MAX_RELAY_CPU { 0 } else { arm.unfit_streak.saturating_add(1) };
-        arm.load.observe(telemetry.cpu_percent, telemetry.loop_gap_ms);
+        // O app refaz o plano várias vezes com o último anúncio: repetido, não é leitura nova.
+        let reading = |t: &PeerTelemetry| (t.cpu_percent, t.loop_gap_ms);
+        if reading(&arm.telemetry) != reading(&telemetry) {
+            arm.load.observe(telemetry.cpu_percent, telemetry.loop_gap_ms);
+        }
         arm.telemetry = telemetry;
         arm.telemetry.rtt_ms = smoothed_rtt;
         arm.telemetry.jitter_ms = smoothed_jitter;
@@ -629,7 +634,10 @@ impl AiTopologyEngine {
             let measured = |id: &str| {
                 self.peers.get(id).map_or("ausente".to_string(), |arm| {
                     let t = &arm.telemetry;
-                    format!("rtt={:.0} cpu={:.0} upload={:.0}", t.rtt_ms, t.cpu_percent, t.upload_kbps)
+                    format!(
+                        "rtt={:.0} cpu={:.0} upload={:.0} laco_ms={:?} teto={}",
+                        t.rtt_ms, t.cpu_percent, t.upload_kbps, t.loop_gap_ms, arm.load.cap
+                    )
                 })
             };
             eprintln!(
@@ -1293,8 +1301,8 @@ mod tests {
             let before = plan_of(&mut engine);
             let relay = before.primary_relay_id.clone().unwrap();
             assert_eq!(children_of(&before, &relay).len(), 3);
-            for _ in 1..RELAY_UNFIT_LIMIT {
-                engine.update_peer(busy(&relay, cpu, gap));
+            for reading in 1..RELAY_UNFIT_LIMIT {
+                engine.update_peer(busy(&relay, cpu + f64::from(reading) * 0.1, gap));
                 assert_eq!(plan_of(&mut engine).hops, before.hops, "um pico não mexe na árvore");
             }
             engine.update_peer(busy(&relay, cpu, gap));
@@ -1303,6 +1311,29 @@ mod tests {
             assert_eq!(children_of(&after, &relay).len(), kept, "cpu={cpu} laço={gap:?}");
             assert_eq!(children_of(&after, "host").len(), HOST_TRUNK_SLOTS, "ninguém sobra no host");
         }
+    }
+
+    /// O app refaz o plano várias vezes por segundo com o último anúncio de cada um.
+    #[test]
+    fn o_mesmo_anuncio_repetido_conta_como_uma_leitura_so() {
+        let mut engine = engine_with(12, 0);
+        let before = plan_of(&mut engine);
+        let relay = before.primary_relay_id.clone().unwrap();
+        for _ in 0..10 {
+            engine.update_peer(busy(&relay, 15.0, Some(400.0)));
+            assert_eq!(plan_of(&mut engine).hops, before.hops);
+        }
+    }
+
+    #[test]
+    fn pico_na_abertura_do_app_nao_tira_filhos_de_quem_acabou_de_entrar() {
+        let mut engine = engine_with(0, 0);
+        for index in 0..6 {
+            engine.update_peer(busy(&format!("d{index}"), 15.0, Some(400.0)));
+        }
+        let plan = plan_of(&mut engine);
+        assert_valid_tree(&plan);
+        assert_eq!(children_of(&plan, "host").len(), HOST_TRUNK_SLOTS);
     }
 
     #[test]
