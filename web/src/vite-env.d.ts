@@ -11,6 +11,8 @@ interface ImportMetaEnv {
   /** URL completa do WebSocket. Só o app desktop em produção usa este valor. */
   readonly VITE_SIGNALING_URL?: string;
   readonly VITE_GIPHY_API_KEY?: string;
+  /** `1` publica a árvore de relay. Só para build de teste. */
+  readonly VITE_RELAY_TREE?: string;
 }
 
 interface ImportMeta {

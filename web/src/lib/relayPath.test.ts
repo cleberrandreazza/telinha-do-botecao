@@ -12,6 +12,7 @@ import {
   loadExcludingOwnRelay,
   planWithDirectFallback,
   relayLinkId,
+  relayTreeEnabledByBuild,
   failedLinksForSharer,
   sharerOfRelayParent,
   parsePacket,
@@ -19,6 +20,13 @@ import {
   topologyView,
   viewersForRelay,
 } from './relayPath.ts';
+
+test('a arvore de relay so liga com a chave de build igual a 1', () => {
+  assert.equal(relayTreeEnabledByBuild(undefined), false);
+  assert.equal(relayTreeEnabledByBuild(''), false);
+  assert.equal(relayTreeEnabledByBuild('0'), false);
+  assert.equal(relayTreeEnabledByBuild('1'), true);
+});
 
 test('o teto direto divide o bitrate e não passa de um quarto do piso', () => {
   assert.equal(directBitrateCeiling(8_000_000, 1), 8_000_000);

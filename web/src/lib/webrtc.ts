@@ -25,6 +25,7 @@ import {
   failedLinksForSharer,
   sharerOfRelayParent,
   relayLinkId,
+  relayTreeEnabledByBuild,
   directSenderIds,
   hopForPeer,
   gamingModeForFrameRate,
@@ -108,9 +109,10 @@ function nativeRelayEnabled(): boolean {
  * relay nativo não fecha o ICE e a live fica preta para todos (validado em
  * 2026-12-19: com a árvore, ninguém recebia; sem ela, envio direto chegou).
  * Só volta depois de medida entre máquinas em redes diferentes (docs/missao.md).
- * O QA da fase 3b (`__telinhaRelayQa`) continua montando a árvore.
+ * O QA da fase 3b (`__telinhaRelayQa`) continua montando a árvore, e o build de
+ * teste com `VITE_RELAY_TREE=1` a publica nas condições reais. O release não define a chave.
  */
-const RELAY_TREE_FOR_USERS = false;
+const RELAY_TREE_FOR_USERS = relayTreeEnabledByBuild(import.meta.env.VITE_RELAY_TREE);
 
 function relayTreePublishEnabled(): boolean {
   return RELAY_TREE_FOR_USERS || relayQaMode();

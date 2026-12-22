@@ -26,3 +26,6 @@ saida.*
 
 # Artefatos de build do Rust em qualquer subpasta (tools/, src-tauri/, etc.)
 **/target/
+
+# Troca de codigo da sala do relay-bot por papel
+/handoff/

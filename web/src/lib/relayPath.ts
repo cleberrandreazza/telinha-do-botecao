@@ -13,6 +13,11 @@ export const RELAY_CHANNEL_LABEL = 'telinha-relay';
 export const RELAY_CHANNEL_OPTIONS = { ordered: false, maxRetransmits: 0 };
 const MIN_DIRECT_BITRATE_RATIO = 0.25;
 
+/** A árvore de relay só liga em build de teste com `VITE_RELAY_TREE=1`. */
+export function relayTreeEnabledByBuild(flag: string | undefined): boolean {
+  return flag?.trim() === '1';
+}
+
 export interface RelayHopView {
   peerId: string;
   parentId: string;

@@ -13,10 +13,19 @@
  *   node scripts/viewer-bot/relay-bot.mjs
  *   RELAY_BOT_BLACKHOLE=1 node scripts/viewer-bot/relay-bot.mjs
  *   node scripts/viewer-bot/relay-bot.mjs --sala AB234C
+ *
+ * Um papel por máquina (relay-validation.yml, modo maquinas-separadas). Exige exe
+ * compilado com VITE_RELAY_TREE=1; NÃO liga `__telinhaRelayQa`, então a eleição do
+ * relay usa CPU e upload reais:
+ *   RELAY_BOT_ROLE=host    cria a sala, grava o código em RELAY_BOT_ROOM_FILE e
+ *                          transmite até RELAY_BOT_STOP_FILE existir (ou RELAY_BOT_HOST_MS)
+ *   RELAY_BOT_ROLE=viewer  entra em RELAY_BOT_SALA como RELAY_BOT_ID (p2/p3), mede
+ *                          RELAY_BOT_WATCH_MS e grava reports/result-<id>.json
+ *   RELAY_BOT_PRIVATE=1    sem screenshots (a live é a tela de uma pessoa)
  */
 
 import { createWriteStream } from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +67,15 @@ const resolvedExePath = isAbsolute(exePath) ? exePath : resolve(repoRoot, exePat
 const DEV_APP_DEVURL = 'http://127.0.0.1:3000';
 const DEV_MODE_FAIL_MESSAGE =
   'o executável está em modo dev; rode npm --prefix web run dev ou compile com npx tauri build --debug --no-bundle';
+
+const ROLE = String(process.env.RELAY_BOT_ROLE || '').trim();
+const BOT_ID = String(process.env.RELAY_BOT_ID || 'p2').trim();
+const ROLE_CDP = Number(process.env.RELAY_BOT_CDP || CDP_PORTS.a);
+const WATCH_MS = Number(process.env.RELAY_BOT_WATCH_MS || 180_000);
+const HOST_MS = Number(process.env.RELAY_BOT_HOST_MS || 20 * 60_000);
+const ROOM_FILE = process.env.RELAY_BOT_ROOM_FILE?.trim() || join(repoRoot, 'handoff', 'sala.txt');
+const STOP_FILE = process.env.RELAY_BOT_STOP_FILE?.trim() || join(repoRoot, 'handoff', 'encerrar');
+const NO_SCREENSHOTS = process.env.RELAY_BOT_PRIVATE === '1';
 
 const failures = [];
 const children = [];
@@ -124,7 +142,9 @@ function qaInitScript() {
         const base = raw ? JSON.parse(raw) : {};
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...base, nativeStream: true }));
       } catch { /* ignore */ }
-      window.__telinhaRelayQa = { roomCode: '' };
+      const bot = { roomCode: '', peerId: '', plans: [] };
+      window.__relayBot = bot;
+      ${ROLE ? '' : "window.__telinhaRelayQa = { roomCode: '' };"}
       const Original = window.WebSocket;
       function Wrapped(url, protocols) {
         const socket = protocols === undefined ? new Original(url) : new Original(url, protocols);
@@ -134,7 +154,11 @@ function qaInitScript() {
           try { message = JSON.parse(event.data); } catch { return; }
           if (!message || typeof message !== 'object') return;
           if (message.type === 'room-created' || message.type === 'room-joined') {
-            if (typeof message.code === 'string') window.__telinhaRelayQa.roomCode = message.code;
+            if (typeof message.code === 'string') bot.roomCode = message.code;
+            if (typeof message.peerId === 'string') bot.peerId = message.peerId;
+          }
+          if (message.type === 'relay-plan') {
+            bot.plans.push({ t: Date.now(), sharerId: message.from, primaryRelayId: message.primaryRelayId ?? null, hops: message.hops ?? [] });
           }
         });
         return socket;
@@ -520,13 +544,14 @@ async function videoFramesAdvancing(page, windowMs = 4000) {
 
 /** Maior intervalo (ms) sem quadro novo em cada página, amostrado a cada 1 s por `durationMs`. */
 async function longestFrameGaps(pages, durationMs) {
+  // Trocar o stream zera totalVideoFrames: quadro novo é contagem diferente, não maior.
   const frames = (page) => page.evaluate(() => {
     let total = 0;
     for (const video of document.querySelectorAll('video')) {
       total += video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
     }
     return total;
-  }).catch(() => 0);
+  }).catch(() => null);
   const state = {};
   const started = Date.now();
   for (const id of Object.keys(pages)) state[id] = { last: -1, since: started, gap: 0 };
@@ -535,7 +560,7 @@ async function longestFrameGaps(pages, durationMs) {
       const now = Date.now();
       const count = await frames(page);
       const entry = state[id];
-      if (count > entry.last) {
+      if (count !== null && count !== entry.last) {
         entry.last = count;
         entry.since = now;
       } else {
@@ -657,12 +682,13 @@ function watchDownloads(page, saved) {
 }
 
 async function readRoomCode(hostPage) {
-  const fromHook = await hostPage.evaluate(() => window.__telinhaRelayQa?.roomCode || '');
+  const fromHook = await hostPage.evaluate(() => window.__relayBot?.roomCode || '');
   if (fromHook && fromHook.length >= 6) return fromHook;
   throw new Error('Não foi possível ler o código da sala no host.');
 }
 
 async function saveScreenshot(page, name) {
+  if (NO_SCREENSHOTS) return;
   const filePath = join(reportsDir, name);
   await page.bringToFront().catch(() => {});
   try {
@@ -940,6 +966,94 @@ async function runExternal(roomCode) {
   return { sessions, closeLoggers };
 }
 
+const exists = (path) => access(path).then(() => true, () => false);
+
+async function openRoleApp(id, extraEnv) {
+  const profile = { id, cdp: ROLE_CDP, log: `console-${id}.log` };
+  const sessions = {};
+  const closeLoggers = [];
+  launchDesktop(id, profile.cdp, extraEnv);
+  await connectProfiles([profile], sessions, makeSavedStore([id]), closeLoggers);
+  return { profile, sessions, closeLoggers, page: sessions[id].page };
+}
+
+async function runHostRole() {
+  console.log('[relay-bot] papel host (máquina própria, sinalização do build)');
+  await rm(STOP_FILE, { force: true });
+  const { profile, sessions, closeLoggers, page } = await openRoleApp('host', { TELINHA_SYNTHETIC_HOST: '1' });
+  try {
+    await createRoom(page);
+    const code = await readRoomCode(page);
+    roomToRedact = code;
+    if (process.env.GITHUB_ACTIONS) maskRoom(code);
+    await ensureVoiceChannel(page, 'host');
+    await startNativeShare(page);
+    // Só entrega o código com a live no ar.
+    await mkdir(dirname(ROOM_FILE), { recursive: true });
+    await writeFile(ROOM_FILE, code, 'utf8');
+  } catch (error) {
+    await captureCrashScreenshots(sessions, [profile]);
+    throw error;
+  }
+  const deadline = Date.now() + HOST_MS;
+  while (Date.now() < deadline && !(await exists(STOP_FILE))) await sleep(2000);
+  console.log('[relay-bot] host: encerrando a live');
+  return { sessions, closeLoggers };
+}
+
+async function runViewerRole(roomCode) {
+  if (!roomCode) throw new Error('RELAY_BOT_ROLE=viewer exige RELAY_BOT_SALA.');
+  if (!/^p[23]$/.test(BOT_ID)) throw new Error('RELAY_BOT_ID precisa ser p2 ou p3.');
+  roomToRedact = roomCode;
+  if (process.env.GITHUB_ACTIONS) maskRoom(roomCode);
+  const { profile, sessions, closeLoggers, page } = await openRoleApp(BOT_ID, {});
+  const result = { id: BOT_ID, peerId: null, joined: false, firstVideoMs: null, maxGapMs: null, liveAtEnd: null, watchMs: WATCH_MS, plans: [], error: null };
+  try {
+    await joinExistingRoom(page, `qa-${BOT_ID}`, roomCode);
+    result.joined = true;
+    const asked = Date.now();
+    await watchActiveLive(page);
+    await waitUntilVideoLive(page, BOT_ID);
+    result.firstVideoMs = Date.now() - asked;
+    const gaps = await longestFrameGaps({ [BOT_ID]: page }, WATCH_MS);
+    result.maxGapMs = gaps[BOT_ID];
+    result.liveAtEnd = await videoFramesAdvancing(page);
+    console.log(`[relay-bot] ${BOT_ID}: maior intervalo sem quadros ${(result.maxGapMs / 1000).toFixed(1)}s`);
+    await saveScreenshot(page, `${BOT_ID}.png`).catch(() => {});
+  } catch (error) {
+    // O relatório decide o veredito; aqui só fica registrado o que houve.
+    result.error = error instanceof Error ? error.message.split('\n')[0] : String(error);
+    console.error(`[relay-bot] ${BOT_ID}: ${result.error}`);
+    await captureCrashScreenshots(sessions, [profile]);
+  }
+  const bot = await page.evaluate(() => ({ peerId: window.__relayBot?.peerId, plans: window.__relayBot?.plans })).catch(() => null);
+  result.peerId = bot?.peerId || null;
+  result.plans = bot?.plans ?? [];
+  await writeFile(join(reportsDir, `result-${BOT_ID}.json`), JSON.stringify(result, null, 2), 'utf8');
+  if (!result.joined) noteFailure(`${BOT_ID} não entrou na sala: ${result.error}`);
+  return { sessions, closeLoggers };
+}
+
+/** Os artefatos do repositório são públicos: tira o código da sala dos textos. */
+let roomToRedact = '';
+async function redactReports() {
+  if (!roomToRedact) return;
+  const code = new RegExp(`${roomToRedact.slice(0, 3)}-?${roomToRedact.slice(3)}`, 'gi');
+  for (const name of await readdir(reportsDir)) {
+    if (!/\.(log|json|txt)$/.test(name)) continue;
+    const file = join(reportsDir, name);
+    try {
+      const text = await readFile(file, 'utf8');
+      const clean = text.replace(code, '******');
+      if (clean !== text) await writeFile(file, clean, 'utf8');
+    } catch (error) {
+      // Sem limpeza garantida o arquivo não pode ser publicado.
+      console.error(`[relay-bot] ${name}: descartado, não deu para limpar (${error?.code ?? error})`);
+      await rm(file, { force: true }).catch(() => {});
+    }
+  }
+}
+
 async function shutdown(sessions, closeLoggers, crashPages = []) {
   shuttingDown = true;
   for (const [index, page] of crashPages.entries()) {
@@ -995,9 +1109,13 @@ async function main() {
   }, hardMs).unref();
 
   const externalRoom = resolveRoomCode(args.sala);
-  const profiles = externalRoom ? EXTERNAL_PROFILES : ISOLATED_PROFILES;
+  if (ROLE && ROLE !== 'host' && ROLE !== 'viewer') throw new Error('RELAY_BOT_ROLE precisa ser host ou viewer.');
+  const roleId = ROLE === 'host' ? 'host' : BOT_ID;
+  const profiles = ROLE
+    ? [{ id: roleId, cdp: ROLE_CDP, log: `console-${roleId}.log` }]
+    : externalRoom ? EXTERNAL_PROFILES : ISOLATED_PROFILES;
   const summaryPath = join(reportsDir, 'relay-bot-summary.txt');
-  const runMode = externalRoom ? `external room ${externalRoom}` : 'isolated host+p2+p3';
+  const runMode = ROLE ? `papel ${roleId}` : externalRoom ? `external room ${externalRoom}` : 'isolated host+p2+p3';
 
   await mkdir(reportsDir, { recursive: true });
   // Não deixa um FAIL antigo parecer o resultado desta execução.
@@ -1024,7 +1142,11 @@ async function main() {
   let crashPages = [];
 
   try {
-    if (externalRoom) {
+    if (ROLE === 'host') {
+      ({ sessions, closeLoggers } = await runHostRole());
+    } else if (ROLE === 'viewer') {
+      ({ sessions, closeLoggers } = await runViewerRole(externalRoom));
+    } else if (externalRoom) {
       ({ sessions, closeLoggers } = await runExternal(externalRoom));
     } else {
       ({ sessions, closeLoggers } = await runIsolated());
@@ -1047,16 +1169,20 @@ async function main() {
     `Duration (s): ${((finishedAt.getTime() - runStartedAt.getTime()) / 1000).toFixed(1)}`,
     `Mode: ${runMode}`,
     '',
-    ...(failures.length > 0 ? failures : ['Fase 3b validada com sucesso.']),
+    ...(failures.length > 0 ? failures : [ROLE ? 'Papel concluído; o veredito sai no relay-report.' : 'Fase 3b validada com sucesso.']),
   ];
   await writeFile(summaryPath, summaryLines.join('\n') + '\n', 'utf8');
+  if (ROLE) {
+    await sleep(500);
+    await redactReports();
+  }
 
   if (failures.length > 0) {
     console.error('\n[relay-bot] Resumo das falhas:');
     for (const item of failures) console.error(`  - ${item}`);
     process.exit(1);
   }
-  console.log('[relay-bot] Fase 3b validada com sucesso.');
+  console.log(ROLE ? `[relay-bot] papel ${roleId} concluído.` : '[relay-bot] Fase 3b validada com sucesso.');
   // Sem isso o Node espera handles abertos (sockets CDP, pipes dos filhos) e o job fica parado.
   process.exit(0);
 }
