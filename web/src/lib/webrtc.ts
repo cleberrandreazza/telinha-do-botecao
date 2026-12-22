@@ -26,6 +26,7 @@ import {
   sharerOfRelayParent,
   relayLinkId,
   relayTreeEnabledByBuild,
+  electionLoad,
   directSenderIds,
   hopForPeer,
   gamingModeForFrameRate,
@@ -1773,8 +1774,22 @@ export class WebRTCManager {
     const linkPeerId = parseLinkKey(key)?.peerId;
     if (!linkPeerId || linkPeerId === peerId || linkPeerId === NATIVE_RELAY_LOCAL_VIEWER) return;
     this.relayActiveParent.set(peerId, linkPeerId);
-    if (this.relayReadySharers.has(peerId)) return;
-    this.relayReadySharers.add(peerId);
+    this.announceRelayReady(peerId, linkPeerId);
+  }
+
+  /**
+   * "Pronto" faz o host cortar o direto, então só sai com quadros chegando.
+   * Com a faixa ainda muda, espera o `unmute`.
+   */
+  private announceRelayReady(sharerId: string, parentId: string) {
+    if (this.relayActiveParent.get(sharerId) !== parentId || this.relayReadySharers.has(sharerId)) return;
+    if (!this.relayPathDelivering(sharerId, parentId)) {
+      const track = this.connections.get(linkKey('receiver', parentId))
+        ?.getReceivers().find((receiver) => receiver.track?.kind === 'video')?.track;
+      track?.addEventListener('unmute', () => this.announceRelayReady(sharerId, parentId), { once: true });
+      return;
+    }
+    this.relayReadySharers.add(sharerId);
     void this.refreshRelayPlan();
   }
 
@@ -3468,15 +3483,7 @@ export class WebRTCManager {
       const peerId = viewers[index];
       const announced = this.relayAnnouncements.get(peerId);
       const measured = reports[index];
-      const announcedUpload = announced?.uploadKbps;
-      const announcedCpu = announced?.cpuPercent;
-      const qa = relayQaMode();
-      const uploadKbps = qa
-        ? Math.max(announcedUpload ?? 0, 20_000)
-        : (announcedUpload != null && announcedUpload > 0 ? announcedUpload : 20_000);
-      const cpuPercent = qa
-        ? Math.min(announcedCpu != null && announcedCpu > 0 ? announcedCpu : 15, 20)
-        : (announcedCpu != null && announcedCpu > 0 ? announcedCpu : 15);
+      const { uploadKbps, cpuPercent } = electionLoad(announced, relayQaMode());
       await this.tauriInvoke('update_peer_telemetry', {
         telemetry: {
           peerId,
@@ -3700,6 +3707,8 @@ export class WebRTCManager {
       } else if (this.relaySourceHealthy(sharerId)) {
         // Troca sem corte: o direto (ou o pai atual) segue na tela até o novo pai entregar.
         this.pendingRelaySwitch.set(sharerId, parentId);
+        // O "pronto" era do pai anterior: não vale para este.
+        this.relayReadySharers.delete(sharerId);
       } else {
         if (this.connections.has(hostKey)) this.closeLink('receiver', sharerId);
         this.receiverStallAnnounced.delete(hostKey);

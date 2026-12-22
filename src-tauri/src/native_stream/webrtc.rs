@@ -3369,6 +3369,21 @@ fn remove_viewer_for_peer(
     }
 }
 
+/// O plano novo devolveu o peer ao direto (ou desmontou a árvore): o corte que o plano
+/// anterior deixou pendente não vale mais. Sem isso, o host derrubava o único envio.
+fn cancel_stale_disconnects(
+    pending: &mut HashMap<String, PendingRelayDisconnect>,
+    allowed_direct: Option<&HashSet<String>>,
+) {
+    pending.retain(|peer, _| {
+        let keep = allowed_direct.is_some_and(|allowed| !allowed.contains(peer));
+        if !keep {
+            eprintln!("[encode-poc] troca de rota peer={peer} motivo=relay-tree cancelada: plano novo é direto");
+        }
+        keep
+    });
+}
+
 /// Espectador com troca de rota pendente fechou o direto: a migração para o relay terminou.
 fn relay_switch_completed_by_viewer(
     pending: &mut HashMap<String, PendingRelayDisconnect>,
@@ -3573,6 +3588,7 @@ fn rtc_loop(
                 } => {
                     state.allowed_direct =
                         allowed_direct_peers.map(|peers| peers.into_iter().collect());
+                    cancel_stale_disconnects(&mut state.pending_relay_disconnects, state.allowed_direct.as_ref());
                     for (peer, relay_parent) in pending_disconnects {
                         if viewer_index_for_peer(&viewers, &peer).is_none() {
                             continue;
@@ -4982,6 +4998,18 @@ mod tests {
             }
             other => panic!("tamanho novo não reabre: {other:?}"),
         }
+    }
+
+    #[test]
+    fn plano_novo_que_devolve_o_peer_ao_direto_cancela_o_corte_pendente() {
+        let entry = |parent: &str| PendingRelayDisconnect { relay_parent: parent.to_string(), since: Instant::now() };
+        let mut pending = HashMap::from([("p27".to_string(), entry("p28")), ("p30".to_string(), entry("p28"))]);
+        let allowed = HashSet::from(["p27".to_string()]);
+        cancel_stale_disconnects(&mut pending, Some(&allowed));
+        assert!(!pending.contains_key("p27"));
+        assert!(pending.contains_key("p30"));
+        cancel_stale_disconnects(&mut pending, None);
+        assert!(pending.is_empty());
     }
 
     #[test]

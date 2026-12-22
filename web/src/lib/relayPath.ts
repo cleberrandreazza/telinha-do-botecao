@@ -149,6 +149,26 @@ export function loadExcludingOwnRelay(
   };
 }
 
+/**
+ * Carga que entra na eleição do relay. Sem medida anunciada o peer não é
+ * candidato (CPU 100, upload 0): valor inventado elegia quem ainda não mediu.
+ * O QA da fase 3b força valores bons para montar a árvore sempre.
+ */
+export function electionLoad(
+  announced: { uploadKbps?: number; cpuPercent?: number } | undefined,
+  qa: boolean,
+): { uploadKbps: number; cpuPercent: number } {
+  const upload = announced?.uploadKbps;
+  const cpu = announced?.cpuPercent;
+  if (qa) {
+    return {
+      uploadKbps: Math.max(upload ?? 0, 20_000),
+      cpuPercent: Math.min(cpu != null && cpu > 0 ? cpu : 15, 20),
+    };
+  }
+  return { uploadKbps: upload ?? 0, cpuPercent: cpu ?? 100 };
+}
+
 /** Identificador de um elo do relay: filho e pai. */
 export function relayLinkId(peerId: string, parentId: string): string {
   return `${peerId}|${parentId}`;

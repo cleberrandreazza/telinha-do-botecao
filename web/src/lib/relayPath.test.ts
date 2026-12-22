@@ -8,6 +8,7 @@ import {
   directBitrateCeiling,
   shouldRefreshUplinkCap,
   directSenderIds,
+  electionLoad,
   fragmentPayload,
   loadExcludingOwnRelay,
   planWithDirectFallback,
@@ -218,6 +219,14 @@ test('par que falhou com outro pai nao tira o espectador do relay atual', () => 
     ],
   };
   assert.equal(planWithDirectFallback(plan, new Set([relayLinkId('c', 'p9')]), 'p1'), plan);
+});
+
+test('peer sem carga medida nao concorre a relay', () => {
+  assert.deepEqual(electionLoad(undefined, false), { uploadKbps: 0, cpuPercent: 100 });
+  assert.deepEqual(electionLoad({ uploadKbps: 0, cpuPercent: 0 }, false), { uploadKbps: 0, cpuPercent: 0 });
+  assert.deepEqual(electionLoad({ uploadKbps: 9_000, cpuPercent: 40 }, false), { uploadKbps: 9_000, cpuPercent: 40 });
+  assert.deepEqual(electionLoad(undefined, true), { uploadKbps: 20_000, cpuPercent: 15 });
+  assert.deepEqual(electionLoad({ uploadKbps: 0, cpuPercent: 100 }, true), { uploadKbps: 20_000, cpuPercent: 20 });
 });
 
 test('pares que falharam sao filtrados pela live de quem transmite', () => {
