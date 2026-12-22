@@ -169,6 +169,11 @@ export function electionLoad(
   return { uploadKbps: upload ?? 0, cpuPercent: cpu ?? 100 };
 }
 
+/** O servidor não repassa `to`: sem ele, a mensagem que chegou já é desta máquina. */
+export function relaySignalIsForMe(to: string | undefined, myPeerId: string): boolean {
+  return to === undefined || to === myPeerId;
+}
+
 /** Identificador de um elo do relay: filho e pai. */
 export function relayLinkId(peerId: string, parentId: string): string {
   return `${peerId}|${parentId}`;

@@ -767,7 +767,8 @@ mod tests {
         let cinema = engine.compute_plan(1, false, "eu", false, 0);
         assert_eq!(cinema.primary_relay_id.as_deref(), Some("estavel"));
         assert_eq!(cinema.secondary_relay_id.as_deref(), Some("baixa-latencia"));
-        assert_eq!(parent_of(&cinema, "baixa-latencia"), Some("estavel"));
+        // Já era o relay desta live: perde o posto, mas segue direto no host.
+        assert_eq!(parent_of(&cinema, "baixa-latencia"), Some("eu"));
     }
 
     #[test]

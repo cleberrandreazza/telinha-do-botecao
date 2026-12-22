@@ -27,6 +27,7 @@ import {
   relayLinkId,
   relayTreeEnabledByBuild,
   electionLoad,
+  relaySignalIsForMe,
   directSenderIds,
   hopForPeer,
   gamingModeForFrameRate,
@@ -1322,7 +1323,7 @@ export class WebRTCManager {
             break;
           }
           if (this.nativeRelayNodeOwnsSignal(msg)) {
-            if (msg.to === this.myPeerId) {
+            if (relaySignalIsForMe(msg.to, this.myPeerId)) {
               await this.forwardNativeRelaySignal(msg);
             }
             await this.handleIceCandidate(
@@ -3428,7 +3429,7 @@ export class WebRTCManager {
         loss: 0,
         uploadKbps: load.uploadKbps,
         cpuPercent: load.cpuPercent,
-        activeChildren: Math.min(2, this.nativeRelaySharers.size || this.fanoutPcs.size),
+        activeChildren: Math.min(2, this.busyRelayNodes() || this.fanoutPcs.size),
         isDesktop: true,
         isCurrentlyBroadcasting: isActiveSharer,
         activeRelayedStreams: this.relayedStreamCount(),
@@ -3562,7 +3563,7 @@ export class WebRTCManager {
         2,
         this.nativeHost
           ? allowedDirectPeersFromHops(this.relayPlan, this.myPeerId).length
-          : this.nativeRelaySharers.size || this.fanoutPcs.size,
+          : this.busyRelayNodes() || this.fanoutPcs.size,
       ),
       streamId,
       isCurrentlyBroadcasting: true,
@@ -3675,7 +3676,10 @@ export class WebRTCManager {
       const unchanged =
         this.nativeRelayConfig.get(sharerId) === sig && this.nativeRelaySharers.has(sharerId);
       if (!unchanged) {
-        this.closeLink('receiver', sharerId);
+        // Nó já no ar com o mesmo pai: só a lista de filhos muda, a tela não.
+        const sameParent = this.nativeRelaySharers.has(sharerId)
+          && this.nativeRelayConfig.get(sharerId)?.startsWith(`${parentId}|`) === true;
+        if (!sameParent) this.closeLink('receiver', sharerId);
         this.nativeRelaySharers.add(sharerId);
         this.nativeRelayConfig.set(sharerId, sig);
         logSinal('webrtc-js', 0, `sync_native_relay_node sharer=${sharerId} pai=${parentId}`);
@@ -3704,7 +3708,7 @@ export class WebRTCManager {
       const hostKey = linkKey('receiver', sharerId);
       if (this.relayActiveParent.get(sharerId) === parentId) {
         // Já assiste por este pai.
-      } else if (this.relaySourceHealthy(sharerId)) {
+      } else if (this.relaySourceHealthy(sharerId) || this.connections.get(hostKey)?.connectionState === 'connecting') {
         // Troca sem corte: o direto (ou o pai atual) segue na tela até o novo pai entregar.
         this.pendingRelaySwitch.set(sharerId, parentId);
         // O "pronto" era do pai anterior: não vale para este.
@@ -3715,6 +3719,25 @@ export class WebRTCManager {
         this.clearReceiverStallGuard(hostKey);
         this.awaitingRelayParentOffer.add(sharerId);
       }
+    } else if (
+      myHop?.parentId === sharerId
+      && this.nativeRelaySharers.has(sharerId)
+      && this.nativeRelayConfig.get(sharerId)?.startsWith(`${sharerId}|`) === true
+      && this.relayPathDelivering(sharerId, sharerId)
+    ) {
+      // Perdeu os filhos, mas o nó continua entregando a live a esta tela. Trocar
+      // pelo direto só abriria um corte: o host ainda vê a sessão do nó como viva.
+      const sig = `${sharerId}|`;
+      if (this.nativeRelayConfig.get(sharerId) !== sig) {
+        this.nativeRelayConfig.set(sharerId, sig);
+        await this.tauriInvoke('sync_native_relay_node', {
+          sharerId,
+          parentId: sharerId,
+          childPeerIds: [],
+          localPeerId: this.myPeerId,
+        });
+      }
+      this.awaitingRelayParentOffer.delete(sharerId);
     } else {
       // Quem era nó relay desta live assistia por ele (loopback do relay_node):
       // ao desligar o nó, a live direta tem de ser pedida na hora.
@@ -4088,9 +4111,14 @@ export class WebRTCManager {
     this.relayPlans.set(streamId, { ...plan, streamId });
   }
 
+  /** Nós relay com filhos. O que só alimenta a própria tela não é carga de relay. */
+  private busyRelayNodes(): number {
+    return [...this.nativeRelayConfig.values()].filter((sig) => !sig.endsWith('|')).length;
+  }
+
   /** Streams de outras pessoas que esta máquina já retransmite. */
   private relayedStreamCount(): number {
-    if (this.nativeRelaySharers.size > 0) return Math.min(255, this.nativeRelaySharers.size);
+    if (this.nativeRelaySharers.size > 0) return Math.min(255, this.busyRelayNodes());
     let count = 0;
     for (const plan of this.relayPlans.values()) {
       if (!plan.sharerId || plan.sharerId === this.myPeerId) continue;

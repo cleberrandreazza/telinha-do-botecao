@@ -9,6 +9,7 @@ import {
   shouldRefreshUplinkCap,
   directSenderIds,
   electionLoad,
+  relaySignalIsForMe,
   fragmentPayload,
   loadExcludingOwnRelay,
   planWithDirectFallback,
@@ -219,6 +220,12 @@ test('par que falhou com outro pai nao tira o espectador do relay atual', () => 
     ],
   };
   assert.equal(planWithDirectFallback(plan, new Set([relayLinkId('c', 'p9')]), 'p1'), plan);
+});
+
+test('candidato ICE sem destino, como o servidor entrega, vai para o no relay', () => {
+  assert.equal(relaySignalIsForMe(undefined, 'p31'), true);
+  assert.equal(relaySignalIsForMe('p31', 'p31'), true);
+  assert.equal(relaySignalIsForMe('p33', 'p31'), false);
 });
 
 test('peer sem carga medida nao concorre a relay', () => {

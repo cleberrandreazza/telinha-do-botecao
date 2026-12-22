@@ -256,7 +256,7 @@ function launchDesktop(profile, cdpPort, extraEnv = {}) {
 function attachPageLogs(page, logPath) {
   const stream = createWriteStream(logPath, { flags: 'a' });
   page.on('console', (msg) => {
-    stream.write(`[${msg.type()}] ${msg.text()}\n`);
+    stream.write(`${new Date().toISOString().slice(11, 23)} [${msg.type()}] ${msg.text()}\n`);
   });
   page.on('pageerror', (error) => {
     stream.write(`[pageerror] ${error?.message || error}\n`);

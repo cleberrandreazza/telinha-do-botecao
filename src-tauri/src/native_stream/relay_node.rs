@@ -49,9 +49,17 @@ struct QueuedSignal {
 const SIGNAL_QUEUE_TTL: Duration = Duration::from_secs(15);
 const EARLY_SIGNAL_MAX: usize = 64;
 
+enum SessionMsg {
+    Signal(String),
+    /// Lista nova de filhos: a conexão com o pai e o player local continuam.
+    Children(Vec<String>),
+}
+
 struct SessionCtrl {
-    tx: Sender<String>,
-    _handle: JoinHandle<()>,
+    tx: Sender<SessionMsg>,
+    handle: JoinHandle<()>,
+    parent_id: String,
+    child_count: u8,
 }
 
 #[derive(Clone)]
@@ -120,6 +128,23 @@ pub fn sync_relay_node(
         .filter(|id| !id.is_empty())
         .collect();
     children.truncate(MAX_RELAY_CHILDREN as usize);
+    let child_count = children.len().min(MAX_RELAY_CHILDREN as usize) as u8;
+    {
+        // Mesmo pai: só muda a lista de filhos. Recriar a sessão deixava o host preso à
+        // conexão antiga, e quem já assistia ficava sem quadros até ela expirar.
+        let mut hub = HUB.lock().expect("relay hub");
+        if let Some(ctrl) = hub.sessions.get_mut(&sharer_id) {
+            if ctrl.parent_id == parent_id
+                && !ctrl.handle.is_finished()
+                && ctrl.tx.send(SessionMsg::Children(children.clone())).is_ok()
+            {
+                ctrl.child_count = child_count;
+                recount_children(&hub);
+                eprintln!("[native-relay] filhos atualizados sharer={sharer_id} filhos={child_count}");
+                return Ok(());
+            }
+        }
+    }
     stop_relay_node(sharer_id.clone())?;
     let (tx, rx) = std::sync::mpsc::channel();
     let sharer = sharer_id.clone();
@@ -136,12 +161,14 @@ pub fn sync_relay_node(
         sharer_id.clone(),
         SessionCtrl {
             tx,
-            _handle: handle,
+            handle,
+            parent_id: parent_id.clone(),
+            child_count,
         },
     );
     flush_pending_signals(&mut hub, &sharer_id);
     ACTIVE_STREAMS.fetch_add(1, Ordering::Relaxed);
-    ACTIVE_CHILDREN.store(children.len().min(MAX_RELAY_CHILDREN as usize) as u8, Ordering::Relaxed);
+    recount_children(&hub);
     eprintln!(
         "[native-relay] sessão iniciada sharer={log_sharer} parent={parent_id} filhos={}",
         children.len()
@@ -155,13 +182,6 @@ pub fn stop_relay_node(sharer_id: String) -> Result<(), String> {
     if let Some(ctrl) = hub.sessions.remove(&sharer_id) {
         drop(ctrl);
         ACTIVE_STREAMS.fetch_sub(1, Ordering::Relaxed);
-        ACTIVE_CHILDREN.store(
-            hub.sessions
-                .values()
-                .map(|_| 0u8)
-                .sum::<u8>(), // placeholder, recount below
-            Ordering::Relaxed,
-        );
         recount_children(&hub);
         eprintln!("[native-relay] sessão parada sharer={sharer_id}");
     }
@@ -169,8 +189,8 @@ pub fn stop_relay_node(sharer_id: String) -> Result<(), String> {
 }
 
 fn recount_children(hub: &RelayHub) {
-    let active = hub.sessions.len().min(u8::MAX as usize) as u8;
-    ACTIVE_CHILDREN.store(active.saturating_mul(MAX_RELAY_CHILDREN), Ordering::Relaxed);
+    let active = hub.sessions.values().fold(0u8, |sum, ctrl| sum.saturating_add(ctrl.child_count));
+    ACTIVE_CHILDREN.store(active, Ordering::Relaxed);
 }
 
 fn signal_sharer_id(value: &Value) -> String {
@@ -201,7 +221,7 @@ fn flush_pending_signals(hub: &mut RelayHub, sharer: &str) {
     };
     let count = queue.len();
     for item in queue {
-        let _ = ctrl.tx.send(item.message);
+        let _ = ctrl.tx.send(SessionMsg::Signal(item.message));
     }
     if count > 0 {
         eprintln!("[native-relay] {count} sinal(is) drenados da fila sharer={sharer}");
@@ -216,12 +236,12 @@ pub fn push_signal(message: String) {
     let mut hub = HUB.lock().expect("relay hub");
     prune_pending(&mut hub);
     if let Some(ctrl) = hub.sessions.get(&sharer) {
-        let _ = ctrl.tx.send(message);
+        let _ = ctrl.tx.send(SessionMsg::Signal(message));
         return;
     }
     if sharer.is_empty() && hub.sessions.len() == 1 {
         if let Some(ctrl) = hub.sessions.values().next() {
-            let _ = ctrl.tx.send(message);
+            let _ = ctrl.tx.send(SessionMsg::Signal(message));
         }
         return;
     }
@@ -243,7 +263,7 @@ fn run_session(
     parent_id: String,
     child_ids: Vec<String>,
     local_peer_id: String,
-    rx: Receiver<String>,
+    rx: Receiver<SessionMsg>,
 ) {
     let socket = match UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))) {
         Ok(socket) => socket,
@@ -290,17 +310,11 @@ fn run_session(
         }
     }
     while !STOP.load(Ordering::Relaxed) {
-        while let Ok(text) = rx.try_recv() {
-            if let Err(err) = ingest_signal(&mut session, &text) {
-                eprintln!("[native-relay] sinal: {err}");
-            }
+        while let Ok(message) = rx.try_recv() {
+            on_session_msg(&mut session, message);
         }
         match rx.recv_timeout(SOCKET_WAIT) {
-            Ok(text) => {
-                if let Err(err) = ingest_signal(&mut session, &text) {
-                    eprintln!("[native-relay] sinal: {err}");
-                }
-            }
+            Ok(message) => on_session_msg(&mut session, message),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -308,6 +322,36 @@ fn run_session(
         pump(&mut session, now);
     }
     ACTIVE_STREAMS.fetch_sub(1, Ordering::Relaxed);
+}
+
+fn on_session_msg(session: &mut RelaySession, message: SessionMsg) {
+    match message {
+        SessionMsg::Signal(text) => {
+            if let Err(err) = ingest_signal(session, &text) {
+                eprintln!("[native-relay] sinal: {err}");
+            }
+        }
+        SessionMsg::Children(wanted) => {
+            let (removed, added) = children_diff(&session.child_ids, &wanted);
+            for child in removed {
+                session.children.remove(&child);
+            }
+            session.child_ids = wanted;
+            for child in added {
+                if let Err(err) = originate_child(session, &child) {
+                    eprintln!("[native-relay] offer para {child}: {err}");
+                }
+            }
+        }
+    }
+}
+
+/// `(saem, entram)` entre a lista atual de filhos e a nova.
+fn children_diff(current: &[String], wanted: &[String]) -> (Vec<String>, Vec<String>) {
+    let missing = |from: &[String], other: &[String]| {
+        from.iter().filter(|id| !other.contains(id)).cloned().collect::<Vec<_>>()
+    };
+    (missing(current, wanted), missing(wanted, current))
 }
 
 fn ingest_signal(session: &mut RelaySession, text: &str) -> Result<(), String> {
@@ -958,7 +1002,15 @@ fn candidate_line(value: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::qa_blackhole_flag;
+    use super::{children_diff, qa_blackhole_flag};
+
+    #[test]
+    fn lista_nova_de_filhos_so_mexe_em_quem_mudou() {
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(children_diff(&ids(&["a", "b"]), &ids(&["b", "c"])), (ids(&["a"]), ids(&["c"])));
+        assert_eq!(children_diff(&ids(&["a"]), &ids(&["a"])), (ids(&[]), ids(&[])));
+        assert_eq!(children_diff(&ids(&["a"]), &ids(&[])), (ids(&["a"]), ids(&[])));
+    }
 
     #[test]
     fn blackhole_do_qa_so_liga_com_valor_1() {
