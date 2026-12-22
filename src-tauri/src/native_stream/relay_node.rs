@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::format::{Codec, FormatParams};
-use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid, Pt};
+use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt};
 use tauri::Emitter;
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
@@ -69,6 +69,8 @@ struct MediaUnit {
     rtp_ticks: u32,
     data: Arc<[u8]>,
     audio: bool,
+    /// Faltou quadro antes deste: o que vier até o próximo quadro-chave não decodifica.
+    gap: bool,
 }
 
 struct Link {
@@ -84,6 +86,8 @@ struct Link {
     send: bool,
     gone: bool,
     awaiting_key: bool,
+    /// Este filho pediu (ou acabou de conectar e precisa de) um quadro-chave.
+    wants_key: bool,
 }
 
 struct RelaySession {
@@ -102,7 +106,9 @@ struct RelaySession {
     child_ids: Vec<String>,
     /// Filhos que saíram do plano e ainda recebem até o prazo, enquanto abrem o direto.
     leaving: HashMap<String, Instant>,
-    last_keyframe: Option<Instant>,
+    /// Falta um quadro-chave do pai; o pedido se repete até ele chegar.
+    key_wanted: bool,
+    last_key_request: Option<Instant>,
 }
 
 pub fn active_relayed_streams() -> u8 {
@@ -302,7 +308,8 @@ fn run_session(
         srflx,
         child_ids,
         leaving: HashMap::new(),
-        last_keyframe: None,
+        key_wanted: false,
+        last_key_request: None,
     };
     if let Err(err) = originate_child(&mut session, LOCAL_VIEWER_PEER_ID) {
         eprintln!("[native-relay] offer local: {err}");
@@ -597,9 +604,27 @@ fn pump(session: &mut RelaySession, now: Instant) {
         }
         pending
     };
+    let video: Vec<(bool, bool)> = pending_media
+        .iter()
+        .filter(|unit| !unit.audio)
+        .map(|unit| (is_keyframe(&unit.data), unit.gap))
+        .collect();
+    let mut child_asked = false;
+    for child in session.children.values_mut() {
+        child_asked |= std::mem::take(&mut child.wants_key);
+    }
+    session.key_wanted = key_wanted_after(session.key_wanted, &video, child_asked);
+    if session.key_wanted {
+        request_parent_keyframe(session, now);
+    }
     if !pending_media.is_empty() {
         for child in session.children.values_mut() {
             for unit in &pending_media {
+                // Os filhos recebem numeração nova e não percebem o buraco: sem esta
+                // espera decodificavam quadros sem referência e a imagem parava.
+                if unit.gap {
+                    child.awaiting_key = true;
+                }
                 forward_unit(child, unit, now, &session.socket);
             }
         }
@@ -643,7 +668,10 @@ fn forward_unit(child: &mut Link, unit: &MediaUnit, now: Instant, socket: &UdpSo
         )
         .is_ok()
     {
-        child.awaiting_key = false;
+        // O áudio também passa por aqui e não resolve a espera do vídeo.
+        if !unit.audio {
+            child.awaiting_key = false;
+        }
         let _ = drain(child, socket);
     }
 }
@@ -688,7 +716,9 @@ fn on_link_event(
 ) {
     match event {
         Event::Connected => {
-            link.awaiting_key = recv;
+            // Quem entra no meio da live não decodifica nada antes de um quadro-chave.
+            link.awaiting_key = true;
+            link.wants_key = !recv;
         }
         Event::MediaAdded(added) if recv && added.kind == MediaKind::Video => {
             link.mid = Some(added.mid);
@@ -707,13 +737,14 @@ fn on_link_event(
                 rtp_ticks: data.time.numer() as u32,
                 data: Arc::from(data.data.as_ref()),
                 audio,
+                gap: !audio && !data.contiguous,
             });
             if !audio && is_keyframe(data.data.as_ref()) {
                 link.awaiting_key = false;
             }
         }
         Event::KeyframeRequest(_) if !recv => {
-            request_parent_keyframe(now);
+            link.wants_key = true;
         }
         Event::IceConnectionStateChange(_) | Event::PeerStats(_) | Event::EgressBitrateEstimate(_) => {}
         Event::Closed => link.gone = true,
@@ -721,18 +752,30 @@ fn on_link_event(
     }
 }
 
-fn request_parent_keyframe(now: Instant) {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().expect("keyframe debounce");
-    if last.is_some_and(|at| now.saturating_duration_since(at) < IDR_INTERVAL) {
+/// Falta quadro-chave depois deste passo? Um quadro-chave do pai atende quem esperava;
+/// quadro perdido depois dele, ou pedido novo de um filho, volta a precisar.
+fn key_wanted_after(wanted: bool, units: &[(bool, bool)], child_asked: bool) -> bool {
+    let after_units = units.iter().fold(wanted, |wanted, &(key, gap)| !key && (wanted || gap));
+    after_units || child_asked
+}
+
+/// Pede o quadro-chave ao pai por RTCP, no próprio elo. O pedido antigo ia pela
+/// sinalização, que descarta esse tipo de mensagem: nunca chegava a quem transmite.
+fn request_parent_keyframe(session: &mut RelaySession, now: Instant) {
+    if session.last_key_request.is_some_and(|at| now.saturating_duration_since(at) < IDR_INTERVAL) {
         return;
     }
-    *last = Some(now);
-    // O host nativo também escuta pedidos explícitos via bridge do app.
-    emit_signal(json!({
-        "type": "relay-keyframe-request",
-        "purpose": "native-relay"
-    }));
+    let Some(parent) = session.parent.as_mut() else {
+        return;
+    };
+    let Some(mut writer) = parent.mid.and_then(|mid| parent.rtc.writer(mid)) else {
+        return;
+    };
+    // Falha enquanto o primeiro pacote do pai não chega: tenta de novo no próximo passo.
+    if writer.request_keyframe(None, KeyframeRequestKind::Pli).is_ok() {
+        session.last_key_request = Some(now);
+        eprintln!("[native-relay] quadro-chave pedido ao pai {}", session.parent_id);
+    }
 }
 
 /// QA do plano B: com `TELINHA_QA_RELAY_BLACKHOLE=1` o nó descarta tudo que
@@ -848,6 +891,7 @@ fn build_link(peer: &str, send: bool, now: Instant) -> Result<Link, String> {
         send,
         gone: false,
         awaiting_key: true,
+        wants_key: false,
     })
 }
 
@@ -1030,7 +1074,18 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Instant;
 
-    use super::{children_diff, leaving_done, qa_blackhole_flag, CHILD_LEAVE_GRACE};
+    use super::{children_diff, key_wanted_after, leaving_done, qa_blackhole_flag, CHILD_LEAVE_GRACE};
+
+    #[test]
+    fn quadro_chave_e_pedido_ate_chegar() {
+        let (key, delta, gap) = ((true, false), (false, false), (false, true));
+        assert!(!key_wanted_after(false, &[delta], false));
+        assert!(key_wanted_after(false, &[delta, gap], false), "quadro perdido");
+        assert!(key_wanted_after(true, &[delta], false), "continua pedindo");
+        assert!(!key_wanted_after(true, &[gap, key, delta], false), "chegou");
+        assert!(key_wanted_after(false, &[key, gap], false), "perdeu de novo");
+        assert!(key_wanted_after(false, &[], true), "filho pediu");
+    }
 
     #[test]
     fn filho_que_sai_do_plano_segue_recebendo_ate_o_prazo() {
