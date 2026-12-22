@@ -1076,6 +1076,80 @@ mod tests {
 
     use super::{children_diff, key_wanted_after, leaving_done, qa_blackhole_flag, CHILD_LEAVE_GRACE};
 
+    /// Duas pontas str0m em memória: o pedido do nó tem de sair pelo elo e virar
+    /// `KeyframeRequest` em quem transmite.
+    #[test]
+    fn pedido_de_quadro_chave_chega_a_quem_transmite() {
+        use std::time::Duration;
+        use str0m::change::SdpAnswer;
+        use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime};
+        use str0m::net::{Protocol, Receive};
+        use str0m::{Candidate, Event, Input, Output, Rtc};
+
+        let mut now = Instant::now();
+        let addrs = ["127.0.0.1:5001".parse().unwrap(), "127.0.0.1:5002".parse().unwrap()];
+        let mut host = super::build_link("node", true, now).unwrap();
+        let mut node = super::build_link("host", false, now).unwrap();
+        for (link, addr) in [(&mut host, addrs[0]), (&mut node, addrs[1])] {
+            link.rtc.add_local_candidate(Candidate::host(addr, "udp").unwrap());
+        }
+        let mut changes = host.rtc.sdp_api();
+        let mid = changes.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
+        let (offer, pending) = changes.apply().unwrap();
+        let answer = node.rtc.sdp_api().accept_offer(offer).unwrap();
+        let answer = SdpAnswer::from_sdp_string(&answer.to_sdp_string()).unwrap();
+        host.rtc.sdp_api().accept_answer(pending, answer).unwrap();
+        host.mid = Some(mid);
+        super::negotiate_send(&mut host);
+
+        fn poll(rtc: &mut Rtc, now: Instant, events: &mut Vec<Event>) -> Vec<(std::net::SocketAddr, Vec<u8>)> {
+            let mut packets = Vec::new();
+            loop {
+                match rtc.poll_output().unwrap() {
+                    Output::Timeout(at) => {
+                        if at > now {
+                            return packets;
+                        }
+                        rtc.handle_input(Input::Timeout(now)).unwrap();
+                    }
+                    Output::Transmit(packet) => packets.push((packet.destination, packet.contents.to_vec())),
+                    Output::Event(event) => events.push(event),
+                }
+            }
+        }
+
+        let (mut asked, mut received) = (false, false);
+        for step in 0..600u64 {
+            now += Duration::from_millis(10);
+            let (mut from_host, mut from_node) = (Vec::new(), Vec::new());
+            host.rtc.handle_input(Input::Timeout(now)).unwrap();
+            node.rtc.handle_input(Input::Timeout(now)).unwrap();
+            let to_node = poll(&mut host.rtc, now, &mut from_host);
+            let to_host = poll(&mut node.rtc, now, &mut from_node);
+            for (rtc, packets, source) in [(&mut node.rtc, to_node, addrs[0]), (&mut host.rtc, to_host, addrs[1])] {
+                for (destination, bytes) in packets {
+                    let contents = bytes.as_slice().try_into().unwrap();
+                    let _ = rtc.handle_input(Input::Receive(now, Receive { proto: Protocol::Udp, source, destination, contents }));
+                }
+            }
+            received |= from_node.iter().any(|event| matches!(event, Event::MediaData(_)));
+            if from_host.iter().any(|event| matches!(event, Event::KeyframeRequest(_))) {
+                assert!(asked, "ninguém tinha pedido");
+                return;
+            }
+            if host.rtc.is_connected() && step % 3 == 0 {
+                let pt = host.pt.expect("H.264 negociado");
+                let time = MediaTime::new(step * 900, Frequency::NINETY_KHZ);
+                let frame = [0, 0, 0, 1, 0x65, 1, 2, 3, 4];
+                host.rtc.writer(mid).unwrap().write(pt, now, time, &frame[..]).unwrap();
+            }
+            if received && !asked {
+                asked = node.rtc.writer(mid).unwrap().request_keyframe(None, KeyframeRequestKind::Pli).is_ok();
+            }
+        }
+        panic!("o pedido não chegou: recebeu={received} pediu={asked}");
+    }
+
     #[test]
     fn quadro_chave_e_pedido_ate_chegar() {
         let (key, delta, gap) = ((true, false), (false, false), (false, true));
