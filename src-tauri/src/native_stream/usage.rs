@@ -1,5 +1,6 @@
 //! CPU do próprio processo (`GetProcessTimes`), em % de um núcleo e em % da máquina.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use windows::Win32::Foundation::FILETIME;
@@ -17,6 +18,34 @@ pub fn process_cpu_100ns() -> Option<u64> {
     }
     let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
     Some(ticks(kernel) + ticks(user))
+}
+
+/// Volta mais lenta dos laços de vídeo desta máquina, em ms. Zero: nenhum laço rodou.
+static LOOP_GAP_MS: AtomicU32 = AtomicU32::new(0);
+
+/// Lê e recomeça a medida. `None` sem laço rodando.
+pub fn take_loop_gap_ms() -> Option<f64> {
+    match LOOP_GAP_MS.swap(0, Ordering::Relaxed) {
+        0 => None,
+        ms => Some(f64::from(ms)),
+    }
+}
+
+/// Mede quanto cada volta do laço (host ou nó relay) demora. A CPU média da máquina não mostra
+/// um laço atrasado, e é o atraso que descarta quadros.
+pub struct LoopPulse(Instant);
+
+impl LoopPulse {
+    pub fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    pub fn beat(&mut self) {
+        let now = Instant::now();
+        let ms = now.duration_since(self.0).as_millis().clamp(1, 60_000) as u32;
+        LOOP_GAP_MS.fetch_max(ms, Ordering::Relaxed);
+        self.0 = now;
+    }
 }
 
 /// Núcleos lógicos da máquina, o divisor de "% da máquina".

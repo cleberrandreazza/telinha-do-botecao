@@ -36,7 +36,7 @@ use crate::native_stream::fps_controller::{self, FpsController, FpsMetrics, FpsM
 use crate::native_stream::rate;
 use crate::native_stream::schedule::{RunConfig, Stage, VideoEncoderKind};
 use crate::native_stream::signal::{self, FromRtc, ToRtc};
-use crate::native_stream::usage::CpuMeter;
+use crate::native_stream::usage::{CpuMeter, LoopPulse};
 use crate::native_stream::viewers::{
     self, IdrGate, IdrReason, RateGovernor, ViewerEstimate, ViewerId, MAX_VIEWERS,
 };
@@ -63,7 +63,7 @@ const SOCKET_WAIT_MAX: Duration = Duration::from_millis(2);
 /// arredonda para cima e o laço volta a soltar um pacote por milissegundo.
 const DRAIN_SPIN_BELOW: Duration = Duration::from_millis(1);
 const DRAIN_SPIN_LIMIT: u32 = 96;
-/// Datagramas UDP drenados após o primeiro `recv_from` por passo de `step`.
+/// Datagramas UDP lidos de uma vez, para a chegada deles não segurar o envio do vídeo.
 const UDP_RECV_BURST: usize = 256;
 const RATE_SAMPLE_GAP: Duration = Duration::from_millis(50);
 const RATE_MIN_SPAN: Duration = Duration::from_millis(200);
@@ -1250,6 +1250,9 @@ impl RtcLoop {
         let bound = socket
             .local_addr()
             .map_err(|err| format!("endereço do UDP: {err}"))?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|err| format!("modo do UDP: {err}"))?;
         let hosts = announced_hosts(bound);
         let local = hosts[0];
         let (mdns_tx, mdns_rx) = std::sync::mpsc::channel();
@@ -2657,48 +2660,34 @@ impl RtcLoop {
         let wait = next
             .saturating_duration_since(Instant::now())
             .min(SOCKET_WAIT_MAX);
-        let _ = self.socket.set_read_timeout(Some(wait));
+        if !self.receive_ready(viewers) && !wait.is_zero() {
+            // Espera fora do socket: no Windows Server um `recv` de 2 ms leva ~13 ms.
+            thread::sleep(wait);
+            self.receive_ready(viewers);
+        }
+    }
+
+    /// Lê o que já chegou, sem esperar por mais. Diz se havia algo.
+    fn receive_ready(&mut self, viewers: &mut [Viewer]) -> bool {
         let mut buf = std::mem::take(&mut self.buf);
         let mut received = false;
-        match self.socket.recv_from(&mut buf) {
-            Ok((n, source)) => {
-                received = true;
-                let now = Instant::now();
-                self.ingest(viewers, now, source, &buf[..n]);
-            }
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            // O Windows devolve ConnectionReset quando um ICMP de porta fechada volta.
-            Err(err) if err.kind() == ErrorKind::ConnectionReset => {}
-            Err(err) => eprintln!("[encode-poc] UDP: {err}"),
-        }
-        if received {
-            let _ = self.socket.set_read_timeout(Some(Duration::ZERO));
-            let mut drained = 0usize;
-            loop {
-                if drained >= UDP_RECV_BURST {
+        for _ in 0..UDP_RECV_BURST {
+            match self.socket.recv_from(&mut buf) {
+                Ok((n, source)) => {
+                    received = true;
+                    self.ingest(viewers, Instant::now(), source, &buf[..n]);
+                }
+                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
+                // O Windows devolve ConnectionReset quando um ICMP de porta fechada volta.
+                Err(err) if err.kind() == ErrorKind::ConnectionReset => {}
+                Err(err) => {
+                    eprintln!("[encode-poc] UDP: {err}");
                     break;
                 }
-                match self.socket.recv_from(&mut buf) {
-                    Ok((n, source)) => {
-                        drained += 1;
-                        let now = Instant::now();
-                        self.ingest(viewers, now, source, &buf[..n]);
-                    }
-                    Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                        break;
-                    }
-                    Err(err) if err.kind() == ErrorKind::ConnectionReset => {
-                        drained += 1;
-                    }
-                    Err(err) => {
-                        eprintln!("[encode-poc] UDP: {err}");
-                        break;
-                    }
-                }
             }
-            let _ = self.socket.set_read_timeout(Some(wait));
         }
         self.buf = buf;
+        received
     }
 
     /// Fecha um espectador. Os outros não mudam: só a contagem, o áudio e a junção de
@@ -3780,7 +3769,9 @@ fn rtc_loop(
     let mut previous = state.snapshot();
     let mut viewer_seen = false;
 
+    let mut pulse = LoopPulse::start();
     while !done.load(Ordering::SeqCst) && !STOP.load(Ordering::SeqCst) {
+        pulse.beat();
         let now = Instant::now();
         while let Ok(request) = offers.try_recv() {
             match admit(
@@ -6801,10 +6792,9 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         }
         state.governor.pin_applied(12_000_000);
 
-        // Sem espera no socket: o que o teste mede é a fila, não a granularidade do timer.
+        // Navegadores sem espera no socket: o que o teste mede é a fila, não o timer.
         // No runner (Windows Server 2025) um recv com timeout de 1 ms leva ~12 ms mesmo
         // depois do timeBeginPeriod, e o laço de 3 navegadores + host andava a ~55 ms por volta.
-        state.socket.set_nonblocking(true).expect("socket do host sem espera");
         for browser in &browsers {
             browser.socket.set_nonblocking(true).expect("socket do navegador sem espera");
         }
@@ -6963,6 +6953,33 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         assert!(matches!(sent, UdpSend::Sent));
         assert_eq!(viewer.gone, None);
         assert_eq!(viewer.stats.socket_bytes, 0);
+    }
+
+    /// O laço também escreve o vídeo: preso no socket, ele descartava quadros e a sala inteira
+    /// congelava até o próximo quadro-chave.
+    #[test]
+    fn pacotes_chegando_sem_parar_nao_prendem_o_laco_do_host() {
+        let mut state = test_loop();
+        let target = state.socket.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let sender = thread::spawn(move || {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            while !flag.load(Ordering::SeqCst) {
+                let _ = socket.send_to(b"ruido", target);
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        thread::sleep(Duration::from_millis(20));
+        let mut slowest = Duration::ZERO;
+        for _ in 0..20 {
+            let started = Instant::now();
+            state.step(&mut []);
+            slowest = slowest.max(started.elapsed());
+        }
+        stop.store(true, Ordering::SeqCst);
+        sender.join().unwrap();
+        assert!(slowest < Duration::from_millis(33), "uma volta levou {slowest:?}");
     }
 
     #[test]

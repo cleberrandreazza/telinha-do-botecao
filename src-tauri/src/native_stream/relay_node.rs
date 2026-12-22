@@ -21,6 +21,7 @@ use crate::ai_router::MAX_RELAY_CHILDREN;
 use crate::native_stream::signal::{self, APP_SIGNAL_EVENT};
 use crate::native_stream::viewers::IDR_INTERVAL;
 use crate::native_stream::stun;
+use crate::native_stream::usage::LoopPulse;
 use crate::native_stream::webrtc::{offered_audio_mid, offered_video_mid, TimerPeriod};
 
 const SOCKET_WAIT: Duration = Duration::from_millis(2);
@@ -439,7 +440,9 @@ fn run_session(mut session: RelaySession, rx: Receiver<SessionMsg>) {
             eprintln!("[native-relay] offer para {child}: {err}");
         }
     }
+    let mut pulse = LoopPulse::start();
     loop {
+        pulse.beat();
         match rx.recv_timeout(SOCKET_WAIT) {
             Ok(message) => on_session_msg(&mut session, message),
             Err(RecvTimeoutError::Timeout) => {}

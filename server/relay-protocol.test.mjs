@@ -83,6 +83,9 @@ test('telemetria resumida aceita o resumo e recusa lixo', () => {
     isCurrentlyBroadcasting: true,
     activeRelayedStreams: 2,
   }).activeRelayedStreams, 2);
+  const load = { rttMs: 1, jitterMs: 1, loss: 0, uploadKbps: 1, cpuPercent: 1 };
+  assert.equal(summarizeTelemetry({ ...load, loopGapMs: 140 }).loopGapMs, 140);
+  assert.equal('loopGapMs' in summarizeTelemetry({ ...load, loopGapMs: null }), false);
 });
 
 test('plano de rota só liga a divisão par/ímpar com dois nós', () => {

@@ -32,7 +32,7 @@ mod signal;
 pub(crate) mod stats;
 mod stun;
 mod turn;
-mod usage;
+pub(crate) mod usage;
 mod viewers;
 mod webrtc;
 

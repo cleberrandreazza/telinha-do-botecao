@@ -14,6 +14,12 @@ use sysinfo::{Networks, System};
 
 /// CPU a partir daqui o nó não aceita mais um filho.
 pub const MAX_RELAY_CPU: f64 = 85.0;
+/// Degraus de carga: a partir de (CPU em %, volta do laço em ms), quantos filhos o nó mantém.
+/// Em ordem crescente; abaixo do primeiro vale `MAX_RELAY_CHILDREN`. Dois quadros a 30 fps são
+/// 66 ms: um laço mais lento que isso já descarta vídeo.
+const LOAD_STEPS: [(f64, f64, u8); 3] = [(70.0, 70.0, 2), (78.0, 120.0, 1), (MAX_RELAY_CPU, 250.0, 0)];
+/// Folga para devolver um filho: sem ela o nó oscilaria em volta do degrau.
+const LOAD_RELIEF: f64 = 1.15;
 /// Upload mínimo para encaminhar um fluxo sem re-codificar.
 pub const MIN_RELAY_UPLOAD_KBPS: f64 = 2_500.0;
 /// Teto de filhos por nó. O valor de cada um sai da banda livre dele (`fanout_for`).
@@ -148,6 +154,42 @@ fn fanout_for(free_kbps: f64, own_children: u8, stream_kbps: f64) -> u8 {
     slots.clamp(0.0, f64::from(MAX_RELAY_CHILDREN)) as u8
 }
 
+/// Filhos que a máquina aguenta com esta carga. Sem medida do laço, só a CPU conta.
+fn load_cap(cpu_percent: f64, loop_gap_ms: Option<f64>) -> u8 {
+    LOAD_STEPS
+        .iter()
+        .rev()
+        .find(|(cpu, gap, _)| cpu_percent >= *cpu || loop_gap_ms.is_some_and(|ms| ms >= *gap))
+        .map_or(MAX_RELAY_CHILDREN, |(.., cap)| *cap)
+}
+
+/// Teto de filhos pela carga da máquina. Só muda com `RELAY_UNFIT_LIMIT` leituras seguidas na
+/// mesma direção: cada mudança troca o pai de alguém.
+#[derive(Debug, Clone)]
+struct LoadGuard {
+    cap: u8,
+    lower: u8,
+    higher: u8,
+}
+
+impl LoadGuard {
+    fn new(cap: u8) -> Self {
+        Self { cap, lower: 0, higher: 0 }
+    }
+
+    fn observe(&mut self, cpu_percent: f64, loop_gap_ms: Option<f64>) {
+        let now = load_cap(cpu_percent, loop_gap_ms);
+        let relieved = load_cap(cpu_percent * LOAD_RELIEF, loop_gap_ms.map(|ms| ms * LOAD_RELIEF));
+        self.lower = if now < self.cap { self.lower + 1 } else { 0 };
+        self.higher = if relieved > self.cap { self.higher + 1 } else { 0 };
+        if self.lower >= RELAY_UNFIT_LIMIT {
+            *self = Self::new(now);
+        } else if self.higher >= RELAY_UNFIT_LIMIT {
+            *self = Self::new(relieved);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerTelemetry {
@@ -157,6 +199,9 @@ pub struct PeerTelemetry {
     pub loss: f64,
     pub upload_kbps: f64,
     pub cpu_percent: f64,
+    /// Volta mais lenta do laço de vídeo desde a leitura anterior. `None`: sem medida.
+    #[serde(default)]
+    pub loop_gap_ms: Option<f64>,
     pub is_desktop: bool,
     /// Já assiste a esta live. Quem ainda espera vídeo não tem o que repassar.
     #[serde(default = "has_video_by_default")]
@@ -273,6 +318,7 @@ pub fn max_hops_for(viewer_count: u32, total_peers: u32) -> u8 {
 pub struct LocalSystemLoad {
     pub cpu_percent: f64,
     pub upload_kbps: f64,
+    pub loop_gap_ms: Option<f64>,
     pub is_desktop: bool,
 }
 
@@ -285,6 +331,7 @@ struct Arm {
     pulls: u64,
     /// Telemetrias seguidas com a CPU no teto (ou sem ser desktop).
     unfit_streak: u8,
+    load: LoadGuard,
 }
 
 struct SystemProbe {
@@ -297,6 +344,7 @@ struct SystemProbe {
     upload_kbps: f64,
     /// Upload ocupado na última leitura.
     occupied_kbps: f64,
+    loop_gap_ms: Option<f64>,
     primed: bool,
     /// Já há uma medida real guardada.
     sampled: bool,
@@ -319,6 +367,7 @@ impl SystemProbe {
             cpu_percent: 0.0,
             upload_kbps: 0.0,
             occupied_kbps: 0.0,
+            loop_gap_ms: None,
             primed: false,
             sampled: false,
             capacity: LinkCapacity { kbps: INITIAL_LINK_CAPACITY_KBPS },
@@ -346,6 +395,7 @@ impl SystemProbe {
         if cpu.is_finite() {
             self.cpu_percent = f64::from(cpu);
         }
+        self.loop_gap_ms = crate::native_stream::usage::take_loop_gap_ms();
         self.networks.refresh(false);
         let transmitted: u64 = self
             .networks
@@ -378,6 +428,8 @@ pub struct AiTopologyEngine {
     local_cpu: f64,
     local_upload_kbps: f64,
     local_children: u8,
+    /// Carga desta máquina quando é ela que transmite: decide quantos troncos alimenta.
+    local_guard: LoadGuard,
     exploration: f64,
     /// Esteira QA: desktop com telemetria ruim ainda entra na árvore.
     qa_relay: bool,
@@ -408,6 +460,7 @@ impl AiTopologyEngine {
             local_cpu: 0.0,
             local_upload_kbps: 0.0,
             local_children: 0,
+            local_guard: LoadGuard::new(MAX_RELAY_CHILDREN),
             exploration: std::f64::consts::SQRT_2,
             qa_relay: false,
             excluded_links: HashSet::new(),
@@ -435,11 +488,13 @@ impl AiTopologyEngine {
             cinema_reward: 0.0,
             pulls: 0,
             unfit_streak: 0,
+            load: LoadGuard::new(load_cap(telemetry.cpu_percent, telemetry.loop_gap_ms)),
             telemetry: telemetry.clone(),
         });
         let smoothed_rtt = arm.rtt_filter.update(reward_rtt);
         let smoothed_jitter = arm.jitter_filter.update(reward_jitter);
         arm.unfit_streak = if telemetry.is_desktop && telemetry.cpu_percent < MAX_RELAY_CPU { 0 } else { arm.unfit_streak.saturating_add(1) };
+        arm.load.observe(telemetry.cpu_percent, telemetry.loop_gap_ms);
         arm.telemetry = telemetry;
         arm.telemetry.rtt_ms = smoothed_rtt;
         arm.telemetry.jitter_ms = smoothed_jitter;
@@ -464,9 +519,14 @@ impl AiTopologyEngine {
 
     /// `false` enquanto ainda não existe medida real desta máquina.
     pub fn refresh_local_probe(&mut self) -> bool {
+        let before = self.probe.last_at;
         let Some((cpu, upload)) = self.probe.measure() else {
             return false;
         };
+        // Uma medida repetida não conta como outra leitura seguida.
+        if self.probe.last_at != before {
+            self.local_guard.observe(cpu, self.probe.loop_gap_ms);
+        }
         self.local_cpu = cpu;
         self.local_upload_kbps = upload;
         true
@@ -476,8 +536,17 @@ impl AiTopologyEngine {
         LocalSystemLoad {
             cpu_percent: self.local_cpu,
             upload_kbps: self.local_upload_kbps,
+            loop_gap_ms: self.probe.loop_gap_ms,
             is_desktop: true,
         }
+    }
+
+    /// Troncos do host. Sobrecarregado, ele alimenta um só e a árvore fica mais funda.
+    fn trunk_slots(&self) -> usize {
+        if self.qa_relay {
+            return HOST_TRUNK_SLOTS;
+        }
+        usize::from(self.local_guard.cap).clamp(1, HOST_TRUNK_SLOTS)
     }
 
     pub fn compute_plan(
@@ -515,6 +584,7 @@ impl AiTopologyEngine {
             previous: &previous,
             excluded: &self.excluded_links,
             max_hops,
+            trunk_slots: self.trunk_slots(),
             ranked: &ranked,
             webs: self.peers.values().filter(|arm| !arm.telemetry.is_desktop).map(|arm| arm.telemetry.peer_id.as_str()).collect(),
             placed: HashMap::new(),
@@ -533,7 +603,7 @@ impl AiTopologyEngine {
             .iter()
             .filter(|hop| hop.parent_id == host_id && self.peers.get(&hop.peer_id).is_some_and(|arm| arm.telemetry.is_desktop))
             .count() as u8;
-        let host_max_children = if use_tree { HOST_TRUNK_SLOTS as u8 } else { host_desktop_streams };
+        let host_max_children = if use_tree { self.trunk_slots() as u8 } else { host_desktop_streams };
         let sent = u8::from(local_broadcasting).saturating_add(local_relayed_streams);
         // `local_upload_kbps` vem do probe como capacidade livre estimada no link, não o upload medido.
         let local_available =
@@ -594,7 +664,7 @@ impl AiTopologyEngine {
                 let fanout = if self.qa_relay {
                     MAX_RELAY_CHILDREN
                 } else {
-                    fanout_for(telemetry.spare_upload_kbps(), own, self.stream_kbps)
+                    fanout_for(telemetry.spare_upload_kbps(), own, self.stream_kbps).min(arm.load.cap)
                 };
                 let fanout = self.qa_fanout.map_or(fanout, |cap| fanout.min(cap));
                 // Dois filhos acusando o mesmo pai: o problema é dele, não do par.
@@ -621,6 +691,7 @@ struct TreeBuilder<'a> {
     previous: &'a HashMap<String, RelayHop>,
     excluded: &'a HashSet<(String, String)>,
     max_hops: u8,
+    trunk_slots: usize,
     ranked: &'a [(String, u8)],
     webs: HashSet<&'a str>,
     placed: HashMap<String, RelayHop>,
@@ -672,7 +743,7 @@ impl TreeBuilder<'_> {
             let fed = self.previous.get(*id).is_some_and(|hop| is_relay(&hop.parent_id));
             (!on_host(id), fed, std::cmp::Reverse(had(id)))
         });
-        order.into_iter().take(HOST_TRUNK_SLOTS).cloned().collect()
+        order.into_iter().take(self.trunk_slots).cloned().collect()
     }
 
     fn place(&mut self, peer: &str, parent: String, hop: u8) {
@@ -866,6 +937,7 @@ mod tests {
             loss: 0.0,
             upload_kbps: upload,
             cpu_percent: cpu,
+            loop_gap_ms: None,
             is_desktop: desktop,
             has_video: true,
             active_children: children,
@@ -1207,6 +1279,62 @@ mod tests {
         }
         engine.update_peer(peer(&relay, 20.0, 2.0, 99.0, 20_000.0, 0, true));
         assert!(children_of(&plan_of(&mut engine), &relay).is_empty());
+    }
+
+    fn busy(id: &str, cpu: f64, loop_gap_ms: Option<f64>) -> PeerTelemetry {
+        PeerTelemetry { loop_gap_ms, ..peer(id, 20.0, 8.0, cpu, 20_000.0, 0, true) }
+    }
+
+    #[test]
+    fn no_carregado_perde_filhos_aos_poucos_e_todos_seguem_na_arvore() {
+        // (CPU, volta do laço) → filhos que ficam.
+        for (cpu, gap, kept) in [(72.0, None, 2), (80.0, None, 1), (15.0, Some(90.0), 2), (15.0, Some(150.0), 1), (15.0, Some(400.0), 0)] {
+            let mut engine = engine_with(12, 0);
+            let before = plan_of(&mut engine);
+            let relay = before.primary_relay_id.clone().unwrap();
+            assert_eq!(children_of(&before, &relay).len(), 3);
+            for _ in 1..RELAY_UNFIT_LIMIT {
+                engine.update_peer(busy(&relay, cpu, gap));
+                assert_eq!(plan_of(&mut engine).hops, before.hops, "um pico não mexe na árvore");
+            }
+            engine.update_peer(busy(&relay, cpu, gap));
+            let after = plan_of(&mut engine);
+            assert_valid_tree(&after);
+            assert_eq!(children_of(&after, &relay).len(), kept, "cpu={cpu} laço={gap:?}");
+            assert_eq!(children_of(&after, "host").len(), HOST_TRUNK_SLOTS, "ninguém sobra no host");
+        }
+    }
+
+    #[test]
+    fn teto_de_carga_so_volta_com_folga_e_leituras_seguidas() {
+        let mut guard = LoadGuard::new(MAX_RELAY_CHILDREN);
+        let mut feed = |cpu: f64, times: u8| {
+            for _ in 0..times {
+                guard.observe(cpu, None);
+            }
+            guard.cap
+        };
+        assert_eq!(feed(72.0, RELAY_UNFIT_LIMIT), 2);
+        assert_eq!(feed(66.0, 20), 2, "logo abaixo do degrau ainda não devolve");
+        assert_eq!(feed(40.0, RELAY_UNFIT_LIMIT - 1), 2);
+        assert_eq!(feed(40.0, 1), MAX_RELAY_CHILDREN);
+    }
+
+    #[test]
+    fn host_carregado_alimenta_um_tronco_so_e_volta_a_dois() {
+        let mut engine = engine_with(12, 3);
+        plan_of(&mut engine);
+        for _ in 0..RELAY_UNFIT_LIMIT {
+            engine.local_guard.observe(20.0, Some(150.0));
+        }
+        let plan = plan_of(&mut engine);
+        assert_valid_tree(&plan);
+        assert_eq!(children_of(&plan, "host").len(), 1);
+        assert_eq!(plan.host_max_children, 1);
+        for _ in 0..RELAY_UNFIT_LIMIT {
+            engine.local_guard.observe(20.0, Some(5.0));
+        }
+        assert_eq!(children_of(&plan_of(&mut engine), "host").len(), HOST_TRUNK_SLOTS);
     }
 
     #[test]

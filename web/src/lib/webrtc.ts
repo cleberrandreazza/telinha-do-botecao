@@ -342,6 +342,7 @@ export class WebRTCManager {
   private readonly relayAnnouncements = new Map<string, {
     uploadKbps: number;
     cpuPercent: number;
+    loopGapMs?: number;
     activeChildren: number;
     isDesktop: boolean;
     isCurrentlyBroadcasting: boolean;
@@ -1465,6 +1466,7 @@ export class WebRTCManager {
         this.relayAnnouncements.set(msg.from, {
           uploadKbps: msg.uploadKbps,
           cpuPercent: msg.cpuPercent,
+          loopGapMs: msg.loopGapMs,
           activeChildren: msg.activeChildren,
           isDesktop: msg.isDesktop,
           isCurrentlyBroadcasting: msg.isCurrentlyBroadcasting === true,
@@ -3850,7 +3852,7 @@ export class WebRTCManager {
       if (inTree) this.sendLeafTelemetry();
       return;
     }
-    const load = await this.tauriInvoke<{ cpuPercent: number; uploadKbps: number; isDesktop: boolean }>('get_local_system_load');
+    const load = await this.tauriInvoke<{ cpuPercent: number; uploadKbps: number; loopGapMs: number | null; isDesktop: boolean }>('get_local_system_load');
     const isActiveSharer = nativeHostIsBroadcasting(this.nativeHost, this.localStream != null);
     if (load) {
       this.signal.send({
@@ -3860,6 +3862,7 @@ export class WebRTCManager {
         loss: 0,
         uploadKbps: load.uploadKbps,
         cpuPercent: load.cpuPercent,
+        ...(load.loopGapMs != null ? { loopGapMs: load.loopGapMs } : {}),
         activeChildren: Math.min(MAX_RELAY_CHILDREN, this.busyRelayNodes() || this.fanoutPcs.size),
         isDesktop: true,
         isCurrentlyBroadcasting: isActiveSharer,
@@ -3887,6 +3890,7 @@ export class WebRTCManager {
             loss: measured.loss,
             uploadKbps: announced?.uploadKbps ?? 0,
             cpuPercent: announced?.cpuPercent ?? 100,
+            loopGapMs: announced?.loopGapMs,
             isDesktop: true,
             ...this.announcedLoadForMyPlan(peerId, announced),
             isDesktopRelayCapable: false,
@@ -3924,6 +3928,7 @@ export class WebRTCManager {
           loss: measured.loss,
           uploadKbps,
           cpuPercent,
+          loopGapMs: announced?.loopGapMs,
           isDesktop: announced?.isDesktop === true || this.desktopPeers.has(peerId),
           ...load,
           hasVideo: viewerHoldsVideo(peerId, this.myPeerId, reports, announced && {

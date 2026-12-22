@@ -95,6 +95,7 @@ export function summarizeTelemetry(msg) {
     return null;
   }
   const children = finite(msg.activeChildren);
+  const loopGapMs = finite(msg.loopGapMs);
   const relayFailedLinks = relayFailedLinkPairs(msg.relayFailedLinks);
   const relayReadySharerIds = relayReadySharers(msg.relayReadySharerIds);
   const relayVideoSharerIds = relayReadySharers(msg.relayVideoSharerIds);
@@ -104,6 +105,8 @@ export function summarizeTelemetry(msg) {
     loss,
     uploadKbps,
     cpuPercent,
+    // Ausente quando o app não mediu: zero diria que o laço está em dia.
+    ...(loopGapMs !== null && loopGapMs > 0 ? { loopGapMs } : {}),
     activeChildren: Math.max(0, Math.min(RELAY_CHILDREN_MAX, Math.floor(children ?? 0))),
     isDesktop: msg.isDesktop === true,
     isCurrentlyBroadcasting: msg.isCurrentlyBroadcasting === true,

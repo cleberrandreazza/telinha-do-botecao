@@ -668,7 +668,9 @@ impl World {
     }
 
     fn report(&self) -> String {
-        let mut out = format!("uploads={} max={}\n", self.uploads(), self.max_uploads);
+        // Laço lento é a máquina atrasada; laço em dia com vídeo faltando é erro da árvore.
+        let gap = crate::native_stream::usage::take_loop_gap_ms();
+        let mut out = format!("uploads={} max={} volta_mais_lenta_ms={gap:?}\n", self.uploads(), self.max_uploads);
         for (id, peer) in &self.peers {
             let hop = self.hop(id).map(|hop| format!("{}@{}", hop.parent_id, hop.hop));
             out += &format!(

@@ -27,6 +27,8 @@ export interface PeerTelemetryReport {
   loss: number;
   uploadKbps: number;
   cpuPercent: number;
+  /** Volta mais lenta do laço de vídeo nativo desde a leitura anterior. Ausente sem medida. */
+  loopGapMs?: number;
   activeChildren: number;
   isDesktop: boolean;
   /** Já é a raiz de uma das lives da sala. */
