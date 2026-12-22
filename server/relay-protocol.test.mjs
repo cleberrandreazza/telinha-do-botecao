@@ -6,6 +6,8 @@ import {
   relayLinkRole,
   relayPurpose,
   relaySharerId,
+  telemetryTargets,
+  webViewerLimit,
   summarizePlan,
   summarizeTelemetry,
 } from './relay-protocol.mjs';
@@ -67,7 +69,7 @@ test('telemetria resumida aceita o resumo e recusa lixo', () => {
     loss: 0.01,
     uploadKbps: 8000,
     cpuPercent: 20,
-    activeChildren: 2,
+    activeChildren: 3,
     isDesktop: true,
     isCurrentlyBroadcasting: false,
     activeRelayedStreams: 0,
@@ -144,4 +146,24 @@ test('telemetria repassa as lives cujo relay ficou pronto', () => {
     ['p1'],
   );
   assert.equal('relayReadySharerIds' in summarizeTelemetry({ ...base }), false);
+  assert.deepEqual(summarizeTelemetry({ ...base, relayVideoSharerIds: ['p1', 'p1', 3] }).relayVideoSharerIds, ['p1']);
+  assert.equal('relayVideoSharerIds' in summarizeTelemetry({ ...base }), false);
+});
+
+test('com árvore de relay o limite de navegadores sobe; sem ela fica o de sempre', () => {
+  assert.equal(webViewerLimit({ hasRelayTree: false }, 2), 2);
+  assert.equal(webViewerLimit({}, 2), 2);
+  assert.equal(webViewerLimit({ hasRelayTree: true }, 2), 50);
+  assert.equal(webViewerLimit({ hasRelayTree: true }, 80), 80);
+});
+
+test('telemetria só vai para quem transmite, nunca para quem a enviou', () => {
+  const peers = [
+    { id: 'a', isSharing: true },
+    { id: 'b', isSharing: false },
+    { id: 'c', isSharing: true },
+    { id: 'enc', encoder: true, isSharing: true },
+  ];
+  assert.deepEqual(telemetryTargets(peers, 'a').map((peer) => peer.id), ['c']);
+  assert.deepEqual(telemetryTargets(peers, 'b').map((peer) => peer.id), ['a', 'c']);
 });

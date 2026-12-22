@@ -1,7 +1,8 @@
-# Validação E2E da Fase 3b (relay nativo zero-transcoding) com 3 instâncias desktop.
+# Validação E2E da Fase 3b (relay nativo zero-transcoding) com várias instâncias desktop.
 #
-# modo "isolado": os 3 apps no mesmo runner, sinalização local.
-# modo "maquinas-separadas": um runner por app, sinalização de produção e exe compilado com
+# modo "isolado": host + 4 espectadores no mesmo runner, sinalização local.
+# modo "maquinas-separadas": um runner por app (host + 3 espectadores: o relay só começa no
+# terceiro, porque o host alimenta dois nós direto), sinalização de produção e exe compilado com
 # VITE_RELAY_TREE=1 (o release não define essa chave). Sem "sala", um runner transmite vídeo
 # sintético; com "sala", quem transmite é o seu PC, usando o exe do artefato telinha-relay-teste.
 # O repositório é público: use sala descartável e sem senha. Com "sala" não há screenshots.
@@ -12,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: isolado (3 apps em 1 runner) ou maquinas-separadas (1 runner por app)
+        description: isolado (5 apps em 1 runner) ou maquinas-separadas (1 runner por app)
         required: true
         default: isolado
         type: choice
@@ -24,7 +25,7 @@ on:
         required: false
         type: string
         default: ''
-  # Fora dos PRs de propósito: no runner Windows sem GPU o job congela (3 apps + 3 WebView2) mesmo com o vídeo
+  # Fora dos PRs de propósito: no runner Windows sem GPU o job congela (5 apps + 5 WebView2) mesmo com o vídeo
   # sintético a 10 fps, e segura o PR por mais de 30 min. Rode manualmente ("Run workflow") quando mexer no relay.
 
 permissions:
@@ -33,7 +34,7 @@ permissions:
 jobs:
   relay-validation:
     if: inputs.modo != 'maquinas-separadas'
-    name: Host + p2 + p3 (WebView2 CDP)
+    name: Host + 4 espectadores (WebView2 CDP)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -244,11 +245,11 @@ jobs:
             jobs=$(gh api "$RUN_API/jobs?per_page=50" || echo '{"jobs":[]}')
             entraram=$(jq '[.jobs[] | select(.name | startswith("Espectador")) | .steps[]? | select(.name == "Receber a sala" and .status == "completed")] | length' <<<"$jobs")
             prontos=$(jq '[.jobs[] | select((.name | startswith("Espectador")) and .status == "completed")] | length' <<<"$jobs")
-            if [ "$apagada" = nao ] && [ "$entraram" -ge 2 ]; then
+            if [ "$apagada" = nao ] && [ "$entraram" -ge 3 ]; then
               id=$(gh api "$RUN_API/artifacts" --jq '.artifacts[] | select(.name == "sala") | .id')
               [ -n "$id" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" && apagada=sim
             fi
-            [ "$prontos" -ge 2 ] && break
+            [ "$prontos" -ge 3 ] && break
             sleep 10
           done
 
@@ -287,7 +288,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        id: [p2, p3]
+        id: [p2, p3, p4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

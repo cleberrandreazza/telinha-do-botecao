@@ -1,7 +1,7 @@
 /**
  * Veredito do relay entre máquinas separadas (relay-validation.yml).
  *   node scripts/viewer-bot/relay-report.mjs <pasta com os artefatos> [--sem-host]
- * Lê result-p2.json, result-p3.json, console-p*.log e rust-host.log.
+ * Lê result-p2.json a result-p4.json, console-p*.log e rust-host.log.
  * --sem-host: quem transmitiu foi um PC fora da esteira, sem log do host.
  * Sai com 1 só em FALHOU. Métrica ausente aparece como n/d.
  */
@@ -9,20 +9,29 @@ import { appendFile, readFile, readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const MAX_GAP_MS = 3_000;
+/** Prazo para voltar a ter imagem quando um nó cai. */
+export const MAX_GAP_MS = 4_000;
+/** O host alimenta dois nós direto: o relay só começa no terceiro espectador. */
+export const VIEWER_IDS = ['p2', 'p3', 'p4'];
 const DELIVERED = /relay de \S+ via (\S+) entregando: (?:trocando sem corte|em uso)/;
 const FAILED = /relay de \S+ via (\S+) (.+): voltando ao envio direto/;
+// No desktop quem recebe do pai é o nó; a tela vê sempre o loopback dele.
+const LOCAL_NODE = '__local_self__';
+const NODE_DELIVERED = /nó relay de (\S+) entregando por (\S+)/;
+const NODE_FAILED = /pai (\S+) do nó relay de \S+ (.+): pedindo outro/;
 
 /** Eventos de relay do console do espectador, em ordem. */
 export function relayEvents(log) {
   const events = [];
   for (const line of String(log ?? '').split(/\r?\n/)) {
-    const ok = DELIVERED.exec(line);
+    const node = NODE_DELIVERED.exec(line);
+    // Nó ligado ao próprio host é tronco, não espectador atrás de relay.
+    const parent = node ? (node[1] === node[2] ? null : node[2]) : DELIVERED.exec(line)?.[1];
     const last = events.at(-1);
-    if (ok && !(last?.kind === 'ok' && last.parent === ok[1])) events.push({ kind: 'ok', parent: ok[1] });
-    const bad = FAILED.exec(line);
+    if (parent && parent !== LOCAL_NODE && !(last?.kind === 'ok' && last.parent === parent)) events.push({ kind: 'ok', parent });
+    const bad = FAILED.exec(line) ?? NODE_FAILED.exec(line);
     // Fim do teste: o outro app fechou. Se fosse no meio, o intervalo sem quadros acusa.
-    if (bad && bad[2] !== 'saiu da sala') events.push({ kind: 'falha', parent: bad[1], why: bad[2] });
+    if (bad && bad[1] !== LOCAL_NODE && !/^saiu/.test(bad[2])) events.push({ kind: 'falha', parent: bad[1], why: bad[2] });
   }
   return events;
 }
@@ -39,7 +48,7 @@ export function relayParents(result) {
 
 /** `hostLog` null = quem transmitiu está fora da esteira. */
 export function verdict(viewers, hostLog) {
-  if (viewers.length < 2) return { status: 'INCONCLUSIVO', why: 'faltou o resultado de um espectador' };
+  if (viewers.length < VIEWER_IDS.length) return { status: 'INCONCLUSIVO', why: 'faltou o resultado de um espectador' };
   const absent = viewers.find((v) => !v.result.joined);
   if (absent) return { status: 'INCONCLUSIVO', why: `${absent.result.id} não entrou na sala` };
   const noLive = viewers.find((v) => v.result.askedLive === false);
@@ -55,9 +64,10 @@ export function verdict(viewers, hostLog) {
   const frozen = viewers.find((v) => v.result.maxGapMs > MAX_GAP_MS || v.result.liveAtEnd !== true);
   if (frozen) return { status: 'FALHOU', why: `${frozen.result.id} congelou (${(frozen.result.maxGapMs / 1000).toFixed(1)} s sem quadros)` };
   const last = planned.map((v) => v.events.at(-1)).filter(Boolean);
-  if (last.some((event) => event.kind === 'ok')) {
+  const served = planned.filter((v) => v.events.at(-1)?.kind === 'ok');
+  if (served.length > 0) {
     if (hostLog === null) return { status: 'RELAY OK', why: 'espectador recebeu pelo relay; corte do direto no host: n/d' };
-    if (hostLog.includes('motivo=relay-tree-ready')) return { status: 'RELAY OK', why: 'espectador recebeu pelo relay e o host cortou o direto' };
+    if (served.some((v) => hostLog.includes(`peer=${v.result.peerId} motivo=relay-tree-ready`))) return { status: 'RELAY OK', why: 'espectador recebeu pelo relay e o host cortou o direto' };
     return { status: 'INCONCLUSIVO', why: 'o relay entregou, mas o host não registrou o corte do direto' };
   }
   if (last.some((event) => event.kind === 'falha')) return { status: 'PROTEÇÃO OK', why: 'o elo falhou e a live seguiu pelo direto, sem tela preta' };
@@ -77,7 +87,7 @@ async function main() {
   const files = await collect(process.argv[2] || 'reports');
   const read = (name) => (files.has(name) ? readFile(files.get(name), 'utf8') : Promise.resolve(null));
   const viewers = [];
-  for (const id of ['p2', 'p3']) {
+  for (const id of VIEWER_IDS) {
     const raw = await read(`result-${id}.json`);
     if (raw) viewers.push({ result: JSON.parse(raw), events: relayEvents(await read(`console-${id}.log`)) });
   }

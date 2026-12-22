@@ -2,7 +2,8 @@
 //!
 //! O UCB1 trata cada peer desktop como um braço. O filtro de Kalman 1D
 //! suaviza RTT e jitter antes da recompensa. Quem não roda o Tauri, está
-//! com CPU alta, sem upload ou já tem 2 filhos não entra na eleição.
+//! com CPU alta ou sem banda livre não ganha filhos. O host alimenta 2 troncos; o
+//! resto da sala fica atrás deles, e quem assiste pelo navegador é sempre folha.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -15,26 +16,32 @@ use sysinfo::{Networks, System};
 pub const MAX_RELAY_CPU: f64 = 85.0;
 /// Upload mínimo para encaminhar um fluxo sem re-codificar.
 pub const MIN_RELAY_UPLOAD_KBPS: f64 = 2_500.0;
-/// Cada relay carrega no máximo dois espectadores desktop.
-pub const MAX_RELAY_CHILDREN: u8 = 2;
+/// Teto de filhos por nó. O valor de cada um sai da banda livre dele (`fanout_for`).
+pub const MAX_RELAY_CHILDREN: u8 = 3;
+/// Nós desktop que o host alimenta de forma permanente.
+pub const HOST_TRUNK_SLOTS: usize = 2;
+/// Bitrate suposto enquanto o encoder não publicou o dele.
+const DEFAULT_STREAM_KBPS: f64 = 4_500.0;
+const MIN_STREAM_KBPS: f64 = 1_000.0;
+/// Filhos que precisam acusar um pai para ele deixar de receber filhos.
+const SUSPECT_ACCUSERS: usize = 2;
+/// Navegador fica atrás de um nó de profundidade 1 ou 2 sempre que houver vaga.
+const WEB_PARENT_MAX_HOP: u8 = 2;
 /// Upload reservado por stream que o nó já envia (a própria live ou um relay).
 pub const STREAM_UPLOAD_BUDGET_KBPS: f64 = 5_000.0;
 /// Quem já é host de uma live desce na eleição do UCB1.
 pub const BROADCAST_LOAD_PENALTY: f64 = 0.45;
 /// Cada stream diferente já retransmitida desce mais um pouco.
 pub const RELAYED_STREAM_PENALTY: f64 = 0.30;
-/// Com relay saudável, o host só envia um fluxo para um desktop.
-pub const HOST_DESKTOP_CHILD_LIMIT: u8 = 1;
-/// Bônus UCB1 para manter o relay primário atual quando ainda está saudável.
-pub const PRIMARY_RELAY_STICKINESS: f64 = 0.35;
-/// O desafiante precisa superar o score base do relay atual em pelo menos esta fração para migrar.
-pub const PRIMARY_RELAY_MIGRATION_MARGIN: f64 = 0.25;
-/// Capacidade base de upload estimada (link ativo, ocioso), em kbps (25 Mbps).
-const IDLE_LINK_CAPACITY_KBPS: f64 = 25_000.0;
-/// RTT de referência da recompensa do modo jogo, em ms.
+/// Ponto de partida da capacidade de upload, em kbps. É suposição só até haver tráfego:
+/// `LinkCapacity` corrige pelo envio e pela perda medidos.
+const INITIAL_LINK_CAPACITY_KBPS: f64 = 25_000.0;
+/// Perda comum a todos os filhos a partir da qual o upload é dado como cheio.
+const SATURATED_LOSS: f64 = 0.05;
 /// Leituras ruins seguidas (uma a cada ~2 s) que tiram o posto do relay em uso.
 const RELAY_UNFIT_LIMIT: u8 = 3;
 const MIN_PROBE_INTERVAL: Duration = Duration::from_secs(1);
+/// RTT de referência da recompensa do modo jogo, em ms.
 const RTT_SCALE_MS: f64 = 400.0;
 /// Jitter de referência da recompensa do modo cinema, em ms.
 const JITTER_SCALE_MS: f64 = 80.0;
@@ -110,51 +117,35 @@ fn finite_or(value: f64, fallback: f64) -> f64 {
     if value.is_finite() { value } else { fallback }
 }
 
-/// Relay primário ainda elegível entre os espectadores atuais.
-fn primary_relay_still_healthy(telemetry: &PeerTelemetry) -> bool {
-    telemetry.is_desktop_relay_capable
-        && telemetry.cpu_percent.is_finite()
-        && telemetry.cpu_percent < MAX_RELAY_CPU
-        && telemetry.available_upload_kbps() >= MIN_RELAY_UPLOAD_KBPS
+/// Capacidade de upload desta máquina, corrigida pelo que o link mostrou aguentar.
+#[derive(Debug, Clone)]
+struct LinkCapacity {
+    kbps: f64,
 }
 
-/// Mantém o relay primário enquanto saudável, salvo se outro peer superar o score base em 25%+.
-fn enforce_primary_relay_stickiness(
-    ranked: &mut Vec<(String, f64)>,
-    base_scores: &HashMap<String, f64>,
-    previous_primary: Option<&str>,
-    peers: &HashMap<String, Arm>,
-) {
-    let Some(prev_id) = previous_primary else {
-        return;
-    };
-    let Some(arm) = peers.get(prev_id) else {
-        return;
-    };
-    if !primary_relay_still_healthy(&arm.telemetry) && arm.unfit_streak >= RELAY_UNFIT_LIMIT {
-        return;
+impl LinkCapacity {
+    /// Devolve o upload livre. Negativo: o nó já envia mais do que o link leva.
+    fn observe(&mut self, occupied_kbps: f64, loss: Option<f64>) -> f64 {
+        if loss.is_some_and(|loss| loss >= SATURATED_LOSS) {
+            // O link perde pacotes nesta taxa: a capacidade está abaixo dela.
+            self.kbps = self.kbps.min(occupied_kbps * 0.85);
+        } else if occupied_kbps > self.kbps * 0.9 {
+            // Passou perto do teto sem perder: cabe mais do que se supunha.
+            self.kbps = occupied_kbps * 1.25;
+        } else if self.kbps < INITIAL_LINK_CAPACITY_KBPS {
+            // Volta aos poucos (1% por leitura): uma perda passageira não aposenta o nó.
+            self.kbps = (self.kbps * 1.01).min(INITIAL_LINK_CAPACITY_KBPS);
+        }
+        self.kbps - occupied_kbps
     }
-    if ranked.first().is_some_and(|(id, _)| id == prev_id) {
-        return;
-    }
-    let Some(incumbent_base) = base_scores.get(prev_id).copied() else {
-        return;
-    };
-    if !incumbent_base.is_finite() {
-        return;
-    }
-    let challenger_base = ranked
-        .first()
-        .and_then(|(id, _)| base_scores.get(id).copied())
-        .unwrap_or(f64::NEG_INFINITY);
-    let migration_threshold = incumbent_base * (1.0 + PRIMARY_RELAY_MIGRATION_MARGIN);
-    if challenger_base.is_finite() && challenger_base >= migration_threshold {
-        return;
-    }
-    if let Some(index) = ranked.iter().position(|(id, _)| id == prev_id) {
-        let incumbent = ranked.remove(index);
-        ranked.insert(0, incumbent);
-    }
+}
+
+/// Filhos que cabem: a banda livre mais a que os filhos atuais já ocupam, dividida pelo
+/// bitrate da live. Contar os atuais evita que o nó cheio pareça sem vaga e perca o posto.
+fn fanout_for(free_kbps: f64, own_children: u8, stream_kbps: f64) -> u8 {
+    let stream = finite_or(stream_kbps, DEFAULT_STREAM_KBPS).max(MIN_STREAM_KBPS);
+    let slots = (finite_or(free_kbps, 0.0) / stream + f64::from(own_children)).floor();
+    slots.clamp(0.0, f64::from(MAX_RELAY_CHILDREN)) as u8
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +158,9 @@ pub struct PeerTelemetry {
     pub upload_kbps: f64,
     pub cpu_percent: f64,
     pub is_desktop: bool,
+    /// Já assiste a esta live. Quem ainda espera vídeo não tem o que repassar.
+    #[serde(default = "has_video_by_default")]
+    pub has_video: bool,
     pub active_children: u8,
     pub is_desktop_relay_capable: bool,
     /// Já é a raiz de uma das lives da sala.
@@ -175,6 +169,10 @@ pub struct PeerTelemetry {
     /// Quantas streams diferentes este peer já retransmite.
     #[serde(default)]
     pub active_relayed_streams: u8,
+}
+
+fn has_video_by_default() -> bool {
+    true
 }
 
 impl PeerTelemetry {
@@ -186,8 +184,12 @@ impl PeerTelemetry {
 
     /// Upload que ainda sobra para adotar um filho.
     pub fn available_upload_kbps(&self) -> f64 {
-        let reserved = f64::from(self.streams_already_sent()) * STREAM_UPLOAD_BUDGET_KBPS;
-        (self.upload_kbps - reserved).max(0.0)
+        self.spare_upload_kbps().max(0.0)
+    }
+
+    /// Como `available_upload_kbps`, mas negativo quando o link já não dá conta.
+    fn spare_upload_kbps(&self) -> f64 {
+        self.upload_kbps - f64::from(self.streams_already_sent()) * STREAM_UPLOAD_BUDGET_KBPS
     }
 
     /// `(broadcast ? 0.45 : 0) + 0.30 * relays`.
@@ -245,9 +247,9 @@ pub struct RoutingPlan {
     pub total_peers: u32,
     /// 1 = P2P direto. A partir de 2 espectadores, árvore de `ceil(log2(total)) + 1`, entre 2 e 6.
     pub max_hops: u8,
-    /// Filhos desktop diretos do host. Vale 1 quando existe relay desktop saudável e há 2+ espectadores.
+    /// Troncos do host quando há árvore; sem ela, os desktops que ele alimenta direto.
     pub host_max_children: u8,
-    /// Fluxos que o host envia para desktops. Com relay, é 1 para qualquer N.
+    /// Fluxos permanentes do host para desktops neste plano.
     pub host_desktop_streams: u8,
     pub hops: Vec<RelayHop>,
 }
@@ -281,7 +283,7 @@ struct Arm {
     gaming_reward: f64,
     cinema_reward: f64,
     pulls: u64,
-    /// Telemetrias seguidas sem condição de retransmitir.
+    /// Telemetrias seguidas com a CPU no teto (ou sem ser desktop).
     unfit_streak: u8,
 }
 
@@ -291,10 +293,14 @@ struct SystemProbe {
     last_transmitted: u64,
     last_at: Instant,
     cpu_percent: f64,
+    /// Upload livre estimado.
     upload_kbps: f64,
+    /// Upload ocupado na última leitura.
+    occupied_kbps: f64,
     primed: bool,
     /// Já há uma medida real guardada.
     sampled: bool,
+    capacity: LinkCapacity,
 }
 
 fn has_active_interface(networks: &Networks) -> bool {
@@ -312,8 +318,10 @@ impl SystemProbe {
             last_at: Instant::now(),
             cpu_percent: 0.0,
             upload_kbps: 0.0,
+            occupied_kbps: 0.0,
             primed: false,
             sampled: false,
+            capacity: LinkCapacity { kbps: INITIAL_LINK_CAPACITY_KBPS },
         }
     }
 
@@ -346,18 +354,16 @@ impl SystemProbe {
             .sum();
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_at).as_secs_f64();
-        let mut measured_occupied_kbps = self.upload_kbps;
-        if self.last_transmitted > 0 && elapsed >= 0.05 && transmitted >= self.last_transmitted {
+                if self.last_transmitted > 0 && elapsed >= 0.05 && transmitted >= self.last_transmitted {
             let bits = (transmitted - self.last_transmitted) as f64 * 8.0;
-            measured_occupied_kbps = bits / elapsed / 1000.0;
+            self.occupied_kbps = bits / elapsed / 1000.0;
         }
         self.last_transmitted = transmitted;
         self.last_at = now;
-        let active = has_active_interface(&self.networks);
-        self.upload_kbps = if active && self.cpu_percent < MAX_RELAY_CPU {
-            (IDLE_LINK_CAPACITY_KBPS - measured_occupied_kbps).max(0.0)
+        self.upload_kbps = if has_active_interface(&self.networks) {
+            self.capacity.observe(self.occupied_kbps, crate::native_stream::relay_node::egress_loss())
         } else {
-            measured_occupied_kbps
+            0.0
         };
         (self.cpu_percent, self.upload_kbps)
     }
@@ -367,9 +373,6 @@ pub struct AiTopologyEngine {
     peers: HashMap<String, Arm>,
     /// Uma árvore por transmissão ativa.
     trees: HashMap<u32, RoutingPlan>,
-    /// Quem já foi relay alimentado pelo host em cada live e perdeu o posto: segue direto.
-    /// Pôr esse peer atrás do relay novo derrubava os dois ao mesmo tempo.
-    kept_direct: HashMap<u32, HashSet<String>>,
     total_pulls: u64,
     local_peer_id: String,
     local_cpu: f64,
@@ -378,7 +381,11 @@ pub struct AiTopologyEngine {
     exploration: f64,
     /// Esteira QA: desktop com telemetria ruim ainda entra na árvore.
     qa_relay: bool,
-    /// Pares (filho, pai) que já falharam nesta live.
+    /// Bitrate atual da live, o divisor do fan-out.
+    stream_kbps: f64,
+    /// QA: teto de filhos por nó, para montar árvores fundas com poucas máquinas.
+    qa_fanout: Option<u8>,
+    /// Pares (filho, pai) em cooldown depois de falhar nesta live.
     excluded_links: HashSet<(String, String)>,
     probe: SystemProbe,
 }
@@ -394,7 +401,8 @@ impl AiTopologyEngine {
         Self {
             peers: HashMap::new(),
             trees: HashMap::new(),
-            kept_direct: HashMap::new(),
+            stream_kbps: DEFAULT_STREAM_KBPS,
+            qa_fanout: None,
             total_pulls: 0,
             local_peer_id: String::new(),
             local_cpu: 0.0,
@@ -431,7 +439,7 @@ impl AiTopologyEngine {
         });
         let smoothed_rtt = arm.rtt_filter.update(reward_rtt);
         let smoothed_jitter = arm.jitter_filter.update(reward_jitter);
-        arm.unfit_streak = if telemetry.is_desktop_relay_capable { 0 } else { arm.unfit_streak.saturating_add(1) };
+        arm.unfit_streak = if telemetry.is_desktop && telemetry.cpu_percent < MAX_RELAY_CPU { 0 } else { arm.unfit_streak.saturating_add(1) };
         arm.telemetry = telemetry;
         arm.telemetry.rtt_ms = smoothed_rtt;
         arm.telemetry.jitter_ms = smoothed_jitter;
@@ -451,9 +459,6 @@ impl AiTopologyEngine {
             return false;
         };
         self.total_pulls = self.total_pulls.saturating_sub(arm.pulls);
-        for kept in self.kept_direct.values_mut() {
-            kept.remove(peer_id);
-        }
         true
     }
 
@@ -487,152 +492,48 @@ impl AiTopologyEngine {
             self.local_peer_id = local_peer_id.to_string();
             self.peers.remove(local_peer_id);
         }
-        let previous_primary = self
-            .trees
-            .get(&stream_id)
-            .and_then(|plan| plan.primary_relay_id.clone());
-        let qa_relay = self.qa_relay;
-        // O relay em uso só perde o posto depois de leituras ruins seguidas: trocar por um
-        // pico isolado custa uma reconexão a cada filho.
-        let incumbent_spared = previous_primary
-            .as_ref()
-            .filter(|id| self.peers.get(*id).is_some_and(|arm| arm.telemetry.is_desktop && arm.unfit_streak < RELAY_UNFIT_LIMIT))
-            .cloned();
-        let can_relay = |telemetry: &PeerTelemetry| -> bool {
-            telemetry.is_desktop_relay_capable
-                || incumbent_spared.as_deref() == Some(telemetry.peer_id.as_str())
-                || (qa_relay && telemetry.is_desktop && telemetry.active_children < MAX_RELAY_CHILDREN)
-        };
-        let mut base_scores = HashMap::new();
-        let mut ranked: Vec<(String, f64)> = self
-            .peers
-            .iter()
-            .filter(|(_, arm)| can_relay(&arm.telemetry))
-            .map(|(id, arm)| {
-                let accumulated = if gaming_mode { arm.gaming_reward } else { arm.cinema_reward };
-                let raw = ucb1_score(accumulated, arm.pulls, self.total_pulls.max(1), self.exploration);
-                let base = apply_load_penalty(raw, arm.telemetry.load_penalty());
-                let mut score = base;
-                if previous_primary.as_deref() == Some(id.as_str())
-                    && (primary_relay_still_healthy(&arm.telemetry) || arm.unfit_streak < RELAY_UNFIT_LIMIT)
-                {
-                    score += PRIMARY_RELAY_STICKINESS;
-                }
-                // A troca do relay em uso compara só o que foi medido. Com o bônus de
-                // exploração, quem acabava de entrar tomava o posto de um relay saudável.
-                let mean = accumulated / arm.pulls.max(1) as f64;
-                base_scores.insert(id.clone(), apply_load_penalty(mean, arm.telemetry.load_penalty()));
-                (id.clone(), score)
-            })
-            .collect();
-        ranked.sort_by(|left, right| {
-            right
-                .1
-                .partial_cmp(&left.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| left.0.cmp(&right.0))
-        });
-        enforce_primary_relay_stickiness(
-            &mut ranked,
-            &base_scores,
-            previous_primary.as_deref(),
-            &self.peers,
-        );
-        let viewer_count = self.peers.len() as u32;
-        let total_peers = viewer_count.saturating_add(1);
-        let max_hops = max_hops_for(viewer_count, total_peers);
         let host_id = if self.local_peer_id.is_empty() {
             "host".to_string()
         } else {
             self.local_peer_id.clone()
         };
-        if let Some(previous) = self.trees.get(&stream_id) {
-            let relays: Vec<String> = previous
-                .hops
-                .iter()
-                .filter(|hop| hop.parent_id == host_id && previous.hops.iter().any(|child| child.parent_id == hop.peer_id))
-                .map(|hop| hop.peer_id.clone())
-                .filter(|id| self.peers.contains_key(id))
-                .collect();
-            self.kept_direct.entry(stream_id).or_default().extend(relays);
+        let previous: HashMap<String, RelayHop> = self
+            .trees
+            .get(&stream_id)
+            .map(|plan| plan.hops.iter().map(|hop| (hop.peer_id.clone(), hop.clone())).collect())
+            .unwrap_or_default();
+        let previous_primary = self
+            .trees
+            .get(&stream_id)
+            .and_then(|plan| plan.primary_relay_id.clone());
+        let ranked = self.ranked_relays(gaming_mode, &previous, &host_id);
+        let viewer_count = self.peers.len() as u32;
+        let total_peers = viewer_count.saturating_add(1);
+        let max_hops = max_hops_for(viewer_count, total_peers);
+        let hops = TreeBuilder {
+            host_id: &host_id,
+            previous: &previous,
+            excluded: &self.excluded_links,
+            max_hops,
+            ranked: &ranked,
+            webs: self.peers.values().filter(|arm| !arm.telemetry.is_desktop).map(|arm| arm.telemetry.peer_id.as_str()).collect(),
+            placed: HashMap::new(),
+            children: HashMap::new(),
         }
-        let kept_direct = self.kept_direct.get(&stream_id).cloned().unwrap_or_default();
-        let healthy_relay = !ranked.is_empty();
-        let use_tree = viewer_count >= 2 && healthy_relay;
-        let mut hops = Vec::with_capacity(self.peers.len());
-        let mut child_count: HashMap<String, u8> = HashMap::new();
-
-        let place = |hops: &mut Vec<RelayHop>, child_count: &mut HashMap<String, u8>, peer_id: String, parent_id: &str, hop: u8| {
-            *child_count.entry(parent_id.to_string()).or_insert(0) += 1;
-            hops.push(RelayHop { peer_id, parent_id: parent_id.to_string(), hop });
-        };
-
-        if !use_tree {
-            for id in self.peers.keys() {
-                place(&mut hops, &mut child_count, id.clone(), &host_id, 1);
-            }
-        } else {
-            let primary = ranked[0].0.clone();
-            place(&mut hops, &mut child_count, primary.clone(), &host_id, 1);
-            let mut rest: Vec<String> = ranked.iter().skip(1).map(|(id, _)| id.clone()).collect();
-            let mut leaves: Vec<String> = self
-                .peers
-                .iter()
-                .filter(|(id, arm)| *id != &primary && !can_relay(&arm.telemetry) && arm.telemetry.is_desktop)
-                .map(|(id, _)| id.clone())
-                .collect();
-            leaves.sort();
-            rest.append(&mut leaves);
-            // Relays rebaixados entram antes, direto no host.
-            let (former, rest): (Vec<String>, Vec<String>) =
-                rest.into_iter().partition(|id| kept_direct.contains(id));
-            for peer_id in former {
-                place(&mut hops, &mut child_count, peer_id, &host_id, 1);
-            }
-            for peer_id in rest {
-                let parent = hops
-                    .iter()
-                    .filter(|hop| {
-                        !self.excluded_links.contains(&(peer_id.clone(), hop.peer_id.clone()))
-                            && self.peers.get(&hop.peer_id).is_some_and(|arm| can_relay(&arm.telemetry))
-                            && hop.hop < max_hops
-                            && child_count.get(&hop.peer_id).copied().unwrap_or(0) < MAX_RELAY_CHILDREN
-                    })
-                    .min_by(|left, right| left.hop.cmp(&right.hop).then_with(|| left.peer_id.cmp(&right.peer_id)))
-                    .map(|hop| (hop.peer_id.clone(), hop.hop));
-                if let Some((parent_id, parent_hop)) = parent {
-                    place(&mut hops, &mut child_count, peer_id, &parent_id, parent_hop.saturating_add(1));
-                } else if self.excluded_links.iter().any(|(child, _)| child == &peer_id) {
-                    // Sem pai permitido (todos já falharam com ele): fica direto no host.
-                    place(&mut hops, &mut child_count, peer_id, &host_id, 1);
-                }
-            }
-        }
-
-        if use_tree {
-            let mut web: Vec<String> = self
-                .peers
-                .iter()
-                .filter(|(_, arm)| !arm.telemetry.is_desktop)
-                .map(|(id, _)| id.clone())
-                .collect();
-            web.sort();
-            for id in web {
-                place(&mut hops, &mut child_count, id, &host_id, 1);
-            }
-        }
-
+        .build(self.peers.keys());
+        let feeds = |id: &str| hops.iter().any(|hop| hop.parent_id == id);
+        let mut relays = hops
+            .iter()
+            .filter(|hop| hop.parent_id == host_id && feeds(&hop.peer_id))
+            .map(|hop| hop.peer_id.clone());
+        let primary_relay_id = relays.next();
+        let secondary_relay_id = relays.next();
+        let use_tree = primary_relay_id.is_some();
         let host_desktop_streams = hops
             .iter()
             .filter(|hop| hop.parent_id == host_id && self.peers.get(&hop.peer_id).is_some_and(|arm| arm.telemetry.is_desktop))
             .count() as u8;
-        let host_max_children = if use_tree {
-            HOST_DESKTOP_CHILD_LIMIT
-        } else {
-            host_desktop_streams
-        };
-        let primary_relay_id = if use_tree { ranked.first().map(|(id, _)| id.clone()) } else { None };
-        let secondary_relay_id = if use_tree { ranked.get(1).map(|(id, _)| id.clone()) } else { None };
+        let host_max_children = if use_tree { HOST_TRUNK_SLOTS as u8 } else { host_desktop_streams };
         let sent = u8::from(local_broadcasting).saturating_add(local_relayed_streams);
         // `local_upload_kbps` vem do probe como capacidade livre estimada no link, não o upload medido.
         let local_available =
@@ -641,7 +542,7 @@ impl AiTopologyEngine {
             stream_id,
             primary_relay_id,
             secondary_relay_id,
-            // O host não reparte o upload: o segundo relay fica na árvore, não como segundo envio.
+            // Cada tronco recebe a live inteira.
             split_even_odd: false,
             can_local_node_relay: self.local_cpu.is_finite()
                 && self.local_cpu < MAX_RELAY_CPU
@@ -671,6 +572,221 @@ impl AiTopologyEngine {
         self.trees.insert(stream_id, plan.clone());
         plan
     }
+}
+
+impl AiTopologyEngine {
+    /// Desktops que podem ter filhos, do melhor para o pior, com o fan-out de cada um.
+    fn ranked_relays(
+        &self,
+        gaming_mode: bool,
+        previous: &HashMap<String, RelayHop>,
+        host_id: &str,
+    ) -> Vec<(String, u8)> {
+        let mut ranked: Vec<(&String, f64, u8)> = self
+            .peers
+            .iter()
+            .filter_map(|(id, arm)| {
+                let telemetry = &arm.telemetry;
+                let own = previous.values().filter(|hop| &hop.parent_id == id).count() as u8;
+                let in_use = own > 0 || previous.get(id).is_some_and(|hop| hop.parent_id == host_id);
+                // Um pico isolado de CPU não troca o relay: custaria uma reconexão a cada filho.
+                let cpu_ok = telemetry.cpu_percent < MAX_RELAY_CPU || (in_use && arm.unfit_streak < RELAY_UNFIT_LIMIT);
+                let fanout = if self.qa_relay {
+                    MAX_RELAY_CHILDREN
+                } else {
+                    fanout_for(telemetry.spare_upload_kbps(), own, self.stream_kbps)
+                };
+                let fanout = self.qa_fanout.map_or(fanout, |cap| fanout.min(cap));
+                // Dois filhos acusando o mesmo pai: o problema é dele, não do par.
+                let accusers = self.excluded_links.iter().filter(|(_, parent)| parent == id).count();
+                if accusers >= SUSPECT_ACCUSERS || !(telemetry.has_video || own > 0) || !telemetry.is_desktop || (!cpu_ok && !self.qa_relay) || fanout == 0 {
+                    return None;
+                }
+                let reward = if gaming_mode { arm.gaming_reward } else { arm.cinema_reward };
+                let score = ucb1_score(reward, arm.pulls, self.total_pulls.max(1), self.exploration);
+                Some((id, apply_load_penalty(score, telemetry.load_penalty()), fanout))
+            })
+            .collect();
+        ranked.sort_by(|left, right| {
+            right.1.partial_cmp(&left.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| left.0.cmp(right.0))
+        });
+        ranked.into_iter().map(|(id, _, fanout)| (id.clone(), fanout)).collect()
+    }
+}
+
+/// Monta a árvore de uma live. Quem já tem um pai que ainda serve fica com ele: a nota do
+/// UCB1 muda a cada leitura e só decide vagas novas.
+struct TreeBuilder<'a> {
+    host_id: &'a str,
+    previous: &'a HashMap<String, RelayHop>,
+    excluded: &'a HashSet<(String, String)>,
+    max_hops: u8,
+    ranked: &'a [(String, u8)],
+    webs: HashSet<&'a str>,
+    placed: HashMap<String, RelayHop>,
+    children: HashMap<String, Vec<String>>,
+}
+
+impl TreeBuilder<'_> {
+    fn build<'p>(mut self, peers: impl Iterator<Item = &'p String>) -> Vec<RelayHop> {
+        let trunks = self.pick_trunks();
+        for id in trunks {
+            self.place(&id, self.host_id.to_string(), 1);
+        }
+        let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+        groups[0] = self.ranked.iter().map(|(id, _)| id.clone()).collect::<Vec<String>>();
+        for id in peers.filter(|id| !self.ranked.iter().any(|(relay, _)| &relay == id)) {
+            groups[if self.webs.contains(id.as_str()) { 2 } else { 1 }].push(id.clone());
+        }
+        groups[1].sort();
+        groups[2].sort();
+        for (group, role) in groups.iter_mut().zip([Role::Relay, Role::Waiting, Role::Web]) {
+            // Pais antes dos filhos; o empate segue a ordem recebida (nota) ou o id.
+            // No mesmo nível, quem tem mais filhos garante a vaga primeiro.
+            group.sort_by_key(|id| {
+                let fed = self.previous.values().filter(|hop| &hop.parent_id == id).count();
+                (self.previous.get(id).map_or(u8::MAX, |hop| hop.hop), std::cmp::Reverse(fed))
+            });
+            for id in group.iter() {
+                self.keep_parent(id, role);
+            }
+            for id in group.iter() {
+                if !self.placed.contains_key(id) {
+                    self.find_parent(id, role);
+                }
+            }
+        }
+        let mut hops: Vec<RelayHop> = self.placed.into_values().collect();
+        hops.sort_by(|left, right| left.hop.cmp(&right.hop).then_with(|| left.peer_id.cmp(&right.peer_id)));
+        hops
+    }
+
+    /// Os troncos atuais ficam. Uma vaga vai primeiro para quem perdeu o pai (o que tem mais
+    /// filhos, para salvar o ramo inteiro) ou acabou de entrar.
+    fn pick_trunks(&self) -> Vec<String> {
+        let on_host = |id: &String| self.previous.get(id).is_some_and(|hop| hop.parent_id == self.host_id);
+        let had = |id: &String| self.previous.values().filter(|hop| &hop.parent_id == id).count();
+        let is_relay = |id: &str| self.ranked.iter().any(|(relay, _)| relay == id);
+        let mut order: Vec<&String> = self.ranked.iter().map(|(id, _)| id).collect();
+        order.sort_by_key(|id| {
+            let fed = self.previous.get(*id).is_some_and(|hop| is_relay(&hop.parent_id));
+            (!on_host(id), fed, std::cmp::Reverse(had(id)))
+        });
+        order.into_iter().take(HOST_TRUNK_SLOTS).cloned().collect()
+    }
+
+    fn place(&mut self, peer: &str, parent: String, hop: u8) {
+        self.children.entry(parent.clone()).or_default().push(peer.to_string());
+        self.placed.insert(peer.to_string(), RelayHop { peer_id: peer.to_string(), parent_id: parent, hop });
+    }
+
+    fn free_slots(&self, parent: &str) -> usize {
+        let fanout = self.ranked.iter().find(|(id, _)| id == parent).map_or(0, |(_, fanout)| usize::from(*fanout));
+        fanout.saturating_sub(self.children.get(parent).map_or(0, Vec::len))
+    }
+
+    /// `ancestor` alimentava `peer` no plano anterior? Inverter os dois de uma vez faria cada
+    /// um esperar o vídeo do outro durante a troca.
+    fn was_above(&self, ancestor: &str, peer: &str) -> bool {
+        let mut at = peer;
+        for _ in 0..=self.previous.len() {
+            let Some(hop) = self.previous.get(at) else { return false };
+            if hop.parent_id == ancestor {
+                return true;
+            }
+            at = &hop.parent_id;
+        }
+        false
+    }
+
+    fn accepts(&self, parent: &RelayHop, peer: &str) -> bool {
+        parent.peer_id != peer
+            && parent.hop < self.max_hops
+            && self.free_slots(&parent.peer_id) > 0
+            && !self.excluded.contains(&(peer.to_string(), parent.peer_id.clone()))
+            && !self.was_above(peer, &parent.peer_id)
+    }
+
+    /// Vagas livres nos níveis em que navegador pode entrar.
+    fn shallow_free(&self) -> usize {
+        self.placed
+            .values()
+            .filter(|parent| parent.hop <= WEB_PARENT_MAX_HOP)
+            .map(|parent| self.free_slots(&parent.peer_id))
+            .sum()
+    }
+
+    fn keep_parent(&mut self, peer: &str, role: Role) {
+        if self.placed.contains_key(peer) {
+            return;
+        }
+        let parent = self
+            .previous
+            .get(peer)
+            .and_then(|hop| self.placed.get(&hop.parent_id))
+            .filter(|parent| self.accepts(parent, peer))
+            .filter(|parent| match role {
+                Role::Web => parent.hop <= WEB_PARENT_MAX_HOP,
+                // Cede a vaga rasa que falta para um navegador.
+                _ => parent.hop != WEB_PARENT_MAX_HOP || self.shallow_free() > self.webs.len(),
+            })
+            .map(|parent| (parent.peer_id.clone(), parent.hop + 1));
+        if let Some((parent, hop)) = parent {
+            self.place(peer, parent, hop);
+        }
+    }
+
+    /// A vaga mais rasa. Sem nenhuma, o host segura a pessoa no trampolim.
+    fn find_parent(&mut self, peer: &str, role: Role) {
+        // Vagas que os navegadores já ocupam e ainda vão pedir de volta.
+        let kept_webs = |parent: &str| {
+            self.previous
+                .values()
+                .filter(|hop| hop.parent_id == parent && !self.placed.contains_key(&hop.peer_id))
+                .count()
+        };
+        let shallow_free = self.shallow_free();
+        let before = self.previous.get(peer).map(|hop| hop.parent_id.as_str());
+        let parent = self
+            .placed
+            .values()
+            .filter(|parent| self.accepts(parent, peer))
+            .map(|parent| {
+                let last_resort = match role {
+                    // Um nó toma a vaga de um navegador, que cabe atrás dele. Só deixa livres
+                    // as vagas do último nível em que navegador pode entrar.
+                    Role::Relay => parent.hop == WEB_PARENT_MAX_HOP && shallow_free <= self.webs.len(),
+                    Role::Waiting => self.free_slots(&parent.peer_id) <= kept_webs(&parent.peer_id),
+                    Role::Web => parent.hop > WEB_PARENT_MAX_HOP,
+                };
+                let rank = self.ranked.iter().position(|(id, _)| id == &parent.peer_id);
+                (last_resort, before != Some(parent.peer_id.as_str()), parent.hop, rank, parent)
+            })
+            // Quem ainda não tem vídeo não desaloja ninguém: espera no trampolim.
+            .filter(|(last_resort, ..)| !(*last_resort && role == Role::Waiting))
+            .min_by_key(|(last_resort, moves, hop, rank, _)| (*last_resort, *moves, *hop, *rank))
+            .map(|(.., parent)| (parent.peer_id.clone(), parent.hop + 1));
+        match parent {
+            Some((parent, hop)) => self.place(peer, parent, hop),
+            None => self.place(peer, self.host_id.to_string(), 1),
+        }
+    }
+}
+
+/// O que a pessoa pode ser na árvore agora.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    /// Desktop com vídeo e banda: pode ter filhos.
+    Relay,
+    /// Desktop que ainda não pode (sem vídeo, sem banda ou com CPU alta).
+    Waiting,
+    /// Navegador: sempre folha.
+    Web,
+}
+
+/// `TELINHA_QA_RELAY_FANOUT=n` limita os filhos por nó. Fora do QA a variável não existe.
+fn qa_fanout() -> Option<u8> {
+    std::env::var("TELINHA_QA_RELAY_FANOUT").ok()?.trim().parse().ok().filter(|cap| *cap > 0)
 }
 
 pub struct RouterState(Mutex<AiTopologyEngine>);
@@ -713,6 +829,10 @@ pub fn compute_routing_plan(
     engine.set_local_children(local_children);
     engine.qa_relay = qa_relay.unwrap_or(false);
     engine.set_excluded_links(excluded_links.unwrap_or_default());
+    engine.qa_fanout = qa_fanout();
+    engine.stream_kbps = crate::native_stream::stats::current()
+        .and_then(|report| report.target_bps)
+        .map_or(DEFAULT_STREAM_KBPS, |bps| bps as f64 / 1000.0);
     Ok(engine.compute_plan(
         stream_id,
         gaming_mode,
@@ -747,6 +867,7 @@ mod tests {
             upload_kbps: upload,
             cpu_percent: cpu,
             is_desktop: desktop,
+            has_video: true,
             active_children: children,
             is_desktop_relay_capable: false,
             is_currently_broadcasting: false,
@@ -780,32 +901,19 @@ mod tests {
         assert!(!peer("a", 20.0, 5.0, 85.0, 4_000.0, 0, true).is_desktop_relay_capable);
         assert!(!peer("a", 20.0, 5.0, 10.0, 2_499.0, 0, true).is_desktop_relay_capable);
         assert!(!peer("a", 20.0, 5.0, 10.0, 4_000.0, 0, false).is_desktop_relay_capable);
-        assert!(!peer("a", 20.0, 5.0, 10.0, 4_000.0, 2, true).is_desktop_relay_capable);
+        assert!(!peer("a", 20.0, 5.0, 10.0, 4_000.0, 3, true).is_desktop_relay_capable);
     }
 
     #[test]
     fn gaming_picks_lower_rtt_and_cinema_picks_lower_jitter() {
         let mut engine = AiTopologyEngine::new();
-        engine.local_cpu = 10.0;
-        engine.local_upload_kbps = 8_000.0;
         for _ in 0..40 {
-            engine.update_peer(peer("baixa-latencia", 20.0, 70.0, 20.0, 8_000.0, 0, true));
-            engine.update_peer(peer("estavel", 300.0, 5.0, 20.0, 8_000.0, 0, true));
-            engine.update_peer(peer("celular", 15.0, 2.0, 10.0, 9_000.0, 0, false));
+            engine.update_peer(peer("baixa-latencia", 20.0, 70.0, 20.0, 9_500.0, 0, true));
+            engine.update_peer(peer("estavel", 300.0, 5.0, 20.0, 9_500.0, 0, true));
         }
-        let gaming = engine.compute_plan(1, true, "eu", false, 0);
-        assert_eq!(gaming.primary_relay_id.as_deref(), Some("baixa-latencia"));
-        assert_eq!(gaming.secondary_relay_id.as_deref(), Some("estavel"));
-        assert!(!gaming.split_even_odd);
-        assert_eq!(gaming.host_max_children, 1);
-        assert_eq!(gaming.host_desktop_streams, 1);
-        assert_eq!(parent_of(&gaming, "celular"), Some("eu"));
-        assert!(gaming.can_local_node_relay);
-        let cinema = engine.compute_plan(1, false, "eu", false, 0);
-        assert_eq!(cinema.primary_relay_id.as_deref(), Some("estavel"));
-        assert_eq!(cinema.secondary_relay_id.as_deref(), Some("baixa-latencia"));
-        // Já era o relay desta live: perde o posto, mas segue direto no host.
-        assert_eq!(parent_of(&cinema, "baixa-latencia"), Some("eu"));
+        let best = |engine: &AiTopologyEngine, gaming| engine.ranked_relays(gaming, &HashMap::new(), "eu")[0].0.clone();
+        assert_eq!(best(&engine, true), "baixa-latencia");
+        assert_eq!(best(&engine, false), "estavel");
     }
 
     #[test]
@@ -827,37 +935,47 @@ mod tests {
     }
 
     fn capable_desktop(id: &str, rtt: f64) -> PeerTelemetry {
-        peer(id, rtt, 8.0, 20.0, 8_000.0, 0, true)
+        peer(id, rtt, 8.0, 20.0, 20_000.0, 0, true)
     }
 
-    fn room_of(viewers: u32) -> RoutingPlan {
+    fn web_viewer(id: &str) -> PeerTelemetry {
+        peer(id, 20.0, 8.0, 100.0, 0.0, 0, false)
+    }
+
+    fn engine_with(desktops: u32, webs: u32) -> AiTopologyEngine {
         let mut engine = AiTopologyEngine::new();
-        engine.local_cpu = 10.0;
-        engine.local_upload_kbps = 8_000.0;
-        for _ in 0..6 {
-            for index in 0..viewers {
-                engine.update_peer(capable_desktop(&format!("d{index:02}"), 20.0 + f64::from(index)));
-            }
+        for index in 0..desktops {
+            engine.update_peer(capable_desktop(&format!("d{index:02}"), 20.0 + f64::from(index)));
         }
-        engine.compute_plan(1, true, "host", false, 0)
+        for index in 0..webs {
+            engine.update_peer(web_viewer(&format!("w{index:02}")));
+        }
+        engine
     }
 
-    fn assert_one_desktop_upload(plan: &RoutingPlan) {
-        assert_eq!(plan.host_max_children, HOST_DESKTOP_CHILD_LIMIT);
-        assert_eq!(plan.host_desktop_streams, 1);
-        assert!(!plan.split_even_odd);
-        let mut children: HashMap<&str, u8> = HashMap::new();
+    fn plan_of(engine: &mut AiTopologyEngine) -> RoutingPlan {
+        engine.compute_plan(1, true, "host", true, 0)
+    }
+
+    fn children_of<'a>(plan: &'a RoutingPlan, parent: &str) -> Vec<&'a str> {
+        plan.hops.iter().filter(|hop| hop.parent_id == parent).map(|hop| hop.peer_id.as_str()).collect()
+    }
+
+    /// Todo mundo no plano uma vez, com caminho até o host, `hop` coerente e sem ciclo.
+    fn assert_valid_tree(plan: &RoutingPlan) {
+        let by_id: HashMap<&str, &RelayHop> = plan.hops.iter().map(|hop| (hop.peer_id.as_str(), hop)).collect();
+        assert_eq!(by_id.len(), plan.hops.len(), "peer repetido");
+        assert_eq!(plan.hops.len(), plan.viewer_count as usize, "espectador fora do plano");
         for hop in &plan.hops {
-            assert!(hop.hop >= 1 && hop.hop <= plan.max_hops);
-            let count = children.entry(hop.parent_id.as_str()).or_insert(0);
-            *count += 1;
-            if hop.parent_id != "host" {
-                assert!(*count <= MAX_RELAY_CHILDREN);
+            let (mut at, mut steps) = (hop, 1);
+            while at.parent_id != "host" {
+                at = by_id.get(at.parent_id.as_str()).expect("pai fora do plano");
+                steps += 1;
+                assert!(steps <= plan.hops.len(), "ciclo em {}", hop.peer_id);
             }
+            assert_eq!(steps, usize::from(hop.hop));
+            assert!(children_of(plan, &hop.peer_id).len() <= usize::from(MAX_RELAY_CHILDREN));
         }
-        let direct = plan.hops.iter().filter(|hop| hop.parent_id == "host").count();
-        assert_eq!(direct, 1);
-        assert_eq!(plan.hops.len(), plan.viewer_count as usize);
     }
 
     #[test]
@@ -876,80 +994,239 @@ mod tests {
         assert_eq!(plan.hops[0].hop, 1);
     }
 
-    fn qa_engine(ids: &[&str]) -> AiTopologyEngine {
-        let mut engine = AiTopologyEngine::new();
-        engine.qa_relay = true;
-        engine.local_cpu = 40.0;
-        engine.local_upload_kbps = 8_000.0;
-        for (index, id) in ids.iter().enumerate() {
-            engine.update_peer(peer(id, 40.0 + index as f64, 8.0, 95.0, 100.0, 0, true));
-        }
-        engine
-    }
-
     fn excluded(peer_id: &str, parent_id: &str) -> ExcludedRelayLink {
         ExcludedRelayLink { peer_id: peer_id.to_string(), parent_id: parent_id.to_string() }
     }
 
     #[test]
-    fn par_excluido_nao_vira_filho_daquele_pai() {
-        let mut engine = qa_engine(&["v1", "v2", "v3"]);
-        let before = engine.compute_plan(1, true, "host", true, 0);
-        let relayed = before.hops.iter().find(|hop| hop.parent_id != "host").expect("filho de relay").clone();
-        engine.set_excluded_links(vec![excluded(&relayed.peer_id, &relayed.parent_id)]);
-        let after = engine.compute_plan(1, true, "host", true, 0);
-        let parent = parent_of(&after, &relayed.peer_id).expect("continua no plano");
-        assert_ne!(parent, relayed.parent_id);
+    fn cinquenta_espectadores_cabem_em_quatro_saltos_com_dois_troncos() {
+        let plan = plan_of(&mut engine_with(50, 0));
+        assert_valid_tree(&plan);
+        assert_eq!(children_of(&plan, "host").len(), HOST_TRUNK_SLOTS);
+        assert_eq!(plan.host_desktop_streams, 2);
+        assert!(plan.hops.iter().all(|hop| hop.hop <= 4));
     }
 
     #[test]
-    fn relay_rebaixado_volta_ao_direto_e_nao_fica_atras_do_novo() {
-        let mut engine = AiTopologyEngine::new();
-        engine.update_peer(capable_desktop("a", 20.0));
-        engine.update_peer(capable_desktop("b", 20.0));
-        let before = engine.compute_plan(1, true, "host", true, 0);
-        let old = before.primary_relay_id.clone().expect("relay");
-        let child = before.hops.iter().find(|hop| hop.peer_id != old).expect("filho").peer_id.clone();
-        // CPU no teto por leituras seguidas: perde o posto de relay.
+    fn navegador_e_sempre_folha_atras_de_um_no_raso() {
+        let plan = plan_of(&mut engine_with(10, 14));
+        assert_valid_tree(&plan);
+        for hop in plan.hops.iter().filter(|hop| hop.peer_id.starts_with('w')) {
+            assert!(children_of(&plan, &hop.peer_id).is_empty());
+            assert!(hop.parent_id.starts_with('d'), "{} no host", hop.peer_id);
+            assert!((2..=3).contains(&hop.hop), "{} no salto {}", hop.peer_id, hop.hop);
+        }
+        assert_eq!(children_of(&plan, "host").len(), HOST_TRUNK_SLOTS);
+    }
+
+    #[test]
+    fn desktop_que_chega_com_as_vagas_cheias_de_navegador_entra_e_vira_no() {
+        let mut engine = engine_with(2, 6);
+        assert_valid_tree(&plan_of(&mut engine));
+        engine.update_peer(capable_desktop("d99", 20.0));
+        let plan = plan_of(&mut engine);
+        assert_valid_tree(&plan);
+        assert_eq!(plan.hops.iter().find(|hop| hop.peer_id == "d99").unwrap().hop, 2);
+        assert_eq!(children_of(&plan, "host").len(), HOST_TRUNK_SLOTS, "ninguém sobra no host");
+    }
+
+    #[test]
+    fn navegador_fica_atras_de_profundidade_um_ou_dois_mesmo_com_cinquenta_entrando_aos_poucos() {
+        let mut engine = engine_with(0, 0);
+        for index in 0..38 {
+            let mut desktop = capable_desktop(&format!("d{index:02}"), 20.0);
+            // Entra sem vídeo; no plano seguinte já assiste.
+            desktop.has_video = false;
+            engine.update_peer(desktop.clone());
+            if index < 12 {
+                engine.update_peer(web_viewer(&format!("w{index:02}")));
+            }
+            assert_valid_tree(&plan_of(&mut engine));
+            desktop.has_video = true;
+            engine.update_peer(desktop);
+            assert_valid_tree(&plan_of(&mut engine));
+        }
+        let plan = plan_of(&mut engine);
+        assert_eq!(children_of(&plan, "host").len(), HOST_TRUNK_SLOTS);
+        for hop in &plan.hops {
+            let limit = if hop.peer_id.starts_with('w') { 3 } else { 5 };
+            assert!(hop.hop <= limit, "{hop:?}");
+        }
+        assert_eq!(plan_of(&mut engine).hops, plan.hops, "estável sem ninguém entrar");
+    }
+
+    #[test]
+    fn com_mais_navegadores_do_que_vagas_rasas_a_arvore_continua_valida_e_estavel() {
+        let mut engine = engine_with(14, 30);
+        plan_of(&mut engine);
+        let settled = plan_of(&mut engine);
+        assert_valid_tree(&settled);
+        for _ in 0..5 {
+            assert_eq!(plan_of(&mut engine).hops, settled.hops);
+        }
+    }
+
+    #[test]
+    fn dois_desktops_sao_os_dois_troncos_e_nao_ha_relay() {
+        let plan = plan_of(&mut engine_with(2, 0));
+        assert_eq!(children_of(&plan, "host").len(), 2);
+        assert!(plan.primary_relay_id.is_none());
+    }
+
+    #[test]
+    fn plano_nao_troca_o_pai_de_ninguem_quando_so_a_nota_muda() {
+        let mut engine = engine_with(20, 6);
+        let before = plan_of(&mut engine);
+        for round in 0..10u32 {
+            for index in 0..20u32 {
+                let rtt = 10.0 + f64::from((index * 37 + round * 91) % 300);
+                engine.update_peer(peer(&format!("d{index:02}"), rtt, 8.0, 20.0, 5_000.0, 0, true));
+            }
+            assert_eq!(plan_of(&mut engine).hops, before.hops, "rodada {round}");
+        }
+    }
+
+    #[test]
+    fn fan_out_segue_a_banda_livre_e_o_bitrate() {
+        assert_eq!(fanout_for(25_000.0, 0, 8_000.0), 3);
+        assert_eq!(fanout_for(25_000.0, 0, 14_000.0), 1);
+        assert_eq!(fanout_for(4_000.0, 0, 4_500.0), 0);
+        assert_eq!(fanout_for(100_000.0, 0, 4_500.0), MAX_RELAY_CHILDREN);
+        // Cheio com três filhos: a banda que sobra é quase zero e os três continuam.
+        assert_eq!(fanout_for(300.0, 3, 8_000.0), 3);
+        // Enviando mais do que o link leva: solta um.
+        assert_eq!(fanout_for(-3_600.0, 3, 8_000.0), 2);
+    }
+
+    #[test]
+    fn capacidade_do_link_desce_com_perda_e_sobe_com_envio_sem_perda() {
+        let mut link = LinkCapacity { kbps: INITIAL_LINK_CAPACITY_KBPS };
+        assert_eq!(link.observe(1_000.0, None), 24_000.0);
+        assert!(link.observe(10_000.0, Some(0.2)) < 0.0, "satura em 10 Mbps");
+        assert!(link.kbps <= 8_500.0);
+        let mut fast = LinkCapacity { kbps: INITIAL_LINK_CAPACITY_KBPS };
+        assert!(fast.observe(40_000.0, Some(0.0)) > 0.0, "40 Mbps sem perda");
+    }
+
+    #[test]
+    fn no_sem_banda_para_a_live_fica_como_folha() {
+        let mut engine = engine_with(3, 0);
+        engine.update_peer(peer("fraco", 5.0, 1.0, 10.0, 3_000.0, 0, true));
+        let plan = plan_of(&mut engine);
+        assert_valid_tree(&plan);
+        assert!(children_of(&plan, "fraco").is_empty());
+        assert_ne!(parent_of(&plan, "fraco"), Some("host"));
+    }
+
+    #[test]
+    fn par_em_cooldown_recebe_outro_pai_e_sem_nenhum_vai_para_o_host() {
+        let mut engine = engine_with(3, 0);
+        let before = plan_of(&mut engine);
+        let child = before.hops.iter().find(|hop| hop.hop == 2).expect("filho").clone();
+        engine.set_excluded_links(vec![excluded(&child.peer_id, &child.parent_id)]);
+        let after = plan_of(&mut engine);
+        let other = parent_of(&after, &child.peer_id).unwrap().to_string();
+        assert_ne!(other, child.parent_id);
+        assert_ne!(other, "host");
+        engine.set_excluded_links(vec![excluded(&child.peer_id, &child.parent_id), excluded(&child.peer_id, &other)]);
+        assert_eq!(parent_of(&plan_of(&mut engine), &child.peer_id), Some("host"));
+        engine.set_excluded_links(vec![]);
+        assert_ne!(parent_of(&plan_of(&mut engine), &child.peer_id), Some("host"), "volta à árvore depois do cooldown");
+    }
+
+    #[test]
+    fn quem_ainda_nao_tem_video_nao_recebe_filhos() {
+        let mut engine = engine_with(0, 0);
+        for index in 0..8 {
+            let mut waiting = capable_desktop(&format!("d{index}"), 20.0);
+            waiting.has_video = index < 2;
+            engine.update_peer(waiting);
+        }
+        let plan = plan_of(&mut engine);
+        assert_valid_tree(&plan);
+        for hop in plan.hops.iter().filter(|hop| hop.parent_id != "host") {
+            assert!(["d0", "d1"].contains(&hop.parent_id.as_str()), "{hop:?}");
+        }
+        assert_eq!(children_of(&plan, "d0").len() + children_of(&plan, "d1").len(), 6);
+    }
+
+    #[test]
+    fn pai_acusado_por_dois_filhos_perde_todos() {
+        let mut engine = engine_with(12, 0);
+        let before = plan_of(&mut engine);
+        let bad = before.primary_relay_id.clone().unwrap();
+        let fed: Vec<String> = children_of(&before, &bad).iter().map(|id| id.to_string()).collect();
+        engine.set_excluded_links(vec![excluded(&fed[0], &bad)]);
+        assert!(!children_of(&plan_of(&mut engine), &bad).is_empty(), "um filho só: par ruim");
+        engine.set_excluded_links(vec![excluded(&fed[0], &bad), excluded(&fed[1], &bad)]);
+        let after = plan_of(&mut engine);
+        assert_valid_tree(&after);
+        assert!(children_of(&after, &bad).is_empty());
+        assert!(!children_of(&after, "host").contains(&bad.as_str()));
+    }
+
+    #[test]
+    fn tronco_que_cai_da_a_vaga_ao_orfao_com_mais_filhos() {
+        let mut engine = engine_with(20, 0);
+        let before = plan_of(&mut engine);
+        let dead = before.primary_relay_id.clone().unwrap();
+        let orphans: Vec<String> = children_of(&before, &dead).iter().map(|id| id.to_string()).collect();
+        assert_eq!(orphans.len(), 3);
+        engine.remove_peer(&dead);
+        let after = plan_of(&mut engine);
+        assert_valid_tree(&after);
+        let trunks = children_of(&after, "host");
+        assert_eq!(trunks.len(), HOST_TRUNK_SLOTS);
+        assert!(trunks.iter().any(|id| orphans.iter().any(|orphan| orphan == id)), "{trunks:?}");
+    }
+
+    #[test]
+    fn tronco_rebaixado_nao_fica_atras_de_quem_ele_alimenta_no_mesmo_plano() {
+        let mut engine = engine_with(6, 0);
+        let before = plan_of(&mut engine);
+        let old = before.primary_relay_id.clone().unwrap();
+        let fed: Vec<String> = children_of(&before, &old).iter().map(|id| id.to_string()).collect();
         for _ in 0..RELAY_UNFIT_LIMIT {
-            engine.update_peer(peer(&old, 20.0, 5.0, 100.0, 0.0, 1, true));
+            engine.update_peer(peer(&old, 20.0, 5.0, 100.0, 20_000.0, 0, true));
         }
-        for _ in 0..3 {
-            let after = engine.compute_plan(1, true, "host", true, 0);
-            assert_eq!(after.primary_relay_id.as_deref(), Some(child.as_str()));
-            assert_eq!(parent_of(&after, &old), Some("host"));
-            assert_eq!(parent_of(&after, &child), Some("host"));
-        }
+        let after = plan_of(&mut engine);
+        assert_valid_tree(&after);
+        assert!(children_of(&after, &old).is_empty());
+        let parent = parent_of(&after, &old).unwrap();
+        assert!(!fed.iter().any(|id| id == parent), "ciclo durante a troca");
     }
 
     #[test]
-    fn quem_entra_depois_nao_toma_o_posto_de_um_relay_saudavel() {
-        let mut engine = AiTopologyEngine::new();
-        for _ in 0..60 {
-            engine.update_peer(capable_desktop("a", 20.0));
-            engine.update_peer(capable_desktop("b", 20.0));
-        }
-        let before = engine.compute_plan(1, true, "host", true, 0);
-        engine.update_peer(capable_desktop("novo", 20.0));
-        let after = engine.compute_plan(1, true, "host", true, 0);
-        assert_eq!(after.primary_relay_id, before.primary_relay_id);
-    }
-
-    #[test]
-    fn uma_leitura_ruim_nao_tira_o_relay_em_uso() {
-        let mut engine = AiTopologyEngine::new();
-        for _ in 0..10 {
-            engine.update_peer(capable_desktop("a", 20.0));
-            engine.update_peer(capable_desktop("b", 20.0));
-        }
-        let relay = engine.compute_plan(1, true, "host", true, 0).primary_relay_id.unwrap();
-        let bad = || peer(&relay, 20.0, 2.0, 10.0, 27.0, 0, true);
+    fn um_pico_de_cpu_nao_tira_o_relay_em_uso() {
+        let mut engine = engine_with(6, 0);
+        let before = plan_of(&mut engine);
+        let relay = before.primary_relay_id.clone().unwrap();
         for _ in 1..RELAY_UNFIT_LIMIT {
-            engine.update_peer(bad());
-            assert_eq!(engine.compute_plan(1, true, "host", true, 0).primary_relay_id.as_deref(), Some(relay.as_str()));
+            engine.update_peer(peer(&relay, 20.0, 2.0, 99.0, 20_000.0, 0, true));
+            assert_eq!(plan_of(&mut engine).hops, before.hops);
         }
-        engine.update_peer(bad());
-        assert_ne!(engine.compute_plan(1, true, "host", true, 0).primary_relay_id.as_deref(), Some(relay.as_str()));
+        engine.update_peer(peer(&relay, 20.0, 2.0, 99.0, 20_000.0, 0, true));
+        assert!(children_of(&plan_of(&mut engine), &relay).is_empty());
+    }
+
+    #[test]
+    fn entradas_e_saidas_em_serie_mantem_a_arvore_valida() {
+        let mut engine = engine_with(0, 0);
+        let mut seed = 7u32;
+        let mut present: Vec<String> = Vec::new();
+        for step in 0..400u32 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let dice = (seed >> 16) % 100;
+            if dice < 60 && present.len() < 50 {
+                let id = format!("{}{step}", if dice < 40 { 'd' } else { 'w' });
+                engine.update_peer(if dice < 40 { capable_desktop(&id, f64::from(dice)) } else { web_viewer(&id) });
+                present.push(id);
+            } else if !present.is_empty() {
+                let id = present.swap_remove(dice as usize % present.len());
+                engine.remove_peer(&id);
+            }
+            assert_valid_tree(&plan_of(&mut engine));
+        }
     }
 
     #[test]
@@ -965,148 +1242,6 @@ mod tests {
         let mut probe = SystemProbe::new();
         assert!(probe.measure().is_none());
         assert!(probe.measure().is_some());
-    }
-
-    #[test]
-    fn filho_sem_pai_permitido_fica_no_host() {
-        let mut engine = qa_engine(&["v1", "v2"]);
-        let before = engine.compute_plan(1, true, "host", true, 0);
-        let primary = before.primary_relay_id.clone().expect("relay");
-        let child = before.hops.iter().find(|hop| hop.peer_id != primary).expect("filho").peer_id.clone();
-        engine.set_excluded_links(vec![excluded(&child, &primary)]);
-        let after = engine.compute_plan(1, true, "host", true, 0);
-        let hop = after.hops.iter().find(|hop| hop.peer_id == child).expect("filho continua no plano");
-        assert_eq!(hop.parent_id, "host");
-        assert_eq!(hop.hop, 1);
-    }
-
-    #[test]
-    fn qa_relay_elects_a_parent_when_measured_upload_is_too_low() {
-        let mut direct = AiTopologyEngine::new();
-        direct.local_cpu = 40.0;
-        direct.local_upload_kbps = 8_000.0;
-        direct.update_peer(peer("v1", 40.0, 8.0, 95.0, 100.0, 0, true));
-        direct.update_peer(peer("v2", 55.0, 8.0, 95.0, 100.0, 0, true));
-        let flat = direct.compute_plan(1, true, "host", true, 0);
-        assert!(flat.primary_relay_id.is_none());
-        assert_eq!(flat.host_desktop_streams, 2);
-
-        let mut engine = AiTopologyEngine::new();
-        engine.qa_relay = true;
-        engine.local_cpu = 40.0;
-        engine.local_upload_kbps = 8_000.0;
-        engine.update_peer(peer("v1", 40.0, 8.0, 95.0, 100.0, 0, true));
-        engine.update_peer(peer("v2", 55.0, 8.0, 95.0, 100.0, 0, true));
-        let plan = engine.compute_plan(1, true, "host", true, 0);
-        assert_eq!(plan.viewer_count, 2);
-        assert_eq!(plan.host_desktop_streams, 1);
-        let primary = plan.primary_relay_id.clone().expect("ai-relay");
-        assert_eq!(parent_of(&plan, &primary), Some("host"));
-        let child = plan.hops.iter().find(|hop| hop.peer_id != primary).expect("filho");
-        assert_eq!(child.parent_id, primary);
-        assert_eq!(child.hop, 2);
-    }
-
-    #[test]
-    fn two_desktop_viewers_make_the_host_send_one_stream() {
-        let mut engine = AiTopologyEngine::new();
-        engine.local_cpu = 10.0;
-        engine.local_upload_kbps = 8_000.0;
-        for _ in 0..12 {
-            engine.update_peer(capable_desktop("relay-1", 20.0));
-            engine.update_peer(capable_desktop("espectador-2", 180.0));
-        }
-        let plan = engine.compute_plan(1, true, "host", false, 0);
-        assert_eq!(plan.viewer_count, 2);
-        assert_eq!(plan.total_peers, 3);
-        assert_eq!(plan.max_hops, max_hops_for(2, 3));
-        assert_eq!(plan.max_hops, 3);
-        assert_eq!(plan.primary_relay_id.as_deref(), Some("relay-1"));
-        assert_eq!(parent_of(&plan, "relay-1"), Some("host"));
-        assert_eq!(parent_of(&plan, "espectador-2"), Some("relay-1"));
-        assert_eq!(plan.hops.iter().find(|hop| hop.peer_id == "espectador-2").unwrap().hop, 2);
-        assert_one_desktop_upload(&plan);
-    }
-
-    #[test]
-    fn idle_link_capacity_enables_relay_tree_for_two_desktop_viewers() {
-        let mut engine = AiTopologyEngine::new();
-        engine.local_cpu = 40.0;
-        engine.local_upload_kbps = IDLE_LINK_CAPACITY_KBPS;
-        for _ in 0..12 {
-            engine.update_peer(capable_desktop("relay-1", 22.0));
-            engine.update_peer(capable_desktop("espectador-2", 60.0));
-        }
-        let plan = engine.compute_plan(1, true, "host", true, 0);
-        assert!(plan.primary_relay_id.is_some());
-        assert_eq!(plan.host_desktop_streams, 1);
-        assert!(plan.can_local_node_relay);
-        assert_one_desktop_upload(&plan);
-    }
-
-    #[test]
-    fn probe_turns_occupied_bandwidth_into_available_headroom() {
-        let mut probe = SystemProbe::new();
-        probe.cpu_percent = 20.0;
-        probe.upload_kbps = 500.0;
-        probe.last_transmitted = 1;
-        probe.last_at = Instant::now();
-        let active = has_active_interface(&probe.networks);
-        let occupied = 800.0;
-        let available = if active && probe.cpu_percent < MAX_RELAY_CPU {
-            (IDLE_LINK_CAPACITY_KBPS - occupied).max(0.0)
-        } else {
-            occupied
-        };
-        if active {
-            assert!(available >= IDLE_LINK_CAPACITY_KBPS - occupied - 1.0);
-        }
-        let (_, reported) = probe.sample();
-        if active && probe.cpu_percent < MAX_RELAY_CPU {
-            assert!(reported >= (IDLE_LINK_CAPACITY_KBPS - 500.0).max(0.0) - 1.0);
-        }
-    }
-
-    #[test]
-    fn ten_viewers_keep_a_single_host_desktop_stream() {
-        let plan = room_of(10);
-        assert_eq!(plan.viewer_count, 10);
-        assert_eq!(plan.total_peers, 11);
-        assert_eq!(plan.max_hops, 5);
-        assert_eq!(plan.primary_relay_id.as_deref(), Some("d00"));
-        assert_one_desktop_upload(&plan);
-    }
-
-    #[test]
-    fn fifty_viewers_stay_inside_six_hops_with_one_host_stream() {
-        let plan = room_of(50);
-        assert_eq!(plan.viewer_count, 50);
-        assert_eq!(plan.total_peers, 51);
-        assert_eq!(plan.max_hops, 6);
-        assert_eq!(plan.primary_relay_id.as_deref(), Some("d00"));
-        assert_one_desktop_upload(&plan);
-    }
-
-    #[test]
-    fn removing_the_primary_relay_promotes_the_next_peer() {
-        let mut engine = AiTopologyEngine::new();
-        engine.local_cpu = 10.0;
-        engine.local_upload_kbps = 8_000.0;
-        for _ in 0..8 {
-            engine.update_peer(capable_desktop("relay-1", 12.0));
-            engine.update_peer(capable_desktop("relay-2", 28.0));
-            engine.update_peer(capable_desktop("folha", 40.0));
-        }
-        let before = engine.compute_plan(1, true, "host", false, 0);
-        assert_eq!(before.primary_relay_id.as_deref(), Some("relay-1"));
-        assert!(before.hops.iter().any(|hop| hop.parent_id == "relay-1"));
-        assert!(engine.remove_peer("relay-1"));
-        assert!(!engine.remove_peer("relay-1"));
-        let after = engine.compute_plan(1, true, "host", false, 0);
-        assert_eq!(after.viewer_count, 2);
-        assert_eq!(after.primary_relay_id.as_deref(), Some("relay-2"));
-        assert!(after.hops.iter().all(|hop| hop.peer_id != "relay-1" && hop.parent_id != "relay-1"));
-        assert_one_desktop_upload(&after);
     }
 
     fn loaded(id: &str, rtt: f64, broadcasting: bool, relayed: u8) -> PeerTelemetry {
@@ -1154,7 +1289,7 @@ mod tests {
             assert!(!chosen.contains(&primary), "{primary} já era relay de outra live");
             assert!(plan.hops.iter().all(|hop| {
                 hop.parent_id == *host || viewers.contains(&hop.parent_id.as_str())
-            }));
+            }), "{:?}", plan.hops);
             let stored = engine.trees.get(&stream_id).expect("árvore da live");
             assert_eq!(stored.stream_id, stream_id);
             assert_eq!(stored.primary_relay_id.as_deref(), Some(primary.as_str()));

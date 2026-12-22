@@ -14,10 +14,8 @@ const XOR_MAPPED: u16 = 0x0020;
 const MAPPED: u16 = 0x0001;
 const STUN_HOST: &str = "stun.l.google.com:19302";
 const WAIT: Duration = Duration::from_secs(2);
-const ROBUST_WAIT: Duration = Duration::from_millis(350);
-const ROBUST_ATTEMPTS: usize = 2;
 
-/// Servidores STUN públicos consultados em ordem (relay atrás de NAT).
+/// Servidores STUN públicos consultados pelo nó (relay atrás de NAT).
 pub const PUBLIC_STUN_SERVERS: &[&str] = &[
     "stun.l.google.com:19302",
     "stun1.l.google.com:19302",
@@ -107,31 +105,6 @@ pub fn discover(socket: &UdpSocket) -> Result<SocketAddr, String> {
     discover_on_host(socket, STUN_HOST, WAIT)
 }
 
-/// Várias STUNs curtas no mesmo socket (relay_node antes do modo não bloqueante).
-pub fn discover_robust(socket: &UdpSocket) -> Result<SocketAddr, String> {
-    let previous = socket
-        .read_timeout()
-        .map_err(|err| format!("timeout do UDP: {err}"))?;
-    socket
-        .set_nonblocking(false)
-        .map_err(|err| format!("modo do UDP: {err}"))?;
-    let mut last_err = String::from("STUN: nenhum servidor respondeu");
-    let result = (|| {
-        for host in PUBLIC_STUN_SERVERS {
-            for _ in 0..ROBUST_ATTEMPTS {
-                match discover_on_host(socket, host, ROBUST_WAIT) {
-                    Ok(addr) => return Ok(addr),
-                    Err(err) => last_err = err,
-                }
-            }
-        }
-        Err(last_err)
-    })();
-    let _ = socket.set_nonblocking(true);
-    let _ = socket.set_read_timeout(previous);
-    result
-}
-
 fn discover_on_host(socket: &UdpSocket, host: &str, wait: Duration) -> Result<SocketAddr, String> {
     let server = host
         .to_socket_addrs()
@@ -184,7 +157,7 @@ fn timed_out(err: &std::io::Error) -> bool {
     matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
 }
 
-fn transaction_id() -> [u8; 12] {
+pub(crate) fn transaction_id() -> [u8; 12] {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())

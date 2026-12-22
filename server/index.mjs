@@ -28,6 +28,8 @@ import {
   relayLinkRole,
   relayPurpose,
   relaySharerId,
+  telemetryTargets,
+  webViewerLimit,
   summarizePlan,
   summarizeTelemetry,
 } from './relay-protocol.mjs';
@@ -586,6 +588,7 @@ function removeFromRoom(peer, { kicked = false } = {}) {
     const host = peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
     if (host?.isSharing) {
       host.isSharing = false;
+      host.hasRelayTree = false;
       broadcast(room, { type: 'sharing-stopped', peerId: host.id });
       clearWatchingSharerForViewers(room, host.id);
     }
@@ -1131,6 +1134,7 @@ wss.on('connection', (ws) => {
         } else {
           broadcast(room, { type: 'sharing-stopped', peerId: peer.id, transmissionId: stoppedTransmissionId }, peer.id);
         }
+        (host ?? peer).hasRelayTree = false;
         const stoppedId = host?.id ?? peer.id;
         clearStreamPreview(room, stoppedId);
         clearWatchingSharerForViewers(room, stoppedId);
@@ -1248,7 +1252,7 @@ wss.on('connection', (ws) => {
         const target = room.peers.get(msg.to);
         if (!target) return;
         // Voz, arquivo do chat e watch party falam com o app em si; só o vídeo vai para o encode.
-        const dest = signalDestination(room.peers, target, msg.purpose);
+        const dest = signalDestination(room.peers, target, msg.purpose, relaySharerId(msg.sharerId));
 
         const relay = { type: msg.type, from: msg.purpose === 'party-swarm' ? peer.id : relaySpeaker(peer) };
         if (msg.sdp) relay.sdp = msg.sdp;
@@ -1616,7 +1620,9 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const summary = summarizeTelemetry(msg);
         if (!summary) return;
-        broadcast(room, { type: 'peer-telemetry', from: peer.id, ...summary }, peer.id);
+        for (const target of telemetryTargets(room.peers.values(), peer.id)) {
+          send(target.ws, { type: 'peer-telemetry', from: peer.id, ...summary });
+        }
         break;
       }
 
@@ -1626,6 +1632,7 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const plan = summarizePlan(msg);
         if (!plan) return;
+        peer.hasRelayTree = peer.isSharing === true && !!plan.primaryRelayId;
         broadcast(room, { type: 'relay-plan', from: peer.id, ...plan }, peer.id);
         break;
       }
@@ -1651,11 +1658,12 @@ wss.on('connection', (ws) => {
             if (p.isDesktop || p.encoder) continue;
             if (watchedSharerIds(p).has(sharer.id)) webViewers += 1;
           }
-          if (webViewers >= MAX_WEB_VIEWERS_PER_STREAM) {
+          const limit = webViewerLimit(sharer, MAX_WEB_VIEWERS_PER_STREAM);
+          if (webViewers >= limit) {
             send(ws, {
               type: 'stream-web-limit',
               sharerId: sharer.id,
-              limit: MAX_WEB_VIEWERS_PER_STREAM,
+              limit,
               message:
                 'Limite de espectadores via navegador atingido nesta live para preservar a qualidade. Baixe o App Desktop (Windows) para assistir sem limites via rede P2P!',
             });

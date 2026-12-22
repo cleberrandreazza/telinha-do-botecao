@@ -1,12 +1,18 @@
 /**
  * Validação E2E da Fase 3b: relay nativo zero-transcoding.
  *
- * Modo isolado (sem --sala / RELAY_BOT_SALA vazio): host + p2 + p3, server local :3001.
+ * Modo isolado (sem --sala / RELAY_BOT_SALA vazio): host + RELAY_BOT_VIEWERS espectadores
+ * (padrão 4: dois troncos e dois filhos), server local :3001. Todos pedem a live juntos;
+ * depois da convergência o teste exige até 3 envios no host, quadros em todas as telas e,
+ * com RELAY_BOT_KILL=1, mata um nó que tem filhos e mede em quanto tempo eles voltam
+ * (RELAY_BOT_KILL=freeze congela o processo, sem ele sair da sala).
+ * RELAY_BOT_WEB=1 acrescenta um espectador no Edge (folha). TELINHA_QA_RELAY_FANOUT=1
+ * limita os filhos por nó e aprofunda a árvore com poucas máquinas.
  * Modo sala externa: p1 + p2 + p3 entram na sala já transmitindo (sinalização do build).
  *
- * Plano B (RELAY_BOT_BLACKHOLE=1, só no modo isolado): p2 e p3 sobem com
+ * Plano B (RELAY_BOT_BLACKHOLE=1, só no modo isolado): os espectadores sobem com
  * TELINHA_QA_RELAY_BLACKHOLE=1, o nó relay descarta o elo com os filhos (imita o
- * NAT entre espectadores em redes diferentes) e o teste exige que os dois
+ * NAT entre espectadores em redes diferentes) e o teste exige que todos
  * continuem recebendo quadros novos — pelo envio direto do host.
  *
  * Uso:
@@ -19,12 +25,13 @@
  * relay usa CPU e upload reais:
  *   RELAY_BOT_ROLE=host    cria a sala, grava o código em RELAY_BOT_ROOM_FILE e
  *                          transmite até RELAY_BOT_STOP_FILE existir (ou RELAY_BOT_HOST_MS)
- *   RELAY_BOT_ROLE=viewer  entra em RELAY_BOT_SALA como RELAY_BOT_ID (p2/p3), mede
+ *   RELAY_BOT_ROLE=viewer  entra em RELAY_BOT_SALA como RELAY_BOT_ID (p2 a p4), mede
  *                          RELAY_BOT_WATCH_MS e grava reports/result-<id>.json
  *   RELAY_BOT_PRIVATE=1    sem screenshots (a live é a tela de uma pessoa)
  */
 
 import { createWriteStream } from 'node:fs';
+import { createServer } from 'node:http';
 import { access, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -48,10 +55,23 @@ const JOIN_WAIT_MS = 45_000;
 const PAGE_READY_MS = 15_000;
 const CDP_PORTS = { a: 9222, b: 9223, c: 9224 };
 
+const VIEWERS = Math.min(8, Math.max(3, Number(process.env.RELAY_BOT_VIEWERS || 4)));
+/** '1' encerra o app do nó; 'freeze' só o congela: ele some sem sair da sala. */
+const KILL_RELAY = String(process.env.RELAY_BOT_KILL || '').trim();
+const WITH_WEB = process.env.RELAY_BOT_WEB === '1';
+const WEB_PORT = 3002;
+/** Envios simultâneos do host com a árvore estável (`HOST_SLOTS`). */
+const HOST_UPLOADS = 3;
+/** Prazo para os filhos de um nó que morreu voltarem a ter imagem. */
+const REPARENT_MS = 4_000;
+
 const ISOLATED_PROFILES = [
   { id: 'host', cdp: CDP_PORTS.a, log: 'console-host.log' },
-  { id: 'p2', cdp: CDP_PORTS.b, log: 'console-p2.log' },
-  { id: 'p3', cdp: CDP_PORTS.c, log: 'console-p3.log' },
+  ...Array.from({ length: VIEWERS }, (_, index) => ({
+    id: `p${index + 2}`,
+    cdp: CDP_PORTS.a + 1 + index,
+    log: `console-p${index + 2}.log`,
+  })),
 ];
 
 const EXTERNAL_PROFILES = [
@@ -94,6 +114,9 @@ function sleep(ms) {
 
 /** Depois do shutdown os filhos morrem de propósito (taskkill); o código de saída deles não é falha. */
 let shuttingDown = false;
+const desktopPids = new Map();
+/** Perfis que o teste matou de propósito. */
+const expectedExits = new Set();
 
 function noteFailure(message) {
   failures.push(message);
@@ -224,7 +247,15 @@ function startSignalingServer() {
   const serverDir = join(repoRoot, 'server');
   return spawnLogged(process.execPath, ['index.mjs'], {
     cwd: serverDir,
-    env: { ...process.env, PORT: SIGNAL_PORT },
+    // Vazio (e não ausente) impede o server/.env local de ligar banco e Discord no teste.
+    env: {
+      ...process.env,
+      PORT: SIGNAL_PORT,
+      DATABASE_URL: '',
+      DISCORD_CLIENT_ID: '',
+      DISCORD_CLIENT_SECRET: '',
+      DISCORD_BOT_TOKEN: '',
+    },
     detached: false,
   });
 }
@@ -252,6 +283,7 @@ function launchDesktop(profile, cdpPort, extraEnv = {}) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   children.push(child);
+  desktopPids.set(profile, child.pid);
   const writeChunk = (prefix, chunk) => {
     const text = String(chunk);
     stream.write(`[${profile}:${prefix}] ${text}`);
@@ -262,7 +294,7 @@ function launchDesktop(profile, cdpPort, extraEnv = {}) {
   child.stderr?.on('data', (chunk) => writeChunk('stderr', chunk));
   child.on('exit', (code, signal) => {
     stream.end();
-    if (code !== 0 && code !== null && !shuttingDown) {
+    if (code !== 0 && code !== null && !shuttingDown && !expectedExits.has(profile)) {
       noteFailure(`${profile}.exe encerrou com código ${code}${signal ? ` (${signal})` : ''}`);
     }
   });
@@ -465,6 +497,9 @@ async function startNativeShare(page) {
   await telas.click();
   const monitor = page.locator('button').filter({ has: page.locator('img') }).first();
   await monitor.waitFor({ state: 'visible', timeout: 30_000 });
+  // Uma listagem ainda em curso apaga a seleção ao terminar (`DesktopSourcePicker`).
+  await page.locator('button:enabled', { hasText: /^Atualizar$/ }).waitFor({ timeout: 30_000 });
+  await sleep(300);
   await monitor.click();
   const audioCheckbox = page.getByLabel('Compartilhar áudio');
   try {
@@ -565,7 +600,7 @@ async function videoFramesAdvancing(page, windowMs = 4000) {
 }
 
 /** Maior intervalo (ms) sem quadro novo em cada página, amostrado a cada 1 s por `durationMs`. */
-async function longestFrameGaps(pages, durationMs) {
+async function longestFrameGaps(pages, durationMs, sampleMs = SAMPLE_MS) {
   // Trocar o stream zera totalVideoFrames: quadro novo é contagem diferente, não maior.
   const frames = (page) => page.evaluate(() => {
     let total = 0;
@@ -577,24 +612,24 @@ async function longestFrameGaps(pages, durationMs) {
   const state = {};
   const started = Date.now();
   for (const id of Object.keys(pages)) state[id] = { last: -1, since: started, gap: 0 };
-  while (Date.now() - started < durationMs) {
-    for (const [id, page] of Object.entries(pages)) {
-      const now = Date.now();
+  // Um laço por janela: uma página lenta não pode inflar o intervalo das outras.
+  await Promise.all(Object.entries(pages).map(async ([id, page]) => {
+    const entry = state[id];
+    while (Date.now() - started < durationMs) {
       const count = await frames(page);
-      const entry = state[id];
+      const now = Date.now();
+      entry.gap = Math.max(entry.gap, now - entry.since);
       if (count !== null && count !== entry.last) {
-        if (now - entry.since >= Math.min(2000, SAMPLE_MS * 5)) {
+        if (now - entry.since >= Math.min(2000, sampleMs * 5)) {
           const at = (ms) => new Date(ms).toISOString().slice(11, 23);
           console.log(`[relay-bot] ${id}: sem quadros de ${at(entry.since)} a ${at(now)}`);
         }
         entry.last = count;
         entry.since = now;
-      } else {
-        entry.gap = Math.max(entry.gap, now - entry.since);
       }
+      await sleep(sampleMs);
     }
-    await sleep(SAMPLE_MS);
-  }
+  }));
   return Object.fromEntries(Object.entries(state).map(([id, entry]) => [id, entry.gap]));
 }
 
@@ -616,7 +651,8 @@ async function validateRelayHandshake() {
     }
     return;
   }
-  for (const log of ['console-p2.log', 'console-p3.log']) {
+  for (const { id, log } of ISOLATED_PROFILES) {
+    if (id === 'host') continue;
     const failures = (await read(log)).match(/relay de \S+ via \S+ não entregou vídeo/g) ?? [];
     const repeated = failures.filter((line, index) => failures.indexOf(line) !== index);
     if (repeated.length > 0) noteFailure(`${log}: par que falhou foi tentado de novo (${repeated[0]}).`);
@@ -651,8 +687,12 @@ async function revealStats(page) {
   }
   // As estatísticas ficam no menu da setinha do botão de transmissão (dock).
   const menu = page.getByRole('button', { name: 'Opções da transmissão' });
-  await menu.first().click({ timeout: 8000 });
-  await page.getByRole('menuitem', { name: /Estatísticas da transmissão|Diagnóstico/ }).first().click({ timeout: 8000 });
+  await menu.first().waitFor({ state: 'attached', timeout: 8000 });
+  // Menu lateral recolhido: o botão existe, mas não aceita o clique do mouse.
+  await menu.first().evaluate((button) => button.click());
+const item = page.getByRole('menuitem', { name: /Estatísticas da transmissão|Diagnóstico/ }).first();
+  await item.waitFor({ state: 'attached', timeout: 8000 });
+  await item.evaluate((button) => button.click());
   await exportButton.waitFor({ state: 'visible', timeout: 8000 });
 }
 
@@ -808,19 +848,6 @@ async function exportViewerArtifacts(entries) {
   }
 }
 
-async function validateHostSenderArtifact() {
-  try {
-    const hostRaw = await readFile(join(reportsDir, 'host-sender.json'), 'utf8');
-    const host = JSON.parse(hostRaw);
-    const viewers = host?.nativeStream?.viewers;
-    if (!Array.isArray(viewers) || viewers.length !== 1) {
-      noteFailure(`host-sender.json: esperado nativeStream.viewers.length === 1, obteve ${viewers?.length ?? 'n/d'}.`);
-    }
-  } catch (error) {
-    noteFailure(`host-sender.json ilegível: ${error instanceof Error ? error.message : error}`);
-  }
-}
-
 async function launchApps(profiles) {
   for (let index = 0; index < profiles.length; index += 1) {
     const profile = profiles[index];
@@ -841,8 +868,51 @@ async function launchApps(profiles) {
   }
 }
 
+/** Espectador no navegador: serve o mesmo build do app e abre no Edge, que decodifica H.264. */
+async function openWebViewer(closeLoggers) {
+  const root = resolve(process.env.RELAY_BOT_WEB_DIST?.trim() || join(repoRoot, 'web', 'dist'));
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json' };
+  const server = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    const file = resolve(root, `.${path === '/' ? '/index.html' : path}`);
+    const body = file.startsWith(root) ? await readFile(file).catch(() => null) : null;
+    if (!body) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': types[file.slice(file.lastIndexOf('.'))] ?? 'application/octet-stream' }).end(body);
+  });
+  await new Promise((done) => server.listen(WEB_PORT, '127.0.0.1', done));
+  const browser = await chromium.launch({ channel: 'msedge', args: ['--autoplay-policy=no-user-gesture-required'] });
+  const page = await browser.newPage();
+  await page.addInitScript(qaInitScript());
+  closeLoggers.push(attachPageLogs(page, join(reportsDir, 'console-web.log')));
+  await page.goto(`http://127.0.0.1:${WEB_PORT}/`);
+  return { browser, page };
+}
+
+/** Nível de cada espectador no último plano do host: 1 = ligado direto nele. */
+async function readTree(hostPage) {
+  const plan = await hostPage.evaluate(() => window.__relayBot?.sentPlan ?? null);
+  const hostId = await hostPage.evaluate(() => window.__relayBot?.peerId ?? '');
+  const parents = new Map((plan?.hops ?? []).map((hop) => [hop.peerId, hop.parentId]));
+  const depth = (peerId) => {
+    let level = 1;
+    for (let at = parents.get(peerId); at && at !== hostId && level < 20; at = parents.get(at)) level += 1;
+    return level;
+  };
+  return { hostId, parents, depth };
+}
+
+/** Conexões que o host mantém agora, contadas pelo próprio app nativo. */
+async function hostUploads(hostPage) {
+  const paths = await hostPage.evaluate(() => window.__TAURI_INTERNALS__.invoke('native_viewer_paths'));
+  return paths.length;
+}
+
 async function runIsolated() {
-  console.log('[relay-bot] modo isolado (host + p2 + p3, sinalização local)');
+  const viewerIds = ISOLATED_PROFILES.slice(1).map((profile) => profile.id);
+  console.log(`[relay-bot] modo isolado (host + ${viewerIds.join(' + ')}${WITH_WEB ? ' + web' : ''}, sinalização local)`);
 
   startSignalingServer();
   await sleep(1500);
@@ -850,89 +920,111 @@ async function runIsolated() {
 
   const sessions = {};
   const closeLoggers = [];
-  const savedByRole = makeSavedStore(['host', 'p2', 'p3']);
-
+  const savedByRole = makeSavedStore(ISOLATED_PROFILES.map((profile) => profile.id));
   await connectProfiles(ISOLATED_PROFILES, sessions, savedByRole, closeLoggers);
-
   const hostPage = sessions.host.page;
-  const p2Page = sessions.p2.page;
-  const p3Page = sessions.p3.page;
 
   try {
     await createRoom(hostPage);
     const roomCode = await readRoomCode(hostPage);
     console.log('[relay-bot] sala criada');
     maskRoom(roomCode);
-
     await ensureVoiceChannel(hostPage, 'host');
     await startNativeShare(hostPage);
 
-    await joinExistingRoom(p2Page, 'qa-p2', roomCode);
-    await joinVoiceChannelByName(p2Page, 'Canal do qa-host', 'p2');
-    await watchActiveLive(p2Page);
-    await waitUntilVideoLive(p2Page, 'p2');
-
-    await joinExistingRoom(p3Page, 'qa-p3', roomCode);
-    await joinVoiceChannelByName(p3Page, 'Canal do qa-host', 'p3');
-    await watchActiveLive(p3Page);
-    await waitUntilVideoLive(p3Page, 'p3');
+    if (WITH_WEB) {
+      sessions.web = await openWebViewer(closeLoggers);
+      viewerIds.push('web');
+    }
+    // Todos na sala primeiro; a live é pedida por todos ao mesmo tempo.
+    await Promise.all(viewerIds.map(async (id) => {
+      await joinExistingRoom(sessions[id].page, `qa-${id}`, roomCode);
+      await joinVoiceChannelByName(sessions[id].page, 'Canal do qa-host', id);
+    }));
+    await Promise.all(viewerIds.map((id) => watchActiveLive(sessions[id].page)));
+    await Promise.all(viewerIds.map((id) => waitUntilVideoLive(sessions[id].page, id)));
   } catch (error) {
     await captureCrashScreenshots(sessions, ISOLATED_PROFILES);
     throw error;
   }
 
+  const pages = Object.fromEntries(viewerIds.map((id) => [id, sessions[id].page]));
+  const showGaps = (label, gaps) => console.log(
+    `[relay-bot] ${label}: ${Object.entries(gaps).map(([id, gap]) => `${id}=${(gap / 1000).toFixed(1)}s`).join(' ')}`,
+  );
   console.log(`[relay-bot] aguardando ${CONVERGE_MS / 1000}s para a árvore P2P convergir…`);
-  // Troca sem corte: o espectador folha (p2) não pode ficar sem quadros
-  // enquanto testa o relay. p3 é nó relay e mantém a troca atual (só medido).
-  const gaps = await longestFrameGaps({ p2: p2Page, p3: p3Page }, CONVERGE_MS);
-  console.log(`[relay-bot] maior intervalo sem quadros: p2=${(gaps.p2 / 1000).toFixed(1)}s p3=${(gaps.p3 / 1000).toFixed(1)}s`);
-  if (gaps.p2 > MAX_FRAME_GAP_MS) {
-    noteFailure(`troca sem corte: p2 ficou ${(gaps.p2 / 1000).toFixed(1)}s sem quadros.`);
-  }
+  const gaps = await longestFrameGaps(pages, CONVERGE_MS, 200);
+  showGaps('maior intervalo sem quadros na formação da árvore', gaps);
 
   if (BLACKHOLE) {
-    // Plano B: com o elo relay → filho bloqueado, quem ficou sem quadros tem de
-    // ter voltado ao envio direto do host dentro da janela de convergência.
-    // Mede quanto tempo cada um leva para voltar a receber quadros (prazo do
-    // relay no espectador + plano novo + reconexão direta).
-    const started = Date.now();
-    for (const [id, page] of [['p2', p2Page], ['p3', p3Page]]) {
-      let recovered = false;
+    await Promise.all(Object.entries(pages).map(async ([id, page]) => {
+      const started = Date.now();
       while (Date.now() - started < BLACKHOLE_RECOVERY_MS) {
-        if (await videoFramesAdvancing(page)) {
-          recovered = true;
-          break;
-        }
+        if (await videoFramesAdvancing(page)) return;
       }
-      const elapsed = ((Date.now() - started) / 1000).toFixed(1);
-      if (recovered) {
-        console.log(`[relay-bot] plano B: ${id} recebendo quadros (${elapsed}s após a convergência)`);
-      } else {
-        noteFailure(`plano B: ${id} sem quadros novos em ${BLACKHOLE_RECOVERY_MS / 1000}s com o relay bloqueado (não voltou ao envio direto).`);
-      }
-    }
+      noteFailure(`plano B: ${id} sem quadros novos em ${BLACKHOLE_RECOVERY_MS / 1000}s com o relay bloqueado.`);
+    }));
   } else {
-    if (!(await hasAiRelayIndicator(p3Page))) {
-      noteFailure('p3 não exibe indicador "Via Nó Relay IA" (modo ai-relay).');
+    for (const [id, gap] of Object.entries(gaps)) {
+      if (gap > MAX_FRAME_GAP_MS) noteFailure(`troca sem corte: ${id} ficou ${(gap / 1000).toFixed(1)}s sem quadros.`);
     }
-    if (!(await videoIsLive(p2Page))) {
-      noteFailure('p2: vídeo não está vivo após convergência.');
+    const peerIds = Object.fromEntries(await Promise.all(Object.entries(pages).map(async ([id, page]) =>
+      [id, await page.evaluate(() => window.__relayBot?.peerId ?? '')])));
+    const tree = await readTree(hostPage);
+    const uploads = await hostUploads(hostPage);
+    const levels = Object.entries(peerIds).map(([id, peerId]) => `${id}=${tree.depth(peerId)}`).join(' ');
+    console.log(`[relay-bot] árvore estável: host com ${uploads} envio(s); nível ${levels}`);
+    if (uploads > HOST_UPLOADS) noteFailure(`host com ${uploads} envios (máximo ${HOST_UPLOADS}).`);
+    if (!Object.values(peerIds).some((peerId) => tree.depth(peerId) >= 2)) {
+      noteFailure('nenhum espectador ficou atrás de um relay.');
     }
-    if (!(await videoIsLive(p3Page))) {
-      noteFailure('p3: vídeo não está vivo após convergência.');
-    }
+    await Promise.all(Object.entries(pages).map(async ([id, page]) => {
+      if (!(await videoFramesAdvancing(page))) noteFailure(`${id}: vídeo parado após a convergência.`);
+    }));
+    if (KILL_RELAY) await killRelayAndMeasure(pages, peerIds, tree, showGaps, sessions);
   }
 
   await exportViewerArtifacts([
     { page: hostPage, saved: savedByRole.host, png: 'host.png', json: 'host-sender.json' },
-    { page: p2Page, saved: savedByRole.p2, png: 'p2.png', json: 'p2-receiver.json', optional: true },
-    { page: p3Page, saved: savedByRole.p3, png: 'p3.png', json: 'p3-receiver.json', optional: true },
   ]);
-  // Com o relay bloqueado o host termina com envios diretos, não com um só.
-  if (!BLACKHOLE) await validateHostSenderArtifact();
   await validateRelayHandshake();
-
   return { sessions, closeLoggers };
+}
+
+/** Suspende o processo do app: o nó para de repassar e a sinalização dele segue aberta. */
+function freezeProcess(pid) {
+  const script = `$t = Add-Type -PassThru -Name Nt -Namespace Qa -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h);'; exit $t::NtSuspendProcess((Get-Process -Id ${pid}).Handle)`;
+  const { status } = spawnSync('powershell', ['-NoProfile', '-Command', script], { stdio: 'ignore' });
+  if (status !== 0) noteFailure(`caos: não foi possível congelar o processo ${pid}.`);
+}
+
+/** Caos: encerra na marra o app do nó com mais filhos e mede a tela de quem ficou. */
+async function killRelayAndMeasure(pages, peerIds, tree, showGaps, sessions) {
+  const childrenOf = (peerId) => Object.keys(peerIds).filter((id) => tree.parents.get(peerIds[id]) === peerId);
+  const victim = Object.keys(peerIds)
+    .filter((id) => id !== 'web' && tree.depth(peerIds[id]) === 1)
+    .sort((a, b) => childrenOf(peerIds[b]).length - childrenOf(peerIds[a]).length)[0];
+  const orphans = victim ? childrenOf(peerIds[victim]) : [];
+  if (orphans.length === 0) {
+    noteFailure('caos: nenhum nó ligado ao host tinha filhos para testar.');
+    return;
+  }
+  const others = Object.fromEntries(Object.entries(pages).filter(([id]) => id !== victim));
+  console.log(`[relay-bot] caos: ${KILL_RELAY === 'freeze' ? 'congelando' : 'matando'} ${victim}, que alimenta ${orphans.join(' e ')}`);
+  const measuring = longestFrameGaps(others, 15_000, 100);
+  await sleep(1000);
+  expectedExits.add(victim);
+  if (KILL_RELAY === 'freeze') freezeProcess(desktopPids.get(victim));
+  else spawnSync('taskkill', ['/pid', String(desktopPids.get(victim)), '/f', '/t'], { stdio: 'ignore' });
+  const gaps = await measuring;
+  delete sessions[victim];
+  showGaps('caos: maior intervalo sem quadros', gaps);
+  for (const [id, gap] of Object.entries(gaps)) {
+    if (gap > REPARENT_MS) noteFailure(`caos: ${id} ficou ${(gap / 1000).toFixed(1)}s sem quadros.`);
+  }
+  await Promise.all(Object.entries(others).map(async ([id, page]) => {
+    if (!(await videoFramesAdvancing(page))) noteFailure(`caos: ${id} terminou com o vídeo parado.`);
+  }));
 }
 
 async function runExternal(roomCode) {
@@ -1098,7 +1190,7 @@ async function leaveAndReturn(page) {
 
 async function runViewerRole(roomCode) {
   if (!roomCode) throw new Error('RELAY_BOT_ROLE=viewer exige RELAY_BOT_SALA.');
-  if (!/^p[23]$/.test(BOT_ID)) throw new Error('RELAY_BOT_ID precisa ser p2 ou p3.');
+  if (!/^p[234]$/.test(BOT_ID)) throw new Error('RELAY_BOT_ID precisa ser p2, p3 ou p4.');
   roomToRedact = roomCode;
   if (process.env.GITHUB_ACTIONS) maskRoom(roomCode);
   const { profile, sessions, closeLoggers, page } = await openRoleApp(BOT_ID, {});
@@ -1217,7 +1309,7 @@ async function main() {
     ? [{ id: roleId, cdp: ROLE_CDP, log: `console-${roleId}.log` }]
     : externalRoom ? EXTERNAL_PROFILES : ISOLATED_PROFILES;
   const summaryPath = join(reportsDir, 'relay-bot-summary.txt');
-  const runMode = ROLE ? `papel ${roleId}` : externalRoom ? `external room ${externalRoom}` : 'isolated host+p2+p3';
+  const runMode = ROLE ? `papel ${roleId}` : externalRoom ? `external room ${externalRoom}` : `isolated host+${VIEWERS}`;
 
   await mkdir(reportsDir, { recursive: true });
   // Não deixa um FAIL antigo parecer o resultado desta execução.
@@ -1235,8 +1327,8 @@ async function main() {
 
   for (const profile of profiles) {
     await writeFile(join(reportsDir, profile.log), '', 'utf8');
-    const rustLog = RUST_PROCESS_LOG[profile.id];
-    if (rustLog) await writeFile(join(reportsDir, rustLog), '', 'utf8');
+    const rustLog = RUST_PROCESS_LOG[profile.id] ?? `rust-${profile.id}.log`;
+    await writeFile(join(reportsDir, rustLog), '', 'utf8');
   }
 
   let sessions = {};

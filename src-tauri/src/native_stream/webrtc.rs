@@ -40,6 +40,7 @@ use crate::native_stream::usage::CpuMeter;
 use crate::native_stream::viewers::{
     self, IdrGate, IdrReason, RateGovernor, ViewerEstimate, ViewerId, MAX_VIEWERS,
 };
+use crate::native_stream::host_slots::{HostSlots, EMERGENCY_LIMIT};
 use crate::native_stream::{latest, mbps, mbps_i, print_wait_summary, Session, FIRST_FRAME_WAIT, STOP};
 
 /// Payload type local do Opus (o mesmo que o Chrome e o WebKit usam). Quando a offer vem
@@ -88,10 +89,10 @@ const STR0M_PACING_FACTOR: f64 = 1.1;
 
 /// `timeBeginPeriod(1)` enquanto a thread do str0m existe. Sem isso o Windows
 /// acorda o `recv` na granularidade de ~15 ms e o pacer não esvazia.
-struct TimerPeriod;
+pub(crate) struct TimerPeriod;
 
 impl TimerPeriod {
-    fn begin() -> Self {
+    pub(crate) fn begin() -> Self {
         let status = unsafe { windows::Win32::Media::timeBeginPeriod(1) };
         if status != 0 {
             eprintln!("[encode-poc] timeBeginPeriod(1) recusou ({status})");
@@ -808,6 +809,8 @@ struct Counters {
     /// Soma de microssegundos de encode no último segundo (para o controlador de FPS).
     encode_us_sum: AtomicU64,
     encode_frame_samples: AtomicU64,
+    /// Conexões de vídeo que o host mantém abertas agora.
+    uploads: AtomicU64,
 }
 
 /// Um quadro H.264 codificado, o mesmo para todos os espectadores.
@@ -1215,6 +1218,8 @@ struct RtcLoop {
     fps: FpsController,
     session: Arc<Session>,
     allowed_direct: Option<HashSet<String>>,
+    /// Fila dos envios diretos. `None` sem árvore de relay: vale o limite de `MAX_VIEWERS`.
+    slots: Option<HostSlots>,
     /// Espectador que vai para trás do relay, mas ainda recebe direto (make-before-break).
     pending_relay_disconnects: HashMap<String, PendingRelayDisconnect>,
     /// Pai no plano atual de cada peer atrás de relay.
@@ -1283,6 +1288,7 @@ impl RtcLoop {
             fps: FpsController::new(fps_mode),
             session,
             allowed_direct: None,
+            slots: None,
             pending_relay_disconnects: HashMap::new(),
             relay_parents: HashMap::new(),
             relay_negotiation_retries: HashMap::new(),
@@ -1309,6 +1315,12 @@ impl RtcLoop {
                 limiting: None,
             }));
         }
+    }
+
+    /// Sessões que o host aceita. Com árvore quem segura o normal é a fila; aqui sobra o
+    /// espaço da emergência mais os dois troncos trocando de conexão.
+    fn session_cap(&self) -> usize {
+        if self.slots.is_some() { EMERGENCY_LIMIT + 2 } else { MAX_VIEWERS }
     }
 
     fn peer_allowed_direct(&self, peer: &str) -> bool {
@@ -1349,9 +1361,10 @@ impl RtcLoop {
         room: usize,
     ) -> Result<(Viewer, String), String> {
         let local_preview = is_local_preview(key);
-        if !local_preview && room >= MAX_VIEWERS {
+        if !local_preview && room >= self.session_cap() {
             return Err(format!(
-                "sala cheia: {MAX_VIEWERS} espectadores já estão assistindo (o máximo desta etapa)"
+                "sala cheia: {} espectadores já estão assistindo (o máximo desta etapa)",
+                self.session_cap()
             ));
         }
         let id = self.next_id + 1;
@@ -1575,9 +1588,10 @@ impl RtcLoop {
             .iter()
             .position(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer));
         let room = room_viewers(viewers) - usize::from(old.is_some());
-        if room >= MAX_VIEWERS {
+        if room >= self.session_cap() {
             return Err(format!(
-                "sala cheia: {MAX_VIEWERS} espectadores já estão assistindo (o máximo desta etapa)"
+                "sala cheia: {} espectadores já estão assistindo (o máximo desta etapa)",
+                self.session_cap()
             ));
         }
         let id = self.next_id + 1;
@@ -2442,6 +2456,16 @@ impl RtcLoop {
                 UdpSend::Sent
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => UdpSend::WouldBlock,
+            // Um candidato sem rota (VPN, outra placa) vale como pacote perdido: o ICE segue
+            // com os outros, e se nenhum servir a sessão cai pelo prazo dela.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::ConnectionReset
+                ) =>
+            {
+                UdpSend::Sent
+            }
             Err(err) => {
                 viewer.gone.get_or_insert_with(|| format!("udp: {err}"));
                 UdpSend::Dead
@@ -3489,6 +3513,50 @@ fn newest_session<'a>(viewers: &'a mut [Viewer], peer: &str) -> Option<&'a mut V
         .max_by_key(|viewer| viewer.id)
 }
 
+/// Com árvore: quem já tem uma sessão conectada há mais de 3 s e pede de novo ficou sem vídeo.
+/// A sessão nova abre ao lado, e a antiga sai quando o ICE dela cair.
+const RENEW_AFTER: Duration = Duration::from_secs(3);
+
+fn wants_renewal(viewers: &[Viewer], peer: &str, now: Instant) -> bool {
+    let mut sessions = viewers
+        .iter()
+        .filter(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer));
+    sessions
+        .next()
+        .and_then(|viewer| viewer.connected_at)
+        .is_some_and(|at| now.saturating_duration_since(at) >= RENEW_AFTER)
+        && sessions.next().is_none()
+}
+
+/// Fica só a sessão conectada mais nova do peer.
+fn close_replaced_sessions(state: &mut RtcLoop, viewers: &mut Vec<Viewer>, peer: &str, now: Instant) {
+    let live = |viewer: &Viewer| {
+        viewer.key.as_deref() == Some(peer) && viewer.gone.is_none() && viewer.connected_at.is_some()
+    };
+    let Some(newest) = viewers.iter().filter(|viewer| live(viewer)).map(|viewer| viewer.id).max() else {
+        return;
+    };
+    while let Some(index) = viewers.iter().position(|viewer| live(viewer) && viewer.id != newest) {
+        let old = viewers.remove(index);
+        state.close(old, now, "relay-tree-ready");
+    }
+}
+
+/// Abre os envios que cabem agora.
+fn open_waiting(state: &mut RtcLoop, viewers: &mut Vec<Viewer>, now: Instant) {
+    loop {
+        let active = viewers.iter().filter(|viewer| !viewer.local_preview && viewer.gone.is_none()).count();
+        let Some(next) = state.slots.as_mut().and_then(|slots| slots.next(active, now)) else {
+            return;
+        };
+        let left = state.slots.as_ref().map_or(0, HostSlots::waiting);
+        eprintln!("[encode-poc] slot para {} ativos={} na_fila={left}", next.peer, active + 1);
+        if let Err(err) = state.originate_with_identity(viewers, &next.peer, now, next.transmission_id, next.link_id) {
+            eprintln!("[encode-poc] offer recusada para {}: {err}", next.peer);
+        }
+    }
+}
+
 /// O espectador que o plano pôs como retransmissor pediu a live de novo: é o nó relay dele
 /// pedindo a própria conexão. A da tela continua até ele fechá-la, para não haver corte.
 fn wants_node_session(viewers: &[Viewer], relay_parents: &HashMap<String, String>, peer: &str) -> bool {
@@ -3629,6 +3697,12 @@ fn purge_failed_viewers(
         let Some(peer) = peer.filter(|_| recoverable_disconnect(&why)) else {
             continue;
         };
+        // O nó relay do mesmo espectador já tem a sessão dele: esta era a conexão antiga da tela.
+        if viewers.iter().any(|other| {
+            other.gone.is_none() && !other.local_preview && other.key.as_deref() == Some(peer.as_str())
+        }) {
+            continue;
+        }
         let attempts = reoffer_attempts.get(&peer).copied().unwrap_or(0);
         match next_reoffer(attempts, now) {
             Some((next, at)) => {
@@ -3732,7 +3806,29 @@ fn rtc_loop(
         while let Ok(message) = signal.try_recv() {
             match message {
                 ToRtc::Watch { peer, transmission_id, link_id } => {
-                    if !state.peer_allowed_direct(&peer) {
+                    let has_session = viewers
+                        .iter()
+                        .any(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer.as_str()));
+                    if state.slots.is_some() && !has_session {
+                        // Quem o plano pôs atrás de um relay recebe daqui só até ele entregar.
+                        let orphan = open_direct_until_relay_delivers(
+                            &mut state.pending_relay_disconnects,
+                            &state.relay_parents,
+                            &peer,
+                            now,
+                        );
+                        let trunk = state.allowed_direct.as_ref().is_some_and(|allow| allow.contains(&peer));
+                        reoffers.retain(|item| item.peer != peer);
+                        reoffer_attempts.remove(&peer);
+                        if let Some(slots) = state.slots.as_mut() {
+                            slots.request(&peer, trunk, now, transmission_id, link_id);
+                            if orphan || trunk {
+                                slots.hurry(&peer, now);
+                            }
+                        }
+                        continue;
+                    }
+                    if state.slots.is_none() && !state.peer_allowed_direct(&peer) {
                         // Quem pede está sem imagem: abre o direto já com o corte pendente. O
                         // espectador o larga quando o relay entregar; se o elo falhar, não
                         // houve tela preta no meio.
@@ -3747,8 +3843,10 @@ fn rtc_loop(
                         }
                         eprintln!("[encode-poc] {peer} atrás de relay; direto até o relay entregar");
                     }
-                    if wants_node_session(&viewers, &state.relay_parents, &peer) {
-                        eprintln!("[encode-poc] {peer} virou retransmissor; conexão do nó ao lado da atual");
+                    if wants_node_session(&viewers, &state.relay_parents, &peer)
+                        || (state.slots.is_some() && wants_renewal(&viewers, &peer, now))
+                    {
+                        eprintln!("[encode-poc] {peer} pediu outra conexão; a nova abre ao lado da atual");
                         if let Err(err) = state.originate_session(&mut viewers, &peer, now, transmission_id, link_id, true) {
                             eprintln!("[encode-poc] offer recusada para {peer}: {err}");
                         }
@@ -3797,6 +3895,9 @@ fn rtc_loop(
                     state.add_remote_ice(&mut viewers, &peer, &candidate)
                 }
                 ToRtc::Left { peer } => {
+                    if let Some(slots) = state.slots.as_mut() {
+                        slots.remove(&peer);
+                    }
                     remove_viewer_for_peer(
                         &mut state,
                         &mut viewers,
@@ -3812,6 +3913,8 @@ fn rtc_loop(
                     allowed_direct_peers,
                     pending_disconnects,
                 } => {
+                    // Só quem transmite com a árvore ligada manda planos.
+                    state.slots.get_or_insert_with(HostSlots::default);
                     state.allowed_direct =
                         allowed_direct_peers.map(|peers| peers.into_iter().collect());
                     cancel_stale_disconnects(&mut state.pending_relay_disconnects, state.allowed_direct.as_ref());
@@ -3835,7 +3938,13 @@ fn rtc_loop(
                     }
                 }
                 ToRtc::RelayPathReady { peer } => {
-                    if state.pending_relay_disconnects.remove(&peer).is_some() {
+                    if let Some(slots) = state.slots.as_mut() {
+                        slots.remove(&peer);
+                    }
+                    if state.slots.is_some() && !state.relay_parents.contains_key(&peer) {
+                        // Tronco: o nó dele já alimenta a tela e a conexão de antes sobra.
+                        close_replaced_sessions(&mut state, &mut viewers, &peer, now);
+                    } else if state.pending_relay_disconnects.remove(&peer).is_some() {
                         remove_viewer_for_peer(
                             &mut state,
                             &mut viewers,
@@ -3865,6 +3974,12 @@ fn rtc_loop(
                 }
             }
         }
+
+        open_waiting(&mut state, &mut viewers, now);
+        state.counters.uploads.store(
+            viewers.iter().filter(|viewer| !viewer.local_preview && viewer.gone.is_none()).count() as u64,
+            Ordering::Relaxed,
+        );
 
         if viewers.is_empty() {
             units.drain_all();
@@ -3983,6 +4098,10 @@ fn rtc_loop(
                 "[encode-poc] reoffer para {} tentativa={} (sala continua)",
                 item.peer, item.attempts
             );
+            if let Some(slots) = state.slots.as_mut() {
+                slots.request(&item.peer, false, now, None, None);
+                continue;
+            }
             if let Err(err) = state.originate(&mut viewers, &item.peer, now) {
                 eprintln!("[encode-poc] reoffer recusada para {}: {err}", item.peer);
             }
@@ -5218,6 +5337,10 @@ fn opus_format() -> FormatParams {
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+#[path = "tree_sim.rs"]
+mod tree_sim;
 
 #[cfg(test)]
 mod tests {
@@ -6827,6 +6950,39 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         assert!(start.elapsed() < Duration::from_millis(100), "a tradução fica fora do laço");
         // Nome desconhecido: a thread termina sem devolver candidato.
         assert!(rx.recv_timeout(Duration::from_secs(20)).is_err());
+    }
+
+    #[test]
+    fn candidato_sem_rota_nao_derruba_o_espectador() {
+        let (wake, _wakes) = mpsc::channel();
+        let mut state = test_loop_with(wake, false);
+        let (_browser, offer, _pending) = Browser::offer(118, 0x42e02a);
+        let (mut viewer, _answer) = state.accept(&offer, None, Instant::now(), 0).expect("offer");
+        // Socket em 127.0.0.1 não alcança a rede local: o Windows devolve 10051.
+        let sent = state.write_udp(&mut viewer, b"stun", "192.0.2.1:9".parse().unwrap());
+        assert!(matches!(sent, UdpSend::Sent));
+        assert_eq!(viewer.gone, None);
+        assert_eq!(viewer.stats.socket_bytes, 0);
+    }
+
+    #[test]
+    fn com_arvore_o_host_abre_tres_envios_e_enfileira_o_resto() {
+        let (wake, _wakes) = mpsc::channel();
+        let mut state = test_loop_with(wake, false);
+        let mut viewers = Vec::new();
+        let now = Instant::now();
+        state.slots = Some(HostSlots::default());
+        for index in 0..50 {
+            state.slots.as_mut().unwrap().request(&format!("p{index}"), false, now, None, None);
+        }
+        open_waiting(&mut state, &mut viewers, now);
+        assert_eq!(viewers.len(), crate::native_stream::host_slots::HOST_SLOTS);
+        viewers.remove(0);
+        open_waiting(&mut state, &mut viewers, now);
+        assert_eq!(viewers.last().unwrap().key.as_deref(), Some("p3"), "a vaga livre vai para o próximo");
+        assert_eq!(state.session_cap(), EMERGENCY_LIMIT + 2);
+        state.slots = None;
+        assert_eq!(state.session_cap(), MAX_VIEWERS, "sem árvore, o limite do release não muda");
     }
 
     #[test]

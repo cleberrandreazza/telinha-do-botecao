@@ -37,6 +37,8 @@ export interface PeerTelemetryReport {
   relayFailedLinks?: { sharerId: string; parentId: string }[];
   /** Lives cujo relay já entrega vídeo a este espectador: quem transmite avisa o host. */
   relayReadySharerIds?: string[];
+  /** Lives com vídeo chegando agora pela árvore, inclusive durante a troca de pai. */
+  relayVideoSharerIds?: string[];
 }
 
 export interface RelayHopReport {

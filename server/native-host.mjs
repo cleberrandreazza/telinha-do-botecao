@@ -32,8 +32,10 @@ const APP_PURPOSES = new Set(['room-comms', 'chat-file', 'party-swarm']);
  * Quem recebe um offer/answer/ICE endereçado a `target`. A sinalização do vídeo de quem
  * transmite pelo app vai para o processo de encode; o resto vai para o próprio app.
  */
-export function signalDestination(peers, target, purpose) {
+export function signalDestination(peers, target, purpose, sharerId) {
   if (APP_PURPOSES.has(purpose)) return target;
+  // Quem transmite também pode ser nó relay da live de outra pessoa.
+  if (purpose === 'native-relay' && sharerId && sharerId !== target.id) return target;
   return encoderFor(peers, target.id) || target;
 }
 

@@ -35,6 +35,9 @@ test('voz, arquivo do chat e watch party vão para o app, não para o encode', (
   assert.equal(signalDestination(peers, host, 'room-comms'), host);
   assert.equal(signalDestination(peers, host, 'chat-file'), host);
   assert.equal(signalDestination(peers, host, 'party-swarm'), host);
+  // Relay de outra live: quem responde é o nó do app, não o encode da live própria.
+  assert.equal(signalDestination(peers, host, 'native-relay', 'outra-live'), host);
+  assert.equal(signalDestination(peers, host, 'native-relay', 'h1'), encoder);
   // Sem transmissão nativa, tudo vai para o app.
   const alone = new Map([['h1', host]]);
   assert.equal(signalDestination(alone, host, undefined), host);

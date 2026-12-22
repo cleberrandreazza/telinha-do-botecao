@@ -4134,6 +4134,10 @@ export default function App() {
               rtcRef.current?.ingestNativeRelayIceFromRust(message.candidate as RTCIceCandidateInit);
               return;
             }
+            if (message.type === 'relay-parent-active' || message.type === 'relay-parent-silent') {
+              rtcRef.current?.ingestRelayNodeEvent(message);
+              return;
+            }
             logSinal('app-js', sinal, `descarta tipo=${String(message.type)} (loopback sem handler)`);
             return;
           }

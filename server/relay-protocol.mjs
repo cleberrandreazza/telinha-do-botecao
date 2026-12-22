@@ -4,6 +4,20 @@
  */
 
 const PEER_ID_MAX = 64;
+/** Filhos por nó relay (o mesmo teto de `ai_router.rs`). */
+const RELAY_CHILDREN_MAX = 3;
+/** Espectadores por live quando há árvore: quem os alimenta são os nós, não o host. */
+const RELAY_TREE_VIEWERS = 50;
+
+/** Navegadores que cabem na live. O limite baixo protege o upload de quem envia direto. */
+export function webViewerLimit(sharer, directLimit) {
+  return sharer?.hasRelayTree === true ? Math.max(RELAY_TREE_VIEWERS, directLimit) : directLimit;
+}
+
+/** Só quem transmite usa a carga dos outros. Repassar a todos crescia com o quadrado da sala. */
+export function telemetryTargets(peers, fromId) {
+  return [...peers].filter((peer) => peer.id !== fromId && peer.isSharing === true && !peer.encoder);
+}
 
 export function readIsDesktop(value) {
   return value === true;
@@ -83,18 +97,20 @@ export function summarizeTelemetry(msg) {
   const children = finite(msg.activeChildren);
   const relayFailedLinks = relayFailedLinkPairs(msg.relayFailedLinks);
   const relayReadySharerIds = relayReadySharers(msg.relayReadySharerIds);
+  const relayVideoSharerIds = relayReadySharers(msg.relayVideoSharerIds);
   return {
     rttMs,
     jitterMs,
     loss,
     uploadKbps,
     cpuPercent,
-    activeChildren: Math.max(0, Math.min(2, Math.floor(children ?? 0))),
+    activeChildren: Math.max(0, Math.min(RELAY_CHILDREN_MAX, Math.floor(children ?? 0))),
     isDesktop: msg.isDesktop === true,
     isCurrentlyBroadcasting: msg.isCurrentlyBroadcasting === true,
     activeRelayedStreams: Math.max(0, Math.min(255, Math.floor(finite(msg.activeRelayedStreams) ?? 0))),
     ...(relayFailedLinks.length > 0 ? { relayFailedLinks } : {}),
     ...(relayReadySharerIds.length > 0 ? { relayReadySharerIds } : {}),
+    ...(relayVideoSharerIds.length > 0 ? { relayVideoSharerIds } : {}),
   };
 }
 
