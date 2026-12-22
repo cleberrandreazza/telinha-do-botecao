@@ -8,6 +8,7 @@ import {
   startDiscordLogin,
   type DiscordProfile,
 } from '../lib/discordAccount';
+import { DISCORD_SYNC_MESSAGES, type DiscordSyncResult } from '../lib/discordFollow';
 import { isTauriDesktop } from '../lib/utils';
 import AvatarFace from './AvatarFace';
 import Button from './ui/Button';
@@ -15,12 +16,18 @@ import Button from './ui/Button';
 type State = 'loading' | 'out' | 'in';
 
 /** Conectar e desconectar a conta do Discord (a mesma sessão usada pelos links de sala do Discord). */
-export default function DiscordAccountSection({ connectLabel = 'Conectar' }: { connectLabel?: string }) {
+export default function DiscordAccountSection({ connectLabel = 'Conectar', onSync }: {
+  connectLabel?: string;
+  /** Com ele, a conta conectada ganha o botão que entra na sala do canal de voz. */
+  onSync?: () => Promise<DiscordSyncResult>;
+}) {
   const [state, setState] = useState<State>(() => (peekDiscordProfile() ? 'in' : readDiscordSessionToken() ? 'loading' : 'out'));
   const [profile, setProfile] = useState<DiscordProfile | null>(() => peekDiscordProfile());
   const [waiting, setWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!readDiscordSessionToken()) {
@@ -61,10 +68,19 @@ export default function DiscordAccountSection({ connectLabel = 'Conectar' }: { c
     setBusy(false);
   };
 
+  const sync = async () => {
+    if (!onSync) return;
+    setSyncing(true);
+    setSyncError(null);
+    const result = await onSync().catch((): DiscordSyncResult => 'failed');
+    setSyncing(false);
+    if (result !== 'ok') setSyncError(DISCORD_SYNC_MESSAGES[result]);
+  };
+
   const name = profile?.username ?? 'Discord';
 
   return (
-    <div data-setting="discord-account" className="flex items-center gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+    <div data-setting="discord-account" className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
       {state === 'in' ? (
         <AvatarFace nickname={name} avatarUrl={profile?.avatarUrl ?? undefined} className="h-10 w-10 shrink-0 rounded-full" initialsClassName="text-label font-bold" />
       ) : (
@@ -91,6 +107,14 @@ export default function DiscordAccountSection({ connectLabel = 'Conectar' }: { c
         <Button size="sm" variant="primary" loading={busy} disabled={state === 'loading'} onClick={() => void connect()} className="shrink-0">
           {waiting ? 'Tentar de novo' : connectLabel}
         </Button>
+      )}
+      {state === 'in' && onSync && (
+        <div className="basis-full space-y-2">
+          <Button fullWidth variant="secondary" icon="sync" loading={syncing} onClick={() => void sync()}>
+            Sincronizar com o Discord
+          </Button>
+          {syncError && <p role="alert" className="text-caption text-red-300">{syncError}</p>}
+        </div>
       )}
     </div>
   );

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { groupPresentedSubtitles, subtitleLanguageKey } from '../lib/party/subtitleLabels';
+import { groupPresentedSubtitles, subtitleLanguageKey, subtitleOptionText } from '../lib/party/subtitleLabels';
+import { SUBTITLE_OFFSET_MAX, SUBTITLE_OFFSET_STEP, formatSubtitleOffset, nextSubtitleOffset, subtitleScaleLabel } from '../lib/party/subtitleOffset';
 import type { PartySubtitle } from '../lib/party/partyTypes';
 import Icon from './ui/Icon';
+import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import IconButton from './ui/IconButton';
 
 interface PartySubtitleMenuProps {
@@ -9,9 +11,30 @@ interface PartySubtitleMenuProps {
   selectedIndex: number;
   onSelect: (index: number) => void;
   onClose: () => void;
+  /** Ajuste local de sincronia (s). Positivo = legenda aparece depois. */
+  offset?: number;
+  onOffsetChange?: (next: number) => void;
+  /** Escala de framerate achada pela sincronia automática (1 = normal). */
+  scale?: number;
+  /** Zera offset e escala. */
+  onReset?: () => void;
+  /** Sincronia automática contínua (chave ligada por padrão). */
+  autoSync?: {
+    on: boolean;
+    state: 'off' | 'listening' | 'locked' | 'failed';
+    heardSeconds: number;
+    playing: boolean;
+    available: boolean;
+    onToggle: (on: boolean) => void;
+  };
 }
 
-export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onClose }: PartySubtitleMenuProps) {
+function clock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+}
+
+export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onClose, offset = 0, onOffsetChange, scale = 1, onReset, autoSync }: PartySubtitleMenuProps) {
   const groups = useMemo(() => groupPresentedSubtitles(tracks), [tracks]);
   const activeKey = selectedIndex >= 0 ? subtitleLanguageKey(tracks[selectedIndex]?.lang || '') : '';
   const [pickedKey, setPickedKey] = useState<string | null>(null);
@@ -22,10 +45,38 @@ export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onC
       : groups[0]?.key ?? '';
   const browsed = groups.find((group) => group.key === browseKey) ?? groups[0];
   const listRef = useRef<HTMLDivElement>(null);
+  const speedLabel = subtitleScaleLabel(scale);
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>('[data-browsed="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [browseKey]);
+
+  const activeTrack = selectedIndex >= 0 ? tracks[selectedIndex] : undefined;
+  // Legenda desligada e nenhum idioma aberto: a linha "Desativadas" fica em destaque.
+  const offBrowsed = selectedIndex < 0 && !pickedKey;
+  const syncStatus = autoSync && autoSync.available && autoSync.on
+    ? autoSync.state === 'locked'
+      ? { tone: 'ok' as const, text: 'Sincronizada' }
+      : autoSync.state === 'failed'
+        ? { tone: 'warn' as const, text: 'Não achou o ponto certo ainda · segue tentando' }
+        : !autoSync.playing
+          ? { tone: 'idle' as const, text: 'Dê play para começar a ouvir' }
+          : { tone: 'idle' as const, text: `Ouvindo o filme… ${clock(autoSync.heardSeconds)}` }
+    : null;
+  const toneClass = { ok: 'text-primary', warn: 'text-tertiary', idle: 'text-on-surface-variant' };
+  const dotClass = { ok: 'bg-primary', warn: 'bg-tertiary', idle: 'bg-outline' };
+
+  if (tracks.length === 0) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex items-center justify-between gap-3 pb-3">
+          <p className="text-title font-semibold text-on-surface">Legendas</p>
+          <IconButton icon="close" label="Fechar legendas" size="sm" onClick={onClose} />
+        </div>
+        <p className="m-auto text-body text-on-surface-variant">Nenhuma legenda disponível para este vídeo.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -33,20 +84,23 @@ export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onC
         <p className="text-title font-semibold text-on-surface">Legendas</p>
         <IconButton icon="close" label="Fechar legendas" size="sm" onClick={onClose} />
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-[14.5rem_minmax(0,1fr)] sm:gap-0">
-        <section className="flex min-h-0 flex-col sm:pr-3">
-          <p className="px-1 pb-2 text-caption uppercase tracking-wide text-on-surface-variant">Idiomas</p>
-          <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain max-sm:max-h-36">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-[13.5rem_minmax(0,1fr)] sm:gap-0">
+        <section className="flex min-h-0 flex-col sm:pr-2">
+          <p className="px-2 pb-2 text-caption uppercase tracking-wide text-subtle">Idiomas</p>
+          <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain max-sm:max-h-36">
             <button
               type="button"
+              aria-pressed={selectedIndex < 0}
               onClick={() => onSelect(-1)}
-              className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-label ${selectedIndex < 0 ? 'bg-surface-container text-on-surface' : 'text-on-surface-variant hover:bg-surface-container'}`}
+              className={`relative flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-body ${offBrowsed ? 'bg-surface-container-high font-medium text-on-surface' : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'}`}
             >
+              {offBrowsed && <span aria-hidden className="absolute inset-y-2 left-0 w-[3px] rounded-full bg-primary" />}
               <span>Desativadas</span>
-              {selectedIndex < 0 && <Icon name="check" size={14} />}
+              {selectedIndex < 0 && <Icon name="check" size={16} className="text-primary" />}
             </button>
+            <div aria-hidden className="mx-2 my-1.5 h-px shrink-0 bg-line-soft" />
             {groups.map((group) => {
-              const browsedRow = group.key === browsed?.key;
+              const browsedRow = !offBrowsed && group.key === browsed?.key;
               const playing = selectedIndex >= 0 && group.tracks.some((item) => item.index === selectedIndex);
               return (
                 <button
@@ -55,41 +109,128 @@ export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onC
                   data-browsed={browsedRow ? 'true' : undefined}
                   aria-pressed={browsedRow}
                   onClick={() => setPickedKey(group.key)}
-                  className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-label ${browsedRow ? 'bg-inverse-surface text-inverse-on-surface' : playing ? 'bg-surface-container text-on-surface' : 'text-on-surface hover:bg-surface-container'}`}
+                  className={`relative flex items-center gap-2 rounded-lg px-3 py-2 text-left text-body ${browsedRow ? 'bg-surface-container-high font-medium text-on-surface' : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'}`}
                 >
-                  <span className="min-w-0 truncate">{group.name}</span>
-                  <span className={`grid h-6 min-w-6 shrink-0 place-items-center rounded-full px-2 text-caption tabular-nums ${browsedRow ? 'bg-inverse-on-surface/15 text-inverse-on-surface' : 'bg-surface-container-high text-on-surface-variant'}`}>
-                    {group.tracks.length}
-                  </span>
+                  {browsedRow && <span aria-hidden className="absolute inset-y-2 left-0 w-[3px] rounded-full bg-primary" />}
+                  <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                  {playing && <span role="img" aria-label="em uso" className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />}
+                  <span className="shrink-0 text-caption tabular-nums text-subtle">{group.tracks.length}</span>
                 </button>
               );
             })}
           </div>
         </section>
-        <section className="flex min-h-0 flex-col sm:border-l sm:border-line sm:pl-4">
-          <p className="px-1 pb-2 text-caption uppercase tracking-wide text-on-surface-variant">{browsed?.name ?? 'Legendas'}</p>
-          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain">
-            {browsed?.tracks.map((item, position) => {
-              const active = item.index === selectedIndex;
-              return (
-                <button
-                  key={`${item.track.url}:${item.index}`}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onSelect(item.index)}
-                  className={`flex items-start justify-between gap-3 rounded-xl px-3 py-3 text-left ${active ? 'bg-surface-container ring-1 ring-primary' : 'hover:bg-surface-container'}`}
-                >
-                  <span className="grid min-w-0 gap-1">
-                    <span className="w-fit rounded-full bg-surface-container-high px-2 py-0.5 text-micro text-on-surface-variant">Opção {position + 1}</span>
-                    <span className="truncate text-body font-semibold text-on-surface">{browsed.name}</span>
-                  </span>
-                  {active && <Icon name="check" size={16} className="mt-1 text-primary" />}
-                </button>
-              );
-            })}
-          </div>
+        <section className="flex min-h-0 flex-col sm:border-l sm:border-line-soft sm:pl-4">
+          {offBrowsed ? (
+            <>
+              <p className="px-1 pb-2 text-caption uppercase tracking-wide text-subtle">Legenda desligada</p>
+              <div className="m-auto max-w-xs text-center text-body text-on-surface-variant">
+                <p className="mb-1 font-semibold text-on-surface">Sem legenda</p>
+                Escolha um idioma à esquerda para ligar.
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="px-1 pb-2 text-caption uppercase tracking-wide text-subtle">
+                {browsed ? `${browsed.name} · ${browsed.tracks.length} ${browsed.tracks.length === 1 ? 'opção' : 'opções'}` : 'Legendas'}
+              </p>
+              <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain">
+                {browsed?.tracks.map((item, position) => {
+                  const active = item.index === selectedIndex;
+                  const text = subtitleOptionText(item.track);
+                  return (
+                    <button
+                      key={`${item.track.url}:${item.index}`}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onSelect(item.index)}
+                      className={`flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left ${active ? 'border-primary/55 bg-primary/[0.08]' : 'border-transparent hover:bg-surface-container'}`}
+                    >
+                      <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg text-caption tabular-nums ${active ? 'bg-primary text-on-primary' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                        {position + 1}
+                      </span>
+                      <span className="grid min-w-0 flex-1 gap-0.5">
+                        <span className="truncate text-body font-semibold text-on-surface">{text.title}</span>
+                        {text.detail && <span className="truncate text-caption text-on-surface-variant">{text.detail}</span>}
+                      </span>
+                      {item.track.matched && (
+                        <span className="shrink-0 whitespace-nowrap rounded-full bg-primary/15 px-2 py-0.5 text-micro font-semibold text-primary">Combina com o arquivo</span>
+                      )}
+                      {active && <Icon name="check" size={16} className="shrink-0 text-primary" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </section>
       </div>
+      {selectedIndex >= 0 && onOffsetChange && (
+        <div className="-mx-4 -mb-4 mt-3 grid gap-2.5 border-t border-line-soft bg-surface-container-low px-4 py-3">
+          {autoSync && (
+            <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoSync.available && autoSync.on}
+                aria-label="Sincronia automática"
+                disabled={!autoSync.available}
+                onClick={() => autoSync.onToggle(!autoSync.on)}
+                className={`${switchTrackClass(autoSync.available && autoSync.on, 'sm')} disabled:cursor-not-allowed disabled:opacity-40`}
+              >
+                <span className={switchKnobClass(autoSync.available && autoSync.on, 'sm')} />
+              </button>
+              <span className="text-body font-semibold text-on-surface">Sincronia automática</span>
+              {!autoSync.available ? (
+                <span className="text-label text-on-surface-variant">
+                  {activeTrack?.embedded !== undefined ? 'Só para legendas baixadas: esta já vem no vídeo' : 'Só para legendas baixadas'}
+                </span>
+              ) : syncStatus ? (
+                <span aria-live="polite" className={`inline-flex min-w-0 items-center gap-1.5 text-label tabular-nums ${toneClass[syncStatus.tone]}`}>
+                  <span aria-hidden className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass[syncStatus.tone]}`} />
+                  {syncStatus.text}
+                </span>
+              ) : (
+                <span className="text-label text-on-surface-variant">Desligada</span>
+              )}
+            </div>
+          )}
+          <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-label text-on-surface-variant">Ajuste</span>
+            <span className="inline-flex items-center rounded-lg bg-surface-container-high">
+              <IconButton
+                icon="remove"
+                label="Mostrar legenda antes (0,5 s)"
+                size="sm"
+                disabled={offset <= -SUBTITLE_OFFSET_MAX}
+                onClick={() => onOffsetChange(nextSubtitleOffset(offset, -SUBTITLE_OFFSET_STEP))}
+              />
+              <span aria-live="polite" className="min-w-16 text-center text-label font-semibold tabular-nums text-on-surface">{formatSubtitleOffset(offset)}</span>
+              <IconButton
+                icon="add"
+                label="Mostrar legenda depois (0,5 s)"
+                size="sm"
+                disabled={offset >= SUBTITLE_OFFSET_MAX}
+                onClick={() => onOffsetChange(nextSubtitleOffset(offset, SUBTITLE_OFFSET_STEP))}
+              />
+            </span>
+            <button
+              type="button"
+              disabled={offset === 0 && !speedLabel}
+              onClick={() => (onReset ? onReset() : onOffsetChange(0))}
+              className="h-7 rounded-lg px-2.5 text-label text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface disabled:pointer-events-none disabled:opacity-40"
+            >
+              Zerar
+            </button>
+            {speedLabel && <span className="text-caption tabular-nums text-on-surface-variant">Velocidade {speedLabel}</span>}
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-caption text-subtle sm:ml-auto">
+              <kbd className="inline-grid h-[18px] min-w-[18px] place-items-center rounded bg-surface-container-high px-1 font-mono text-micro text-on-surface-variant">G</kbd>
+              <kbd className="inline-grid h-[18px] min-w-[18px] place-items-center rounded bg-surface-container-high px-1 font-mono text-micro text-on-surface-variant">H</kbd>
+              ajuste fino de 0,1 s
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

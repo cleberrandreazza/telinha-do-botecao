@@ -3,14 +3,8 @@ import type { ChatMessage } from '../lib/types';
 import { splitChatTextParts, firstHttpUrl } from '../lib/chatRich';
 import { fetchLinkPreview, type LinkPreviewData } from '../lib/linkPreview';
 
+import ChatFileCard from './ChatFileCard';
 import Icon from './ui/Icon';
-function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function LinkPreviewCard({ preview }: { preview: LinkPreviewData }) {
   return (
     <a
@@ -64,17 +58,24 @@ function ChatLinkPreview({ url }: { url: string }) {
 interface ChatMessageBodyProps {
   message: ChatMessage;
   onOpenImage?: (src: string) => void;
+  /** A mensagem é minha: o arquivo já está nesta máquina. */
+  own?: boolean;
+  /** Quem enviou continua na sala. Sem essa pessoa não há de onde baixar. */
+  senderPresent?: boolean;
   onDownloadFile?: (message: ChatMessage) => void;
+  onCancelDownload?: (message: ChatMessage) => void;
   className?: string;
 }
 
-export default function ChatMessageBody({ message, onOpenImage, onDownloadFile, className = '' }: ChatMessageBodyProps) {
-  const previewUrl = message.text ? firstHttpUrl(message.text) : null;
-  const parts = message.text ? splitChatTextParts(message.text) : [];
+export default function ChatMessageBody({ message, own = false, senderPresent = true, onOpenImage, onDownloadFile, onCancelDownload, className = '' }: ChatMessageBodyProps) {
+  // Sem legenda, o texto da mensagem é o próprio nome do arquivo, que já está no cartão.
+  const text = message.attachment?.name === message.text ? '' : message.text;
+  const previewUrl = text ? firstHttpUrl(text) : null;
+  const parts = text ? splitChatTextParts(text) : [];
 
   return (
     <div className="min-w-0">
-      {message.text ? (
+      {text ? (
         <p className={`text-body leading-snug text-on-surface/90 whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${className}`}>
           {parts.map((part, index) => {
             if (part.kind === 'text') {
@@ -111,36 +112,13 @@ export default function ChatMessageBody({ message, onOpenImage, onDownloadFile, 
       ) : null}
 
       {message.attachment ? (
-        <div className="mt-2 rounded-lg border border-line bg-surface-container/40 px-3 py-2 flex flex-col gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Icon name="attach_file" size={18} className="text-primary shrink-0" />
-            <div className="min-w-0 flex-1">
-              <p className="text-label font-medium text-on-surface truncate">{message.attachment.name}</p>
-              <p className="text-micro text-outline">{formatFileSize(message.attachment.size)}</p>
-            </div>
-          </div>
-          {message.downloadActive ? (
-            <div className="h-1.5 rounded-full bg-surface-container-high overflow-hidden">
-              <div
-                className="h-full bg-primary transition"
-                style={{ width: `${Math.min(100, message.downloadProgress ?? 0)}%` }}
-              />
-            </div>
-          ) : null}
-          {message.downloadError ? (
-            <p className="text-micro text-error">{message.downloadError}</p>
-          ) : null}
-          {onDownloadFile ? (
-            <button
-              type="button"
-              onClick={() => onDownloadFile(message)}
-              disabled={message.downloadActive}
-              className="self-start text-caption font-semibold text-primary hover:underline disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-            >
-              {message.downloadActive ? 'Baixando…' : 'Baixar'}
-            </button>
-          ) : null}
-        </div>
+        <ChatFileCard
+          message={message}
+          own={own}
+          senderPresent={senderPresent}
+          onDownload={(target) => onDownloadFile?.(target)}
+          onCancel={(target) => onCancelDownload?.(target)}
+        />
       ) : null}
 
       {previewUrl ? <ChatLinkPreview url={previewUrl} /> : null}

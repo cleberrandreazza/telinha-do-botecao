@@ -22,6 +22,14 @@ test('quem está carregando no player segura a sala', () => {
   );
 });
 
+test('quem entra com o video ja iniciado nao segura a sala', () => {
+  const late = { readyPendingIds: [], readyLateIds: ['eu'] };
+  assert.equal(partyEveryoneReady(late), true);
+  assert.equal(partyReadyWaitLabel(late), null);
+  assert.equal(partyReadyAgrees(late, 'eu', false), true);
+  assert.equal(partyReadyAgrees(late, 'eu', true), false);
+});
+
 test('lista vazia libera o play', () => {
   assert.equal(partyEveryoneReady({ readyPendingIds: [] }), true);
   assert.equal(partyReadyWaitLabel({ readyPendingIds: [] }), null);

@@ -70,3 +70,16 @@ export function startsPetExit(action: string | null, closing: boolean): boolean 
 export function petExitIsCurrent(requestVersion: number, currentVersion: number, closing: boolean): boolean {
   return requestVersion === currentVersion && closing;
 }
+
+export type RewatchAction = 'keep' | 'reconnect' | 'request';
+
+/**
+ * Pedir de novo uma live que já está no palco (Pet, lista ou painel Pessoas).
+ * Com vídeo chegando não se mexe na conexão: refazê-la deixava a tela preta. Só refaz quando a
+ * faixa existe mas parou de receber, e só pede quando não há faixa viva.
+ */
+export function rewatchAction(videoTracks: readonly { readyState: string; muted: boolean }[]): RewatchAction {
+  const live = videoTracks.filter((track) => track.readyState === 'live');
+  if (live.length === 0) return 'request';
+  return live.some((track) => !track.muted) ? 'keep' : 'reconnect';
+}

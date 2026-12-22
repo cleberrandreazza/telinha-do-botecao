@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { formatClock } from '../../lib/party/partyClock';
 import { PENDING_SEEK_TIMEOUT_MS } from '../../lib/party/pendingSeek';
-import { nextSeekHold } from '../../lib/playerSeek';
+import { nextSeekHold, seekPercent } from '../../lib/playerSeek';
 import VolumeSlider from './VolumeSlider';
 import { PlayerButton } from './PlayerButton';
 import { VideoFitButton } from './VideoFitButton';
@@ -58,6 +58,10 @@ export interface PlayerControlsBarProps {
   onSeekingChange?: (seeking: boolean) => void;
   /** Legendas, velocidade, qualidade, zoom e o que a fonte tiver. */
   extras?: ReactNode;
+  /** Logo depois do play (próximo da fila). */
+  afterPlay?: ReactNode;
+  /** Antes da tela cheia, separado dos controles da fonte (fila da sessão). */
+  trailing?: ReactNode;
   /** `<video>` que recebe o enquadramento. Sem isto, o botão não aparece (iframe). */
   fitVideo?: HTMLVideoElement | null;
   showFit?: boolean;
@@ -73,8 +77,7 @@ export interface PlayerControlsBarProps {
 }
 
 function seekTrack(value: number, max: number, loaded: number): string {
-  const span = max > 0 ? max : 1;
-  const played = Math.min(100, Math.max(0, (value / span) * 100));
+  const played = seekPercent(value, max);
   const buffered = Math.min(100, Math.max(played, (Number.isFinite(loaded) ? loaded : 0) * 100));
   const color = 'rgb(var(--c-primary-container))';
   return `linear-gradient(to right, ${color} ${played}%, rgba(255,255,255,0.55) ${played}%, rgba(255,255,255,0.55) ${buffered}%, rgba(255,255,255,0.22) ${buffered}%)`;
@@ -132,6 +135,8 @@ export function PlayerControlsBar({
   seek,
   onSeekingChange,
   extras,
+  afterPlay,
+  trailing,
   fitVideo = null,
   showFit = false,
   volume,
@@ -147,9 +152,10 @@ export function PlayerControlsBar({
   const seekable = Boolean(seek) && !seek?.disabled && max > 0;
   const liveLocked = liveNow && !seekable;
   const disabled = liveLocked || !seek || seek.disabled || max <= 0;
-  const fraction = seekable ? Math.min(100, Math.max(0, (Math.min(shown, max) / max) * 100)) : liveNow ? 100 : 0;
   const trackValue = liveLocked ? 1 : seek ? Math.min(shown, max) : 0;
   const trackMax = liveLocked ? 1 : seek ? max : 1;
+  // Mesma conta da faixa: quem só assiste (barra travada) também vê a bolinha no tempo certo.
+  const knob = seekPercent(trackValue, trackMax);
   const silenced = Boolean(volume && (volume.muted || volume.value <= 0));
   const gainMax = volume?.gainMax ?? 1;
   const heard = !volume || silenced ? 0 : volume.value;
@@ -183,7 +189,7 @@ export function PlayerControlsBar({
           <div
             aria-hidden
             className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-primary-container"
-            style={{ left: `${fraction}%` }}
+            style={{ left: `${knob}%` }}
           />
         )}
         {seek && !liveLocked && (
@@ -195,7 +201,11 @@ export function PlayerControlsBar({
             step={0.1}
             value={max > 0 ? Math.min(shown, max) : 0}
             disabled={disabled}
+            // Chromium/WebView2 entrega pointerdown/pointerup mesmo com o input desabilitado:
+            // sem esta guarda, clicar na barra com o vídeo ainda abrindo virava seek para 0
+            // (mpv sem arquivo: código -12) e um comando para a sala inteira.
             onPointerDown={() => {
+              if (disabled) return;
               hold.begin(shown);
               seek.onPreview(shown);
             }}
@@ -205,16 +215,19 @@ export function PlayerControlsBar({
               seek.onPreview(next);
             }}
             onPointerUp={(event) => {
+              if (disabled) return;
               const next = Number((event.target as HTMLInputElement).value);
               hold.end(next);
               seek.onCommit(next);
             }}
             onPointerCancel={(event) => {
+              if (disabled) return;
               const next = Number((event.target as HTMLInputElement).value);
               hold.end(next);
               seek.onCommit(next);
             }}
             onKeyUp={(event) => {
+              if (disabled) return;
               if (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End') {
                 const next = Number((event.target as HTMLInputElement).value);
                 hold.end(next);
@@ -227,7 +240,7 @@ export function PlayerControlsBar({
         {seek?.hover}
       </div>
 
-      <div className="flex w-full min-w-0 items-center justify-between gap-3">
+      <div data-bar-row className="flex w-full min-w-0 items-center justify-between gap-3">
         <div className="flex shrink-0 items-center gap-3">
           {showPlay && (play ?? (
             <PlayerButton
@@ -237,6 +250,7 @@ export function PlayerControlsBar({
               onClick={onTogglePlay}
             />
           ))}
+          {afterPlay}
           {volume && (
             <>
       {showMute && (
@@ -247,6 +261,7 @@ export function PlayerControlsBar({
           onClick={volume.onToggleMute}
         />
       )}
+              <span data-bar-optional className="flex">
               <VolumeSlider
                 label={volume.label ?? 'Volume'}
                 tone="overlay"
@@ -260,10 +275,11 @@ export function PlayerControlsBar({
                 inputClassName="w-20"
                 onChange={volume.onChange}
               />
+              </span>
             </>
           )}
           {liveNow ? (
-            <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white">
+            <span data-bar-live className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white">
               <span className="h-2 w-2 rounded-full bg-rose-500" aria-hidden />
               Ao vivo
             </span>
@@ -274,7 +290,13 @@ export function PlayerControlsBar({
 
         <div className="flex min-w-0 items-center justify-end gap-3">
           {extras}
-          {showFit && <VideoFitButton video={fitVideo} />}
+          {showFit && <span data-bar-fit className="flex"><VideoFitButton video={fitVideo} /></span>}
+          {trailing && (
+            <>
+              <span aria-hidden className="h-5 w-px shrink-0 bg-white/25" />
+              {trailing}
+            </>
+          )}
           {fullscreen && (
             <PlayerButton
               icon={fullscreen.active ? 'fullscreen_exit' : 'fullscreen'}

@@ -4,7 +4,7 @@ import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { imageFileToPoster } from '../lib/party/partyPoster';
 import type { PartyAdmin, PartyStartOptions } from '../lib/party/partyTypes';
-import { PartyAdminPicker } from './PartyAdminsDialog';
+import { PartyAdminPicker } from './PartyAdminPicker';
 import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import IconButton from './ui/IconButton';

@@ -13,6 +13,7 @@ export interface NativePipFrame {
 interface BroadcasterSelfPipProps {
   open: boolean;
   onClose: () => void;
+  /** Vídeo real. No modo nativo, null até a conexão local entregar o primeiro quadro. */
   localStream: MediaStream | null;
   nativeFrame: NativePipFrame | null;
   nativeMode: boolean;
@@ -30,7 +31,8 @@ interface BroadcasterSelfPipProps {
 
 /**
  * Prévia da própria transmissão. Reusa o stream local num <video> (sem copiar a tela para canvas),
- * então a miniatura e a modal juntas custam quase nada. No modo nativo vem do quadro do host.
+ * então a miniatura e a modal juntas custam quase nada. No modo nativo é o mesmo vídeo que os
+ * espectadores recebem; o quadro JPEG do host só cobre a espera.
  */
 export default function BroadcasterSelfPip({
   open,
@@ -49,14 +51,14 @@ export default function BroadcasterSelfPip({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!open || nativeMode || !video || !localStream) return;
+    if (!open || !video || !localStream) return;
     video.srcObject = localStream;
     void video.play().catch(() => {});
     return () => {
       video.pause();
       video.srcObject = null;
     };
-  }, [open, nativeMode, localStream]);
+  }, [open, localStream]);
 
   if (!open) return null;
 
@@ -65,8 +67,8 @@ export default function BroadcasterSelfPip({
   const nativeSrc = nativeFrameUrl ?? fallbackUrl;
 
   const picture = (
-    <div className={`relative w-full bg-black ${fillWindow ? 'h-full' : 'aspect-video'}`}>
-      {nativeMode ? (
+    <div className={`relative w-full bg-black ${fillWindow ? 'min-h-0 flex-1' : 'aspect-video'}`}>
+      {nativeMode && !localStream ? (
         nativeSrc ? (
           <img
             src={nativeSrc}
@@ -95,16 +97,19 @@ export default function BroadcasterSelfPip({
       <div
         role="group"
         aria-label="Prévia da minha transmissão"
-        className={fillWindow ? 'relative h-full w-full bg-background overflow-hidden' : 'relative w-full rounded-xl border border-line-strong bg-background overflow-hidden animate-pop-in'}
+        className={fillWindow ? 'flex h-full w-full flex-col bg-background overflow-hidden' : 'relative w-full rounded-xl border border-line-strong bg-background overflow-hidden animate-pop-in'}
       >
-        {picture}
-        {fillWindow ? (
-          <AppTitlebar tone="overlay" className="absolute inset-x-0 top-0 z-10 h-9 bg-gradient-to-b from-black/70 to-transparent px-1.5">
-            <span className="pointer-events-none select-none rounded-md px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">
+        {/* Na janela solta a barra tem faixa própria: por cima do vídeo ela sumia (a GPU pode
+            desenhar o vídeo acima da página) e os botões não apareciam em conteúdo claro. */}
+        {fillWindow && (
+          <AppTitlebar className="h-9 shrink-0 border-b border-line-soft pl-1.5">
+            <span className="pointer-events-none select-none truncate rounded-md px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">
               ● Sua tela
             </span>
           </AppTitlebar>
-        ) : (
+        )}
+        {picture}
+        {!fillWindow && (
           <div className="absolute inset-x-0 top-0 z-10 flex h-9 items-center justify-between bg-gradient-to-b from-black/70 to-transparent px-1.5">
             <span className="rounded-md px-2 py-0.5 text-micro font-semibold uppercase tracking-wider text-primary">● Sua tela</span>
             {onExpand && (

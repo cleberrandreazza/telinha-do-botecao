@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Chat flutuante da sala</title>
+<meta name="claude:search" content="Mock interativo do chat de uma sala de transmissão. Fechado, é um ícone flutuante no canto inferior direito com o número de mensagens não lidas; ao clicar, cresce até virar um chat pequeno por cima do vídeo. Uma lista lateral alterna cenários e estados. Visual escuro com verde esmeralda.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet">
+<style>
+/* Tokens copiados de web/src/index.css e web/tailwind.config.js */
+:root{color-scheme:dark;--bg:#0c0e13;--surface:#111318;--low:#1a1b21;--mid:#1e2025;--high:#282a2f;--highest:#33353a;--ink:#e2e2e9;--ink2:#bbcabf;--outline:#86948a;--subtle:#94a3b8;--line:#272a37;--soft:#1f222e;--strong:#3c4a42;--primary:#4edea3;--green:#10b981;--on-green:#003824;--error:#ffb4ab;--ease:cubic-bezier(.2,.8,.2,1);--spring:cubic-bezier(.3,1.15,.45,1);--t:420ms;
+--float:0 8px 24px -6px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.04);--modal:0 24px 60px -12px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.05)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;height:100vh;height:100dvh;overflow:hidden;background:var(--bg);color:var(--ink);font:13px/18px Geist,system-ui,sans-serif;display:grid;grid-template-columns:248px minmax(0,1fr)}
+body.nolab{grid-template-columns:minmax(0,1fr)}
+button,textarea{font:inherit;color:inherit}
+button{border:0;background:none;padding:0;cursor:pointer}
+p,h1,h2,h3{margin:0}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;display:block;flex:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+/* Lista de estados: só do mock */
+.lab{background:#090a0e;border-right:1px dashed var(--strong);overflow-y:auto;padding:16px 12px 24px}
+.lab h1{font-size:15px;line-height:20px;font-weight:600;padding:0 4px}
+.lab>p{color:var(--subtle);font-size:12px;line-height:16px;padding:4px 4px 0}
+.lab h2{font-size:12px;font-weight:600;color:var(--subtle);padding:16px 4px 4px}
+.lab .g button{display:block;width:100%;min-height:30px;padding:4px 8px;border-radius:6px;text-align:left}
+.lab .g button:hover{background:var(--low)}
+.lab .g button[aria-pressed=true]{background:var(--high);color:var(--primary);font-weight:600}
+.hide,.unlab{margin-top:16px;height:32px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--low)}
+.unlab{position:fixed;right:8px;top:2px;margin:0;height:24px;font-size:12px;z-index:50}
+
+/* Cenário: a janela do app, sem a coluna do chat à direita */
+.app{display:grid;grid-template:28px minmax(0,1fr)/64px minmax(0,1fr);height:100%;min-height:0}
+.bar{grid-column:1/-1;background:#1c1c1e;display:flex;align-items:center;padding:0 12px;font-size:12px;color:var(--ink2)}
+.rail{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:30px;padding:20px 0 12px;color:var(--ink2)}
+.rail span{position:relative}.rail b{position:absolute;top:-12px;right:-14px;min-width:16px;height:16px;border-radius:8px;background:var(--highest);color:var(--ink);font-size:10px;line-height:16px;text-align:center}
+.av{border-radius:50%;display:grid;place-items:center;font-weight:600;flex:none}
+.rail .av{margin-top:auto;width:40px;height:40px;font-size:15px;color:#38bdf8;background:#38bdf833}
+.stage{position:relative;overflow:hidden;background:#000;container:stage/size}
+.stage.idle{cursor:none}
+.scene{position:absolute;inset:0;width:100%;height:100%}
+.cap{position:absolute;bottom:32px;transform:translateX(-50%);width:max-content;text-align:center;font-size:clamp(17px,2.4cqw,28px);line-height:1.25;font-weight:500;text-shadow:0 0 4px #000,0 2px 6px #000;transition:bottom 200ms var(--ease),left 280ms var(--ease)}
+/* A legenda se centraliza no espaço que sobra ao lado do chat e do painel */
+.stage{--used:0px}.chaton{--used:352px}.panelon{--used:360px}.chaton.panelon{--used:712px}
+.cap{left:calc((100% - var(--used))/2);max-width:calc((100% - var(--used))*.86)}
+.chrome .cap{bottom:112px}
+.novideo :is(.scene,.cap,.top,.ctl),.stage:not(.novideo) :is(.home,.mini){display:none}
+.home{position:absolute;inset:0;background:var(--bg);padding:clamp(20px,5cqw,48px);display:grid;grid-template-columns:1fr 1fr;align-content:start;gap:16px}
+.home h2{grid-column:1/-1;font:700 22px/28px "Plus Jakarta Sans",sans-serif}
+.home div{border-radius:16px;background:var(--low);border:1px solid var(--line);padding:20px;display:flex;flex-direction:column;justify-content:flex-start;gap:4px;max-height:260px}
+.home svg{color:var(--primary);margin-bottom:12px}.home b{font-size:15px}.home small{font-size:13px;color:var(--subtle)}
+.top,.ctl{position:absolute;left:0;right:0;z-index:3;opacity:0;pointer-events:none;transition:opacity 200ms,padding-right 280ms var(--ease)}
+.chrome .top,.chrome .ctl{opacity:1;pointer-events:auto}
+.top{top:0;display:flex;align-items:center;gap:12px;padding:12px 16px 40px;background:linear-gradient(rgba(0,0,0,.78),rgba(0,0,0,.4) 60%,transparent)}
+.ctl{bottom:0;padding:56px 16px 12px;background:linear-gradient(transparent,rgba(0,0,0,.55) 45%,rgba(0,0,0,.88))}
+.panelon .top,.panelon .ctl{padding-right:376px}
+.leave{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px 0 8px;border-radius:8px;background:rgba(255,255,255,.1);font-weight:600}
+.leave:hover,.pb:hover{background:rgba(255,255,255,.18)}
+.ttl{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seek{height:4px;border-radius:2px;margin:6px 0 10px;background:linear-gradient(90deg,var(--green) 38%,rgba(255,255,255,.5) 38% 50%,rgba(255,255,255,.22) 0)}
+.row{display:flex;align-items:center;gap:4px}.sp{flex:1}
+.row time{padding:0 8px;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pb{height:36px;min-width:36px;padding:0 8px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:8px;color:#fff;font-weight:600;flex:none}
+.pb.on,.pb.big{background:#fff;color:#111318}.pb.big{width:40px;height:40px;border-radius:50%}
+.queue{position:absolute;top:0;right:0;bottom:0;width:min(360px,100%);z-index:8;background:var(--surface);border-left:1px solid var(--line);box-shadow:var(--modal);transform:translateX(110%);visibility:hidden;transition:transform 280ms var(--ease),visibility 0s 280ms}
+@container stage (max-width:760px){.panelon .opt{display:none}}
+.panelon .queue{transform:none;visibility:visible;transition:transform 280ms var(--ease)}
+.qh{height:56px;display:flex;align-items:center;gap:4px;padding:0 12px 0 8px;border-bottom:1px solid var(--soft);font-weight:600}
+.qh span{height:36px;padding:0 12px;border-radius:8px;display:flex;align-items:center;color:var(--ink2)}.qh span:first-child{background:var(--high);color:var(--ink)}
+.q{display:flex;gap:12px;align-items:center;padding:8px 16px}.q i{width:64px;height:36px;border-radius:6px;background:var(--c);flex:none}
+.q small{display:block;color:var(--subtle);font-size:12px}
+.mini{position:absolute;right:12px;bottom:68px;z-index:5;width:min(320px,calc(100% - 24px));aspect-ratio:16/9;border-radius:12px;overflow:hidden;border:1px solid var(--line);box-shadow:var(--modal);background:linear-gradient(150deg,#1d3b53,#0d1b26 60%,#274b3b);transition:right var(--t) var(--ease),bottom var(--t) var(--ease)}
+.mini span{position:absolute;left:12px;bottom:8px;font-weight:600}
+.chaton .mini{right:364px;bottom:12px}
+
+/* ── O chat ── */
+.chat{--b:12px;--w:340px;--h:min(440px,calc(100cqh - var(--b) - 64px));position:absolute;right:12px;bottom:var(--b);z-index:6;width:44px;height:44px;transition:bottom 200ms var(--ease),right 280ms var(--ease)}
+/* Com vídeo: o ícone sobe com os controles; aberto, o cartão fica parado acima da barra. */
+.chrome:not(.novideo) .chat,.chaton:not(.novideo) .chat{--b:88px}
+.panelon .chat{right:372px}
+.shell{position:absolute;right:0;bottom:0;width:44px;height:44px;border-radius:22px;overflow:hidden;background:var(--high);border:1px solid var(--strong);box-shadow:var(--float);
+ transition:width calc(var(--t)*.6) var(--ease) calc(var(--t)*.1),height calc(var(--t)*.6) var(--ease) calc(var(--t)*.1),border-radius calc(var(--t)*.6) var(--ease) calc(var(--t)*.1),background-color calc(var(--t)*.5),border-color calc(var(--t)*.5),opacity 200ms}
+.chaton .shell{width:var(--w);height:var(--h);border-radius:16px;background:var(--surface);border-color:var(--line);box-shadow:var(--modal);transition:width var(--t) var(--spring),height var(--t) var(--spring),border-radius var(--t) var(--ease),background-color calc(var(--t)*.4)}
+.card{position:absolute;right:0;bottom:0;width:calc(var(--w) - 2px);height:calc(var(--h) - 2px);display:flex;flex-direction:column;opacity:0;visibility:hidden;transform:translateY(12px);transition:opacity calc(var(--t)*.25),transform calc(var(--t)*.3),visibility 0s calc(var(--t)*.3)}
+.chaton .card{opacity:1;visibility:visible;transform:none;transition:opacity calc(var(--t)*.6) var(--ease) calc(var(--t)*.25),transform calc(var(--t)*.8) var(--ease) calc(var(--t)*.2)}
+.fab{position:absolute;inset:0;border-radius:50%;display:grid;place-items:center;transition:opacity 200ms,transform calc(var(--t)*.5) var(--ease),background-color 120ms}
+.fab svg{width:20px;height:20px}
+.fab:hover{background:rgba(255,255,255,.08)}.fab:active{transform:scale(.94)}
+.chaton .fab{opacity:0;transform:scale(1.4);pointer-events:none}
+/* Parado, o ícone some com os controles; uma mensagem nova o traz de volta por 5 s, com o contador. */
+.idle:not(.chaton):not(.ping) :is(.shell,.fab){opacity:0;pointer-events:none}
+.count{position:absolute;top:-4px;right:-4px;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--primary);color:var(--on-green);font-size:11px;line-height:20px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;box-shadow:0 0 0 2px #0c0e13}
+.tip{position:absolute;right:52px;top:6px;height:32px;padding:0 12px;display:flex;align-items:center;white-space:nowrap;background:var(--low);border:1px solid var(--line);border-radius:8px;box-shadow:var(--float);font-size:12px;opacity:0;pointer-events:none;transition:opacity 120ms}
+.fab:hover~.tip,.fab:focus-visible~.tip{opacity:1;transition-delay:400ms}.chaton .tip{display:none}
+
+.head{height:48px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;border-bottom:1px solid var(--soft)}
+.head svg{color:var(--primary);width:16px;height:16px}.head h2{flex:1;font-size:13px;line-height:18px;font-weight:600}
+.ib{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--ink2);flex:none}.ib:hover{background:var(--high);color:var(--ink)}.ib .i{color:inherit}
+.log{flex:1;min-height:0;overflow-y:auto;padding:12px;scrollbar-width:thin;scrollbar-color:var(--highest) transparent;overscroll-behavior:contain}
+.log:focus-visible{outline-offset:-2px}
+.none{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--ink2);text-align:center}.none svg{width:32px;height:32px;color:var(--outline);margin-bottom:8px}.none small{font-size:12px;color:var(--outline)}
+.m{display:flex;gap:12px;margin:12px -8px 0;padding:2px 8px;border-radius:6px}.m:first-child{margin-top:0}.m.c{margin-top:0;padding-block:1px}
+.m:hover{background:rgba(255,255,255,.03)}
+.m .av{width:32px;height:32px;font-size:12px;margin-top:2px}
+.m>time{width:32px;flex:none;padding-top:2px;text-align:right;font-size:10px;line-height:14px;color:var(--outline);opacity:0}.m:hover>time{opacity:1}
+.m .bd{flex:1}.m .who{display:flex;align-items:baseline;gap:8px}
+.who b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.who :is(time,small){font-size:10px;line-height:14px;color:var(--outline);flex:none}.who small{font-size:11px}
+.who svg{width:12px;height:12px;align-self:center;color:var(--outline)}
+.m p{white-space:pre-wrap;overflow-wrap:anywhere;color:rgba(226,226,233,.92)}
+.m.pending p{opacity:.6}.m.failed p{opacity:.6}
+.retry{display:flex;align-items:center;gap:4px;margin-top:2px;font-size:12px;line-height:16px;color:var(--error)}.retry button{font-weight:600;text-decoration:underline;text-underline-offset:2px}.retry svg{width:14px;height:14px}
+.sys{padding:8px 0 0;text-align:center;font-size:11px;line-height:14px;color:var(--outline)}
+.pic{display:block;margin-top:8px;width:200px;max-width:100%;border-radius:8px;overflow:hidden;border:1px solid var(--line)}.pic :is(svg,img){display:block;width:100%}
+/* Cartão de arquivo: mesma altura em todos os estados, só o conteúdo muda */
+.file{position:relative;overflow:hidden;margin-top:8px;height:52px;border:1px solid var(--line);border-radius:8px;background:var(--mid);padding:0 8px 0 12px;display:flex;align-items:center;gap:8px}
+.file>svg{color:var(--ink2)}.file span{flex:1}.file b{display:block;font-size:12px;line-height:16px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file small{display:block;font-size:11px;line-height:14px;color:var(--subtle);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.file .go{height:28px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:600;color:var(--primary);flex:none}.file .go:hover{background:rgba(78,222,163,.1)}
+.file i{position:absolute;left:0;bottom:0;height:3px;background:var(--primary);transition:width 200ms linear}
+.file.done>svg,.file.done small{color:var(--primary)}.file.bad>svg,.file.bad small{color:var(--error)}.file.gone{opacity:.7}
+.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}
+.foot{position:relative;flex:none;border-top:1px solid var(--soft);padding:12px}
+.new{position:absolute;right:12px;bottom:calc(100% + 8px);height:32px;padding:0 12px;border-radius:16px;background:var(--primary);color:var(--on-green);font-size:12px;font-weight:600;box-shadow:var(--float);display:flex;align-items:center;gap:4px}.new svg{width:14px;height:14px}
+.field{display:flex;align-items:flex-end;gap:4px;padding:5px;border:1px solid var(--line);border-radius:12px;background:var(--mid)}.field:focus-within{border-color:rgba(78,222,163,.5)}
+.field textarea{flex:1;height:32px;max-height:104px;resize:none;border:0;outline:0;background:none;padding:7px 4px;line-height:18px;scrollbar-width:thin}
+.field textarea::placeholder{color:var(--outline)}
+.send{color:var(--primary)}.send:disabled{opacity:.35;cursor:not-allowed;background:none}
+.left{display:block;text-align:right;font-size:11px;line-height:14px;margin-top:4px;color:var(--outline);font-variant-numeric:tabular-nums}.left.hot{color:var(--error)}
+.err{display:flex;align-items:center;gap:8px;margin-bottom:8px;padding:4px 4px 4px 12px;border-radius:8px;background:rgba(147,0,10,.3);color:var(--error);font-size:12px}.err span{flex:1}.err .ib{width:28px;height:28px;color:inherit}
+.toast{position:absolute;top:64px;left:50%;transform:translateX(-50%);z-index:20;max-width:90%;padding:8px 16px;border-radius:12px;background:var(--low);border:1px solid var(--line);box-shadow:var(--float);opacity:0;pointer-events:none;transition:opacity 200ms}.toast.on{opacity:1}
+
+/* Celular: chat na tela inteira */
+.app.phone{width:390px;max-width:100%;max-height:844px;margin:auto;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.app.phone{grid-template:28px minmax(0,1fr)/minmax(0,1fr)}.app.phone .rail{display:none}
+@container stage (max-width:600px){
+ .chat{--w:100cqw;--h:100cqh}.panelon .chat{right:12px}
+ .stage .chat{z-index:6}
+ .shell,.card{max-width:100cqw}
+ .home{grid-template-columns:1fr}.home div{padding:16px}
+ .opt,.ttl{display:none}
+ .panelon .top,.panelon .ctl{padding-right:16px}
+}
+.narrow.chaton .chat{--b:0px!important;right:0;z-index:12}.narrow.chaton .shell{border-radius:0;border:0}.narrow.chaton .mini{opacity:0}
+.narrow.panelon .cap{display:none}
+.narrow .card{width:var(--w);height:var(--h)}
+.narrow .field textarea{font-size:16px}.narrow .ib{width:40px;height:40px}.narrow .field textarea{height:40px;padding-block:11px}.narrow .head{height:56px}
+@media(max-width:900px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}body.nolab{grid-template-rows:minmax(0,1fr)}.lab{border:0;border-bottom:1px dashed var(--strong);max-height:30vh;padding-bottom:12px}}
+@media(max-width:600px){.app{grid-template:28px minmax(0,1fr)/minmax(0,1fr)}.rail{display:none}}
+/* O mock anima sempre, mesmo com as animações do sistema desligadas, para dar para avaliar o movimento. */
+.still *{transition:none!important}
+</style>
+</head>
+<body>
+<svg hidden><symbol id="i-panel-left-open" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol><symbol id="i-monitor-up" viewBox="0 0 24 24"><path d="m9 10 3-3 3 3"/><path d="M12 13V7"/><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M12 17v4"/><path d="M8 21h8"/></symbol><symbol id="i-clapperboard" viewBox="0 0 24 24"><path d="m12.296 3.464 3.02 3.956"/><path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z"/><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m6.18 5.276 3.1 3.899"/></symbol><symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/></symbol><symbol id="i-volume-2" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol><symbol id="i-captions" viewBox="0 0 24 24"><rect width="18" height="14" x="3" y="5" rx="2" ry="2"/><path d="M7 15h4m4 0h2M7 11h2m4 0h4"/></symbol><symbol id="i-list-video" viewBox="0 0 24 24"><path d="M21 5H3"/><path d="M10 12H3"/><path d="M10 19H3"/><path d="M15 12.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997a1 1 0 0 1-1.517-.86z"/></symbol><symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="i-message-square" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></symbol><symbol id="i-messages-square" viewBox="0 0 24 24"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></symbol><symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></symbol><symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/></symbol><symbol id="i-file-x" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="m14.5 12.5-5 5"/><path d="m9.5 12.5 5 5"/></symbol><symbol id="i-loader-circle" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol><symbol id="i-arrow-down-to-line" viewBox="0 0 24 24"><path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/></symbol><symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></symbol><symbol id="i-circle-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol></svg>
+<aside class="lab" aria-label="Estados do mock">
+ <h1>Chat flutuante</h1>
+ <p>Clique no ícone, no canto inferior direito. Esta lista só serve para testar os estados.</p>
+ <div id="lab"></div>
+ <button class="hide" id="hide">Esconder esta lista</button>
+</aside>
+<button class="unlab" id="unlab" hidden>Mostrar estados</button>
+<main class="app" id="app">
+ <div class="bar">Telinha do Botecão</div>
+ <div class="rail" aria-hidden="true"><svg class="i"><use href="#i-panel-left-open"/></svg><span><svg class="i"><use href="#i-users"/></svg><b>6</b></span><span><svg class="i"><use href="#i-monitor-up"/></svg><b>2</b></span><span><svg class="i"><use href="#i-clapperboard"/></svg><b>1</b></span><span class="av">CA</span></div>
+ <section class="stage" id="stage" aria-label="Sala">
+  <svg class="scene" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+   <defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#20325c"/><stop offset=".45" stop-color="#8a5a83"/><stop offset=".72" stop-color="#f0935f"/><stop offset="1" stop-color="#ffd59a"/></linearGradient><linearGradient id="sea" x2="0" y2="1"><stop stop-color="#c97a63"/><stop offset=".25" stop-color="#4b5a80"/><stop offset="1" stop-color="#101a33"/></linearGradient><linearGradient id="ray"><stop stop-color="#fff3c4" stop-opacity="0"/><stop offset="1" stop-color="#fff3c4" stop-opacity=".75"/></linearGradient></defs>
+   <path fill="url(#sky)" d="M0 0h1600v620H0z"/><circle cx="420" cy="560" r="92" fill="#ffe9b8"/>
+   <path fill="#fff" opacity=".28" d="M80 250q120-46 250-8 90-36 190 10-220 28-440-2zM620 150q100-34 200 0 80-20 130 12-170 18-330-12zM700 392q140-40 280 2-140 22-280-2z"/>
+   <path fill="#5f4a73" d="M0 620l190-70 170 44 210-60 230 86z" opacity=".75"/><path fill="url(#sea)" d="M0 616h1600v284H0z"/>
+   <path stroke="#ffe2ad" stroke-width="5" stroke-linecap="round" opacity=".7" d="M330 644h180M356 672h128M300 706h230M372 744h100M340 790h170"/>
+   <path  fill="url(#ray)" d="M1130 236L120 96v230z"/>
+   <path fill="#1c1f38" d="M820 900q60-150 170-190l60-74 160-16 130 60 90 10 170 90v120z"/><path fill="#2b2c4c" d="M990 710l60-74 160-16 60 28-90 30-70 70z"/>
+   <path fill="#f4ece0" d="M1096 290h68l26 346h-120z"/><path fill="#c8453c" d="M1090 372h80l7 82h-94zM1077 536h106l7 82h-120z"/><path fill="#8d2c31" d="M1140 290h24l26 346h-36z" opacity=".35"/>
+   <path fill="#23264a" d="M1080 278h100v16h-100zM1092 200q38-52 76 0z"/><path fill="#fff1b8" d="M1100 202h60v76h-60z"/><path stroke="#23264a" stroke-width="5" d="M1120 202v76M1140 202v76"/>
+   <path fill="#0f1226" d="M912 742q0-34 15-40a15 15 0 1 1 18 0q15 8 15 42l-6 62h-34zM968 762q0-26 11-32a12 12 0 1 1 15 0q12 7 12 34l-5 48h-28z"/>
+  </svg>
+  <p class="cap">Se a luz apagar, a gente volta.</p>
+  <div class="home"><h2>Palco</h2><div><svg class="i"><use href="#i-monitor-up"/></svg><b>Lives</b><small>2 transmissões abertas</small></div><div><svg class="i"><use href="#i-clapperboard"/></svg><b>Watch party</b><small>1 sessão aberta</small></div></div>
+  <div class="mini" id="mini"><span>Matheus e mais 1</span></div>
+  <div class="top"><button class="leave" data-say="No app: sai da sessão"><svg class="i"><use href="#i-arrow-left"/></svg>Sair</button><strong class="ttl">O Farol da Última Noite</strong></div>
+  <div class="ctl"><div class="seek"></div><div class="row"><button class="pb big" aria-label="Pausar" data-say="No app: pausa para todos"><svg class="i"><use href="#i-pause"/></svg></button><button class="pb opt" aria-label="Volume" data-say="No app: volume"><svg class="i"><use href="#i-volume-2"/></svg></button><time>42:18 / 1:51:06</time><span class="sp"></span><button class="pb opt" aria-label="Legendas" data-say="No app: legendas"><svg class="i"><use href="#i-captions"/></svg></button><button class="pb" id="fila" aria-expanded="false"><svg class="i"><use href="#i-list-video"/></svg>Fila</button><button class="pb" aria-label="Tela cheia" data-say="No app: tela cheia"><svg class="i"><use href="#i-maximize"/></svg></button></div></div>
+  <aside class="queue" aria-label="Fila e pessoas"><div class="qh"><span>Fila</span><span>Pessoas</span><i class="sp"></i><button class="ib" id="qx" aria-label="Fechar painel"><svg class="i"><use href="#i-x"/></svg></button></div><div style="padding:8px 0"><div class="q" style="--c:#31506b"><i></i><span>O Farol da Última Noite<small>Tocando agora</small></span></div><div class="q" style="--c:#6b4a31"><i></i><span>Estrada de Terra<small>Matheus · 1h 38min</small></span></div><div class="q" style="--c:#4a3a66"><i></i><span>Os Vizinhos do Térreo<small>Bia · 24min</small></span></div></div></aside>
+
+  <div class="chat" id="chat">
+   <div class="shell"><section class="card" id="card" aria-label="Chat da sala">
+    <div class="head"><svg class="i"><use href="#i-messages-square"/></svg><h2>Chat da sala</h2><button class="ib" id="x" aria-label="Fechar chat"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="log" id="log" role="log" aria-label="Mensagens da sala" tabindex="0"></div>
+    <div class="foot">
+     <button class="new" id="new" hidden>Novas mensagens<svg class="i"><use href="#i-arrow-down"/></svg></button>
+     <input type="file" id="pick" hidden aria-label="Arquivo para enviar">
+     <div class="err" id="err" role="alert" hidden><span>Arquivo acima de 50 MB</span><button class="ib" id="errx" aria-label="Fechar aviso"><svg class="i"><use href="#i-x"/></svg></button></div>
+     <div class="field"><button class="ib" id="att" aria-label="Enviar arquivo"><svg class="i"><use href="#i-paperclip"/></svg></button><textarea id="txt" rows="1" maxlength="500" placeholder="Manda uma mensagem..." aria-label="Mensagem"></textarea><button class="ib send" id="send" aria-label="Enviar mensagem" disabled><svg class="i"><use href="#i-send"/></svg></button></div>
+     <span class="left" id="left" hidden></span>
+    </div>
+   </section></div>
+   <button class="fab" id="fab" aria-expanded="false" aria-controls="card"><svg class="i"><use href="#i-message-square"/></svg><span class="count" id="count" aria-hidden="true" hidden></span></button>
+   <div class="tip" aria-hidden="true">Abrir chat</div>
+  </div>
+  <div class="sr" id="live" role="status"></div>
+  <div class="toast" id="toast" role="status"></div>
+ </section>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id),ic=n=>`<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const esc=t=>t.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* Mesma cor por nome do app (web/src/lib/profile.ts) */
+const COLORS=['#e74c3c','#e67e22','#f1c40f','#2ecc71','#1abc9c','#3498db','#9b59b6','#e84393','#fd79a8','#6c5ce7','#00cec9','#ff7675','#a29bfe','#ffeaa7','#55efc4'],ME='Você';
+const color=n=>{if(n===ME)return'#4edea3';let h=0;for(const c of n)h=c.charCodeAt(0)+((h<<5)-h);return COLORS[Math.abs(h)%COLORS.length]};
+const ini=n=>n.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase();
+const av=n=>`<span class="av" style="color:${color(n)};background:${color(n)}33">${ini(n)}</span>`;
+const PIC='<svg viewBox="0 0 200 112" role="img" aria-label="Foto de uma mesa com pipoca"><rect width="200" height="112" fill="#3b2418"/><rect y="70" width="200" height="42" fill="#6b4226"/><path d="M72 48h56l-8 46H80z" fill="#e2e2e9"/><path d="M82 48h9l2 46h-8zm18 0h9l-2 46h-7zm18 0h10l-8 46h-5z" fill="#dc2626"/><g fill="#ffddb8"><circle cx="80" cy="44" r="8"/><circle cx="93" cy="38" r="9"/><circle cx="107" cy="39" r="9"/><circle cx="120" cy="44" r="8"/></g></svg>';
+const ago=min=>new Date(Date.now()-min*6e4).toTimeString().slice(0,5),now=()=>ago(0);
+const BASE=()=>[
+ {sys:'Matheus entrou na sala'},
+ {n:'Matheus',h:ago(34),t:'Bora ver o filme? Já tô abrindo aqui.'},
+ {n:'Matheus',h:ago(34),t:'Quem vai fazer a pipoca?'},
+ {n:'Maria Fernanda de Albuquerque Santos',h:ago(32),t:'Eu faço! Só me esperem voltar da cozinha, porque da última vez vocês começaram sem mim e eu perdi os primeiros vinte minutos.'},
+ {n:'Maria Fernanda de Albuquerque Santos',h:ago(27),t:'Pronto',pic:1},
+ {n:ME,h:ago(26),t:'Agora sim'},
+ {n:'Thiago',h:ago(24),t:'Achei uma legenda melhor, se a de vocês estiver atrasada',file:{name:'o-farol-da-ultima-noite.1080p.pt-BR.sincronizada.srt',size:86221}},
+ {sys:'Bia entrou na sala'},
+ {n:'Bia',h:ago(5),t:'Cheguei. Alguém resume em uma frase?'},
+ {n:'Lucas',h:ago(4),t:'O faroleiro sabe de tudo e não conta pra ninguém'},
+ {n:'Bia',h:ago(3),t:'kkkkkk perfeito'}];
+const LINES=[['Matheus','Essa cena foi filmada de verdade no farol'],['Bia','Eu não confio nesse cara'],['Thiago','Volta uns 10 segundos?'],['Lucas','Olha a janela atrás dela'],['Carol','Cheguei, comecem de novo']];
+let web=false,msgs=BASE(),unread=0,open=false,scene='video',fails=false,cool=false,pinned=false,line=0,idleT,pingT,sayT;
+const st=$('stage').classList,video=()=>scene==='video';
+
+const say=t=>{$('toast').textContent=t;$('toast').classList.add('on');clearTimeout(sayT);sayT=setTimeout(()=>$('toast').classList.remove('on'),1800)};
+
+/* Mensagens */
+const atEnd=()=>{const l=$('log');return l.scrollHeight-l.scrollTop-l.clientHeight<=80};
+const toEnd=()=>{$('log').scrollTop=$('log').scrollHeight;$('new').hidden=true};
+function draw(stick=true){
+ $('log').innerHTML=msgs.length?msgs.map((m,i)=>{
+  if(m.sys)return`<p class="sys">${m.sys}</p>`;
+  const p=msgs[i-1],c=p&&p.n===m.n,cls=(m.pending?' pending':'')+(m.failed?' failed':'');
+  const body=(m.t?`<p>${esc(m.t)}</p>`:'')+(m.img?`<button class="pic" data-say="No app: abre a foto ampliada"><img src="${m.img}" alt="Imagem enviada" onload="this.closest('.log').scrollTop=1e6"></button>`:'')+(m.pic?`<button class="pic" data-say="No app: abre a foto ampliada">${PIC}</button>`:'')+(m.file?fileCard(m,i):'')+(m.failed?`<div class="retry">${ic('circle-alert')}Não foi enviada.<button data-retry="${i}">Tentar de novo</button></div>`:'');
+  const wait=m.pending?`<span class="sr">Enviando</span>${ic('clock')}`:'';
+  return c?`<div class="m c${cls}"><time>${m.h}</time><div class="bd">${body}</div>${m.pending?`<div class="who">${wait}</div>`:''}</div>`
+   :`<div class="m${cls}">${av(m.n)}<div class="bd"><div class="who"><b style="color:${color(m.n)}">${m.n}</b><time>${m.h}</time>${wait}</div>${body}</div></div>`}).join('')
+  :`<div class="none">${ic('message-circle')}<span>Nenhuma mensagem ainda</span><small>Manda a primeira!</small></div>`;
+ if(stick)toEnd();
+}
+function badge(){const n=unread>99?'99+':unread;$('count').textContent=n;$('count').hidden=!unread;$('fab').setAttribute('aria-label',unread?`Abrir chat, ${n} não lidas`:'Abrir chat')}
+function receive(n,t){
+ beep();
+ const end=open&&atEnd(),top=$('log').scrollTop;msgs.push({n,t,h:now()});draw(end||!open);
+ if(open){if(!end){$('log').scrollTop=top;$('new').hidden=false}return}
+ unread++;badge();
+ st.add('ping');clearTimeout(pingT);pingT=setTimeout(()=>st.remove('ping'),5000);
+}
+/* Mesmo som de mensagem do app (web/src/lib/sounds.ts): 880 Hz, 0,1 s, volume baixo. */
+let audio;function beep(){try{audio??=new AudioContext();audio.resume();const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;o.frequency.value=880;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.1,t+.012);g.gain.linearRampToValueAtTime(0,t+.1);o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.12)}catch{}document.body.dataset.beeps=+(document.body.dataset.beeps||0)+1}
+/* Arquivo: baixar → conectando → progresso → baixado. Vem direto do computador de quem enviou. */
+const size=b=>b<1024?b+' B':b<1024*1024?(b/1024).toFixed(1).replace('.',',')+' KB':(b/1048576).toFixed(1).replace('.',',')+' MB';
+function fileCard(m,i){
+ const f=m.file,who=m.n.split(' ')[0],s=f.s||'';
+ const [cls,icon,sub,btn]=m.n===ME?['','file',`${size(f.size)} · enviado por você`,'']
+ :s==='link'?['','loader-circle',`Conectando a ${who}…`,`<button class="ib" data-stop="${i}" aria-label="Cancelar download">${ic('x')}</button>`]
+ :s==='run'?['','arrow-down-to-line',`${size(f.size*f.p/100)} de ${size(f.size)}`,`<button class="ib" data-stop="${i}" aria-label="Cancelar download">${ic('x')}</button>`]
+ :s==='done'?['done','circle-check',`Baixado · ${size(f.size)}`,web?`<button class="go" data-dl="${i}">Baixar de novo</button>`:'<button class="go" data-say="No app: abre a pasta com o arquivo selecionado">Abrir pasta</button>']
+ :s==='fail'?['bad','circle-alert','O download falhou',`<button class="go" data-dl="${i}">Tentar de novo</button>`]
+ :s==='gone'?['gone','file-x',`Indisponível: ${who} saiu da sala`,'']
+ :['','file',size(f.size),`<button class="go" data-dl="${i}">Baixar</button>`];
+ return`<div class="file ${cls}" data-s="${s}">${ic(icon).replace('class="i"',`class="i${s==='link'?' spin':''}"`)}<span><b>${esc(f.name)}</b><small>${sub}</small></span>${btn}${s==='run'?`<i role="progressbar" aria-label="Baixando" aria-valuenow="${f.p|0}" style="width:${f.p}%"></i>`:''}</div>`}
+const keep=()=>{const top=$('log').scrollTop;draw(false);$('log').scrollTop=top};
+function tell(t){$('live').textContent=t}
+function stopDl(m){clearInterval(m.file.k);m.file.s='';keep()}
+function download(m,failAt){const f=m.file;clearInterval(f.k);f.s='link';f.p=0;keep();tell('Baixando '+f.name);
+ f.k=setTimeout(()=>{f.s='run';keep();f.k=setInterval(()=>{f.p=Math.min(100,f.p+5);
+  if(failAt&&f.p>=failAt){clearInterval(f.k);f.s='fail';tell('O download falhou')}
+  else if(f.p>=100){clearInterval(f.k);f.s='done';tell('Baixado: '+f.name)}keep()},150)},900)}
+/* Um só botão de envio. Imagem aparece no chat; o resto vira arquivo. */
+function sendFile(f){if(f.size>50*1048576){$('err').hidden=false;return}$('err').hidden=true;
+ const m={n:ME,t:$('txt').value.trim(),h:now()};if(f.type.startsWith('image/'))m.img=URL.createObjectURL(f);else m.file={name:f.name,size:f.size};
+ $('txt').value='';field();msgs.push(m);post(m)}
+function post(m){m.pending=true;m.failed=false;const willFail=fails;draw();setTimeout(()=>{const e=atEnd(),top=$('log').scrollTop;m.pending=false;m.failed=willFail;draw(e);if(!e)$('log').scrollTop=top},willFail?1200:700)}
+function submit(){const t=$('txt').value.trim();if(!t||cool)return;const m={n:ME,t,h:now()};msgs.push(m);$('txt').value='';cool=true;field();setTimeout(()=>{cool=false;field()},500);post(m)}
+function field(){const x=$('txt'),l=x.value.length;x.style.height='';x.style.height=Math.max(x.offsetHeight,Math.min(104,x.scrollHeight))+'px';$('send').disabled=!x.value.trim()||cool;$('left').hidden=l<=400;$('left').textContent=`${500-l} caracteres restantes`;$('left').classList.toggle('hot',500-l<=50)}
+
+/* Abrir e fechar. Fecha no X, com Esc ou clicando fora; o rascunho fica guardado. */
+const narrow=()=>$('stage').clientWidth<=600,fits=()=>$('stage').clientWidth>=760;
+function setOpen(v,focus=true){
+ if(v===open)return;open=v;st.toggle('chaton',v);$('fab').inert=v;$('fab').setAttribute('aria-expanded',v);
+ if(v){st.remove('ping');unread=0;badge();if(!fits())queue(false);toEnd();field();$('txt').focus({preventScroll:true})}
+ else{wake();if(focus)$('fab').focus({preventScroll:true})}
+ lab();
+}
+function queue(v){if(v&&!fits()&&open){setOpen(false)}st.toggle('panelon',v);$('fila').classList.toggle('on',v);$('fila').setAttribute('aria-expanded',v);wake();lab()}
+
+
+/* Controles do player: somem após 3 s sem mexer o mouse. */
+function wake(){clearTimeout(idleT);st.add('chrome');st.remove('idle');if(video()&&!pinned)idleT=setTimeout(sleep,3000)}
+function sleep(){if(!video()||pinned)return;if(st.contains('panelon')||$('fab').matches(':hover,:focus-visible'))return wake();st.remove('chrome');st.add('idle')}
+
+/* Lista de estados */
+const dl=(s,failAt)=>inside(()=>{let m=msgs.find(m=>m.file&&m.n!==ME);if(!m){msgs=BASE();m=msgs.find(m=>m.file)}clearInterval(m.file.k);m.file.size=s==='go'?50541363:86221;if(s==='go')download(m,failAt);else{m.file.s=s;draw(false)}document.querySelector('.file').scrollIntoView({block:'center'})});
+const inside=f=>{setOpen(true);f()};
+const LAB=[
+['Cenário',[['Vídeo',()=>go('video'),()=>video()],['Sem vídeo',()=>go('home'),()=>scene==='home'],['Mini player da live',()=>go('mini'),()=>scene==='mini'],['Painel Fila aberto',()=>{if(!video())go('video');queue(!st.contains('panelon'))},()=>st.contains('panelon')],['Fixar controles do player',()=>{pinned=!pinned;wake()},()=>pinned],['Tela de celular',()=>{$('app').classList.toggle('phone');fit()},()=>$('app').classList.contains('phone')]]],
+['Mensagem chegando',[['Uma mensagem',()=>{const l=LINES[line++%LINES.length];receive(...l)}],['Mensagem comprida',()=>receive('Maria Fernanda de Albuquerque Santos','Gente, pausa um pouquinho que o interfone tocou e eu acho que é a pizza, mas pode ser o vizinho reclamando do volume de novo')],['Cinco seguidas',()=>LINES.forEach((l,i)=>setTimeout(()=>receive(...l),i*700))],['Mais de 99 não lidas',()=>{setOpen(false);unread=120;badge()}]]],
+['Dentro do chat',[['Conversa',()=>inside(()=>{msgs=BASE();draw()})],['Sem mensagens',()=>inside(()=>{msgs=[];draw()})],['Mensagem nova com a lista rolada',()=>inside(()=>{if(msgs.length<8)msgs=BASE();draw();$('log').scrollTop=0;receive(...LINES[line++%LINES.length])})],['Envio falha',()=>{fails=!fails;if(fails)inside(()=>{const m={n:ME,t:'Alguém mais travou aqui?',h:now()};msgs.push(m);post(m)})},()=>fails],['Perto do limite de texto',()=>inside(()=>{$('txt').value='Minha teoria: o faroleiro apagou a luz de propósito naquela noite, porque sabia que o barco do irmão estava chegando. Repara que ele olha para o relógio duas vezes antes de subir a escada, e na segunda vez a música para. Depois ele mente para a filha sobre o gerador, só que o gerador aparece funcionando na cena da cozinha. E a carta que ela acha na gaveta tem a data errada, o que quer dizer que alguém trocou a original. Aposto que foi a vizinha do farol';field()})],['Arquivo grande demais',()=>inside(()=>{$('err').hidden=false})]]],
+['Baixar arquivo',[['Ainda não baixado',()=>dl('')],['Baixando',()=>dl('go')],['Baixado',()=>dl('done')],['Falhou no meio',()=>dl('go',60)],['Quem enviou saiu',()=>dl('gone')],['Versão navegador',()=>{web=!web;keep()},()=>web]]],
+['Animação',[['Câmera lenta',()=>{slow=!slow;document.documentElement.style.setProperty('--t',slow?'2100ms':'420ms')},()=>slow],['Sem movimento',()=>document.body.classList.toggle('still'),()=>document.body.classList.contains('still')]]]];
+let slow=false;
+$('lab').innerHTML=LAB.map(([h,b],i)=>`<h2>${h}</h2><div class="g">${b.map(([t],j)=>`<button data-l="${i}.${j}">${t}</button>`).join('')}</div>`).join('');
+function lab(){document.querySelectorAll('[data-l]').forEach(b=>{const [i,j]=b.dataset.l.split('.'),f=LAB[i][1][j][2];if(f)b.setAttribute('aria-pressed',f())})}
+function go(s){scene=s;st.toggle('novideo',!video());$('mini').hidden=s!=='mini';if(!video())queue(false);wake()}
+function fit(){st.toggle('narrow',narrow());if(open&&st.contains('panelon')&&!fits())queue(false)}
+
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.l){const [i,j]=d.l.split('.');LAB[i][1][j][1]();lab()}
+ if(d.say)say(d.say);if(d.retry)post(msgs[d.retry]);
+ if(d.dl)download(msgs[d.dl]);if(d.stop)stopDl(msgs[d.stop]);});
+$('fab').onclick=()=>setOpen(true);$('x').onclick=()=>setOpen(false);
+$('fila').onclick=()=>queue(!st.contains('panelon'));$('qx').onclick=()=>queue(false);
+$('att').onclick=()=>$('pick').click();$('pick').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)sendFile(f)};$('errx').onclick=()=>{$('err').hidden=true};$('new').onclick=toEnd;$('send').onclick=()=>{submit();$('txt').focus()};
+$('txt').oninput=field;$('txt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submit()}};
+$('log').onscroll=()=>{if(atEnd())$('new').hidden=true};
+$('hide').onclick=$('unlab').onclick=()=>{const h=document.body.classList.toggle('nolab');document.querySelector('.lab').hidden=h;$('unlab').hidden=!h};
+// Os botões de teste do mock não contam como "fora".
+document.addEventListener('pointerdown',e=>{if(open&&!e.target.closest('#chat,.lab,#unlab'))setOpen(false,false)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(open)setOpen(false);else if(st.contains('panelon'))queue(false)}else if(e.key==='Tab')wake()});
+$('stage').addEventListener('pointermove',wake);
+new ResizeObserver(fit).observe($('stage'));
+draw();badge();field();go('video');fit();lab();
+}
+</script>
+</body>
+</html>

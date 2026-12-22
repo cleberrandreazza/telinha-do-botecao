@@ -7,9 +7,10 @@ interface PartyAudioMenuProps {
   selectedIndex: number;
   onSelect: (index: number) => void;
   onClose: () => void;
+  emptyText?: string;
 }
 
-export default function PartyAudioMenu({ tracks, selectedIndex, onSelect, onClose }: PartyAudioMenuProps) {
+export default function PartyAudioMenu({ tracks, selectedIndex, onSelect, onClose, emptyText = 'Este vídeo tem um áudio só.' }: PartyAudioMenuProps) {
   return (
     <div className="flex min-h-0 flex-col">
       <div className="flex items-center justify-between gap-3 pb-3">
@@ -19,7 +20,7 @@ export default function PartyAudioMenu({ tracks, selectedIndex, onSelect, onClos
       <div className="flex max-h-[min(18rem,60vh)] flex-col gap-2 overflow-y-auto overscroll-contain">
         {tracks.length === 0 && (
           <p className="px-3 py-4 text-label text-on-surface-variant">
-            Nenhuma faixa de áudio adicional foi identificada nesta fonte.
+            {emptyText}
           </p>
         )}
         {tracks.map((track, index) => {

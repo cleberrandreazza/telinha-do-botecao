@@ -84,6 +84,9 @@ Executar no ambiente local:
 - Dependência: `librqbit 8.1.1` (Rust 2021, TLS via rustls, DHT habilitada).
 - A fonte `infoHash` de 40 caracteres hex é convertida em magnet BTIH. `fileIdx` é aplicado em `AddTorrentOptions.only_files` para evitar baixar arquivos desnecessários.
 - O app mantém a sessão rqbit viva enquanto o gateway serve a fonte. Cada requisição HTTP abre um `FileStream`, faz seek para o intervalo solicitado e aguarda os pedaços necessários; não monta um arquivo completo antes de iniciar.
+- Os trackers públicos vão dentro do magnet (`&tr=`): o librqbit ignora `AddTorrentOptions::trackers` em magnet.
+- `librqbit-dht` é uma cópia com patch em `src-tauri/vendor/librqbit-dht` (ver `PATCH.md`): no Windows, um peer com a porta fechada (WSAECONNRESET, 10054) encerrava o DHT e nenhum torrent abria até reiniciar o app.
+- Sem metadados em 25 s, o motor é refeito e a busca recomeça (mais 40 s). Se ainda falhar, o front tenta de novo sozinho (`web/src/lib/party/openRecovery.ts`) sem segurar a sala.
 - O gateway permanece limitado a `127.0.0.1`. O fluxo torrent não abre uma porta HTTP para a rede local.
 - MIME é inferido pela extensão do arquivo selecionado no metadado torrent. Extensões não reconhecidas usam `application/octet-stream`.
 - A sessão torrent é descartada quando a sessão local é substituída ou encerrada.

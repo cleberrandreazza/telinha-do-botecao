@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { PeerInfo } from '../lib/types';
 import { useRelayTopology } from '../lib/relayStatus';
 import AvatarFace from './AvatarFace';
@@ -6,12 +6,15 @@ import { HoverHint } from './HoverHint';
 import Icon from './ui/Icon';
 import { PlayerButton } from './ui/PlayerButton';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
+import VolumeSlider from './ui/VolumeSlider';
 
 export { PlayerButton } from './ui/PlayerButton';
 
 /**
  * Controles da live em cima da barra única (`PlayerControlsBar`).
  * Zoom, audiência e diagnóstico entram como extras; o desenho da barra não mora aqui.
+ * A largura que vale é a da live, não a da janela: o que não cabe vai para o menu "⋯"
+ * (faixas `live-controls` em index.css).
  */
 
 /** Níveis de zoom: 100% → 125% → 150% → 175% → 200%. */
@@ -59,7 +62,7 @@ interface StreamControlsProps {
   onStopSharing?: () => void;
   /** Badge ● AO VIVO • apelido, no grupo esquerdo. */
   showLiveBadge?: boolean;
-  /** Modo teatro: recolhe a lista e o chat da sala. */
+  /** Modo teatro: recolhe a lista da sala. */
   onToggleTheater?: () => void;
   theater?: boolean;
   /** Leva a grade inteira para o mini player. Um controle só, na barra de baixo. */
@@ -107,8 +110,64 @@ export default function StreamControls({
   const zoomIndex = Math.max(0, ZOOM_LEVELS.findIndex((level) => level === zoom));
   const lastIndex = ZOOM_LEVELS.length - 1;
   const hasVolume = Boolean(onToggleMute && onVolumeChange);
+  const zoomControl = onZoomChange ? (
+    <div className="flex shrink-0 items-center">
+      <PlayerButton
+        icon="remove"
+        label="Diminuir zoom"
+        disabled={zoomIndex === 0}
+        onClick={() => onZoomChange(ZOOM_LEVELS[Math.max(0, zoomIndex - 1)]!)}
+      />
+      <HoverHint hint="Voltar ao 100%">
+        <button
+          type="button"
+          onClick={() => onZoomChange(1)}
+          aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
+          className="inline-flex h-8 min-w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg px-0.5 font-label-mono text-caption font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70"
+        >
+          {zoomPercent(zoom)}
+        </button>
+      </HoverHint>
+      <PlayerButton
+        icon="add"
+        label="Aumentar zoom"
+        disabled={zoomIndex === lastIndex}
+        onClick={() => onZoomChange(ZOOM_LEVELS[Math.min(lastIndex, zoomIndex + 1)]!)}
+      />
+    </div>
+  ) : null;
+  const statsControl = onShowStats ? (
+    <PlayerButton
+      icon="info"
+      label="Estatísticas"
+      ariaLabel={`Estatísticas da transmissão de ${nickname}`}
+      variant={statsActive ? 'active' : 'ghost'}
+      onClick={onShowStats}
+    />
+  ) : null;
+  const pipControl = onPip ? <PlayerButton icon="picture_in_picture_alt" label="Abrir mini player" onClick={onPip} /> : null;
+
+  const [moreOpen, setMoreOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const hasMore = Boolean(zoomControl || statsControl || pipControl || hasVolume);
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    const onDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setMoreOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen]);
 
   return (
+    <div ref={rootRef} className="live-controls w-full min-w-0">
     <PlayerControlsBar
       isLive
       playing={!paused}
@@ -120,6 +179,32 @@ export default function StreamControls({
       top={settingsActive && settingsPanel ? (
         <div className="mb-2 mr-2 max-h-[min(40rem,75vh)] min-h-0 self-end overflow-y-auto">
           {settingsPanel}
+        </div>
+      ) : moreOpen ? (
+        <div role="group" aria-label="Mais controles" className="live-ctl-menu max-w-full flex-col items-end gap-1 self-end rounded-xl border border-white/10 bg-black/80 p-1">
+          {hasVolume && (
+            <div className="live-ctl-menu-volume h-9 items-center px-2">
+              <VolumeSlider
+                label={`Volume de ${nickname}`}
+                tone="overlay"
+                min={0}
+                max={volumeGainMax}
+                step={volumeGainMax > 1 ? 0.05 : 0.02}
+                value={muted ? 0 : volume}
+                gain={muted ? 0 : volume}
+                gainMax={volumeGainMax}
+                inputClassName="w-28"
+                onChange={onVolumeChange!}
+              />
+            </div>
+          )}
+          <div className="flex items-center">
+            {zoomControl}
+            <div className="live-ctl-menu-volume">
+              {statsControl}
+              {pipControl}
+            </div>
+          </div>
         </div>
       ) : undefined}
       volume={hasVolume ? {
@@ -143,14 +228,14 @@ export default function StreamControls({
             />
           )}
           {showLiveBadge && (
-            <div className="hidden h-8 max-w-[9rem] shrink-0 items-center gap-2 rounded-lg border border-white/10 bg-black/35 px-2 xl:flex">
+            <div className="live-ctl-full h-8 max-w-[9rem] shrink-0 items-center gap-2 rounded-lg border border-white/10 bg-black/35 px-2">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500 motion-safe:animate-pulse" aria-hidden />
               <span className="shrink-0 text-micro font-semibold uppercase text-white/90">Ao vivo</span>
               <span className="truncate text-caption text-white">{nickname}</span>
             </div>
           )}
           {topology.mode === 'ai-relay' && (
-            <HoverHint hint={topology.text} className="hidden shrink-0 md:flex" placement="top">
+            <HoverHint hint={topology.text} className="live-ctl-full shrink-0" placement="top">
               <div className="flex shrink-0 items-center whitespace-nowrap rounded-lg border border-violet-300/25 bg-violet-500/15 px-2 py-0.5">
                 <span className="whitespace-nowrap text-micro font-semibold uppercase tracking-wider text-violet-100">
                   Via Nó Relay IA
@@ -159,43 +244,10 @@ export default function StreamControls({
             </HoverHint>
           )}
           {audienceViewers && audienceViewers.length > 0 ? (
-            <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="shrink-0" />
+            <StreamAudienceStrip viewers={audienceViewers} sharerName={nickname} className="live-ctl-audience shrink-0" />
           ) : null}
-          {onZoomChange && (
-            <div className="flex shrink-0 items-center">
-              <PlayerButton
-                icon="remove"
-                label="Diminuir zoom"
-                disabled={zoomIndex === 0}
-                onClick={() => onZoomChange(ZOOM_LEVELS[Math.max(0, zoomIndex - 1)]!)}
-              />
-              <HoverHint hint="Voltar ao 100%">
-                <button
-                  type="button"
-                  onClick={() => onZoomChange(1)}
-                  aria-label={`Zoom ${zoomPercent(zoom)}. Voltar ao 100%`}
-                  className="inline-flex h-8 min-w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg px-0.5 font-label-mono text-caption font-semibold leading-none text-white/90 hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70"
-                >
-                  {zoomPercent(zoom)}
-                </button>
-              </HoverHint>
-              <PlayerButton
-                icon="add"
-                label="Aumentar zoom"
-                disabled={zoomIndex === lastIndex}
-                onClick={() => onZoomChange(ZOOM_LEVELS[Math.min(lastIndex, zoomIndex + 1)]!)}
-              />
-            </div>
-          )}
-          {onShowStats && (
-            <PlayerButton
-              icon="info"
-              label="Estatísticas"
-              ariaLabel={`Estatísticas da transmissão de ${nickname}`}
-              variant={statsActive ? 'active' : 'ghost'}
-              onClick={onShowStats}
-            />
-          )}
+          {zoomControl && <div className="live-ctl-mid">{zoomControl}</div>}
+          {statsControl && <div className="live-ctl-wide">{statsControl}</div>}
           {onShowSettings && (
             <div className="relative">
               <PlayerButton
@@ -210,8 +262,11 @@ export default function StreamControls({
               )}
             </div>
           )}
-          {onPip && (
-            <PlayerButton icon="picture_in_picture_alt" label="Abrir mini player" onClick={onPip} />
+          {pipControl && <div className="live-ctl-wide">{pipControl}</div>}
+          {hasMore && (
+            <div className="live-ctl-more">
+              <PlayerButton icon="more_horiz" label="Mais controles" expanded={moreOpen} variant={moreOpen ? 'active' : 'ghost'} onClick={() => setMoreOpen((open) => !open)} />
+            </div>
           )}
           {onToggleTheater && (
             <PlayerButton
@@ -227,6 +282,7 @@ export default function StreamControls({
         </>
       )}
     />
+    </div>
   );
 }
 
@@ -271,7 +327,7 @@ function StreamAudienceStrip({
       >
         <Icon name="visibility" size={16} />
         <span className="font-label-mono tabular-nums">{count}</span>
-        <span className="hidden text-white/65 sm:inline">assistindo</span>
+        <span className="live-ctl-word text-white/65">assistindo</span>
       </button>
     </HoverHint>
   );

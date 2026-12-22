@@ -23,6 +23,22 @@ export interface PartyLocalStarted {
    * HTTP sources, it is inferred from the URL (``video/webm`` or
    * ``video/mp4``). */
   mimeType: string;
+  /** Fases da abertura no motor local (ms desde o pedido). */
+  timings?: {
+    engineMs?: number | null;
+    metadataMs?: number | null;
+    metadataFromCache?: boolean | null;
+    filesReadyMs?: number | null;
+    downloadStartedMs?: number | null;
+    readyMs: number;
+    engineWarm?: boolean | null;
+    sharedEngine?: boolean | null;
+  };
+}
+
+/** Liga o motor BitTorrent (e o DHT) antes de a pessoa escolher a fonte. Só no desktop. */
+export function partyTorrentWarmup(): Promise<void> {
+  return invoke<void>('party_torrent_warmup');
 }
 
 /** Abre http://127.0.0.1 com Range. No site não existe esse servidor. */

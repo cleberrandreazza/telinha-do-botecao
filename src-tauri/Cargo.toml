@@ -70,6 +70,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_NetworkManagement_IpHelper",
@@ -87,3 +88,5 @@ windows = { version = "0.62.2", features = [
 
 [patch.crates-io]
 windows-capture = { path = "vendor/windows-capture" }
+# Um peer com a porta fechada (erro 10054 no Windows) encerrava o DHT até reiniciar o app.
+librqbit-dht = { path = "vendor/librqbit-dht" }

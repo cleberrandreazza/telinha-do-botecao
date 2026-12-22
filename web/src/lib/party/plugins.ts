@@ -24,6 +24,10 @@ export interface PluginSubtitle {
   url: string;
   lang: string;
   label?: string;
+  /** Nome do addon que mandou a legenda. */
+  origin?: string;
+  /** Achada pelo hash do arquivo. */
+  matched?: true;
 }
 
 export interface PluginSource {

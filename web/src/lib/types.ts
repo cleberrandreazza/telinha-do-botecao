@@ -112,6 +112,10 @@ export interface ChatMessage {
   downloadProgress?: number;
   downloadActive?: boolean;
   downloadError?: string;
+  /** O arquivo já foi salvo nesta máquina. */
+  downloadDone?: boolean;
+  /** Onde o app desktop salvou. O navegador não diz. */
+  downloadPath?: string;
   /** Canal de voz desta conversa. Ausente em aviso de entrada/saída e em cliente antigo. */
   channelId?: string | null;
 }
@@ -161,6 +165,8 @@ export type ClientMessage =
   | { type: 'party-queue-remove'; partyId: string; itemId: string }
   | { type: 'party-queue-move'; partyId: string; itemId: string; toIndex: number }
   | { type: 'party-queue-clear'; partyId: string }
+  /** Desfaz a última retirada desta pessoa (um item ou a fila toda). */
+  | { type: 'party-queue-undo'; partyId: string }
   | { type: 'party-queue-next'; partyId: string; expectedSeq: number; position: number }
   | { type: 'party-queue-play'; partyId: string; itemId: string; expectedSeq: number }
   | { type: 'party-queue-ended'; partyId: string; expectedSeq: number; position: number }
@@ -229,5 +235,7 @@ export interface StreamPreviewSnapshot {
  */
 export interface PetPartyNavigation {
   sequence: number;
-  destination: 'party';
+  /** `party` abre uma sessão nova; `event` entra no evento `partyId`, como na barra lateral. */
+  destination: 'party' | 'event';
+  partyId?: string;
 }

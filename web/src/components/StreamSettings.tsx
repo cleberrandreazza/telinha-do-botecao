@@ -91,7 +91,12 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
     if (capped.frameRate !== frameRate) setFrameRate(capped.frameRate);
   }, [desktop, qualityLimited, resolution, frameRate]);
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+    <m.div
+      initial={externalTransition || skipEntrance ? false : { opacity: 0 }}
+      animate={{ opacity: closing ? 0 : 1 }}
+      transition={{ duration: 0.18, ease: 'easeOut' }}
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+    >
       <m.div
         initial={skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 }}
         animate={closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
@@ -215,6 +220,6 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
           </button>
         </div>
       </m.div>
-    </div>
+    </m.div>
   );
 }

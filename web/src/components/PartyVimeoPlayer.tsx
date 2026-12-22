@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { expectedPosition, SEEK_THRESHOLD_S } from '../lib/party/partyClock';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { expectedPosition, formatClock, SEEK_THRESHOLD_S } from '../lib/party/partyClock';
+import { loadVimeoStoryboard, vimeoFrameAt, type VimeoThumbPreview } from '../lib/party/vimeoStoryboard';
+import type { StoryboardCrop } from '../lib/party/youtubeStoryboard';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
 import type { PartyState } from '../lib/party/partyTypes';
@@ -7,18 +9,27 @@ import { mergeVimeoQualities, vimeoEmbedUrl, vimeoPlayingQuality, vimeoQualityIs
 import { outputMasterGain } from '../lib/streamVolumeGraph';
 import { VOICE_SETTINGS_EVENT } from '../lib/voiceSettings';
 import { usePartyToggleGate } from '../lib/party/partySteer';
+import { EMBED_QUIET_MS, embedEntryStep, startPartyEntry } from '../lib/party/partyEntry';
+import { partyLog } from '../lib/party/partyLog';
+import { PartyEnteringLabel } from './PartyEnteringLabel';
 import { partyReadyWaitLabel } from '../lib/party/partyReady';
-import Button from './ui/Button';
+import { useEmbedFit } from '../hooks/useEmbedFit';
+import VimeoSeekFrame from './VimeoSeekFrame';
+import PartyAudioMenu from './PartyAudioMenu';
+import PartySubtitleMenu from './PartySubtitleMenu';
+import { PartyBarExtras, PartyEmbedCover, PartyPlayerSheet, PartyPlayerSpinner, usePartyPlayerKeys, type PartyMenu } from './PartyPlayerMenus';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { SessionPlayerHeader } from './PartySessionExit';
+import { PartyQueueButton, partyPlayerClass, usePartySessionUi } from './PartySessionUi';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
 import PartyPlayToggle from './PartyPlayToggle';
 import PartyPlaybackEnded, { usePlaybackFinished } from './PartyPlaybackEnded';
+import { usePlayerChrome } from '../hooks/usePlayerChrome';
 
-interface VimeoPlayerApi {
+export interface VimeoPlayerApi {
   play(): Promise<void>;
   pause(): Promise<void>;
   setCurrentTime(seconds: number): Promise<number>;
@@ -33,9 +44,24 @@ interface VimeoPlayerApi {
   getQualities?(): Promise<VimeoQualityLevel[]>;
   getQuality?(): Promise<string>;
   setQuality?(quality: string): Promise<unknown>;
+  getTextTracks?(): Promise<VimeoTrack[]>;
+  enableTextTrack?(language: string, kind?: string): Promise<unknown>;
+  disableTextTrack?(): Promise<void>;
+  getAudioTracks?(): Promise<VimeoTrack[]>;
+  selectAudioTrack?(language: string, kind?: string): Promise<unknown>;
+  getVideoWidth?(): Promise<number>;
+  getVideoHeight?(): Promise<number>;
   on(event: string, callback: (data: VimeoEventData) => void): void;
   destroy(): Promise<void>;
   ready(): Promise<void>;
+}
+
+interface VimeoTrack {
+  label: string;
+  language: string;
+  kind: string;
+  mode?: string;
+  enabled?: boolean;
 }
 
 interface VimeoEventData {
@@ -60,11 +86,14 @@ let apiPromise: Promise<VimeoNamespace> | null = null;
 
 const VOLUME_KEY = 'botecao-party-volume';
 const QUALITY_KEY = 'botecao-party-vimeo-quality';
-const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const CAPTION_KEY = 'botecao-party-vimeo-caption';
 
 function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
   try {
-    const raw = Number(localStorage.getItem(key));
+    const stored = localStorage.getItem(key);
+    // Nada salvo não é zero: quem abre pela primeira vez ficava sem som.
+    if (stored === null) return fallback;
+    const raw = Number(stored);
     return Number.isFinite(raw) && raw >= min && raw <= max ? raw : fallback;
   } catch {
     return fallback;
@@ -116,6 +145,17 @@ function loadVimeoApi(): Promise<VimeoNamespace> {
   return apiPromise;
 }
 
+/**
+ * Pula sem prender a sincronia: antes do primeiro play o Vimeo pode nunca responder ao pulo,
+ * e quem entrava no meio do vídeo ficava parado em 0:00.
+ */
+function seekVimeo(player: VimeoPlayerApi, seconds: number): Promise<unknown> {
+  return Promise.race([
+    player.setCurrentTime(seconds).catch(() => undefined),
+    new Promise((resolve) => window.setTimeout(resolve, 2_000)),
+  ]);
+}
+
 function vimeoError(data: VimeoEventData): string {
   if (data.name === 'PasswordError') return 'Este vídeo pede senha.';
   if (data.name === 'PrivacyError') return 'Quem publicou este vídeo não permite tocar aqui.';
@@ -135,6 +175,13 @@ function bufferedEndOf(ranges: unknown): number {
     if (Number.isFinite(value)) end = Math.max(end, value);
   }
   return end;
+}
+
+async function openSeekFrame(iframe: HTMLIFrameElement): Promise<VimeoPlayerApi> {
+  const api = await loadVimeoApi();
+  const player = new api.Player(iframe);
+  await player.ready();
+  return player;
 }
 
 function qualityId(value: unknown): string {
@@ -158,12 +205,13 @@ interface PartyVimeoPlayerProps {
   onReadyChange?: (partyId: string, ready: boolean | null) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
-  onEnd: () => void;
   canEnd?: boolean;
   canSteer?: boolean;
   /** Quem pode tirar a sessão da pausa. Quem só assiste pausa, mas não inicia. */
   canStart?: boolean;
   topActions?: ReactNode;
+  /** Room escondida pelo PET: sem atalhos de teclado próprios. */
+  hidden?: boolean;
   /** Passa para o próximo da fila. Só existe quando há item e a pessoa pode conduzir a fila. */
   onNext?: () => void;
 }
@@ -177,11 +225,11 @@ export default function PartyVimeoPlayer({
   onReadyChange,
   onQueueEnded,
   onLeave,
-  onEnd,
   canEnd = false,
   canSteer = true,
   canStart = true,
   topActions,
+  hidden = false,
   onNext,
 }: PartyVimeoPlayerProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -198,20 +246,36 @@ export default function PartyVimeoPlayer({
   const canStartRef = useRef(canStart);
   const [ready, setReady] = useState(false);
   const [duration, setDuration] = useState(0);
+  // Miniatura ao passar o mouse na linha do tempo, como no player do YouTube.
+  const [thumbs, setThumbs] = useState<VimeoThumbPreview | null>(null);
+  const [thumbsBroken, setThumbsBroken] = useState(false);
+  /** O servidor não conseguiu a sprite: a miniatura sai de um segundo player. */
+  const [noSprite, setNoSprite] = useState(false);
+  const [frameOpened, setFrameOpened] = useState(false);
+  const [seekHover, setSeekHover] = useState<{ time: number; left: number; crop: StoryboardCrop | null } | null>(null);
   const [current, setCurrent] = useState(0);
   const [scrubbing, setScrubbing] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
-  const [speedOpen, setSpeedOpen] = useState(false);
+  const [menu, setMenu] = useState<PartyMenu | null>(null);
   const [showingVideo, setShowingVideo] = useState(false);
+  /** Entrada na sala: o vídeo toca coberto e sem som até alinhar com o relógio dela. */
+  const [entered, setEntered] = useState(false);
+  const enteredRef = useRef(false);
+  const entryRef = useRef(startPartyEntry(0));
+  /** Até quando play, pausa e salto vindos do iframe são efeito da sincronia, não de alguém. */
+  const quietUntilRef = useRef(0);
   const [buffering, setBuffering] = useState(false);
   const [loaded, setLoaded] = useState(0);
-  const [chromeHover, setChromeHover] = useState(false);
   const [quality, setQuality] = useState(() => readStoredText(QUALITY_KEY) || 'auto');
   const [qualities, setQualities] = useState<VimeoQualityLevel[]>([]);
   const [playbackQuality, setPlaybackQuality] = useState('');
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [captions, setCaptions] = useState<VimeoTrack[]>([]);
+  const [caption, setCaption] = useState(-1);
+  const [audios, setAudios] = useState<VimeoTrack[]>([]);
+  const [aspect, setAspect] = useState(16 / 9);
+  const { mode: fitMode, cycle: cycleFit, apply: applyFit } = useEmbedFit(mountRef, aspect, caption >= 0);
   const qualityRef = useRef(quality);
   const appliedQualityRef = useRef<string | null>(null);
   const [volume, setVolume] = useState(() => readStoredNumber(VOLUME_KEY, 1, 0, 1));
@@ -222,7 +286,7 @@ export default function PartyVimeoPlayer({
   const playbackEnd = usePlaybackFinished(party);
   volumeRef.current = volume;
   mutedRef.current = muted;
-  forceMutedRef.current = forceMuted;
+  forceMutedRef.current = forceMuted || !entered;
   canStartRef.current = canStart;
 
   const applyAudio = useCallback((player: VimeoPlayerApi) => {
@@ -230,6 +294,26 @@ export default function PartyVimeoPlayer({
     void player.setVolume(level.fraction).catch(() => undefined);
     void player.setMuted(level.mute).catch(() => undefined);
   }, []);
+
+  /** Legendas, áudios e proporção do vídeo. Cada um pode faltar: o player segue sem ele. */
+  const pullTracks = async (player: VimeoPlayerApi) => {
+    const [texts, sounds, width, height] = await Promise.all([
+      player.getTextTracks?.().catch(() => []) ?? [],
+      player.getAudioTracks?.().catch(() => []) ?? [],
+      player.getVideoWidth?.().catch(() => 0) ?? 0,
+      player.getVideoHeight?.().catch(() => 0) ?? 0,
+    ]);
+    if (playerRef.current !== player) return;
+    if (width > 0 && height > 0) setAspect(width / height);
+    if (Array.isArray(sounds)) setAudios(sounds);
+    const list = (Array.isArray(texts) ? texts : []).filter((track) => track.kind === 'subtitles' || track.kind === 'captions');
+    setCaptions(list);
+    const wanted = readStoredText(CAPTION_KEY);
+    const index = wanted ? list.findIndex((track) => track.language === wanted) : -1;
+    const track = list[index];
+    if (track) await player.enableTextTrack?.(track.language, track.kind).catch(() => undefined);
+    setCaption(track ? index : list.findIndex((item) => item.mode === 'showing'));
+  };
 
   const pullQualities = useCallback(async (player: VimeoPlayerApi) => {
     if (!player.getQualities) return;
@@ -269,6 +353,15 @@ export default function PartyVimeoPlayer({
   const serverNowRef = useRef(serverNow);
   serverNowRef.current = serverNow;
 
+  /** Salto da sincronia: o que o iframe emitir em seguida não vira comando da sala. */
+  const syncSeek = useCallback(async (player: VimeoPlayerApi, to: number) => {
+    quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
+    await seekVimeo(player, to);
+    quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
+    lastObservedRef.current = to;
+  }, []);
+  const isQuiet = () => !enteredRef.current || Date.now() < quietUntilRef.current;
+
   const align = useCallback(async (player: VimeoPlayerApi) => {
     const length = await player.getDuration();
     const currentTime = await player.getCurrentTime();
@@ -284,9 +377,22 @@ export default function PartyVimeoPlayer({
       return;
     }
     const targetRate = room.playbackRate ?? 1;
-    if (Math.abs(currentTime - expected) > SEEK_THRESHOLD_S && !seekLockRef.current.holdRoomSync(expected)) {
-      await player.setCurrentTime(expected).catch(() => undefined);
-      lastObservedRef.current = expected;
+    // Quem entra no meio: o primeiro play vem antes do pulo, senão o Vimeo não carrega.
+    if (room.playing && paused && !hasPlayedOnceRef.current) {
+      try {
+        await player.play();
+        hasPlayedOnceRef.current = true;
+        setNeedsGesture(false);
+      } catch {
+        setNeedsGesture(true);
+        return;
+      }
+      // O salto para o ponto da sala é do laço da entrada, que mede o atraso.
+      return;
+    }
+    const entering = !enteredRef.current;
+    if (!entering && Math.abs(currentTime - expected) > SEEK_THRESHOLD_S && !seekLockRef.current.holdRoomSync(expected)) {
+      await syncSeek(player, expected);
     }
     try {
       const rate = await player.getPlaybackRate();
@@ -295,7 +401,7 @@ export default function PartyVimeoPlayer({
       // O Vimeo recusa velocidades fora de 0,5x–2x.
     }
     if (playerRef.current !== player) return;
-    if (room.playing && paused) {
+    if (room.playing && paused && !entryRef.current.holding) {
       try {
         await player.play();
         setNeedsGesture(false);
@@ -305,7 +411,7 @@ export default function PartyVimeoPlayer({
     } else if (!room.playing && !paused) {
       await player.pause().catch(() => undefined);
     }
-  }, [playbackEnd.localRef, playbackEnd.replayingRef, serverNow]);
+  }, [playbackEnd.localRef, playbackEnd.replayingRef, serverNow, syncSeek]);
 
   useEffect(() => {
     let cancelled = false;
@@ -322,9 +428,9 @@ export default function PartyVimeoPlayer({
         iframe.referrerPolicy = 'strict-origin-when-cross-origin';
         iframe.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media';
         iframe.title = 'Vimeo';
-        iframe.className = 'party-vimeo-iframe';
         iframe.src = vimeoEmbedUrl(videoId, hash);
         mountRef.current.replaceChildren(iframe);
+        applyFit();
         player = new api.Player(iframe);
         playerRef.current = player;
         player.on('play', (data) => {
@@ -337,6 +443,10 @@ export default function PartyVimeoPlayer({
           const roomExpected = expectedPosition(partyRef.current, serverNowRef.current(), 0);
           if (seekLockRef.current.observe(position, roomExpected, true)) setCurrent(position);
           if (seekLockRef.current.holdRoomSync(roomExpected)) return;
+          if (isQuiet()) {
+            if (!partyRef.current.playing && !playbackEnd.replayingRef.current) void playerRef.current?.pause().catch(() => undefined);
+            return;
+          }
           if (!partyRef.current.playing) {
             if (!canStartRef.current) {
               void playerRef.current?.pause().catch(() => undefined);
@@ -350,6 +460,10 @@ export default function PartyVimeoPlayer({
           if (cancelled) return;
           const position = typeof data.seconds === 'number' ? data.seconds : 0;
           if (seekLockRef.current.holdRoomSync(expectedPosition(partyRef.current, serverNowRef.current(), 0))) return;
+          if (partyRef.current.playing && isQuiet()) {
+            if (!entryRef.current.holding) void playerRef.current?.play().catch(() => undefined);
+            return;
+          }
           setShowingVideo(false);
           if (partyRef.current.playing && hasPlayedOnceRef.current) onControl(false, position);
         });
@@ -388,7 +502,9 @@ export default function PartyVimeoPlayer({
         await player.ready();
         if (cancelled || playerRef.current !== player) return;
         setReady(true);
+        entryRef.current = startPartyEntry(Date.now());
         applyAudio(player);
+        void pullTracks(player);
         void pullQualitiesRef.current(player);
         await align(player);
       })
@@ -403,6 +519,11 @@ export default function PartyVimeoPlayer({
     // A troca do vídeo remonta o componente no palco.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Comando da sala durante a entrada muda o alvo: as tentativas recomeçam (o prazo não).
+  useEffect(() => {
+    entryRef.current = { ...entryRef.current, seeks: Math.min(entryRef.current.seeks, 1) };
+  }, [party.seq]);
 
   useEffect(() => {
     noteRoomAnchor(party.position);
@@ -452,7 +573,41 @@ export default function PartyVimeoPlayer({
             }
             return;
           }
+          if (!enteredRef.current) {
+            // Esperando o toque da pessoa: o prazo da entrada só conta depois dele.
+            if (needsGesture) {
+              entryRef.current = startPartyEntry(Date.now());
+              return;
+            }
+            const { state, step } = embedEntryStep(entryRef.current, {
+              now: Date.now(),
+              roomPlaying: room.playing,
+              // "Tocando" sem o tempo andar é carregamento: medir aí erra a folga do salto.
+              advancing: !paused && (!room.playing || (previous !== null && nextCurrent - previous > 0.1)),
+              expected: expectedPosition(room, serverNow(), nextDuration),
+              currentTime: nextCurrent,
+            });
+            entryRef.current = state;
+            if (step.action === 'enter') {
+              enteredRef.current = true;
+              quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
+              partyLog('entrada na sala', { alinhado: step.aligned, saltos: state.seeks, ms: Date.now() - state.startedAt });
+              setEntered(true);
+              return;
+            }
+            if (step.action === 'seek') await syncSeek(player, step.to);
+            else if (step.action === 'hold' || (!room.playing && !paused)) await player.pause().catch(() => undefined);
+            else if (room.playing && paused && !state.holding) {
+              try {
+                await player.play();
+              } catch {
+                setNeedsGesture(true);
+              }
+            }
+            return;
+          }
           if (room.playing && !paused) {
+            if (isQuiet()) return;
             const expected = expectedPosition(room, serverNow(), nextDuration);
             const drift = Math.abs(nextCurrent - expected);
             if (previous !== null && Math.abs(nextCurrent - previous) >= 1.5 && drift > SEEK_THRESHOLD_S) {
@@ -460,8 +615,7 @@ export default function PartyVimeoPlayer({
               return;
             }
             if (drift > SEEK_THRESHOLD_S) {
-              await player.setCurrentTime(expected).catch(() => undefined);
-              lastObservedRef.current = expected;
+              await syncSeek(player, expected);
             }
           } else if (room.playing && paused) {
             try {
@@ -476,9 +630,9 @@ export default function PartyVimeoPlayer({
           syncingRef.current = false;
         }
       })();
-    }, 500);
+    }, entered ? 500 : 250);
     return () => window.clearInterval(timer);
-  }, [onControl, ready, serverNow]);
+  }, [entered, needsGesture, onControl, ready, serverNow, syncSeek]);
 
   useEffect(() => {
     const onVoiceSettings = () => setOutputGain(outputMasterGain());
@@ -489,10 +643,10 @@ export default function PartyVimeoPlayer({
   useEffect(() => {
     const player = playerRef.current;
     if (!player || !ready) return;
-    const level = audioLevel(volume, outputGain, muted || forceMuted);
+    const level = audioLevel(volume, outputGain, muted || forceMuted || !entered);
     void player.setVolume(level.fraction).catch(() => undefined);
     void player.setMuted(level.mute).catch(() => undefined);
-  }, [forceMuted, muted, outputGain, ready, volume]);
+  }, [entered, forceMuted, muted, outputGain, ready, volume]);
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current);
@@ -524,11 +678,40 @@ export default function PartyVimeoPlayer({
     const next = !partyRef.current.playing;
     if (next ? (!canStartRef.current || waitingForPeers) : !canSteer) return;
     if (!gate.take()) return;
+    quietUntilRef.current = 0;
     void player.getCurrentTime().then((position) => {
       if (next) void player.play().catch(() => setNeedsGesture(true));
       else void player.pause().catch(() => undefined);
       onControl(next, position || 0);
     }).catch(() => undefined);
+  };
+
+  usePartyPlayerKeys({ hidden, onToggle: togglePlay, menu, setMenu });
+
+  const chooseCaption = (index: number) => {
+    const player = playerRef.current;
+    const track = captions[index];
+    const change = track ? player?.enableTextTrack?.(track.language, track.kind) : player?.disableTextTrack?.();
+    void change?.then(() => {
+      setCaption(track ? index : -1);
+      writeStored(CAPTION_KEY, track?.language ?? '');
+    }).catch(() => undefined);
+  };
+  const chooseAudio = (index: number) => {
+    const track = audios[index];
+    if (!track) return;
+    void playerRef.current?.selectAudioTrack?.(track.language, track.kind).then(() => {
+      setAudios((list) => list.map((item, position) => ({ ...item, enabled: position === index })));
+    }).catch(() => undefined);
+  };
+  const chooseQuality = (id: string) => {
+    setQuality(id);
+    qualityRef.current = id;
+    appliedQualityRef.current = id;
+    writeStored(QUALITY_KEY, id);
+    void playerRef.current?.setQuality?.(id).catch(() => {
+      appliedQualityRef.current = null;
+    });
   };
 
   const commitSeek = (value: number) => {
@@ -543,10 +726,56 @@ export default function PartyVimeoPlayer({
   };
 
   const shown = displayedPlaybackTime(current, null, isSeeking ? pendingSeekTime : null);
+  const thumbVideoId = party.source.kind === 'vimeo' ? party.source.videoId : '';
+  const thumbHash = party.source.kind === 'vimeo' ? party.source.hash ?? '' : '';
+  useEffect(() => {
+    setThumbs(null);
+    setThumbsBroken(false);
+    setNoSprite(false);
+    setFrameOpened(false);
+    if (!thumbVideoId) return;
+    let cancelled = false;
+    void loadVimeoStoryboard(thumbVideoId, thumbHash).then((preview) => {
+      if (cancelled) return;
+      if (!preview) {
+        setNoSprite(true);
+        return;
+      }
+      setThumbs(preview);
+      // A URL da sprite é assinada: se a imagem não abrir, vale o segundo player.
+      const image = new Image();
+      image.onerror = () => { if (!cancelled) setThumbsBroken(true); };
+      image.src = preview.url;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [thumbVideoId, thumbHash]);
+  const onSeekHover = (event: MouseEvent<HTMLDivElement>) => {
+    if (duration <= 0) {
+      setSeekHover(null);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    const time = ratio * duration;
+    const crop = thumbs && !thumbsBroken ? vimeoFrameAt(thumbs, time, duration) : null;
+    const viaFrame = noSprite || thumbsBroken;
+    if (viaFrame) setFrameOpened(true);
+    const half = (crop?.width ?? (viaFrame ? 168 : 56)) / 2;
+    const left = Math.min(rect.width - half, Math.max(half, event.clientX - rect.left));
+    setSeekHover({ time, left, crop });
+  };
   const playbackRate = party.playbackRate ?? 1;
+  /** Este vídeo ainda não chegou no ponto da sala. */
+  const entering = !entered && !error && !needsGesture;
   const cover = !showingVideo;
-  const loading = !error && !needsGesture && !playbackEnd.showing && (!ready || buffering || (party.playing && !showingVideo));
-  const showChrome = chromeHover || settingsOpen || speedOpen || scrubbing || isSeeking;
+  const loading = !error && !needsGesture && !playbackEnd.showing && (!ready || buffering || entering || (party.playing && !showingVideo));
+  // Mesma regra dos outros players e das lives (usePlayerChrome): some com o mouse parado.
+  const ui = usePartySessionUi();
+  const chrome = usePlayerChrome(Boolean(menu) || scrubbing || isSeeking || Boolean(ui?.pinned));
+  const showChrome = chrome.visible;
   const qualityLevels = vimeoQualityMenu(qualities);
   const playingQuality = vimeoPlayingQuality(qualities, playbackQuality);
   const chosenQuality = qualityLevels.some((level) => level.id === quality) ? quality : 'auto';
@@ -554,24 +783,20 @@ export default function PartyVimeoPlayer({
   const effectiveMuted = muted || forceMuted;
 
   return (
-    <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
+    <div ref={wrapRef} className={`${partyPlayerClass(ui)} relative flex h-full w-full flex-col bg-black`}>
       <SessionPlayerHeader
         title={partyEventTitle(party)}
         onBack={onLeave}
         canEnd={canEnd}
-        onEnd={onEnd}
         actions={topActions}
-        hidden={fullscreen}
+        visible={showChrome || Boolean(error) || playbackEnd.showing}
+        hold={chrome.bar}
       />
       <div
-        className="relative min-h-0 flex-1"
-        onMouseEnter={() => setChromeHover(true)}
-        onMouseLeave={() => setChromeHover(false)}
+        className={`relative min-h-0 flex-1 ${showChrome ? '' : 'cursor-none'}`}
+        {...chrome.area}
       >
-        <div ref={mountRef} className="party-vimeo-frame" />
-        <div className="party-vimeo-mask party-vimeo-mask-top" aria-hidden="true" />
-        <div className="party-vimeo-mask party-vimeo-mask-brand" aria-hidden="true" />
-        <div className="party-vimeo-mask party-vimeo-mask-corner" aria-hidden="true" />
+        <div ref={mountRef} className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-black" />
         {playbackEnd.showing && (
           <PartyPlaybackEnded
             canReplay={canStart && !waitingForPeers}
@@ -580,13 +805,20 @@ export default function PartyVimeoPlayer({
             onNext={onNext}
           />
         )}
-        {!cover && !error && !playbackEnd.showing && (canSteer || (!party.playing && canStart)) && (
+        {!cover && !entering && !error && !playbackEnd.showing && (canSteer || (!party.playing && canStart)) && (
           <button
             type="button"
             aria-label="Pausar para todos"
             onClick={togglePlay}
             className="absolute inset-0 z-10 cursor-pointer"
           />
+        )}
+        {entering && (
+          <div data-party-entering className="party-center pointer-events-none absolute inset-0 z-10 bg-black">
+            <PartyEmbedCover party={party}>
+              <PartyEnteringLabel party={party} serverNow={serverNow} className="relative" />
+            </PartyEmbedCover>
+          </div>
         )}
         {cover && !loading && !error && !playbackEnd.showing && (
           <button
@@ -596,11 +828,7 @@ export default function PartyVimeoPlayer({
             disabled={playbackLocked}
             className="absolute inset-0 z-10 flex cursor-pointer items-center justify-center bg-black disabled:cursor-default"
           >
-            {!party.playing && (
-              <span className={`relative flex h-16 w-16 items-center justify-center rounded-full border border-white/25 bg-black/65 text-white shadow-xl backdrop-blur ${playbackLocked ? 'opacity-40' : ''}`}>
-                <Icon name="play_arrow" size={34} />
-              </span>
-            )}
+            <PartyEmbedCover party={party} />
           </button>
         )}
         {needsGesture && !error && (
@@ -615,13 +843,7 @@ export default function PartyVimeoPlayer({
             <span className="text-body font-semibold">Toque para entrar na sincronia</span>
           </button>
         )}
-        {loading && (
-          <div role="status" aria-label="Carregando o vídeo" className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur">
-              <Icon name="progress_activity" size={34} className="animate-spin" />
-            </span>
-          </div>
-        )}
+        {loading && <PartyPlayerSpinner raised={showChrome} />}
         {error && (
           <>
             <div className="absolute inset-0 z-10 bg-black" />
@@ -629,7 +851,27 @@ export default function PartyVimeoPlayer({
           </>
         )}
 
-        <div className={`player-chrome player-scrim isolate absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${showChrome ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
+        {menu === 'audio' && !error && (
+          <PartyPlayerSheet kind="audio" onClose={() => setMenu(null)}>
+            <PartyAudioMenu 
+              tracks={audios.map((track) => ({ lang: track.language, name: track.label, codec: '', channels: 0, isDefault: false, enabledAt: null, defaultAt: null }))}
+              selectedIndex={Math.max(0, audios.findIndex((track) => track.enabled))}
+              onSelect={chooseAudio}
+              onClose={() => setMenu(null)} />
+          </PartyPlayerSheet>
+        )}
+        {menu === 'subtitles' && !error && (
+          <PartyPlayerSheet kind="subtitles" onClose={() => setMenu(null)}>
+            <PartySubtitleMenu
+              tracks={captions.map((track) => ({ lang: track.language, label: track.label, url: '' }))}
+              selectedIndex={caption}
+              onSelect={chooseCaption}
+              onClose={() => setMenu(null)}
+            />
+          </PartyPlayerSheet>
+        )}
+
+        <div {...chrome.bar} className={`party-ctl player-chrome player-scrim isolate absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'}`}>
         <PlayerControlsBar
           playing={party.playing}
           onTogglePlay={togglePlay}
@@ -653,6 +895,39 @@ export default function PartyVimeoPlayer({
             label: 'Posição do vídeo',
             onPreview: previewSeek,
             onCommit: commitSeek,
+            onHover: onSeekHover,
+            onHoverEnd: () => setSeekHover(null),
+            hover: seekHover || frameOpened ? (
+              <div
+                aria-hidden
+                className={`pointer-events-none absolute bottom-full z-30 mb-2 flex -translate-x-1/2 flex-col items-center ${seekHover ? '' : 'invisible'}`}
+                style={{ left: seekHover?.left ?? 0 }}
+              >
+                {frameOpened && (noSprite || thumbsBroken) && (
+                  <VimeoSeekFrame
+                    videoId={thumbVideoId}
+                    hash={thumbHash || undefined}
+                    aspect={aspect}
+                    time={seekHover ? Math.floor(seekHover.time) : null}
+                    open={openSeekFrame}
+                  />
+                )}
+                {seekHover?.crop && (
+                  <div
+                    className="overflow-hidden rounded-md border border-white/20 bg-black shadow-modal"
+                    style={{
+                      width: seekHover.crop.width,
+                      height: seekHover.crop.height,
+                      backgroundImage: `url("${seekHover.crop.sheetUrl}")`,
+                      backgroundPosition: seekHover.crop.backgroundPosition,
+                      backgroundSize: seekHover.crop.backgroundSize,
+                      backgroundRepeat: 'no-repeat',
+                    }}
+                  />
+                )}
+                <span className="mt-1 rounded bg-black/80 px-2 py-0.5 text-label tabular-nums text-white">{formatClock(seekHover?.time ?? 0)}</span>
+              </div>
+            ) : null,
           }}
           volume={{
             muted: effectiveMuted,
@@ -668,6 +943,8 @@ export default function PartyVimeoPlayer({
               writeStored(VOLUME_KEY, String(next));
             },
           }}
+          afterPlay={onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
+          trailing={<PartyQueueButton />}
           fullscreen={{
             active: fullscreen,
             onToggle: () => {
@@ -676,83 +953,34 @@ export default function PartyVimeoPlayer({
             },
           }}
           extras={(
-            <>
-        {canSteer && (
-          <div className="relative shrink-0">
-            <Button variant={speedOpen ? 'secondary' : 'ghost'} size="sm" onClick={() => setSpeedOpen((open) => !open)}>{playbackRate}x</Button>
-            {speedOpen && (
-              <div className="absolute bottom-12 right-0 z-30 grid min-w-28 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
-                {RATES.map((rate) => (
-                  <button key={rate} type="button" onClick={() => { setSpeedOpen(false); void playerRef.current?.getCurrentTime().then((position) => onControl(partyRef.current.playing, position || current, rate)); }} className={`cursor-pointer rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${playbackRate === rate ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>{rate}x{playbackRate === rate ? ' · atual' : ''}</button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {qualityLevels.length > 0 && (
-        <div className="relative shrink-0">
-          <PlayerButton
-            icon="settings"
-            label="Qualidade"
-            variant={settingsOpen ? 'active' : 'ghost'}
-            onClick={() => {
-              setSpeedOpen(false);
-              setSettingsOpen((open) => !open);
-              const target = playerRef.current;
-              if (target) void pullQualitiesRef.current(target);
-            }}
-          />
-          {vimeoQualityIsHd(playingQuality) && (
-            <span className="pointer-events-none absolute right-0.5 top-0.5 z-10 text-[9px] font-black leading-none tracking-tight text-red-500">HD</span>
-          )}
-          {settingsOpen && (
-            <>
-              <button type="button" aria-label="Fechar configurações" className="fixed inset-0 z-20 cursor-default" onClick={() => setSettingsOpen(false)} />
-              <div className="absolute bottom-12 right-0 z-30 min-w-44 overflow-hidden rounded-xl bg-black/55 py-1 text-white shadow-modal backdrop-blur-md">
-                {qualityLevels.map((level) => (
-                  <button
-                    key={level.id}
-                    type="button"
-                    onClick={() => {
-                      setQuality(level.id);
-                      qualityRef.current = level.id;
-                      appliedQualityRef.current = level.id;
-                      writeStored(QUALITY_KEY, level.id);
-                      void playerRef.current?.setQuality?.(level.id).catch(() => {
-                        appliedQualityRef.current = null;
-                      });
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left text-label hover:bg-white/10"
-                  >
-                    <Icon name="check" size={16} className={chosenQuality === level.id ? 'text-white' : 'invisible'} />
-                    <span>{vimeoQualityLabel(level.id, level.label)}</span>
-                    {vimeoQualityIsHd(level.id) && <span className="text-[10px] font-bold text-red-500">HD</span>}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuality('auto');
-                    qualityRef.current = 'auto';
-                    appliedQualityRef.current = 'auto';
-                    writeStored(QUALITY_KEY, 'auto');
-                    void playerRef.current?.setQuality?.('auto').catch(() => undefined);
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left text-label hover:bg-white/10"
-                >
-                  <Icon name="check" size={16} className={chosenQuality === 'auto' ? 'text-white' : 'invisible'} />
-                  <span>Automático</span>
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-        )}
-            </>
+            <PartyBarExtras
+              menu={menu}
+              setMenu={(next) => {
+                setMenu(next);
+                const target = playerRef.current;
+                if (next === 'quality' && target) void pullQualitiesRef.current(target);
+              }}
+              speed={canSteer ? {
+                rate: playbackRate,
+                onPick: (rate) => void playerRef.current?.getCurrentTime().then((position) => onControl(partyRef.current.playing, position || current, rate)),
+              } : undefined}
+              subtitles={{ on: caption >= 0, label: captions[caption]?.label }}
+              quality={qualityLevels.length > 0 ? {
+                options: [
+                  ...qualityLevels.map((level) => ({ id: level.id, label: vimeoQualityLabel(level.id, level.label), hd: vimeoQualityIsHd(level.id) })),
+                  { id: 'auto', label: 'Automático' },
+                ],
+                current: chosenQuality,
+                hd: vimeoQualityIsHd(playingQuality),
+                onPick: chooseQuality,
+              } : undefined}
+              fit={{ mode: fitMode, onCycle: cycleFit }}
+            />
           )}
         />
         </div>
       </div>
+      {ui?.overlay}
     </div>
   );
 }

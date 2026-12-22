@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sysinfo::{Networks, System};
@@ -32,6 +32,9 @@ pub const PRIMARY_RELAY_MIGRATION_MARGIN: f64 = 0.25;
 /// Capacidade base de upload estimada (link ativo, ocioso), em kbps (25 Mbps).
 const IDLE_LINK_CAPACITY_KBPS: f64 = 25_000.0;
 /// RTT de referência da recompensa do modo jogo, em ms.
+/// Leituras ruins seguidas (uma a cada ~2 s) que tiram o posto do relay em uso.
+const RELAY_UNFIT_LIMIT: u8 = 3;
+const MIN_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const RTT_SCALE_MS: f64 = 400.0;
 /// Jitter de referência da recompensa do modo cinema, em ms.
 const JITTER_SCALE_MS: f64 = 80.0;
@@ -128,7 +131,7 @@ fn enforce_primary_relay_stickiness(
     let Some(arm) = peers.get(prev_id) else {
         return;
     };
-    if !primary_relay_still_healthy(&arm.telemetry) {
+    if !primary_relay_still_healthy(&arm.telemetry) && arm.unfit_streak >= RELAY_UNFIT_LIMIT {
         return;
     }
     if ranked.first().is_some_and(|(id, _)| id == prev_id) {
@@ -278,6 +281,8 @@ struct Arm {
     gaming_reward: f64,
     cinema_reward: f64,
     pulls: u64,
+    /// Telemetrias seguidas sem condição de retransmitir.
+    unfit_streak: u8,
 }
 
 struct SystemProbe {
@@ -287,6 +292,9 @@ struct SystemProbe {
     last_at: Instant,
     cpu_percent: f64,
     upload_kbps: f64,
+    primed: bool,
+    /// Já há uma medida real guardada.
+    sampled: bool,
 }
 
 fn has_active_interface(networks: &Networks) -> bool {
@@ -304,7 +312,24 @@ impl SystemProbe {
             last_at: Instant::now(),
             cpu_percent: 0.0,
             upload_kbps: 0.0,
+            primed: false,
+            sampled: false,
         }
+    }
+
+    /// Mede e diz se o valor já é real: a CPU sai da diferença entre duas leituras,
+    /// e a primeira devolvia 100% (o relay recém-eleito era trocado por isso).
+    fn measure(&mut self) -> Option<(f64, f64)> {
+        // Leituras coladas dividem uma rajada por um intervalo mínimo: parecia um link
+        // ocupado por inteiro e o upload livre caía a quase zero. Vale a medida anterior.
+        if self.primed && self.sampled && self.last_at.elapsed() < MIN_PROBE_INTERVAL {
+            return Some((self.cpu_percent, self.upload_kbps));
+        }
+        let first = !self.primed;
+        self.primed = true;
+        let sample = self.sample();
+        self.sampled = !first;
+        if first { None } else { Some(sample) }
     }
 
     fn sample(&mut self) -> (f64, f64) {
@@ -342,6 +367,9 @@ pub struct AiTopologyEngine {
     peers: HashMap<String, Arm>,
     /// Uma árvore por transmissão ativa.
     trees: HashMap<u32, RoutingPlan>,
+    /// Quem já foi relay alimentado pelo host em cada live e perdeu o posto: segue direto.
+    /// Pôr esse peer atrás do relay novo derrubava os dois ao mesmo tempo.
+    kept_direct: HashMap<u32, HashSet<String>>,
     total_pulls: u64,
     local_peer_id: String,
     local_cpu: f64,
@@ -366,6 +394,7 @@ impl AiTopologyEngine {
         Self {
             peers: HashMap::new(),
             trees: HashMap::new(),
+            kept_direct: HashMap::new(),
             total_pulls: 0,
             local_peer_id: String::new(),
             local_cpu: 0.0,
@@ -397,10 +426,12 @@ impl AiTopologyEngine {
             gaming_reward: 0.0,
             cinema_reward: 0.0,
             pulls: 0,
+            unfit_streak: 0,
             telemetry: telemetry.clone(),
         });
         let smoothed_rtt = arm.rtt_filter.update(reward_rtt);
         let smoothed_jitter = arm.jitter_filter.update(reward_jitter);
+        arm.unfit_streak = if telemetry.is_desktop_relay_capable { 0 } else { arm.unfit_streak.saturating_add(1) };
         arm.telemetry = telemetry;
         arm.telemetry.rtt_ms = smoothed_rtt;
         arm.telemetry.jitter_ms = smoothed_jitter;
@@ -420,13 +451,20 @@ impl AiTopologyEngine {
             return false;
         };
         self.total_pulls = self.total_pulls.saturating_sub(arm.pulls);
+        for kept in self.kept_direct.values_mut() {
+            kept.remove(peer_id);
+        }
         true
     }
 
-    pub fn refresh_local_probe(&mut self) {
-        let (cpu, upload) = self.probe.sample();
+    /// `false` enquanto ainda não existe medida real desta máquina.
+    pub fn refresh_local_probe(&mut self) -> bool {
+        let Some((cpu, upload)) = self.probe.measure() else {
+            return false;
+        };
         self.local_cpu = cpu;
         self.local_upload_kbps = upload;
+        true
     }
 
     pub fn local_load(&self) -> LocalSystemLoad {
@@ -454,8 +492,15 @@ impl AiTopologyEngine {
             .get(&stream_id)
             .and_then(|plan| plan.primary_relay_id.clone());
         let qa_relay = self.qa_relay;
+        // O relay em uso só perde o posto depois de leituras ruins seguidas: trocar por um
+        // pico isolado custa uma reconexão a cada filho.
+        let incumbent_spared = previous_primary
+            .as_ref()
+            .filter(|id| self.peers.get(*id).is_some_and(|arm| arm.telemetry.is_desktop && arm.unfit_streak < RELAY_UNFIT_LIMIT))
+            .cloned();
         let can_relay = |telemetry: &PeerTelemetry| -> bool {
             telemetry.is_desktop_relay_capable
+                || incumbent_spared.as_deref() == Some(telemetry.peer_id.as_str())
                 || (qa_relay && telemetry.is_desktop && telemetry.active_children < MAX_RELAY_CHILDREN)
         };
         let mut base_scores = HashMap::new();
@@ -469,11 +514,14 @@ impl AiTopologyEngine {
                 let base = apply_load_penalty(raw, arm.telemetry.load_penalty());
                 let mut score = base;
                 if previous_primary.as_deref() == Some(id.as_str())
-                    && primary_relay_still_healthy(&arm.telemetry)
+                    && (primary_relay_still_healthy(&arm.telemetry) || arm.unfit_streak < RELAY_UNFIT_LIMIT)
                 {
                     score += PRIMARY_RELAY_STICKINESS;
                 }
-                base_scores.insert(id.clone(), base);
+                // A troca do relay em uso compara só o que foi medido. Com o bônus de
+                // exploração, quem acabava de entrar tomava o posto de um relay saudável.
+                let mean = accumulated / arm.pulls.max(1) as f64;
+                base_scores.insert(id.clone(), apply_load_penalty(mean, arm.telemetry.load_penalty()));
                 (id.clone(), score)
             })
             .collect();
@@ -498,6 +546,17 @@ impl AiTopologyEngine {
         } else {
             self.local_peer_id.clone()
         };
+        if let Some(previous) = self.trees.get(&stream_id) {
+            let relays: Vec<String> = previous
+                .hops
+                .iter()
+                .filter(|hop| hop.parent_id == host_id && previous.hops.iter().any(|child| child.parent_id == hop.peer_id))
+                .map(|hop| hop.peer_id.clone())
+                .filter(|id| self.peers.contains_key(id))
+                .collect();
+            self.kept_direct.entry(stream_id).or_default().extend(relays);
+        }
+        let kept_direct = self.kept_direct.get(&stream_id).cloned().unwrap_or_default();
         let healthy_relay = !ranked.is_empty();
         let use_tree = viewer_count >= 2 && healthy_relay;
         let mut hops = Vec::with_capacity(self.peers.len());
@@ -524,6 +583,12 @@ impl AiTopologyEngine {
                 .collect();
             leaves.sort();
             rest.append(&mut leaves);
+            // Relays rebaixados entram antes, direto no host.
+            let (former, rest): (Vec<String>, Vec<String>) =
+                rest.into_iter().partition(|id| kept_direct.contains(id));
+            for peer_id in former {
+                place(&mut hops, &mut child_count, peer_id, &host_id, 1);
+            }
             for peer_id in rest {
                 let parent = hops
                     .iter()
@@ -589,6 +654,20 @@ impl AiTopologyEngine {
             host_desktop_streams,
             hops,
         };
+        if let Some(previous) = previous_primary.as_ref().filter(|id| plan.primary_relay_id.as_ref() != Some(*id)) {
+            let measured = |id: &str| {
+                self.peers.get(id).map_or("ausente".to_string(), |arm| {
+                    let t = &arm.telemetry;
+                    format!("rtt={:.0} cpu={:.0} upload={:.0}", t.rtt_ms, t.cpu_percent, t.upload_kbps)
+                })
+            };
+            eprintln!(
+                "[ai-router] relay {previous} ({}) trocado por {} ({})",
+                measured(previous),
+                plan.primary_relay_id.as_deref().unwrap_or("nenhum"),
+                plan.primary_relay_id.as_deref().map_or("-".to_string(), measured),
+            );
+        }
         self.trees.insert(stream_id, plan.clone());
         plan
     }
@@ -646,7 +725,9 @@ pub fn compute_routing_plan(
 #[tauri::command]
 pub fn get_local_system_load(state: tauri::State<'_, RouterState>) -> Result<LocalSystemLoad, String> {
     let mut engine = state.0.lock().map_err(|err| err.to_string())?;
-    engine.refresh_local_probe();
+    if !engine.refresh_local_probe() {
+        return Err("carga local ainda sem medida".to_string());
+    }
     engine.set_local_children(crate::native_stream::relay_node::active_relay_children());
     Ok(engine.local_load())
 }
@@ -723,7 +804,8 @@ mod tests {
         let cinema = engine.compute_plan(1, false, "eu", false, 0);
         assert_eq!(cinema.primary_relay_id.as_deref(), Some("estavel"));
         assert_eq!(cinema.secondary_relay_id.as_deref(), Some("baixa-latencia"));
-        assert_eq!(parent_of(&cinema, "baixa-latencia"), Some("estavel"));
+        // Já era o relay desta live: perde o posto, mas segue direto no host.
+        assert_eq!(parent_of(&cinema, "baixa-latencia"), Some("eu"));
     }
 
     #[test]
@@ -818,6 +900,71 @@ mod tests {
         let after = engine.compute_plan(1, true, "host", true, 0);
         let parent = parent_of(&after, &relayed.peer_id).expect("continua no plano");
         assert_ne!(parent, relayed.parent_id);
+    }
+
+    #[test]
+    fn relay_rebaixado_volta_ao_direto_e_nao_fica_atras_do_novo() {
+        let mut engine = AiTopologyEngine::new();
+        engine.update_peer(capable_desktop("a", 20.0));
+        engine.update_peer(capable_desktop("b", 20.0));
+        let before = engine.compute_plan(1, true, "host", true, 0);
+        let old = before.primary_relay_id.clone().expect("relay");
+        let child = before.hops.iter().find(|hop| hop.peer_id != old).expect("filho").peer_id.clone();
+        // CPU no teto por leituras seguidas: perde o posto de relay.
+        for _ in 0..RELAY_UNFIT_LIMIT {
+            engine.update_peer(peer(&old, 20.0, 5.0, 100.0, 0.0, 1, true));
+        }
+        for _ in 0..3 {
+            let after = engine.compute_plan(1, true, "host", true, 0);
+            assert_eq!(after.primary_relay_id.as_deref(), Some(child.as_str()));
+            assert_eq!(parent_of(&after, &old), Some("host"));
+            assert_eq!(parent_of(&after, &child), Some("host"));
+        }
+    }
+
+    #[test]
+    fn quem_entra_depois_nao_toma_o_posto_de_um_relay_saudavel() {
+        let mut engine = AiTopologyEngine::new();
+        for _ in 0..60 {
+            engine.update_peer(capable_desktop("a", 20.0));
+            engine.update_peer(capable_desktop("b", 20.0));
+        }
+        let before = engine.compute_plan(1, true, "host", true, 0);
+        engine.update_peer(capable_desktop("novo", 20.0));
+        let after = engine.compute_plan(1, true, "host", true, 0);
+        assert_eq!(after.primary_relay_id, before.primary_relay_id);
+    }
+
+    #[test]
+    fn uma_leitura_ruim_nao_tira_o_relay_em_uso() {
+        let mut engine = AiTopologyEngine::new();
+        for _ in 0..10 {
+            engine.update_peer(capable_desktop("a", 20.0));
+            engine.update_peer(capable_desktop("b", 20.0));
+        }
+        let relay = engine.compute_plan(1, true, "host", true, 0).primary_relay_id.unwrap();
+        let bad = || peer(&relay, 20.0, 2.0, 10.0, 27.0, 0, true);
+        for _ in 1..RELAY_UNFIT_LIMIT {
+            engine.update_peer(bad());
+            assert_eq!(engine.compute_plan(1, true, "host", true, 0).primary_relay_id.as_deref(), Some(relay.as_str()));
+        }
+        engine.update_peer(bad());
+        assert_ne!(engine.compute_plan(1, true, "host", true, 0).primary_relay_id.as_deref(), Some(relay.as_str()));
+    }
+
+    #[test]
+    fn leituras_coladas_repetem_a_ultima_medida() {
+        let mut probe = SystemProbe::new();
+        probe.measure();
+        let first = probe.measure().expect("segunda leitura é medida");
+        assert_eq!(probe.measure(), Some(first));
+    }
+
+    #[test]
+    fn primeira_leitura_da_maquina_nao_conta_como_medida() {
+        let mut probe = SystemProbe::new();
+        assert!(probe.measure().is_none());
+        assert!(probe.measure().is_some());
     }
 
     #[test]

@@ -291,26 +291,6 @@ export function youtubeLiveShouldTakeEdge(input: {
 }
 
 /** URL do iframe. O referenciador vai na query porque o WebView2 omite o cabeçalho Referer. */
-/** Altura das faixas que o YouTube desenha por cima do vídeo (título/canal no topo, marca embaixo). */
-export const YOUTUBE_OVERLAY_PAD_PX = 80;
-
-/**
- * Caixa do iframe do YouTube dentro de uma área W×H: largura exata do vídeo 16:9 e altura
- * com uma folga em cima e embaixo que fica fora da área (cortada pelo overflow). O vídeo
- * continua do mesmo tamanho, mas o título, o canal e a marca do YouTube, presos às bordas
- * do iframe, caem fora da tela.
- */
-export function youtubeFrameBox(width: number, height: number, pad = YOUTUBE_OVERLAY_PAD_PX): { left: number; top: number; width: number; height: number } {
-  if (!(width > 0) || !(height > 0)) return { left: 0, top: 0, width: Math.max(0, width), height: Math.max(0, height) };
-  const videoWidth = Math.min(width, (height * 16) / 9);
-  return {
-    left: Math.round((width - videoWidth) / 2),
-    top: -pad,
-    width: Math.round(videoWidth),
-    height: Math.round(height + pad * 2),
-  };
-}
-
 export function youtubeEmbedUrl(videoId: string, options: { origin: string; pageUrl: string; desktop: boolean }): string {
   const params = new URLSearchParams({
     autoplay: '0',

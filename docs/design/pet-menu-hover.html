@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Pet: menus ao passar o mouse</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Tokens copiados de web/src/index.css */
+:root{color-scheme:dark;--bg:#0c0e13;--surface:#111318;--panel:#1e2025;--high:#282a2f;--highest:#33353a;--ink:#e2e2e9;--ink2:#bbcabf;--subtle:#94a3b8;--line:#272a37;--strong:#333842;--primary:#4edea3;--green:#10b981;--on-green:#003824}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:14px/20px Geist,system-ui,sans-serif;padding:24px;display:flex;flex-direction:column;align-items:center;gap:20px}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+svg.i{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block;flex:none}
+h1{font-size:18px;line-height:24px;font-weight:600;margin:0}
+.bar{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.bar button{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--strong);font-weight:500;font-size:13px}
+.bar button:hover{background:var(--high)}
+.bar button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:var(--on-green)}
+.pair{display:flex;flex-wrap:wrap;gap:24px;justify-content:center}
+figure{margin:0;width:380px;max-width:100%}
+figcaption{margin-bottom:8px;font-weight:600}
+.err{color:#fca5a5;max-width:60ch}
+
+/* Janela do Pet: 380 x 440, como em src-tauri/src/pet_overlay.rs */
+.win{position:relative;width:380px;height:440px;overflow:hidden;border-radius:12px;background:#fcfcfc;border:0}
+.dark .win{background:#2b303b}
+.zone{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 12px}
+.pet{width:84px;height:84px;display:grid;place-items:center}
+.pet img{width:72px;height:72px;object-fit:contain;image-rendering:pixelated;display:block}
+.dock{position:relative;z-index:20;width:252px;height:40px;border-radius:20px;border:1px solid var(--line);background:var(--panel);box-shadow:0 2px 10px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;gap:2px;opacity:0}
+.dock:not(.on){pointer-events:none}
+.dock button{position:relative;width:28px;height:28px;border-radius:14px;display:grid;place-items:center;flex:none;transition:background-color .2s}
+.dock button:hover,.dock button.sel{background:var(--highest)}
+.dock hr{width:1px;height:16px;border:0;margin:0 2px;background:rgba(60,74,66,.4);flex:none}
+.dock b{position:absolute;top:-2px;right:-2px;min-width:14px;height:14px;border-radius:7px;background:var(--green);color:var(--on-green);font-size:8px;line-height:14px;text-align:center}
+.party{color:var(--primary)}.live{color:#f87171}
+.slot{position:absolute;bottom:40px;left:50%;transform:translateX(-50%);z-index:10;width:254px;padding:0 12px 8px;display:grid}
+.slot.off{pointer-events:none}
+.pop{grid-area:1/1;align-self:end;position:relative;width:230px;overflow:hidden;border:1px solid var(--line);border-radius:20px;background:var(--panel);box-shadow:0 8px 20px rgba(0,0,0,.5);visibility:hidden}
+.view{padding:8px;width:228px}
+.new .view{position:absolute;left:0;bottom:0}
+.row{display:flex;width:100%;align-items:center;gap:10px;border-radius:12px;padding:8px;font-size:12px;line-height:16px;font-weight:500;text-align:left}
+.row:hover{background:var(--highest)}
+.row i{width:28px;height:28px;border-radius:14px;background:var(--high);display:grid;place-items:center;flex:none;font-style:normal;font-size:11px;font-weight:600}
+.row span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row em{font-style:normal;font-size:9px;font-weight:600;border-radius:9px;padding:1px 8px;background:rgba(14,165,233,.15);color:#7dd3fc;white-space:nowrap}
+.row.bad{color:#fca5a5}.row.bad i{background:rgba(239,68,68,.15)}
+.cur{position:absolute;z-index:40;left:0;top:0;width:20px;height:20px;pointer-events:none;visibility:hidden}
+</style>
+</head>
+<body>
+<h1>Pet: menus ao passar o mouse</h1>
+<div class="bar" role="group" aria-label="Controles do mock">
+  <button id="play">Repetir sequência do vídeo</button>
+  <button id="slow" aria-pressed="false">Câmera lenta (0,25x)</button>
+  <button id="share" aria-pressed="false">Transmitindo</button>
+  <button id="bg" aria-pressed="false">Fundo escuro</button>
+</div>
+<div class="pair">
+  <figure><figcaption>Antes</figcaption><div class="win" id="old"></div></figure>
+  <figure><figcaption>Depois</figcaption><div class="win new" id="new"></div></figure>
+</div>
+<p class="err" id="err" hidden>A biblioteca de animação não carregou. Rode <code>npm run install:all</code> na raiz do repositório e abra este arquivo de novo.</p>
+
+<!-- Mesmo pacote de animação do app -->
+<script src="../../web/node_modules/motion/dist/motion.js"></script>
+<script>
+const I = {
+ "monitor-up": "<path d=\"m9 10 3-3 3 3\"/><path d=\"M12 13V7\"/><rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><path d=\"M12 17v4\"/><path d=\"M8 21h8\"/>",
+ "clapperboard": "<path d=\"m12.296 3.464 3.02 3.956\"/><path d=\"M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z\"/><path d=\"M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/><path d=\"m6.18 5.276 3.1 3.899\"/>",
+ "link-2": "<path d=\"M9 17H7A5 5 0 0 1 7 7h2\"/><path d=\"M15 7h2a5 5 0 1 1 0 10h-2\"/><line x1=\"8\" x2=\"16\" y1=\"12\" y2=\"12\"/>",
+ "users": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><path d=\"M16 3.128a4 4 0 0 1 0 7.744\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.87\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/>",
+ "message-square": "<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/>",
+ "settings": "<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>",
+ "x": "<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>",
+ "log-in": "<path d=\"m10 17 5-5-5-5\"/><path d=\"M15 12H3\"/><path d=\"M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4\"/>",
+ "log-out": "<path d=\"m16 17 5-5-5-5\"/><path d=\"M21 12H9\"/><path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\"/>",
+ "app-window": "<rect x=\"2\" y=\"4\" width=\"20\" height=\"16\" rx=\"2\"/><path d=\"M14 4v4\"/><path d=\"M18 4v4\"/><path d=\"M2 8h20\"/>",
+ "picture-in-picture-2": "<path d=\"M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4\"/><rect width=\"10\" height=\"7\" x=\"12\" y=\"13\" rx=\"2\"/>",
+ "activity": "<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/>",
+ "settings-2": "<path d=\"M14 17H5\"/><path d=\"M19 7h-9\"/><circle cx=\"17\" cy=\"17\" r=\"3\"/><circle cx=\"7\" cy=\"7\" r=\"3\"/>",
+ "square-stop": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><rect x=\"9\" y=\"9\" width=\"6\" height=\"6\" rx=\"1\"/>"
+};
+const svg = (n, s = 15) => `<svg class="i" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const ASSET = '../../web/src/assets/pet/';
+let speed = 1, sharing = false;
+
+// Toda animação passa por aqui para respeitar a câmera lenta.
+const running = new Set();
+function anim(el, to, opt) {
+  const c = Motion.animate(el, to, opt);
+  c.speed = speed;
+  running.add(c);
+  c.finished.then(() => running.delete(c), () => running.delete(c));
+  return c;
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms / speed));
+
+const row = (icon, label, o = {}) => `<button class="row ${o.bad ? 'bad' : ''}"><i>${o.letter || svg(icon, 14)}</i><span>${label}</span>${o.tag ? `<em>${o.tag}</em>` : ''}</button>`;
+const VIEWS = {
+  live: ['Controles da transmissão', [row('app-window', 'Trocar janela ou tela'), row('picture-in-picture-2', 'Prévia da minha transmissão'), row('activity', 'Diagnóstico'), row('settings-2', 'Configurações de transmissão'), row('square-stop', 'Fechar transmissão', { bad: 1 })]],
+  room: ['Opções da sala', [row('link-2', 'Copiar link da sala'), row('log-in', 'Entrar em uma sala'), row('log-out', 'Desconectar', { bad: 1 })]],
+  people: ['Pessoas na sala', [row('', 'zkk', { letter: 'Z', tag: 'EM WATCH PARTY' }), row('', 'bravo-novo', { letter: 'B', tag: 'EM WATCH PARTY' })]],
+};
+const view = (k) => `<div class="view" data-view="${k}">${VIEWS[k][1].join('')}</div>`;
+
+/* ANTES: valores atuais de PetOverlay.tsx. Cada menu é um painel próprio. */
+function oldMenus(slot) {
+  slot.innerHTML = Object.keys(VIEWS).map((k) => `<div class="pop" role="dialog" aria-label="${VIEWS[k][0]}" data-pop="${k}">${view(k)}</div>`).join('');
+  const st = {};
+  let cur = null;
+  const hide = (k) => {
+    const p = $(`[data-pop=${k}]`, slot), id = (st[k] = {});
+    p.style.pointerEvents = 'none';
+    anim(p, { y: '105%', scale: .94, opacity: 0 }, { duration: .12, ease: 'easeIn' });
+    anim($$('.row', p), { opacity: 0 }, { duration: .15, ease: 'easeOut' }).finished.then(() => {
+      if (st[k] === id) { p.style.visibility = 'hidden'; st[k] = null; }
+    });
+  };
+  const show = (k) => {
+    const p = $(`[data-pop=${k}]`, slot), fresh = !st[k];
+    st[k] = {};
+    p.style.visibility = 'visible';
+    p.style.pointerEvents = 'auto';
+    p.style.transformOrigin = 'bottom center';
+    const f = (a, b) => fresh ? [a, b] : b;
+    anim(p, { y: f('105%', '0%'), scale: f(.94, 1), opacity: f(0, 1) }, { type: 'spring', stiffness: 360, damping: 28, opacity: { duration: .14 } });
+    $$('.row', p).forEach((r, i) => {
+      if (fresh) { r.style.opacity = 0; }
+      anim(r, { opacity: f(0, 1), y: f(20, 0) }, { delay: .12 + i * .04, type: 'spring', stiffness: 200, damping: 20 });
+    });
+  };
+  return (k) => { if (k === cur) return; if (cur) hide(cur); if (k) show(k); cur = k; };
+}
+
+/* DEPOIS: um painel só. Abre no lugar, acima da barra; ao trocar, muda a altura e o conteúdo. */
+const M = {
+  open: { type: 'spring', stiffness: 520, damping: 38, opacity: { duration: .12, ease: 'easeOut' } },
+  size: { type: 'spring', stiffness: 480, damping: 42 },
+  row: (i) => ({ delay: i * .02, duration: .16, ease: [.2, .8, .2, 1] }),
+  swapOut: { duration: .08, ease: 'easeOut' },
+  close: { duration: .12, ease: 'easeOut' },
+};
+function newMenus(slot, iconX) {
+  slot.innerHTML = `<div class="pop" role="dialog">${Object.keys(VIEWS).map(view).join('')}</div>`;
+  const p = $('.pop', slot), vs = Object.fromEntries($$('.view', p).map((v) => [v.dataset.view, v]));
+  Object.values(vs).forEach((v) => { v.style.visibility = 'hidden'; });
+  let cur = null, last = null, token = null;
+  const setView = (v, on) => { v.style.visibility = on ? 'visible' : 'hidden'; v.style.pointerEvents = on ? 'auto' : 'none'; };
+  return (k) => {
+    if (k === cur) return;
+    const closed = p.style.visibility !== 'visible', id = (token = {});
+    cur = k;
+    if (!k) {
+      p.style.pointerEvents = 'none';
+      anim(p, { opacity: 0, y: 4 }, M.close).finished.then(() => {
+        if (token !== id) return;
+        p.style.visibility = 'hidden';
+        Object.values(vs).forEach((v) => setView(v, false));
+        last = null;
+      });
+      return;
+    }
+    const v = vs[k], h = v.offsetHeight + 2; // medida em px: nunca height auto
+    p.setAttribute('aria-label', VIEWS[k][0]);
+    p.style.visibility = 'visible';
+    p.style.pointerEvents = 'auto';
+    if (closed) {
+      p.style.transformOrigin = `${iconX(k)}px 100%`;
+      anim(p, { height: [h, h] }, { duration: 0 });
+      p.style.height = h + 'px';
+      anim(p, { opacity: [0, 1], y: [6, 0], scale: [.97, 1] }, M.open);
+    } else {
+      anim(p, { height: h }, M.size);
+      anim(p, { opacity: 1, y: 0, scale: 1 }, M.open);
+    }
+    if (last && last !== k) {
+      const o = vs[last];
+      o.style.pointerEvents = 'none';
+      anim(o, { opacity: 0 }, M.swapOut).finished.then(() => { if (cur !== o.dataset.view && cur) setView(o, false); });
+    }
+    const hidden = v.style.visibility !== 'visible';
+    setView(v, true);
+    anim(v, { opacity: hidden ? [closed ? 1 : 0, 1] : 1 }, { duration: closed ? 0 : .12 });
+    if (hidden) $$('.row', v).forEach((r, i) => {
+      // Ao abrir, a primeira linha já aparece junto com o painel.
+      anim(r, { opacity: [closed ? .4 : 0, 1], y: [4, 0] }, M.row(i));
+    });
+    last = k;
+  };
+}
+
+function stage(root, make) {
+  root.innerHTML = `<div class="zone"><div class="slot off"></div>
+    <div class="pet"><img alt="Pet da Telinha" src="${ASSET}idle.png" draggable="false"></div>
+    <nav class="dock" aria-label="Acesso rápido">
+      <button data-k="live" aria-label="Compartilhar tela">${svg('monitor-up')}</button>
+      <button data-k="party" class="party" aria-label="Watch Party">${svg('clapperboard')}</button><hr>
+      <button data-k="room" aria-label="Opções da sala">${svg('link-2')}</button>
+      <button data-k="people" aria-label="Pessoas na sala: 2">${svg('users')}<b>2</b></button>
+      <button data-k="chat" aria-label="Chat">${svg('message-square')}</button><hr>
+      <button data-k="cfg" aria-label="Configurações">${svg('settings')}</button>
+      <button data-k="x" aria-label="Esconder PET">${svg('x')}</button>
+    </nav></div>
+    <svg class="cur" viewBox="0 0 24 24"><path d="M4 2v17l4.5-4 3 6.5 3-1.3-3-6.4H18z" fill="#fff" stroke="#111" stroke-width="1.5"/></svg>`;
+  const zone = $('.zone', root), dock = $('.dock', root), slot = $('.slot', root), img = $('img', root), pet = $('.pet', root);
+  const iconX = (k) => { const b = $(`[data-k=${k}]`, dock); return b.offsetLeft + b.offsetWidth / 2 - 10; };
+  const menu = make(slot, iconX);
+  let on = false, timer, bounce;
+  const sprite = () => { img.src = ASSET + (on ? 'hover.png' : sharing ? 'active.png' : 'idle.png'); };
+  const setOn = (v) => {
+    if (v === on) return;
+    on = v; sprite();
+    dock.classList.toggle('on', v);
+    const items = [...dock.children];
+    if (v) {
+      anim(dock, { opacity: 1, scale: 1, y: 0 }, { type: 'spring', stiffness: 320, damping: 24 });
+      items.forEach((e, i) => anim(e, { opacity: 1, scale: 1 }, { delay: .08 + i * .045, duration: .18, ease: 'easeOut' }));
+      bounce = anim(pet, { y: [0, -3, 0] }, { duration: .5, repeat: Infinity });
+    } else {
+      anim(dock, { opacity: 0, scale: .78, y: -6 }, { delay: .16, duration: .24, ease: [.4, 0, .2, 1] });
+      items.forEach((e, i) => anim(e, { opacity: 0, scale: .85 }, { delay: (items.length - 1 - i) * .035, duration: .16, ease: 'easeIn' }));
+      bounce?.stop(); running.delete(bounce); anim(pet, { y: 0 }, { duration: .15 });
+    }
+  };
+  const open = (k) => {
+    const m = k === 'live' ? (sharing ? 'live' : null) : VIEWS[k] ? k : null;
+    slot.classList.toggle('off', !m);
+    $$('button', dock).forEach((b) => b.classList.toggle('sel', !!m && b.dataset.k === k));
+    menu(m);
+  };
+  const api = {
+    root, zone, dock, pet, cur: $('.cur', root),
+    enter() { clearTimeout(timer); setOn(true); },
+    over(k) { api.enter(); if (k !== 'x') open(k); },
+    leave() { clearTimeout(timer); timer = setTimeout(() => { setOn(false); open(null); }, 220 / speed); },
+    share() { const b = $('[data-k=live]', dock); b.classList.toggle('live', sharing); b.setAttribute('aria-label', sharing ? 'Controles da transmissão' : 'Compartilhar tela'); if (!sharing) open(null); sprite(); },
+  };
+  collapseDock(dock);
+  zone.addEventListener('mouseenter', () => { stopPlay(); api.enter(); });
+  zone.addEventListener('mouseleave', api.leave);
+  $$('button', dock).forEach((b) => {
+    b.addEventListener('mouseenter', () => api.over(b.dataset.k));
+    b.addEventListener('focus', () => { if (b.matches(':focus-visible')) api.over(b.dataset.k); });
+  });
+  zone.addEventListener('focusout', (e) => { if (!zone.contains(e.relatedTarget) && !zone.matches(':hover')) api.leave(); });
+  return api;
+}
+// Estado inicial da barra recolhida.
+function collapseDock(dock) {
+  Motion.animate(dock, { opacity: 0, scale: .78, y: -6 }, { duration: 0 });
+  [...dock.children].forEach((e) => Motion.animate(e, { opacity: 0, scale: .85 }, { duration: 0 }));
+}
+
+let playId = 0, stages = [];
+function stopPlay() {
+  if (!stages.length || stages[0].cur.style.visibility !== 'visible') return;
+  playId++;
+  stages.forEach((s) => { s.cur.style.visibility = 'hidden'; s.leave(); });
+  $('#play').setAttribute('aria-pressed', 'false');
+}
+async function play() {
+  const id = ++playId;
+  $('#play').setAttribute('aria-pressed', 'true');
+  const go = (s, el) => {
+    const a = s.root.getBoundingClientRect(), b = el.getBoundingClientRect();
+    s.cur.style.visibility = 'visible';
+    anim(s.cur, { x: b.left - a.left + b.width / 2 - 3, y: b.top - a.top + b.height / 2 }, { duration: .16, ease: 'easeInOut' });
+  };
+  stages.forEach((s) => { go(s, s.pet); s.enter(); });
+  await wait(700);
+  const seq = [...(sharing ? [['live', 900]] : []), ['party', 400], ['room', 900], ['people', 900], ['chat', 500], ['people', 700], ['room', 700], ['people', 90], ['room', 90], ['people', 700], ['party', 500], ['room', 900]];
+  for (const [k, ms] of seq) {
+    if (id !== playId) return;
+    stages.forEach((s) => { go(s, $(`[data-k=${k}]`, s.dock)); s.over(k); });
+    await wait(ms);
+  }
+  if (id === playId) stopPlay();
+}
+
+if (!window.Motion) $('#err').hidden = false;
+else {
+  stages = [stage($('#old'), oldMenus), stage($('#new'), newMenus)];
+  $('#play').onclick = play;
+  const toggle = (id, fn) => { const b = $(id); b.onclick = () => { const v = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', v); fn(v); }; };
+  toggle('#slow', (v) => { speed = v ? .25 : 1; running.forEach((c) => { c.speed = speed; }); });
+  toggle('#share', (v) => { sharing = v; stages.forEach((s) => s.share()); });
+  toggle('#bg', (v) => document.body.classList.toggle('dark', v));
+}
+</script>
+</body>
+</html>

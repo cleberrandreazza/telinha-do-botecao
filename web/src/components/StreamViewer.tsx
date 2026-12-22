@@ -28,6 +28,7 @@ import {
   type StreamVolumeGraph,
 } from '../lib/streamVolumeGraph';
 import { isTauriDesktop } from '../lib/utils';
+import { usePlayerChrome } from '../hooks/usePlayerChrome';
 import Icon from './ui/Icon';
 
 interface StreamViewerProps {
@@ -562,25 +563,10 @@ export default function StreamViewer({
     }
   }, [zoomIn, zoomOut, resetZoom, toggleFullscreen]);
 
-  const CHROME_IDLE_MS = 2500;
-  const [chromeIdle, setChromeIdle] = useState(false);
-  const [chromeHeld, setChromeHeld] = useState(false);
-  const idleTimer = useRef<number | null>(null);
+  // Controles por cima da live: mesma regra da Watch Party (usePlayerChrome). Pausar não fixa.
+  const chrome = usePlayerChrome();
   const gestureRef = useRef({ x: 0, y: 0, moved: false });
-  const showChrome = !chromeIdle || chromeHeld || isPaused;
-
-  const armChrome = useCallback(() => {
-    setChromeIdle(false);
-    if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
-    idleTimer.current = window.setTimeout(() => setChromeIdle(true), CHROME_IDLE_MS);
-  }, []);
-
-  useEffect(() => {
-    armChrome();
-    return () => {
-      if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
-    };
-  }, [armChrome]);
+  const showChrome = chrome.visible;
 
   const onStagePointerDown = (event: React.PointerEvent<HTMLVideoElement>) => {
     gestureRef.current = { x: event.clientX, y: event.clientY, moved: false };
@@ -682,7 +668,7 @@ export default function StreamViewer({
   const settings = videoTrack?.getSettings();
   const trackRequestedFps = typeof settings?.frameRate === 'number' ? settings.frameRate : null;
 
-  const containerStyle: React.CSSProperties = !showChrome || (isFullscreen && mouseInactive && !chromeHeld) ? { cursor: 'none' } : {};
+  const containerStyle: React.CSSProperties = !showChrome ? { cursor: 'none' } : {};
 
   const controls = (
     <StreamControls
@@ -714,11 +700,7 @@ export default function StreamViewer({
       style={containerStyle}
       tabIndex={compact ? -1 : 0}
       onKeyDown={compact ? undefined : handleKeyDown}
-      onMouseMove={armChrome}
-      onMouseLeave={() => {
-        setChromeHeld(false);
-        if (!isPaused) setChromeIdle(true);
-      }}
+      {...chrome.area}
       onDoubleClick={compact ? undefined : onStageDoubleClick}
       aria-label="Player da live assistida"
       className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60 transition-opacity duration-fast ease-out ${
@@ -794,8 +776,7 @@ export default function StreamViewer({
 
       {!compact && showNickname && (
         <div
-          onMouseEnter={() => setChromeHeld(true)}
-          onMouseLeave={() => setChromeHeld(false)}
+          {...chrome.bar}
           className={`absolute top-3 left-3 z-10 flex items-center gap-2 transition-opacity duration-medium max-w-[calc(100%-4.25rem)] ${showChrome ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
         >
           <div className="flex min-w-0 flex-col rounded-lg border border-outline-variant/30 bg-surface/80 px-3 py-1 backdrop-blur-md">
@@ -809,12 +790,7 @@ export default function StreamViewer({
 
       {!compact && (
         <div
-          onMouseEnter={() => setChromeHeld(true)}
-          onMouseLeave={() => setChromeHeld(false)}
-          onFocus={() => setChromeHeld(true)}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
-          }}
+          {...chrome.bar}
           className={`player-chrome absolute top-3 right-3 z-30 flex items-center gap-1 transition-opacity duration-medium ${
             showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
           }`}
@@ -837,12 +813,7 @@ export default function StreamViewer({
       )}
 
       {!compact && <div
-        onMouseEnter={() => setChromeHeld(true)}
-        onMouseLeave={() => setChromeHeld(false)}
-        onFocus={() => setChromeHeld(true)}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setChromeHeld(false);
-        }}
+        {...chrome.bar}
         className={`player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 pt-6 transition-opacity duration-medium ${
  showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
  }`}

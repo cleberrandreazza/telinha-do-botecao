@@ -1,5 +1,5 @@
 import { canStartPartyPlayback } from '../lib/party/partyStart';
-import { canEndParty, canManagePartyQueue, canSteerParty, isPartyStaff } from '../lib/party/partySteer';
+import { canEditPartyQueue, canEndParty, canManagePartyQueue, canSteerParty } from '../lib/party/partySteer';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
@@ -7,12 +7,19 @@ import { rememberContinueWatching } from '../lib/party/continueWatching';
 import { bindPartyCatalog, episodeItem, partyCatalog, rememberQueuedCatalog, syncPartyCatalog } from '../lib/party/partyCatalog';
 import { loadPlaybackSources } from '../lib/party/playbackSourceCache';
 import { discoverPlaybackSources } from '../lib/party/sourceDiscovery';
+import { partyTorrentWarmup } from '../lib/party/partyLocal';
 import type { PartyAdmin, PartyQueueArt, PartySnapshot, PartyStartOptions } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { PARTY_PLUGINS_CHANGED_EVENT, type PartyPlugin, type PluginItem, type PluginSource } from '../lib/party/plugins';
 import { episodeHeading, nextEpisode, nextEpisodeByTitle } from '../lib/party/titleShape';
 import Button from './ui/Button';
-import { PlayerErrorState } from './ui/PlayerErrorState';
+import PartyOpenProblem, { SlowOpening } from './PartyOpenProblem';
+import { EndSessionDialog, SessionPlayerHeader } from './PartySessionExit';
+import PartyPeoplePanel from './PartyPeoplePanel';
+import { PartyOverlay, PartySessionUiContext, partyPlayerClass, usePartyChanges, type PartyNotice, type PartyPanel, type PartySessionUiValue } from './PartySessionUi';
+import { peopleOutside, sessionPeople, watchHeading } from '../lib/party/partySessionView';
+import { youtubeDisplayTitle } from '../lib/party/youtube';
+import IconButton from './ui/IconButton';
 import PartyMovieDetail from './PartyMovieDetail';
 import PartyNewSession from './PartyNewSession';
 import PartyPlaybackSheets from './PartyPlaybackSheets';
@@ -27,7 +34,6 @@ import { invoke } from '@tauri-apps/api/core';
 import ScreenTransition, { DetailPush, useScreenDirection } from './ScreenTransition';
 import { AppTitlebar, AppWindowControls } from './ui/AppWindowControls';
 import type { PeerInfo } from '../lib/types';
-import PartyAdminsDialog from './PartyAdminsDialog';
 
 export interface WatchPartyActions {
   startFile: (file: File, options?: PartyStartOptions) => void;
@@ -35,7 +41,8 @@ export interface WatchPartyActions {
   startPlayback: (source: PluginSource, title: string, options?: PartyStartOptions) => void;
   join: (partyId: string) => void;
   leave: () => void;
-  end: () => void;
+  /** Encerra a sessão aberta ou, com o id, outra da lista. */
+  end: (partyId?: string) => void;
   control: (playing: boolean, position: number, playbackRate?: number) => void;
   /** Estado do vídeo neste cliente: carregado, carregando ou fora do player (null). */
   reportReady: (partyId: string, ready: boolean | null) => void;
@@ -45,6 +52,8 @@ export interface WatchPartyActions {
   removeQueueItem: (itemId: string) => void;
   moveQueueItem: (itemId: string, toIndex: number) => void;
   clearQueue: () => void;
+  /** Devolve o que esta pessoa acabou de tirar da fila. */
+  undoQueueRemoval: () => void;
   nextQueue: () => void;
   playQueueItem: (itemId: string) => void;
   queueEnded: (expectedSeq: number, position: number) => void;
@@ -80,10 +89,16 @@ interface WatchPartyStageProps {
   entry?: PartyStageEntry;
   /** O player da sessão está na tela. Lista, Nova sessão e o PiP não contam. */
   onPlayerOpenChange?: (open: boolean) => void;
+  /** Painel Fila/Pessoas aberto: devolve como fechá-lo; null quando fecha. */
+  onSidePanelChange?: (close: (() => void) | null) => void;
   /** Fecha o fluxo Pet/Desktop e oculta a janela principal. */
   onCloseFlow?: () => void;
   /** Room escondida pelo PET: sem atalhos de teclado próprios. */
   hidden?: boolean;
+  /** Código da sala, para chamar alguém quando a sessão está vazia. */
+  roomCode?: string;
+  /** Tira alguém da sessão; `minutes` -1 não deixa voltar. */
+  onKick?: (partyId: string, peerId: string, minutes: number) => void;
 }
 
 export type PartyStageEntry = { seq: number; mode: 'list' | 'new' | 'session' };
@@ -115,11 +130,29 @@ function ProgressBar({ value }: { value: number }) {
 }
 
 /** O palco do modo Watch party: sessões, nova sessão, detalhe, download e player. */
-export default function WatchPartyStage({ embeddedInRoom = false, snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onCloseFlow, hidden = false }: WatchPartyStageProps) {
+export default function WatchPartyStage({ embeddedInRoom = false, snapshot, actions, myPeerId, forceMuted = false, onBack, onOpenSettings, roomPeers = [], entry = DEFAULT_ENTRY, onPlayerOpenChange, onSidePanelChange, onCloseFlow, hidden = false, roomCode, onKick }: WatchPartyStageProps) {
   const { party, joined, media, parties } = snapshot;
-  const [adminsOpen, setAdminsOpen] = useState(false);
+  const [panel, setPanel] = useState<PartyPanel | null>(null);
+  const sidePanelOpen = panel !== null;
   useEffect(() => {
-    if (!joined) setAdminsOpen(false);
+    if (!sidePanelOpen) return;
+    onSidePanelChange?.(() => setPanel(null));
+    return () => onSidePanelChange?.(null);
+  }, [sidePanelOpen, onSidePanelChange]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [endOpen, setEndOpen] = useState(false);
+  const people = party ? sessionPeople(party, roomPeers, myPeerId) : [];
+  const canEnd = (session: NonNullable<typeof party>) => canEndParty(session, myPeerId, roomPeers.map((peer) => peer.id));
+  const changes = usePartyChanges(joined ? party : null, myPeerId, people);
+  // Desktop: liga o motor BitTorrent (DHT) enquanto a pessoa escolhe o título.
+  useEffect(() => {
+    if (isTauriDesktop()) void partyTorrentWarmup().catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (joined) return;
+    setPanel(null);
+    setMenuOpen(false);
+    setEndOpen(false);
   }, [joined]);
   const [view, setView] = useState<View>(() => viewForEntry(entry.mode));
   const seenEntry = useRef(entry.seq);
@@ -175,6 +208,18 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
     onPlayerOpenChangeRef.current?.(playerOpen);
   }, [playerOpen]);
   useLayoutEffect(() => () => onPlayerOpenChangeRef.current?.(false), []);
+  // Esc fecha o que estiver aberto por cima do vídeo, do mais novo para o mais antigo.
+  useEffect(() => {
+    if (hidden || (!panel && !menuOpen && !endOpen)) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (endOpen) setEndOpen(false);
+      else if (menuOpen) setMenuOpen(false);
+      else setPanel(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hidden, panel, menuOpen, endOpen]);
   const [resumeCatalog, setResumeCatalog] = useState(false);
   const [librarySheet, setLibrarySheet] = useState<'episodes' | 'sources' | null>(null);
   // Fim de sessão (encerrada pelo anfitrião, saída ou expulsão): a tela de "entrando" não pode ficar presa.
@@ -214,7 +259,8 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
   };
   const closeFlow = () => {
     if (playerOpen && joined && party) {
-      if (canEndParty(party, myPeerId)) actions.end();
+      // Fechar a janela só encerra o evento de quem criou; os outros apenas saem.
+      if (party.createdById === myPeerId) actions.end();
       else leaveSession();
     }
     if (onCloseFlow) onCloseFlow();
@@ -316,28 +362,11 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
   // A listagem continua acessível com uma sessão aberta. O player só entra ao escolher
   // uma sessão (ou pelo convite). Criar outro evento abre por cima; o catálogo da fila fica no player.
   if (joined && party && (queueBrowseOpen || (view.name !== 'list' && view.name !== 'new'))) {
-    if (media.status === 'error') {
-      const retry = party.source.kind !== 'file' ? actions.retryMedia : undefined;
-      return present(
-        <Panel>
-          <Card>
-            <PlayerErrorState
-              placement="inline"
-              message={media.error ?? 'Não consegui carregar o vídeo.'}
-              actionLabel={retry ? 'Tentar de novo' : 'Sair da sessão'}
-              onAction={retry ?? leaveSession}
-              secondaryActionLabel={retry ? 'Sair da sessão' : undefined}
-              onSecondaryAction={retry ? leaveSession : undefined}
-            />
-          </Card>
-        </Panel>,
-        true,
-      );
-    }
     const streamVisual = party.source.kind === 'stream';
     const nativeMpvVisual = streamVisual && isTauriDesktop() && /Windows/i.test(navigator.userAgent) && Boolean(media.src?.startsWith('http://127.0.0.1:'));
     const embedVisual = party.source.kind === 'youtube' || party.source.kind === 'vimeo';
-    if (!streamVisual && (media.status !== 'ready' || (!embedVisual && !media.src))) {
+    const failed = media.status === 'error';
+    if (!failed && !streamVisual && (media.status !== 'ready' || (!embedVisual && !media.src))) {
       const searching = media.links === 0 && media.progress === 0;
       return present(
         <Panel>
@@ -351,10 +380,23 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                     : `Baixando da sala (${media.progress}%) de ${media.links} ${media.links === 1 ? 'par' : 'pares'}. Quando terminar, o filme começa no ponto em que todo mundo está.`}
             </p>
             {party.source.kind === 'file' && <ProgressBar value={media.progress} />}
-            <div className="mt-4 flex justify-center">
+            <div className="mt-4 flex justify-center gap-2">
               <Button variant="ghost" onClick={leaveSession}>Sair</Button>
+              {canEnd(party) && <Button variant="danger" onClick={() => setEndOpen(true)}>Encerrar para todos</Button>}
             </div>
           </Card>
+          <AnimatePresence>
+            {endOpen && (
+              <EndSessionDialog
+                count={people.length}
+                onCancel={() => setEndOpen(false)}
+                onConfirm={() => {
+                  setEndOpen(false);
+                  actions.end();
+                }}
+              />
+            )}
+          </AnimatePresence>
         </Panel>,
         true,
       );
@@ -363,39 +405,154 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
     syncPartyCatalog(party.partyId, party.currentQueueItemId, party.source);
     const catalog = partyCatalog(party.partyId);
     const canManage = canManagePartyQueue(party, myPeerId);
-    const host = canEndParty(party, myPeerId);
-    const staff = isPartyStaff(party, myPeerId);
-    const adminPeers = roomPeers
-      .filter((peer) => peer.id !== myPeerId)
-      .map((peer) => ({ id: peer.id, nickname: peer.nickname }));
-    for (const admin of party.admins ?? []) {
-      if (admin.peerId !== myPeerId && !adminPeers.some((peer) => peer.id === admin.peerId)) {
-        adminPeers.push({ id: admin.peerId, nickname: 'Fora da sala' });
-      }
-    }
-    const inviteButton = isTauriDesktop() && !embeddedInRoom ? (
-      <AppWindowControls tone="overlay" onClose={closeFlow} />
-    ) : (
-      <>
-        {staff && (
-          <Button variant="secondary" size="sm" icon="security" onClick={() => setAdminsOpen(true)}>
-            Permissões
-          </Button>
-        )}
-        {Boolean(onCloseFlow) && !embeddedInRoom && (
-          <AppWindowControls tone="overlay" onClose={closeFlow} />
-        )}
-      </>
-    );
+    const windowControls = !embeddedInRoom && (isTauriDesktop() || Boolean(onCloseFlow))
+      ? <AppWindowControls tone="overlay" onClose={closeFlow} />
+      : null;
+    // Fontes, episódios e a escolha de conteúdo abrem fora do player: em tela cheia não apareceriam.
+    const leaveFullscreen = () => {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    };
+    const openLibrary = (sheet: 'episodes' | 'sources') => {
+      leaveFullscreen();
+      setLibrarySheet(sheet);
+    };
+    const selectContent = () => {
+      leaveFullscreen();
+      setResumeCatalog(false);
+      setView({ name: 'new' });
+      setQueueBrowseOpen(true);
+    };
     const hasEpisodes = catalog?.shape?.kind === 'series' && catalog.shape.episodes.length > 0;
+    const cinema = {
+      background: party.background || catalog?.shape?.background || catalog?.item.background,
+      logo: party.logo || catalog?.shape?.logo || catalog?.item.logo,
+      description: party.overview || catalog?.item.description,
+    };
+    const openSources = catalog && canManage ? () => openLibrary('sources') : undefined;
+    const queue = party.queue ?? [];
+    const notice: PartyNotice | null = snapshot.queueError && panel !== 'queue'
+        ? { key: 'queue-error', icon: 'warning', text: 'Não deu para mexer na fila.', action: { label: 'Ver', run: () => setPanel('queue') } }
+        : changes.notice
+          ? {
+            key: changes.notice.key,
+            icon: changes.notice.kind === 'admin' ? 'security' : 'crown',
+            text: changes.notice.text,
+            ...(changes.notice.kind === 'admin' ? { action: { label: 'Ver o que mudou', run: () => { changes.clearNotice(); setPanel('people'); } } } : {}),
+          }
+          : null;
+    const tabs = [
+      { id: 'queue' as const, label: 'Fila', count: queue.length },
+      { id: 'people' as const, label: 'Pessoas', count: people.length },
+    ];
+    const ui: PartySessionUiValue = {
+      heading: watchHeading(party.name?.trim() || youtubeDisplayTitle(party.source.title, party.source.kind === 'youtube' ? party.source.videoId : undefined)),
+      people,
+      queue,
+      panel,
+      setPanel: (next) => {
+        setMenuOpen(false);
+        setPanel(next);
+      },
+      menuOpen,
+      setMenuOpen,
+      askEnd: () => setEndOpen(true),
+      canEditQueue: canEditPartyQueue(party, myPeerId),
+      selectContent,
+      pinned: Boolean(panel) || menuOpen || endOpen,
+      overlay: (
+        <PartyOverlay
+          onClosePanel={() => setPanel(null)}
+          notice={notice}
+          panel={panel && (
+            <>
+              <div className="flex h-panel-head shrink-0 items-center gap-1 border-b border-line-soft px-2">
+                <div role="tablist" aria-label="Painel da sessão" className="flex flex-1 gap-1">
+                  {tabs.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={panel === tab.id}
+                      onClick={() => setPanel(tab.id)}
+                      className={`flex h-9 cursor-pointer items-center gap-2 rounded-lg px-3 text-label font-semibold transition-colors duration-quick ${panel === tab.id ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-variant hover:bg-surface-container-low'}`}
+                    >
+                      {tab.label}
+                      <span className="min-w-5 rounded-full bg-surface-container-highest px-1 text-center text-caption leading-5 tabular-nums">{tab.count}</span>
+                    </button>
+                  ))}
+                </div>
+                <IconButton icon="close" label="Fechar painel" onClick={() => setPanel(null)} />
+              </div>
+              {panel === 'queue' ? (
+                <PartyQueuePanel
+                  party={party}
+                  myPeerId={myPeerId}
+                  error={snapshot.queueError}
+                  added={changes.added}
+                  onDismissAdded={changes.clearAdded}
+                  onRemove={actions.removeQueueItem}
+                  onMove={actions.moveQueueItem}
+                  onClear={actions.clearQueue}
+                  onUndo={actions.undoQueueRemoval}
+                  onPlayNow={actions.playQueueItem}
+                  onClearError={actions.clearQueueError}
+                  onSelectContent={selectContent}
+                />
+              ) : (
+                <PartyPeoplePanel
+                  party={party}
+                  people={people}
+                  outside={peopleOutside(party, roomPeers, myPeerId)}
+                  roomCode={roomCode}
+                  onAdmins={actions.setAdmins}
+                  onAccess={actions.setAccess}
+                  onKick={onKick ? (peerId, minutes) => onKick(party.partyId, peerId, minutes) : undefined}
+                />
+              )}
+            </>
+          )}
+          dialog={endOpen && (
+            <EndSessionDialog
+              count={people.length}
+              onCancel={() => setEndOpen(false)}
+              onConfirm={() => {
+                setEndOpen(false);
+                actions.end();
+              }}
+            />
+          )}
+        />
+      ),
+    };
     // O iframe do YouTube/Vimeo entra parado: opacidade animada por cima faz ele achar que está coberto.
     return present(
+      <PartySessionUiContext.Provider value={ui}>
       <div className="relative h-full w-full">
         {/* Sem contêiner com rolagem em volta do player: no WebView2 o vídeo dentro de área rolável
             era pintado pela metade (faixas pretas cortando a cena). */}
         <div className={`flex h-full w-full flex-col ${nativeMpvVisual ? "bg-transparent" : "bg-background"}`}>
           <div className="relative min-h-0 flex-1">
-            {party.source.kind === 'youtube' ? (
+            {failed ? (
+              <div className={`${partyPlayerClass(ui)} relative h-full w-full overflow-hidden`}>
+                <SessionPlayerHeader
+                  title={partyEventTitle(party)}
+                  onBack={leaveSession}
+                  canEnd={canEnd(party)}
+                  actions={windowControls}
+                  queueButton
+                />
+                <PartyOpenProblem
+                  title={party.source.title || partyEventTitle(party)}
+                  background={cinema.background}
+                  logo={cinema.logo}
+                  message={media.error ?? 'Não consegui carregar o vídeo.'}
+                  recovering={media.recovering}
+                  onRetry={party.source.kind !== 'file' ? actions.retryMedia : undefined}
+                  onOpenSources={openSources}
+                />
+                {ui.overlay}
+              </div>
+            ) : party.source.kind === 'youtube' ? (
               <PartyYouTubePlayer
                 key={party.source.videoId}
                 party={party}
@@ -405,11 +562,11 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 onReadyChange={actions.reportReady}
                 onQueueEnded={actions.queueEnded}
                 onLeave={leaveSession}
-                onEnd={actions.end}
-                canEnd={canEndParty(party, myPeerId)}
+                canEnd={canEnd(party)}
                 canSteer={canSteerParty(party, myPeerId)}
                 canStart={canStartPartyPlayback(party, myPeerId)}
-                topActions={inviteButton}
+                hidden={hidden}
+                topActions={windowControls}
                 onNext={canManage && (party.queue?.length ?? 0) > 0 ? actions.nextQueue : undefined}
               />
             ) : party.source.kind === 'vimeo' ? (
@@ -422,11 +579,11 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 onReadyChange={actions.reportReady}
                 onQueueEnded={actions.queueEnded}
                 onLeave={leaveSession}
-                onEnd={actions.end}
-                canEnd={canEndParty(party, myPeerId)}
+                canEnd={canEnd(party)}
                 canSteer={canSteerParty(party, myPeerId)}
                 canStart={canStartPartyPlayback(party, myPeerId)}
-                topActions={inviteButton}
+                hidden={hidden}
+                topActions={windowControls}
                 onNext={canManage && (party.queue?.length ?? 0) > 0 ? actions.nextQueue : undefined}
               />
             ) : (
@@ -442,37 +599,20 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 onReadyChange={actions.reportReady}
                 onQueueEnded={actions.queueEnded}
                 onLeave={leaveSession}
-                onEnd={actions.end}
-                canEnd={canEndParty(party, myPeerId)}
+                canEnd={canEnd(party)}
                 canSteer={canSteerParty(party, myPeerId)}
                 canStart={canStartPartyPlayback(party, myPeerId)}
-                topActions={inviteButton}
-                cinema={{
-                  background: party.background || catalog?.shape?.background || catalog?.item.background,
-                  logo: party.logo || catalog?.shape?.logo || catalog?.item.logo,
-                  description: party.overview || catalog?.item.description,
-                }}
+                topActions={windowControls}
+                cinema={cinema}
                 openingLabel={streamVisual && !media.src ? 'Buscando os dados do vídeo…' : null}
-                onOpenEpisodes={hasEpisodes && canManage ? () => setLibrarySheet('episodes') : undefined}
-                onOpenSources={catalog && canManage ? () => setLibrarySheet('sources') : undefined}
+                onOpenEpisodes={hasEpisodes && canManage ? () => openLibrary('episodes') : undefined}
+                onOpenSources={openSources}
                 onNext={canManage && (party.queue?.length ?? 0) > 0 ? actions.nextQueue : undefined}
               />
             )}
-            <AnimatePresence>
-            {adminsOpen && staff && (
-              <PartyAdminsDialog
-                key="admins"
-                peers={adminPeers}
-                admins={party.admins ?? []}
-                viewersCanPlay={party.viewersCanPlay === true}
-                viewersCanQueue={party.viewersCanQueue === true}
-                canEditAdmins={host}
-                onAdmins={actions.setAdmins}
-                onAccess={actions.setAccess}
-                onClose={() => setAdminsOpen(false)}
-              />
+            {streamVisual && media.status === 'downloading' && openSources && (
+              <SlowOpening key={party.currentQueueItemId ?? party.seq} afterMs={15_000} onOpenSources={openSources} />
             )}
-            </AnimatePresence>
             {librarySheet && catalog && (
               <PartyPlaybackSheets
                 mode={librarySheet}
@@ -487,29 +627,12 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
               />
             )}
           </div>
-          <PartyQueuePanel
-            party={party}
-            myPeerId={myPeerId}
-            error={snapshot.queueError}
-            onAddUrl={actions.addQueueUrl}
-            onRemove={actions.removeQueueItem}
-            onMove={actions.moveQueueItem}
-            onClear={actions.clearQueue}
-            onNext={actions.nextQueue}
-            onPlayNow={actions.playQueueItem}
-            onClearError={actions.clearQueueError}
-            onBrowseAddons={() => {
-              setResumeCatalog(false);
-              setView({ name: 'new' });
-              setQueueBrowseOpen(true);
-            }}
-          />
         </div>
         <AnimatePresence>
         {queueBrowseOpen && (
           <m.div
             key="queue-browse"
-            className="absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4 md:p-8"
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-4 md:p-8"
             variants={modalBackdrop}
             initial="closed"
             animate="open"
@@ -591,6 +714,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
         )}
         </AnimatePresence>
       </div>
+      </PartySessionUiContext.Provider>
     );
   }
 
@@ -716,6 +840,9 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
       embeddedInRoom={embeddedInRoom}
       parties={parties}
       onBack={onBack}
+      myPeerId={myPeerId}
+      canEnd={canEnd}
+      onEnd={actions.end}
       onCreate={() => {
         setResumeCatalog(false);
         setView({ name: 'new' });

@@ -275,7 +275,7 @@ export async function fetchHashedSubtitles(
   }));
   const merged: NonNullable<PluginSource['subtitles']> = [];
   for (const subtitle of found.flat()) {
-    if (!merged.some((entry) => entry.url === subtitle.url)) merged.push(subtitle);
+    if (!merged.some((entry) => entry.url === subtitle.url)) merged.push({ ...subtitle, matched: true });
   }
   return presentSubtitles(merged);
 }

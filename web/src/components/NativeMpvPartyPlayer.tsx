@@ -2,21 +2,34 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { expectedPosition } from '../lib/party/partyClock';
+import { noteNativeSeekLanded, planNativeMpvSync } from '../lib/party/nativeMpvSync';
+import { partyErrorText, partyLog } from '../lib/party/partyLog';
+import { usePlayerChrome } from '../hooks/usePlayerChrome';
 import { STREAM_VIEWER_GAIN_MAX, clampStreamGain } from '../lib/streamVolumeGraph';
 import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
+import { subtitleMarginFor } from '../lib/party/partySessionView';
+import { ENTRY_LIMIT_MS, ENTRY_MAX_SEEKS, entryAligned } from '../lib/party/partyEntry';
+import { PartyOpeningScene } from './PartyOpeningScene';
 import { partyEveryoneReady, partyReadyAgrees, partyReadyWaitLabel } from '../lib/party/partyReady';
 import { SessionPlayerHeader } from './PartySessionExit';
+import { PartyBarExtras, PartyPlayerSheet, usePartyPlayerKeys, type PartyMenu } from './PartyPlayerMenus';
+import { PARTY_PANEL_WIDTH, PartyQueueButton, PartyWaitingPeople, partyPlayerClass, usePartySessionUi } from './PartySessionUi';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
-import { PlayerErrorState } from './ui/PlayerErrorState';
+import PartyOpenProblem, { SlowOpening } from './PartyOpenProblem';
 import PartyPlaybackEnded from './PartyPlaybackEnded';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
 import { nativeAudioMenu, nativeSubtitleMenu, sameNativeStatus, sameNativeTracks, type NativeMpvTrack } from '../lib/party/nativeMpvTracks';
-import { subtitleFailureNotice } from '../lib/party/subtitleLabels';
-import { nextVideoFitIndex, videoFitAt, videoFitLabel } from '../lib/videoFit';
+import { preferredSubtitleIndex, subtitleFailureNotice } from '../lib/party/subtitleLabels';
+import { SUBTITLE_OFFSET_FINE, nextSubtitleOffset } from '../lib/party/subtitleOffset';
+import { loadSubtitleAutoSyncPref, parseSubtitleCues, saveSubtitleAutoSyncPref } from '../lib/party/subtitleAutoSync';
+import { partyLocalSubtitle } from '../lib/party/partyLocal';
+import { openTimeline } from '../lib/party/openTimeline';
+import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
+import { nextVideoFitIndex, videoFitAt } from '../lib/videoFit';
 
 const VOLUME_KEY = 'botecao-party-volume';
 
@@ -33,6 +46,16 @@ function saveNativeVolume(value: number): void {
 
 let mpvLifecycleQueue: Promise<unknown> = Promise.resolve();
 
+/** Leituras seguidas que falham antes de mostrar erro (0,5 s cada). Uma falha solta não derruba o player. */
+const STATUS_FAILURES_BEFORE_ERROR = 8;
+/** Reaberturas automáticas do player antes de mostrar qualquer aviso. */
+const PLAYER_AUTO_RETRIES = 2;
+
+/** Falha de um comando ao mpv que não impede assistir: vai para o log, não para a tela. */
+function logMpvFailure(action: string, reason: unknown): void {
+  partyLog(`mpv: ${action} falhou`, { error: partyErrorText(reason) }, 'warn');
+}
+
 function serializeMpvLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   const next = mpvLifecycleQueue.then(operation, operation);
   mpvLifecycleQueue = next.catch(() => undefined);
@@ -45,6 +68,8 @@ interface NativeMpvStatus {
   duration: number | null;
   eof_reached: boolean;
   buffering: boolean;
+  /** Até onde (s) o mpv já tem dados prontos à frente; null quando não diz. */
+  cache_end?: number | null;
 }
 
 interface NativeMpvPartyPlayerProps {
@@ -57,7 +82,6 @@ interface NativeMpvPartyPlayerProps {
   onReadyChange?: (partyId: string, ready: boolean | null) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
-  onEnd: () => void;
   onNext?: () => void;
   onOpenEpisodes?: () => void;
   onOpenSources?: () => void;
@@ -73,8 +97,8 @@ interface NativeMpvPartyPlayerProps {
 
 export default function NativeMpvPartyPlayer({
   party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
-  onLeave, onEnd, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
-  forceMuted = false, topActions, cinema, onFallback,
+  onLeave, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
+  forceMuted = false, topActions, cinema, hidden = false, onFallback,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -89,12 +113,44 @@ export default function NativeMpvPartyPlayer({
   const [tracks, setTracks] = useState<NativeMpvTrack[]>([]);
   const [audioOpen, setAudioOpen] = useState(false);
   const [subtitlesOpen, setSubtitlesOpen] = useState(false);
+  /** Sincronia local da legenda (s), vira o `sub-delay` do mpv. Positivo = aparece depois. */
+  const [subtitleOffset, setSubtitleOffset] = useState(0);
+  /** Escala de framerate (1 = normal), vira o `sub-speed` do mpv. Só a sincronia automática muda. */
+  const [subtitleScale, setSubtitleScale] = useState(1);
+  /** Legenda de addon baixada uma vez pelo app: texto (para a sincronia) e cópia local → URL do addon. */
+  const subtitleTextRef = useRef(new Map<string, string>());
+  const subtitleAliasRef = useRef(new Map<string, string>());
+  const [autoSyncPref, setAutoSyncPref] = useState(loadSubtitleAutoSyncPref);
+  const [autoSyncPaused, setAutoSyncPaused] = useState(false);
+  /** A pessoa já escolheu a legenda neste vídeo (inclusive "Desativadas"): nada entra sozinho. */
+  const subtitleChosenRef = useRef(false);
+  /** Escolha automática em andamento (URL), para não baixar duas vezes. */
+  const autoPickRef = useRef<string | null>(null);
   /** Enquadramento, como no player do navegador: Ajustar → Preencher → Esticar. */
   const [fitIndex, setFitIndex] = useState(0);
   const fitMode = videoFitAt(fitIndex);
   /** Legenda que não carregou: aviso curto, o vídeo continua. */
   const [subtitleNotice, setSubtitleNotice] = useState<string | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  /** Vídeo que já apareceu para a sala (ver `revealed`). */
+  const [revealedSrc, setRevealedSrc] = useState<string | null>(null);
+  /** Entrada: enquanto escondido, a sincronia pode saltar de novo sem esperar o intervalo normal. */
+  const entryRef = useRef({ hidden: true, seeks: 0 });
+  entryRef.current.hidden = revealedSrc !== src;
+  /** Reaberturas deste vídeo: as primeiras são automáticas, sem tirar a tela de carregamento. */
+  const [reopen, setReopen] = useState({ src, count: 0 });
+  const reopenCount = reopen.src === src ? reopen.count : 0;
+  // Controles somem com o mouse parado, como nos outros players e nas lives (usePlayerChrome).
+  const menu: PartyMenu | null = speedOpen ? 'speed' : audioOpen ? 'audio' : subtitlesOpen ? 'subtitles' : null;
+  const setMenu = (next: PartyMenu | null) => {
+    setSpeedOpen(next === 'speed');
+    setAudioOpen(next === 'audio');
+    setSubtitlesOpen(next === 'subtitles');
+  };
+  const togglePlayRef = useRef<() => void>(() => undefined);
+  usePartyPlayerKeys({ hidden, onToggle: () => togglePlayRef.current(), menu, setMenu });
+  const ui = usePartySessionUi();
+  const chrome = usePlayerChrome(speedOpen || audioOpen || subtitlesOpen || seeking !== null || Boolean(ui?.pinned));
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
   const endedRef = useRef(false);
@@ -104,7 +160,17 @@ export default function NativeMpvPartyPlayer({
   onReadyRef.current = onReadyChange;
   onQueueEndedRef.current = onQueueEnded;
   useEffect(() => { endedRef.current = false; }, [party.seq]);
-  const lastCorrectionRef = useRef(0);
+  /** Último seek pedido ao mpv (pela sincronia ou pelo usuário) e quanto os seeks levam. */
+  const lastSeekRef = useRef<{ at: number; target: number } | null>(null);
+  const pendingSeekRef = useRef<{ startedAt: number; target: number } | null>(null);
+  const seekLatencyRef = useRef(0);
+  /** Velocidade aplicada no mpv agora (a da sala, ou ela ± o ajuste fino da sincronia). */
+  const speedRef = useRef(1);
+  const markSeek = (target: number) => {
+    const now = Date.now();
+    lastSeekRef.current = { at: now, target };
+    pendingSeekRef.current = { startedAt: now, target };
+  };
   const reportedReady: boolean | null = error ? null : readyReportedRef.current;
   const serverAgrees = partyReadyAgrees(party, myPeerId, reportedReady);
   partyRef.current = party;
@@ -116,6 +182,7 @@ export default function NativeMpvPartyPlayer({
   useEffect(() => {
     let cancelled = false;
     let started = false;
+    let retryTimer = 0;
     setStarting(true);
     setError(null);
     setStatus(null);
@@ -123,6 +190,12 @@ export default function NativeMpvPartyPlayer({
     statusRef.current = null;
     endedRef.current = false;
     readyReportedRef.current = false;
+    lastSeekRef.current = null;
+    pendingSeekRef.current = null;
+    seekLatencyRef.current = 0;
+    entryRef.current.seeks = 0;
+    speedRef.current = 1;
+    partyLog('mpv: abrindo vídeo', { partyId: party.partyId });
     void serializeMpvLifecycle(async () => {
       await invoke('native_mpv_stop').catch(() => undefined);
       const stopProgress = await listen<{ received: number; total: number | null }>(
@@ -143,20 +216,28 @@ export default function NativeMpvPartyPlayer({
         return;
       }
       setStarting(false);
+      openTimeline.mark('mpvAberto');
+      partyLog('mpv: vídeo aberto', { partyId: party.partyId });
     }).catch((reason) => {
       if (cancelled) return;
+      partyLog('mpv: não abriu o vídeo', { partyId: party.partyId, error: partyErrorText(reason) }, 'error');
+      if (reopenCount < PLAYER_AUTO_RETRIES) {
+        retryTimer = window.setTimeout(() => setReopen({ src, count: reopenCount + 1 }), 1_500);
+        return;
+      }
       setStarting(false);
-      setError(String(reason));
+      setError(partyErrorText(reason));
       onReadyRef.current?.(party.partyId, null);
     });
     return () => {
       cancelled = true;
+      window.clearTimeout(retryTimer);
       onReadyRef.current?.(party.partyId, null);
       if (started) {
         void serializeMpvLifecycle(() => invoke('native_mpv_stop').then(() => undefined));
       }
     };
-  }, [src, party.partyId]);
+  }, [src, party.partyId, reopenCount]);
 
   // Tela cheia de verdade: o player ocupa a página inteira (sem sala/chat). O Tauri já põe
   // a janela em tela cheia do Windows quando o WebView2 tem um elemento em tela cheia.
@@ -199,7 +280,7 @@ export default function NativeMpvPartyPlayer({
           y: rect.top * scale,
           width: rect.width * scale,
           height: rect.height * scale,
-        }).catch((reason) => setError(String(reason)));
+        }).catch((reason) => logMpvFailure('posicionar a tela', reason));
       });
     };
     resize();
@@ -219,18 +300,34 @@ export default function NativeMpvPartyPlayer({
     if (starting || error || !src) return;
     let cancelled = false;
     let polling = false;
+    let failures = 0;
     const poll = async () => {
       if (polling || cancelled) return;
       polling = true;
       try {
         const next = await invoke<NativeMpvStatus>('native_mpv_get_status');
         if (cancelled) return;
+        if (failures > 0) partyLog('mpv: leitura voltou', { failures });
+        failures = 0;
+        const pendingSeek = pendingSeekRef.current;
+        if (pendingSeek) {
+          const latency = noteNativeSeekLanded(pendingSeek, { timePos: next.time_pos, buffering: next.buffering }, Date.now(), seekLatencyRef.current);
+          if (latency !== null) {
+            seekLatencyRef.current = latency;
+            pendingSeekRef.current = null;
+          } else if (Date.now() - pendingSeek.startedAt > 15_000) {
+            pendingSeekRef.current = null;
+          }
+        }
         const changed = !sameNativeStatus(statusRef.current, next);
         statusRef.current = next;
         // Só redesenha quando muda algo visível: o hover não disputa com renders a cada leitura.
         if (changed) setStatus(next);
         if (!readyReportedRef.current && next.duration !== null && next.duration > 0) {
           readyReportedRef.current = true;
+          partyLog('mpv: vídeo carregado', { duration: Math.round(next.duration) });
+          // Pronto para tocar: fecha a medição da abertura (a espera pela sala fica de fora).
+          openTimeline.finish('mpvPronto');
           onReadyRef.current?.(partyRef.current.partyId, true);
         }
         if (next.eof_reached && !endedRef.current) {
@@ -238,7 +335,20 @@ export default function NativeMpvPartyPlayer({
           onQueueEndedRef.current(partyRef.current.seq, next.duration ?? next.time_pos ?? 0);
         }
       } catch (reason) {
-        if (!cancelled) setError(String(reason));
+        if (cancelled) return;
+        failures += 1;
+        if (failures === 1) logMpvFailure('ler estado', reason);
+        if (failures >= STATUS_FAILURES_BEFORE_ERROR) {
+          cancelled = true;
+          const again = reopenCount < PLAYER_AUTO_RETRIES;
+          partyLog(again ? 'mpv: sem resposta, reabrindo' : 'mpv: sem resposta, mostrando erro', { failures, error: partyErrorText(reason) }, 'error');
+          if (again) {
+            setRevealedSrc(null);
+            setReopen({ src, count: reopenCount + 1 });
+          } else {
+            setError(partyErrorText(reason));
+          }
+        }
       } finally {
         polling = false;
       }
@@ -249,45 +359,76 @@ export default function NativeMpvPartyPlayer({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [starting, error, src]);
+  }, [starting, error, src, reopenCount]);
 
-  // O relógio da sala continua autoritativo. Corrige o mpv em intervalos limitados.
+  // O relógio da sala continua autoritativo: pausado vai exato para a posição da sala;
+  // tocando, deriva pequena corrige pela velocidade e grande vira seek (ver nativeMpvSync).
   useEffect(() => {
     if (starting || error) return;
     let busy = false;
+    let cancelled = false;
     const synchronize = async () => {
       const state = partyRef.current;
       const actual = statusRef.current;
-      if (busy || !actual) return;
+      if (busy || cancelled || !actual) return;
       busy = true;
+      const now = Date.now();
+      const baseRate = state.playbackRate ?? 1;
+      const plan = planNativeMpvSync({
+        playing: state.playing,
+        ended: Boolean(state.ended),
+        timePos: actual.time_pos,
+        duration: actual.duration,
+        buffering: actual.buffering,
+        paused: actual.paused,
+        expected: expectedPosition(state, serverNow(), actual.duration ?? Number.POSITIVE_INFINITY),
+        now,
+        lastSeekAt: state.playing && entryRef.current.hidden && !pendingSeekRef.current && entryRef.current.seeks < ENTRY_MAX_SEEKS
+          ? 0
+          : lastSeekRef.current?.at ?? 0,
+        lastSeekTarget: lastSeekRef.current?.target ?? null,
+        seekLatencyS: seekLatencyRef.current,
+        currentSpeed: speedRef.current,
+        baseRate,
+      });
       try {
-        const shouldPause = !state.playing || Boolean(state.ended);
-        if (!shouldPause && !actual.buffering && actual.time_pos !== null) {
-          const expected = expectedPosition(state, serverNow(), actual.duration ?? Number.POSITIVE_INFINITY);
-          const drift = actual.time_pos - expected;
-          const now = Date.now();
-          if (Number.isFinite(expected) && Math.abs(drift) > 1.5 && now - lastCorrectionRef.current > 2500) {
-            lastCorrectionRef.current = now;
-            await invoke('native_mpv_seek', { seconds: Math.max(0, expected) });
-          }
+        if (plan.seek !== null) {
+          partyLog('sincronia: seek', {
+            from: actual.time_pos === null ? null : Math.round(actual.time_pos * 10) / 10,
+            to: Math.round(plan.seek * 10) / 10,
+            playing: state.playing,
+            latencyS: Math.round(seekLatencyRef.current * 10) / 10,
+          });
+          entryRef.current.seeks += 1;
+          markSeek(plan.seek);
+          await invoke('native_mpv_seek', { seconds: plan.seek }).catch((reason) => logMpvFailure('seek da sincronia', reason));
         }
-        if (actual.paused !== shouldPause) {
-          await invoke('native_mpv_set_pause', { paused: shouldPause });
+        if (cancelled) return;
+        if (plan.speed !== null) {
+          speedRef.current = plan.speed;
+          await invoke('native_mpv_set_speed', { speed: plan.speed }).catch((reason) => logMpvFailure('velocidade', reason));
         }
-      } catch (reason) {
-        setError(String(reason));
+        if (cancelled) return;
+        if (plan.pause !== null) {
+          await invoke('native_mpv_set_pause', { paused: plan.pause }).catch((reason) => logMpvFailure('pause', reason));
+        }
       } finally {
         busy = false;
       }
     };
     void synchronize();
     const timer = window.setInterval(() => void synchronize(), 500);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [starting, error, serverNow]);
 
   useEffect(() => {
     if (starting || error) return;
-    void invoke('native_mpv_set_speed', { speed: party.playbackRate ?? 1 }).catch(setError);
+    const rate = party.playbackRate ?? 1;
+    speedRef.current = rate;
+    void invoke('native_mpv_set_speed', { speed: rate }).catch((reason) => logMpvFailure('velocidade', reason));
   }, [party.playbackRate, starting, error]);
 
   // O mpv desenha numa janela nativa, sem `<video>`: o enquadramento vai como propriedade dele.
@@ -299,8 +440,8 @@ export default function NativeMpvPartyPlayer({
 
   useEffect(() => {
     if (starting || error) return;
-    void invoke('native_mpv_set_volume', { volume: muted || forceMuted ? 0 : volume * 100 }).catch(setError);
-  }, [volume, muted, forceMuted, starting, error]);
+    void invoke('native_mpv_set_volume', { volume: muted || forceMuted || revealedSrc !== src ? 0 : volume * 100 }).catch((reason) => logMpvFailure('volume', reason));
+  }, [volume, muted, forceMuted, starting, error, revealedSrc, src]);
 
   // Faixas de áudio/legenda do mpv. A lista muda quando o arquivo abre ou uma legenda externa entra.
   const tracksStableRef = useRef(0);
@@ -322,6 +463,13 @@ export default function NativeMpvPartyPlayer({
     setTracks([]);
     setAudioOpen(false);
     setSubtitlesOpen(false);
+    setSubtitleOffset(0);
+    setSubtitleScale(1);
+    setAutoSyncPaused(false);
+    subtitleTextRef.current.clear();
+    subtitleAliasRef.current.clear();
+    subtitleChosenRef.current = false;
+    autoPickRef.current = null;
     tracksStableRef.current = 0;
     if (starting || error) return;
     refreshTracks();
@@ -343,18 +491,131 @@ export default function NativeMpvPartyPlayer({
     return () => window.clearTimeout(timer);
   }, [subtitleNotice]);
 
+  // O `sub-delay` do mpv é global: também zera a cada arquivo novo (offset volta a 0 no efeito acima).
+  useEffect(() => {
+    if (starting || error) return;
+    void invoke('native_mpv_set_sub_delay', { seconds: subtitleOffset }).catch((reason) => logMpvFailure('sincronia da legenda', reason));
+  }, [subtitleOffset, starting, error, src]);
+
+  // `sub-speed` também é global no mpv: reenviado a cada arquivo novo.
+  useEffect(() => {
+    if (starting || error) return;
+    void invoke('native_mpv_set_sub_speed', { speed: subtitleScale }).catch((reason) => logMpvFailure('velocidade da legenda', reason));
+  }, [subtitleScale, starting, error, src]);
+
   const audioMenu = nativeAudioMenu(tracks);
-  const subtitleMenu = nativeSubtitleMenu(tracks, media.subtitles ?? []);
+  const subtitleMenu = nativeSubtitleMenu(tracks, media.subtitles ?? [], subtitleAliasRef.current);
+  const subtitleActive = subtitleMenu.selected >= 0;
+  const activeSubtitle = subtitleActive ? subtitleMenu.options[subtitleMenu.selected] : undefined;
+  // Legenda embutida não expõe os horários das falas: sincronia automática só nas baixadas.
+  const activeDownloaded = activeSubtitle && /^https?:\/\//i.test(activeSubtitle.url) ? activeSubtitle : undefined;
+
+  // Sincronia automática contínua: liga sozinha com legenda baixada (chave ligada por padrão).
+  // O mpv mede o nível com o filtro astats. Ajuste manual desliga para aquela legenda.
+  const autoSyncEnabled = autoSyncPref && !autoSyncPaused && Boolean(activeDownloaded);
+  const adjustSubtitleManually = (change: (current: number) => number) => {
+    if (autoSyncEnabled) {
+      setAutoSyncPaused(true);
+      setSubtitleNotice('Sincronia automática desligada para esta legenda.');
+    }
+    setSubtitleOffset(change);
+  };
+  const adjustManuallyRef = useRef(adjustSubtitleManually);
+  adjustManuallyRef.current = adjustSubtitleManually;
+  const autoSync = useSubtitleAutoSync({
+    // Escuta o filme desde o começo quando há legenda para baixar: ao ligar a chave ou trocar
+    // de legenda, a sincronia já usa o que foi ouvido.
+    collect: !starting && !error && (media.subtitles?.length ?? 0) > 0,
+    mediaKey: src,
+    enabled: autoSyncEnabled,
+    resetKey: `${src}|${activeSubtitle?.url ?? ''}`,
+    loadCues: async () => {
+      if (!activeDownloaded) throw new Error('legenda embutida');
+      const { lang, label, url } = activeDownloaded;
+      // Já baixada ao escolher: não baixa de novo.
+      const cached = subtitleTextRef.current.get(url);
+      if (cached) return parseSubtitleCues(cached);
+      let response: Response | null = null;
+      try {
+        const local = await partyLocalSubtitle({ lang, label, url });
+        response = await fetch(local.url);
+        if (!response.ok) response = null;
+      } catch {
+        response = null;
+      }
+      response ??= await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return parseSubtitleCues(await response.text());
+    },
+    prepare: () => invoke('native_mpv_level_tap', { enabled: true }),
+    teardown: () => {
+      void invoke('native_mpv_level_tap', { enabled: false }).catch(() => undefined);
+    },
+    sample: async () => {
+      // Cada bloco de 100 ms vem com o tempo do filme em que o mpv o mediu.
+      const levels = await invoke<Array<{ t: number; db: number | null }>>('native_mpv_audio_levels');
+      const current = statusRef.current;
+      return {
+        playing: Boolean(current && !current.paused && !current.buffering && !current.eof_reached),
+        samples: levels.map((level) => ({ time: level.t, db: level.db })),
+      };
+    },
+    // Lê o áudio adiantado (2º mpv invisível, sem relógio) a partir de pouco antes de onde se
+    // está (até 15 min; num 1080p, ~300 MB em ~8 s). Num torrent, ler adiante puxa pedaços:
+    // limita pelo tamanho (num remux 4K são ~1 min).
+    scan: {
+      start: () => invoke('native_mpv_scan_start', {
+        source: src,
+        from: Math.max(0, (statusRef.current?.time_pos ?? 0) - 30),
+        maxSeconds: 900,
+        maxMegabytes: party.source.kind === 'stream' && party.source.infoHash ? 512 : 4096,
+      }),
+      poll: async () => {
+        const result = await invoke<{ samples: Array<{ t: number; db: number | null }>; done: boolean }>('native_mpv_scan_poll');
+        return { samples: result.samples.map((item) => ({ time: item.t, db: item.db })), done: result.done };
+      },
+      stop: () => {
+        void invoke('native_mpv_scan_stop').catch(() => undefined);
+      },
+    },
+    onTiming: ({ offset, scale }) => {
+      setSubtitleOffset(offset);
+      setSubtitleScale(scale);
+    },
+    onNotice: setSubtitleNotice,
+  });
+
+  // G/H (como no VLC): ajuste fino de 0,1 s com legenda ativa.
+  useEffect(() => {
+    if (hidden || !subtitleActive) return;
+    const onKey = (event: KeyboardEvent) => {
+      const direction = event.key === 'g' || event.key === 'G' ? -1 : event.key === 'h' || event.key === 'H' ? 1 : 0;
+      if (!direction || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      event.preventDefault();
+      adjustManuallyRef.current((current) => nextSubtitleOffset(current, direction * SUBTITLE_OFFSET_FINE));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hidden, subtitleActive]);
 
   const chooseAudio = (index: number) => {
     const id = audioMenu.ids[index];
     if (id === undefined) return;
     setAudioOpen(false);
-    void invoke('native_mpv_select_track', { track: 'aid', id }).then(refreshTracks).catch(setError);
+    void invoke('native_mpv_select_track', { track: 'aid', id }).then(refreshTracks).catch((reason) => logMpvFailure('trocar áudio', reason));
   };
 
-  const chooseSubtitle = (index: number) => {
+  const chooseSubtitle = (index: number, auto = false) => {
+    if (!auto) subtitleChosenRef.current = true;
     setSubtitlesOpen(false);
+    // Outra legenda tem outro tempo: a sincronia começa do zero.
+    if (index !== subtitleMenu.selected) {
+      setSubtitleOffset(0);
+      setSubtitleScale(1);
+      setAutoSyncPaused(false);
+    }
     const option = index >= 0 ? subtitleMenu.options[index] : undefined;
     setSubtitleNotice(null);
     // Legenda que falha não derruba o player: só avisa e deixa escolher outra.
@@ -366,28 +627,57 @@ export default function NativeMpvPartyPlayer({
       setSubtitleNotice(subtitleFailureNotice(option));
       refreshTracks();
     };
+    if (auto) autoPickRef.current = option.url;
+    const settled = () => {
+      if (autoPickRef.current === option.url) autoPickRef.current = null;
+    };
     if (option.sid !== null) {
-      void invoke('native_mpv_select_track', { track: 'sid', id: option.sid }).then(refreshTracks).catch(failed);
+      void invoke('native_mpv_select_track', { track: 'sid', id: option.sid }).then(refreshTracks).catch(failed).finally(settled);
       return;
     }
-    // Legenda de addon ainda não carregada: o mpv baixa e já seleciona.
-    void invoke('native_mpv_add_subtitle', { url: option.url, title: option.label, lang: option.lang })
-      .then(refreshTracks)
-      .catch(failed);
+    // Legenda de addon ainda não carregada: o app baixa uma vez (o texto serve à sincronia)
+    // e entrega a cópia local ao mpv. Sem sessão local, o mpv baixa direto como antes.
+    void (async () => {
+      let url = option.url;
+      try {
+        const local = await partyLocalSubtitle({ lang: option.lang, label: option.label, url: option.url });
+        const response = await fetch(local.url);
+        if (response.ok) {
+          subtitleTextRef.current.set(option.url, await response.text());
+          subtitleAliasRef.current.set(local.url, option.url);
+          url = local.url;
+        }
+      } catch { /* cai no download direto pelo mpv */ }
+      await invoke('native_mpv_add_subtitle', { url, title: option.label, lang: option.lang });
+      refreshTracks();
+    })().catch(failed).finally(settled);
   };
+
+  // Legenda pt-BR entra sozinha (a do arquivo antes da baixada); sem pt-BR, fica sem legenda.
+  // Legendas que chegam depois (pelo hash) também valem, enquanto a pessoa não escolher.
+  const preferredSubtitle = preferredSubtitleIndex(subtitleMenu.options);
+  const filesKnown = tracks.length > 0;
+  useEffect(() => {
+    if (starting || error || !filesKnown || subtitleChosenRef.current || autoPickRef.current) return;
+    if (subtitleMenu.selected >= 0 || preferredSubtitle < 0) return;
+    const option = subtitleMenu.options[preferredSubtitle];
+    partyLog('legenda pt-BR escolhida sozinha', { label: option?.label, embutida: option?.sid !== null });
+    chooseSubtitle(preferredSubtitle, true);
+  });
 
   const togglePlay = () => {
     if (!status || (party.playing ? !canSteer : (!canStart || waitingForPeers))) return;
     if (party.ended || status.eof_reached) {
       endedRef.current = false;
-      void invoke('native_mpv_seek', { seconds: 0 }).catch(setError);
-      void invoke('native_mpv_set_pause', { paused: false }).catch(setError);
+      markSeek(0);
+      void invoke('native_mpv_seek', { seconds: 0 }).catch((reason) => logMpvFailure('voltar ao início', reason));
+      void invoke('native_mpv_set_pause', { paused: false }).catch((reason) => logMpvFailure('pause', reason));
       onControl(true, 0);
       return;
     }
     const next = !party.playing;
     const position = status.time_pos ?? party.position;
-    void invoke('native_mpv_set_pause', { paused: !next }).catch(setError);
+    void invoke('native_mpv_set_pause', { paused: !next }).catch((reason) => logMpvFailure('pause', reason));
     onControl(next, position);
   };
 
@@ -396,7 +686,8 @@ export default function NativeMpvPartyPlayer({
     const target = Math.max(0, duration > 0 ? Math.min(position, duration) : position);
     setSeeking(null);
     endedRef.current = false;
-    void invoke('native_mpv_seek', { seconds: target }).catch(setError);
+    markSeek(target);
+    void invoke('native_mpv_seek', { seconds: target }).catch((reason) => logMpvFailure('seek', reason));
     onControl(partyRef.current.playing, target);
   };
 
@@ -408,62 +699,103 @@ export default function NativeMpvPartyPlayer({
 
   // Fundo preto até o mpv ter o vídeo aberto: antes disso a área transparente mostraria o que há atrás.
   const videoOpen = !starting && !error && Boolean(status?.duration);
+  // Na 1ª carga de cada vídeo o player fica escondido (fundo, logo e loader) até tocar para
+  // todos: vídeo aberto aqui e a sala inteira pronta. Quem entra com a sessão já tocando só
+  // espera o próprio vídeo chegar no ponto da sala, sem som. Revelado, não volta a esconder (guardado por vídeo).
+  const revealed = revealedSrc === src;
+  const [entryExpired, setEntryExpired] = useState(false);
+  useEffect(() => {
+    setEntryExpired(false);
+    if (!videoOpen) return;
+    const timer = window.setTimeout(() => setEntryExpired(true), ENTRY_LIMIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [videoOpen, src]);
+  const aligned = entryExpired || entryAligned({
+    playing: party.playing,
+    ended: Boolean(party.ended),
+    expected: expectedPosition(party, serverNow(), duration || undefined),
+    timePos: status?.time_pos ?? null,
+    buffering: status?.buffering ?? true,
+  });
+  const readyToReveal = videoOpen && aligned && (party.playing || !waitingForPeers);
+  useEffect(() => {
+    if (!revealed && readyToReveal) setRevealedSrc(src);
+  }, [revealed, readyToReveal, src]);
+  // Com o painel aberto, a legenda do mpv quebra antes de entrar embaixo dele.
+  const panelOpen = Boolean(ui?.panel);
+  useEffect(() => {
+    if (starting || error) return undefined;
+    const apply = () => {
+      const margin = subtitleMarginFor(panelOpen ? PARTY_PANEL_WIDTH : 0, wrapperRef.current?.clientHeight ?? 0);
+      void invoke('native_mpv_set_sub_margin', { margin }).catch((reason) => logMpvFailure('margem da legenda', reason));
+    };
+    apply();
+    window.addEventListener('resize', apply);
+    return () => window.removeEventListener('resize', apply);
+  }, [panelOpen, starting, error, src]);
+  const loadingDetail = runtimeProgress
+    ? `Baixando o player de vídeo (só na primeira vez)…${runtimeProgress.total ? ` ${Math.min(100, Math.round((runtimeProgress.received / runtimeProgress.total) * 100))}%` : ''}`
+    : status?.buffering ? 'Recebendo o vídeo…' : waitingLabel ?? 'Abrindo vídeo…';
+  togglePlayRef.current = togglePlay;
   return (
-    <div ref={wrapperRef} data-native-mpv-viewport className={`relative h-full w-full overflow-hidden ${videoOpen ? 'bg-transparent' : 'bg-black'}`}>
+    <div ref={wrapperRef} {...chrome.area} data-native-mpv-viewport className={`${partyPlayerClass(ui)} relative h-full w-full overflow-hidden ${videoOpen ? 'bg-transparent' : 'bg-black'} ${chrome.visible ? '' : 'cursor-none'}`}>
       <SessionPlayerHeader
         title={partyEventTitle(party)}
         onBack={onLeave}
         canEnd={canEnd}
-        onEnd={onEnd}
         actions={topActions}
-        hidden={fullscreen}
+        visible={chrome.visible || !revealed || Boolean(error) || party.ended === true}
+        hold={chrome.bar}
+        queueButton={!revealed || Boolean(error)}
       />
-      {(starting || (!error && !status?.duration)) && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/45 px-8 text-center text-white">
-          {cinema?.background && <img src={cinema.background} alt="" referrerPolicy="no-referrer" className="pointer-events-none absolute inset-0 h-full w-full object-cover" />}
-          <div className="relative z-[1] flex flex-col items-center gap-4">
-            {cinema?.logo ? <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="max-h-40 max-w-md object-contain" /> : <p className="max-w-xl text-hero font-bold">{party.source.title}</p>}
-            <Icon name="progress_activity" size={28} className="animate-spin" />
-            <p role="status" className="text-label text-white/80">{runtimeProgress
-              ? `Baixando o player de vídeo (só na primeira vez)…${runtimeProgress.total ? ` ${Math.min(100, Math.round((runtimeProgress.received / runtimeProgress.total) * 100))}%` : ''}`
-              : status?.buffering ? 'Aguardando dados do torrent…' : 'Abrindo vídeo…'}</p>
-          </div>
+      {!revealed && !error && (
+        <PartyOpeningScene party={party} serverNow={serverNow} cinema={cinema} detail={loadingDetail}>
+          {videoOpen && <PartyWaitingPeople className="mt-8" />}
+        </PartyOpeningScene>
+      )}
+      {!revealed && !error && !videoOpen && !runtimeProgress && onOpenSources && (
+        <SlowOpening key={src} afterMs={25_000} onOpenSources={onOpenSources} />
+      )}
+      {error && (
+        <PartyOpenProblem
+          title={party.source.title}
+          background={cinema?.background}
+          logo={cinema?.logo}
+          message={error}
+          onRetry={() => setReopen({ src, count: reopenCount + 1 })}
+          onOpenSources={onOpenSources}
+          onFallback={onFallback}
+        />
+      )}
+      {!error && revealed && !party.playing && !party.ended && (
+        <div className="party-center pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-8 bg-black/60 px-8 text-center">
+          {/* Pausa: só o logo do filme (sem título e sinopse); sem logo, só o título. */}
+          {cinema?.logo
+            ? <img src={cinema.logo} alt={party.source.title} referrerPolicy="no-referrer" className="max-h-40 max-w-md object-contain" />
+            : <p className="max-w-xl text-hero font-bold text-white">{ui?.heading.main ?? party.source.title}</p>}
+          <PartyWaitingPeople />
         </div>
       )}
-      {error && <div className="absolute inset-0 z-20 flex items-center justify-center bg-black p-6"><PlayerErrorState message={error} actionLabel="Usar player do navegador" onAction={onFallback} secondaryActionLabel="Sair da sessão" onSecondaryAction={onLeave} /></div>}
-      {!error && !starting && !party.playing && !party.ended && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-6 pb-28 pt-6">
-          {cinema?.logo && <img src={cinema.logo} alt="" referrerPolicy="no-referrer" className="mb-2 max-h-16 max-w-xs object-contain object-left" />}
-          <p className="text-title font-bold text-white">{party.source.title}</p>
-          {cinema?.description && <p className="mt-1 max-w-xl text-label text-white/75 line-clamp-3">{cinema.description}</p>}
-        </div>
-      )}
-      {!error && !starting && party.ended && (
+      {!error && revealed && party.ended && (
         <PartyPlaybackEnded canReplay={canStart && !waitingForPeers} canNext={Boolean(onNext)} onReplay={togglePlay} onNext={onNext} />
       )}
-      {audioOpen && !error && !starting && (
-        <div className="absolute inset-0 z-40 flex items-end justify-center p-3 pb-24" onClick={() => setAudioOpen(false)}>
-          <div role="dialog" aria-label="Áudio" onClick={(event) => event.stopPropagation()} className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal">
+      {audioOpen && !error && revealed && (
+        <PartyPlayerSheet kind="audio" onClose={() => setAudioOpen(false)}>
             <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={chooseAudio} onClose={() => setAudioOpen(false)} />
-          </div>
-        </div>
+        </PartyPlayerSheet>
       )}
-      {subtitleNotice && !error && !starting && (
+      {subtitleNotice && !error && revealed && (
         <div role="status" className="absolute left-1/2 top-28 z-30 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal">
           {subtitleNotice}
         </div>
       )}
-      {subtitlesOpen && !error && !starting && (
-        <div className="absolute inset-x-0 bottom-24 top-0 z-40" onClick={() => setSubtitlesOpen(false)}>
-          <div className="absolute inset-x-3 bottom-0 top-3 flex items-end justify-center">
-            <div role="dialog" aria-label="Legendas" onClick={(event) => event.stopPropagation()} className="h-[min(24rem,100%)] w-full max-w-3xl overflow-hidden rounded-2xl border border-line bg-surface/95 p-4 shadow-modal">
-              <PartySubtitleMenu tracks={subtitleMenu.options} selectedIndex={subtitleMenu.selected} onSelect={chooseSubtitle} onClose={() => setSubtitlesOpen(false)} />
-            </div>
-          </div>
-        </div>
+      {subtitlesOpen && !error && revealed && (
+        <PartyPlayerSheet kind="subtitles" onClose={() => setSubtitlesOpen(false)}>
+              <PartySubtitleMenu tracks={subtitleMenu.options} selectedIndex={subtitleMenu.selected} onSelect={chooseSubtitle} onClose={() => setSubtitlesOpen(false)} offset={subtitleOffset} onOffsetChange={(next) => adjustSubtitleManually(() => next)} scale={subtitleScale} onReset={() => { adjustSubtitleManually(() => 0); setSubtitleScale(1); }} autoSync={{ on: autoSyncPref && !autoSyncPaused, state: autoSync.state, heardSeconds: autoSync.heardSeconds, playing: autoSync.playing, available: Boolean(activeDownloaded), onToggle: (on) => { saveSubtitleAutoSyncPref(on); setAutoSyncPref(on); setAutoSyncPaused(false); } }} />
+        </PartyPlayerSheet>
       )}
-      {!error && !starting && (
-        <div className="player-chrome player-scrim absolute inset-x-0 bottom-0 z-30">
+      {!error && revealed && (
+        <div {...chrome.bar} className={`party-ctl player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${chrome.visible ? 'is-open opacity-100' : 'pointer-events-none opacity-0'}`}>
           <PlayerControlsBar
             playing={party.playing}
             onTogglePlay={togglePlay}
@@ -474,6 +806,8 @@ export default function NativeMpvPartyPlayer({
             seek={{
               value: seeking ?? current,
               max: duration,
+              // Trecho já carregado à frente; sem o valor do mpv, fica vazio.
+              buffered: duration > 0 && typeof status?.cache_end === 'number' ? Math.min(1, Math.max(0, status.cache_end / duration)) : 0,
               disabled: !duration || !canSteer,
               label: 'Posição do vídeo',
               onPreview: setSeeking,
@@ -484,44 +818,33 @@ export default function NativeMpvPartyPlayer({
               value: volume,
               gainMax: STREAM_VIEWER_GAIN_MAX,
               label: 'Volume local',
+              // Com o áudio da sala mutado, mexer aqui não traz o som: avisa em vez de fingir que mudou.
+              disabled: forceMuted,
+              ...(forceMuted ? { muteLabel: 'O som da sala está desligado', unmuteLabel: 'O som da sala está desligado' } : {}),
               onToggleMute: () => { if (!forceMuted) setMuted((value) => !value); },
               onChange: (value) => { const next = clampStreamGain(value); setVolume(next); saveNativeVolume(next); setMuted(false); },
             }}
-            fullscreen={{
+            afterPlay={onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
+          trailing={<PartyQueueButton />}
+          fullscreen={{
               active: fullscreen,
               onToggle: toggleFullscreen,
             }}
             extras={(
-              <>
-                <div className="relative">
-                  <button type="button" className="rounded-lg px-3 py-2 text-label text-white hover:bg-white/10" onClick={() => setSpeedOpen((open) => !open)}>
-                    {party.playbackRate ?? 1}x
-                  </button>
-                  {speedOpen && (
-                    <div className="absolute bottom-12 right-0 z-40 grid min-w-24 gap-1 rounded-xl border border-white/15 bg-[#17191f] p-2">
-                      {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
-                        <button key={rate} type="button" className="rounded px-3 py-2 text-left text-label text-white hover:bg-white/10" onClick={() => { setSpeedOpen(false); onControl(partyRef.current.playing, current, rate); }}>
-                          {rate}x
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                {audioMenu.tracks.length > 0 && (
-                  <PlayerButton icon="headset" label="Áudio" variant={audioOpen ? 'active' : 'ghost'} onClick={() => { setSubtitlesOpen(false); setAudioOpen((open) => !open); }} />
-                )}
-                {subtitleMenu.options.length > 0 && (
-                  <PlayerButton icon="closed_caption" label="Legendas" variant={subtitlesOpen || subtitleMenu.selected >= 0 ? 'active' : 'ghost'} onClick={() => { setAudioOpen(false); setSubtitlesOpen((open) => !open); }} />
-                )}
-                {onOpenEpisodes && <PlayerButton icon="layers" label="Episódios" variant="ghost" onClick={onOpenEpisodes} />}
-                {onOpenSources && <PlayerButton icon="cloud" label="Fontes" variant="ghost" onClick={onOpenSources} />}
-                {onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
-                <PlayerButton icon={fitMode.icon} label={videoFitLabel(fitMode)} variant="ghost" onClick={() => setFitIndex((index) => nextVideoFitIndex(index))} />
-              </>
+              <PartyBarExtras
+                menu={menu}
+                setMenu={setMenu}
+                speed={canSteer ? { rate: party.playbackRate ?? 1, onPick: (rate) => onControl(partyRef.current.playing, current, rate) } : undefined}
+                subtitles={{ on: subtitleMenu.selected >= 0 }}
+                onOpenEpisodes={onOpenEpisodes}
+                onOpenSources={onOpenSources}
+                fit={{ mode: fitMode, onCycle: () => setFitIndex((index) => nextVideoFitIndex(index)) }}
+              />
             )}
           />
         </div>
       )}
+      {ui?.overlay}
     </div>
   );
 }

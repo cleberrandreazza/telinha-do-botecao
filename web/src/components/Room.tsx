@@ -8,6 +8,8 @@ import { DEFAULT_LIVE_STREAM_GAIN, clampStreamGain } from '../lib/streamVolumeGr
 import StreamViewer from './StreamViewer';
 import StatsPanel from './StatsPanel';
 import ChatPanel from './ChatPanel';
+import FloatingChat from './FloatingChat';
+import { PARTY_PANEL_WIDTH } from './PartySessionUi';
 import type { StreamResolution } from './ResolutionControl';
 import type { StreamFrameRate } from './StreamSettings';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
@@ -16,7 +18,11 @@ import { SHARE_SLOTS_FULL_NOTICE, areShareSlotsFull } from '../lib/grid';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from '../lib/diagnostics/index';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
 import { messagesForChannel } from '../lib/chat';
-import { chatIsVisible, loadRoomPanels, saveRoomPanels, WIDE_ROOM_QUERY } from '../lib/roomPanels';
+import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useNativePreviewStream } from '../hooks/useNativePreviewStream';
+import { CHAT_CARD_WIDTH } from '../lib/floatingChat';
+import type { DiscordSyncResult } from '../lib/discordFollow';
+import { PHONE_ROOM_QUERY, WIDE_ROOM_QUERY } from '../lib/roomPanels';
 import RoomParticipantsSidebar, {
   comparePeersByNameAndId,
   type PeerStreamMeta,
@@ -59,7 +65,7 @@ import type { PartySnapshot } from '../lib/party/partyTypes';
 import type { KickScope, KickTargets } from './KickMenu';
 import { DEFAULT_STAGE_VIEW, type StageView } from '../lib/stageMode';
 import { liveGridColumns, miniLiveLabel, partyJoinClosesLives } from '../lib/liveMini';
-import { isStalePetWatchSeq, petWatchAppendsToStage, shouldClosePendingPetWatch, watchedStageTransition, type PetWatchRequest } from '../lib/petWatchLifecycle';
+import { isStalePetWatchSeq, petWatchAppendsToStage, rewatchAction, shouldClosePendingPetWatch, watchedStageTransition, type PetWatchRequest } from '../lib/petWatchLifecycle';
 import {
   documentPictureInPicture,
   initialPipGain,
@@ -82,7 +88,7 @@ function stageSlotShellClass(slotCount: number) {
   if (slotCount <= 1) {
     return 'relative w-full max-h-full aspect-video mx-auto my-auto overflow-hidden bg-black';
   }
-  return 'relative w-full aspect-video max-h-full overflow-hidden bg-black';
+  return 'relative w-full aspect-video overflow-hidden bg-black';
 }
 
 /** Colunas da grade no palco (a partir de md) e no mini player. Classes literais para o Tailwind. */
@@ -99,7 +105,8 @@ function stageSlotsLayoutClass(slotCount: number, mini: boolean, fill = false) {
   }
   if (mini) return `grid ${MINI_GRID_COLS[columns]} gap-px w-full`;
   if (slotCount <= 1) return 'w-full h-full min-h-0 flex items-center justify-center';
-  return `grid grid-cols-1 ${STAGE_GRID_COLS[columns]} gap-[2px] w-full max-h-full my-auto`;
+  // As lives mantêm 16:9; quando as linhas passam da altura do palco, a grade rola.
+  return `grid h-full min-h-0 grid-cols-1 ${STAGE_GRID_COLS[columns]} auto-rows-max content-start gap-[2px] w-full overflow-y-auto overscroll-contain`;
 }
 
 /** Lives do palco: acrescentar, tirar e mudar a ordem. Fechar não solta as transmissões. */
@@ -141,8 +148,8 @@ function StageLivesDialog({
       >
         <div className="flex items-start gap-3 border-b border-line-soft p-5">
           <div className="min-w-0 flex-1">
-            <h2 id="stage-lives-title" className="text-title font-semibold text-on-surface">Lives no palco</h2>
-            <p className="mt-1 text-caption text-on-surface-variant">Quem está nesta tela, e quem ainda pode entrar.</p>
+            <h2 id="stage-lives-title" className="text-title font-semibold text-on-surface">Organizar palco</h2>
+            <p className="mt-1 text-caption text-on-surface-variant">Adicione, remova ou mude a ordem das lives.</p>
           </div>
           <IconButton icon="close" label="Fechar" size="sm" onClick={onClose} />
         </div>
@@ -223,6 +230,8 @@ interface RoomProps {
   code: string;
   hideRoomCode?: boolean;
   discordMode?: boolean;
+  /** Pede ao servidor o canal de voz atual do Discord e entra na sala dele. */
+  onSyncDiscord?: () => Promise<DiscordSyncResult>;
   myPeerId: string;
   nickname: string;
   peers: PeerInfo[];
@@ -251,6 +260,7 @@ interface RoomProps {
   onSyncChat?: (channelId: string) => void;
   onRetryChat?: (message: ChatMessage) => void;
   onDownloadChatFile?: (message: ChatMessage) => void;
+  onCancelChatDownload?: (message: ChatMessage) => void;
   chatUnread?: number;
   onChatOpenChange?: (open: boolean) => void;
   notice?: string | null;
@@ -311,23 +321,6 @@ interface RoomProps {
   onRenameVoiceChannel?: (channelId: string, name: string) => void;
 }
 
-/** Estado da coluna do chat (recolhida/fechada) como a pessoa deixou, entre sessões. */
-function loadChatPref(key: 'collapsed' | 'dismissed', fallback: boolean): boolean {
-  try {
-    const raw = localStorage.getItem(`botecao-chat-${key}`);
-    return raw === null ? fallback : raw === '1';
-  } catch {
-    return fallback;
-  }
-}
-
-function saveChatPref(key: 'collapsed' | 'dismissed', value: boolean): void {
-  try {
-    localStorage.setItem(`botecao-chat-${key}`, value ? '1' : '0');
-  } catch {
-    // armazenamento indisponível
-  }
-}
 
 export default function Room({
   hidden = false,
@@ -335,6 +328,7 @@ export default function Room({
   code,
   hideRoomCode = false,
   discordMode = false,
+  onSyncDiscord,
   myPeerId,
   nickname,
   peers,
@@ -361,6 +355,7 @@ export default function Room({
   onSyncChat,
   onRetryChat,
   onDownloadChatFile,
+  onCancelChatDownload,
   chatUnread = 0,
   onChatOpenChange,
   notice,
@@ -436,10 +431,11 @@ export default function Room({
   /** A maior sequência de navegação à Party já consumida. */
   const petPartyNavConsumedRef = useRef(0);
   useEffect(() => {
-    if (!petPartyNavigation || petPartyNavigation.destination !== 'party') return;
+    if (!petPartyNavigation) return;
     if (petPartyNavigation.sequence <= petPartyNavConsumedRef.current) return;
     petPartyNavConsumedRef.current = petPartyNavigation.sequence;
-    openPartyStage('new');
+    if (petPartyNavigation.destination === 'event' && petPartyNavigation.partyId) openEvent(petPartyNavigation.partyId);
+    else openPartyStage('new');
   }, [petPartyNavigation]);
 
   const [dismissedInviteKey, setDismissedInviteKey] = useState<string | null>(null);
@@ -450,27 +446,19 @@ export default function Room({
   const [senderConnectionId, setSenderConnectionId] = useState<string | null>(null);
   const [mouseInactive, setMouseInactive] = useState(false);
   const [isRoomFullscreen, setIsRoomFullscreen] = useState(false);
-  // Lista e chat lembram o último estado (nesta máquina) e voltam assim na próxima sala.
-  const [leftCollapsed, setLeftCollapsed] = useState(() => loadRoomPanels().leftCollapsed);
-  const [chatCollapsed, setChatCollapsed] = useState(() => loadChatPref('collapsed', true));
-  useEffect(() => saveChatPref('collapsed', chatCollapsed), [chatCollapsed]);
-  const [theaterMode, setTheaterMode] = useState(false);
+  // A lista lembra o último estado (nesta máquina) e volta assim na próxima sala.
   const [chatOpen, setChatOpen] = useState(false);
-  /** Chat da sala solicitado pelo PET, ainda dentro da composição principal. */
-  const [petRoomChatOpen, setPetRoomChatOpen] = useState(false);
+  /** Painel Fila/Pessoas da watch party aberto, com o jeito de fechá-lo. */
+  const [partySidePanel, setPartySidePanel] = useState<{ width: number; close: () => void } | null>(null);
+  const handlePartySidePanel = useCallback((close: (() => void) | null) => {
+    setPartySidePanel(close && { width: PARTY_PANEL_WIDTH, close });
+  }, []);
   const petChatNavConsumedRef = useRef(0);
   useEffect(() => {
     if (!petChatNavigation || petChatNavigation.sequence <= petChatNavConsumedRef.current) return;
     petChatNavConsumedRef.current = petChatNavigation.sequence;
-    setPetRoomChatOpen(true);
-    setChatDismissed(false);
-    setChatCollapsed(false);
     setChatOpen(true);
-    setTheaterMode(false);
   }, [petChatNavigation]);
-  /** Coluna fechada de vez ao sair da live ou do evento. Recolher continua sendo só a faixa estreita. */
-  const [chatDismissed, setChatDismissed] = useState(() => loadChatPref('dismissed', false));
-  useEffect(() => saveChatPref('dismissed', chatDismissed), [chatDismissed]);
   /** Player do evento na tela. A lista e Nova sessão avisam falso. */
   const [eventPlayerOpen, setEventPlayerOpen] = useState(false);
   const [desktopHintDismissed, setDesktopHintDismissed] = useState(false);
@@ -500,6 +488,23 @@ export default function Room({
 
   const nativePipMode = nativeSharing && desktopCapture && isTauriDesktop();
   const canSelfPip = isSharing && (nativePipMode || Boolean(localStream));
+  /** A janela solta do Pet já mostra o vídeo real e não precisa mais dos JPEGs. */
+  const [petPreviewLive, setPetPreviewLive] = useState(false);
+  /** Miniatura à vista aqui na sala (com a janela do Pet aberta ela fica escondida). */
+  const dockPreviewOpen = canSelfPip && selfPipOpen && petLockedAction !== 'live-preview';
+  const nativePreviewStream = useNativePreviewStream(nativePipMode && dockPreviewOpen);
+  const selfPreviewStream = nativePipMode ? nativePreviewStream : localStream;
+  const dockNeedsFrames = dockPreviewOpen && !nativePreviewStream;
+  const petNeedsFrames = petPreviewWindowReady && canSelfPip && !petPreviewLive;
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void listen<{ live: boolean }>('telinha-pet-preview-live', ({ payload }) => setPetPreviewLive(payload.live))
+      .then((unlisten) => { if (cancelled) unlisten(); else stop = unlisten; }).catch(() => {});
+    return () => { cancelled = true; stop?.(); };
+  }, []);
 
   useEffect(() => {
     let stop: (() => void) | undefined;
@@ -519,15 +524,6 @@ export default function Room({
         if (canSelfPip) setSelfPipOpen(true);
       }
       else setPetDiagnosticsWindowReady(true);
-      void emitTo('pet', 'telinha-pet-room-state', {
-        active: true,
-        participants: peers.map((peer) => ({
-          id: peer.id,
-          nickname: peer.nickname,
-          status: peer.isSharing ? 'live' : 'idle',
-          isSelf: peer.id === myPeerId,
-        })),
-      }).catch(() => {});
       void emitTo('pet', 'telinha-pet-activity', {
         sharing: isSharing,
         watchParty: party?.snapshot.joined === true,
@@ -537,6 +533,7 @@ export default function Room({
     void listen<{ tool: 'preview' | 'diagnostics' }>('telinha-pet-tool-close', ({ payload }) => {
       if (payload.tool === 'preview') {
         setPetPreviewWindowReady(false);
+        setPetPreviewLive(false);
         setSelfPipOpen(false);
       } else {
         setPetDiagnosticsWindowReady(false);
@@ -579,32 +576,22 @@ export default function Room({
   const videoPipSourcesRef = useRef<() => Array<{ stream: MediaStream | null; label: string }>>(() => []);
   const mouseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    saveRoomPanels({ leftCollapsed, chatCollapsed });
-  }, [leftCollapsed, chatCollapsed]);
+  const wideRoom = useMediaQuery(WIDE_ROOM_QUERY);
+  const phoneRoom = useMediaQuery(PHONE_ROOM_QUERY);
 
-  const sidebarCollapsed = theaterMode || leftCollapsed;
-  const chatRailCollapsed = theaterMode || chatCollapsed;
-
-  const [wideRoom, setWideRoom] = useState(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia(WIDE_ROOM_QUERY).matches
-      : false,
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia(WIDE_ROOM_QUERY);
-    const sync = () => setWideRoom(query.matches);
-    sync();
-    query.addEventListener('change', sync);
-    return () => query.removeEventListener('change', sync);
-  }, []);
-
-  // No computador o chat fica na coluna lateral; no celular, no painel por cima.
-  // Os dois contam como "aberto" para zerar e não somar não lidas.
   const myVoiceChannelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
   const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
   const visibleParties = (party?.snapshot.parties ?? []).filter((item) => canSeeParty(item, myVoiceChannelId, voiceChannels, myPeerId));
+  /** Evento escolhido na barra lateral: entra nele e abre o player. Fonte que não toca aqui abre a lista, que explica e oferece o app. */
+  const openEvent = (partyId: string) => {
+    const target = visibleParties.find((item) => item.partyId === partyId);
+    if (!target || partyBlockedHere(target.source, isTauriDesktop())) {
+      openPartyStage('list');
+      return;
+    }
+    party?.actions.join(partyId);
+    openPartyStage('session');
+  };
   const youtubeTitleIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of party?.snapshot.parties ?? []) {
@@ -840,8 +827,8 @@ export default function Room({
 
   useEffect(() => {
     if (!nativePipMode) return;
-    const previewActive = selfPipOpen || (petPreviewWindowReady && canSelfPip);
-    if (!previewActive) {
+    // JPEG só enquanto alguma prévia ainda espera o vídeo real.
+    if (!dockNeedsFrames && !petNeedsFrames) {
       void invoke('set_native_broadcast_preview', { active: false }).catch(() => {});
       setNativePipFrame(null);
       return;
@@ -856,7 +843,7 @@ export default function Room({
       unlisten?.();
       void invoke('set_native_broadcast_preview', { active: false }).catch(() => {});
     };
-  }, [canSelfPip, nativePipMode, selfPipOpen, selfPipExpanded, petPreviewWindowReady]);
+  }, [nativePipMode, dockNeedsFrames, petNeedsFrames, selfPipExpanded, petPreviewWindowReady]);
 
   useEffect(() => {
     if (!petPreviewWindowReady || !nativePipMode || !nativePipFrame) return;
@@ -1078,16 +1065,6 @@ export default function Room({
     });
   }, []);
 
-  /** Volta para a lista sem miniatura e sem soltar as transmissões. O PiP é que abre o mini player. */
-  const backToLives = useCallback(() => {
-    setAddLiveOpen(false);
-    leaveLiveChat();
-    const active = document.fullscreenElement;
-    if (active && !isLivePipElement(active)) void document.exitFullscreen();
-    setHideLiveMini(true);
-    setStageView('lives');
-  }, [leaveLiveChat]);
-
   const releaseDocumentPip = useCallback((pip: Window) => {
     const host = pipHostRef.current;
     if (host && host.isConnected && host.ownerDocument !== document) {
@@ -1098,7 +1075,7 @@ export default function Room({
     pipOpeningRef.current = false;
     setPipWindow(null);
     setPipOpening(false);
-    // Fechar a janela no palco (voltar) não esconde a live. Fechar a janela fora do palco some com a miniatura.
+    // Fechar a janela com o palco aberto não esconde a live. Fechar a janela fora do palco some com a miniatura.
     if (viewedStageRef.current !== 'watch') setHideLiveMini(true);
   }, []);
 
@@ -1196,7 +1173,17 @@ export default function Room({
     for (const peerId of closing) onStreamRemoved?.(peerId);
   }, [watchedPeerIds, onStreamRemoved, consumeInitialStagePreview, leaveLiveChat]);
 
-  /** Home a partir das Lives solta as selecionadas. Voltar para a lista não solta. */
+  /** Voltar do palco deixa de assistir a todas. Para continuar vendo fora do palco existe o mini player. */
+  const backToLives = useCallback(() => {
+    setAddLiveOpen(false);
+    const active = document.fullscreenElement;
+    if (active && !isLivePipElement(active)) void document.exitFullscreen();
+    setHideLiveMini(true);
+    stopWatchingAll();
+    setStageView('lives');
+  }, [stopWatchingAll]);
+
+  /** Home a partir das Lives também solta as que estiverem no mini player. */
   const backHomeFromLives = useCallback(() => {
     setAddLiveOpen(false);
     setHideLiveMini(true);
@@ -1226,7 +1213,7 @@ export default function Room({
   const view: StageView = stageView === 'party' && !party ? 'lives' : stageView;
   viewedStageRef.current = view;
   const liveFull = watching && view === 'watch';
-  /** Mini player só no PiP (ou ao sair do palco por outro caminho). Voltar esconde a live sem miniatura. */
+  /** Mini player só no PiP (ou ao sair do palco por outro caminho). Voltar deixa de assistir. */
   const liveMini = watching && !liveFull && !hideLiveMini;
   const liveShown = liveFull || liveMini;
   useEffect(() => {
@@ -1242,7 +1229,6 @@ export default function Room({
   useEffect(() => {
     if (!liveFull) setAddLiveOpen(false);
   }, [liveFull]);
-  // O chat fica como a pessoa deixou: abrir live ou evento não força a coluna aberta.
   useEffect(() => {
     if (view === 'watch') setHideLiveMini(false);
   }, [view]);
@@ -1253,7 +1239,7 @@ export default function Room({
           : publicLives.length > 0 ? 'lobby'
             : showSoloPreview && previewPeer ? 'preview'
               : 'empty';
-  /** Na lista, qualquer live abre. No palco cheio, outra live só entra pelo botão Adicionar. */
+  /** Na lista, qualquer live abre. No palco cheio, outra live entra pelo botão Organizar palco ou pelo painel Pessoas. */
   const openWatchedOrWatch = useCallback((peerId: string): boolean => {
     if (peerId === myPeerId) {
       if (isSharing) {
@@ -1267,19 +1253,17 @@ export default function Room({
     if (watchedPeerIds.includes(peerId)) {
       setHideLiveMini(true);
       setStageView('watch');
-      // Um stream sintético vazio (ou sem faixa de vídeo viva) ainda não é a
-      // live: pede de novo em vez de tratar como conexão pronta.
-      const current = getReceiverStream?.(peerId);
-      const hasLiveVideo = !!current
-        && current.getVideoTracks().some((track) => track.readyState === 'live');
-      if (!hasLiveVideo) onRequestStream?.(peerId);
-      else onReconnectStream?.(peerId);
+      // Mesmo stream que o palco mostra: pelo relay ele não vem da conexão direta.
+      const current = getReceiverStream?.(peerId) ?? streams.find((s) => s.peerId === peerId)?.stream;
+      const action = rewatchAction(current?.getVideoTracks() ?? []);
+      if (action === 'request') onRequestStream?.(peerId);
+      else if (action === 'reconnect') onReconnectStream?.(peerId);
       return true;
     }
     if (onStage) return false;
     enterLiveFromList(peerId);
     return true;
-  }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, getReceiverStream, onRequestStream, onReconnectStream]);
+  }, [myPeerId, isSharing, stageView, watchedPeerIds, enterLiveFromList, getReceiverStream, streams, onRequestStream, onReconnectStream]);
   // Um comando lógico do PET = uma execução. O effect e o evento carregam a
   // mesma chave `petWatchSeq:peerId`; só consome quando o comando agiu de fato,
   // para um early-return (peer indisponível) não engolir a próxima entrega.
@@ -1447,10 +1431,6 @@ export default function Room({
     };
   }, [isRoomFullscreen, mouseInactive]);
 
-  const toggleTheater = useCallback(() => {
-    setTheaterMode((prev) => !prev);
-  }, []);
-
   const channelTitle = (channel: { name: string; partyId?: string | null }) => {
     const linked = channel.partyId
       ? party?.snapshot.parties.find((item) => item.partyId === channel.partyId)
@@ -1485,17 +1465,15 @@ export default function Room({
     if (session) onKickFromParty?.(session.partyId, peerId, minutes);
   };
   // O chat é sempre da sala. Lives, Watch Party e canais de voz não criam conversas próprias.
-  const showChatColumn = true;
-  const chatColumnCollapsed = chatRailCollapsed;
-  const outgoingChatChannel = 'room';
   const visibleChatMessages = messagesForChannel(chatMessages, 'room', true);
-  const chatChannelLabel = 'Chat da sala';
-  const liveChatLeading = null;
-  const chatLocked = false;
-  const chatThreadKey = 'room';
-  const chatVisible = showChatColumn
-    && !(wideRoom && chatDismissed)
-    && chatIsVisible(wideRoom, chatColumnCollapsed, chatOpen);
+  const presentPeerIds = useMemo(() => peers.map((peer) => peer.id), [peers]);
+  /**
+   * O vídeo vai até a borda de baixo, com a barra do player nela. Fora disso (telas sem vídeo, live em
+   * janela, tela estreita com a faixa do dock) o canto é livre e o ícone do chat não precisa sumir.
+   */
+  const chatOverPlayer = stageScreen === 'party'
+    ? eventPlayerOpen && (wideRoom || isRoomFullscreen)
+    : liveFull && isRoomFullscreen;
   const ensureLivePipHost = () => {
     if (!pipHostRef.current) {
       const host = document.createElement('div');
@@ -1505,8 +1483,8 @@ export default function Room({
     return pipHostRef.current;
   };
   useEffect(() => {
-    onChatOpenChange?.(chatVisible);
-  }, [chatVisible, onChatOpenChange]);
+    onChatOpenChange?.(chatOpen);
+  }, [chatOpen, onChatOpenChange]);
 
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
@@ -1517,24 +1495,16 @@ export default function Room({
       {isTauriDesktop() && !isRoomFullscreen && !nativeTitlebar && (
         <AppTitlebar className="relative z-20 h-9 shrink-0 border-b border-line-soft bg-background px-2" />
       )}
-      <div className="relative z-10 flex-1 flex min-h-0 w-full">
+      {/* No celular o chat aberto cobre também o dock (z-40). */}
+      <div className={`relative flex-1 flex min-h-0 w-full ${chatOpen && phoneRoom ? 'z-[45]' : 'z-10'}`}>
         <div
-          className={`hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden bg-background transition-[width] duration-medium ease-out ${
-            sidebarCollapsed ? 'w-16' : 'w-60'
-          }`}
+          className="hidden lg:flex h-full w-16 min-h-0 shrink-0 overflow-hidden bg-background"
         >
           <RoomParticipantsSidebar
-            dockTall={Boolean(canSelfPip && selfPipOpen)}
             myPeerId={myPeerId}
             myIsSharing={isSharing}
             peers={peers}
-            collapsed={sidebarCollapsed}
-            onCollapsedChange={(collapsed) => {
-              setLeftCollapsed(collapsed);
-              if (!collapsed) setTheaterMode(false);
-            }}
             watchingPeerIds={watchedPeerIds}
-            watchStageOpen={liveFull}
             peerStreamMeta={peerStreamMeta}
             // Já assistindo alguma live: a nova se junta às que estão no palco.
             onWatch={(peerId) => {
@@ -1553,13 +1523,13 @@ export default function Room({
             onSwitchCapture={onSwitchCapture}
             onStopSharing={onStopSharing}
             roomCode={code}
-            hideRoomCode={hideRoomCode}
+            discordMode={discordMode}
+            onSyncDiscord={onSyncDiscord}
             peerVoiceVolumes={roomComms?.peerVoiceVolumes}
             onPeerVoiceVolumeChange={onPeerVoiceVolumeChange}
             events={visibleParties.map((item) => ({ partyId: item.partyId, title: partyEventTitle(item) }))}
-            onCreateEvent={() => openPartyStage('new')}
-            onOpenEvent={() => openPartyStage('list')}
-            onLeaveRoom={onLeaveRoom}
+            currentEventId={party?.snapshot.joined ? party.snapshot.party?.partyId ?? null : null}
+            onOpenEvent={openEvent}
             kickTargetsFor={kickTargetsFor}
             onKick={handleKick}
           />
@@ -1625,8 +1595,11 @@ export default function Room({
                   } : undefined}
                   onOpenSettings={onOpenProfileSettings ? () => onOpenProfileSettings('party') : undefined}
                   roomPeers={peers}
+                  roomCode={hideRoomCode ? undefined : code}
+                  onKick={onKickFromParty}
                   entry={partyEntry}
                   onPlayerOpenChange={handlePlayerOpenChange}
+                  onSidePanelChange={handlePartySidePanel}
                 />
               </div>
             ) : stageScreen === 'lobby' ? (
@@ -1666,7 +1639,7 @@ export default function Room({
             {showLiveHeader && (
               <div className="relative z-30 shrink-0 px-6 md:px-10">
                 <PartyHeader embeddedInRoom backTo="Lives" onBack={backToLives} trail={liveStageTrail} title={liveStageTitle}>
-                  <Button variant="primary" icon="add" onClick={() => setAddLiveOpen(true)}>Adicionar</Button>
+                  <Button variant="primary" icon="grid_view" onClick={() => setAddLiveOpen(true)}>Organizar palco</Button>
                 </PartyHeader>
               </div>
             )}
@@ -1676,7 +1649,9 @@ export default function Room({
               <LivePipFrame
                 host={ensureLivePipHost()}
                 mini={liveMini}
-                opening={pipOpening || videoPipActive}
+                // No celular o chat ocupa a tela toda: a miniatura espera, sem parar de tocar.
+                opening={pipOpening || videoPipActive || (chatOpen && phoneRoom)}
+                chatWidth={chatOpen && !phoneRoom ? CHAT_CARD_WIDTH : 0}
                 pipWindow={pipWindow}
                 count={stageSlotCount}
                 position={pipPosition}
@@ -1739,8 +1714,6 @@ export default function Room({
                           exportDiagnostics ? () => exportDiagnostics(peerId) : undefined
                         }
                         forceMuted={appAudioMuted}
-                        onToggleTheater={toggleTheater}
-                        theater={theaterMode}
                         onReconnect={
                           onReconnectStream ? () => onReconnectStream(peerId) : undefined
                         }
@@ -1830,103 +1803,47 @@ export default function Room({
             </div>
           )}
 
-
-          {showChatColumn && (
-          <button
-            type="button"
-            className={`${chatDismissed ? '' : 'lg:hidden '}fixed bottom-20 right-3 z-[60] w-11 h-11 rounded-full bg-surface-container-high border border-line-strong flex items-center justify-center text-on-surface shadow-modal`}
-            onClick={() => {
-              if (wideRoom && chatDismissed) {
-                setChatDismissed(false);
-                setTheaterMode(false);
-                setChatCollapsed(false);
-                return;
-              }
-              setChatOpen((open) => !open);
-            }}
-            aria-label={(!wideRoom && chatOpen) ? 'Fechar chat' : 'Abrir chat'}
+          <FloatingChat
+            open={chatOpen}
+            onOpenChange={setChatOpen}
+            unread={chatUnread}
+            overPlayer={chatOverPlayer}
+            idle={mouseInactive}
+            sidePanel={partySidePanel}
+            hidden={hidden}
           >
-            <Icon name="chat" />
-            {!chatOpen && chatUnread > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary text-micro font-bold flex items-center justify-center">
-                {chatUnread > 99 ? '99+' : chatUnread}
-              </span>
+            {({ full }) => (
+              <ChatPanel
+                messages={visibleChatMessages}
+                myPeerId={myPeerId}
+                myClientId={myClientId}
+                myNickname={nickname}
+                onSend={(payload) => onSendChat?.(payload, 'room')}
+                onDownloadFile={onDownloadChatFile}
+                onCancelDownload={onCancelChatDownload}
+                presentPeerIds={presentPeerIds}
+                onRetry={onRetryChat}
+                open={chatOpen}
+                onClose={() => setChatOpen(false)}
+                roomCode={code}
+                // Com a lista lateral na tela, o código já está nela.
+                hideRoomCode={hideRoomCode || wideRoom}
+                onLeaveRoom={onLeaveRoom}
+                {...(full ? {
+                  isSharing,
+                  canShare,
+                  shareTitle: canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message,
+                  onStartSharing,
+                  onStopSharing,
+                  showDesktopCta,
+                  showDesktopStabilityHint: showDesktopStabilityHint && !desktopHintDismissed,
+                  onDismissDesktopHint: () => setDesktopHintDismissed(true),
+                } : {})}
+              />
             )}
-          </button>
-          )}
+          </FloatingChat>
         </main>
 
-        {showChatColumn && !chatDismissed && (
-        <div
-          className="hidden lg:flex h-full min-h-0 shrink-0 overflow-hidden bg-background transition-[width] duration-240 ease-out"
-          style={{ width: chatColumnCollapsed ? 56 : 320 }}
-        >
-          <ChatPanel
-            messages={visibleChatMessages}
-            myPeerId={myPeerId}
-            myClientId={myClientId}
-            myNickname={nickname}
-            onSend={(payload) => onSendChat?.(payload, outgoingChatChannel)}
-            onDownloadFile={onDownloadChatFile}
-            onRetry={onRetryChat}
-            open
-            onClose={() => { setChatDismissed(true); setPetRoomChatOpen(false); }}
-            roomCode={code}
-            hideRoomCode={hideRoomCode}
-            onLeaveRoom={onLeaveRoom}
-            column
-            collapsed={chatColumnCollapsed}
-            onCollapsedChange={(collapsed) => {
-              if (collapsed) {
-                setChatCollapsed(true);
-              } else {
-                setTheaterMode(false);
-                setChatCollapsed(false);
-              }
-            }}
-            dockChrome
-            chatUnread={chatUnread}
-            chatLocked={chatLocked}
-            channelLabel={chatChannelLabel}
-            threadKey={chatThreadKey}
-            leading={liveChatLeading}
-          />
-        </div>
-        )}
-
-        <AnimatePresence>
-        {showChatColumn && chatOpen && (
-          <div key="chat-overlay" className="lg:hidden">
-            <ChatPanel
-              messages={visibleChatMessages}
-              myPeerId={myPeerId}
-              myClientId={myClientId}
-              myNickname={nickname}
-              onSend={(payload) => onSendChat?.(payload, outgoingChatChannel)}
-              onDownloadFile={onDownloadChatFile}
-              onRetry={onRetryChat}
-              open={chatOpen}
-              onClose={() => { setChatOpen(false); setPetRoomChatOpen(false); }}
-              roomCode={code}
-              hideRoomCode={hideRoomCode}
-              onLeaveRoom={onLeaveRoom}
-              isSharing={isSharing}
-              canShare={canShare}
-              shareTitle={canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message}
-              onStartSharing={onStartSharing}
-              onStopSharing={onStopSharing}
-              showDesktopCta={showDesktopCta}
-              showDesktopStabilityHint={showDesktopStabilityHint && !desktopHintDismissed}
-              onDismissDesktopHint={() => setDesktopHintDismissed(true)}
-              chatUnread={chatUnread}
-              chatLocked={chatLocked}
-              channelLabel={chatChannelLabel}
-              threadKey={chatThreadKey}
-              leading={liveChatLeading}
-            />
-          </div>
-        )}
-        </AnimatePresence>
       </div>
 
       {/* Dock de transmissão e prévia do Pet */}
@@ -1945,7 +1862,7 @@ export default function Room({
               : undefined
           }
           selfPreview={
-            canSelfPip && selfPipOpen && petLockedAction !== 'live-preview' ? (
+            dockPreviewOpen ? (
               <BroadcasterSelfPip
                 variant="thumb"
                 open
@@ -1954,7 +1871,7 @@ export default function Room({
                   if (petLockedAction === 'live-preview') onPetLockedActionClose?.();
                 }}
                 onExpand={() => setSelfPipExpanded(true)}
-                localStream={localStream}
+                localStream={selfPreviewStream}
                 nativeFrame={nativePipFrame}
                 nativeMode={nativePipMode}
                 fallbackFrame={streamPreviews[myPeerId] ?? null}
@@ -1983,17 +1900,18 @@ export default function Room({
           streamAudienceViewers={isSharing ? myStreamAudience : undefined}
           streamSharerNickname={nickname}
           avatarUrl={peers.find((p) => p.id === myPeerId)?.avatarUrl}
-          sidebarCollapsed={sidebarCollapsed}
+          nickname={nickname}
+          speaking={roomComms?.speaking}
           latencyMs={latencyMs}
           peerPings={peerPings}
         />
 
-      {canSelfPip && selfPipOpen && selfPipExpanded && petLockedAction !== 'live-preview' && (
+      {dockPreviewOpen && selfPipExpanded && (
         <BroadcasterSelfPip
           variant="modal"
           open
           onClose={() => setSelfPipExpanded(false)}
-          localStream={localStream}
+          localStream={selfPreviewStream}
           nativeFrame={nativePipFrame}
           nativeMode={nativePipMode}
           fallbackFrame={streamPreviews[myPeerId] ?? null}

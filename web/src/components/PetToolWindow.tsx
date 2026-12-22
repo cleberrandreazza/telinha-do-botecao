@@ -5,6 +5,7 @@ import type { DiagnosticsSnapshot } from '../lib/diagnostics/index';
 import type { NativeStreamReport } from '../lib/diagnostics/export';
 import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
 import StatsPanel from './StatsPanel';
+import { useNativePreviewStream } from '../hooks/useNativePreviewStream';
 
 export type PetTool = 'preview' | 'diagnostics';
 type DiagnosticsWindowData = {
@@ -19,6 +20,15 @@ type DiagnosticsWindowData = {
 export default function PetToolWindow({ tool }: { tool: PetTool }) {
   const [frame, setFrame] = useState<NativePipFrame | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsWindowData | null>(null);
+  // Fim da transmissão: derruba o vídeo na hora, sem esperar o ICE perceber.
+  const [streamEpoch, setStreamEpoch] = useState(0);
+  const stream = useNativePreviewStream(tool === 'preview', streamEpoch);
+  const live = stream != null;
+
+  useEffect(() => {
+    // Com o vídeo real na tela, a `main` para de gerar os JPEGs.
+    if (tool === 'preview') void emitTo('main', 'telinha-pet-preview-live', { live }).catch(() => {});
+  }, [tool, live]);
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -28,7 +38,10 @@ export default function PetToolWindow({ tool }: { tool: PetTool }) {
     if (tool === 'preview') {
       let cancelled = false;
       let stop: (() => void) | undefined;
-      void listen<NativePipFrame | null>('telinha-pet-preview-frame', ({ payload }) => setFrame(payload))
+      void listen<NativePipFrame | null>('telinha-pet-preview-frame', ({ payload }) => {
+        setFrame(payload);
+        if (!payload) setStreamEpoch((epoch) => epoch + 1);
+      })
         .then((unlisten) => {
           if (cancelled) unlisten();
           else {
@@ -64,7 +77,7 @@ export default function PetToolWindow({ tool }: { tool: PetTool }) {
           variant="thumb"
           fillWindow
           onClose={close}
-          localStream={null}
+          localStream={stream}
           nativeFrame={frame}
           nativeMode
         />

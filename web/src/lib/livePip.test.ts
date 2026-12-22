@@ -50,7 +50,9 @@ test('arrastar o mini player para qualquer canto e continua alcançável', () =>
 
   const start = defaultPipPosition(frame, viewport);
   assert.equal(start.x, viewport.width - frame.width - 16);
-  assert.equal(start.y, viewport.height - frame.height - 16);
+  assert.equal(start.y, viewport.height - frame.height - 68, 'acima do icone do chat');
+  const beside = defaultPipPosition(frame, { width: 1400, height: 900 }, 340);
+  assert.ok(beside.x + frame.width < 1400 - 340 - 12, 'a esquerda do chat aberto');
 });
 
 test('sem a API de Document PiP o detector não inventa uma', () => {

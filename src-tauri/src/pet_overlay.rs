@@ -1,5 +1,8 @@
 use std::{
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -12,6 +15,8 @@ static PET_SKIN: OnceLock<Mutex<String>> = OnceLock::new();
 static PET_TARGET_WINDOW: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static PET_SCALE: OnceLock<Mutex<f64>> = OnceLock::new();
 static PET_CORNER: OnceLock<Mutex<String>> = OnceLock::new();
+/// Arraste em andamento: a janela não pode virar click-through no meio dele.
+static PET_DRAGGING: AtomicBool = AtomicBool::new(false);
 
 /// Preferência, sala e esconde manual são conceitos separados: a janela só
 /// aparece quando os três permitem. Esconder nunca fecha a janela.
@@ -89,12 +94,20 @@ fn corner_slot() -> &'static Mutex<String> {
 fn read_corner() -> String {
     corner_slot().lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+fn has_pet() -> bool {
+    skin_slot().lock().unwrap_or_else(|e| e.into_inner()).as_str() != "none"
+}
 fn read_pet_scale() -> f64 {
     *scale_slot().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn read_visibility() -> PetVisibility {
     *visibility_slot().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Há uma sala aberta (o Pet só existe dentro dela).
+pub fn room_active() -> bool {
+    read_visibility().room_active
 }
 
 fn update_visibility(change: impl FnOnce(&mut PetVisibility)) -> PetVisibility {
@@ -146,7 +159,7 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         };
         let pet = match WebviewWindowBuilder::new(&handle, PET_LABEL, url)
             .title("Telinha — Pet")
-            .inner_size(380.0, 440.0)
+            .inner_size(PET_WINDOW_WIDTH, PET_WINDOW_HEIGHT)
             // Perfil próprio do WebView2 não herda as flags da janela principal. Sem o autoplay
             // liberado, o AudioContext do Pet nasce suspenso e os sons só tocam depois de um clique,
             // que a janela click-through quase nunca recebe.
@@ -199,6 +212,8 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
             let mut was_hidden_for_anchor = true;
             let mut follow = FollowState::default();
             let mut last_facing: Option<&'static str> = None;
+            let mut opens_below = false;
+            let mut layer = PetLayer::new(&pet);
             loop {
                 let behavior = behavior_slot()
                     .lock()
@@ -220,7 +235,7 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                         .clone();
                     match discord_window_rect(target_window_title.as_deref()) {
                         Some((left, top, right, bottom, minimized)) if !minimized => {
-                            let content = pet_content_box(read_pet_scale(), pet.scale_factor().unwrap_or(1.0));
+                            let content = pet_content_box(read_pet_scale(), pet.scale_factor().unwrap_or(1.0), has_pet());
                             let current = pet.outer_position().ok().map(|p| (p.x, p.y));
                             let target = follow.next(
                                 (left, top, right, bottom),
@@ -247,6 +262,9 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                         let _ = pet.show();
                         was_hidden_for_anchor = false;
                     }
+                }
+                if policy_visible {
+                    layer.enforce(&pet, &behavior);
                 }
                 let cursor_state = (|| {
                     let position = pet.outer_position().ok()?;
@@ -280,8 +298,8 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                     } else {
                         x >= 40.0 * scale
                             && x <= 340.0 * scale
-                            && y >= 110.0 * scale
-                            && y <= 435.0 * scale
+                            && y >= POPOVER_TOP * scale
+                            && y <= if opens_below { PET_WINDOW_HEIGHT } else { 435.0 } * scale
                     };
                     Some((inside && hit, facing))
                 })();
@@ -294,9 +312,11 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
                 } else {
                     false
                 };
-                if interactive {
+                if interactive || PET_DRAGGING.load(Ordering::Relaxed) {
                     outside_since = None;
                     if ignoring {
+                        opens_below = popover_opens_below(&pet);
+                        let _ = pet.emit("telinha-pet-popover-below", opens_below);
                         let _ = pet.set_ignore_cursor_events(false);
                         ignoring = false;
                     }
@@ -367,22 +387,280 @@ fn discord_window_rect(target_window_title: Option<&str>) -> Option<(i32, i32, i
     found.rect
 }
 
+/// Mantém o Pet na camada escolhida. O "sempre no topo" do Windows é só uma faixa: outra janela da
+/// mesma faixa aberta em tela cheia passa por cima, e uma janela comum sobe quando recebe um clique.
+/// Por isso a camada é conferida sempre, e só é corrigida quando está errada.
+#[cfg(windows)]
+struct PetLayer {
+    hwnd: isize,
+    /// "Mostrar área de trabalho" (Win+D) põe a área de trabalho por cima de tudo; o Pet sobe junto.
+    raised_with_desktop: bool,
+}
+
+#[cfg(windows)]
+impl PetLayer {
+    fn new(pet: &tauri::WebviewWindow) -> Self {
+        Self {
+            hwnd: pet.hwnd().map(|hwnd| hwnd.0 as isize).unwrap_or(0),
+            raised_with_desktop: false,
+        }
+    }
+
+    fn enforce(&mut self, pet: &tauri::WebviewWindow, behavior: &str) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowLongPtrW, GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV,
+            HWND_BOTTOM, HWND_TOPMOST, WS_EX_TOPMOST,
+        };
+        if self.hwnd == 0 {
+            return;
+        }
+        let hwnd = HWND(self.hwnd as *mut _);
+        if behavior != "desktop" {
+            self.raised_with_desktop = false;
+            let topmost = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+            // Só disputa com tela cheia: menus e avisos do Windows continuam por cima do Pet.
+            let foreground = unsafe { GetForegroundWindow() };
+            let covered = || {
+                any_window(hwnd, GW_HWNDPREV, |other| other == foreground)
+                    && window_rect(foreground).is_some_and(|rect| fills_a_monitor(pet, rect))
+            };
+            if !topmost || covered() {
+                set_layer(hwnd, HWND_TOPMOST);
+            }
+            return;
+        }
+        let Some(own) = window_rect(hwnd) else { return };
+        if self.raised_with_desktop {
+            let foreground = unsafe { GetForegroundWindow() };
+            if foreground.is_invalid() || foreground == hwnd || is_shell_window(foreground) {
+                return;
+            }
+            self.raised_with_desktop = false;
+            set_layer(hwnd, HWND_BOTTOM);
+            return;
+        }
+        let overlaps = |other: HWND| window_rect(other).is_some_and(|rect| intersects(own, rect));
+        if any_window(hwnd, GW_HWNDPREV, |other| is_desktop_window(other) && overlaps(other)) {
+            self.raised_with_desktop = true;
+            set_layer(hwnd, HWND_TOPMOST);
+        } else if any_window(hwnd, GW_HWNDNEXT, |other| !is_desktop_window(other) && overlaps(other)) {
+            set_layer(hwnd, HWND_BOTTOM);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct PetLayer;
+
+#[cfg(not(windows))]
+impl PetLayer {
+    fn new(_pet: &tauri::WebviewWindow) -> Self {
+        Self
+    }
+    fn enforce(&mut self, _pet: &tauri::WebviewWindow, _behavior: &str) {}
+}
+
+/// Percorre as janelas visíveis acima ou abaixo de `from` na ordem de empilhamento.
+#[cfg(windows)]
+fn any_window(
+    from: windows::Win32::Foundation::HWND,
+    direction: windows::Win32::UI::WindowsAndMessaging::GET_WINDOW_CMD,
+    test: impl Fn(windows::Win32::Foundation::HWND) -> bool,
+) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, IsWindowVisible};
+    let mut current = from;
+    // A ordem pode mudar durante a volta; o limite evita andar em círculo.
+    for _ in 0..4096 {
+        current = match unsafe { GetWindow(current, direction) } {
+            Ok(next) if !next.is_invalid() => next,
+            _ => return false,
+        };
+        if unsafe { IsWindowVisible(current) }.as_bool() && test(current) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn window_rect(hwnd: windows::Win32::Foundation::HWND) -> Option<(i32, i32, i32, i32)> {
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect) }.ok()?;
+    Some((rect.left, rect.top, rect.right, rect.bottom))
+}
+
+#[cfg(windows)]
+fn window_class(hwnd: windows::Win32::Foundation::HWND) -> String {
+    let mut name = [0u16; 64];
+    let len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut name) };
+    String::from_utf16_lossy(&name[..len.max(0) as usize])
+}
+
+#[cfg(windows)]
+fn is_desktop_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    matches!(window_class(hwnd).as_str(), "Progman" | "WorkerW")
+}
+
+#[cfg(windows)]
+fn is_shell_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    is_desktop_window(hwnd)
+        || matches!(window_class(hwnd).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+#[cfg(windows)]
+fn set_layer(
+    hwnd: windows::Win32::Foundation::HWND,
+    after: windows::Win32::Foundation::HWND,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+    };
+}
+
+#[cfg(windows)]
+fn fills_a_monitor(pet: &tauri::WebviewWindow, rect: (i32, i32, i32, i32)) -> bool {
+    pet.available_monitors().unwrap_or_default().iter().any(|monitor| {
+        let (origin, size) = (monitor.position(), monitor.size());
+        rect.0 <= origin.x
+            && rect.1 <= origin.y
+            && rect.2 >= origin.x + size.width as i32
+            && rect.3 >= origin.y + size.height as i32
+    })
+}
+
+fn intersects(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+}
+
+fn work_area(monitor: &tauri::Monitor) -> (i32, i32, i32, i32) {
+    let work = monitor.work_area();
+    (
+        work.position.x,
+        work.position.y,
+        work.position.x.saturating_add(work.size.width as i32),
+        work.position.y.saturating_add(work.size.height as i32),
+    )
+}
+
+/// Perto do topo o menu do Pet não cabe para cima: abre para baixo da dock.
+fn popover_opens_below(pet: &tauri::WebviewWindow) -> bool {
+    let (Ok(position), Ok(Some(monitor))) = (pet.outer_position(), pet.current_monitor()) else {
+        return false;
+    };
+    menu_cut_at_top(work_area(&monitor).1, position.y, monitor.scale_factor())
+}
+
+fn menu_cut_at_top(area_top: i32, window_y: i32, dpi: f64) -> bool {
+    f64::from(window_y) + POPOVER_TOP * dpi < f64::from(area_top)
+}
+
+/// Arrasta o Pet até o botão do mouse soltar. O arraste do sistema mede a janela inteira, que é quase
+/// toda transparente, e não deixava o bicho chegar ao topo. Aqui o limite é a área visível dele.
+#[cfg(windows)]
+#[tauri::command]
+pub async fn drag_pet_window(app: AppHandle) -> Result<(), String> {
+    let pet = app
+        .get_webview_window(PET_LABEL)
+        .ok_or("Janela do Pet indisponível.")?;
+    if PET_DRAGGING.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || drag_until_release(&pet)).await;
+    PET_DRAGGING.store(false, Ordering::Relaxed);
+    result.map_err(|error| error.to_string())?
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub async fn drag_pet_window(app: AppHandle) -> Result<(), String> {
+    app.get_webview_window(PET_LABEL)
+        .ok_or("Janela do Pet indisponível.")?
+        .start_dragging()
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn drag_until_release(pet: &tauri::WebviewWindow) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_SWAPBUTTON};
+    let cursor = || {
+        let mut point = windows::Win32::Foundation::POINT::default();
+        unsafe { GetCursorPos(&mut point) }.ok().map(|_| (point.x, point.y))
+    };
+    // GetAsyncKeyState lê o botão físico: com os botões trocados, o principal é o direito.
+    let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    let monitors: Vec<_> = pet
+        .available_monitors()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(|monitor| {
+            let (origin, size) = (monitor.position(), monitor.size());
+            let full = (origin.x, origin.y, origin.x + size.width as i32, origin.y + size.height as i32);
+            (full, work_area(monitor), monitor.scale_factor())
+        })
+        .collect();
+    let origin = pet.outer_position().map_err(|error| error.to_string())?;
+    let start = cursor().ok_or("Cursor indisponível.")?;
+    let mut last = (origin.x, origin.y);
+    while unsafe { GetAsyncKeyState(i32::from(button.0)) } < 0 {
+        if let Some(now) = cursor() {
+            let mut target = (origin.x + now.0 - start.0, origin.y + now.1 - start.1);
+            if let Some((_, work, dpi)) = monitors.iter().find(|(full, _, _)| {
+                now.0 >= full.0 && now.0 < full.2 && now.1 >= full.1 && now.1 < full.3
+            }) {
+                target = clamp_inside(*work, target, pet_content_box(read_pet_scale(), *dpi, has_pet()));
+            }
+            if target != last {
+                pet.set_position(tauri::PhysicalPosition::new(target.0, target.1))
+                    .map_err(|error| error.to_string())?;
+                last = target;
+            }
+        }
+        thread::sleep(Duration::from_millis(8));
+    }
+    Ok(())
+}
+
 /// Área visível da janela do Pet (bicho + dock que abre no hover), em px físicos a partir do canto
 /// da janela. Espelha o `PetOverlay`: coluna centralizada em `bottom-4`, botão `72 × escala + 12`,
-/// `gap-1.5` e dock `h-10 w-[252px]`. A janela é 380 × 440 lógicos e o resto dela é transparente.
-fn pet_content_box(pet_scale: f64, dpi: f64) -> (i32, i32, i32, i32) {
-    const WIDTH: f64 = 380.0;
-    const HEIGHT: f64 = 440.0;
-    let button = (72.0 * pet_scale.clamp(0.7, 1.5)).round() + 12.0;
+/// `gap-1.5` e dock `h-10 w-[252px]`. O resto da janela é transparente. Sem bicho, só a dock conta.
+fn pet_content_box(pet_scale: f64, dpi: f64, has_pet: bool) -> (i32, i32, i32, i32) {
+    let button = if has_pet { (72.0 * pet_scale.clamp(0.7, 1.5)).round() + 12.0 } else { 0.0 };
     let width = button.max(252.0);
-    let bottom = HEIGHT - 16.0;
-    let top = bottom - 40.0 - 6.0 - button;
-    let left = (WIDTH - width) / 2.0;
+    let bottom = PET_STAGE_HEIGHT - 16.0;
+    let top = bottom - 40.0 - if has_pet { 6.0 + button } else { 0.0 };
+    let left = (PET_WINDOW_WIDTH - width) / 2.0;
     let px = |value: f64| (value * dpi).round() as i32;
     (px(left), px(top), px(left + width), px(bottom))
 }
 
 const PET_MARGIN: i32 = 16;
+
+const PET_WINDOW_WIDTH: f64 = 380.0;
+/// Parte de cima da janela: menu que abre para cima, bicho e dock (`h-[440px]` no `PetOverlay`).
+const PET_STAGE_HEIGHT: f64 = 440.0;
+/// O resto, embaixo, é o espaço do menu quando ele abre para baixo.
+const PET_WINDOW_HEIGHT: f64 = PET_STAGE_HEIGHT + 260.0;
+/// Altura em que começa o menu mais alto quando ele abre para cima.
+const POPOVER_TOP: f64 = 110.0;
+
+/// Prévia da transmissão: o vídeo é composto junto com a página. Numa camada própria da GPU ele
+/// pode cobrir a barra da janela. As demais opções são as que o Tauri usa por padrão.
+const PREVIEW_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+     --autoplay-policy=no-user-gesture-required \
+     --disable-direct-composition-video-overlays";
 
 const PET_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
      --autoplay-policy=no-user-gesture-required \
@@ -482,15 +760,9 @@ fn place_on_monitor_corner(pet: &tauri::WebviewWindow, corner: &str) -> Result<(
         .or_else(|| pet.primary_monitor().ok().flatten())
         .ok_or("Monitor indisponível.")?;
     // Área de trabalho: a barra de tarefas não cobre o Pet.
-    let work = monitor.work_area();
-    let area = (
-        work.position.x,
-        work.position.y,
-        work.position.x.saturating_add(work.size.width as i32),
-        work.position.y.saturating_add(work.size.height as i32),
-    );
+    let area = work_area(&monitor);
     let dpi = pet.scale_factor().unwrap_or(1.0);
-    let position = corner_position(area, corner, pet_content_box(read_pet_scale(), dpi));
+    let position = corner_position(area, corner, pet_content_box(read_pet_scale(), dpi, has_pet()));
     pet.set_position(tauri::PhysicalPosition::new(position.0, position.1))
         .map_err(|error| error.to_string())
 }
@@ -541,9 +813,9 @@ pub async fn set_main_window_mode(
 
 pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-        if window.label() == "main" && tauri::is_dev() {
-            // Em `tauri dev`, fechar a janela principal também encerra o processo
-            // para que o CLI possa finalizar o servidor Vite junto com o app.
+        if window.label() == "main" && !crate::desktop_prefs::main_close_hides() {
+            // "Minimizar para a bandeja ao fechar" desligado (sempre assim no `tauri dev`):
+            // encerra o processo. Só fechar a janela deixaria o app vivo pela janela do Pet.
             window.app_handle().exit(0);
         } else if window.label() == "main" || window.label() == PET_LABEL {
             api.prevent_close();
@@ -568,8 +840,9 @@ pub async fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), St
         "preview" => (
             "pet-tool-preview",
             "Prévia da transmissão",
+            // 16:9 mais os 36 px da barra: sem tarja preta na abertura.
             960.0,
-            600.0,
+            576.0,
             "pet-tool-preview.html",
         ),
         "chat" => (
@@ -612,10 +885,16 @@ pub async fn open_pet_tool_window(app: AppHandle, tool: String) -> Result<(), St
         .unwrap_or_else(|_| std::env::temp_dir())
         .join(format!("{label}-webview"));
 
-    WebviewWindowBuilder::new(&app, label, url)
+    let mut builder = WebviewWindowBuilder::new(&app, label, url);
+    let mut min_size = (360.0, 420.0);
+    if tool == "preview" {
+        builder = builder.additional_browser_args(PREVIEW_BROWSER_ARGS);
+        min_size = (360.0, 240.0);
+    }
+    builder
         .title(title)
         .inner_size(width, height)
-        .min_inner_size(360.0, 420.0)
+        .min_inner_size(min_size.0, min_size.1)
         .resizable(true)
         .decorations(false)
         .transparent(false)
@@ -868,7 +1147,7 @@ fn load_settings_file(app: &AppHandle) -> Result<Option<PetSettingsPayload>, Str
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_inside, corner_position, pet_content_box, FollowState, PetVisibility, PET_MARGIN};
+    use super::{clamp_inside, corner_position, menu_cut_at_top, pet_content_box, FollowState, PetVisibility, PET_MARGIN};
 
     const WINDOW: (i32, i32, i32, i32) = (100, 50, 1300, 850);
 
@@ -879,7 +1158,7 @@ mod tests {
     #[test]
     fn canto_superior_poe_o_bicho_no_topo_e_nao_no_centro() {
         for dpi in [1.0, 1.5] {
-            let content = pet_content_box(1.0, dpi);
+            let content = pet_content_box(1.0, dpi, true);
             let shown = visible(corner_position((0, 0, 1920, 1040), "top-right", content), content);
             assert_eq!(shown.1, PET_MARGIN);
             assert_eq!(shown.2, 1920 - PET_MARGIN);
@@ -887,15 +1166,32 @@ mod tests {
     }
 
     #[test]
+    fn arrastar_ate_o_topo_encosta_o_bicho_na_borda() {
+        for (dpi, has_pet) in [(1.0, true), (1.5, true), (1.0, false)] {
+            let content = pet_content_box(1.0, dpi, has_pet);
+            let shown = visible(clamp_inside((0, 0, 1920, 1040), (500, -5000), content), content);
+            assert_eq!(shown.1, 0);
+        }
+    }
+
+    #[test]
+    fn menu_abre_para_baixo_so_quando_nao_cabe_em_cima() {
+        let content = pet_content_box(1.0, 1.0, true);
+        assert!(menu_cut_at_top(0, corner_position((0, 0, 1920, 1040), "top-left", content).1, 1.0));
+        assert!(!menu_cut_at_top(0, corner_position((0, 0, 1920, 1040), "bottom-left", content).1, 1.0));
+        assert!(!menu_cut_at_top(0, 0, 1.5));
+    }
+
+    #[test]
     fn canto_inferior_fica_acima_da_borda() {
-        let content = pet_content_box(1.3, 1.25);
+        let content = pet_content_box(1.3, 1.25, true);
         let shown = visible(corner_position((0, 0, 1920, 1040), "bottom-left", content), content);
         assert_eq!((shown.0, shown.3), (PET_MARGIN, 1040 - PET_MARGIN));
     }
 
     #[test]
     fn seguir_programa_comeca_no_canto_dentro_da_janela() {
-        let content = pet_content_box(1.0, 1.0);
+        let content = pet_content_box(1.0, 1.0, true);
         let mut follow = FollowState::default();
         let shown = visible(follow.next(WINDOW, "top-right", content, None), content);
         assert_eq!((shown.1, shown.2), (50 + PET_MARGIN, 1300 - PET_MARGIN));
@@ -903,7 +1199,7 @@ mod tests {
 
     #[test]
     fn mover_a_janela_leva_o_pet_no_mesmo_lugar() {
-        let content = pet_content_box(1.0, 1.0);
+        let content = pet_content_box(1.0, 1.0, true);
         let mut follow = FollowState::default();
         let first = follow.next(WINDOW, "top-right", content, None);
         let moved = (400, 300, 1600, 1100);
@@ -913,7 +1209,7 @@ mod tests {
 
     #[test]
     fn arrastar_o_pet_muda_o_lugar_guardado() {
-        let content = pet_content_box(1.0, 1.0);
+        let content = pet_content_box(1.0, 1.0, true);
         let mut follow = FollowState::default();
         let first = follow.next(WINDOW, "top-right", content, None);
         let dropped = (first.0 - 200, first.1 + 120);
@@ -924,7 +1220,7 @@ mod tests {
 
     #[test]
     fn trocar_o_canto_volta_ao_canto_escolhido() {
-        let content = pet_content_box(1.0, 1.0);
+        let content = pet_content_box(1.0, 1.0, true);
         let mut follow = FollowState::default();
         let first = follow.next(WINDOW, "top-right", content, None);
         let shown = visible(follow.next(WINDOW, "bottom-left", content, Some(first)), content);
@@ -933,7 +1229,7 @@ mod tests {
 
     #[test]
     fn janela_menor_que_o_pet_nao_joga_o_pet_para_fora_pelo_topo() {
-        let content = pet_content_box(1.0, 1.0);
+        let content = pet_content_box(1.0, 1.0, true);
         let small = (100, 50, 300, 150);
         let shown = visible(clamp_inside(small, (0, 0), content), content);
         assert_eq!((shown.0, shown.1), (100, 50));

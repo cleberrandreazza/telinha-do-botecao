@@ -261,6 +261,165 @@ body.fullscreen-ui.mouse-inactive *::after {
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.55);
 }
 
+/* ── Player da watch party ──
+   O painel (Fila/Pessoas) abre por cima do vídeo. O degradê de cima e de baixo segue inteiro por
+   baixo dele; só os botões andam, na mesma curva e tempo do painel (PartySessionUi). */
+.party-player {
+  --party-panel: 360px;
+  container: party-player / inline-size;
+}
+.party-player .party-top,
+.party-player .party-ctl {
+  transition: opacity 240ms cubic-bezier(0.2, 0, 0, 1), padding-right 280ms cubic-bezier(0.2, 0, 0, 1);
+}
+.party-player .party-top {
+  isolation: isolate;
+}
+/* O véu passa da área dos botões e clareia aos poucos: sem linha de corte sobre vídeo claro. */
+.party-player .party-top::before,
+.party-player .party-ctl::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  right: 0;
+  left: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    var(--scrim-to),
+    rgb(0 0 0 / 0.72),
+    rgb(0 0 0 / 0.62) 20%,
+    rgb(0 0 0 / 0.46) 40%,
+    rgb(0 0 0 / 0.27) 60%,
+    rgb(0 0 0 / 0.11) 80%,
+    rgb(0 0 0 / 0.03) 93%,
+    transparent
+  );
+}
+.party-player .party-top::before {
+  --scrim-to: to bottom;
+  top: 0;
+  bottom: -56px;
+}
+.party-player .party-ctl::before {
+  --scrim-to: to top;
+  top: -72px;
+  bottom: 0;
+}
+.party-player .party-ctl {
+  isolation: isolate;
+  padding-top: 24px;
+  background: none;
+}
+.party-player.is-panel-open .party-top {
+  padding-right: calc(var(--party-panel) + 16px);
+}
+.party-player.is-panel-open .party-ctl {
+  padding-right: var(--party-panel);
+}
+.party-player .party-center {
+  transition: padding-right 280ms cubic-bezier(0.2, 0, 0, 1);
+}
+.party-player.is-panel-open .party-center {
+  padding-right: calc(var(--party-panel) + 24px);
+}
+.party-player .party-notice {
+  left: 50%;
+  max-width: calc(100% - 32px);
+}
+.party-player [data-bar-optional] {
+  max-width: 200px;
+  transition: max-width 280ms cubic-bezier(0.2, 0, 0, 1), margin 280ms cubic-bezier(0.2, 0, 0, 1), opacity 160ms, visibility 280ms;
+}
+/* Com o painel aberto e pouca largura, os controles secundários saem até ele fechar. */
+@container party-player (max-width: 1100px) {
+  .is-panel-open [data-bar-optional] {
+    max-width: 0;
+    margin-right: -12px;
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+@container party-player (min-width: 761px) {
+  .is-panel-open .party-notice {
+    left: calc((100% - var(--party-panel)) / 2);
+    max-width: calc(100% - var(--party-panel) - 32px);
+  }
+}
+@container party-player (max-width: 760px) {
+  [data-bar-row] {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  /* O painel cobre quase tudo: os controles esperam ele fechar. */
+  .is-panel-open .party-top,
+  .is-panel-open .party-ctl {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .is-panel-open .party-center {
+    padding-right: 24px;
+  }
+}
+
+/* ═══════════════════════════════════════════
+   Controles das lives: a barra se ajusta à largura de cada live do palco, não à da janela.
+   Do mais largo ao mais estreito, o que sai da barra aparece no menu "⋯".
+   ═══════════════════════════════════════════ */
+.live-controls {
+  container: live-controls / inline-size;
+}
+.live-ctl-full,
+.live-ctl-mid,
+.live-ctl-wide {
+  display: flex;
+}
+.live-ctl-more,
+.live-ctl-menu,
+.live-ctl-menu-volume {
+  display: none;
+}
+@container live-controls (max-width: 960px) {
+  .live-ctl-full {
+    display: none;
+  }
+}
+@container live-controls (max-width: 820px) {
+  [data-bar-row],
+  [data-bar-row] > div {
+    gap: 4px;
+  }
+  .live-ctl-word {
+    display: none;
+  }
+}
+@container live-controls (max-width: 680px) {
+  .live-ctl-mid,
+  [data-bar-optional] input + span {
+    display: none;
+  }
+  .live-ctl-more,
+  .live-ctl-menu {
+    display: flex;
+  }
+}
+@container live-controls (max-width: 520px) {
+  .live-ctl-wide,
+  [data-bar-optional],
+  [data-bar-live] {
+    display: none;
+  }
+  .live-ctl-menu-volume {
+    display: flex;
+  }
+}
+@container live-controls (max-width: 300px) {
+  .live-ctl-audience,
+  [data-bar-fit] {
+    display: none;
+  }
+}
+
 /* ═══════════════════════════════════════════
    Pulse dot (live indicator)
    ═══════════════════════════════════════════ */
@@ -333,11 +492,6 @@ body.fullscreen-ui.mouse-inactive *::after {
   background: #000;
 }
 
-/* Em tela cheia o cabeçalho da sessão some: o vídeo ocupa a tela. */
-:fullscreen [data-session-player-header],
-:-webkit-full-screen [data-session-player-header] {
-  display: none !important;
-}
 .video-container video {
   width: 100%;
   height: 100%;
@@ -547,59 +701,6 @@ html[data-theme='light'] :is(.text-violet-100, .text-violet-300, .text-violet-10
   animation: slow-zoom 18s ease-in-out infinite alternate;
 }
 
-/* Player do Vimeo na sessão. Mesmo recorte do YouTube: título, logo e compartilhar
-   saem do quadro. Encerrar e Voltar ficam fora destas classes. */
-.party-vimeo-frame {
-  --party-vimeo-crop-top: max(4.5rem, 7%);
-  --party-vimeo-crop-bottom: max(3.5rem, 6%);
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  contain: paint;
-  background: #000;
-  pointer-events: none;
-}
-
-.party-vimeo-frame > iframe,
-iframe.party-vimeo-iframe {
-  position: absolute !important;
-  top: calc(-1 * var(--party-vimeo-crop-top)) !important;
-  right: auto !important;
-  bottom: auto !important;
-  left: 0 !important;
-  width: 100% !important;
-  height: calc(100% + var(--party-vimeo-crop-top) + var(--party-vimeo-crop-bottom)) !important;
-  max-width: none !important;
-  max-height: none !important;
-  margin: 0 !important;
-  border: 0 !important;
-  pointer-events: none !important;
-  z-index: 0 !important;
-}
-
-.party-vimeo-mask {
-  position: absolute;
-  z-index: 12;
-  pointer-events: auto;
-}
-
-.party-vimeo-mask-top {
-  top: 0;
-  left: 5.5rem;
-  right: 22rem;
-  height: 2.75rem;
-  background: linear-gradient(to bottom, #000 0.35rem, rgb(0 0 0 / 0.92) 0.85rem, transparent 2.75rem);
-}
-
-.party-vimeo-mask-brand {
-  right: 0;
-  bottom: 0;
-  width: min(28rem, 58%);
-  height: 4.75rem;
-  background: linear-gradient(to top, #000 0, #000 1.65rem, rgb(0 0 0 / 0.94) 2.6rem, transparent 4.75rem);
-}
-
 .party-videojs-mount,
 .party-videojs-mount .video-js,
 .party-videojs-mount .vjs-tech {
@@ -622,12 +723,4 @@ iframe.party-vimeo-iframe {
 .party-videojs-mount .vjs-text-track-display {
   pointer-events: none;
   bottom: 4.5rem;
-}
-
-.party-vimeo-mask-corner {
-  left: 0;
-  bottom: 0;
-  width: 3.25rem;
-  height: 3.25rem;
-  background: linear-gradient(to top, #000 0, #000 1.15rem, transparent 3.25rem);
 }

@@ -17,7 +17,7 @@ type ChatSendPayload = { kind: 'text'; text: string }
   | { kind: 'image'; text: string; imageDataUrl: string }
   | { kind: 'file'; text: string; attachment: NonNullable<ChatMessage['attachment']>; fileDataUrl: string; fileName: string; fileType: string };
 type ChatAction = { type: 'send'; payload: ChatSendPayload }
-  | { type: 'retry' | 'download'; message: ChatMessage };
+  | { type: 'retry' | 'download' | 'cancel-download'; message: ChatMessage };
 
 function ChatWindow() {
   const [snapshot, setSnapshot] = useState<ChatSnapshot | null>(null);
@@ -56,7 +56,7 @@ function ChatWindow() {
     <AppTitlebar className="h-panel-head shrink-0 border-b border-line-soft px-3" onClose={close}>
       <span className="text-caption font-semibold uppercase tracking-wider text-on-surface-variant">{current?.channelLabel ? `Chat · ${current.channelLabel}` : 'Chat da sala'}</span>
     </AppTitlebar>
-    <ChatPanel fillWindow open={true} messages={current?.messages ?? []} myPeerId={current?.myPeerId ?? ''} myClientId={current?.myClientId} myNickname={current?.nickname} onSend={send} onRetry={(message) => action({ type: 'retry', message })} onDownloadFile={(message) => action({ type: 'download', message })} onClose={close} roomCode={current?.roomCode ?? ''} hideRoomCode onLeaveRoom={close} chatUnread={current?.unread ?? 0} chatLocked={false} channelLabel={channel?.name ?? current?.channelLabel ?? null} threadKey={current?.channelId ?? 'room'} />
+    <ChatPanel fillWindow open={true} messages={current?.messages ?? []} myPeerId={current?.myPeerId ?? ''} myClientId={current?.myClientId} myNickname={current?.nickname} onSend={send} onRetry={(message) => action({ type: 'retry', message })} onDownloadFile={(message) => action({ type: 'download', message })} onCancelDownload={(message) => action({ type: 'cancel-download', message })} presentPeerIds={current?.peers.map((peer) => peer.id)} onClose={close} roomCode={current?.roomCode ?? ''} hideRoomCode onLeaveRoom={close} chatLocked={false} channelLabel={channel?.name ?? current?.channelLabel ?? null} threadKey={current?.channelId ?? 'room'} />
   </main>;
 }
 

@@ -1,10 +1,10 @@
 import {
   Activity, AlertCircle, AppWindow, ArrowLeft, ChevronLeft, ChevronRight, Search, Camera, Check, ChevronDown, ChevronUp, CircleCheck, CircleStop, Captions, Clapperboard, Film,
-  Cloud, CloudOff, Copy, Crop, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, Folder, HardDrive, IdCard, Image, ImagePlay, Languages, Info, Layers, LayoutGrid, Link, LoaderCircle, Lock, LogIn, LogOut,
+  Cloud, CloudOff, Copy, Crop, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, File, FileX, Folder, HardDrive, IdCard, Image, ImagePlay, Languages, Info, Layers, LayoutGrid, Link, LoaderCircle, Lock, LogIn, LogOut,
   Maximize, Megaphone, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog, Moon,
-  PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, Pencil, PictureInPicture2, Play, Plus, Proportions, RefreshCw, Scaling,
+  PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, Pencil, PictureInPicture2, Play, Plus, Proportions, RefreshCw, RotateCcw, Scaling,
   ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SkipForward, SlidersHorizontal, TriangleAlert, Users, Video, VideoOff, Volume,
-  Volume1, Volume2, VolumeX, X, Trash2, UserMinus, PawPrint, type LucideIcon,
+  Volume1, Volume2, VolumeX, X, Trash2, UserMinus, PawPrint, Crown, GripVertical, ListVideo, UserPlus, type LucideIcon,
 } from 'lucide-react';
 
 /**
@@ -17,6 +17,10 @@ const ICONS: Record<string, LucideIcon> = {
   person_remove: UserMinus,
   pets: PawPrint,
   add: Plus,
+  crown: Crown,
+  drag_indicator: GripVertical,
+  queue: ListVideo,
+  person_add: UserPlus,
   attach_file: Paperclip,
   badge: IdCard,
   campaign: Megaphone,
@@ -63,6 +67,7 @@ const ICONS: Record<string, LucideIcon> = {
   play_arrow: Play,
   progress_activity: LoaderCircle,
   remove: Minus,
+  replay: RotateCcw,
   screen_share: ScreenShare,
   security: ShieldCheck,
   send: Send,
@@ -76,6 +81,8 @@ const ICONS: Record<string, LucideIcon> = {
   theaters: Clapperboard,
   tune: SlidersHorizontal,
   upload_file: FileUp,
+  draft: File,
+  draft_off: FileX,
   folder: Folder,
   edit: Pencil,
   translate: Languages,

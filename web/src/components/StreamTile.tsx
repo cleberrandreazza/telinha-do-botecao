@@ -16,6 +16,7 @@ import { assignElementStream, presentUnmutedVideo, receiverHasPicture, shouldWai
 
 import Icon from './ui/Icon';
 import { createStreamVolumeGraph, type StreamVolumeGraph } from '../lib/streamVolumeGraph';
+import { usePlayerChrome } from '../hooks/usePlayerChrome';
 interface StreamTileProps {
   /** Stream de vídeo mostrada neste tile. */
   stream: MediaStream;
@@ -92,6 +93,8 @@ export default function StreamTile({
   const [internalZoom, setInternalZoom] = useState(1);
   const [showStats, setShowStats] = useState(false);
   const [tileFullscreen, setTileFullscreen] = useState(false);
+  // Barra inferior: mesma regra do player da live e da Watch Party (usePlayerChrome).
+  const chrome = usePlayerChrome();
   const [pictureWarn, setPictureWarn] = useState(false);
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
   const [livePlayback, setLivePlayback] = useState<PlaybackSample | null>(null);
@@ -353,7 +356,8 @@ export default function StreamTile({
         if (gestureRef.current.moved) return;
         toggleFullscreen();
       }}
-      className={`relative rounded-2xl overflow-hidden bg-black border border-line shadow-modal group ${
+      {...chrome.area}
+      className={`relative rounded-2xl overflow-hidden bg-black border border-line shadow-modal group ${chrome.visible ? '' : 'cursor-none'} ${
  fill ? 'h-full w-full min-h-0' : 'aspect-video'
  }`}
     >
@@ -426,7 +430,12 @@ export default function StreamTile({
       )}
 
       {/* Barra inferior — aparece no hover/foco, com o volume ao lado do alto-falante */}
-      <div className="player-chrome player-scrim absolute inset-x-0 bottom-0 z-10 pt-8 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+      <div
+        {...chrome.bar}
+        className={`player-chrome player-scrim absolute inset-x-0 bottom-0 z-10 pt-8 transition-opacity duration-medium ${
+          chrome.visible ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+      >
         <StreamControls
           nickname={nickname}
           muted={muted}

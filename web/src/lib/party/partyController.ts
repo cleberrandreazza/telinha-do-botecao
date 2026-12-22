@@ -2,12 +2,15 @@ import type { SignalingClient } from '../signaling';
 import type { ServerMessage } from '../types';
 import { isTauriDesktop } from '../utils';
 import { partyBlockedHere } from './browserSupport';
-import { estimateServerOffset } from './partyClock';
-import { partyLocalClear, partyLocalStart, partyLocalStop, partyLocalSuperseded } from './partyLocal';
+import { ServerOffsetFilter } from './partyClock';
+import { partyLog } from './partyLog';
+import { partyLocalClear, partyLocalStart, partyLocalStop, partyLocalSuperseded, type PartyLocalStartRequest } from './partyLocal';
 import { presentSubtitles } from './subtitleLabels';
 import { partyCatalog } from './partyCatalog';
 import { fetchOpenSubtitlesHash } from './openSubtitlesHash';
 import { fetchHashedSubtitles } from './sourceDiscovery';
+import { openTimeline } from './openTimeline';
+import { openWithRecovery } from './openRecovery';
 import { resolveStremioLookupIds } from './stremio/partyPlugin';
 import { loadInstalledPlugins } from './plugins';
 import { isConsciousLocalUrl, planStreamOpen, vetPlaybackUrl } from './playbackSource';
@@ -75,6 +78,7 @@ export class PartyController {
   /** Invalida a geração de thumb de uma abertura que já foi substituída. */
   private posterToken = 0;
   private offsetMs = 0;
+  private readonly offsetFilter = new ServerOffsetFilter();
   private pendingHost: PendingHost | null = null;
   private objectUrl: string | null = null;
   private preparing = 0;
@@ -415,6 +419,12 @@ export class PartyController {
     if (party) this.signal.send({ type: 'party-queue-clear', partyId: party.partyId });
   }
 
+  /** Devolve o que esta pessoa acabou de tirar da fila. */
+  undoQueueRemoval(): void {
+    const party = this.snapshot.party;
+    if (party) this.signal.send({ type: 'party-queue-undo', partyId: party.partyId });
+  }
+
   clearQueueError(): void {
     this.update({ queueError: null });
   }
@@ -496,13 +506,15 @@ export class PartyController {
     source: Extract<PartySource, { kind: 'vimeo' }>,
     position: 'next' | 'end',
   ): Promise<void> {
-    const meta = titleNeedsVimeoLookup(source.title) ? await loadVimeoMeta(source.videoId, source.hash) : null;
+    // Sempre consulta: além do título, é daqui que sai a capa do item.
+    const meta = await loadVimeoMeta(source.videoId, source.hash);
     if (this.snapshot.party?.partyId !== partyId || !this.snapshot.joined) return;
     this.signal.send({
       type: 'party-queue-add',
       partyId,
-      source: meta ? { ...source, title: meta.title } : source,
+      source: titleNeedsVimeoLookup(source.title) ? { ...source, title: meta.title } : source,
       position,
+      ...(meta.poster ? { art: { poster: meta.poster } } : {}),
     });
   }
 
@@ -580,8 +592,12 @@ export class PartyController {
     const party = this.snapshot.parties.find((item) => item.partyId === (partyId ?? this.currentId));
     if (!party) return;
     // O navegador não toca torrent: nem entra na sessão (a tela já mostra o aviso e o download).
-    if (partyBlockedHere(party.source, isTauriDesktop())) return;
+    if (partyBlockedHere(party.source, isTauriDesktop())) {
+      partyLog('entrar recusado: fonte não toca aqui', { partyId: party.partyId, kind: party.source.kind }, 'warn');
+      return;
+    }
     if (this.currentId === party.partyId && this.snapshot.joined) return;
+    partyLog('entrando na sessão', { partyId: party.partyId, kind: party.source.kind, playing: party.playing, position: party.position });
     if (this.currentId) this.leave();
     this.onEnter?.(party.partyId);
     this.currentId = party.partyId;
@@ -622,14 +638,14 @@ export class PartyController {
     const party = this.snapshot.party;
     const partyId = party?.partyId ?? this.currentId;
     if (partyId) this.onLeave?.(partyId);
+    if (partyId) partyLog('saindo da sessão', { partyId });
     if (party) this.signal.send({ type: 'party-leave', partyId: party.partyId });
     this.resetLocal();
   }
 
-  end(): void {
-    const party = this.snapshot.party;
-    if (!party || party.createdById !== this.getMyPeerId()) return;
-    this.signal.send({ type: 'party-end', partyId: party.partyId });
+  /** Encerra a sessão aberta ou outra da lista. O servidor confere quem pode. */
+  end(partyId = this.snapshot.party?.partyId): void {
+    if (partyId) this.signal.send({ type: 'party-end', partyId });
   }
 
   control(playing: boolean, position: number, playbackRate?: number): void {
@@ -638,10 +654,17 @@ export class PartyController {
     const me = this.getMyPeerId();
     const steer = canSteerParty(party, me);
     const liveStart = !steer && playing && party.playing !== true && canStartPartyPlayback(party, me);
-    if (!steer && !liveStart) return;
+    if (!steer && !liveStart) {
+      partyLog('comando ignorado: sem permissão', { partyId: party.partyId, playing }, 'warn');
+      return;
+    }
     if (playing && party.playing !== true && !canStartPartyPlayback(party, me)) return;
     // O servidor também recusa: ninguém sai do pause antes de todos carregarem.
-    if (playing && party.playing !== true && !partyEveryoneReady(party)) return;
+    if (playing && party.playing !== true && !partyEveryoneReady(party)) {
+      partyLog('play ignorado: alguém ainda carregando', { partyId: party.partyId, pending: party.readyPendingIds?.length ?? 0 });
+      return;
+    }
+    partyLog('comando', { partyId: party.partyId, playing, position: Math.round(position * 10) / 10, playbackRate });
     this.signal.send({ type: 'party-control', partyId: party.partyId, playing, position, playbackRate: playbackRate ?? party.playbackRate ?? 1 });
   }
 
@@ -651,6 +674,7 @@ export class PartyController {
    */
   reportReady(partyId: string, ready: boolean | null): void {
     if (!this.snapshot.joined || this.snapshot.party?.partyId !== partyId) return;
+    partyLog('vídeo local', { partyId, ready: ready === true ? 'carregado' : ready === false ? 'carregando' : 'fora do player' });
     this.signal.send({ type: 'party-ready', partyId, ready });
   }
 
@@ -671,6 +695,9 @@ export class PartyController {
   // ── Servidor ───────────────────────────────────────────
 
   private onSignal(msg: ServerMessage) {
+    if (msg.type === 'error' && msg.code?.startsWith('party')) {
+      partyLog('servidor recusou', { code: msg.code, message: msg.message }, 'warn');
+    }
     if (msg.type === 'party-kicked') {
       if (this.currentId !== msg.partyId) return;
       this.resetLocal();
@@ -699,7 +726,7 @@ export class PartyController {
       return;
     }
     if (msg.type !== 'parties-state') return;
-    this.offsetMs = estimateServerOffset(msg.serverNow, Date.now(), this.signal.latencyMs);
+    this.offsetMs = this.offsetFilter.add(msg.serverNow, Date.now(), this.signal.latencyMs);
     this.onParties(msg.parties);
   }
 
@@ -709,6 +736,7 @@ export class PartyController {
     const current = this.currentId ? parties.find((item) => item.partyId === this.currentId) ?? null : null;
     if (this.currentId && !current) {
       // a sessão em que eu estava foi encerrada
+      partyLog('sessão encerrada pelo servidor', { partyId: this.currentId });
       this.resetLocal();
       this.update({ parties, party: null });
       return;
@@ -736,6 +764,7 @@ export class PartyController {
       && current.currentQueueItemId !== previousParty?.currentQueueItemId,
     );
     if (current && this.snapshot.joined && previousParty && (sourceChanged || queueItemChanged)) {
+      partyLog('fonte da sessão trocou', { partyId: current.partyId, kind: current.source.kind });
       void this.prepareNextSource(current.source);
     }
 
@@ -812,43 +841,11 @@ export class PartyController {
         });
         return;
       }
-      this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
-      void this.afterLocalStop(gen, () => partyLocalStart({
+      this.openLocal(gen, source, 'torrent', {
         infoHash: source.infoHash,
         fileIdx: source.fileIdx,
         subtitles: source.subtitles,
-      }))
-        .then((started) => {
-          if (gen !== this.playbackGen) {
-            // Só esta sessão obsoleta: a parada geral cancelaria o início mais novo.
-            void partyLocalStop(started.playbackUrl);
-            return;
-          }
-          this.setMedia({
-            ...EMPTY_PARTY_MEDIA,
-            status: 'ready',
-            progress: 100,
-            src: started.playbackUrl,
-            subtitles: source.subtitles,
-            mimeType: started.mimeType,
-          });
-          void this.addHashedSubtitles(gen, source, started.playbackUrl);
-        })
-        .catch((error: unknown) => {
-          if (gen !== this.playbackGen || partyLocalSuperseded(error)) return;
-          const message = error instanceof Error
-            ? error.message
-            : typeof error === 'string'
-              ? error
-              : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
-                ? error.message
-                : 'Falha desconhecida ao iniciar o motor BitTorrent.';
-          this.setMedia({
-            ...EMPTY_PARTY_MEDIA,
-            status: 'error',
-            error: message,
-          });
-        });
+      });
       return;
     }
     if (!source.url) {
@@ -874,41 +871,47 @@ export class PartyController {
       });
       return;
     }
-    this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
-    void this.afterLocalStop(gen, () => partyLocalStart({
+    this.openLocal(gen, source, 'http', {
       url: source.url,
       infoHash: source.infoHash,
       fileIdx: source.fileIdx,
       subtitles: source.subtitles,
       allowLocal: plan.allowLocal,
-    }))
-      .then((started) => {
-        if (gen !== this.playbackGen) {
-          void partyLocalStop(started.playbackUrl);
-          return;
-        }
-          this.setMedia({
-            ...EMPTY_PARTY_MEDIA,
-            status: 'ready',
-            progress: 100,
-            src: started.playbackUrl,
-            subtitles: source.subtitles,
-            mimeType: started.mimeType,
-          });
-          void this.addHashedSubtitles(gen, source, started.playbackUrl);
-      })
-      .catch((error: unknown) => {
-        if (gen !== this.playbackGen || partyLocalSuperseded(error)) return;
-        this.setMedia({
-          ...EMPTY_PARTY_MEDIA,
-          status: 'error',
-          error: error instanceof Error
-            ? error.message
-            : typeof error === 'string' && error
-              ? error
-              : 'Não consegui abrir o vídeo neste computador.',
-        });
+    });
+  }
+
+  /**
+   * Abre no servidor local deste app. Falha passageira não encerra: o estado vira `error` com
+   * `recovering` (a sala deixa de esperar por este cliente) e a próxima tentativa roda sozinha.
+   */
+  private openLocal(gen: number, source: StreamSource, kind: 'torrent' | 'http', request: PartyLocalStartRequest) {
+    this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'downloading' });
+    openTimeline.start(kind);
+    void openWithRecovery({
+      start: () => this.afterLocalStop(gen, () => partyLocalStart(request)),
+      stillWanted: () => gen === this.playbackGen,
+      onFailure: (message, recovering) => {
+        if (partyLocalSuperseded(message)) return;
+        this.setMedia({ ...EMPTY_PARTY_MEDIA, status: 'error', error: message, recovering });
+      },
+    }).then((started) => {
+      if (!started) return;
+      if (gen !== this.playbackGen) {
+        // Só esta sessão obsoleta: a parada geral cancelaria o início mais novo.
+        void partyLocalStop(started.playbackUrl);
+        return;
+      }
+      openTimeline.mark('motorLocal', { motor: started.timings });
+      this.setMedia({
+        ...EMPTY_PARTY_MEDIA,
+        status: 'ready',
+        progress: 100,
+        src: started.playbackUrl,
+        subtitles: source.subtitles,
+        mimeType: started.mimeType,
       });
+      void this.addHashedSubtitles(gen, source, started.playbackUrl);
+    });
   }
 
   /**
@@ -921,6 +924,9 @@ export class PartyController {
     const context = partyId ? partyCatalog(partyId) : null;
     const stremio = context?.item.stremio;
     if (!partyId || !stremio || !/^http:\/\/127\.0\.0\.1:/.test(playbackUrl)) return;
+    // O hash lê o fim do arquivo: no torrent isso puxa o último pedaço junto com o começo.
+    // Espera o vídeo estar tocando (ou 30 s) para não disputar a abertura.
+    if (!(await this.waitPlaybackOrTimeout(gen))) return;
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 120_000);
@@ -935,8 +941,9 @@ export class PartyController {
         : [id];
       const found = await fetchHashedSubtitles({ type: stremio.type, id, lookupIds }, hash, installed);
       if (gen !== this.playbackGen || this.currentId !== partyId) return;
-      const known = new Set((this.snapshot.media.subtitles ?? []).map((item) => item.url));
-      const fresh = vttSubtitles(found).filter((item) => !known.has(item.url));
+      // Novas, ou já na lista mas agora confirmadas pelo hash ("combina com o arquivo").
+      const known = new Map((this.snapshot.media.subtitles ?? []).map((item) => [item.url, item]));
+      const fresh = vttSubtitles(found).filter((item) => !known.get(item.url)?.matched);
       if (!fresh.length) return;
       this.mergeMediaSubtitles(fresh);
       this.signal.send({
@@ -952,15 +959,40 @@ export class PartyController {
     }
   }
 
+  /** Resolve `true` com o vídeo tocando há 5 s, ou depois de 30 s; `false` se outro vídeo abriu. */
+  private waitPlaybackOrTimeout(gen: number, timeoutMs = 30_000, playingMs = 5_000): Promise<boolean> {
+    const started = Date.now();
+    let playingSince: number | null = null;
+    return new Promise((resolve) => {
+      const check = () => {
+        if (gen !== this.playbackGen) return resolve(false);
+        const now = Date.now();
+        if (this.snapshot.party?.playing === true) playingSince ??= now;
+        else playingSince = null;
+        if ((playingSince !== null && now - playingSince >= playingMs) || now - started >= timeoutMs) return resolve(true);
+        setTimeout(check, 1_000);
+      };
+      check();
+    });
+  }
+
   /** Junta legendas ao vídeo que já está tocando, sem reabrir. */
   private mergeMediaSubtitles(extra: PartySubtitle[]) {
     const media = this.snapshot.media;
     if (media.status !== 'ready') return;
     const merged = [...(media.subtitles ?? [])];
+    let changed = false;
     for (const item of extra) {
-      if (!merged.some((entry) => entry.url === item.url)) merged.push(item);
+      const at = merged.findIndex((entry) => entry.url === item.url);
+      if (at === -1) {
+        merged.push(item);
+        changed = true;
+      } else if (item.matched && !merged[at].matched) {
+        merged[at] = { ...merged[at], matched: true };
+        changed = true;
+      }
     }
-    if (merged.length === (media.subtitles ?? []).length) return;
+    if (!changed) return;
     this.setMedia({ ...media, subtitles: presentSubtitles(merged) });
   }
 
@@ -1008,6 +1040,15 @@ export class PartyController {
   }
 
   private setMedia(media: PartyMedia) {
+    const previous = this.snapshot.media;
+    if (media.status !== previous.status || (media.status === 'error' && media.error !== previous.error)) {
+      partyLog(`mídia: ${media.status}`, {
+        partyId: this.currentId,
+        ...(media.error ? { error: media.error } : {}),
+        // Só o tipo/host: link de addon pode carregar token na URL.
+        ...(media.src ? { src: mediaSrcLabel(media.src) } : {}),
+      }, media.status === 'error' ? 'error' : 'info');
+    }
     this.update({ media });
   }
 
@@ -1051,7 +1092,8 @@ function vttSubtitles(list: PluginSource['subtitles']): PartySubtitle[] {
     }
     if (!url) continue;
     const lang = (item.lang || 'und').slice(0, 16);
-    out.push({ lang, label: (item.label || lang).slice(0, 40), url });
+    const origin = item.origin?.trim().slice(0, 40);
+    out.push({ lang, label: (item.label || lang).slice(0, 40), url, ...(origin ? { origin } : {}), ...(item.matched ? { matched: true as const } : {}) });
     if (out.length >= 200) break;
   }
   return presentSubtitles(out);
@@ -1084,4 +1126,15 @@ function pluginStream(source: PluginSource, title: string): StreamSource | Extra
     url,
     subtitles: vttSubtitles(source.subtitles),
   };
+}
+
+/** Rótulo do src para o log, sem caminho nem query. */
+function mediaSrcLabel(src: string): string {
+  if (src.startsWith('blob:')) return 'arquivo da sala';
+  try {
+    const url = new URL(src);
+    return url.hostname === '127.0.0.1' ? 'gateway local' : url.hostname;
+  } catch {
+    return 'desconhecido';
+  }
 }

@@ -5,6 +5,8 @@ import {
   reducePetTransientMood,
   resolvePetMood,
   type PetTransientMood,
+  isPetAway,
+  PET_AWAY_AFTER_MS,
 } from './petMood.ts';
 
 function inRoom(generation: number): PetTransientMood {
@@ -68,8 +70,6 @@ test('reconexão continua tendo prioridade sobre o sad', () => {
     hovered: true,
     sharing: true,
     away: false,
-    discordCallActive: true,
-    roomActive: true,
   };
   assert.equal(resolvePetMood(flags), 'sad');
   assert.equal(resolvePetMood({ ...flags, reconnecting: false, sad: true }), 'sad');
@@ -87,9 +87,22 @@ test('sair e entrar numa sala nova começa com humor normal', () => {
       hovered: false,
       sharing: false,
       away: false,
-      discordCallActive: false,
-      roomActive: true,
     }),
     'idle',
   );
+});
+
+test('ausente so depois de 5 minutos sem mouse nem teclado', () => {
+  assert.equal(isPetAway(0), false);
+  assert.equal(isPetAway(PET_AWAY_AFTER_MS - 1), false);
+  assert.equal(isPetAway(PET_AWAY_AFTER_MS), true);
+  assert.equal(isPetAway(null), false);
+});
+
+test('ausente vale so quando nada mais importante acontece', () => {
+  const flags = { reconnecting: false, sad: false, surprised: false, hovered: false, sharing: false, away: true };
+  assert.equal(resolvePetMood(flags), 'away');
+  assert.equal(resolvePetMood({ ...flags, sharing: true }), 'active');
+  assert.equal(resolvePetMood({ ...flags, surprised: true }), 'surprise');
+  assert.equal(resolvePetMood({ ...flags, away: false }), 'idle');
 });

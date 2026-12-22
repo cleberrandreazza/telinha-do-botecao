@@ -4,7 +4,8 @@
  * O player de cada cliente avisa o servidor quando o vídeo carregou (`ready`),
  * quando está carregando (`pending`) e quando saiu do player (nada). O servidor
  * devolve as listas no estado da sessão; a sala só sai do pause quando ninguém
- * está carregando. Servidor antigo não manda as listas e a espera fica aberta.
+ * está carregando. Quem chega com o vídeo já iniciado vai para `readyLateIds`: aparece
+ * carregando, mas não segura a sala. Servidor antigo não manda as listas e a espera fica aberta.
  */
 
 type ReadyState = {
@@ -33,6 +34,7 @@ export function partyReadyWaitLabel(party: ReadyState): string | null {
 type ReadyLists = {
   readyPeerIds?: string[];
   readyPendingIds?: string[];
+  readyLateIds?: string[];
 } | null | undefined;
 
 /**
@@ -41,7 +43,7 @@ type ReadyLists = {
  */
 export function partyReadyAgrees(party: ReadyLists, myPeerId: string, ready: boolean | null): boolean {
   if (!myPeerId) return true;
-  const pending = Array.isArray(party?.readyPendingIds) && party.readyPendingIds.includes(myPeerId);
+  const pending = Boolean(party?.readyPendingIds?.includes(myPeerId) || party?.readyLateIds?.includes(myPeerId));
   // Só o "carregando" trava a sala: é ele que não pode se perder.
   return ready === false ? pending : !pending;
 }

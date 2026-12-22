@@ -38,7 +38,7 @@ test('fonte torrent inválida não pede o app desktop para quem já está no app
 
 test('falha do motor de torrent no app não manda abrir o app desktop', () => {
   const copy = friendlyCopy('tempo esgotado ao inicializar o motor BitTorrent (DHT/rede).');
-  assert.equal(copy.title, 'O torrent não respondeu a tempo');
+  assert.equal(copy.title, 'Sem resposta da rede');
   assert.equal(copy.body.includes('app desktop'), false);
   assert.equal(copy.body.includes('DHT'), false);
 });
@@ -65,4 +65,15 @@ test('stack trace não chega na tela', () => {
   const copy = friendlyCopy('TypeError: play failed\n    at StreamViewer (video.ts:10:4)');
   assert.equal(copy.body.includes('TypeError'), false);
   assert.equal(copy.body.includes('StreamViewer'), false);
+});
+
+test('fonte sem resposta explica sem jargao e sem culpar a internet', () => {
+  const copy = friendlyCopy('tempo esgotado aguardando metadados do torrent.');
+  assert.equal(copy.title, 'Este vídeo não respondeu');
+  assert.equal(/torrent|peer|DHT|conexão/i.test(copy.body), false);
+});
+
+test('disco cheio diz o que fazer', () => {
+  const copy = friendlyCopy('iniciar o download do torrent: There is not enough space on the disk. (os error 112)');
+  assert.equal(copy.title, 'Falta espaço no computador');
 });

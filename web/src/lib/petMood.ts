@@ -2,6 +2,13 @@ import type { PetMood } from './petSettings';
 
 /** Duração do adeus triste do PET, em ms. */
 export const PET_SAD_DURATION_MS = 6000;
+/** Sem mouse nem teclado, em qualquer programa, por este tempo: o Pet fica ausente. Só muda o Pet. */
+export const PET_AWAY_AFTER_MS = 5 * 60_000;
+
+/** `null`: o sistema não informa a ociosidade, então ninguém é dado como ausente. */
+export function isPetAway(idleMs: number | null): boolean {
+  return idleMs !== null && idleMs >= PET_AWAY_AFTER_MS;
+}
 
 /**
  * Humor transitório do PET. O `sadToken` identifica o evento triste atual: só o
@@ -67,8 +74,6 @@ export interface PetMoodFlags {
   hovered: boolean;
   sharing: boolean;
   away: boolean;
-  discordCallActive: boolean;
-  roomActive: boolean;
 }
 
 /** Prioridade do humor: reconexão e tristeza vêm antes de surpresa, hover, live etc. */
@@ -77,6 +82,6 @@ export function resolvePetMood(flags: PetMoodFlags): PetMood {
   if (flags.surprised) return 'surprise';
   if (flags.hovered) return 'alert';
   if (flags.sharing) return 'active';
-  if (flags.away || (!flags.discordCallActive && !flags.roomActive)) return 'away';
+  if (flags.away) return 'away';
   return 'idle';
 }

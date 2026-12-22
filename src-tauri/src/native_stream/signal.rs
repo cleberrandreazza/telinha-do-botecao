@@ -111,6 +111,15 @@ pub fn emit_broadcaster_preview(data_url: &str, width: u32, height: u32) {
     }
 }
 
+/// Entrega um pedido da prévia local à thread do str0m. Falso sem transmissão ativa.
+pub fn send_to_host(message: ToRtc) -> bool {
+    HOST_TO_RTC
+        .lock()
+        .expect("host_rtc")
+        .as_ref()
+        .is_some_and(|tx| tx.send(message).is_ok())
+}
+
 pub fn push_app_signal(message: String) {
     if let Ok(value) = serde_json::from_str::<Value>(&message) {
         if value.get("purpose").and_then(Value::as_str) == Some("native-relay") {
@@ -228,6 +237,13 @@ pub enum ToRtc {
     RelayPathReady { peer: String },
     /// PLI de um filho do relay pedindo IDR ao host.
     RelayKeyframeRequest { peer: String },
+    /// Offer da prévia de quem transmite: recebe o mesmo H.264 dos espectadores, sem passar
+    /// pela sala. Sai com `Left`.
+    LocalPreview {
+        key: String,
+        sdp: String,
+        reply: Sender<Result<String, String>>,
+    },
 }
 
 /// Offer e candidato que a thread do str0m devolve para o WebSocket.

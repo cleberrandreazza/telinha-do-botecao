@@ -45,13 +45,14 @@ function httpUrl(value: unknown): string | null {
   }
 }
 
-function vttSubtitles(list: StremioSubtitle[] | undefined): NonNullable<PluginSource['subtitles']> {
+function vttSubtitles(list: StremioSubtitle[] | undefined, origin?: string): NonNullable<PluginSource['subtitles']> {
   const out: NonNullable<PluginSource['subtitles']> = [];
+  const from = origin?.trim().slice(0, 40);
   for (const item of list ?? []) {
     const url = httpUrl(item.url);
     if (!url) continue;
     const lang = item.lang || 'und';
-    out.push({ url, lang, label: lang });
+    out.push({ url, lang, label: lang, ...(from ? { origin: from } : {}) });
     if (out.length >= 200) break;
   }
   return presentSubtitles(out);
@@ -160,7 +161,7 @@ export async function fetchStremioSubtitles(
     fetchFn,
     extra,
   );
-  return vttSubtitles(body.subtitles);
+  return vttSubtitles(body.subtitles, installed.manifest.name);
 }
 
 export function createStremioPartyPlugin(installed: StremioInstalled): PartyPlugin {

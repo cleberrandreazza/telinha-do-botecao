@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { estimateServerOffset, expectedPosition, formatClock, guardCorrectionSeek, planBufferedPlayback, planCorrection } from './partyClock.ts';
+import { estimateServerOffset, ServerOffsetFilter, expectedPosition, formatClock, guardCorrectionSeek, planBufferedPlayback, planCorrection } from './partyClock.ts';
 
 test('posição esperada avança com o relógio do servidor só enquanto toca', () => {
   const base = { playing: true, position: 10, serverTs: 1_000 };
@@ -83,4 +83,22 @@ test('salto de correcao nao entra em perseguicao quando o trecho demora a carreg
     guardCorrectionSeek({ action: 'seek', to: 30 }, { ...base, playing: false, drift: -5, now: 12_000, lastSeekAt: 10_000, seekLatencyS: 3 }),
     { action: 'seek', to: 30 },
   );
+});
+
+test('relogio da sala: atraso pontual de entrega nao desloca a posicao', () => {
+  const filter = new ServerOffsetFilter();
+  // Relógio do servidor 1 s à frente; entrega normal leva ~50 ms (RTT 100).
+  assert.equal(filter.add(10_000, 9_050, 100), 1_000);
+  // Uma mensagem chegou 900 ms atrasada (servidor ocupado): o deslocamento segura.
+  assert.equal(filter.add(20_000, 19_950, 100), 1_000);
+  assert.equal(filter.add(30_000, 29_050, 100), 1_000);
+});
+
+test('relogio da sala: amostras antigas saem da janela', () => {
+  const filter = new ServerOffsetFilter(3);
+  filter.add(10_000, 9_000, null);
+  filter.add(20_000, 19_500, null);
+  filter.add(30_000, 29_500, null);
+  filter.add(40_000, 39_500, null);
+  assert.equal(filter.add(50_000, 49_500, null), 500);
 });

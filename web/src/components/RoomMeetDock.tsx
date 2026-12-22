@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { PeerInfo } from '../lib/types';
 import AvatarFace from './AvatarFace';
+import DockShell from './DockShell';
 import { HoverHint } from './HoverHint';
 import Icon from './ui/Icon';
 import PingMeter, { type PeerPingRow } from './PingMeter';
 import VoiceSplitButton, { CameraQuickPanel } from './VoiceQuickMenu';
 import type { SectionId } from '../lib/settingsIndex';
+import { dockBadges } from '../lib/dockBadges';
 
 /**
  * Painel de voz no canto inferior esquerdo, no modelo do Discord.
  * - Linha de voz: status da conexão/transmissão + compartilhar tela, câmera, "mais" e desligar.
  * - Linha do usuário: avatar (o nome vai no tooltip) + microfone, áudio da sala e configurações.
  * Ações secundárias (trocar janela, prévia, diagnóstico, tela cheia da sala) ficam no menu "mais".
- * Com a lista lateral aberta o painel fica encostado no rodapé dela; recolhida (ou em telas
- * pequenas), flutua no canto como um cartão.
+ * Com a lista lateral aberta o painel fica encostado no rodapé dela (em telas pequenas, flutua como
+ * um cartão). Recolhida, vira só a foto de perfil e o clique abre o cartão (`DockShell`).
  */
 interface RoomMeetDockProps {
   isSharing: boolean;
@@ -54,10 +56,11 @@ interface RoomMeetDockProps {
   /** Espectadores da transmissão local (contagem + lista no hover). */
   streamAudienceViewers?: PeerInfo[];
   streamSharerNickname?: string;
-  /** Avatar do usuário (rodapé do painel). */
+  /** Foto e nome do usuário: são o menu fechado quando a lista está recolhida. */
   avatarUrl?: string;
-  /** Lista lateral recolhida: o painel vira um cartão flutuante. */
-  sidebarCollapsed?: boolean;
+  nickname?: string;
+  /** O usuário está falando agora (anel verde na foto). */
+  speaking?: boolean;
   hideVoiceControls?: boolean;
   /** Miniatura da própria transmissão, entre o status e os botões (lado esquerdo). */
   selfPreview?: ReactNode;
@@ -299,7 +302,8 @@ export default function RoomMeetDock({
   streamAudienceViewers,
   streamSharerNickname = 'você',
   avatarUrl,
-  sidebarCollapsed = false,
+  nickname = '',
+  speaking = false,
   hideVoiceControls = false,
   latencyMs = null,
   peerPings = [],
@@ -329,42 +333,30 @@ export default function RoomMeetDock({
     moreItems.push({ icon: 'settings', label: 'Configurações de transmissão', onClick: () => onOpenSettings('stream') });
   }
 
-  // Encostado no rodapé da lista (desktop, lista aberta) ou cartão flutuante (lista recolhida / telas pequenas).
-  const shell = sidebarCollapsed
-    ? 'left-3 bottom-3 w-[232px] rounded-2xl border border-line bg-surface/95 backdrop-blur-xl shadow-float'
-    : 'left-3 bottom-3 w-[232px] rounded-2xl border border-line bg-surface/95 backdrop-blur-xl shadow-float ' +
-      'lg:left-0 lg:bottom-0 lg:w-60 lg:rounded-none lg:border-0 lg:border-t lg:border-r lg:bg-surface-container-low lg:backdrop-blur-none lg:shadow-none';
+  const status = isSharing ? (
+    <DockStreamAudience viewers={streamAudienceViewers ?? []} sharerName={streamSharerNickname} />
+  ) : (
+    <PingMeter latencyMs={latencyMs} peerPings={peerPings} />
+  );
 
-  return (
-    <div
-      className={`absolute z-40 transition-[left,bottom,width,border-radius] duration-medium ease-out ${shell}`}
-      role="region"
-      aria-label="Controles da sala"
-    >
-      {/* A linha de chamada e seus controles são mantidos ocultos no fluxo de sala. */}
-        <div className="flex items-center gap-2 pl-3 pr-2 pt-2">
-          <div className="min-w-0 flex-1">
-            {(isSharing ? (
-              <DockStreamAudience viewers={streamAudienceViewers ?? []} sharerName={streamSharerNickname} />
-            ) : (
-              <PingMeter latencyMs={latencyMs} peerPings={peerPings} />
-            ))}
-          </div>
-          {/* O medidor continua visível durante a live, só com as barras. */}
-          {isSharing && <PingMeter compact latencyMs={latencyMs} peerPings={peerPings} />}
-         
-            <PanelButton
-              icon="phone_off"
-              label="Desconectar"
-              onClick={() => onDisconnectVoice?.()}
-              disabled={!onDisconnectVoice}
-              variant="danger"
-            />
-        </div>
+  const statusAction = (
+    <>
+      {/* O medidor continua visível durante a live, só com as barras. */}
+      {isSharing && <PingMeter compact latencyMs={latencyMs} peerPings={peerPings} />}
+      <PanelButton
+        icon="phone_off"
+        label="Desconectar"
+        onClick={() => onDisconnectVoice?.()}
+        disabled={!onDisconnectVoice}
+        variant="danger"
+      />
+    </>
+  );
 
-      {selfPreview && <div className="pt-2">{selfPreview}</div>}
+  const preview = selfPreview ? <div className="pt-2">{selfPreview}</div> : null;
 
-      {/* ── Câmera e tela só dentro de um canal. A transmissão em curso continua parável. ── */}
+  // Câmera e tela só dentro de um canal. A transmissão em curso continua parável.
+  const mediaRow = (
       <div className="flex items-center gap-2 p-2">
         {onToggleCam && (
           <ShareSplitButton
@@ -402,8 +394,9 @@ export default function RoomMeetDock({
         </ShareSplitButton>
         {!isSharing && !canShare && shareTitle && <span className="sr-only">{shareTitle}</span>}
       </div>
+  );
 
-      {/* ── Linha do usuário ── (o divisor só existe com algo acima; sozinha, ficava colado na borda do cartão) */}
+  const userRow = (
        <div className="flex h-14 items-center border-t border-line-soft px-3">
         <div className="flex w-full items-center justify-around gap-0.5">
         {!hideVoiceControls && onToggleMic && (
@@ -435,7 +428,25 @@ export default function RoomMeetDock({
         {onOpenSettings && <PanelButton icon="settings" label="Configurações" onClick={() => onOpenSettings()} />}
         </div>
       </div>
-    </div>
+  );
+
+  return (
+    <DockShell
+      nickname={nickname}
+      avatarUrl={avatarUrl}
+      speaking={speaking && !micMuted}
+      badges={dockBadges({
+        isSharing,
+        camOn,
+        micMuted: micMuted && !hideVoiceControls && Boolean(onToggleMic),
+        audioMuted: appAudioMuted,
+      })}
+      pinned={Boolean(selfPreview)}
+      hidden={hidden}
+      status={status}
+      statusAction={statusAction}
+      rows={[<>{preview}{mediaRow}</>, userRow]}
+    />
   );
 }
 

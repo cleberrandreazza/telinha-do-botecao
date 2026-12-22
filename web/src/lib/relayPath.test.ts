@@ -8,10 +8,14 @@ import {
   directBitrateCeiling,
   shouldRefreshUplinkCap,
   directSenderIds,
+  electionLoad,
+  pathForElection,
+  relaySignalIsForMe,
   fragmentPayload,
   loadExcludingOwnRelay,
   planWithDirectFallback,
   relayLinkId,
+  relayTreeEnabledByBuild,
   failedLinksForSharer,
   sharerOfRelayParent,
   parsePacket,
@@ -19,6 +23,34 @@ import {
   topologyView,
   viewersForRelay,
 } from './relayPath.ts';
+
+test('a arvore de relay so liga com a chave de build igual a 1', () => {
+  assert.equal(relayTreeEnabledByBuild(undefined), false);
+  assert.equal(relayTreeEnabledByBuild(''), false);
+  assert.equal(relayTreeEnabledByBuild('0'), false);
+  assert.equal(relayTreeEnabledByBuild('1'), true);
+});
+
+test('a latencia da eleicao vai para o peer certo, nao para a posicao da lista', () => {
+  const last = new Map();
+  const reports = [{ peerId: 'p52', rttMs: 150, loss: 0.01 }];
+  assert.deepEqual(pathForElection('p52', reports, last), { rttMs: 150, loss: 0.01 });
+});
+
+test('folha atras do relay nao ganha latencia otimista', () => {
+  const last = new Map();
+  const reports = [{ peerId: 'p50', rttMs: 150, loss: 0 }];
+  assert.equal(pathForElection('p52', reports, last).rttMs, 150);
+  // Ja teve envio direto: vale a medida dela, mesmo depois de sair da lista do host.
+  pathForElection('p52', [{ peerId: 'p52', rttMs: 180, loss: 0 }], last);
+  assert.equal(pathForElection('p52', reports, last).rttMs, 180);
+});
+
+test('sem nenhuma medida, todos entram na eleicao com o mesmo caminho', () => {
+  const last = new Map();
+  const reports = [{ peerId: 'p50', rttMs: null, loss: null }];
+  assert.deepEqual(pathForElection('p50', reports, last), pathForElection('p52', reports, last));
+});
 
 test('o teto direto divide o bitrate e não passa de um quarto do piso', () => {
   assert.equal(directBitrateCeiling(8_000_000, 1), 8_000_000);
@@ -210,6 +242,20 @@ test('par que falhou com outro pai nao tira o espectador do relay atual', () => 
     ],
   };
   assert.equal(planWithDirectFallback(plan, new Set([relayLinkId('c', 'p9')]), 'p1'), plan);
+});
+
+test('candidato ICE sem destino, como o servidor entrega, vai para o no relay', () => {
+  assert.equal(relaySignalIsForMe(undefined, 'p31'), true);
+  assert.equal(relaySignalIsForMe('p31', 'p31'), true);
+  assert.equal(relaySignalIsForMe('p33', 'p31'), false);
+});
+
+test('peer sem carga medida nao concorre a relay', () => {
+  assert.deepEqual(electionLoad(undefined, false), { uploadKbps: 0, cpuPercent: 100 });
+  assert.deepEqual(electionLoad({ uploadKbps: 0, cpuPercent: 0 }, false), { uploadKbps: 0, cpuPercent: 0 });
+  assert.deepEqual(electionLoad({ uploadKbps: 9_000, cpuPercent: 40 }, false), { uploadKbps: 9_000, cpuPercent: 40 });
+  assert.deepEqual(electionLoad(undefined, true), { uploadKbps: 20_000, cpuPercent: 15 });
+  assert.deepEqual(electionLoad({ uploadKbps: 0, cpuPercent: 100 }, true), { uploadKbps: 20_000, cpuPercent: 20 });
 });
 
 test('pares que falharam sao filtrados pela live de quem transmite', () => {

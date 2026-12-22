@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Sala da watch party</title>
+<meta name="claude:search" content="Mock interativo da sala de uma watch party: player em tela cheia com controles por cima, painel à direita com as abas Fila e Pessoas, permissões e encerramento. Uma lista lateral troca entre 31 estados e três papéis (anfitrião, administrador e participante). Visual escuro com verde esmeralda.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet">
+<style>
+/* Tokens copiados de web/src/index.css e web/tailwind.config.js */
+:root{color-scheme:dark;--bg:#0c0e13;--surface:#111318;--low:#1a1b21;--mid:#1e2025;--high:#282a2f;--highest:#33353a;--ink:#e2e2e9;--ink2:#bbcabf;--subtle:#94a3b8;--line:#272a37;--soft:#1f222e;--primary:#4edea3;--green:#10b981;--on-green:#003824;--amber:#ffb95f;--red:#fca5a5;--danger:#dc2626;--ease:cubic-bezier(.2,.8,.2,1);--shadow:0 16px 40px -8px rgba(0,0,0,.7)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;height:100vh;height:100dvh;overflow:hidden;background:var(--bg);color:var(--ink);font:13px/18px Geist,system-ui,sans-serif;display:grid;grid-template-columns:248px minmax(0,1fr)}
+body.nolab{grid-template-columns:minmax(0,1fr)}
+button,input{font:inherit;color:inherit}
+button{border:0;background:none;padding:0;cursor:pointer}
+p,h1,h2,h3,ul,ol{margin:0;padding:0}ol,ul{list-style:none}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;display:block;flex:none}
+.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}
+
+/* Lista de estados: só do mock */
+.lab{background:#090a0e;border-right:1px dashed #3c4a42;overflow-y:auto;padding:16px 12px 24px}
+.lab h1{font-size:15px;line-height:20px;font-weight:600;padding:0 4px}
+.lab>p{color:var(--subtle);font-size:12px;padding:4px 4px 12px}
+.lab h2{font-size:12px;font-weight:600;color:var(--subtle);padding:16px 4px 4px}
+.lab li button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:30px;padding:4px 8px;border-radius:6px;text-align:left}
+.lab li button:hover{background:var(--low)}
+.lab li button[aria-current=true]{background:var(--high);color:var(--primary);font-weight:600}
+.lab em{font-style:normal;font-size:11px;font-weight:500;color:var(--amber)}
+.seg{display:grid;gap:4px;grid-template-columns:repeat(3,auto);background:var(--low);border-radius:8px;padding:4px}
+.seg button{height:28px;border-radius:6px;font-size:12px}
+.seg button[aria-pressed=true]{background:var(--highest);font-weight:600}
+.lab .hide,.unlab{margin-top:16px;height:32px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--low)}
+.unlab{position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:50;opacity:.5}.unlab:hover,.unlab:focus-visible{opacity:1}
+
+/* Janela do app */
+.app{display:grid;grid-template:28px minmax(0,1fr)/64px minmax(0,1fr) 48px;height:100%}
+.bar{grid-column:1/-1;background:#1c1c1e;display:flex;align-items:center;padding:0 12px;font-size:12px;color:var(--ink2)}
+.rail{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:30px;padding:20px 0 12px;color:var(--ink2)}
+.rail.r{border:0;border-left:1px solid var(--line)}
+.rail span{position:relative}.rail b{position:absolute;top:-12px;right:-14px;min-width:16px;height:16px;border-radius:8px;background:var(--highest);color:var(--ink);font-size:10px;line-height:16px;text-align:center}
+.rail .me{margin-top:auto}
+.app.full{grid-template:minmax(0,1fr)/minmax(0,1fr)}.app.full .bar,.app.full .rail{display:none}
+
+.stage{position:relative;overflow:hidden;background:#000;container:stage/inline-size;cursor:default}
+.stage.idle{cursor:none}
+.scene{position:absolute;inset:0;width:100%;height:100%;transition:opacity 400ms}
+.dim .scene{opacity:.38}
+.beam{transform-origin:1130px 236px;animation:beam 9s ease-in-out infinite alternate}@keyframes beam{from{transform:rotate(-9deg)}to{transform:rotate(12deg)}}
+.still .beam{animation-play-state:paused}
+.cap{position:absolute;left:50%;bottom:32px;transform:translateX(-50%);width:min(80%,640px);text-align:center;font-size:clamp(17px,2.6cqw,30px);line-height:1.25;font-weight:500;text-shadow:0 0 4px #000,0 2px 6px #000;transition:bottom 200ms var(--ease),left 280ms var(--ease)}
+.chrome .cap{bottom:112px}.panelon .cap{left:calc((100% - 360px)/2);width:min(80%,calc(100% - 400px),640px)}
+
+/* Topo e barra */
+.top,.ctl{position:absolute;left:0;right:0;z-index:5;transition:opacity 200ms,padding-right 280ms var(--ease);opacity:0;pointer-events:none}
+.chrome .top,.chrome .ctl{opacity:1;pointer-events:auto}
+.top{top:0;display:flex;align-items:center;gap:12px;padding:12px 16px 40px;background:linear-gradient(rgba(0,0,0,.78),rgba(0,0,0,.4) 60%,transparent)}
+.ctl{bottom:0;padding:56px 16px 12px;background:linear-gradient(transparent,rgba(0,0,0,.55) 45%,rgba(0,0,0,.88))}
+/* O degradê segue inteiro por baixo do painel; só os botões andam. */
+.panelon .top,.panelon .ctl{padding-right:376px}
+.leave{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px 0 8px;border-radius:8px;background:rgba(255,255,255,.1);font-weight:600;flex:none}
+.leave:hover,.pb:hover{background:rgba(255,255,255,.18)}
+.ttl{flex:1}.ttl strong,.ttl small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ttl strong{font-size:14px}.ttl small{font-size:12px;color:rgba(255,255,255,.75)}
+.pb{height:36px;min-width:36px;padding:0 8px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:8px;flex:none;color:#fff;font-weight:600;transition:background-color 120ms}
+.pb.on{background:#fff;color:#111318}.pb:disabled{opacity:.45;cursor:not-allowed;background:none}
+.pb.big{width:40px;height:40px;background:var(--green);color:var(--on-green);border-radius:50%}.pb.big:hover{background:#34d399}.pb.big:disabled{background:rgba(255,255,255,.2);color:#fff}
+.n{min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:rgba(255,255,255,.22);font-size:12px;line-height:20px;text-align:center;font-variant-numeric:tabular-nums}
+.pb.on .n{background:#11131822}
+.stack{display:flex}.stack .av{margin-left:-8px;box-shadow:0 0 0 2px #1b1d22}.stack .av:first-child{margin:0}
+.seek{display:block;width:100%;height:16px;margin:0 0 4px;appearance:none;background:none;cursor:pointer}
+.seek::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(90deg,var(--green) var(--p),rgba(255,255,255,.5) var(--p) calc(var(--p) + 12%),rgba(255,255,255,.22) 0)}
+.seek::-webkit-slider-thumb{appearance:none;width:12px;height:12px;border-radius:50%;margin-top:-4px;background:var(--green);border:2px solid #fff}
+.seek::-moz-range-track{height:4px;border-radius:2px;background:rgba(255,255,255,.25)}.seek::-moz-range-progress{height:4px;background:var(--green)}
+.seek:disabled{cursor:not-allowed}.seek:disabled::-webkit-slider-thumb{opacity:0}
+.row{display:flex;align-items:center;gap:4px}.row .sp{flex:1}
+.row time{padding:0 8px;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.vol{width:80px;accent-color:#fff;margin:0 4px}
+.sep{width:1px;height:20px;background:rgba(255,255,255,.25);margin:0 8px}
+.vol,.opt,.stack{transition:max-width 280ms var(--ease),padding 280ms var(--ease),margin 280ms var(--ease),opacity 160ms,visibility 280ms,background-color 120ms;max-width:120px}
+@container stage (max-width:1040px){.panelon :is(.vol,.opt,.stack){max-width:0;min-width:0;padding:0;margin:0 -4px 0 0;opacity:0;visibility:hidden;overflow:hidden}}
+@container stage (max-width:760px){.vol,.opt,.stack{display:none}.panelon .top,.panelon .ctl{opacity:0;pointer-events:none}.panelon .cap{display:none}.sep{display:none}.row time i{display:none}}
+
+/* Mensagens no centro */
+.mid{position:absolute;inset:0;display:grid;place-items:center;align-content:center;text-align:center;padding:72px 24px 120px;z-index:3;transition:right 280ms var(--ease);pointer-events:none}
+.mid>*{pointer-events:auto}
+.panelon .mid{right:360px}
+.logo{font:800 clamp(28px,5.4cqw,60px)/1 "Plus Jakarta Sans",sans-serif;letter-spacing:-.02em;max-width:12em;text-shadow:0 4px 24px rgba(0,0,0,.6);text-wrap:balance}
+.mid h2{font-size:17px;line-height:22px;font-weight:600;margin-top:28px;display:flex;align-items:center;gap:8px}
+.mid p{margin-top:4px;max-width:420px;color:rgba(255,255,255,.78)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:20px}
+.wait{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:16px}
+.wait span{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px 0 4px;border-radius:16px;background:rgba(17,19,24,.8)}
+.load{position:absolute;left:20px;bottom:20px;display:flex;align-items:center;gap:12px;z-index:4;color:rgba(255,255,255,.85)}
+.upn{display:flex;gap:12px;align-items:center;text-align:left;margin-top:20px;padding:8px 16px 8px 8px;border-radius:12px;background:rgba(17,19,24,.85);max-width:400px}
+.upn small{display:block;color:var(--subtle)}
+
+.btn{height:36px;padding:0 16px;border-radius:8px;font-weight:600;background:var(--high);display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:background-color 120ms}
+.btn:hover{background:var(--highest)}.btn.p{background:var(--green);color:var(--on-green)}.btn.p:hover{background:#34d399}
+.btn.d{background:var(--danger);color:#fff}.btn.d:hover{background:#b91c1c}.btn.g{background:none}.btn.g:hover{background:rgba(255,255,255,.08)}
+.btn.s{height:28px;padding:0 12px;font-size:12px}.btn:disabled{opacity:.45;cursor:not-allowed}.btn svg{width:16px;height:16px}
+
+/* Painel */
+.panel{position:absolute;top:0;right:0;bottom:0;width:min(360px,100%);z-index:8;background:var(--surface);border-left:1px solid var(--line);box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;transform:translateX(calc(100% + 48px));visibility:hidden;transition:transform 280ms var(--ease),visibility 0s 280ms}
+.panelon .panel{transform:none;visibility:visible;transition:transform 280ms var(--ease)}
+.tabs{display:flex;align-items:center;gap:4px;height:56px;padding:0 12px 0 8px;border-bottom:1px solid var(--soft);flex:none}
+.tabs [role=tab]{height:36px;padding:0 12px;border-radius:8px;font-weight:600;color:var(--ink2);display:flex;align-items:center;gap:8px}
+.tabs [role=tab]:hover{background:var(--low)}.tabs [aria-selected=true]{background:var(--high);color:var(--ink)}
+.tabs .n{background:var(--highest)}
+.ib{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--ink2);flex:none}.ib:hover{background:var(--high);color:var(--ink)}.ib svg{width:16px;height:16px}
+.body{flex:1;overflow-y:auto;padding:12px;scrollbar-width:thin;scrollbar-color:var(--highest) transparent}
+.foot{border-top:1px solid var(--soft);padding:12px;flex:none}.foot .btn.wide{width:100%}
+.foot>p{color:var(--ink2);font-size:12px}
+.hd{display:flex;align-items:center;justify-content:space-between;min-height:28px;margin:12px 4px 4px;font-size:12px;font-weight:600;color:var(--subtle)}.hd:first-child{margin-top:0}
+.th{position:relative;width:64px;height:36px;border-radius:6px;flex:none;overflow:hidden}
+.th::after{content:"";position:absolute;inset:55% 0 0;background:rgba(0,0,0,.4);clip-path:polygon(0 45%,30% 0,55% 50%,80% 15%,100% 45%,100% 100%,0 100%)}
+.now{display:flex;gap:12px;align-items:center;padding:8px;border-radius:12px;background:var(--low)}
+.t{flex:1}.t b{font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.t small{display:block;font-size:12px;line-height:16px;color:var(--subtle);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q{display:flex;gap:8px;align-items:center;padding:8px 4px;border-radius:10px;position:relative}
+.q:hover,.q:focus-within{background:var(--low)}
+.q.ro{padding-left:8px}
+.grip{width:20px;height:36px;display:grid;place-items:center;color:var(--subtle);cursor:grab;border-radius:4px;touch-action:none;flex:none}
+.q .ac{display:flex}
+.q.drag{background:var(--high);box-shadow:0 0 0 1px var(--primary),var(--shadow);z-index:2}.q.drag .grip{cursor:grabbing;color:var(--primary)}
+.q.new{background:rgba(78,222,163,.1)}
+.note{display:flex;gap:8px;align-items:center;padding:8px 8px 8px 12px;border-radius:10px;background:var(--high);margin-bottom:12px;font-size:12px}
+.note span{flex:1}.note.bad svg{color:var(--amber)}
+.foot .note{margin:0 0 12px}
+.empty{text-align:center;padding:40px 24px;color:var(--ink2)}.empty>svg{width:28px;height:28px;margin:0 auto 12px;color:var(--subtle)}.empty b{display:block;color:var(--ink);font-size:14px;margin-bottom:4px}.empty .btn{margin-top:16px}
+.ask b{display:block;font-size:14px}.ask p{color:var(--ink2);margin:4px 0 12px}.ask .acts{justify-content:flex-end;margin:0}
+.sw{display:flex;align-items:center;gap:12px;width:100%;padding:8px;border-radius:10px;text-align:left}.sw:hover{background:var(--low)}
+.sw span{flex:1}.sw small{display:block;font-size:12px;line-height:16px;color:var(--subtle)}
+.sw i{width:36px;height:20px;border-radius:10px;background:var(--highest);position:relative;flex:none;transition:background-color 160ms}
+.sw i::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform 160ms var(--ease)}
+.sw[aria-checked=true] i{background:var(--green)}.sw[aria-checked=true] i::after{transform:translateX(16px)}
+.av{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;color:#0c0e13;flex:none}
+.pp{display:flex;align-items:center;gap:12px;min-height:44px;padding:4px 4px 4px 8px;border-radius:10px;position:relative}.pp:hover{background:var(--low)}
+.pp .nm{flex:1}.pp .nm b,.pp .nm small{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pp .nm small{font-size:12px;line-height:16px;color:var(--subtle)}
+.role{font-size:12px;color:var(--primary);display:flex;gap:4px;align-items:center;flex:none}.role svg{width:14px;height:14px}
+.find{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-radius:8px;background:var(--low);border:1px solid var(--line);margin:0 0 8px}.find svg{width:16px;height:16px;color:var(--subtle)}
+.find input{flex:1;border:0;background:none;outline:0}.find:focus-within{border-color:var(--primary)}
+.kick{border:1px solid var(--line);border-radius:12px;padding:12px;margin:4px 0;background:var(--low)}
+.kick label{display:flex;gap:8px;align-items:center;margin:0 0 12px}.kick input{accent-color:var(--green);width:16px;height:16px;margin:0}
+.can{padding:12px;border-radius:12px;background:var(--low)}.can li{display:flex;gap:8px;align-items:center;padding:4px 0}.can svg{width:16px;height:16px;color:var(--primary)}.can .no{color:var(--subtle)}.can .no svg{color:var(--subtle)}
+
+.menu{position:absolute;z-index:12;width:232px;padding:4px;border-radius:12px;background:var(--low);border:1px solid var(--line);box-shadow:var(--shadow);animation:pop 160ms var(--ease)}
+@keyframes pop{from{opacity:0;transform:translateY(-4px) scale(.98)}}
+.menu button{display:flex;width:100%;align-items:center;gap:12px;height:36px;padding:0 12px;border-radius:8px;text-align:left}.menu button:hover{background:var(--high)}
+.menu svg{width:16px;height:16px}.menu hr{border:0;border-top:1px solid var(--line);margin:4px 8px}.menu .bad{color:var(--red)}
+.top .menu{top:52px;right:16px}.pp .menu{top:40px;right:4px}.pp.up .menu{top:auto;bottom:40px}
+.toast{position:absolute;top:68px;left:50%;transform:translateX(-50%);z-index:7;display:flex;align-items:center;gap:12px;max-width:calc(100% - 32px);width:max-content;padding:8px 8px 8px 16px;min-height:44px;border-radius:12px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);animation:pop 200ms var(--ease)}
+.toast.x{padding-right:16px}.panelon .toast{left:calc((100% - 360px)/2);max-width:calc(100% - 392px)}
+.veil{position:absolute;inset:0;z-index:20;background:rgba(0,0,0,.7);display:grid;place-items:center;padding:16px}
+.dlg{width:min(400px,100%);padding:20px;border-radius:20px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);animation:pop 200ms var(--ease)}
+.dlg h2{font-size:17px;line-height:22px;font-weight:600}.dlg p{margin:8px 0 20px;color:var(--ink2)}.dlg .acts{justify-content:flex-end;margin:0}
+@media(max-width:900px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}body.nolab{grid-template-rows:minmax(0,1fr)}.lab{border:0;border-bottom:1px dashed #3c4a42;max-height:34vh;padding-bottom:12px}}
+@media(max-width:600px){.app{grid-template:28px minmax(0,1fr)/minmax(0,1fr)}.rail{display:none}.ttl small{display:none}}
+/* O mock anima sempre, mesmo com as animações do sistema desligadas, para dar para avaliar o movimento. */
+</style>
+</head>
+<body>
+<svg hidden><symbol id="grip-vertical" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol><symbol id="play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol><symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="list-video" viewBox="0 0 24 24"><path d="M21 5H3"/><path d="M10 12H3"/><path d="M10 19H3"/><path d="M15 12.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997a1 1 0 0 1-1.517-.86z"/></symbol><symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol><symbol id="triangle-exclamation-point" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol><symbol id="crown" viewBox="0 0 24 24"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"/><path d="M5 21h14"/></symbol><symbol id="shield-check" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol><symbol id="user-x" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" x2="22" y1="8" y2="13"/><line x1="22" x2="17" y1="8" y2="13"/></symbol><symbol id="ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol><symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol><symbol id="lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol><symbol id="search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol><symbol id="user-plus" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></symbol><symbol id="copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="loader-circle" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol><symbol id="rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol><symbol id="arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol><symbol id="users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol><symbol id="circle-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/></symbol><symbol id="panel-left-open" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></symbol><symbol id="monitor-up" viewBox="0 0 24 24"><path d="m9 10 3-3 3 3"/><path d="M12 13V7"/><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M12 17v4"/><path d="M8 21h8"/></symbol><symbol id="clapperboard" viewBox="0 0 24 24"><path d="m12.296 3.464 3.02 3.956"/><path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z"/><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m6.18 5.276 3.1 3.899"/></symbol><symbol id="panel-right-open" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m10 15-3-3 3-3"/></symbol><symbol id="skip-forward" viewBox="0 0 24 24"><path d="M21 4v16"/><path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z"/></symbol><symbol id="headphones" viewBox="0 0 24 24"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></symbol><symbol id="captions" viewBox="0 0 24 24"><rect width="18" height="14" x="3" y="5" rx="2" ry="2"/><path d="M7 15h4m4 0h2M7 11h2m4 0h4"/></symbol><symbol id="layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></symbol><symbol id="cloud" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9"/></symbol><symbol id="scaling" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M14 15H9v-5"/><path d="M16 3h5v5"/><path d="M21 3 9 15"/></symbol><symbol id="pause" viewBox="0 0 24 24"><rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/></symbol><symbol id="volume-2" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol><symbol id="volume-x" viewBox="0 0 24 24"><path d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z"/><path d="m16.5 14.5 5-5"/><path d="m16.5 9.5 5 5"/></symbol><symbol id="maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></symbol><symbol id="minimize" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></symbol></svg>
+<aside class="lab" aria-label="Estados do mock"></aside>
+<main class="app">
+ <div class="bar">Telinha do Botecão</div>
+ <div class="rail"><svg class="i"><use href="#panel-left-open"/></svg><span><svg class="i"><use href="#users"/></svg><b>6</b></span><span><svg class="i"><use href="#monitor-up"/></svg></span><span><svg class="i"><use href="#clapperboard"/></svg><b>1</b></span><span class="me av" style="width:40px;height:40px;background:#c4b5fd;font-size:15px" id="meav"></span></div>
+ <section class="stage" aria-label="Sala da watch party">
+  <svg class="scene" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+   <defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#20325c"/><stop offset=".45" stop-color="#8a5a83"/><stop offset=".72" stop-color="#f0935f"/><stop offset="1" stop-color="#ffd59a"/></linearGradient><linearGradient id="sea" x2="0" y2="1"><stop stop-color="#c97a63"/><stop offset=".25" stop-color="#4b5a80"/><stop offset="1" stop-color="#101a33"/></linearGradient><linearGradient id="ray"><stop stop-color="#fff3c4" stop-opacity="0"/><stop offset="1" stop-color="#fff3c4" stop-opacity=".75"/></linearGradient></defs>
+   <path fill="url(#sky)" d="M0 0h1600v620H0z"/><circle cx="420" cy="560" r="92" fill="#ffe9b8"/>
+   <path fill="#fff" opacity=".28" d="M80 250q120-46 250-8 90-36 190 10-220 28-440-2zM620 150q100-34 200 0 80-20 130 12-170 18-330-12zM700 392q140-40 280 2-140 22-280-2z"/>
+   <path fill="#5f4a73" d="M0 620l190-70 170 44 210-60 230 86z" opacity=".75"/><path fill="url(#sea)" d="M0 616h1600v284H0z"/>
+   <path stroke="#ffe2ad" stroke-width="5" stroke-linecap="round" opacity=".7" d="M330 644h180M356 672h128M300 706h230M372 744h100M340 790h170"/>
+   <path class="beam" fill="url(#ray)" d="M1130 236L120 96v230z"/>
+   <path fill="#1c1f38" d="M820 900q60-150 170-190l60-74 160-16 130 60 90 10 170 90v120z"/><path fill="#2b2c4c" d="M990 710l60-74 160-16 60 28-90 30-70 70z"/>
+   <path fill="#f4ece0" d="M1096 290h68l26 346h-120z"/><path fill="#c8453c" d="M1090 372h80l7 82h-94zM1077 536h106l7 82h-120z"/><path fill="#8d2c31" d="M1140 290h24l26 346h-36z" opacity=".35"/>
+   <path fill="#23264a" d="M1080 278h100v16h-100zM1092 200q38-52 76 0z"/><path fill="#fff1b8" d="M1100 202h60v76h-60z"/><path stroke="#23264a" stroke-width="5" d="M1120 202v76M1140 202v76"/>
+   <path fill="#0f1226" d="M912 742q0-34 15-40a15 15 0 1 1 18 0q15 8 15 42l-6 62h-34zM968 762q0-26 11-32a12 12 0 1 1 15 0q12 7 12 34l-5 48h-28z"/>
+  </svg>
+  <p class="cap" id="cap">Se a luz apagar de novo, ninguém volta pra casa hoje.</p>
+  <div id="mid"></div><header class="top" id="top"></header><div class="ctl" id="ctl"></div>
+  <aside class="panel" id="panel" aria-label="Fila e pessoas"></aside><div id="toast" role="status"></div><div id="over"></div>
+ </section>
+ <div class="rail r"><svg class="i"><use href="#panel-right-open"/></svg></div>
+</main>
+<button class="unlab" data-a="lab" hidden>Mostrar estados</button>
+<script>{
+const $=s=>document.querySelector(s),I=(n,c='')=>`<svg class="i ${c}" aria-hidden="true"><use href="#${n}"/></svg>`;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const SHOW='O Farol de Santa Brígida',EP='T1 E4 · A maré alta';
+const C=['#7dd3fc','#fda4af','#fcd34d','#86efac','#c4b5fd','#fdba74','#5eead4','#f0abfc'];
+const G=['#3b4f86,#e98b62','#7a2f3e,#f3b27a','#1f5a5c,#a7d8b0','#4a3470,#d99ac5','#5c4a1f,#e6cf86','#23415c,#8fc3e0'];
+const P=[['Marina','host'],['Rafael','admin'],['Beatriz',''],['Maria Fernanda de Albuquerque Santos',''],['Zé',''],['Thiago','']];
+const MORE='Aline,Bruno,Caio,Daniela,Eduardo,Fábio,Gabriela,Heitor,Isabela,João Pedro,Karina,Leandro,Mônica,Natália,Otávio,Priscila,Renato,Sabrina,Tainá,Vinícius,Wesley,Yasmin'.split(',').map(n=>[n,'']);
+const Q=[['T1 E5 · O que ficou no porão','O Farol de Santa Brígida','Marina'],['T1 E6 · Carta sem remetente','O Farol de Santa Brígida','Marina'],['Making of: como o farol foi construído em estúdio, com o diretor de arte e toda a equipe de cenografia','YouTube','Maria Fernanda de Albuquerque Santos'],['Noite de verão em Paraty','Filme','Rafael'],['Curta: Café das quatro','Vimeo','Zé'],['A última balsa','Filme','Thiago'],['Show acústico na varanda','Link','Beatriz'],['O relojoeiro da rua torta','Filme','Rafael'],['Receita de bolo de milho em 3 minutos','YouTube','Zé'],['Trilhos do sertão','Filme','Marina'],['Gol de bicicleta: os 50 melhores','YouTube','Thiago'],['Sessão coruja: medo de escuro','Filme','Beatriz']];
+let uid=0;const q=n=>Array.from({length:n},(_,i)=>{const x=Q[i%Q.length];return{id:++uid,t:x[0],k:x[1],by:x[2],g:i%6}});
+const ppl=a=>a.map((x,i)=>({id:i,n:x[0],r:x[1]}));
+const base=()=>({role:'host',ph:'play',chrome:1,panel:null,q:q(5),people:ppl(P),vPlay:false,vQueue:false,full:false,pos:1694,muted:false});
+let S=base(),cur='tocando',timers=[],idle;
+
+/* Todos os estados. O 4º campo marca o que não existe no app hoje. */
+const ST=[['Player',[
+ ['tocando','Tocando, com controles',{}],['escondido','Tocando, sem controles',{chrome:0}],['pausado','Pausado',{ph:'pause'}],
+ ['abrindo','Abrindo o vídeo',{ph:'load'}],['demorando','Demorando',{ph:'slow'}],['nao-abriu','Não abriu',{ph:'fail'}],
+ ['esperando','Esperando participantes',{ph:'wait'}],['fim-com-fila','Fim, com próximo',{ph:'end'}],['fim-sem-fila','Fim, fila vazia',{ph:'end',q:[]}],['tela-cheia','Tela cheia',{full:true}]]],
+['Fila',[
+ ['fila-vazia','Vazia',{panel:'q',q:[]}],['fila-um','Um item',()=>({panel:'q',q:q(1)})],['fila-muitos','Muitos itens e nomes longos',()=>({panel:'q',q:q(12)})],
+ ['fila-cheia','Cheia (50)',()=>({panel:'q',q:q(50)})],['fila-ordem','Reordenando',()=>{const x=q(5);return{panel:'q',q:x,drag:x[1].id}}],
+ ['fila-desfazer','Item removido',()=>{const x=q(5),r=x.splice(1,1)[0];return{panel:'q',q:x,undo:{items:[[1,r]],msg:`“${r.t}” saiu da fila.`}}},1],
+ ['fila-limpar','Limpar tudo',{panel:'q',clear:true},1],['fila-mudou','Outra pessoa mexeu',()=>{const x=q(6);return{panel:'q',q:x,fresh:x[5].id,note:`Thiago adicionou “${x[5].t}”.`,vQueue:true}},1],
+ ['fila-falha','Falha ao adicionar',{panel:'q',bad:'Não deu para adicionar “Trilhos do sertão”.'}],['fila-leitura','Só leitura',{panel:'q',role:'guest'}]]],
+['Pessoas e permissões',[
+ ['pessoas-anfitriao','Visto pelo anfitrião',{panel:'p',pm:3}],['pessoas-admin','Visto pelo administrador',{panel:'p',role:'admin'}],['pessoas-participante','Visto pelo participante',{panel:'p',role:'guest'}],
+ ['pessoas-so-voce','Ninguém mais na sala',()=>({panel:'p',people:ppl(P.slice(0,1))})],['pessoas-muitas','Muitas, com busca',()=>({panel:'p',people:ppl([...P,...MORE])}),1],
+ ['pessoas-tirar','Tirar alguém',{panel:'p',kick:2}],['virou-admin','Você virou administrador',{role:'admin',toast:['shield-check','Agora você é administrador desta sessão.','Ver o que mudou']},1]]],
+['Sessão',[
+ ['encerrar','Encerrar para todos',{dlg:'end'}],['saiu','Você saiu',{role:'guest',ph:'left',chrome:0}],
+ ['anfitriao-saiu','O anfitrião saiu',()=>({role:'guest',people:ppl(P.slice(1)).map(p=>({...p,id:p.id+1})),lead:1,toast:['crown','Marina saiu. Rafael conduz a sessão agora.']}),1],['reconectando','Reconectando',{net:true}]]]];
+
+const meId=()=>({host:0,admin:1,guest:2})[S.role],staff=()=>S.role!=='guest';
+const canPlay=()=>staff()||S.vPlay,canQ=()=>staff()||S.vQueue;
+const lead=()=>S.people.find(p=>p.r==='host')||S.people.find(p=>p.id===S.lead);
+const av=p=>`<span class="av" style="background:${C[p.id%8]}">${esc(p.n[0])}</span>`;
+const th=g=>`<span class="th" style="background:linear-gradient(160deg,${G[g]})"></span>`;
+const clock=s=>[s/3600|0,s/60%60|0,s%60|0].map((x,i)=>i?String(x).padStart(2,'0'):x).join(':');
+const b=(a,v,cls,html,x='')=>`<button type="button" class="${cls}" data-a="${a}" data-v="${v??''}" ${x}>${html}</button>`;
+const pb=(a,ic,label,x='',cls='')=>b(a,'','pb '+cls,I(ic),`aria-label="${label}" title="${label}" ${x}`);
+
+/* Troca só o que mudou e devolve o foco ao mesmo botão. */
+const last={};
+function put(id,html){
+ if(last[id]===html)return;last[id]=html;const el=$('#'+id),f=el.contains(document.activeElement)&&document.activeElement.dataset;
+ const sc=el.querySelector('.body')?.scrollTop;el.innerHTML=html;
+ if(sc&&el.querySelector('.body'))el.querySelector('.body').scrollTop=sc;
+ if(f&&f.a)[...el.querySelectorAll('[data-a]')].find(e=>e.dataset.a===f.a&&e.dataset.v===f.v)?.focus({preventScroll:true});
+}
+
+function queue(){
+ const n=S.q.length,ed=canQ(),full=n>=50;
+ const now=S.ph==='end'?'':`<h3 class="hd">Tocando agora</h3><div class="now">${th(0)}<div class="t"><b>${EP}</b><small>${SHOW} · por Marina</small></div></div>`;
+ const list=S.q.map((x,i)=>`<li class="q ${ed?'':'ro'} ${S.drag===x.id?'drag':''} ${S.fresh===x.id?'new':''}" data-id="${x.id}">
+  ${ed?b('grip',x.id,'grip',I('grip-vertical'),`aria-label="Mover ${esc(x.t)}, posição ${i+1} de ${n}. Use as setas para cima e para baixo"`):''}${th(x.g)}
+  <div class="t"><b title="${esc(x.t)}">${esc(x.t)}</b><small>${x.k} · por ${esc(x.by)}</small></div>
+  <span class="ac">${staff()?b('now',x.id,'ib',I('play'),`aria-label="Tocar agora: ${esc(x.t)}" title="Tocar agora"`):''}${ed?b('rm',x.id,'ib',I('x'),`aria-label="Tirar da fila: ${esc(x.t)}" title="Tirar da fila"`):''}</span></li>`).join('');
+ const body=n?`<h3 class="hd"><span>A seguir · ${n}${full?' de 50':''}</span>${ed&&n>1?b('clear','','btn g s','Limpar fila'):''}</h3><ol>${list}</ol>`
+  :`<div class="empty">${I('list-video')}<b>Nada na fila</b>${ed?'Escolha o que a sala vai ver depois deste vídeo.':'Quando alguém escolher o próximo vídeo, ele aparece aqui.'}</div>`;
+ let foot;
+ if(S.clear)foot=`<div class="ask" role="alertdialog" aria-label="Limpar a fila"><b>Tirar os ${n} vídeos da fila?</b><p>O vídeo que está tocando continua.</p><div class="acts">${b('unclear','','btn g','Cancelar')}${b('doclear','','btn d','Limpar fila')}</div></div>`;
+ else if(!ed)foot='<p>Só quem conduz a sessão mexe na fila.</p>';
+ else foot=(S.undo?`<div class="note" role="status"><span>${esc(S.undo.msg)}</span>${b('undo','','btn s','Desfazer')}</div>`:'')+(full?'<p style="margin-bottom:12px">A fila está cheia. Tire um vídeo para adicionar outro.</p>':'')+b('add','',`btn ${n&&!full?'':'p'} wide`,I('plus')+'Selecionar conteúdo',full?'disabled':'');
+ const nt=S.bad?`<div class="note bad" role="alert">${I('triangle-exclamation-point')}<span>${S.bad}</span>${b('retryadd','','btn s','Tentar de novo')}${b('nobad','','ib',I('x'),'aria-label="Dispensar"')}</div>`
+  :S.note?`<div class="note" role="status"><span>${esc(S.note)}</span>${b('nonote','','ib',I('x'),'aria-label="Dispensar"')}</div>`:'';
+ return`<div class="body">${nt}${now}${body}</div><div class="foot">${foot}</div>`;
+}
+function people(){
+ const me=meId(),L=lead(),many=S.people.length>8,f=(S.find||'').toLowerCase();
+ const ord=[...S.people].sort((x,y)=>(y===L)-(x===L)||(y.r==='admin')-(x.r==='admin')||(y.id===me)-(x.id===me));
+ const shown=ord.filter(p=>p.n.toLowerCase().includes(f));
+ const row=(p,i)=>{
+  if(S.kick===p.id)return`<li class="kick" role="alertdialog" aria-label="Tirar ${esc(p.n)}"><div class="ask"><b>Tirar ${esc(p.n)} da sessão?</b><p>A pessoa continua na sala e pode entrar de novo.</p><label><input type="checkbox" id="ban"> Não deixar voltar a esta sessão</label><div class="acts">${b('nokick','','btn g','Cancelar')}${b('dokick',p.id,'btn d','Tirar da sessão')}</div></div></li>`;
+  const act=staff()&&p.id!==me&&p.r!=='host';
+  const role=p===L?`<span class="role">${I('crown')}${p.r==='host'?'Anfitrião':'Conduzindo'}</span>`:p.r==='admin'?`<span class="role">${I('shield-check')}Administrador</span>`:'';
+  const menu=S.pm===p.id?`<div class="menu" role="menu">${S.role==='host'?b('adm',p.id,'',I('shield-check')+(p.r==='admin'?'Deixar de ser administrador':'Tornar administrador'),'role="menuitem"'):''}${b('kick',p.id,'bad',I('user-x')+'Tirar da sessão','role="menuitem"')}</div>`:'';
+  return`<li class="pp ${i>4&&i>shown.length-4?'up':''}">${av(p)}<div class="nm"><b title="${esc(p.n)}">${esc(p.n)}${p.id===me?' (você)':''}</b></div>${role}${act?b('pm',p.id,'ib',I('ellipsis'),`aria-label="Opções de ${esc(p.n)}" aria-haspopup="menu" aria-expanded="${S.pm===p.id}"`):''}${menu}</li>`};
+ const sw=(k,t,h)=>`<button type="button" class="sw" role="switch" aria-checked="${S[k]}" data-a="sw" data-v="${k}"><span>${t}<small>${h}</small></span><i></i></button>`;
+ const perms=staff()?`<h3 class="hd">Participantes podem</h3>${sw('vPlay','Tocar, pausar e avançar','Vale para a sala inteira')}${sw('vQueue','Mexer na fila','Adicionar, tirar e mudar a ordem')}`
+  :`<h3 class="hd">O que você pode fazer</h3><ul class="can"><li>${I('check')}Ajustar seu volume, áudio e legenda</li>${[['vPlay','Tocar, pausar e avançar'],['vQueue','Mexer na fila']].map(([k,t])=>S[k]?`<li>${I('check')}${t}</li>`:`<li class="no">${I('lock')}${t}: só quem conduz</li>`).join('')}</ul>`;
+ const alone=S.people.length<2;
+ return`<div class="body">${perms}<h3 class="hd">Na sessão · ${S.people.length}</h3>${many?`<label class="find">${I('search')}<input id="find" type="search" placeholder="Buscar pessoa" aria-label="Buscar pessoa" value="${esc(S.find||'')}"></label>`:''}<ul id="plist">${shown.map(row).join('')||`<li class="empty">Ninguém com esse nome.</li>`}</ul>${alone?`<div class="empty">${I('user-plus')}<b>Só você por aqui</b>Mande o código da sala para chamar alguém.<br>${b('copy','','btn',I('copy')+'Copiar código da sala')}</div>`:''}</div>${S.role==='host'?'<div class="foot"><p>Administradores fazem tudo que o anfitrião faz, menos encerrar a sessão.</p></div>':''}`;
+}
+function mid(){
+ const logo=`<h1 class="logo">${SHOW}</h1>`,src=staff();
+ const other=c=>src?b('src','','btn '+c,'Escolher outra fonte'):'';
+ switch(S.ph){
+ case'pause':return`<div class="mid">${logo}</div>`;
+ case'load':return`<div class="mid">${logo}</div><div class="load">${I('loader-circle','spin')}</div>`;
+ case'slow':return`<div class="mid">${logo}<h2>Está demorando mais que o normal</h2><p>Continuamos tentando. O vídeo começa sozinho assim que responder.</p><div class="acts">${other('')}</div></div><div class="load">${I('loader-circle','spin')}</div>`;
+ case'fail':return`<div class="mid">${logo}<h2>Este vídeo não respondeu</h2><p>Ninguém está enviando este arquivo agora. ${src?'Escolha outra fonte ou tente mais tarde.':'Quem conduz a sessão pode escolher outra fonte.'}</p><div class="acts">${other('p')}${b('retry','','btn '+(src?'':'p'),'Tentar de novo')}</div></div>`;
+ case'wait':{const w=S.people.filter(p=>p.id!==meId()&&p.r!=='host').slice(-2);return`<div class="mid">${logo}<h2>${I('loader-circle','spin')}Esperando ${w.length} pessoas carregarem</h2><p>O vídeo começa para todo mundo ao mesmo tempo.</p><div class="wait">${w.map(p=>`<span>${av(p)}${esc(p.n)}</span>`).join('')}</div></div>`}
+ case'end':{const x=S.q[0];return`<div class="mid"><h1 class="logo" style="font-size:clamp(24px,4cqw,40px)">Fim do episódio</h1>${x?`<div class="upn">${th(x.g)}<div class="t"><small>A seguir</small><b>${esc(x.t)}</b></div></div>`:`<p style="margin-top:12px">${canQ()?'A fila está vazia. Escolha o que a sala vai ver agora.':'A fila está vazia.'}</p>`}
+  <div class="acts">${src?(x?b('next','','btn p',I('play')+'Tocar o próximo'):b('add','','btn p',I('plus')+'Selecionar conteúdo'))+b('replay','','btn',I('rotate-ccw')+'Ver de novo'):'<p style="margin:0">Esperando quem conduz a sessão escolher.</p>'}</div></div>`}
+ case'left':return`<div class="mid"><h2 style="margin:0">Você saiu da sessão</h2><p>Ela continua para as outras ${S.people.length-1} pessoas. No app, aqui aparece a lista de sessões.</p><div class="acts">${b('back','','btn p','Voltar para a sessão')}</div></div>`;
+ }return'';
+}
+function draw(){
+ const st=$('.stage'),play=S.ph==='play',solid=S.panel||S.menu||S.dlg||!play;
+ const chrome=S.ph!=='left'&&(solid||S.chrome);
+ st.className=`stage ${chrome?'chrome':'idle'} ${S.panel&&S.ph!=='left'?'panelon':''} ${play?'':'dim'} ${play&&!S.net?'':'still'}`;
+ $('.app').classList.toggle('full',S.full);
+ $('#cap').hidden=!(play||S.ph==='pause');
+ const me=S.people.find(p=>p.id===meId())||S.people[0];$('#meav').textContent=me.n[0];$('#meav').style.background=C[me.id%8];
+ put('mid',mid());
+ const L=lead();
+ put('top',`${b('leave','','leave',I('arrow-left')+'Sair','aria-label="Sair da sessão"')}<div class="ttl"><strong>${SHOW}</strong><small>${EP}${L?` · ${L.id===me.id?'você conduz':esc(L.n)+' conduz'}`:''}</small></div>
+ ${b('panel','p','pb '+(S.panel==='p'?'on':''),`<span class="stack">${S.people.slice(0,3).map(av).join('')}</span>${I('users')}<span>${S.people.length}</span>`,`aria-expanded="${S.panel==='p'}" aria-label="Pessoas e permissões, ${S.people.length} na sessão" title="Pessoas e permissões"`)}
+ ${S.role==='host'?b('menu','','pb '+(S.menu?'on':''),I('ellipsis'),`aria-label="Mais opções" title="Mais opções" aria-haspopup="menu" aria-expanded="${!!S.menu}"`):''}
+ ${S.menu?`<div class="menu" role="menu">${b('perm','','',I('shield-check')+'Permissões da sessão','role="menuitem"')}<hr>${b('end','','bad',I('circle-stop')+'Encerrar para todos','role="menuitem"')}</div>`:''}`);
+ const ready=play||S.ph==='pause',cp=canPlay(),p=S.pos/3246*100,lock=cp?'':'Só quem conduz a sessão pode pausar';
+ $('#ctl').hidden=!(ready||S.ph==='wait'||S.ph==='end'||S.panel);
+ put('ctl',`<input class="seek" type="range" min="0" max="3246" value="${S.pos}" style="--p:${p}%" aria-label="Posição do vídeo" ${ready&&cp?'':'disabled'}>
+ <div class="row">${pb('play',play?'pause':'play',lock||(play?'Pausar para todos':'Tocar para todos'),ready&&cp?'':'disabled','big')}${S.q.length&&staff()?pb('next','skip-forward','Próximo da fila'):''}
+ ${pb('mute',S.muted?'volume-x':'volume-2',S.muted?'Ligar o som':'Silenciar')}<input class="vol" type="range" aria-label="Seu volume" value="${S.muted?0:70}"><time>${clock(S.pos)}<i style="font-style:normal"> / ${clock(3246)}</i></time><span class="sp"></span>
+ ${b('soon','Velocidade','pb opt','1x','aria-label="Velocidade" title="Velocidade"')}${pb('soon','headphones','Áudio')}${pb('soon','captions','Legendas')}${pb('soon','layers','Episódios','','opt')}${staff()?pb('soon','cloud','Fontes','','opt'):''}${pb('soon','scaling','Enquadramento','','opt')}
+ <span class="sep"></span>${b('panel','q','pb '+(S.panel==='q'?'on':''),I('list-video')+'Fila'+(S.q.length?`<span class="n">${S.q.length}</span>`:''),`aria-expanded="${S.panel==='q'}" title="Fila da sala"`)}${pb('full',S.full?'minimize':'maximize',S.full?'Sair da tela cheia':'Tela cheia')}</div>`);
+ if(S.panel)put('panel',`<div class="tabs" role="tablist">${[['q','Fila',S.q.length],['p','Pessoas',S.people.length]].map(([k,t,n])=>b('tab',k,'',`${t}<span class="n">${n}</span>`,`role="tab" aria-selected="${S.panel===k}"`)).join('')}<span style="flex:1"></span>${b('close','','ib',I('x'),'aria-label="Fechar painel"')}</div>${S.panel==='q'?queue():people()}`);
+ put('toast',S.net?`<div class="toast x">${I('loader-circle','spin')}<span>Reconectando à sala. O vídeo continua para você.</span></div>`:S.toast?`<div class="toast ${S.toast[2]?'':'x'}">${I(S.toast[0])}<span>${esc(S.toast[1])}</span>${S.toast[2]?b('panel','p','btn s',S.toast[2]):''}</div>`:'');
+ put('over',S.dlg?`<div class="veil"><div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dt"><h2 id="dt">Encerrar a sessão para todos?</h2><p>O vídeo para e as ${S.people.length} pessoas saem da sessão. Para sair só você, use “Sair”.</p><div class="acts">${b('nodlg','','btn g','Cancelar')}${b('doend','','btn d','Encerrar para todos')}</div></div></div>`:'');
+ lab();
+}
+function lab(){
+ const h=`<h1>Sala da watch party</h1><p>Clique num estado ou use a sala direto. Filme e pessoas são inventados. <em>novo</em> ainda não existe no app.</p>
+ <div class="seg" role="group" aria-label="Ver como">${[['host','Anfitrião'],['admin','Admin'],['guest','Participante']].map(([k,t])=>b('role',k,'',t,`aria-pressed="${S.role===k}"`)).join('')}</div>`
+ +ST.map(([g,l])=>`<h2>${g}</h2><ul>${l.map(x=>`<li>${b('st',x[0],'',`<span>${x[1]}</span>${x[3]?'<em>novo</em>':''}`,`aria-current="${cur===x[0]}"`)}</li>`).join('')}</ul>`).join('')+b('lab','','hide','Esconder esta lista');
+ const el=$('.lab');if(last.lab!==h){const s=el.scrollTop,f=el.contains(document.activeElement)&&document.activeElement.dataset;last.lab=h;el.innerHTML=h;el.scrollTop=s;if(f)[...el.querySelectorAll('[data-a]')].find(e=>e.dataset.a===f.a&&e.dataset.v===f.v)?.focus({preventScroll:true})}
+}
+const later=(fn,ms)=>timers.push(setTimeout(()=>{fn();draw()},ms));
+function go(id){
+ const x=ST.flatMap(g=>g[1]).find(s=>s[0]===id)||ST[0][1][0];timers.forEach(clearTimeout);timers=[];clearTimeout(idle);
+ cur=x[0];S={...base(),...(typeof x[2]==='function'?x[2]():x[2])};draw();$('#panel .body')?.scrollTo(0,0);
+ if(S.dlg)$('[data-a=nodlg]').focus();
+}
+function toast(ic,t){S.toast=[ic,t];const k=S.toast;later(()=>{if(S.toast===k)S.toast=null},3500)}
+function undoable(items,msg){S.undo={items,msg};const k=S.undo;later(()=>{if(S.undo===k)S.undo=null},8000)}
+function shift(id,d){const i=S.q.findIndex(x=>x.id===id),j=i+d;if(j<0||j>=S.q.length)return;S.q.splice(j,0,S.q.splice(i,1)[0])}
+function start(x){S.ph='load';S.pos=0;later(()=>{S.ph='play';S.chrome=1},1800)}
+const per=id=>S.people.find(p=>p.id===id);
+const A={
+ st:v=>{if(location.hash.slice(1)===v)go(v);else location.hash=v},
+ role:v=>{Object.assign(S,{role:v,menu:0,pm:null,kick:null,clear:0,dlg:null,toast:null,drag:null,undo:null});if(S.ph==='left')S.ph='play'},
+ lab:()=>{const n=document.body.classList.toggle('nolab');$('.lab').hidden=n;$('.unlab').hidden=!n;$('.unlab').blur()},
+ panel:v=>{S.panel=S.panel===v?null:v;S.toast=S.menu=null},tab:v=>S.panel=v,close:()=>S.panel=null,
+ menu:()=>S.menu=!S.menu,perm:()=>{S.menu=0;S.panel='p'},end:()=>{S.menu=0;S.dlg='end'},nodlg:()=>S.dlg=null,
+ doend:()=>{S.dlg=S.panel=null;toast('circle-stop','No app, a sessão termina e todos voltam para a sala.')},
+ leave:()=>{S.panel=S.menu=null;S.ph='left'},back:()=>S.ph='play',
+ play:()=>S.ph=S.ph==='play'?'pause':'play',mute:()=>S.muted=!S.muted,full:()=>S.full=!S.full,
+ next:()=>{S.q.shift();start()},replay:()=>{S.pos=0;S.ph='play'},retry:()=>{S.ph='load';later(()=>S.ph='slow',2500)},
+ src:()=>toast('cloud','Abre a lista de fontes que já existe no app.'),soon:()=>toast('check','Abre o menu que já existe no app.'),
+ add:()=>{const x=q(12)[(S.q.length*5+3)%12];x.by=per(meId())?.n||'você';S.q.push(x);S.fresh=x.id;S.panel='q';S.note='Exemplo adicionado. No app, abre a escolha de conteúdo.';later(()=>{S.fresh=S.note=null},4000);setTimeout(()=>$('#panel .q.new')?.scrollIntoView({block:'nearest'}))},
+ retryadd:()=>{S.bad=null;A.add()},nobad:()=>S.bad=null,nonote:()=>S.note=null,
+ rm:v=>{const i=S.q.findIndex(x=>x.id===+v),x=S.q.splice(i,1)[0];undoable([[i,x]],`“${x.t}” saiu da fila.`)},
+ clear:()=>{S.clear=1;S.undo=null},unclear:()=>S.clear=0,doclear:()=>{const o=S.q.map((x,i)=>[i,x]);S.q=[];S.clear=0;undoable(o,'A fila foi limpa.')},
+ undo:()=>{S.undo.items.forEach(([i,x])=>S.q.splice(i,0,x));S.undo=null},
+ now:v=>{const i=S.q.findIndex(x=>x.id===+v);S.q.splice(i,1);start()},grip:()=>{},
+ sw:v=>S[v]=!S[v],pm:v=>S.pm=S.pm===+v?null:+v,adm:v=>{const p=per(+v);p.r=p.r==='admin'?'':'admin';S.pm=null},
+ kick:v=>{S.kick=+v;S.pm=null},nokick:()=>S.kick=null,dokick:v=>{const p=per(+v);S.people=S.people.filter(x=>x!==p);S.kick=null;toast('user-x',`${p.n} saiu da sessão.`)},
+ copy:()=>toast('copy','No app, copia o código da sala.')};
+document.addEventListener('click',e=>{
+ const t=e.target.closest('[data-a]');
+ if(t){const{a,v}=t.dataset;const had=S.menu,pm=S.pm;if(a!=='menu'&&had&&!t.closest('.menu'))S.menu=0;if(pm!=null&&a!=='pm'&&!t.closest('.menu'))S.pm=null;if(a!=='grip')A[a](v);
+  if(a!=='st')draw();if(a==='end')$('[data-a=nodlg]').focus();if(a==='kick')$('[data-a=nokick]').focus();if(a==='clear')$('[data-a=unclear]').focus();if(a==='nodlg')$('[data-a=menu]')?.focus();return}
+ if(e.target.closest('input,label,.menu,.dlg'))return;
+ if(S.menu||S.pm!=null){S.menu=0;S.pm=null;draw()}
+ else if(e.target.classList.contains('veil')){S.dlg=null;draw()}
+ else if(S.panel&&e.target.closest('.stage')&&!e.target.closest('.panel,.top,.ctl')){S.panel=null;draw()}
+});
+document.addEventListener('input',e=>{
+ if(e.target.id==='find'){S.find=e.target.value;const at=e.target.selectionStart;draw();const f=$('#find');f.focus();f.setSelectionRange(at,at)}
+ if(e.target.className==='seek'){S.pos=+e.target.value;e.target.style.setProperty('--p',S.pos/32.46+'%');$('#ctl time').firstChild.data=clock(S.pos)}
+});
+document.addEventListener('change',e=>{if(e.target.className==='seek')draw()});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){if(S.dlg)S.dlg=null;else if(S.menu)S.menu=0;else if(S.pm!=null)S.pm=null;else if(S.kick!=null)S.kick=null;else if(S.clear)S.clear=0;else if(S.panel)S.panel=null;else if(S.full)S.full=false;draw()}
+ const g=e.target.closest?.('.grip');if(g&&/^Arrow(Up|Down)$/.test(e.key)){e.preventDefault();S.drag=null;shift(+g.dataset.v,e.key==='ArrowUp'?-1:1);draw()}
+ if(e.key==='Tab'&&S.dlg){const l=[...document.querySelectorAll('.dlg button')];const i=l.indexOf(document.activeElement);e.preventDefault();l[(i+1)%l.length].focus()}
+});
+let dragging=false;
+document.addEventListener('pointerdown',e=>{const g=e.target.closest('.grip');if(!g)return;e.preventDefault();dragging=true;S.drag=+g.dataset.v;draw()});
+document.addEventListener('pointermove',e=>{
+ if(dragging){const r=[...document.querySelectorAll('.q')],i=S.q.findIndex(x=>x.id===S.drag);
+  if(i>0&&e.clientY<r[i-1].getBoundingClientRect().top+r[i-1].offsetHeight/2)shift(S.drag,-1);else if(i<r.length-1&&e.clientY>r[i+1].getBoundingClientRect().top+r[i+1].offsetHeight/2)shift(S.drag,1);
+  const bd=$('#panel .body'),R=bd.getBoundingClientRect();if(e.clientY>R.bottom-32)bd.scrollTop+=12;if(e.clientY<R.top+32)bd.scrollTop-=12;draw();return}
+ if(!e.target.closest('.stage'))return;
+ clearTimeout(idle);if(!S.chrome){S.chrome=1;draw()}
+ idle=setTimeout(()=>{if(S.ph==='play'){S.chrome=0;draw()}},3000);
+});
+document.addEventListener('pointerup',()=>{if(dragging){dragging=false;S.drag=null;draw()}});
+setInterval(()=>{if(S.ph==='play'&&!S.net&&S.pos<3246&&!document.activeElement?.matches('.seek')){S.pos++;const s=$('.seek');if(s){s.value=S.pos;s.style.setProperty('--p',S.pos/32.46+'%');$('#ctl time').firstChild.data=clock(S.pos)}}},1000);
+addEventListener('hashchange',()=>go(location.hash.slice(1)));
+go(location.hash.slice(1));
+}</script>
+</body>
+</html>

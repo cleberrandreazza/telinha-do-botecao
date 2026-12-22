@@ -38,15 +38,27 @@ const RULES: FriendlyRule[] = [
     tone: 'error',
   },
   {
+    test: /os error 112|not enough space/i,
+    title: 'Falta espaço no computador',
+    body: 'Libere espaço no disco ou mude a pasta dos vídeos nas Configurações.',
+    tone: 'error',
+  },
+  {
+    test: /tempo esgotado ao inicializar o motor/i,
+    title: 'Sem resposta da rede',
+    body: 'Verifique sua internet e tente de novo.',
+    tone: 'error',
+  },
+  {
     test: /tempo esgotado.*(torrent|BitTorrent)|metadados do torrent/i,
-    title: 'O torrent não respondeu a tempo',
-    body: 'Verifique sua conexão e tente de novo, ou escolha outra fonte.',
+    title: 'Este vídeo não respondeu',
+    body: 'Ninguém está enviando este arquivo agora. Escolha outra fonte ou tente mais tarde.',
     tone: 'error',
   },
   {
     test: /BitTorrent|torrent|infoHash/i,
     title: 'Não foi possível abrir esta fonte',
-    body: 'O arquivo não abriu pelo torrent. Tente de novo ou escolha outra fonte.',
+    body: 'Tente de novo ou escolha outra fonte.',
     tone: 'error',
   },
   {

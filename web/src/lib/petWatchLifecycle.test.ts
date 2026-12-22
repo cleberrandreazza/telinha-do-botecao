@@ -5,6 +5,7 @@ import {
   matchesPetWatchRequest,
   petExitIsCurrent,
   petWatchAppendsToStage,
+  rewatchAction,
   shouldClosePendingPetWatch,
   startsPetExit,
   watchedStageTransition,
@@ -67,4 +68,15 @@ test('com live no palco, o novo watch do PET entra na grade sem tirar a atual', 
   assert.equal(petWatchAppendsToStage(true, false), true);
   assert.equal(petWatchAppendsToStage(true, true), false);
   assert.equal(petWatchAppendsToStage(false, false), false);
+});
+
+test('assistir de novo uma live com vídeo chegando não refaz a conexão', () => {
+  assert.equal(rewatchAction([{ readyState: 'live', muted: false }]), 'keep');
+  assert.equal(rewatchAction([{ readyState: 'ended', muted: true }, { readyState: 'live', muted: false }]), 'keep');
+});
+
+test('assistir de novo recupera a live parada ou sem vídeo', () => {
+  assert.equal(rewatchAction([{ readyState: 'live', muted: true }]), 'reconnect');
+  assert.equal(rewatchAction([{ readyState: 'ended', muted: false }]), 'request');
+  assert.equal(rewatchAction([]), 'request');
 });

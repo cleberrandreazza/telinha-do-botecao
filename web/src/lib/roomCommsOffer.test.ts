@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isCurrentOfferEpoch, isCurrentOfferOperation, nextOfferEpoch, shouldIgnoreOverlappingOffer } from './roomCommsOffer.ts';
+import { isCurrentOfferEpoch, isCurrentOfferOperation, nextOfferEpoch, senderForKind, shouldIgnoreOverlappingOffer } from './roomCommsOffer.ts';
 
 test('offer: a epoch mais nova invalida o trabalho assíncrono da anterior', () => {
   const first = nextOfferEpoch(undefined);
@@ -81,4 +81,17 @@ test('quem responde sempre aceita a offer, como no navegador e no desktop', () =
     connecting: true,
     connectionState: 'connected',
   }), false);
+});
+
+test('sender: antes da offer aplicada nao ha transceiver, entao nada e criado', () => {
+  assert.equal(senderForKind([], 'video'), null);
+  assert.equal(senderForKind([], 'audio'), null);
+});
+
+test('sender: usa o transceiver negociado da midia pedida', () => {
+  const audio = { receiver: { track: { kind: 'audio' } }, sender: { track: null } };
+  const video = { receiver: { track: { kind: 'video' } }, sender: { track: null } };
+  assert.equal(senderForKind([audio, video], 'video'), video.sender);
+  assert.equal(senderForKind([audio, video], 'audio'), audio.sender);
+  assert.equal(senderForKind([audio], 'video'), null);
 });

@@ -22,6 +22,8 @@ interface LivePipFrameProps {
   pipWindow: Window | null;
   count: number;
   position: PipPoint | null;
+  /** Largura do chat aberto no mesmo canto; 0 fechado. */
+  chatWidth: number;
   onPosition: (point: PipPoint) => void;
   label: string;
   gain: number;
@@ -120,6 +122,7 @@ export default function LivePipFrame({
   pipWindow,
   count,
   position,
+  chatWidth,
   onPosition,
   label,
   gain,
@@ -162,12 +165,12 @@ export default function LivePipFrame({
       }
       const size = livePipSize(Math.max(1, count), window.innerWidth);
       const view = viewportSize();
-      let point = clampPipPosition(position ?? defaultPipPosition(size, view), size, view);
+      let point = clampPipPosition(position ?? defaultPipPosition(size, view, chatWidth), size, view);
       placeFloating(host, point, size.width, opening);
       if (!opening && position == null) {
         const measured = host.offsetHeight;
         if (measured > 0) {
-          point = defaultPipPosition({ width: size.width, height: measured }, view);
+          point = defaultPipPosition({ width: size.width, height: measured }, view, chatWidth);
           host.style.top = `${point.y}px`;
           host.style.left = `${point.x}px`;
         }
@@ -177,7 +180,7 @@ export default function LivePipFrame({
 
     if (anchor) placeStage(host, anchor);
     if (pipOpen) pipOpen.close();
-  }, [host, mini, opening, pipWindow, count, position, resizeTick, fullscreen]);
+  }, [host, mini, opening, pipWindow, count, position, chatWidth, resizeTick, fullscreen]);
 
   useEffect(() => {
     if (!floating) return;

@@ -163,8 +163,8 @@ test('aceita addon exclusivo de legendas e anexa VTT às fontes de outros proved
 
   assert.equal(result.sources.length, 1);
   assert.deepEqual(result.sources[0]?.source.subtitles, [
-    { url: 'https://subs.test/movie.pt-BR.vtt', lang: 'pt-BR', label: 'Português (Brasil)' },
-    { url: 'https://subs.test/movie.srt', lang: 'pt', label: 'Português (Portugal)' },
+    { url: 'https://subs.test/movie.pt-BR.vtt', lang: 'pt-BR', label: 'Português (Brasil)', origin: 'OpenSubtitles' },
+    { url: 'https://subs.test/movie.srt', lang: 'pt', label: 'Português (Portugal)', origin: 'OpenSubtitles' },
   ]);
   assert.deepEqual(result.sources[0]?.providers, ['Streamer', 'OpenSubtitles']);
   assert.equal(result.errors.length, 0);
@@ -228,7 +228,7 @@ test('consulta legendas de série usando o defaultVideoId do episódio', async (
 
   assert.equal(result.sources.length, 1);
   assert.deepEqual(result.sources[0]?.source.subtitles, [
-    { url: 'https://subs.test/the-wire.pt.srt', lang: 'pt', label: 'Português (Portugal)' },
+    { url: 'https://subs.test/the-wire.pt.srt', lang: 'pt', label: 'Português (Portugal)', origin: 'OpenSubtitles' },
   ]);
   assert.ok(requested.some((url) => url.includes('/subtitles/series/tt1234567%3A1%3A2/') && url.includes('videoHash=0123456789abcdef') && url.includes('videoSize=921910000') && url.includes('filename=The.Wire.S01E02.1080p.mkv')));
 });
@@ -273,6 +273,9 @@ test('legendas pelo hash do arquivo: consulta com videoHash e videoSize e traz p
   assert.equal(asked.length, 1);
   assert.deepEqual(found.map((item) => item.lang), ['pob', 'eng']);
   assert.equal(found[0]?.label, 'Português (Brasil)');
+  // O menu mostra de qual addon veio e que combina com o arquivo.
+  assert.equal(found[0]?.origin, 'OpenSubtitles');
+  assert.equal(found[0]?.matched, true);
 });
 
 test('legendas pelo hash ignoram addon que falha e id que o addon nao aceita', async () => {

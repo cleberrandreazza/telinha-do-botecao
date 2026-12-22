@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
-import { currentMonitor, getCurrentWindow, PhysicalPosition } from '@tauri-apps/api/window';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
-import { AnimatePresence, motion, type Variants } from 'motion/react';
-import { Activity, AppWindow, Check, Clapperboard, Link2, LogIn, LogOut, Loader2, MonitorUp, PictureInPicture2, Plus, MessageSquare, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
+import { AnimatePresence, animate, motion, useIsPresent, useMotionValue, type Variants } from 'motion/react';
+import { Activity, AppWindow, Check, Clapperboard, Link2, LogIn, LogOut, Loader2, MonitorUp, PictureInPicture2, Plus, MessageSquare, RefreshCw, Settings, Settings2, SquareStop, Users, X } from 'lucide-react';
 import { readDiscordSessionToken } from '../lib/discordAccount';
+import { DISCORD_SYNC_MESSAGES, type DiscordSyncResult } from '../lib/discordFollow';
 import { loadPetSettings, type PetMood, type PetSettings } from '../lib/petSettings';
-import { initialPetTransientMood, isStalePetGeneration, PET_SAD_DURATION_MS, reducePetTransientMood, resolvePetMood, type PetTransientMoodEvent } from '../lib/petMood';
+import { initialPetTransientMood, isPetAway, isStalePetGeneration, PET_SAD_DURATION_MS, reducePetTransientMood, resolvePetMood, type PetTransientMoodEvent } from '../lib/petMood';
 import { applyStoredTheme, applyTheme, saveThemePreference, THEME_KEY, type ThemeId } from '../lib/theme';
 import { loadSettings } from './SettingsModal';
 import { HoverHint } from './HoverHint';
@@ -96,51 +97,79 @@ const MAX_VISIBLE_PARTICIPANTS = 3;
 
 const CONFIRM_DURATION = 2000;
 
+// Centro de cada ícone da dock em relação à borda esquerda do painel.
+const POPOVER_ORIGIN_X: Record<Exclude<ActivePopover, null>, number> = { live: 18, room: 85, participants: 115 };
+
 const popoverItemMotion = (index: number) => ({
-  initial: { opacity: 0, y: 20 },
+  initial: { opacity: 0.4, y: 4 },
   animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, transition: { duration: 0.15, ease: 'easeOut' } },
-  transition: { delay: 0.12 + index * 0.04, type: 'spring', stiffness: 200, damping: 20 },
+  transition: { delay: index * 0.02, duration: 0.16, ease: [0.2, 0.8, 0.2, 1] },
 }) as const;
 
-// Slides up behind the dock while keeping the full popover shadow visible.
-function DockPopover({
-  id,
-  label,
-  width,
-  children,
-}: {
-  id: string;
-  label: string;
-  width: number;
-  children: ReactNode;
-}) {
+type PopoverPanelContext = { isOpening: () => boolean; reportHeight: (height: number) => void };
+const PopoverPanelContext = createContext<PopoverPanelContext>({ isOpening: () => true, reportHeight: () => {} });
+
+// Painel único: abre já acima da dock e, ao trocar de menu, só ajusta a altura.
+function DockPopoverPanel({ originX, below, children }: { originX: number; below: boolean; children: ReactNode }) {
+  const height = useMotionValue(0);
+  const targetHeight = useRef<number | null>(null);
+  const [panel] = useState<PopoverPanelContext>(() => ({
+    isOpening: () => targetHeight.current === null,
+    reportHeight: (next) => {
+      if (targetHeight.current === next) return;
+      if (targetHeight.current === null) height.set(next);
+      else animate(height, next, { type: 'spring', stiffness: 480, damping: 42 });
+      targetHeight.current = next;
+    },
+  }));
   return (
     <motion.div
-      id={id}
-      role="dialog"
-      aria-label={label}
-      initial={{ y: '105%', scale: 0.94, opacity: 0, pointerEvents: 'none' }}
+      initial={{ y: below ? -6 : 6, scale: 0.97, opacity: 0, pointerEvents: 'none' }}
       animate={{
         y: 0,
         scale: 1,
         opacity: 1,
         pointerEvents: 'auto',
-        transition: { type: 'spring', stiffness: 360, damping: 28, opacity: { duration: 0.14 } },
+        transition: { type: 'spring', stiffness: 520, damping: 38, opacity: { duration: 0.12, ease: 'easeOut' } },
       }}
-      exit={{
-        y: '105%',
-        scale: 0.94,
-        opacity: 0,
-        pointerEvents: 'none',
-        transition: { duration: 0.12, ease: 'easeIn' },
-      }}
-      style={{ width, borderRadius: 20, transformOrigin: 'bottom center' }}
-      className="pointer-events-auto col-start-1 row-start-1 self-end justify-self-center overflow-hidden border border-line bg-surface-container text-on-surface shadow-[0_8px_20px_rgba(0,0,0,.5)]"
+      exit={{ y: below ? -4 : 4, opacity: 0, pointerEvents: 'none', transition: { duration: 0.12, ease: 'easeOut' } }}
+      style={{ width: POPOVER_WIDTH, height, borderRadius: 20, transformOrigin: `${originX}px ${below ? '0%' : '100%'}` }}
+      className="pointer-events-auto relative col-start-1 row-start-1 self-end justify-self-center overflow-hidden border border-line bg-surface-container text-on-surface shadow-[0_8px_20px_rgba(0,0,0,.5)]"
     >
-      <div className="flex flex-col p-2">
-        {children}
-      </div>
+      <PopoverPanelContext.Provider value={panel}>
+        <AnimatePresence>{children}</AnimatePresence>
+      </PopoverPanelContext.Provider>
+    </motion.div>
+  );
+}
+
+// Conteúdo de um menu. Fica preso à base do painel, para as linhas não andarem quando a altura muda.
+function DockPopover({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  const { isOpening, reportHeight } = useContext(PopoverPanelContext);
+  const [opening] = useState(isOpening);
+  const isPresent = useIsPresent();
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || !isPresent) return;
+    const measure = () => reportHeight(element.offsetHeight + 2); // + bordas do painel
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [isPresent, reportHeight]);
+  return (
+    <motion.div
+      ref={ref}
+      id={id}
+      role="dialog"
+      aria-label={label}
+      initial={{ opacity: opening ? 1 : 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.12 } }}
+      exit={{ opacity: 0, transition: { duration: 0.08, ease: 'easeOut' } }}
+      className={`absolute inset-x-0 bottom-0 flex flex-col p-2 ${isPresent ? '' : 'pointer-events-none'}`}
+    >
+      {children}
     </motion.div>
   );
 }
@@ -186,7 +215,7 @@ function PetSprite({
   const [failedAsset, setFailedAsset] = useState<string | null>(null);
   const source = skin === 'retro' ? petMoodSprites[mood] ?? idlePetSprite : null;
   const spriteMotion = alert
-    ? { y: [0, -10, 0, -6, 0], rotate: [0, -5, 5, -3, 0] }
+    ? { y: [0, -10, 0, -6, 0] }
     : { y: hovered ? [0, -3, 0] : 0 };
   const spriteTransition = alert
     ? { duration: 0.65, repeat: Infinity, repeatDelay: 0.4 }
@@ -251,12 +280,30 @@ export default function PetOverlay() {
     };
   }, [transientMood.sad, transientMood.sadToken]);
   const [reconnecting, setReconnecting] = useState(false);
+  /** A reconexão é de uma sala (e não só do servidor, na tela inicial). */
+  const [reconnectingRoom, setReconnectingRoom] = useState(false);
   const previousReconnectingRef = useRef(false);
   const [away, setAway] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      const idleMs = await invoke<number | null>('system_idle_ms').catch(() => null);
+      if (cancelled) return;
+      const next = isPetAway(idleMs);
+      setAway(next);
+      // Ausente, olha mais vezes para acordar logo que a pessoa volta.
+      timer = globalThis.setTimeout(() => void check(), next ? 1000 : 5000);
+    };
+    void check();
+    return () => {
+      cancelled = true;
+      globalThis.clearTimeout(timer);
+    };
+  }, []);
   const [busyAction, setBusyAction] = useState<PetAction | null>(null);
   const [spriteFailed, setSpriteFailed] = useState(false);
   const [discordAuthenticated, setDiscordAuthenticated] = useState(() => Boolean(readDiscordSessionToken()));
-  const [discordCallActive, setDiscordCallActive] = useState(false);
   const [roomActive, setRoomActive] = useState(false);
   const [discordRoom, setDiscordRoom] = useState(false);
   const [participants, setParticipants] = useState<PetPerson[]>([]);
@@ -265,6 +312,16 @@ export default function PetOverlay() {
   const [chatUnread, setChatUnread] = useState(0);
   const [inWatchParty, setInWatchParty] = useState(false);
   const [confirmedAction, setConfirmedAction] = useState<PetAction | null>(null);
+  const [discordSync, setDiscordSync] = useState<'idle' | 'busy' | DiscordSyncResult>('idle');
+  const discordSyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settleDiscordSync = useCallback((result: DiscordSyncResult) => {
+    if (discordSyncTimer.current) globalThis.clearTimeout(discordSyncTimer.current);
+    setDiscordSync(result);
+    discordSyncTimer.current = globalThis.setTimeout(() => setDiscordSync('idle'), result === 'ok' ? CONFIRM_DURATION : 4000);
+  }, []);
+  useEffect(() => () => {
+    if (discordSyncTimer.current) globalThis.clearTimeout(discordSyncTimer.current);
+  }, []);
   const [surprised, setSurprised] = useState(false);
   const surpriseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerSurprise = useCallback(() => {
@@ -286,6 +343,9 @@ export default function PetOverlay() {
     if (confirmTimer.current) globalThis.clearTimeout(confirmTimer.current);
   }, []);
   const [petSettings, setPetSettings] = useState<PetSettings>(() => loadPetSettings());
+  // Perto do topo da tela os menus abrem para baixo da dock (quem mede é o app).
+  const [popoverBelow, setPopoverBelow] = useState(false);
+  const justDragged = useRef(false);
   const spriteSize = Math.round(72 * Math.min(1.5, Math.max(0.7, petSettings.scale ?? 1)));
   const petVisibleRef = useRef(petSettings.visible);
   petVisibleRef.current = petSettings.visible;
@@ -493,7 +553,7 @@ export default function PetOverlay() {
         setSoundsEnabled(payload.eventSounds !== false);
         setSoundVolumes(payload.soundVolumes);
       }),
-       listen<{ reconnecting: boolean }>('telinha-pet-connection-state', ({ payload }) => {
+       listen<{ reconnecting: boolean; room?: boolean }>('telinha-pet-connection-state', ({ payload }) => {
         const nextReconnecting = payload.reconnecting === true;
         if (nextReconnecting && !previousReconnectingRef.current && petVisibleRef.current) {
           playSound('pet-sad');
@@ -502,13 +562,12 @@ export default function PetOverlay() {
         }
         previousReconnectingRef.current = nextReconnecting;
         setReconnecting(nextReconnecting);
+        setReconnectingRoom(nextReconnecting && payload.room === true);
       }),
       listen<{ connected: boolean }>('telinha-discord-auth', (event) =>
         setDiscordAuthenticated(event.payload.connected)
       ),
-      listen<{ active: boolean }>('telinha-discord-call-state', (event) =>
-        setDiscordCallActive(event.payload.active)
-      ),
+      listen<{ result: DiscordSyncResult }>('telinha-pet-discord-sync', ({ payload }) => settleDiscordSync(payload.result)),
       listen<{ active: boolean; discordRoom?: boolean; participants?: PetPerson[]; generation?: number }>(
         'telinha-pet-room-state',
         (event) => {
@@ -539,12 +598,12 @@ export default function PetOverlay() {
           setParticipants(nextParticipants);
         }
       ),
-      listen<{ sharing: boolean; watchParty: boolean; away?: boolean; viewerCount?: number; chatUnread?: number }>('telinha-pet-activity', (event) => {
+      listen<{ sharing: boolean; watchParty: boolean; viewerCount?: number; chatUnread?: number }>('telinha-pet-activity', (event) => {
         setSharing(event.payload.sharing);
         setInWatchParty(event.payload.watchParty);
-        setAway(event.payload.away === true);
         if (typeof event.payload.chatUnread === 'number') setChatUnread(event.payload.chatUnread);
       }),
+      listen<boolean>('telinha-pet-popover-below', ({ payload }) => setPopoverBelow(payload)),
       listen<{ unread: number }>('telinha-pet-chat-state', ({ payload }) => setChatUnread(payload.unread)),
     ])
       .then((listeners) => {
@@ -561,29 +620,6 @@ export default function PetOverlay() {
     };
   }, [applyTransientMood]);
 
-  const clampToMonitor = useCallback(async () => {
-    try {
-      const [monitor, position, size] = await Promise.all([
-        currentMonitor(),
-        window.outerPosition(),
-        window.outerSize(),
-      ]);
-      if (!monitor) return;
-      const area = monitor.workArea;
-      const x = Math.min(
-        Math.max(position.x, area.position.x),
-        area.position.x + area.size.width - size.width
-      );
-      const y = Math.min(
-        Math.max(position.y, area.position.y),
-        area.position.y + area.size.height - size.height
-      );
-      await window.setPosition(new PhysicalPosition(x, y));
-    } catch {
-      /* monitor pode não estar disponível durante troca de desktop */
-    }
-  }, [window]);
-
   const startDrag = async (event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
     pointer.current = { x: event.clientX, y: event.clientY, dragging: false };
@@ -595,20 +631,22 @@ export default function PetOverlay() {
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) return;
     start.dragging = true;
     try {
-      await window.startDragging();
+      // O app acompanha o mouse até soltar e segura o Pet dentro da tela pela parte visível dele.
+      await invoke('drag_pet_window');
     } catch {
       /* arraste cancelado pelo sistema */
+    } finally {
+      // Solto fora da janela (Pet encostado na borda), o pointerup não chega aqui.
+      if (pointer.current === start) pointer.current = null;
+      justDragged.current = true;
+      globalThis.setTimeout(() => { justDragged.current = false; }, 100);
     }
   };
 
   const finishDrag = () => {
     const dragged = pointer.current?.dragging ?? false;
     pointer.current = null;
-    if (dragged) {
-      globalThis.setTimeout(() => {
-        void clampToMonitor();
-      }, 100);
-    } else {
+    if (!dragged && !justDragged.current) {
       if (petSettings.visible && petSettings.skin !== 'none') playSound('pet-tap');
       void window.setFocus().catch(() => { });
       setHovered(true);
@@ -636,6 +674,7 @@ export default function PetOverlay() {
 
   const noPet = petSettings.skin === 'none';
   const isDockVisible = noPet || reconnecting ||hovered || activePopover !== null;
+  const openPopover = isDockVisible && (activePopover !== 'live' || sharing) ? activePopover : null;
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelDockClose = () => {
     if (closeTimer.current) globalThis.clearTimeout(closeTimer.current);
@@ -673,6 +712,20 @@ export default function PetOverlay() {
   const copyRoomLink = async () => {
     await runAction('invite');
   };
+  // Mesma ação do topo do menu lateral; a janela principal responde com o resultado.
+  const syncDiscordRoom = async () => {
+    if (discordSync === 'busy') return;
+    if (discordSyncTimer.current) globalThis.clearTimeout(discordSyncTimer.current);
+    setDiscordSync('busy');
+    // A principal desiste em 8 s; este prazo só cobre uma resposta que nunca chega.
+    discordSyncTimer.current = globalThis.setTimeout(() => settleDiscordSync('failed'), 10_000);
+    try {
+      await emitTo('main', 'telinha-pet-action', { action: 'sync-discord' });
+    } catch {
+      settleDiscordSync('failed');
+    }
+  };
+  const syncFailed = discordSync !== 'idle' && discordSync !== 'busy' && discordSync !== 'ok';
   const confirmClass = (action: PetAction, idleColor = 'text-on-surface') =>
     confirmedAction === action ? 'bg-emerald-500/15 text-emerald-400' : `${idleColor} hover:bg-surface-container-highest`;
   const liveOptions: Array<{ action: PetLiveAction; label: string; icon: typeof AppWindow; danger?: boolean }> = [
@@ -689,15 +742,14 @@ export default function PetOverlay() {
     hovered,
     sharing,
     away,
-    discordCallActive,
-    roomActive,
   });
   void spriteFailed;
   void discordRoom;
 
   return (
     <div className={`pet-overlay-root pointer-events-none fixed inset-0 overflow-visible ${isDockVisible ? 'bg-black/[0.01]' : 'bg-transparent'}`}>
-      <div className="pointer-events-none absolute inset-0">
+      {/* 440px: o resto da janela, embaixo, é o espaço dos menus que abrem para baixo. */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[440px]">
         <div
           data-pet-overlay-control
           onMouseEnter={() => {
@@ -722,15 +774,16 @@ export default function PetOverlay() {
         >
           {/* Popover lives inside the hover container so moving the cursor to it never closes it. */}
           <div
-            className={`${activePopover !== null ? 'pointer-events-auto bg-black/[0.01]' : 'pointer-events-none'} absolute bottom-10 left-1/2 z-10 grid -translate-x-1/2 px-3 pb-2`}
+            className={`${activePopover !== null ? 'pointer-events-auto bg-black/[0.01]' : 'pointer-events-none'} absolute left-1/2 z-10 grid -translate-x-1/2 px-3 ${popoverBelow ? 'top-full pt-2' : 'bottom-10 pb-2'}`}
           >
             <AnimatePresence initial={false}>
-              {isDockVisible && sharing && activePopover === 'live' && (
+              {openPopover && (
+              <DockPopoverPanel key="pet-popover" below={popoverBelow} originX={POPOVER_ORIGIN_X[openPopover]}>
+              {openPopover === 'live' && (
                 <DockPopover
                   key="live-options-popover"
                   id="pet-live-options-popover"
                   label="Controles da transmissão"
-                  width={POPOVER_WIDTH}
                 >
                   {liveOptions.map((option, index) => (
                     <motion.button
@@ -748,46 +801,60 @@ export default function PetOverlay() {
                   ))}
                 </DockPopover>
               )}
-              {isDockVisible && activePopover === 'room' && (
+              {openPopover === 'room' && (
                  <DockPopover
                     key="room-options-popover"
                     id="pet-room-options-popover"
                     label="Opções da sala"
-                    width={POPOVER_WIDTH}
                   >
                    {reconnecting && (
                     <div
                       aria-live="polite"
-                      className="mb-1.5 flex items-center gap-2 rounded-xl bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300"
+                      className="mb-1.5 flex items-center gap-2 rounded-xl bg-amber-500/10 last:mb-0 px-2.5 py-1.5 text-[11px] font-medium text-amber-300"
                     >
                       <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
-                      <span>Reconectando à sala…</span>
+                      <span>{reconnectingRoom ? 'Reconectando à sala…' : 'Reconectando ao servidor…'}</span>
                     </div>
                   )}
-                  {[
-                    {
+                  {(reconnecting
+                    ? reconnectingRoom
+                      ? [{ label: 'Desconectar', icon: LogOut, run: () => runRoomAction('leave-room'), danger: true, disabled: false }]
+                      : []
+                    : [
+                    discordAuthenticated ? {
+                      key: 'sync-discord',
+                      label: discordSync === 'idle' ? 'Sincronizar sala' : discordSync === 'busy' ? 'Sincronizando…' : DISCORD_SYNC_MESSAGES[discordSync],
+                      icon: discordSync === 'ok' ? Check : syncFailed ? X : RefreshCw,
+                      run: syncDiscordRoom,
+                      danger: false,
+                      success: discordSync === 'ok',
+                      busy: discordSync === 'busy',
+                      wrap: syncFailed,
+                      disabled: false,
+                    } : {
                       label: 'Copiar link da sala',
                       icon: confirmedAction === 'invite' ? Check : Link2,
                       run: copyRoomLink,
                       danger: false,
                       success: confirmedAction === 'invite',
-                      disabled: reconnecting || !roomActive,
+                      disabled: !roomActive,
                     },
                     {
                       label: 'Entrar em uma sala',
                       icon: LogIn,
                       run: () => runRoomAction('open-join-room'),
                       danger: false,
-                      disabled: reconnecting,
+                      disabled: false,
                     },
                     ...(!roomActive
-                      ? [{ label: 'Criar sala', icon: Plus, run: () => runRoomAction('create-room'), danger: false, disabled: reconnecting }]
+                      ? [{ label: 'Criar sala', icon: Plus, run: () => runRoomAction('create-room'), danger: false, disabled: false }]
                       : !discordRoom
-                        ? [{ label: 'Desconectar', icon: LogOut, run: () => runRoomAction('leave-room'), danger: true, disabled: reconnecting }]
+                        ? [{ label: 'Desconectar', icon: LogOut, run: () => runRoomAction('leave-room'), danger: true, disabled: false }]
                         : []),
-                  ].map((option, index) => (
+                  ]).map((option, index) => (
                     <motion.button
-                      key={option.label}
+                      key={'key' in option ? option.key : option.label}
+                      aria-busy={'busy' in option && option.busy ? true : undefined}
                       {...popoverItemMotion(index)}
                       type="button"
                       disabled={option.disabled}
@@ -798,26 +865,23 @@ export default function PetOverlay() {
                       className={`flex w-full items-center gap-2.5 rounded-xl bg-white/[0.004] px-2 py-2 text-left text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${option.danger ? 'text-red-300 enabled:hover:bg-red-500/10' : 'text-on-surface enabled:hover:bg-surface-container-highest'}`}
                     >
                       <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full ${option.danger ? 'bg-red-500/15 text-red-300' : option.success ? 'bg-emerald-500/15 text-emerald-400' : 'bg-surface-container-high text-on-surface'}`}>
-                        <option.icon size={14} />
+                        <option.icon size={14} className={'busy' in option && option.busy ? 'animate-spin' : undefined} />
                       </span>
-                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      <span aria-live={'key' in option ? 'polite' : undefined} className={`min-w-0 flex-1 ${'wrap' in option && option.wrap ? '' : 'truncate'}`}>{option.label}</span>
                     </motion.button>
                   ))}
 
                 </DockPopover>
               )}
-              {isDockVisible && activePopover === 'participants' && (
+              {openPopover === 'participants' && (
                 <DockPopover
                   key="participants-popover"
                   id="pet-participants-popover"
                   label="Pessoas na sala"
-                  width={POPOVER_WIDTH}
                 >
                   {participants.length === 0 ? (
                     <motion.p
-                      initial={{ opacity: 0, y: 12 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: 0.15, type: 'spring', stiffness: 200, damping: 20 }}
+                      {...popoverItemMotion(0)}
                       className="py-2 text-center text-xs text-on-surface-variant"
                     >
                       Sem participantes na sala
@@ -825,16 +889,14 @@ export default function PetOverlay() {
                   ) : (
                     participants.slice(0, MAX_VISIBLE_PARTICIPANTS).map((participant, index) => (
                       <motion.button
-                        initial={{ opacity: 0, y: 20 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, transition: { duration: 0.15, ease: 'easeOut' } }}
-                        transition={{ delay: 0.12 + index * 0.04, type: 'spring', stiffness: 200, damping: 20 }}
+                        {...popoverItemMotion(index)}
                         key={participant.id}
                         type="button"
                         disabled={participant.status === 'idle'}
                         onClick={() => {
                           if (participant.isSelf && participant.status === 'live') {
-                            void emitTo('main', 'telinha-pet-action', { action: 'live-preview' });
+                            // Mesmo fluxo de "Prévia da minha transmissão".
+                            void runLiveAction('live-preview');
                           } else {
                             void emitTo(
                               'main',
@@ -876,14 +938,7 @@ export default function PetOverlay() {
                   {participants.length > MAX_VISIBLE_PARTICIPANTS && (
                     <motion.button
                       type="button"
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{
-                        delay: 0.12 + MAX_VISIBLE_PARTICIPANTS * 0.04,
-                        type: 'spring',
-                        stiffness: 200,
-                        damping: 20,
-                      }}
+                      {...popoverItemMotion(MAX_VISIBLE_PARTICIPANTS)}
                       onClick={() => {
                         closePopovers();
                         void emitTo('main', 'telinha-pet-action', { action: 'show-participants' });
@@ -894,6 +949,8 @@ export default function PetOverlay() {
                     </motion.button>
                   )}
                 </DockPopover>
+              )}
+              </DockPopoverPanel>
               )}
             </AnimatePresence>
           </div>
@@ -925,7 +982,6 @@ export default function PetOverlay() {
               mood={mood}
               onError={() => setSpriteFailed(true)}
             />
-            {alert && <motion.span aria-hidden initial={false} animate={{ scale: [1, 1.35, 1], opacity: [0.65, 1, 0.65] }} transition={{ duration: 0.8, repeat: Infinity }} className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-primary-container ring-2 ring-black/40" />}
           </button>}
 
           <motion.nav

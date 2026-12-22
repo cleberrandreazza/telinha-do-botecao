@@ -464,11 +464,11 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   return (
     <m.div
       className="fixed inset-0 z-50 flex items-center justify-center bg-surface-container-lowest/80 p-4 backdrop-blur-md"
-      variants={externalTransition || desktop ? undefined : modalBackdrop}
-      initial={externalTransition || desktop ? false : 'closed'}
-      animate={externalTransition ? { opacity: 1, scale: 1, y: 0 } : desktop ? { opacity: 1 } : closing ? 'closed' : 'open'}
+      variants={externalTransition ? undefined : modalBackdrop}
+      initial={externalTransition ? false : 'closed'}
+      animate={externalTransition ? { opacity: 1, scale: 1, y: 0 } : closing ? 'closed' : 'open'}
       exit={externalTransition ? undefined : { opacity: 0 }}
-      transition={externalTransition || desktop ? { duration: 0 } : MODAL_TRANSITION}
+      transition={externalTransition ? { duration: 0 } : MODAL_TRANSITION}
       onClick={(e) => { if (e.target === e.currentTarget) requestClose(); }}
     >
       <m.div

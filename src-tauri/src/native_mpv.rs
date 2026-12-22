@@ -30,6 +30,7 @@ type MpvFree = unsafe extern "C" fn(*mut c_void);
 type MpvTerminateDestroy = unsafe extern "C" fn(*mut c_void);
 
 #[cfg(windows)]
+#[derive(Clone, Copy)]
 struct MpvApi {
     create: MpvCreate,
     set_option_string: MpvSetOptionString,
@@ -132,6 +133,51 @@ unsafe fn load_symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Re
     })
 }
 
+/// Só a rota de mídia do gateway local (127.0.0.1) ou um arquivo que existe.
+#[cfg(windows)]
+fn validated_media_source(source: &str) -> Result<String, String> {
+    if source.trim().is_empty() || source.len() > 4096 || source.contains('\0') {
+        return Err("A fonte de reprodução é inválida".into());
+    }
+    let media_value = if source.starts_with("http://127.0.0.1:") {
+        let rest = source.strip_prefix("http://").unwrap_or_default();
+        let (authority, route) = rest.split_once('/')
+            .ok_or_else(|| "A URL do gateway local não contém rota".to_string())?;
+        let (host, port) = authority.rsplit_once(':')
+            .ok_or_else(|| "A URL do gateway local não contém porta".to_string())?;
+        let token = route.strip_prefix("m/").unwrap_or_default();
+        let valid_port = port.parse::<u16>().is_ok_and(|value| value != 0);
+        let valid_token = (16..=64).contains(&token.len())
+            && token.chars().all(|ch| ch.is_ascii_hexdigit());
+        if host != "127.0.0.1" || !valid_port || !valid_token {
+            return Err("A fonte HTTP precisa ser a rota de mídia do gateway local do Telinha".into());
+        }
+        source.to_string()
+    } else {
+        let media_path = Path::new(source).canonicalize()
+            .map_err(|e| format!("Não foi possível acessar a fonte: {e}"))?;
+        if !media_path.is_file() {
+            return Err("A fonte não é um arquivo nem uma URL do gateway local".into());
+        }
+        media_path.to_string_lossy().into_owned()
+    };
+    Ok(media_value)
+}
+
+#[cfg(windows)]
+unsafe fn load_api(library: &libloading::Library) -> Result<MpvApi, String> {
+    Ok(MpvApi {
+        create: load_symbol(library, b"mpv_create\0")?,
+        set_option_string: load_symbol(library, b"mpv_set_option_string\0")?,
+        initialize: load_symbol(library, b"mpv_initialize\0")?,
+        command: load_symbol(library, b"mpv_command\0")?,
+        get_property_string: load_symbol(library, b"mpv_get_property_string\0")?,
+        set_property_string: load_symbol(library, b"mpv_set_property_string\0")?,
+        free: load_symbol(library, b"mpv_free\0")?,
+        terminate_destroy: load_symbol(library, b"mpv_terminate_destroy\0")?,
+    })
+}
+
 #[cfg(windows)]
 fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
@@ -198,52 +244,20 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
         if source.trim().is_empty() || source.len() > 4096 || source.contains('\0') {
             return Err("A fonte de reprodução é inválida".into());
         }
-        let media_value = if source.starts_with("http://127.0.0.1:") {
-            let rest = source.strip_prefix("http://").unwrap_or_default();
-            let (authority, route) = rest.split_once('/')
-                .ok_or_else(|| "A URL do gateway local não contém rota".to_string())?;
-            let (host, port) = authority.rsplit_once(':')
-                .ok_or_else(|| "A URL do gateway local não contém porta".to_string())?;
-            let token = route.strip_prefix("m/").unwrap_or_default();
-            let valid_port = port.parse::<u16>().is_ok_and(|value| value != 0);
-            let valid_token = (16..=64).contains(&token.len())
-                && token.chars().all(|ch| ch.is_ascii_hexdigit());
-            if host != "127.0.0.1" || !valid_port || !valid_token {
-                return Err("A fonte HTTP precisa ser a rota de mídia do gateway local do Telinha".into());
-            }
-            source.clone()
-        } else {
-            let media_path = Path::new(&source).canonicalize()
-                .map_err(|e| format!("Não foi possível acessar a fonte: {e}"))?;
-            if !media_path.is_file() {
-                return Err("A fonte não é um arquivo nem uma URL do gateway local".into());
-            }
-            media_path.to_string_lossy().into_owned()
-        };
+        let media_value = validated_media_source(&source)?;
         let media = CString::new(media_value.as_bytes())
             .map_err(|_| "A fonte contém caractere NUL".to_string())?;
         let child_hwnd = create_child(&window)?;
         let setup = (|| -> Result<MpvInstance, String> {
             let library_path = { use tauri::Manager; dll_path(window.app_handle())? };
             let library = unsafe { libloading::Library::new(&library_path).map_err(|e| format!("Não foi possível carregar {}: {e}", library_path.display()))? };
-            let api = unsafe {
-                MpvApi {
-                    create: load_symbol(&library, b"mpv_create\0")?,
-                    set_option_string: load_symbol(&library, b"mpv_set_option_string\0")?,
-                    initialize: load_symbol(&library, b"mpv_initialize\0")?,
-                    command: load_symbol(&library, b"mpv_command\0")?,
-                    get_property_string: load_symbol(&library, b"mpv_get_property_string\0")?,
-                    set_property_string: load_symbol(&library, b"mpv_set_property_string\0")?,
-                    free: load_symbol(&library, b"mpv_free\0")?,
-                    terminate_destroy: load_symbol(&library, b"mpv_terminate_destroy\0")?,
-                }
-            };
+            let api = unsafe { load_api(&library)? };
             let handle = unsafe { (api.create)() };
             if handle.is_null() {
                 return Err("mpv_create retornou um handle nulo".into());
             }
             let hwnd_text = CString::new(child_hwnd.to_string()).expect("HWND decimal não contém NUL");
-            let options: [(&str, &std::ffi::CStr); 13] = [
+            let options: [(&str, &std::ffi::CStr); 14] = [
                 ("wid", hwnd_text.as_c_str()),
                 ("config", c"no"),
                 ("terminal", c"no"),
@@ -255,10 +269,15 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 ("volume-max", c"200"),
                 // GPU decodifica: menos CPU e menos quadros na RAM.
                 ("hwdec", c"auto-safe"),
-                // O gateway é 127.0.0.1 (conta como rede): o padrão guardava até 200 MiB.
-                ("demuxer-max-bytes", c"64MiB"),
+                // O gateway é 127.0.0.1 (conta como rede). Medido com um 2160p HEVC parado:
+                // 64MiB/60 s guardava 18,7 s à frente; 256MiB/120 s guarda até 256 MiB (~96 s
+                // num 4K, ~2 min num 1080p). É o trecho "carregado" que a barra mostra.
+                ("demuxer-max-bytes", c"256MiB"),
                 ("demuxer-max-back-bytes", c"16MiB"),
-                ("cache-secs", c"60"),
+                ("cache-secs", c"120"),
+                // Sem escolha automática de legenda (o mpv ligava a "forçada"/"padrão" do
+                // arquivo, em inglês). O app escolhe: pt-BR, ou nenhuma.
+                ("sid", c"no"),
             ];
             for (name, value) in options {
                 let name = CString::new(name).expect("nome de opção estático");
@@ -266,6 +285,17 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 if code < 0 {
                     unsafe { (api.terminate_destroy)(handle) };
                     return Err(mpv_error("mpv_set_option_string", code));
+                }
+            }
+            // Diagnóstico só no build de dev: log do mpv (demux, rede, decoder) em
+            // `%TEMP%\telinha-mpv-debug.log`. O app usa `terminal=no`, então sem isto
+            // não há como ver em que passo a abertura parou.
+            if cfg!(debug_assertions) {
+                let log_path = std::env::temp_dir().join("telinha-mpv-debug.log");
+                if let Ok(log_path) = CString::new(log_path.to_string_lossy().as_bytes()) {
+                    for (name, value) in [(c"log-file", log_path.as_c_str()), (c"msg-level", c"all=v")] {
+                        unsafe { (api.set_option_string)(handle, name.as_ptr(), value.as_ptr()) };
+                    }
                 }
             }
             let initialized = unsafe { (api.initialize)(handle) };
@@ -301,6 +331,8 @@ pub struct NativeMpvStatus {
     pub duration: Option<f64>,
     pub eof_reached: bool,
     pub buffering: bool,
+    /// Até onde (s do filme) o mpv já tem dados prontos à frente. `None` quando o mpv não diz.
+    pub cache_end: Option<f64>,
 }
 
 #[cfg(windows)]
@@ -330,7 +362,8 @@ pub async fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<N
         let duration = read_property(instance, "duration")?.and_then(|v| v.parse().ok());
         let eof_reached = read_property(instance, "eof-reached")?.as_deref() == Some("yes");
         let buffering = read_property(instance, "paused-for-cache")?.as_deref() == Some("yes");
-        Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached, buffering })
+        let cache_end = read_property(instance, "demuxer-cache-time")?.and_then(|v| v.parse().ok());
+        Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached, buffering, cache_end })
         })
         .await
     }
@@ -549,6 +582,405 @@ pub async fn native_mpv_set_fit(state: State<'_, NativeMpvState>, fit: String) -
         })
         .await
     }
+}
+
+/// Atraso da legenda em segundos (positivo = aparece depois), limitado a ±60 s.
+fn sub_delay_value(seconds: f64) -> Result<String, String> {
+    if !seconds.is_finite() || !(-60.0..=60.0).contains(&seconds) {
+        return Err("O ajuste da legenda precisa estar entre -60 s e 60 s".into());
+    }
+    Ok(seconds.to_string())
+}
+
+#[tauri::command]
+pub async fn native_mpv_set_sub_delay(state: State<'_, NativeMpvState>, seconds: f64) -> Result<(), String> {
+    let value = sub_delay_value(seconds)?;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, value);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        let name = CString::new("sub-delay").unwrap();
+        let value = CString::new(value).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set sub-delay", code)); }
+        Ok(())
+        })
+        .await
+    }
+}
+
+/// Margem lateral da legenda (`sub-margin-x`), nas unidades do mpv: pixels de uma tela de 720
+/// linhas, de 0 a 300. Com um painel aberto ao lado, o texto quebra antes de entrar embaixo dele.
+fn sub_margin_value(margin: f64) -> Result<String, String> {
+    if !margin.is_finite() {
+        return Err("Margem da legenda inválida".into());
+    }
+    Ok((margin.round().clamp(0.0, 300.0) as i64).to_string())
+}
+
+#[tauri::command]
+pub async fn native_mpv_set_sub_margin(state: State<'_, NativeMpvState>, margin: f64) -> Result<(), String> {
+    let value = sub_margin_value(margin)?;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, value);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        let name = CString::new("sub-margin-x").unwrap();
+        let value = CString::new(value).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set sub-margin-x", code)); }
+        Ok(())
+        })
+        .await
+    }
+}
+
+/// Escala dos horários da legenda (`sub-speed`: vídeo = speed · legenda + delay), 0,5–2.
+fn sub_speed_value(speed: f64) -> Result<String, String> {
+    if !speed.is_finite() || !(0.5..=2.0).contains(&speed) {
+        return Err("A velocidade da legenda precisa estar entre 0,5 e 2".into());
+    }
+    Ok(speed.to_string())
+}
+
+#[tauri::command]
+pub async fn native_mpv_set_sub_speed(state: State<'_, NativeMpvState>, speed: f64) -> Result<(), String> {
+    let value = sub_speed_value(speed)?;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, value);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        let name = CString::new("sub-speed").unwrap();
+        let value = CString::new(value).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set sub-speed", code)); }
+        Ok(())
+        })
+        .await
+    }
+}
+
+const LEVEL_TAP_LABEL: &str = "telinha-level";
+const RMS_KEY: &str = "lavfi.astats.Overall.RMS_level";
+/// Canal central (diálogo) em 5.0/5.1/6.1/7.1: o 3º canal. Música e efeitos ficam nos outros.
+const CENTER_RMS_KEY: &str = "lavfi.astats.3.RMS_level";
+
+/// Medidor da sincronia de legenda. O áudio passa intacto (`[o]`); uma cópia vai para a faixa
+/// de voz, mede o nível por canal a cada 100 ms e grava cada bloco com o tempo do filme
+/// (`pts_time`) no arquivo. Ler `af-metadata` em intervalos dava só o último bloco processado,
+/// adiantado e em rajadas, e borrava o tempo de cada nível.
+fn level_tap_filter(path: &Path) -> String {
+    // Escape do filtergraph: `\` vira `/`, `:` vira `\:`, e o valor vai entre aspas simples.
+    let file = path.to_string_lossy().replace('\\', "/").replace(':', "\\:").replace('\'', "");
+    format!(
+        "@{LEVEL_TAP_LABEL}:lavfi=[asplit=2[o][m];[m]highpass=f=200,lowpass=f=3500,asetnsamples=n=4800:p=0,astats=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=RMS_level,ametadata=mode=print:file='{file}',anullsink]"
+    )
+}
+
+/// Qual nível a sincronia usa: o canal central com 5 canais ou mais; senão o total.
+fn level_key(channel_count: Option<u32>) -> &'static str {
+    if channel_count.is_some_and(|count| count >= 5) { CENTER_RMS_KEY } else { RMS_KEY }
+}
+
+/// Arquivo do medidor e até onde já foi lido.
+#[derive(Default)]
+struct LevelTapFile {
+    path: Option<PathBuf>,
+    offset: u64,
+    /// Linhas do fim do arquivo que ainda não fecharam um bloco.
+    pending: String,
+}
+
+static LEVEL_TAP: std::sync::Mutex<LevelTapFile> = std::sync::Mutex::new(LevelTapFile { path: None, offset: 0, pending: String::new() });
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct NativeMpvLevelSample {
+    /// Tempo do filme do bloco (s).
+    pub t: f64,
+    /// Nível (dB); `None` = silêncio digital / não medido.
+    pub db: Option<f64>,
+}
+
+/// Blocos novos do arquivo do medidor desde a última leitura.
+fn read_level_tail(tap: &mut LevelTapFile, key: &str) -> Result<Vec<NativeMpvLevelSample>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Some(path) = tap.path.clone() else { return Ok(Vec::new()) };
+    let Ok(mut file) = std::fs::File::open(&path) else { return Ok(Vec::new()) };
+    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    // Seek/troca de faixa recriam o filtro e o arquivo: recomeça do início.
+    if len < tap.offset {
+        tap.offset = 0;
+        tap.pending.clear();
+    }
+    file.seek(SeekFrom::Start(tap.offset)).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(4 * 1024 * 1024).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    tap.offset += bytes.len() as u64;
+    let text = format!("{}{}", tap.pending, String::from_utf8_lossy(&bytes));
+    let (samples, rest) = parse_level_blocks(&text, key);
+    tap.pending = rest;
+    Ok(samples)
+}
+
+/// Lê blocos `frame:N pts:P pts_time:T` + `chave=valor`. Devolve os blocos completos e o resto
+/// (o último bloco só fecha quando o próximo começa).
+fn parse_level_blocks(text: &str, key: &str) -> (Vec<NativeMpvLevelSample>, String) {
+    let complete_end = text.rfind("frame:").unwrap_or(0);
+    let (done, rest) = text.split_at(complete_end);
+    let mut samples = Vec::new();
+    let mut current: Option<NativeMpvLevelSample> = None;
+    for line in done.lines() {
+        let line = line.trim();
+        if line.starts_with("frame:") {
+            if let Some(sample) = current.take() { samples.push(sample); }
+            current = line.split_whitespace()
+                .find_map(|part| part.strip_prefix("pts_time:"))
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|t| t.is_finite())
+                .map(|t| NativeMpvLevelSample { t, db: None });
+        } else if let (Some(sample), Some(value)) = (current.as_mut(), line.strip_prefix(key).and_then(|rest| rest.strip_prefix('='))) {
+            sample.db = value.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        }
+    }
+    if let Some(sample) = current.take() { samples.push(sample); }
+    (samples, rest.to_string())
+}
+
+/// Liga ou desliga o medidor de nível usado pela sincronia automática da legenda.
+#[tauri::command]
+pub async fn native_mpv_level_tap(state: State<'_, NativeMpvState>, enabled: bool) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, enabled);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        let path = std::env::temp_dir().join(format!("telinha-level-{}.txt", std::process::id()));
+        {
+            let mut tap = LEVEL_TAP.lock().map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(&path);
+            *tap = LevelTapFile { path: enabled.then(|| path.clone()), offset: 0, pending: String::new() };
+        }
+        let filter_text = if enabled { level_tap_filter(&path) } else { format!("@{LEVEL_TAP_LABEL}") };
+        with_instance(&state, move |instance| {
+        let command = CString::new("af").unwrap();
+        let action = CString::new(if enabled { "add" } else { "remove" }).unwrap();
+        let filter = CString::new(filter_text).map_err(|e| e.to_string())?;
+        let argv = [command.as_ptr(), action.as_ptr(), filter.as_ptr(), std::ptr::null()];
+        let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
+        // Remover um filtro que já saiu não é erro para quem chama.
+        if code < 0 && enabled { return Err(mpv_error("af add", code)); }
+        Ok(())
+        })
+        .await
+    }
+}
+
+/// Blocos medidos desde a última leitura, cada um com o seu tempo do filme.
+#[tauri::command]
+pub async fn native_mpv_audio_levels(state: State<'_, NativeMpvState>) -> Result<Vec<NativeMpvLevelSample>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        let channels = with_instance(&state, |instance| {
+            Ok(read_property(instance, "audio-params/channel-count").ok().flatten().and_then(|v| v.parse::<u32>().ok()))
+        })
+        .await?;
+        let key = level_key(channels);
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut tap = LEVEL_TAP.lock().map_err(|e| e.to_string())?;
+            read_level_tail(&mut tap, key)
+        })
+        .await
+        .map_err(|e| format!("leitura do medidor interrompida: {e}"))?
+    }
+}
+
+/// Leitura adiantada do áudio para a sincronia de legenda: um 2º mpv invisível, só áudio, sem
+/// saída de som e sem esperar o relógio (decodifica o mais rápido possível), lê o mesmo vídeo
+/// a partir de `from` e grava os níveis com o mesmo medidor. Ouvir em tempo real levava
+/// minutos (filmes que abrem sem falas); assim o 1º ajuste sai em segundos.
+struct ScanJob {
+    file: LevelTapFile,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    channels: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+static SCAN: std::sync::Mutex<Option<ScanJob>> = std::sync::Mutex::new(None);
+static SCAN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Até onde a leitura vai: `max_seconds` de filme, sem passar de `max_bytes` do arquivo
+/// (num torrent, ler adiante puxa pedaços; num remux 4K, 10 min seriam vários GB).
+fn scan_limit_seconds(from: f64, max_seconds: f64, max_bytes: f64, file_size: Option<f64>, duration: Option<f64>) -> f64 {
+    let by_bytes = match (file_size, duration) {
+        (Some(size), Some(duration)) if size > 0.0 && duration > 0.0 => max_bytes / (size / duration),
+        _ => max_seconds,
+    };
+    from + max_seconds.min(by_bytes).max(30.0)
+}
+
+#[cfg(windows)]
+fn run_scan(library_path: PathBuf, media: String, from: f64, max_seconds: f64, max_bytes: f64, path: PathBuf, job_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, channels: std::sync::Arc<std::sync::atomic::AtomicU32>) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let library = unsafe { libloading::Library::new(&library_path).map_err(|e| format!("carregar libmpv: {e}"))? };
+    let api = unsafe { load_api(&library)? };
+    let handle = unsafe { (api.create)() };
+    if handle.is_null() {
+        return Err("mpv_create retornou nulo".into());
+    }
+    let instance = MpvInstance { _library: library, api, handle, child_hwnd: 0 };
+    let start = format!("{from:.3}");
+    let filter = level_tap_filter(&path);
+    let options: [(&str, &str); 12] = [
+        ("vo", "null"), ("vid", "no"), ("sid", "no"), ("ao", "null"), ("ao-null-untimed", "yes"),
+        ("untimed", "yes"), ("audio-display", "no"), ("terminal", "no"), ("input-default-bindings", "no"),
+        ("demuxer-max-bytes", "32MiB"), ("start", start.as_str()), ("af", filter.as_str()),
+    ];
+    let result = (|| -> Result<(), String> {
+        for (name, value) in options {
+            let name = CString::new(name).unwrap();
+            let value = CString::new(value).map_err(|e| e.to_string())?;
+            let code = unsafe { (instance.api.set_option_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+            if code < 0 { return Err(mpv_error("scan option", code)); }
+        }
+        let code = unsafe { (instance.api.initialize)(instance.handle) };
+        if code < 0 { return Err(mpv_error("scan initialize", code)); }
+        let media = CString::new(media).map_err(|e| e.to_string())?;
+        let command = [CString::new("loadfile").unwrap(), media];
+        let argv = [command[0].as_ptr(), command[1].as_ptr(), std::ptr::null()];
+        let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
+        if code < 0 { return Err(mpv_error("scan loadfile", code)); }
+        let began = std::time::Instant::now();
+        let mut limit: Option<f64> = None;
+        let mut started = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            if job_cancel.load(Ordering::Relaxed) || began.elapsed() > std::time::Duration::from_secs(300) { break; }
+            let number = |name: &str| read_property(&instance, name).ok().flatten().and_then(|v| v.parse::<f64>().ok());
+            let position = number("time-pos");
+            if position.is_some() { started = true; }
+            if let Some(count) = number("audio-params/channel-count") { channels.store(count as u32, Ordering::Relaxed); }
+            if limit.is_none() {
+                if let (Some(size), Some(duration)) = (number("file-size"), number("duration")) {
+                    limit = Some(scan_limit_seconds(from, max_seconds, max_bytes, Some(size), Some(duration)));
+                }
+            }
+            let idle = read_property(&instance, "idle-active").ok().flatten().as_deref() == Some("yes");
+            if started && idle { break; }
+            if let (Some(position), Some(limit)) = (position, limit) {
+                if position >= limit { break; }
+            }
+        }
+        Ok(())
+    })();
+    unsafe { (instance.api.terminate_destroy)(instance.handle) };
+    drop(instance);
+    result
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NativeMpvScanPoll {
+    pub samples: Vec<NativeMpvLevelSample>,
+    pub done: bool,
+}
+
+/// Começa a leitura adiantada (cancela a anterior).
+#[tauri::command]
+pub async fn native_mpv_scan_start(app: tauri::AppHandle, source: String, from: f64, max_seconds: f64, max_megabytes: f64) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, source, from, max_seconds, max_megabytes);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::Arc;
+        let media = validated_media_source(&source)?;
+        let library_path = dll_path(&app)?;
+        let from = if from.is_finite() { from.max(0.0) } else { 0.0 };
+        let max_seconds = if max_seconds.is_finite() { max_seconds.clamp(30.0, 1800.0) } else { 600.0 };
+        let max_bytes = if max_megabytes.is_finite() { max_megabytes.clamp(16.0, 16384.0) * 1024.0 * 1024.0 } else { 512.0 * 1024.0 * 1024.0 };
+        let seq = SCAN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("telinha-scan-{}-{seq}.txt", std::process::id()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let channels = Arc::new(AtomicU32::new(0));
+        {
+            let mut slot = SCAN.lock().map_err(|e| e.to_string())?;
+            if let Some(previous) = slot.take() {
+                previous.cancel.store(true, Ordering::Relaxed);
+            }
+            *slot = Some(ScanJob {
+                file: LevelTapFile { path: Some(path.clone()), offset: 0, pending: String::new() },
+                cancel: Arc::clone(&cancel),
+                done: Arc::clone(&done),
+                channels: Arc::clone(&channels),
+            });
+        }
+        std::thread::Builder::new()
+            .name("mpv-subtitle-scan".into())
+            .spawn(move || {
+                if let Err(err) = run_scan(library_path, media, from, max_seconds, max_bytes, path.clone(), cancel, channels) {
+                    eprintln!("[telinha] leitura adiantada do áudio: {err}");
+                }
+                done.store(true, Ordering::Relaxed);
+                // O arquivo fica até a última leitura; o próximo início ou o fim apagam.
+            })
+            .map_err(|e| format!("thread da leitura adiantada: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Níveis lidos desde a última consulta e se a leitura terminou.
+#[tauri::command]
+pub async fn native_mpv_scan_poll() -> Result<NativeMpvScanPoll, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        use std::sync::atomic::Ordering;
+        let mut slot = SCAN.lock().map_err(|e| e.to_string())?;
+        let Some(job) = slot.as_mut() else { return Ok(NativeMpvScanPoll { samples: Vec::new(), done: true }) };
+        // Lido o "terminou" antes do arquivo: o que foi escrito até ali entra nesta leitura.
+        let done = job.done.load(Ordering::Relaxed);
+        let channels = job.channels.load(Ordering::Relaxed);
+        let key = level_key((channels > 0).then_some(channels));
+        let samples = read_level_tail(&mut job.file, key)?;
+        if done {
+            if let Some(path) = job.file.path.take() { let _ = std::fs::remove_file(path); }
+            *slot = None;
+        }
+        Ok(NativeMpvScanPoll { samples, done })
+    })
+    .await
+    .map_err(|e| format!("leitura adiantada interrompida: {e}"))?
+}
+
+/// Para a leitura adiantada.
+#[tauri::command]
+pub async fn native_mpv_scan_stop() -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let mut slot = SCAN.lock().map_err(|e| e.to_string())?;
+    if let Some(job) = slot.take() {
+        job.cancel.store(true, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -834,5 +1266,139 @@ mod fit_tests {
         assert_eq!(fit_properties("cover"), Some([("keepaspect", "yes"), ("panscan", "1")]));
         assert_eq!(fit_properties("fill"), Some([("keepaspect", "no"), ("panscan", "0")]));
         assert_eq!(fit_properties("zoom"), None);
+    }
+}
+
+#[cfg(test)]
+mod sub_delay_tests {
+    use super::sub_delay_value;
+
+    #[test]
+    fn atraso_da_legenda_aceita_ate_60_segundos() {
+        assert_eq!(sub_delay_value(0.0).as_deref(), Ok("0"));
+        assert_eq!(sub_delay_value(-1.5).as_deref(), Ok("-1.5"));
+        assert_eq!(sub_delay_value(60.0).as_deref(), Ok("60"));
+        assert!(sub_delay_value(60.1).is_err());
+        assert!(sub_delay_value(-61.0).is_err());
+        assert!(sub_delay_value(f64::NAN).is_err());
+        assert!(sub_delay_value(f64::INFINITY).is_err());
+    }
+}
+
+#[cfg(test)]
+mod level_tap_tests {
+    use super::{level_key, level_tap_filter, parse_level_blocks, NativeMpvLevelSample, CENTER_RMS_KEY, RMS_KEY};
+    use std::path::Path;
+
+    const SAMPLE: &str = "frame:0    pts:28797928 pts_time:599.956833\nlavfi.astats.1.RMS_level=-30.5\nlavfi.astats.3.RMS_level=-21.25\nlavfi.astats.Overall.RMS_level=-25\nframe:1    pts:28802728 pts_time:600.056833\nlavfi.astats.3.RMS_level=-inf\nlavfi.astats.Overall.RMS_level=-90\nframe:2    pts:28807528 pts_time:600.156833\nlavfi.astats.3.RMS";
+
+    #[test]
+    fn blocos_saem_com_o_tempo_do_filme_e_o_ultimo_espera_fechar() {
+        let (samples, rest) = parse_level_blocks(SAMPLE, CENTER_RMS_KEY);
+        assert_eq!(samples, vec![
+            NativeMpvLevelSample { t: 599.956833, db: Some(-21.25) },
+            NativeMpvLevelSample { t: 600.056833, db: None },
+        ]);
+        assert!(rest.starts_with("frame:2"));
+        let (overall, _) = parse_level_blocks(SAMPLE, RMS_KEY);
+        assert_eq!(overall[1].db, Some(-90.0));
+    }
+
+    #[test]
+    fn resto_junta_com_a_proxima_leitura() {
+        let (_, rest) = parse_level_blocks(SAMPLE, CENTER_RMS_KEY);
+        let next = format!("{rest}_level=-33\nframe:3 pts:1 pts_time:600.256833\n");
+        let (samples, _) = parse_level_blocks(&next, CENTER_RMS_KEY);
+        assert_eq!(samples, vec![NativeMpvLevelSample { t: 600.156833, db: Some(-33.0) }]);
+    }
+
+    #[test]
+    fn canal_central_no_51_e_total_no_estereo() {
+        assert_eq!(level_key(Some(6)), CENTER_RMS_KEY);
+        assert_eq!(level_key(Some(5)), CENTER_RMS_KEY);
+        assert_eq!(level_key(Some(2)), RMS_KEY);
+        assert_eq!(level_key(None), RMS_KEY);
+    }
+
+    #[test]
+    fn leitura_adiantada_respeita_o_limite_de_bytes() {
+        use super::scan_limit_seconds;
+        let mb = 1024.0 * 1024.0;
+        // 1080p (~4 Mbit/s): o limite é o tempo.
+        assert_eq!(scan_limit_seconds(100.0, 600.0, 512.0 * mb, Some(3600.0 * 0.5 * mb), Some(3600.0)), 700.0);
+        // Remux 4K (~9 MB/s): o limite é o tamanho.
+        let limit = scan_limit_seconds(0.0, 600.0, 512.0 * mb, Some(9.0 * mb * 7200.0), Some(7200.0));
+        assert!((limit - 512.0 / 9.0).abs() < 0.5, "{limit}");
+        // Sem tamanho conhecido: o tempo; e nunca menos de 30 s.
+        assert_eq!(scan_limit_seconds(0.0, 600.0, 512.0 * mb, None, None), 600.0);
+        assert_eq!(scan_limit_seconds(0.0, 600.0, 1.0 * mb, Some(100.0 * mb * 60.0), Some(60.0)), 30.0);
+    }
+
+    #[test]
+    fn medidor_nao_mexe_no_som_e_escapa_o_caminho() {
+        let filter = level_tap_filter(Path::new(r"C:\Users\Fulano\AppData\Local\Temp\telinha-level-1.txt"));
+        assert!(filter.starts_with("@telinha-level:lavfi=[asplit=2[o][m];[m]"));
+        // O som sai por [o] sem filtro; a faixa de voz só existe no ramo medido, que termina em anullsink.
+        assert!(filter.ends_with(",anullsink]"));
+        assert!(filter.contains("file='C\\:/Users/Fulano/AppData/Local/Temp/telinha-level-1.txt'"));
+        assert!(filter.contains("measure_perchannel=RMS_level"));
+    }
+}
+
+/// Manual (precisa da libmpv e de um vídeo): `TELINHA_LIBMPV_PATH=... TELINHA_SCAN_FILE=...
+/// cargo test --lib scan_real -- --ignored --nocapture`.
+#[cfg(all(test, windows))]
+mod scan_real_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn scan_real_le_minutos_em_segundos() {
+        let dll = PathBuf::from(std::env::var("TELINHA_LIBMPV_PATH").expect("TELINHA_LIBMPV_PATH"));
+        let media = std::env::var("TELINHA_SCAN_FILE").expect("TELINHA_SCAN_FILE");
+        let path = std::env::temp_dir().join("telinha-scan-teste.txt");
+        let _ = std::fs::remove_file(&path);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let channels = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let began = std::time::Instant::now();
+        run_scan(dll, media, 60.0, 600.0, 512.0 * 1024.0 * 1024.0, path.clone(), cancel, std::sync::Arc::clone(&channels)).unwrap();
+        let mut tap = LevelTapFile { path: Some(path.clone()), offset: 0, pending: String::new() };
+        let count = channels.load(std::sync::atomic::Ordering::Relaxed);
+        let samples = read_level_tail(&mut tap, level_key(Some(count))).unwrap();
+        let measured = samples.iter().filter(|sample| sample.db.is_some()).count();
+        println!("{:.1} s, {} canais, {} blocos ({} medidos), de {:.1} a {:.1}", began.elapsed().as_secs_f64(), count, samples.len(), measured,
+            samples.first().map(|s| s.t).unwrap_or(0.0), samples.last().map(|s| s.t).unwrap_or(0.0));
+        assert!(samples.len() > 5000);
+        assert!((samples[0].t - 60.0).abs() < 2.0);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod sub_speed_tests {
+    use super::sub_speed_value;
+
+    #[test]
+    fn velocidade_da_legenda_aceita_escalas_de_framerate() {
+        assert_eq!(sub_speed_value(1.0).as_deref(), Ok("1"));
+        assert!(sub_speed_value(25.0 / 23.976).is_ok());
+        assert!(sub_speed_value(0.96).is_ok());
+        assert!(sub_speed_value(0.4).is_err());
+        assert!(sub_speed_value(2.5).is_err());
+        assert!(sub_speed_value(f64::NAN).is_err());
+    }
+}
+
+#[cfg(test)]
+mod sub_margin_tests {
+    use super::sub_margin_value;
+
+    #[test]
+    fn margem_da_legenda_fica_na_faixa_do_mpv() {
+        assert_eq!(sub_margin_value(25.0).unwrap(), "25");
+        assert_eq!(sub_margin_value(250.6).unwrap(), "251");
+        assert_eq!(sub_margin_value(900.0).unwrap(), "300");
+        assert_eq!(sub_margin_value(-5.0).unwrap(), "0");
+        assert!(sub_margin_value(f64::NAN).is_err());
     }
 }

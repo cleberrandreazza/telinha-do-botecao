@@ -17,6 +17,28 @@ export function estimateServerOffset(serverNowMs: number, clientNowMs: number, r
   return serverNowMs + (rttMs ?? 0) / 2 - clientNowMs;
 }
 
+/**
+ * Deslocamento do relógio a partir de várias mensagens do servidor.
+ * Uma amostra só oscilava com o atraso de entrega (servidor ocupado, rede):
+ * a posição esperada pulava e o player saltava sem motivo. Atraso só faz a
+ * amostra parecer menor, então a maior das últimas é a mais próxima do real.
+ */
+export class ServerOffsetFilter {
+  private samples: number[] = [];
+  private readonly size: number;
+
+  constructor(size = 12) {
+    this.size = size;
+  }
+
+  /** Acrescenta uma amostra e devolve o deslocamento (ms) a usar. */
+  add(serverNowMs: number, clientNowMs: number, rttMs: number | null): number {
+    this.samples.push(serverNowMs - clientNowMs);
+    if (this.samples.length > this.size) this.samples.splice(0, this.samples.length - this.size);
+    return estimateServerOffset(Math.max(...this.samples), 0, rttMs);
+  }
+}
+
 export const SEEK_THRESHOLD_S = 1.5;
 export const NUDGE_THRESHOLD_S = 0.3;
 export const SETTLED_THRESHOLD_S = 0.1;

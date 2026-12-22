@@ -105,6 +105,8 @@ export default function PetWindowTransition({
       }
       return;
     }
+    // Conteúdo persistente que já está à vista não some para entrar de novo.
+    if (keepMounted && animateWhen && previousOpenRef.current && visibleRef.current) return;
     controls.set(keepMounted ? HIDDEN_KEPT : HIDDEN_ENTER);
     if (!animateWhen) {
       visibleRef.current = false;

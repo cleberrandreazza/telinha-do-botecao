@@ -73,7 +73,7 @@ telinha-do-botecao/
 
 **Desktop dev**: `npm run dev:server` in one terminal + `npm run tauri:dev` in another (`tauri dev` does NOT start the signaling server; Vite must be running).
 
-**Mock mode** (no real transmission needed): `http://localhost:3000/?mock` (fake room: 3 broadcasters, 4 viewers, voice channels, watch-party snapshot) · `?mock&share` (simulates you streaming) · `?mock&cancel` (share-selector cancellation notice).
+**Mock mode** (no real transmission needed): `http://localhost:3000/?mock` (fake room: 3 broadcasters, 4 viewers, voice channels, watch-party snapshot) · `?mock&share` (simulates you streaming) · `?mock&discord` (Discord voice-channel room) · `?mock&cancel` (share-selector cancellation notice).
 
 ## Code Conventions & Common Patterns
 

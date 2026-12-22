@@ -7,6 +7,7 @@ mod native_mpv;
 mod deep_link;
 mod desktop_prefs;
 mod discord_rpc;
+mod chat_file;
 mod external_url;
 mod json_export;
 mod loopback;
@@ -46,10 +47,10 @@ pub fn run() {
 
     builder
         .on_window_event(|window, event| {
-            desktop_prefs::on_window_event(window, event);
             pet_overlay::on_window_event(window, event);
         })
         .manage(ai_router::RouterState::default())
+        .manage(chat_file::SavedChatFiles::default())
         .manage(packet_buffer::PacketHub::default())
         .manage(deep_link::PendingJoin::default())
         .manage(party_local::PartyGateway::default())
@@ -67,8 +68,11 @@ pub fn run() {
             native_stream::host::stop_native_relay_node,
             native_stream::host::push_native_relay_signal,
             native_stream::host::native_stream_stats,
+            native_stream::host::native_viewer_paths,
             native_stream::host::native_pipeline_error,
             native_stream::host::set_native_broadcast_preview,
+            native_stream::host::open_local_preview,
+            native_stream::host::close_local_preview,
             capture::list_capture_sources,
             ai_router::update_peer_telemetry,
             ai_router::forget_routing_peer,
@@ -81,6 +85,8 @@ pub fn run() {
             discord_rpc::get_discord_rpc_status,
             discord_rpc::get_discord_rpc_voice_state,
             discord_rpc::restart_as_admin,
+            chat_file::save_chat_file,
+            chat_file::reveal_chat_file,
             external_url::open_external_url,
             deep_link::take_pending_join,
             deep_link::take_pending_invite,
@@ -90,6 +96,7 @@ pub fn run() {
             desktop_prefs::desktop_prefs_set,
             party_local::party_local_start,
             party_local::party_local_subtitle,
+            party_local::party_torrent_warmup,
             party_local::party_local_status,
             party_local::party_local_audio_flags,
             party_local::party_local_stop,
@@ -114,6 +121,14 @@ pub fn run() {
             native_mpv::native_mpv_seek,
             #[cfg(windows)]
             native_mpv::native_mpv_set_speed,
+            native_mpv::native_mpv_set_sub_delay,
+            native_mpv::native_mpv_set_sub_margin,
+            native_mpv::native_mpv_set_sub_speed,
+            native_mpv::native_mpv_level_tap,
+            native_mpv::native_mpv_audio_levels,
+            native_mpv::native_mpv_scan_start,
+            native_mpv::native_mpv_scan_poll,
+            native_mpv::native_mpv_scan_stop,
             #[cfg(windows)]
             native_mpv::native_mpv_set_fit,
             #[cfg(windows)]
@@ -140,6 +155,7 @@ pub fn run() {
             pet_overlay::set_pet_room_active,
             pet_overlay::apply_pet_settings,
             pet_overlay::move_pet_to_corner,
+            pet_overlay::drag_pet_window,
             pet_overlay::load_pet_settings,
             pet_overlay::save_pet_sprite,
             pet_overlay::remove_pet_sprite,
@@ -187,8 +203,16 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("erro ao iniciar o Telinha do Botecao");
+        .build(tauri::generate_context!())
+        .expect("erro ao iniciar o Telinha do Botecao")
+        .run(|_app, event| {
+            // Motor BitTorrent compartilhado: para com calma ao fechar (no máximo 3 s).
+            if let tauri::RunEvent::Exit = event {
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), party_local::shutdown_shared_torrent()).await;
+                });
+            }
+        });
 }
 
 /// QA local: `TELINHA_MOCK=1` abre a sala mock (`?mock`) no app, com lives e watch parties
@@ -254,6 +278,8 @@ fn recreate_main_for_profile(app: &tauri::App, profile: &str) -> tauri::Result<(
     WebviewWindowBuilder::new(app, &label, url)
         .title(title)
         .inner_size(1280.0, 800.0)
+        // Como a janela `main`: a barra do app já é desenhada, a do Windows duplicava.
+        .decorations(false)
         .data_directory(data_directory)
         .additional_browser_args(&browser_args)
         .build()?;

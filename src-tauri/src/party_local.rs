@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::runtime::Handle as TokioHandle;
+use librqbit::api::TorrentIdOrHash;
 use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session as TorrentSession, SessionOptions};
 
 use parking_lot::Mutex;
@@ -42,6 +43,20 @@ const PUBLIC_TRACKERS: &[&str] = &[
     "udp://tracker.dler.org:6969/announce",
     "https://tracker.tamersunion.org:443/announce",
 ];
+/// Prazo de cada busca de metadados pelo magnet. Um motor saudável acha em 2 a 5 s; entre
+/// uma tentativa e outra o motor é refeito do zero.
+const MAGNET_ATTEMPTS_SECS: [u64; 2] = [25, 40];
+
+/// Magnet com os trackers públicos dentro: em magnet o librqbit ignora `AddTorrentOptions::trackers`.
+fn magnet_link(hash: &str) -> String {
+    let mut link = format!("magnet:?xt=urn:btih:{hash}");
+    for tracker in PUBLIC_TRACKERS {
+        link.push_str("&tr=");
+        link.push_str(&tracker.replace(':', "%3A").replace('/', "%2F"));
+    }
+    link
+}
+
 /// Erro de um início substituído por outro mais novo. O front ignora.
 const SUPERSEDED_START: &str = "party-local-superseded";
 
@@ -100,9 +115,110 @@ fn drop_on_plain_thread<T: Send + 'static>(value: T) {
 
 async fn stop_torrent_playback(torrent: Arc<TorrentPlayback>) -> PathBuf {
     let directory = torrent.directory.clone();
-    let _ = torrent._session.stop().await;
+    if torrent.shared_session {
+        // Motor compartilhado: só este torrent sai; o DHT e os peers continuam quentes.
+        let _ = torrent._session.delete(TorrentIdOrHash::Id(torrent.handle.id()), false).await;
+        stop_if_retired(&torrent._session).await;
+    } else {
+        let _ = torrent._session.stop().await;
+    }
     let _ = tokio::task::spawn_blocking(move || drop_on_plain_thread(torrent)).await;
     directory
+}
+
+/// Motor BitTorrent único do app. Antes, cada filme criava uma sessão nova com DHT do zero
+/// (busca de peers e metadados recomeçava toda vez). Uma sessão só também evita o problema
+/// do endpoint UDP no Windows, que vinha de sessões sucessivas/concorrentes.
+static SHARED_TORRENT: std::sync::OnceLock<tokio::sync::Mutex<Option<Arc<TorrentSession>>>> = std::sync::OnceLock::new();
+
+async fn shared_torrent_session(default_dir: &Path) -> Result<Arc<TorrentSession>, String> {
+    let mut slot = SHARED_TORRENT.get_or_init(|| tokio::sync::Mutex::new(None)).lock().await;
+    if let Some(session) = slot.as_ref() {
+        return Ok(Arc::clone(session));
+    }
+    fs::create_dir_all(default_dir).map_err(|err| format!("pasta do motor BitTorrent: {err}"))?;
+    let session = tokio::time::timeout(
+        Duration::from_secs(30),
+        TorrentSession::new_with_opts(
+            default_dir.to_path_buf(),
+            SessionOptions { disable_dht_persistence: true, ..Default::default() },
+        ),
+    )
+    .await
+    .map_err(|_| "tempo esgotado ao inicializar o motor BitTorrent (DHT/rede).".to_string())?
+    .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
+    *slot = Some(Arc::clone(&session));
+    Ok(session)
+}
+
+/// Aposenta o motor atual: o próximo pedido cria outro, com sockets e DHT novos. Se um vídeo
+/// ainda toca por ele, o motor antigo só para quando esse vídeo sair (`stop_if_retired`).
+async fn retire_shared_engine(session: &Arc<TorrentSession>) {
+    let Some(lock) = SHARED_TORRENT.get() else { return };
+    {
+        let mut slot = lock.lock().await;
+        if slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, session)) {
+            *slot = None;
+        }
+    }
+    stop_if_retired(session).await;
+}
+
+/// Para um motor que já foi substituído e não tem mais nenhum torrent.
+async fn stop_if_retired(session: &Arc<TorrentSession>) {
+    let Some(lock) = SHARED_TORRENT.get() else { return };
+    let current = lock.lock().await.as_ref().is_some_and(|current| Arc::ptr_eq(current, session));
+    if !current && session.with_torrents(|torrents| torrents.next().is_none()) {
+        session.stop().await;
+    }
+}
+
+/// Motor compartilhado (DHT já quente). Se não subir, cai numa sessão só deste vídeo.
+async fn acquire_torrent_engine(base: &Path, torrent_dir: &Path) -> Result<(Arc<TorrentSession>, bool), String> {
+    let err = match shared_torrent_session(base).await {
+        Ok(session) => return Ok((session, true)),
+        Err(err) => err,
+    };
+    gateway_debug(format_args!("motor compartilhado indisponível, usando sessão própria: {err}"));
+    let session = tokio::time::timeout(
+        Duration::from_secs(30),
+        TorrentSession::new_with_opts(
+            torrent_dir.to_path_buf(),
+            SessionOptions { disable_dht_persistence: true, ..Default::default() },
+        ),
+    )
+    .await
+    .map_err(|_| "tempo esgotado ao inicializar o motor BitTorrent (DHT/rede).".to_string())?
+    .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
+    Ok((session, false))
+}
+
+/// Desfaz um início que falhou: no motor compartilhado tira só o torrent; na sessão
+/// efêmera (fallback), derruba a sessão inteira como antes.
+async fn discard_torrent_start(session: Arc<TorrentSession>, shared: bool, id: Option<usize>) {
+    if shared {
+        if let Some(id) = id {
+            let _ = session.delete(TorrentIdOrHash::Id(id), false).await;
+        }
+    } else {
+        stop_and_drop_torrent_session(session).await;
+    }
+}
+
+/// Liga o motor BitTorrent e o DHT antes de a pessoa escolher a fonte (Watch Party aberta).
+#[tauri::command]
+pub async fn party_torrent_warmup(app: AppHandle) -> Result<(), String> {
+    let base = torrent_base_dir(&app, None)?;
+    shared_torrent_session(&base).await.map(|_| ())
+}
+
+/// Ao fechar o app: para o motor compartilhado.
+pub async fn shutdown_shared_torrent() {
+    let Some(lock) = SHARED_TORRENT.get() else { return };
+    let session = lock.lock().await.take();
+    if let Some(session) = session {
+        stop_and_drop_torrent_session(session).await;
+    }
 }
 
 async fn stop_and_drop_torrent_session(session: Arc<TorrentSession>) {
@@ -126,6 +242,8 @@ async fn run_without_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send 
 
 struct TorrentPlayback {
     _session: Arc<TorrentSession>,
+    /// `true` quando é o motor compartilhado (sair tira só o torrent, não para a sessão).
+    shared_session: bool,
     handle: Arc<ManagedTorrent>,
     runtime: TokioHandle,
     file_idx: usize,
@@ -170,6 +288,24 @@ pub struct PartyLocalStarted {
     /// (``video/webm`` or ``video/mp4``). The field is named in camelCase
     /// for JSON serialization.
     pub mime_type: String,
+    /// Fases da abertura (ms desde o pedido), para medir a abertura de torrent.
+    pub timings: PartyLocalTimings,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyLocalTimings {
+    pub engine_ms: Option<u64>,
+    pub metadata_ms: Option<u64>,
+    pub metadata_from_cache: Option<bool>,
+    pub files_ready_ms: Option<u64>,
+    pub download_started_ms: Option<u64>,
+    pub ready_ms: u64,
+    /// Motor BitTorrent já estava ligado (pré-aquecido ou de um filme anterior).
+    pub engine_warm: Option<bool>,
+    pub shared_engine: Option<bool>,
+    /// Quantas vezes o motor foi refeito para achar este vídeo.
+    pub engine_restarts: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -765,6 +901,62 @@ enum TorrentBody {
     Broken,
 }
 
+/// O librqbit baixa primeiro o primeiro e o último pedaço de cada arquivo. No NTFS,
+/// arquivo comum escrito perto do fim reserva o tamanho inteiro: um REMUX de 94 GB
+/// num disco com 42 GB livres falhava no primeiro pedaço ("error writing chunk to
+/// disk") e o torrent inteiro parava em erro. Esparso, só ocupa o que foi baixado.
+/// O arquivo fica em `dir/relativo` (um arquivo só) ou `dir/<nome>/relativo`.
+fn prepare_sparse_torrent_file(dir: &Path, relative: &Path, len: u64) -> Result<(), String> {
+    let mut candidates = vec![dir.join(relative)];
+    if let Ok(entries) = fs::read_dir(dir) {
+        candidates.extend(entries.flatten().filter(|entry| entry.path().is_dir()).map(|entry| entry.path().join(relative)));
+    }
+    let path = candidates.into_iter().find(|path| path.is_file())
+        .ok_or_else(|| format!("arquivo {} não encontrado em {}", relative.display(), dir.display()))?;
+    let file = fs::OpenOptions::new().write(true).open(&path).map_err(|err| format!("abrir {}: {err}", path.display()))?;
+    mark_sparse(&file).map_err(|err| format!("marcar {} como esparso: {err}", path.display()))?;
+    if file.metadata().map(|meta| meta.len()).unwrap_or(0) < len {
+        file.set_len(len).map_err(|err| format!("ajustar tamanho de {}: {err}", path.display()))?;
+    }
+    gateway_debug(format_args!("arquivo esparso pronto: {} ({len} bytes)", path.display()));
+    Ok(())
+}
+
+#[cfg(windows)]
+fn mark_sparse(file: &File) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    use windows::Win32::System::IO::DeviceIoControl;
+    let mut returned = 0u32;
+    unsafe {
+        DeviceIoControl(HANDLE(file.as_raw_handle()), FSCTL_SET_SPARSE, None, 0, None, 0, Some(&mut returned), None)
+    }
+    .map_err(|err| err.to_string())
+}
+
+/// Fora do Windows os sistemas de arquivos comuns já criam arquivo esparso no `set_len`.
+#[cfg(not(windows))]
+fn mark_sparse(_file: &File) -> Result<(), String> {
+    Ok(())
+}
+
+/// Diagnóstico só no build de dev: cada Range que o gateway serve do torrent, em
+/// `%TEMP%\telinha-gateway-debug.log`. No release não grava nada.
+fn gateway_debug(line: std::fmt::Arguments<'_>) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let path = std::env::temp_dir().join("telinha-gateway-debug.log");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or_default();
+        let _ = writeln!(file, "{now} {line}");
+    }
+}
+
 fn write_torrent_media(
     socket: &mut TcpStream,
     torrent: &TorrentPlayback,
@@ -773,6 +965,7 @@ fn write_torrent_media(
     audio_flags: &[(u64, u8)],
 ) -> std::io::Result<()> {
     let _ = socket.set_write_timeout(Some(Duration::from_secs(120)));
+    let started = std::time::Instant::now();
     let writer = if head { None } else { Some(socket.try_clone()?) };
     let result = torrent.runtime.block_on(async {
         let mut stream = torrent.handle.clone().stream(torrent.file_idx)
@@ -787,6 +980,10 @@ fn write_torrent_media(
             None => (0, total - 1),
         };
         let (start, end) = clamp_range(start, requested_end);
+        gateway_debug(format_args!(
+            "pedido range={range:?} head={head} -> {start}-{end}/{total} ({:.1}% do arquivo)",
+            start as f64 * 100.0 / total as f64
+        ));
         if head {
             return Ok(TorrentBody::Head { total, start, end });
         }
@@ -836,6 +1033,16 @@ fn write_torrent_media(
         }
         Ok(TorrentBody::Streamed)
     });
+    gateway_debug(format_args!(
+        "resposta range={range:?} em {} ms: {}",
+        started.elapsed().as_millis(),
+        match &result {
+            Ok(TorrentBody::Head { .. }) => "HEAD".to_string(),
+            Ok(TorrentBody::Streamed) => "enviado inteiro".to_string(),
+            Ok(TorrentBody::Broken) => "cortado no meio (mpv fechou ou timeout)".to_string(),
+            Ok(TorrentBody::Unavailable(error)) | Err(error) => format!("503: {error}"),
+        }
+    ));
     match result {
         Ok(TorrentBody::Head { total, start, end }) => {
             let length = end - start + 1;
@@ -941,6 +1148,9 @@ fn delete_session_files(session: &Session) {
 
 #[tauri::command]
 pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
+    let started_at = std::time::Instant::now();
+    let elapsed = move || started_at.elapsed().as_millis() as u64;
+    let mut timings = PartyLocalTimings::default();
     let allow_local = request.allow_local.unwrap_or(false);
     let url = match request.url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         Some(raw) => {
@@ -969,29 +1179,29 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
             base.join(format!("torrent-{}", session_token))
         };
         let runtime = TokioHandle::current();
-        // Cada reprodução cria uma sessão librqbit isolada. A persistência DHT padrão
-        // reutiliza o endpoint UDP salvo globalmente e pode falhar ao iniciar sessões
-        // sucessivas/concorrentes no Windows. Mantemos DHT ativo, mas sem persistir
-        // seu socket/estado entre sessões efêmeras de playback.
-        let torrent_session = tokio::time::timeout(
-            Duration::from_secs(30),
-            TorrentSession::new_with_opts(
-                torrent_dir.clone(),
-                SessionOptions {
-                    disable_dht_persistence: true,
-                    ..Default::default()
-                },
-            ),
-        )
-        .await
-        .map_err(|_| "tempo esgotado ao inicializar o motor BitTorrent (DHT/rede).".to_string())?
-        .map_err(|err| format!("inicializar motor BitTorrent: {err}"))?;
-        let magnet = format!("magnet:?xt=urn:btih:{}", hash);
-        // Trackers públicos além do DHT: o DHT começa do zero a cada sessão e, sem eles,
-        // fontes do Torrentio (magnet sem trackers) ficavam sem nenhum peer.
-        let options = || AddTorrentOptions {
+        let engine_warm = SHARED_TORRENT.get().is_some_and(|lock| lock.try_lock().is_ok_and(|slot| slot.is_some()));
+        let (mut torrent_session, mut shared_session) = acquire_torrent_engine(&base, &torrent_dir).await?;
+        timings.engine_ms = Some(elapsed());
+        timings.engine_warm = Some(engine_warm);
+        timings.shared_engine = Some(shared_session);
+        // Mesmo torrent ainda no motor (filme reaberto antes de a sessão anterior sair):
+        // tira antes, senão o librqbit devolve o antigo, gravando na pasta que vai ser apagada.
+        if shared_session {
+            if let Ok(id20) = hash.parse::<librqbit::dht::Id20>() {
+                if torrent_session.get(TorrentIdOrHash::Hash(id20)).is_some() {
+                    let _ = torrent_session.delete(TorrentIdOrHash::Hash(id20), false).await;
+                }
+            }
+        }
+        // Entra pausado: o arquivo vira esparso antes do primeiro pedaço (ver
+        // `prepare_sparse_torrent_file`) e só então o download começa (`unpause`).
+        // No motor compartilhado cada filme grava na própria pasta (a mesma de antes).
+        let output_folder = torrent_dir.to_string_lossy().into_owned();
+        let options = |shared: bool| AddTorrentOptions {
             only_files: Some(vec![file_idx as usize]),
             trackers: Some(PUBLIC_TRACKERS.iter().map(|tracker| tracker.to_string()).collect()),
+            paused: true,
+            output_folder: shared.then(|| output_folder.clone()),
             ..Default::default()
         };
         // Metadados guardados da abertura anterior: reabrir não depende de achar peers
@@ -1002,7 +1212,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         if let Some(bytes) = cached_meta {
             let attempt = tokio::time::timeout(
                 Duration::from_secs(30),
-                torrent_session.add_torrent(AddTorrent::from_bytes(bytes), Some(options())),
+                torrent_session.add_torrent(AddTorrent::from_bytes(bytes), Some(options(shared_session))),
             )
             .await;
             if matches!(attempt, Ok(Ok(_))) {
@@ -1011,42 +1221,90 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
                 let _ = fs::remove_file(path);
             }
         }
-        let added = match added {
-            Some(attempt) => attempt,
-            None => tokio::time::timeout(
-                Duration::from_secs(30),
-                torrent_session.add_torrent(AddTorrent::from_url(magnet), Some(options())),
-            )
-            .await,
-        };
-        let handle = match added {
-            Err(_) => {
-                stop_and_drop_torrent_session(torrent_session).await;
-                return Err("tempo esgotado ao adicionar o torrent ao motor BitTorrent.".into());
-            }
-            Ok(Err(err)) => {
-                stop_and_drop_torrent_session(torrent_session).await;
-                return Err(format!("adicionar torrent: {err}"));
-            }
-            Ok(Ok(response)) => match response.into_handle() {
-                Some(handle) => handle,
+        // Pelo magnet, o `add_torrent` do librqbit já espera os metadados chegarem dos peers
+        // (resolve_magnet): o prazo aqui é o da busca de metadados, não só o de registrar.
+        // Sem resposta, o motor é refeito (sockets e DHT novos) e a busca recomeça sozinha.
+        let from_magnet = added.is_none();
+        let mut attempts = MAGNET_ATTEMPTS_SECS.iter().enumerate();
+        let handle = loop {
+            let result = match added.take() {
+                Some(attempt) => attempt,
                 None => {
-                    stop_and_drop_torrent_session(torrent_session).await;
-                    return Err("o motor BitTorrent não retornou um torrent ativo".into());
+                    let Some((index, seconds)) = attempts.next() else {
+                        discard_torrent_start(torrent_session, shared_session, None).await;
+                        return Err("tempo esgotado aguardando metadados do torrent.".into());
+                    };
+                    if index > 0 {
+                        // Fechou o player ou escolheu outra fonte enquanto esperava.
+                        if gateway.inner.lock().latest_start.as_deref() != Some(session_token.as_str()) {
+                            discard_torrent_start(torrent_session, shared_session, None).await;
+                            return Err(SUPERSEDED_START.into());
+                        }
+                        gateway_debug(format_args!("sem metadados: refazendo o motor BitTorrent"));
+                        if shared_session {
+                            retire_shared_engine(&torrent_session).await;
+                        } else {
+                            stop_and_drop_torrent_session(torrent_session).await;
+                        }
+                        (torrent_session, shared_session) = acquire_torrent_engine(&base, &torrent_dir).await?;
+                        timings.engine_restarts += 1;
+                    }
+                    tokio::time::timeout(
+                        Duration::from_secs(*seconds),
+                        torrent_session.add_torrent(AddTorrent::from_url(magnet_link(&hash)), Some(options(shared_session))),
+                    )
+                    .await
                 }
-            },
+            };
+            match result {
+                Err(_) => continue,
+                Ok(Err(err)) => {
+                    // `{:#}`: a causa (disco cheio, rede) vem no fim da cadeia.
+                    gateway_debug(format_args!("adicionar torrent: {err:#}"));
+                    if attempts.len() > 0 {
+                        continue;
+                    }
+                    discard_torrent_start(torrent_session, shared_session, None).await;
+                    return Err(format!("adicionar torrent: {err:#}"));
+                }
+                Ok(Ok(response)) => match response.into_handle() {
+                    Some(handle) => break handle,
+                    None => {
+                        discard_torrent_start(torrent_session, shared_session, None).await;
+                        return Err("o motor BitTorrent não retornou um torrent ativo".into());
+                    }
+                },
+            }
         };
+        timings.metadata_ms = Some(elapsed());
+        timings.metadata_from_cache = Some(!from_magnet);
         let initialized = tokio::time::timeout(Duration::from_secs(90), handle.wait_until_initialized()).await;
         match initialized {
             Err(_) => {
-                stop_and_drop_torrent_session(torrent_session).await;
-                return Err("tempo esgotado aguardando metadados do torrent (90 s). Verifique a conexão DHT/peers e tente outra fonte.".into());
+                discard_torrent_start(torrent_session, shared_session, Some(handle.id())).await;
+                return Err("tempo esgotado preparando os arquivos do torrent (90 s).".into());
             }
             Ok(Err(err)) => {
-                stop_and_drop_torrent_session(torrent_session).await;
-                return Err(format!("aguardar metadados do torrent: {err}"));
+                discard_torrent_start(torrent_session, shared_session, Some(handle.id())).await;
+                return Err(format!("preparar os arquivos do torrent: {err:#}"));
             }
             Ok(Ok(())) => {}
+        }
+        let relative = handle
+            .with_metadata(|metadata| metadata.file_infos.get(file_idx as usize).map(|file| (file.relative_filename.clone(), file.len)))
+            .ok()
+            .flatten();
+        if let Some((relative, len)) = relative {
+            if let Err(err) = prepare_sparse_torrent_file(&torrent_dir, &relative, len) {
+                // Sem esparso o download ainda pode dar certo (disco com espaço sobrando).
+                eprintln!("[party_local] arquivo esparso: {err}");
+                gateway_debug(format_args!("arquivo esparso falhou: {err}"));
+            }
+        }
+        timings.files_ready_ms = Some(elapsed());
+        if let Err(err) = torrent_session.unpause(&handle).await {
+            discard_torrent_start(torrent_session, shared_session, Some(handle.id())).await;
+            return Err(format!("iniciar o download do torrent: {err:#}"));
         }
         if let Some(path) = &meta_path {
             if !path.exists() {
@@ -1057,6 +1315,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
                 }
             }
         }
+        timings.download_started_ms = Some(elapsed());
         let mime = match handle.with_metadata(|metadata| {
             let extension = metadata.file_infos.get(file_idx as usize)
                 .and_then(|file| file.relative_filename.extension())
@@ -1075,12 +1334,13 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         }) {
             Ok(mime) => mime.to_string(),
             Err(err) => {
-                stop_and_drop_torrent_session(torrent_session).await;
+                discard_torrent_start(torrent_session, shared_session, Some(handle.id())).await;
                 return Err(format!("identificar arquivo do torrent: {err}"));
             }
         };
         Some(Arc::new(TorrentPlayback {
             _session: torrent_session,
+            shared_session,
             handle,
             runtime,
             file_idx: file_idx as usize,
@@ -1179,6 +1439,7 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         file_idx,
         subtitles: published,
         mime_type: session_mime,
+        timings: PartyLocalTimings { ready_ms: elapsed(), ..timings },
     })
 }
 
@@ -1642,5 +1903,95 @@ mod tests {
         shared.stop.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(("127.0.0.1", port));
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod sparse_tests {
+    use super::*;
+
+    #[test]
+    fn arquivo_do_torrent_fica_esparso_com_o_tamanho_todo_sem_ocupar_disco() {
+        let dir = std::env::temp_dir().join(format!("telinha-sparse-{}", token()));
+        let sub = dir.join("Filme.2160p");
+        fs::create_dir_all(&sub).unwrap();
+        // Como o librqbit deixa quando o set_len falha: arquivo criado e vazio.
+        fs::write(sub.join("filme.mkv"), b"").unwrap();
+        let len = 200 * 1024 * 1024 * 1024u64; // 200 GB: mais que qualquer disco de CI livre.
+
+        prepare_sparse_torrent_file(&dir, Path::new("filme.mkv"), len).unwrap();
+
+        let path = sub.join("filme.mkv");
+        assert_eq!(fs::metadata(&path).unwrap().len(), len);
+        // Escrever perto do fim não pode reservar o arquivo inteiro.
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(len - 16)).unwrap();
+        file.write_all(&[7u8; 16]).unwrap();
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arquivo_do_torrent_ausente_vira_erro_legivel() {
+        let dir = std::env::temp_dir().join(format!("telinha-sparse-{}", token()));
+        fs::create_dir_all(&dir).unwrap();
+        let err = prepare_sparse_torrent_file(&dir, Path::new("nada.mkv"), 10).unwrap_err();
+        assert!(err.contains("não encontrado"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod torrent_engine_tests {
+    use super::*;
+
+    #[test]
+    fn magnet_leva_os_trackers_publicos() {
+        // O librqbit ignora `AddTorrentOptions::trackers` em magnet: só vale o que está no link.
+        let magnet = librqbit::Magnet::parse(&magnet_link("08ada5a7a6183aae1e09d831df6748d566095a10")).unwrap();
+        assert_eq!(magnet.trackers, PUBLIC_TRACKERS);
+    }
+
+    /// No Windows, responder a um peer com a porta fechada faz o `recv_from` seguinte devolver
+    /// WSAECONNRESET. Antes isso encerrava o DHT e nenhum torrent abria até reiniciar o app.
+    #[tokio::test]
+    async fn dht_sobrevive_a_peer_com_a_porta_fechada() {
+        use librqbit::dht::{DhtConfig, DhtState};
+        const PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
+        let dht = DhtState::with_config(DhtConfig {
+            bootstrap_addrs: Some(vec!["127.0.0.1:9".into()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let target = ("127.0.0.1", dht.listen_addr().port());
+        for _ in 0..5 {
+            let gone = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            gone.send_to(PING, target).unwrap();
+            drop(gone);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        peer.send_to(PING, target).await.unwrap();
+        let mut buf = [0u8; 512];
+        let answer = tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut buf)).await;
+        assert!(matches!(answer, Ok(Ok(_))), "o DHT parou de responder: {answer:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn motor_aposentado_da_lugar_a_um_novo() {
+        let base = std::env::temp_dir().join(format!("telinha-engine-{}", token()));
+        let first = shared_torrent_session(&base).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &shared_torrent_session(&base).await.unwrap()));
+        retire_shared_engine(&first).await;
+        assert!(first.cancellation_token().is_cancelled(), "o motor antigo, sem torrent, precisa parar");
+        let second = shared_torrent_session(&base).await.unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(!second.cancellation_token().is_cancelled());
+        // Aposentar de novo o antigo não pode derrubar o atual.
+        retire_shared_engine(&first).await;
+        assert!(Arc::ptr_eq(&second, &shared_torrent_session(&base).await.unwrap()));
+        shutdown_shared_torrent().await;
+        let _ = fs::remove_dir_all(&base);
     }
 }

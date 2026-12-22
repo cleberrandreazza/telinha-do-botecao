@@ -7,7 +7,10 @@ import { youtubeThumbSources } from '../lib/party/youtube';
 import type { PartyState } from '../lib/party/partyTypes';
 import PartyHeader from './PartyHeader';
 import ThumbLoader, { THUMB_GIVE_UP_MS, type ThumbPhase } from './ThumbLoader';
+import { AnimatePresence } from 'motion/react';
+import { EndSessionDialog } from './PartySessionExit';
 import Button from './ui/Button';
+import IconButton from './ui/IconButton';
 import Icon from './ui/Icon';
 
 export function sessionArt(party: PartyState, slot: 'hero' | 'card'): string[] {
@@ -105,6 +108,10 @@ interface PartySessionsProps {
   onBack: () => void;
   onCreate: () => void;
   onJoin: (partyId: string) => void;
+  /** Quem pode encerrar vê o botão em cada sessão. */
+  canEnd: (party: PartyState) => boolean;
+  onEnd: (partyId: string) => void;
+  myPeerId: string;
   /** App desktop? No navegador, sessões de torrent ficam bloqueadas. */
   desktop?: boolean;
   /** Dentro da Room, que já tem a barra da janela. */
@@ -112,10 +119,26 @@ interface PartySessionsProps {
 }
 
 /** Sessões abertas na sala: entrar numa ou criar outra. */
-export default function PartySessions({ parties, onBack, onCreate, onJoin, desktop = isTauriDesktop(), embeddedInRoom = false }: PartySessionsProps) {
+export default function PartySessions({ parties, onBack, onCreate, onJoin, canEnd, onEnd, myPeerId, desktop = isTauriDesktop(), embeddedInRoom = false }: PartySessionsProps) {
   // A mais assistida vai para o destaque e não se repete na lista de baixo.
   const [featured, ...others] = [...parties].sort((x, y) => y.participants.length - x.participants.length);
+  const [endingId, setEndingId] = useState<string | null>(null);
+  const ending = parties.find((party) => party.partyId === endingId && canEnd(party));
   return (
+    <div className="relative h-full w-full">
+    <AnimatePresence>
+      {ending && (
+        <EndSessionDialog
+          count={ending.participants.length}
+          inside={ending.participants.includes(myPeerId)}
+          onCancel={() => setEndingId(null)}
+          onConfirm={() => {
+            setEndingId(null);
+            onEnd(ending.partyId);
+          }}
+        />
+      )}
+    </AnimatePresence>
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 md:px-10">
       <PartyHeader embeddedInRoom={embeddedInRoom} backTo="Home" onBack={onBack} trail={['Home']} title="Watch party" showControls={false}>
         <Button variant="primary" icon="add" onClick={onCreate}>Criar nova sessão</Button>
@@ -152,6 +175,11 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, deskt
                   Entrar na sessão
                 </Button>
               )}
+              {canEnd(featured) && (
+                <Button variant="danger" size="lg" icon="stop_circle" className="ml-3 mt-3 rounded-full px-6" onClick={() => setEndingId(featured.partyId)}>
+                  Encerrar
+                </Button>
+              )}
             </div>
           </section>
         );
@@ -178,7 +206,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, deskt
           {others.map((party) => {
             const blocked = partyBlockedHere(party.source, desktop);
             return (
-            <li key={party.partyId} className="mb-3 break-inside-avoid">
+            <li key={party.partyId} className="relative mb-3 break-inside-avoid">
               <button
                 type="button"
                 aria-disabled={blocked || undefined}
@@ -202,11 +230,23 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, deskt
                   <span className="block text-caption text-white/70">{party.participants.length} assistindo</span>
                 </span>
               </button>
+              {canEnd(party) && (
+                <span className="absolute right-2 top-2 z-20">
+                <IconButton
+                  icon="close"
+                  label={`Encerrar ${partyEventTitle(party)}`}
+                  size="sm"
+                  className="bg-black/75 text-white"
+                  onClick={() => setEndingId(party.partyId)}
+                />
+                </span>
+              )}
             </li>
             );
           })}
         </ul>
       )}
+    </div>
     </div>
   );
 }

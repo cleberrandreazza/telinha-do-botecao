@@ -12,6 +12,7 @@ export function PlayerButton({
   disabled,
   large,
   ariaLabel,
+  expanded,
 }: {
   icon: string;
   label: string;
@@ -21,15 +22,18 @@ export function PlayerButton({
   large?: boolean;
   /** Quando o nome acessível precisa ser mais longo que o hint. */
   ariaLabel?: string;
+  /** Botão que abre um painel: aberto, a dica some para não cobrir o conteúdo. */
+  expanded?: boolean;
   size?: string;
   className?: string;
 }) {
   return (
-    <HoverHint hint={label} zIndexClass="z-[120]">
+    <HoverHint hint={label} hideHint={expanded} zIndexClass="z-[120]">
       <button
         type="button"
         onClick={() => onClick?.()}
         aria-label={ariaLabel ?? label}
+        aria-expanded={expanded}
         disabled={disabled}
         className={`${large ? 'h-10 w-10' : 'h-9 w-9'} flex items-center justify-center rounded-full cursor-pointer transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.94] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:active:scale-100 ${
           variant === 'active'

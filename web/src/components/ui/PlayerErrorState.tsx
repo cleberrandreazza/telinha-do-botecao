@@ -52,9 +52,9 @@ export function PlayerErrorState({
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2, ease: EASE }}
-        className={`pointer-events-auto w-full max-w-sm rounded-xl border border-rose-400/40 bg-[#111318] text-center text-white shadow-modal ${compact ? 'p-3' : 'p-4'}`}
+        className={`pointer-events-auto w-full max-w-sm rounded-xl border border-line bg-[#111318]/95 text-center text-white shadow-modal ${compact ? 'p-3' : 'p-4'}`}
       >
-        <Icon name={icon} size={compact ? 18 : 22} className="mx-auto text-rose-300" />
+        <Icon name={icon} size={compact ? 18 : 22} className="mx-auto text-white/70" />
         <p className={`mt-2 font-semibold ${compact ? 'text-label' : 'text-body'}`}>{heading}</p>
         <p className={`mt-1 leading-snug text-white/80 ${compact ? 'text-caption' : 'text-label'}`}>{detail}</p>
         {(onAction && actionLabel) || (onSecondaryAction && secondaryActionLabel) ? (

@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { isTauriDesktop } from '../../lib/utils';
 
@@ -54,10 +53,7 @@ export function AppWindowControls({
       onClose();
       return;
     }
-    if (win.label === 'main') {
-      void invoke('hide_main_window').catch(() => {});
-      return;
-    }
+    // Na `main` o Rust decide entre esconder na bandeja e encerrar, conforme a preferência.
     void win.close().catch(() => {});
   };
 

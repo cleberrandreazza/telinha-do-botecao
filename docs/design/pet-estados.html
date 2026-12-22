@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Pet: todos os estados</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Tokens copiados de web/src/index.css */
+:root{color-scheme:dark;--bg:#0c0e13;--surface:#111318;--panel:#1e2025;--high:#282a2f;--highest:#33353a;--ink:#e2e2e9;--ink2:#bbcabf;--subtle:#94a3b8;--line:#272a37;--strong:#333842;--primary:#4edea3;--green:#10b981;--on-green:#003824}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:14px/20px Geist,system-ui,sans-serif;padding:24px;display:flex;flex-direction:column;align-items:center;gap:20px}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+svg.i{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block;flex:none}
+h1{font-size:18px;line-height:24px;font-weight:600;margin:0}
+.bar{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.bar button{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--strong);font-weight:500;font-size:13px}
+.bar button:hover{background:var(--high)}
+.bar button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:var(--on-green)}
+.zone{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 12px}
+.pet{width:84px;height:84px;display:grid;place-items:center}
+.pet img{width:72px;height:72px;object-fit:contain;image-rendering:pixelated;display:block}
+.dock{position:relative;z-index:20;width:252px;height:40px;border-radius:20px;border:1px solid var(--line);background:var(--panel);box-shadow:0 2px 10px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;gap:2px;opacity:0}
+.dock:not(.on){pointer-events:none}
+.dock button{position:relative;width:28px;height:28px;border-radius:14px;display:grid;place-items:center;flex:none;transition:background-color .2s}
+.dock button:hover,.dock button.sel{background:var(--highest)}
+.dock hr{width:1px;height:16px;border:0;margin:0 2px;background:rgba(60,74,66,.4);flex:none}
+.dock b{position:absolute;top:-2px;right:-2px;min-width:14px;height:14px;border-radius:7px;background:var(--green);color:var(--on-green);font-size:8px;line-height:14px;text-align:center}
+.party{color:var(--primary)}.live{color:#f87171}
+.slot{position:absolute;bottom:40px;left:50%;transform:translateX(-50%);z-index:10;width:254px;padding:0 12px 8px;display:grid}
+.slot.off{pointer-events:none}
+.pop{grid-area:1/1;align-self:end;position:relative;width:230px;overflow:hidden;border:1px solid var(--line);border-radius:20px;background:var(--panel);box-shadow:0 8px 20px rgba(0,0,0,.5);visibility:hidden}
+.view{padding:8px;width:228px}
+.new .view{position:absolute;left:0;bottom:0}
+.row{display:flex;width:100%;align-items:center;gap:10px;border-radius:12px;padding:8px;font-size:12px;line-height:16px;font-weight:500;text-align:left}
+.row:hover{background:var(--highest)}
+.row i{width:28px;height:28px;border-radius:14px;background:var(--high);display:grid;place-items:center;flex:none;font-style:normal;font-size:11px;font-weight:600}
+.row span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row em{font-style:normal;font-size:9px;font-weight:600;border-radius:9px;padding:1px 8px;background:rgba(14,165,233,.15);color:#7dd3fc;white-space:nowrap}
+.row.bad{color:#fca5a5}.row.bad i{background:rgba(239,68,68,.15)}
+
+body{align-items:stretch;max-width:1240px;margin:0 auto;gap:32px}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between}
+.bar{justify-content:flex-start}
+h2{font-size:16px;line-height:24px;font-weight:600;margin:0 0 4px}
+p{margin:0;color:var(--ink2);max-width:75ch}
+section>p{margin-bottom:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px 16px}
+figure{margin:0;min-width:0}
+figcaption{margin-top:8px;font-weight:600}
+figcaption small{display:block;font-size:13px;line-height:18px;font-weight:400;color:var(--ink2)}
+.win{position:relative;height:166px;border-radius:12px;background:#fcfcfc;overflow:hidden;color:var(--ink)}
+#look .win{height:200px}.tall .win{height:328px}.dark .win,.dark td{background:#2b303b}
+.zone{width:276px}
+.dock.on{opacity:1}
+.pop,.view{visibility:visible}
+.pet{position:relative;flex:none}
+.ok{background:rgba(16,185,129,.15)!important;color:#34d399}
+.amber{color:#fbbf24}
+.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+.warn{display:flex;align-items:center;gap:8px;margin-bottom:6px;border-radius:12px;padding:6px 10px;font-size:11px;line-height:16px;font-weight:500;background:rgba(245,158,11,.1);color:#fcd34d}
+.warn:before{content:"";width:8px;height:8px;border-radius:4px;background:#fbbf24}
+.row[disabled]{opacity:.45;cursor:not-allowed}.row[disabled]:hover{background:none}.row.idle[disabled]{opacity:1;cursor:default}
+.row em.on{background:rgba(239,68,68,.15);color:#fca5a5}.row em.in{background:var(--high);color:var(--ink2)}
+.row i.ok{background:rgba(16,185,129,.15)}
+.none{padding:8px 0;text-align:center;font-size:12px;line-height:16px;color:var(--ink2)}
+.all{width:100%;margin-top:4px;padding:8px;border-top:1px solid var(--line);border-radius:12px;font-size:11px;line-height:16px;font-weight:500;color:var(--ink2)}
+.all:hover{background:var(--highest)}
+.add{width:72px;height:72px;border-radius:36px;border:2px dashed rgba(60,74,66,.9);display:grid;place-items:center;font-size:24px;color:var(--ink2);background:var(--panel)}
+.scroll{overflow-x:auto}
+table{border-collapse:separate;border-spacing:8px;margin:0 -8px}
+th{font-weight:600;text-align:left;vertical-align:bottom;font-size:13px;line-height:18px;min-width:128px}
+th small{display:block;font-weight:400;color:var(--ink2);font-size:12px;line-height:16px}
+tbody th{vertical-align:middle;min-width:88px}
+td{background:#fcfcfc;border-radius:12px;height:112px;text-align:center;color:#475569;font-size:11px;line-height:14px}
+.dark td{color:#cbd5e1}
+td img{width:72px;height:72px;object-fit:contain;image-rendering:pixelated;display:block;margin:0 auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>Pet: todos os estados</h1>
+  <div class="bar" role="group" aria-label="Aparência e fundo">
+    <button data-skin="retro" aria-pressed="true">Retrô</button><button data-skin="slot2" aria-pressed="false">Slot 2</button><button data-skin="slot3" aria-pressed="false">Slot 3</button><button data-skin="slot4" aria-pressed="false">Slot 4</button>
+    <button id="bg" aria-pressed="false">Fundo escuro</button>
+  </div>
+</header>
+<p id="err" hidden>A biblioteca de animação não carregou: os estados aparecem parados. Rode <code>npm run install:all</code> na raiz do repositório.</p>
+
+<section><h2>Humores</h2>
+<p>Quando dois acontecem juntos, vale o que está mais à esquerda. Todos ocupam a mesma caixa de 72px.</p>
+<div class="scroll"><table id="moods"></table></div></section>
+<section><h2>Movimento</h2><p>O Pet só pula: não gira nem muda de tamanho.</p><div class="grid" id="motion"></div></section>
+<section><h2>Barra</h2><p>Aparece com o mouse sobre o Pet e some 0,22s depois que ele sai.</p><div class="grid" id="dock"></div></section>
+<section><h2>Menus</h2><p>Abrem ao passar o mouse no ícone, acima da barra, e cobrem o Pet.</p><div class="grid tall" id="menus"></div></section>
+<section><h2>Tamanho e aparência</h2><p>Só mudam nas configurações do Pet.</p><div class="grid" id="look"></div></section>
+
+<!-- Mesmo pacote de animação do app -->
+<script src="../../web/node_modules/motion/dist/motion.js"></script>
+<script>
+const I = {
+ "monitor-up": "<path d=\"m9 10 3-3 3 3\"/><path d=\"M12 13V7\"/><rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><path d=\"M12 17v4\"/><path d=\"M8 21h8\"/>",
+ "clapperboard": "<path d=\"m12.296 3.464 3.02 3.956\"/><path d=\"M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z\"/><path d=\"M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/><path d=\"m6.18 5.276 3.1 3.899\"/>",
+ "link-2": "<path d=\"M9 17H7A5 5 0 0 1 7 7h2\"/><path d=\"M15 7h2a5 5 0 1 1 0 10h-2\"/><line x1=\"8\" x2=\"16\" y1=\"12\" y2=\"12\"/>",
+ "users": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><path d=\"M16 3.128a4 4 0 0 1 0 7.744\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.87\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/>",
+ "message-square": "<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/>",
+ "settings": "<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>",
+ "x": "<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>",
+ "log-in": "<path d=\"m10 17 5-5-5-5\"/><path d=\"M15 12H3\"/><path d=\"M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4\"/>",
+ "log-out": "<path d=\"m16 17 5-5-5-5\"/><path d=\"M21 12H9\"/><path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\"/>",
+ "app-window": "<rect x=\"2\" y=\"4\" width=\"20\" height=\"16\" rx=\"2\"/><path d=\"M14 4v4\"/><path d=\"M18 4v4\"/><path d=\"M2 8h20\"/>",
+ "picture-in-picture-2": "<path d=\"M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4\"/><rect width=\"10\" height=\"7\" x=\"12\" y=\"13\" rx=\"2\"/>",
+ "activity": "<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/>",
+ "settings-2": "<path d=\"M14 17H5\"/><path d=\"M19 7h-9\"/><circle cx=\"17\" cy=\"17\" r=\"3\"/><circle cx=\"7\" cy=\"7\" r=\"3\"/>",
+ "square-stop": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><rect x=\"9\" y=\"9\" width=\"6\" height=\"6\" rx=\"1\"/>",
+ "loader-circle": "<path d=\"M21 12a9 9 0 1 1-6.219-8.56\"/>",
+ "check": "<path d=\"M20 6 9 17l-5-5\"/>",
+ "plus": "<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>",
+ "refresh-cw": "<path d=\"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/><path d=\"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16\"/><path d=\"M8 16H3v5\"/>"
+};
+const svg = (n, s = 15, c = '') => `<svg class="i ${c}" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const ASSET = '../../web/src/assets/pet/';
+const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
+let skin = 'retro';
+const src = (sk, m) => ASSET + (sk === 'retro' ? '' : sk + '/') + m + '.png';
+
+// Ordem de resolvePetMood em web/src/lib/petMood.ts
+const MOODS = [
+  ['sad', 'Triste', 'Reconectando, ou 6s após sair da sala'],
+  ['surprise', 'Surpreso', 'Notificação, por 3,5s'],
+  ['hover', 'Feliz', 'Mouse sobre o Pet'],
+  ['active', 'Transmitindo', 'Sua tela está ao vivo'],
+  ['away', 'Ausente', '5 min sem mouse nem teclado'],
+  ['idle', 'Normal', 'Quando nada disso acontece'],
+];
+const SKINS = [['retro', 'Retrô'], ['slot2', 'Slot 2'], ['slot3', 'Slot 3'], ['slot4', 'Slot 4']];
+$('#moods').innerHTML = `<thead><tr><td style="background:none;height:0"></td>${MOODS.map(([, n, d]) => `<th scope="col">${n}<small>${d}</small></th>`).join('')}</tr></thead><tbody>${SKINS.map(([s, n]) => `<tr><th scope="row">${n}</th>${MOODS.map(([m, l]) => `<td><img src="${src(s, m)}" alt="${n}, ${l}"></td>`).join('')}</tr>`).join('')}</tbody>`;
+
+const row = (icon, label, o = {}) => `<button class="row ${o.bad ? 'bad' : ''} ${o.idle ? 'idle' : ''}" ${o.off || o.idle ? 'disabled' : ''}><i class="${o.ok ? 'ok' : ''}">${o.letter || svg(icon, 14, o.busy ? 'spin' : '')}</i><span${o.wrap ? ' style="white-space:normal"' : ''}>${label}</span>${o.tag ? `<em class="${o.cls || ''}">${o.tag}</em>` : ''}</button>`;
+const P = {
+  live: (n) => row('', n, { letter: n[0], tag: 'AO VIVO', cls: 'on' }),
+  party: (n) => row('', n, { letter: n[0], tag: 'EM WATCH PARTY' }),
+  idle: (n) => row('', n, { letter: n[0], tag: 'NA SALA', cls: 'in', idle: 1 }),
+};
+const sync = (l = 'Sincronizar sala', icon = 'refresh-cw', o) => row(icon, l, o);
+const copy = (o) => row(o?.ok ? 'check' : 'link-2', 'Copiar link da sala', o), join = (o) => row('log-in', 'Entrar em uma sala', o), leave = (o) => row('log-out', 'Desconectar', { bad: 1, ...o });
+
+function dock(o) {
+  const b = (k, icon, label, cls = '', badge = '') => `<button class="${cls} ${o.sel === k ? 'sel' : ''}" aria-label="${label}">${icon}${badge ? `<b>${badge}</b>` : ''}</button>`;
+  const n = o.people ?? 2;
+  return `<nav class="dock on" aria-label="Acesso rápido">
+    ${b('live', svg('monitor-up'), o.sharing ? 'Controles da transmissão' : 'Compartilhar tela', o.sharing ? 'live' : '')}
+    ${b('party', svg('clapperboard'), 'Watch Party', o.party ? 'party' : '')}<hr>
+    ${b('room', o.reconnecting ? svg('loader-circle', 15, 'spin amber') : svg(o.copied ? 'check' : 'link-2'), o.reconnecting ? 'Reconectando à sala' : 'Opções da sala', o.copied ? 'ok' : '')}
+    ${b('people', svg('users'), 'Pessoas na sala: ' + n, '', n || '')}
+    ${b('chat', svg('message-square'), 'Chat', '', o.unread)}<hr>
+    ${b('cfg', svg('settings'), 'Configurações')}${b('x', svg('x'), 'Esconder PET')}</nav>`;
+}
+function card(o) {
+  const z = Math.round(72 * (o.scale || 1));
+  const img = o.custom ? '<span class="add" role="img" aria-label="Adicione uma imagem para o seu Pet">＋</span>'
+    : `<img data-mood="${o.mood || 'hover'}" src="${src(skin, o.mood || 'hover')}" alt="Pet da Telinha" style="width:${z}px;height:${z}px;${o.left ? 'transform:scaleX(-1)' : ''}">`;
+  return `<figure><div class="win"><div class="zone">
+    ${o.menu ? `<div class="slot"><div class="pop" role="dialog" aria-label="${o.name}"><div class="view">${o.menu}</div></div></div>` : ''}
+    ${o.none ? '' : `<div class="pet" style="width:${z + 12}px;height:${z + 12}px"><div data-move="${o.move || ''}">${img}</div></div>`}
+    ${o.closed ? '<div style="height:40px"></div>' : dock(o)}
+  </div></div><figcaption>${o.name}<small>${o.when}</small></figcaption></figure>`;
+}
+const fill = (id, list) => { $(id).innerHTML = list.map(card).join(''); };
+
+fill('#motion', [
+  { name: 'Parado', when: 'Sem mouse e sem aviso. Barra recolhida.', mood: 'idle', closed: 1 },
+  { name: 'Mouse em cima', when: 'Pulo leve de 3px, sem parar.', move: 'hover' },
+  { name: 'Notificação', when: 'Mensagem nova: pula por 4s.', mood: 'surprise', move: 'alert', closed: 1 },
+  { name: 'Alguém entrou ou abriu a tela', when: 'Só troca a expressão, por 3,5s.', mood: 'surprise', closed: 1 },
+]);
+fill('#dock', [
+  { name: 'Na sala', when: 'O número verde é a quantidade de pessoas.', move: 'hover' },
+  { name: 'Fora da sala', when: 'Sem número de pessoas.', move: 'hover', people: 0 },
+  { name: 'Transmitindo', when: 'O ícone da tela fica vermelho e ganha um menu.', move: 'hover', sharing: 1 },
+  { name: 'Em Watch Party', when: 'A claquete fica verde.', move: 'hover', party: 1 },
+  { name: 'Mensagens não lidas', when: 'Passando de 99, mostra 99+.', move: 'hover', unread: '99+' },
+  { name: 'Link copiado', when: 'O ícone vira um visto verde por 2s.', move: 'hover', copied: 1 },
+  { name: 'Reconectando', when: 'A barra fica aberta mesmo sem o mouse.', mood: 'sad', reconnecting: 1 },
+]);
+fill('#menus', [
+  { name: 'Transmissão', when: 'Só existe enquanto você transmite.', sel: 'live', sharing: 1, menu: row('app-window', 'Trocar janela ou tela') + row('picture-in-picture-2', 'Prévia da minha transmissão') + row('activity', 'Diagnóstico') + row('settings-2', 'Configurações de transmissão') + row('square-stop', 'Fechar transmissão', { bad: 1 }) },
+  { name: 'Sala: dentro de uma sala', when: 'Sem Discord conectado: copiar, trocar ou sair.', sel: 'room', menu: copy() + join() + leave() },
+  { name: 'Sala: fora de uma sala', when: 'Copiar fica desativado e aparece Criar sala.', sel: 'room', people: 0, menu: copy({ off: 1 }) + join() + row('plus', 'Criar sala') },
+  { name: 'Sala: Discord conectado', when: 'Sincronizar sala entra no lugar de Copiar link.', sel: 'room', menu: sync() + join() + leave() },
+  { name: 'Sala: Discord conectado, fora de uma sala', when: 'Sincronizar leva para a sala do seu canal de voz.', sel: 'room', people: 0, menu: sync() + join() + row('plus', 'Criar sala') },
+  { name: 'Sala do canal de voz', when: 'Sem Desconectar: a saída é pelo Discord.', sel: 'room', menu: sync() + join() },
+  { name: 'Sala: sincronizando', when: 'O ícone gira por até 8s.', sel: 'room', menu: sync('Sincronizando…', 'refresh-cw', { busy: 1 }) + join() },
+  { name: 'Sala: sincronizado', when: 'O visto fica por 2s.', sel: 'room', menu: sync('Sincronizado', 'check', { ok: 1 }) + join() },
+  { name: 'Sala: não sincronizou', when: 'Mostra o motivo por 4s.', sel: 'room', menu: sync('Você não está em um canal de voz do Discord', 'x', { wrap: 1 }) + join() },
+  { name: 'Sala: link copiado', when: 'O visto fica por 2s.', sel: 'room', copied: 1, menu: copy({ ok: 1 }) + join() + leave() },
+  { name: 'Sala: reconectando', when: 'Só Desconectar, que cancela as tentativas de voltar.', sel: 'room', people: 0, reconnecting: 1, menu: '<div class="warn">Reconectando à sala…</div>' + leave() },
+  { name: 'Servidor fora do ar', when: 'Sem sala para sair: só o aviso.', sel: 'room', people: 0, reconnecting: 1, menu: '<div class="warn" style="margin:0">Reconectando ao servidor…</div>' },
+  { name: 'Pessoas: vazio', when: 'Ninguém na sala.', sel: 'people', people: 0, menu: '<div class="none">Sem participantes na sala</div>' },
+  { name: 'Pessoas: até três', when: 'Ao vivo e Watch Party abrem com um clique. Na sala não é clicável.', sel: 'people', people: 3, menu: P.live('Ana') + P.party('Bravo') + P.idle('Caio com um apelido bem comprido') },
+  { name: 'Pessoas: você ao vivo', when: 'Clicar em você abre a prévia da sua transmissão.', sel: 'people', sharing: 1, menu: P.live('Você') + P.idle('Bravo') },
+  { name: 'Pessoas: mais de três', when: 'Mostra três e o botão com o total.', sel: 'people', people: 12, menu: P.live('Ana') + P.party('Bravo') + P.idle('Caio') + '<button class="all">Ver todos (12)</button>' },
+]);
+fill('#look', [
+  { name: 'Menor: 0,7x', when: '50px.', scale: .7, mood: 'idle' },
+  { name: 'Padrão: 1x', when: '72px.', mood: 'idle' },
+  { name: 'Maior: 1,5x', when: '108px.', scale: 1.5, mood: 'idle' },
+  { name: 'Virado para a esquerda', when: 'Acompanha o lado em que o mouse está.', left: 1 },
+  { name: 'Personalizado sem imagem', when: 'Espera você enviar uma imagem.', custom: 1 },
+  { name: 'Sem Pet', when: 'Só a barra, sempre aberta. Arraste por ela.', none: 1 },
+]);
+
+if (!window.Motion) $('#err').hidden = false;
+else {
+  $$('[data-move=hover]').forEach((e) => Motion.animate(e, { y: [0, -3, 0] }, { duration: .5, repeat: Infinity }));
+  $$('[data-move=alert]').forEach((e) => Motion.animate(e, { y: [0, -10, 0, -6, 0] }, { duration: .65, repeat: Infinity, repeatDelay: .4 }));
+}
+$$('[data-skin]').forEach((b) => { b.onclick = () => {
+  skin = b.dataset.skin;
+  $$('[data-skin]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+  $$('[data-mood]').forEach((i) => { i.src = src(skin, i.dataset.mood); });
+}; });
+$('#bg').onclick = (e) => e.currentTarget.setAttribute('aria-pressed', document.body.classList.toggle('dark'));
+</script>
+</body>
+</html>

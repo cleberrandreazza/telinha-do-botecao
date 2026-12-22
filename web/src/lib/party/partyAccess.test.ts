@@ -24,8 +24,8 @@ function party(extra: Partial<PartyState> = {}): PartyState {
 
 test('administrador não encerra a sessão e conduz como o anfitrião', () => {
   const session = party();
-  assert.equal(canEndParty(session, 'mod'), false);
-  assert.equal(canEndParty(session, 'host'), true);
+  assert.equal(canEndParty(session, 'mod', ['host', 'mod']), false);
+  assert.equal(canEndParty(session, 'host', ['host', 'mod']), true);
   assert.equal(canStartPartyPlayback(session, 'mod'), true);
   assert.equal(canSteerParty(session, 'mod'), true);
   assert.equal(canManagePartyQueue(session, 'mod'), true);
@@ -52,4 +52,13 @@ test('viewer não controla play/pause nem a fila sem a flag', () => {
   });
   assert.equal(canStartPartyPlayback(live, 'view'), true);
   assert.equal(canSteerParty(live, 'view'), false);
+});
+
+test('sem quem criou na sala, evento vazio ou com uma pessoa so pode ser encerrado', () => {
+  const alone = { createdById: 'host', participants: ['eu'] };
+  assert.equal(canEndParty(alone, 'eu', ['eu', 'outro']), true);
+  assert.equal(canEndParty({ ...alone, participants: [] }, 'outro', ['eu', 'outro']), true);
+  // Outra pessoa assistindo, ou quem criou ainda na sala: nao.
+  assert.equal(canEndParty(alone, 'outro', ['eu', 'outro']), false);
+  assert.equal(canEndParty(alone, 'eu', ['eu', 'host']), false);
 });

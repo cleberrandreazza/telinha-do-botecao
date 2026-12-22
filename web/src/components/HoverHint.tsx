@@ -164,7 +164,8 @@ export function HoverHint({
       className={`relative ${setsDisplay ? '' : 'inline-flex'} ${className}`}
       onMouseEnter={show}
       onMouseLeave={hide}
-      onFocus={show}
+      // Só foco de teclado: o clique também dá foco e reabria a dica por cima da tela que ele abriu.
+      onFocus={(event) => { if (event.target.matches(':focus-visible')) show(); }}
       onBlur={hide}
     >
       {children}

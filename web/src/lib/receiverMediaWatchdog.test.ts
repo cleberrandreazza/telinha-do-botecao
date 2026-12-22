@@ -28,6 +28,26 @@ test('tela parada: só o vídeo para, o áudio continua — não reconecta', () 
   assert.deepEqual(run(samples), []);
 });
 
+test('imagem travada: chega vídeo e áudio, mas nenhum quadro sai — reconecta', () => {
+  const samples: MediaWatchSample[] = [];
+  for (let t = 0; t <= 30_000; t += 2000) {
+    samples.push({ at: t, ice: 'connected', videoPackets: t, audioPackets: t, framesDecoded: Math.min(t, 10_000) });
+  }
+  assert.deepEqual(run(samples), [18_000]);
+});
+
+test('tela parada com quadros informados não é imagem travada', () => {
+  const samples: MediaWatchSample[] = [];
+  for (let t = 0; t <= 60_000; t += 2000) samples.push({ at: t, ice: 'connected', videoPackets: 500, audioPackets: t, framesDecoded: 90 });
+  assert.deepEqual(run(samples), []);
+});
+
+test('navegador sem contagem de quadros: a trava de imagem não é avaliada', () => {
+  const samples: MediaWatchSample[] = [];
+  for (let t = 0; t <= 60_000; t += 2000) samples.push({ at: t, ice: 'connected', videoPackets: t, audioPackets: t, framesDecoded: null });
+  assert.deepEqual(run(samples), []);
+});
+
 test('live sem áudio nenhum não usa o vigia (não há como separar de tela parada)', () => {
   const samples: MediaWatchSample[] = [];
   for (let t = 0; t <= 60_000; t += 2000) samples.push({ at: t, ice: 'connected', videoPackets: t <= 10_000 ? t : 10_000, audioPackets: 0 });

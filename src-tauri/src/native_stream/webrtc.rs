@@ -853,6 +853,18 @@ impl VideoUnitQueue {
     }
 }
 
+/// Chave das conexões da prévia de quem transmite. Não são peers da sala.
+pub const LOCAL_PREVIEW_PREFIX: &str = "local-preview-";
+
+fn is_local_preview(key: Option<&str>) -> bool {
+    key.is_some_and(|key| key.starts_with(LOCAL_PREVIEW_PREFIX))
+}
+
+/// Quantos espectadores de verdade ocupam vaga: a prévia local fica de fora.
+fn room_viewers(viewers: &[Viewer]) -> usize {
+    viewers.iter().filter(|viewer| !viewer.local_preview).count()
+}
+
 /// Datagrama que o socket não aceitou de primeira; reenvia antes do próximo `poll_output`.
 struct PendingDatagram {
     viewer: ViewerId,
@@ -929,6 +941,9 @@ struct Viewer {
     id: ViewerId,
     /// ID que a página mandou em `X-Viewer-Id`.
     key: Option<String>,
+    /// Prévia de quem transmite. Recebe os mesmos quadros, mas não conta como espectador
+    /// nem decide o bitrate enquanto houver alguém assistindo.
+    local_preview: bool,
     transmission_id: Option<String>,
     link_id: Option<String>,
     rtc: Rtc,
@@ -948,6 +963,9 @@ struct Viewer {
     connect_idr_retry: Option<Instant>,
     /// Descarte da fila: nenhum vídeo sai até um IDR com SPS e PPS.
     waiting_idr: bool,
+    qa_stuck_done: bool,
+    /// Fila presa: os quadros novos esperam desde aqui, até o que já está na fila sair.
+    draining_since: Option<Instant>,
     /// Quadros de vídeo não enviados nessa espera.
     held_frames: u64,
     /// Entrou com a sala já ocupada. Nos primeiros 3 s fica fora do mínimo e da largada.
@@ -1155,6 +1173,9 @@ struct RtcSummary {
 }
 
 struct RtcLoop {
+    /// Candidatos `*.local` já traduzidos em outra thread (ver `resolve_mdns_candidate`).
+    mdns_tx: Sender<(ViewerId, String)>,
+    mdns_rx: Receiver<(ViewerId, String)>,
     wake: Sender<Wake>,
     counters: Arc<Counters>,
     audio: AudioLink,
@@ -1173,7 +1194,10 @@ struct RtcLoop {
     trickle: Option<Sender<FromRtc>>,
     buf: Vec<u8>,
     next_id: ViewerId,
+    /// Espectadores da sala conectados, sem a prévia local.
     connected: usize,
+    /// Prévias locais conectadas.
+    previews: usize,
     governor: RateGovernor,
     /// Menor taxa de socket já medida, e de quem. A largada de quem entra usa isto.
     loop_send: Option<(ViewerId, i64)>,
@@ -1193,6 +1217,8 @@ struct RtcLoop {
     allowed_direct: Option<HashSet<String>>,
     /// Espectador que vai para trás do relay, mas ainda recebe direto (make-before-break).
     pending_relay_disconnects: HashMap<String, PendingRelayDisconnect>,
+    /// Pai no plano atual de cada peer atrás de relay.
+    relay_parents: HashMap<String, String>,
     /// Tentativas de reoffer para peers da perna relay em negociando.
     relay_negotiation_retries: HashMap<String, u32>,
 }
@@ -1221,7 +1247,10 @@ impl RtcLoop {
             .map_err(|err| format!("endereço do UDP: {err}"))?;
         let hosts = announced_hosts(bound);
         let local = hosts[0];
+        let (mdns_tx, mdns_rx) = std::sync::mpsc::channel();
         Ok(Self {
+            mdns_tx,
+            mdns_rx,
             wake,
             counters,
             audio,
@@ -1236,6 +1265,7 @@ impl RtcLoop {
             buf: vec![0; 2000],
             next_id: 0,
             connected: 0,
+            previews: 0,
             governor: {
                 let mut governor = RateGovernor::new(Instant::now(), fixed_bitrate_bps);
                 governor.set_rise_interval(rise_interval);
@@ -1254,8 +1284,31 @@ impl RtcLoop {
             session,
             allowed_direct: None,
             pending_relay_disconnects: HashMap::new(),
+            relay_parents: HashMap::new(),
             relay_negotiation_retries: HashMap::new(),
         })
+    }
+
+    /// Quem precisa de vídeo codificado: espectadores e prévia local.
+    fn receiving(&self) -> usize {
+        self.connected + self.previews
+    }
+
+    /// A prévia só participa da política de bitrate quando ninguém está assistindo.
+    fn drives_rate(&self, viewer: &Viewer) -> bool {
+        !viewer.local_preview || self.connected == 0
+    }
+
+    fn restart_rate(&mut self, now: Instant) {
+        self.loop_send = None;
+        if self.governor.restart(now).is_some() {
+            let _ = self.wake.send(Wake::Bitrate(RateRequest {
+                bps: self.governor.applied_bps(),
+                reason: "conexao",
+                estimate_bps: None,
+                limiting: None,
+            }));
+        }
     }
 
     fn peer_allowed_direct(&self, peer: &str) -> bool {
@@ -1275,11 +1328,15 @@ impl RtcLoop {
         now: Instant,
         why: &str,
     ) -> Result<(), String> {
-        if let Some(index) = viewer_index_for_peer(viewers, peer) {
+        // Só a offer sem resposta é refeita: a sessão que já está na tela continua.
+        let unanswered = viewers
+            .iter()
+            .rposition(|viewer| viewer.key.as_deref() == Some(peer) && viewer.connected_at.is_none());
+        if let Some(index) = unanswered.or_else(|| viewer_index_for_peer(viewers, peer)) {
             let old = viewers.remove(index);
             self.close(old, now, why);
         }
-        self.originate(viewers, peer, now)
+        self.originate_session(viewers, peer, now, None, None, true)
     }
 
     /// Monta o `Rtc` de um espectador novo para a offer. `room` é quantos já estão na
@@ -1291,7 +1348,8 @@ impl RtcLoop {
         now: Instant,
         room: usize,
     ) -> Result<(Viewer, String), String> {
-        if room >= MAX_VIEWERS {
+        let local_preview = is_local_preview(key);
+        if !local_preview && room >= MAX_VIEWERS {
             return Err(format!(
                 "sala cheia: {MAX_VIEWERS} espectadores já estão assistindo (o máximo desta etapa)"
             ));
@@ -1330,6 +1388,7 @@ impl RtcLoop {
         let mut viewer = Viewer {
             id,
             key: key.map(str::to_string),
+            local_preview,
             transmission_id: None,
             link_id: None,
             rtc,
@@ -1344,6 +1403,8 @@ impl RtcLoop {
             awaiting_key: true,
             connect_idr_retry: None,
             waiting_idr: false,
+            qa_stuck_done: false,
+            draining_since: None,
             held_frames: 0,
             late_join: false,
             largada_done: false,
@@ -1497,10 +1558,23 @@ impl RtcLoop {
         transmission_id: Option<String>,
         link_id: Option<String>,
     ) -> Result<(), String> {
+        self.originate_session(viewers, peer, now, transmission_id, link_id, false)
+    }
+
+    /// `beside`: a sessão que o peer já tem continua aberta ao lado da nova.
+    fn originate_session(
+        &mut self,
+        viewers: &mut Vec<Viewer>,
+        peer: &str,
+        now: Instant,
+        transmission_id: Option<String>,
+        link_id: Option<String>,
+        beside: bool,
+    ) -> Result<(), String> {
         let old = viewers
             .iter()
             .position(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer));
-        let room = viewers.len() - usize::from(old.is_some());
+        let room = room_viewers(viewers) - usize::from(old.is_some());
         if room >= MAX_VIEWERS {
             return Err(format!(
                 "sala cheia: {MAX_VIEWERS} espectadores já estão assistindo (o máximo desta etapa)"
@@ -1511,6 +1585,7 @@ impl RtcLoop {
         let mut viewer = Viewer {
             id,
             key: Some(peer.to_string()),
+            local_preview: false,
             transmission_id,
             link_id,
             rtc,
@@ -1525,6 +1600,8 @@ impl RtcLoop {
             awaiting_key: true,
             connect_idr_retry: None,
             waiting_idr: false,
+            qa_stuck_done: false,
+            draining_since: None,
             held_frames: 0,
             late_join: false,
             largada_done: false,
@@ -1613,7 +1690,7 @@ impl RtcLoop {
                 });
             }
         }
-        if let Some(index) = old {
+        if let Some(index) = old.filter(|_| !beside) {
             let replaced = viewers.remove(index);
             eprintln!(
                 "[encode-poc] espectador {} substituído por {} (mesmo peer)",
@@ -1668,12 +1745,15 @@ impl RtcLoop {
     }
 
     fn accept_remote_answer(&mut self, viewers: &mut [Viewer], peer: &str, sdp: &str, sinal: u64) {
-        let Some(viewer) = viewers.iter_mut().find(|viewer| {
-            viewer.gone.is_none() && viewer.key.as_deref() == Some(peer)
-        }) else {
+        let Some(viewer) = newest_session(viewers, peer) else {
             eprintln!("[encode-poc] answer de {peer} sem offer");
             return;
         };
+        // Resposta de uma offer já substituída: aplicá-la matava a sessão nova.
+        if viewer.mid.is_some_and(|mid| !answer_has_mid(sdp, &mid.to_string())) {
+            eprintln!("[encode-poc] answer de {peer} vencida; a offer atual continua");
+            return;
+        }
         let Some(pending) = viewer.pending_offer.take() else {
             eprintln!("[encode-poc] answer de {peer} sem offer pendente");
             return;
@@ -1703,7 +1783,7 @@ impl RtcLoop {
         crate::native_stream::sinal_trace::log("host", sinal, &format!("answer aplicada peer={peer}"));
         let early = std::mem::take(&mut viewer.early_ice);
         for line in &early {
-            push_remote_ice(viewer, line);
+            push_remote_ice(viewer, line, &self.mdns_tx);
         }
         eprintln!(
             "[encode-poc] {} answer de {peer} perfil={:06x}",
@@ -1713,9 +1793,7 @@ impl RtcLoop {
     }
 
     fn add_remote_ice(&mut self, viewers: &mut [Viewer], peer: &str, line: &str) {
-        let Some(viewer) = viewers.iter_mut().find(|viewer| {
-            viewer.gone.is_none() && viewer.key.as_deref() == Some(peer)
-        }) else {
+        let Some(viewer) = newest_session(viewers, peer) else {
             eprintln!("[encode-poc] candidato de {peer} antes da offer");
             return;
         };
@@ -1723,7 +1801,16 @@ impl RtcLoop {
             viewer.early_ice.push(line.to_string());
             return;
         }
-        push_remote_ice(viewer, line);
+        push_remote_ice(viewer, line, &self.mdns_tx);
+    }
+
+    /// Candidatos cujo nome `.local` acabou de ser traduzido.
+    fn take_resolved_ice(&mut self, viewers: &mut [Viewer]) {
+        while let Ok((id, line)) = self.mdns_rx.try_recv() {
+            if let Some(viewer) = viewers.iter_mut().find(|viewer| viewer.id == id && viewer.gone.is_none()) {
+                push_remote_ice(viewer, &line, &self.mdns_tx);
+            }
+        }
     }
 
     /// Esvazia o `poll_output` até o próximo `Timeout`, como o str0m exige depois de
@@ -1778,26 +1865,30 @@ impl RtcLoop {
                 viewer.connected_at = Some(now);
                 viewer.awaiting_key = true;
                 viewer.connect_idr_retry = Some(now + super::viewers::IDR_RETRY);
+                if viewer.local_preview {
+                    self.previews += 1;
+                    viewer.largada_done = true;
+                    let _ = self.wake.send(Wake::Viewers(self.receiving()));
+                    if self.receiving() == 1 {
+                        self.restart_rate(now);
+                    }
+                    self.gate.request(viewer.id, IdrReason::Connection);
+                    viewer.stats.idr_requests += 1;
+                    eprintln!("[encode-poc] prévia local {} conectada", viewer.name());
+                    return;
+                }
                 self.summary.viewers += 1;
                 self.connected += 1;
                 self.summary.max_simultaneous = self.summary.max_simultaneous.max(self.connected);
                 // A thread de encode sabe primeiro que há espectador, depois o bitrate e o IDR.
-                let _ = self.wake.send(Wake::Viewers(self.connected));
+                let _ = self.wake.send(Wake::Viewers(self.receiving()));
                 if self.connected == 1 {
                     self.watched_since = Some(now);
                     if self.cpu.is_none() {
                         self.cpu = CpuMeter::start(now);
                     }
-                    self.loop_send = None;
                     viewer.largada_done = true;
-                    if self.governor.restart(now).is_some() {
-                        let _ = self.wake.send(Wake::Bitrate(RateRequest {
-                            bps: self.governor.applied_bps(),
-                            reason: "conexao",
-                            estimate_bps: None,
-                            limiting: None,
-                        }));
-                    }
+                    self.restart_rate(now);
                 } else {
                     viewer.late_join = true;
                 }
@@ -1890,7 +1981,10 @@ impl RtcLoop {
                 RawPacket::RtpTx(header, packet) => {
                     let bytes = packet.len() as u64;
                     viewer.stats.sent_bytes += bytes;
-                    self.sent_total += bytes;
+                    // A prévia não sai da máquina: não é upload.
+                    if !viewer.local_preview {
+                        self.sent_total += bytes;
+                    }
                     if viewer.audio_pt.is_some() && Some(header.payload_type) == viewer.audio_pt {
                         viewer.stats.audio_packets += 1;
                         viewer.stats.audio_bytes += bytes;
@@ -2002,6 +2096,7 @@ impl RtcLoop {
         let estimates: Vec<ViewerEstimate> = viewers
             .iter()
             .filter(|viewer| viewer.connected_at.is_some() && viewer.gone.is_none())
+            .filter(|viewer| self.drives_rate(viewer))
             .map(|viewer| {
                 let connected_for = viewer
                     .connected_at
@@ -2093,7 +2188,7 @@ impl RtcLoop {
 
     /// Pede ao encoder o IDR que a junção liberar.
     fn request_keyframe(&mut self, now: Instant) {
-        if self.connected == 0 {
+        if self.receiving() == 0 {
             return;
         }
         if let Some(reason) = self.gate.poll(now) {
@@ -2151,17 +2246,19 @@ impl RtcLoop {
                     continue;
                 }
             }
-            if opens && viewer.waiting_idr {
+            let resumed = opens && viewer.waiting_idr;
+            if resumed {
                 eprintln!(
                     "[encode-poc] {} esperando_idr sai retidos={}",
                     viewer.name(),
                     viewer.held_frames
                 );
                 viewer.waiting_idr = false;
+                viewer.draining_since = None;
                 viewer.held_frames = 0;
             }
             if opens {
-                if viewer.awaiting_key {
+                if viewer.awaiting_key || resumed {
                     viewer.forget_backlog(now);
                 }
                 viewer.connect_idr_retry = None;
@@ -2230,10 +2327,10 @@ impl RtcLoop {
     }
 
     /// Fila acima de 300 ms e o encoder ainda entregando mais do que sai: desce o alvo,
-    /// joga fora o vídeo que esse espectador ainda não recebeu e o deixa em
-    /// `esperando_idr`. O str0m 0.26 não esvazia a fila de envio em público;
-    /// `reset_stream_tx` troca o SSRC e, com isso, descarta o que não saiu. O IDR
-    /// pedido é do encode único: o próximo acesso com SPS/PPS vai para todos.
+    /// para de escrever vídeo para esse espectador e o deixa em `esperando_idr` até a fila
+    /// sair (`resume_after_drain` pede o IDR). O que já está na fila é entregue: o
+    /// `reset_stream_tx` do str0m a descartava trocando o SSRC, e o navegador não segue um
+    /// SSRC novo no meio da live — a imagem congelava para sempre, só com o áudio andando.
     fn relieve_if_stuck(&mut self, viewer: &mut Viewer, now: Instant) -> bool {
         if viewer.waiting_idr || viewer.gone.is_some() {
             return false;
@@ -2246,16 +2343,19 @@ impl RtcLoop {
             }
         }
         viewer.note(now);
-        if !viewer.stuck(now) {
+        if !viewer.stuck(now) && !qa_queue_stuck(viewer, now) {
             return false;
         }
         let sent = viewer.sent_bps(now).unwrap_or(0);
         let queue_ms = viewer.queue_ms(now).unwrap_or(0);
         let before = self.governor.applied_bps();
-        if let Some(decision) =
+        let ceiling = if self.drives_rate(viewer) {
             self.governor
                 .engage_ceiling(rate::send_ceiling(sent), now, viewer.id, sent, "fila")
-        {
+        } else {
+            None
+        };
+        if let Some(decision) = ceiling {
             let _ = self.wake.send(Wake::Bitrate(RateRequest {
                 bps: decision.bps,
                 reason: decision.reason,
@@ -2263,20 +2363,40 @@ impl RtcLoop {
                 limiting: Some(decision.limiting),
             }));
         }
-        discard_video_queue(viewer);
-        viewer.forget_backlog(now);
-        viewer.awaiting_key = true;
         viewer.waiting_idr = true;
+        viewer.draining_since = Some(now);
         viewer.held_frames = 0;
-        viewer.stats.idr_requests += 1;
-        self.gate.request_immediate(viewer.id, IdrReason::Fila);
         eprintln!(
-            "[encode-poc] {} fila={queue_ms}ms descarta vídeo alvo {}->{}Mbps esperando_idr entra",
+            "[encode-poc] {} fila={queue_ms}ms segura vídeo alvo {}->{}Mbps esperando_idr entra",
             viewer.name(),
             mbps_i(before),
             mbps_i(self.governor.applied_bps())
         );
         true
+    }
+
+    /// A fila presa saiu (ou passou o prazo): pede o quadro completo que retoma a imagem.
+    fn resume_after_drain(&mut self, viewer: &mut Viewer, now: Instant) {
+        let Some(since) = viewer.draining_since else {
+            return;
+        };
+        let queued = viewer.mid.and_then(|mid| {
+            let mut api = viewer.rtc.direct_api();
+            let info = api.stream_tx_by_mid(mid, None)?.queue_info()?;
+            (info.created_at() > since).then(|| info.byte_size())
+        });
+        let drained = queued.is_some_and(|bytes| bytes <= DRAINED_BYTES);
+        if !drained && now.saturating_duration_since(since) < DRAIN_LIMIT {
+            return;
+        }
+        viewer.draining_since = None;
+        viewer.stats.idr_requests += 1;
+        self.gate.request_immediate(viewer.id, IdrReason::Fila);
+        eprintln!(
+            "[encode-poc] {} fila saiu em {}ms; pede quadro completo",
+            viewer.name(),
+            now.saturating_duration_since(since).as_millis()
+        );
     }
 
     /// Manda um datagrama. Se a origem é o relay, encapsula no TURN.
@@ -2455,6 +2575,7 @@ impl RtcLoop {
         for viewer in viewers.iter_mut() {
             self.retry_connect_idr(viewer, now);
             self.watch_picture(viewer, now);
+            self.resume_after_drain(viewer, now);
             if let Some(since) = viewer.disconnect_since {
                 if now.saturating_duration_since(since) >= DISCONNECT_GRACE {
                     viewer.gone.get_or_insert_with(|| "desconectou".to_string());
@@ -2566,17 +2687,27 @@ impl RtcLoop {
         self.gate.remove(viewer.id);
         self.governor.remove_viewer(viewer.id);
         if viewer.connected_at.is_some() {
-            self.connected -= 1;
-            let _ = self.wake.send(Wake::Viewers(self.connected));
+            if viewer.local_preview {
+                self.previews -= 1;
+            } else {
+                self.connected -= 1;
+            }
+            let _ = self.wake.send(Wake::Viewers(self.receiving()));
             if self.connected == 0 {
                 if let Some(since) = self.watched_since.take() {
                     self.summary.watched += now.saturating_duration_since(since);
                 }
-                self.gate.clear();
                 self.loop_send = None;
+            }
+            if self.receiving() == 0 {
+                self.gate.clear();
             }
         }
         viewer.rtc.disconnect();
+        if viewer.local_preview {
+            eprintln!("[encode-poc] prévia local {} saiu motivo={why}", viewer.name());
+            return;
+        }
         eprintln!(
             "[encode-poc] espectador {} saiu motivo={why} conectado_s={:.1} espectadores={}",
             viewer.name(),
@@ -2638,8 +2769,21 @@ impl RtcLoop {
                 }),
             }
         });
+        crate::native_stream::stats::set_peer_paths(
+            viewers
+                .iter()
+                .filter_map(|viewer| {
+                    Some(crate::native_stream::stats::PeerPath {
+                        peer_id: viewer.key.clone()?,
+                        rtt_ms: viewer.rtt.map(|rtt| rtt.as_secs_f64() * 1000.0),
+                        loss: viewer.loss.map(f64::from),
+                    })
+                })
+                .collect(),
+        );
         let viewer_rows = viewers
             .iter()
+            .filter(|viewer| !viewer.local_preview)
             .map(|viewer| {
                 let now_at = Instant::now();
                 crate::native_stream::stats::ViewerReport {
@@ -2825,30 +2969,21 @@ impl RtcLoop {
     }
 }
 
-/// Descarta o vídeo ainda não enviado desse espectador. O str0m 0.26 só faz isso
-/// trocando o SSRC; o mid continua o mesmo, e o IDR seguinte reabre a imagem.
-fn discard_video_queue(viewer: &mut Viewer) {
-    let Some(mid) = viewer.mid else {
-        return;
+/// QA: `TELINHA_QA_QUEUE_STUCK_S=n` finge a fila presa de cada espectador uma vez, n segundos
+/// depois de ele conectar. Sem upload ruim de verdade, o descarte nunca rodava em teste.
+fn qa_queue_stuck(viewer: &mut Viewer, now: Instant) -> bool {
+    static AFTER: std::sync::LazyLock<Option<Duration>> = std::sync::LazyLock::new(|| {
+        let secs = std::env::var("TELINHA_QA_QUEUE_STUCK_S").ok()?.trim().parse().ok()?;
+        Some(Duration::from_secs(secs))
+    });
+    let (Some(after), Some(connected_at)) = (*AFTER, viewer.connected_at) else {
+        return false;
     };
-    let has_rtx = viewer
-        .rtc
-        .direct_api()
-        .stream_tx_by_mid(mid, None)
-        .and_then(|stream| stream.rtx())
-        .is_some();
-    let mut api = viewer.rtc.direct_api();
-    let video = api.new_ssrc();
-    let mut rtx = has_rtx.then(|| api.new_ssrc());
-    if rtx == Some(video) {
-        rtx = Some(api.new_ssrc());
+    if viewer.qa_stuck_done || now.saturating_duration_since(connected_at) < after {
+        return false;
     }
-    if api.reset_stream_tx(mid, None, video, rtx).is_none() {
-        eprintln!(
-            "[encode-poc] {} não conseguiu descartar a fila de vídeo",
-            viewer.name()
-        );
-    }
+    viewer.qa_stuck_done = true;
+    true
 }
 
 fn negotiated(viewer: &mut Viewer) {
@@ -2940,6 +3075,10 @@ fn ice_kind_name(kind: CandidateKind) -> &'static str {
 
 const PICTURE_REPAIR: Duration = Duration::from_secs(5);
 const PICTURE_DROP: Duration = Duration::from_secs(12);
+/// Fila de vídeo considerada vazia: até dois pacotes.
+const DRAINED_BYTES: usize = 2_400;
+/// Prazo para a fila presa sair antes de pedir o quadro completo mesmo assim.
+const DRAIN_LIMIT: Duration = Duration::from_secs(2);
 const DISCONNECT_GRACE: Duration = Duration::from_secs(8);
 const REOFFER_LIMIT: u32 = 6;
 
@@ -3114,6 +3253,25 @@ fn remote_ice_kind(addr: SocketAddr, known: &[(SocketAddr, &'static str)]) -> &'
         .find(|(candidate, _)| *candidate == addr)
         .map(|(_, kind)| *kind)
         .unwrap_or("prflx")
+}
+
+fn is_mdns_candidate(line: &str) -> bool {
+    line.split_whitespace().nth(4).is_some_and(|host| host.ends_with(".local"))
+}
+
+/// Traduzir `*.local` espera a rede: de outra casa o nome não existe, e a espera leva 1 a
+/// 2 s. No laço do str0m isso parava a live de todos sempre que alguém entrava.
+fn resolve_mdns_candidate(viewer: ViewerId, line: String, resolved: Sender<(ViewerId, String)>) {
+    let spawned = thread::Builder::new().name("mdns-ice".into()).spawn(move || {
+        let literal = literal_mdns_candidate(&line);
+        // Sem tradução o candidato não serve: o ICE segue pelos outros.
+        if !is_mdns_candidate(&literal) {
+            let _ = resolved.send((viewer, literal));
+        }
+    });
+    if let Err(err) = spawned {
+        eprintln!("[encode-poc] thread do candidato .local: {err}");
+    }
 }
 
 /// O Brave e o celular anunciam o host como `*.local`. O str0m só aceita IP.
@@ -3301,9 +3459,12 @@ fn firewall_add_result(success: bool, text: &str) -> FirewallAdd {
     }
 }
 
-fn push_remote_ice(viewer: &mut Viewer, line: &str) {
-    let literal = literal_mdns_candidate(line);
-    let candidate = match Candidate::from_sdp_string(&literal) {
+fn push_remote_ice(viewer: &mut Viewer, line: &str, resolved: &Sender<(ViewerId, String)>) {
+    if is_mdns_candidate(line) {
+        resolve_mdns_candidate(viewer.id, line.to_string(), resolved.clone());
+        return;
+    }
+    let candidate = match Candidate::from_sdp_string(line) {
         Ok(candidate) => candidate,
         Err(err) => {
             eprintln!(
@@ -3317,6 +3478,26 @@ fn push_remote_ice(viewer: &mut Viewer, line: &str) {
         .remote_ice
         .push((candidate.addr(), ice_kind_name(candidate.kind())));
     viewer.rtc.add_remote_candidate(candidate);
+}
+
+/// Quem vira retransmissor tem por instantes duas sessões: a da tela e a do nó relay. Answer
+/// e ICE são sempre da última offer.
+fn newest_session<'a>(viewers: &'a mut [Viewer], peer: &str) -> Option<&'a mut Viewer> {
+    viewers
+        .iter_mut()
+        .filter(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer))
+        .max_by_key(|viewer| viewer.id)
+}
+
+/// O espectador que o plano pôs como retransmissor pediu a live de novo: é o nó relay dele
+/// pedindo a própria conexão. A da tela continua até ele fechá-la, para não haver corte.
+fn wants_node_session(viewers: &[Viewer], relay_parents: &HashMap<String, String>, peer: &str) -> bool {
+    let mut sessions = viewers
+        .iter()
+        .filter(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer));
+    relay_parents.values().any(|parent| parent == peer)
+        && sessions.next().is_some_and(|viewer| viewer.connected_at.is_some())
+        && sessions.next().is_none()
 }
 
 fn viewer_index_for_peer(viewers: &[Viewer], peer: &str) -> Option<usize> {
@@ -3342,6 +3523,10 @@ fn remove_viewer_for_peer(
         return;
     };
     let viewer = viewers.remove(index);
+    while let Some(index) = viewer_index_for_peer(viewers, peer) {
+        let extra = viewers.remove(index);
+        state.close(extra, now, why);
+    }
     if why.starts_with("relay-tree") || why.starts_with("relay-") {
         eprintln!("[encode-poc] troca de rota peer={peer} motivo={why}");
     }
@@ -3369,6 +3554,42 @@ fn remove_viewer_for_peer(
     }
 }
 
+fn answer_has_mid(sdp: &str, mid: &str) -> bool {
+    sdp.lines().any(|line| line.trim().strip_prefix("a=mid:") == Some(mid))
+}
+
+/// Marca o direto como provisório até o relay entregar. `false` se o plano não dá pai ao peer.
+fn open_direct_until_relay_delivers(
+    pending: &mut HashMap<String, PendingRelayDisconnect>,
+    relay_parents: &HashMap<String, String>,
+    peer: &str,
+    now: Instant,
+) -> bool {
+    let Some(parent) = relay_parents.get(peer) else {
+        return false;
+    };
+    pending.insert(
+        peer.to_string(),
+        PendingRelayDisconnect { relay_parent: parent.clone(), since: now },
+    );
+    true
+}
+
+/// O plano novo devolveu o peer ao direto (ou desmontou a árvore): o corte que o plano
+/// anterior deixou pendente não vale mais. Sem isso, o host derrubava o único envio.
+fn cancel_stale_disconnects(
+    pending: &mut HashMap<String, PendingRelayDisconnect>,
+    allowed_direct: Option<&HashSet<String>>,
+) {
+    pending.retain(|peer, _| {
+        let keep = allowed_direct.is_some_and(|allowed| !allowed.contains(peer));
+        if !keep {
+            eprintln!("[encode-poc] troca de rota peer={peer} motivo=relay-tree cancelada: plano novo é direto");
+        }
+        keep
+    });
+}
+
 /// Espectador com troca de rota pendente fechou o direto: a migração para o relay terminou.
 fn relay_switch_completed_by_viewer(
     pending: &mut HashMap<String, PendingRelayDisconnect>,
@@ -3393,7 +3614,8 @@ fn purge_failed_viewers(
             .gone
             .clone()
             .unwrap_or_else(|| "desconectou".to_string());
-        let peer = viewer.key.clone();
+        // A prévia reconecta pela própria janela; a sala não sabe quem ela é.
+        let peer = viewer.key.clone().filter(|_| !viewer.local_preview);
         state.close(viewer, now, &why);
         // O espectador só larga o direto depois que o relay entrega quadros
         // (troca sem corte): com a troca pendente, fechar o direto conclui a
@@ -3443,7 +3665,8 @@ fn admit(
             .iter()
             .position(|viewer| viewer.gone.is_none() && viewer.key.as_deref() == Some(peer))
     });
-    let room = viewers.len() - usize::from(old.is_some());
+    let replaces_room_viewer = old.is_some_and(|index| !viewers[index].local_preview);
+    let room = room_viewers(viewers) - usize::from(replaces_room_viewer);
     let (viewer, answer) = state.accept(sdp, key, now, room)?;
     eprintln!(
         "[encode-poc] offer aceita espectador={} id={} candidato={} na_sala={}",
@@ -3510,7 +3733,25 @@ fn rtc_loop(
             match message {
                 ToRtc::Watch { peer, transmission_id, link_id } => {
                     if !state.peer_allowed_direct(&peer) {
-                        eprintln!("[encode-poc] {peer} atrás de relay; o host não abre conexão direta");
+                        // Quem pede está sem imagem: abre o direto já com o corte pendente. O
+                        // espectador o larga quando o relay entregar; se o elo falhar, não
+                        // houve tela preta no meio.
+                        if !open_direct_until_relay_delivers(
+                            &mut state.pending_relay_disconnects,
+                            &state.relay_parents,
+                            &peer,
+                            now,
+                        ) {
+                            eprintln!("[encode-poc] {peer} fora do plano; o host não abre conexão direta");
+                            continue;
+                        }
+                        eprintln!("[encode-poc] {peer} atrás de relay; direto até o relay entregar");
+                    }
+                    if wants_node_session(&viewers, &state.relay_parents, &peer) {
+                        eprintln!("[encode-poc] {peer} virou retransmissor; conexão do nó ao lado da atual");
+                        if let Err(err) = state.originate_session(&mut viewers, &peer, now, transmission_id, link_id, true) {
+                            eprintln!("[encode-poc] offer recusada para {peer}: {err}");
+                        }
                         continue;
                     }
                     let existing = viewers
@@ -3573,6 +3814,8 @@ fn rtc_loop(
                 } => {
                     state.allowed_direct =
                         allowed_direct_peers.map(|peers| peers.into_iter().collect());
+                    cancel_stale_disconnects(&mut state.pending_relay_disconnects, state.allowed_direct.as_ref());
+                    state.relay_parents = pending_disconnects.iter().cloned().collect();
                     for (peer, relay_parent) in pending_disconnects {
                         if viewer_index_for_peer(&viewers, &peer).is_none() {
                             continue;
@@ -3605,6 +3848,13 @@ fn rtc_loop(
                         );
                     }
                 }
+                ToRtc::LocalPreview { key, sdp, reply } => {
+                    let answer = admit(&mut state, &mut viewers, &sdp, Some(&key), now);
+                    if let Err(err) = &answer {
+                        eprintln!("[encode-poc] prévia local recusada: {err}");
+                    }
+                    let _ = reply.send(answer);
+                }
                 ToRtc::RelayKeyframeRequest { peer } => {
                     if let Some(viewer) = viewers
                         .iter()
@@ -3633,6 +3883,7 @@ fn rtc_loop(
                     state.write_audio(&mut viewers, unit, Instant::now());
                 }
             }
+            state.take_resolved_ice(&mut viewers);
             state.step(&mut viewers);
         }
 
@@ -3768,7 +4019,10 @@ fn rtc_loop(
             let mut max_queue_ms = 0u64;
             let mut max_loss = 0f32;
             for viewer in viewers.iter() {
-                if viewer.connected_at.is_none() || viewer.gone.is_some() {
+                if viewer.connected_at.is_none()
+                    || viewer.gone.is_some()
+                    || !state.drives_rate(viewer)
+                {
                     continue;
                 }
                 if let Some(queue_ms) = viewer.queue_ms(now) {
@@ -3782,7 +4036,7 @@ fn rtc_loop(
             if let Some(new_fps) = state.fps.evaluate(
                 now,
                 FpsMetrics {
-                    connected_viewers: state.connected,
+                    connected_viewers: state.receiving(),
                     delivered_fps,
                     avg_encode_ms,
                     max_queue_ms,
@@ -4985,6 +5239,35 @@ mod tests {
     }
 
     #[test]
+    fn answer_de_offer_substituida_e_reconhecida_pelo_mid() {
+        let sdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 118\r\na=mid:0ZE\r\n";
+        assert!(answer_has_mid(sdp, "0ZE"));
+        assert!(!answer_has_mid(sdp, "KIO"));
+    }
+
+    #[test]
+    fn quem_entra_atras_de_relay_recebe_o_direto_ate_o_relay_entregar() {
+        let mut pending = HashMap::new();
+        let parents = HashMap::from([("p6".to_string(), "p7".to_string())]);
+        assert!(open_direct_until_relay_delivers(&mut pending, &parents, "p6", Instant::now()));
+        assert_eq!(pending["p6"].relay_parent, "p7");
+        assert!(!open_direct_until_relay_delivers(&mut pending, &parents, "p9", Instant::now()));
+        assert!(!pending.contains_key("p9"));
+    }
+
+    #[test]
+    fn plano_novo_que_devolve_o_peer_ao_direto_cancela_o_corte_pendente() {
+        let entry = |parent: &str| PendingRelayDisconnect { relay_parent: parent.to_string(), since: Instant::now() };
+        let mut pending = HashMap::from([("p27".to_string(), entry("p28")), ("p30".to_string(), entry("p28"))]);
+        let allowed = HashSet::from(["p27".to_string()]);
+        cancel_stale_disconnects(&mut pending, Some(&allowed));
+        assert!(!pending.contains_key("p27"));
+        assert!(pending.contains_key("p30"));
+        cancel_stale_disconnects(&mut pending, None);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
     fn espectador_que_fecha_o_direto_com_troca_pendente_conclui_a_migracao() {
         let mut pending = HashMap::new();
         pending.insert(
@@ -5770,6 +6053,44 @@ a=rtpmap:108 VP9/90000\r\n",
     }
 
     #[test]
+    fn the_local_preview_does_not_take_a_seat_in_the_room() {
+        let mut state = test_loop();
+        let mut viewers = Vec::new();
+        let now = Instant::now();
+        let preview = format!("{LOCAL_PREVIEW_PREFIX}a");
+        admit(&mut state, &mut viewers, &chrome_offer(), Some(&preview), now).expect("prévia");
+        for n in 0..MAX_VIEWERS {
+            let key = format!("aba-{n}");
+            admit(&mut state, &mut viewers, &iphone_offer(), Some(&key), now).expect("vaga livre");
+        }
+        assert!(admit(&mut state, &mut viewers, &iphone_offer(), Some("nova"), now).is_err());
+        let other = format!("{LOCAL_PREVIEW_PREFIX}b");
+        admit(&mut state, &mut viewers, &chrome_offer(), Some(&other), now)
+            .expect("prévia abre com a sala cheia");
+        assert_eq!(room_viewers(&viewers), MAX_VIEWERS);
+    }
+
+    #[test]
+    fn a_dropped_local_preview_is_not_reoffered_to_the_room() {
+        let mut state = test_loop();
+        let mut viewers = Vec::new();
+        let now = Instant::now();
+        let preview = format!("{LOCAL_PREVIEW_PREFIX}a");
+        for key in [preview.as_str(), "aba-1"] {
+            admit(&mut state, &mut viewers, &chrome_offer(), Some(key), now).expect("entra");
+        }
+        for viewer in viewers.iter_mut() {
+            viewer.gone = Some("desconectou".into());
+        }
+        let mut attempts = HashMap::new();
+        let mut reoffers = Vec::new();
+        purge_failed_viewers(&mut state, &mut viewers, now, &mut attempts, &mut reoffers);
+        assert!(viewers.is_empty());
+        let peers: Vec<_> = reoffers.iter().map(|item| item.peer.as_str()).collect();
+        assert_eq!(peers, ["aba-1"]);
+    }
+
+    #[test]
     fn a_refused_replacement_keeps_the_old_connection() {
         let mut state = test_loop();
         let mut viewers = Vec::new();
@@ -6235,6 +6556,61 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         assert_eq!(counts, vec![1, 2, 1]);
     }
 
+    /// A prévia recebe os mesmos bytes do espectador, sem contar como um e sem mandar no
+    /// bitrate enquanto ele estiver lá.
+    #[test]
+    fn the_local_preview_gets_the_same_bytes_without_counting_as_a_viewer() {
+        let (wake, wakes) = mpsc::channel();
+        let mut state = test_loop_with(wake, false);
+        let mut viewers = Vec::new();
+        let mut browsers = Vec::new();
+        let preview = format!("{LOCAL_PREVIEW_PREFIX}a");
+        for key in [preview.as_str(), "espectador"] {
+            let (mut browser, offer, pending) = Browser::offer(118, 0x42e02a);
+            let answer = admit(&mut state, &mut viewers, &offer, Some(key), Instant::now())
+                .expect("aceita");
+            browser.answer(pending, &answer);
+            browsers.push(browser);
+            let index = browsers.len() - 1;
+            let mut refs: Vec<&mut Browser> = browsers.iter_mut().collect();
+            pump_until(&mut state, &mut viewers, &mut refs, |b| b[index].connected);
+            if index == 0 {
+                assert_eq!((state.connected, state.previews), (0, 1));
+                assert!(state.drives_rate(&viewers[0]), "sozinha, ela conduz o bitrate");
+            }
+        }
+        assert_eq!((state.connected, state.previews), (1, 1));
+        assert!(!state.drives_rate(&viewers[0]));
+        assert!(state.drives_rate(&viewers[1]));
+
+        let unit = fake_key_unit(90_000);
+        let sent = unit.data.clone();
+        state.write(&mut viewers, unit, Instant::now());
+        let mut refs: Vec<&mut Browser> = browsers.iter_mut().collect();
+        pump_until(&mut state, &mut viewers, &mut refs, |b| {
+            b.iter().all(|b| !b.frames.is_empty())
+        });
+        assert_eq!(browsers[0].frames[0].1, sent);
+        assert_eq!(browsers[1].frames[0].1, sent);
+
+        // O espectador sai e a prévia segue pedindo vídeo ao encoder.
+        let gone = viewers.remove(1);
+        state.close(gone, Instant::now(), "teste");
+        assert_eq!((state.connected, state.receiving()), (0, 1));
+        let gone = viewers.remove(0);
+        state.close(gone, Instant::now(), "teste");
+        assert_eq!(state.receiving(), 0);
+        assert_eq!(state.summary.closed.len(), 1, "a prévia não entra no resumo");
+        let counts: Vec<usize> = wakes
+            .try_iter()
+            .filter_map(|wake| match wake {
+                Wake::Viewers(count) => Some(count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, vec![1, 2, 1, 0]);
+    }
+
     #[test]
     fn chrome_then_iphone_receive_the_same_stream() {
         two_profiles_share_one_stream((118, 0x42e02a), (120, 0x42002a));
@@ -6392,6 +6768,91 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             target >= 8_000_000,
             "alvo {target} não convergiu para o envio {min_sent}"
         );
+    }
+
+    #[test]
+    fn a_stuck_queue_keeps_the_ssrc_and_asks_for_a_picture_after_draining() {
+        let (wake, _wakes) = mpsc::channel();
+        let mut state = test_loop_with(wake, false);
+        let (mut browser, offer, pending) = Browser::offer(118, 0x42e02a);
+        let (viewer, answer) = state.accept(&offer, None, Instant::now(), 0).expect("offer");
+        browser.answer(pending, &answer);
+        let mut viewers = vec![viewer];
+        pump_until(&mut state, &mut viewers, &mut [&mut browser], |group| {
+            group[0].connected
+        });
+        state.write(&mut viewers, paced_unit(3_000, 4_000, true), Instant::now());
+        pump_until(&mut state, &mut viewers, &mut [&mut browser], |group| {
+            !group[0].frames.is_empty()
+        });
+        assert_eq!(browser.frames.len(), 1);
+
+        let mid = viewers[0].mid.expect("mid");
+        let ssrc = |viewer: &mut Viewer| {
+            viewer.rtc.direct_api().stream_tx_by_mid(mid, None).expect("stream").ssrc()
+        };
+        let before = ssrc(&mut viewers[0]);
+        let start = Instant::now();
+        viewers[0].stats.written_bytes = viewers[0].stats.socket_bytes + 4_000_000;
+        viewers[0].samples.clear();
+        let socket = viewers[0].stats.socket_bytes.saturating_sub(10_000);
+        viewers[0].samples.push_back(BytePoint {
+            at: start - Duration::from_millis(900),
+            socket,
+            written: 0,
+        });
+        viewers[0].late_join = false;
+        assert!(state.relieve_if_stuck(&mut viewers[0], start), "fila presa");
+        assert!(viewers[0].waiting_idr);
+        // O navegador não segue um SSRC novo no meio da live: a imagem congelava.
+        assert_eq!(ssrc(&mut viewers[0]), before);
+
+        let asked = state.gate.requests;
+        viewers[0].draining_since = Some(start);
+        state.resume_after_drain(&mut viewers[0], start + DRAIN_LIMIT);
+        assert_eq!(state.gate.requests, asked + 1, "a retomada pede um quadro completo");
+        assert!(viewers[0].draining_since.is_none());
+        state.resume_after_drain(&mut viewers[0], start + DRAIN_LIMIT * 2);
+        assert_eq!(state.gate.requests, asked + 1, "um pedido por fila presa");
+    }
+
+    #[test]
+    fn a_local_name_candidate_never_blocks_the_media_loop() {
+        let (tx, rx) = mpsc::channel();
+        let line = "candidate:1 1 udp 1 nome-que-nao-existe-telinha.local 9 typ host";
+        assert!(is_mdns_candidate(line));
+        assert!(!is_mdns_candidate("candidate:1 1 udp 1 192.168.0.8 9 typ host"));
+        let start = Instant::now();
+        resolve_mdns_candidate(1, line.to_string(), tx);
+        assert!(start.elapsed() < Duration::from_millis(100), "a tradução fica fora do laço");
+        // Nome desconhecido: a thread termina sem devolver candidato.
+        assert!(rx.recv_timeout(Duration::from_secs(20)).is_err());
+    }
+
+    #[test]
+    fn only_a_connected_relay_parent_gets_a_second_session() {
+        let (wake, _wakes) = mpsc::channel();
+        let mut state = test_loop_with(wake, false);
+        let (mut browser, offer, pending) = Browser::offer(118, 0x42e02a);
+        let (viewer, answer) = state.accept(&offer, None, Instant::now(), 0).expect("offer");
+        browser.answer(pending, &answer);
+        let mut viewers = vec![viewer];
+        pump_until(&mut state, &mut viewers, &mut [&mut browser], |group| {
+            group[0].connected
+        });
+        state.write(&mut viewers, paced_unit(3_000, 4_000, true), Instant::now());
+        pump_until(&mut state, &mut viewers, &mut [&mut browser], |group| {
+            !group[0].frames.is_empty()
+        });
+        assert_eq!(browser.frames.len(), 1);
+
+        let parents = HashMap::from([("filho".to_string(), "no".to_string())]);
+        viewers[0].key = Some("no".into());
+        assert!(wants_node_session(&viewers, &parents, "no"));
+        assert!(!wants_node_session(&viewers, &HashMap::new(), "no"), "fora do plano");
+        assert!(!wants_node_session(&viewers, &parents, "filho"), "não é retransmissor");
+        viewers[0].connected_at = None;
+        assert!(!wants_node_session(&viewers, &parents, "no"), "ainda abrindo");
     }
 
     #[test]
@@ -6623,6 +7084,62 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             }),
             PictureAction::Wait
         ));
+    }
+
+    /// O Chrome abre a prévia local com o código da janela e toca o H.264 do host.
+    #[test]
+    #[ignore = "Chrome real contra o str0m, com o site em :3000"]
+    fn chrome_plays_the_local_preview() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = std::env::temp_dir().join("telinha-local-preview-probe");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pasta do probe");
+        let mut node = std::process::Command::new("node")
+            .arg(root.join("scripts/local-preview-probe.mjs"))
+            .arg(&dir)
+            .spawn()
+            .expect("node do probe");
+        let ready = wait_nonempty(&dir.join("offer.ready"), Duration::from_secs(25));
+        if ready.is_none() {
+            let _ = node.kill();
+            panic!("o Chrome não mandou a offer");
+        }
+        let offer = std::fs::read_to_string(dir.join("offer.tmp")).expect("offer");
+        let mut state = probe_loop();
+        let mut viewers = Vec::new();
+        let key = format!("{LOCAL_PREVIEW_PREFIX}probe");
+        let answer = admit(&mut state, &mut viewers, &offer, Some(&key), Instant::now())
+            .expect("offer do Chrome");
+        std::fs::write(dir.join("answer.sdp"), answer).unwrap();
+        std::fs::write(dir.join("answer.ready"), "1").unwrap();
+
+        let units = crate::native_stream::synthetic_host::video_access_units();
+        let start = Instant::now();
+        let mut sent = 0u64;
+        while start.elapsed() < Duration::from_secs(20) && !dir.join("result.txt").exists() {
+            if viewers[0].connected_at.is_some()
+                && start.elapsed() >= Duration::from_millis(sent * 33)
+            {
+                let (data, key) = units[sent as usize % units.len()].clone();
+                let unit = Unit {
+                    data,
+                    rtp_ticks: sent * 3000,
+                    wallclock: Instant::now(),
+                    key,
+                    bitrate_changed: false,
+                };
+                state.write(&mut viewers, unit, Instant::now());
+                sent += 1;
+            }
+            state.step(&mut viewers);
+        }
+        let _ = node.wait();
+        let result = std::fs::read_to_string(dir.join("result.txt")).expect("resultado");
+        eprintln!("prévia no Chrome: {result}");
+        let (size, frames) = result.split_once(' ').expect("formato");
+        assert_eq!(size, "1280x720");
+        assert!(frames.trim().parse::<u32>().unwrap() >= 60, "{result}");
+        assert_eq!((state.connected, state.previews), (0, 1));
     }
 
     /// O Chrome entra numa live que o str0m já está pronto para enviar.

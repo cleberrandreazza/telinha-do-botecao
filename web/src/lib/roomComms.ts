@@ -5,7 +5,7 @@ import { isTauriDesktop } from './utils';
 import { selectedPairRttMs } from './peerRtt';
 import { autoGateThreshold, levelFromRms, nextNoiseFloor, thresholdToLevel } from './micLevel';
 import { ensureIceServers, peerRtcConfiguration } from './icePolicy';
-import { isCurrentOfferEpoch, isCurrentOfferOperation, nextOfferEpoch, shouldIgnoreOverlappingOffer } from './roomCommsOffer';
+import { isCurrentOfferEpoch, isCurrentOfferOperation, nextOfferEpoch, shouldIgnoreOverlappingOffer, senderForKind } from './roomCommsOffer';
 import {
   attenuationStrengthToFactor,
   loadVoiceSettings,
@@ -651,11 +651,9 @@ export class RoomCommsManager {
   private async replaceAudio(entry: PeerRtc, track: MediaStreamTrack | null) {
     let sender = entry.audioSender;
     if (!sender) {
-      const transceiver = entry.pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio' || t.sender.track?.kind === 'audio');
-      sender = transceiver?.sender ?? null;
-      if (!sender) {
-        sender = entry.pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
-      }
+      sender = senderForKind(entry.pc.getTransceivers(), 'audio');
+      // Ainda sem a offer aplicada: `attachLocalTracks` manda a faixa logo depois dela.
+      if (!sender) return;
       entry.audioSender = sender;
     }
     await sender.replaceTrack(track);
@@ -664,11 +662,9 @@ export class RoomCommsManager {
   private async replaceVideo(entry: PeerRtc, track: MediaStreamTrack | null) {
     let sender = entry.videoSender;
     if (!sender) {
-      const transceiver = entry.pc.getTransceivers().find((t) => t.receiver.track.kind === 'video' || t.sender.track?.kind === 'video');
-      sender = transceiver?.sender ?? null;
-      if (!sender) {
-        sender = entry.pc.addTransceiver('video', { direction: 'sendrecv' }).sender;
-      }
+      sender = senderForKind(entry.pc.getTransceivers(), 'video');
+      // Ainda sem a offer aplicada: `attachLocalTracks` manda a faixa logo depois dela.
+      if (!sender) return;
       entry.videoSender = sender;
     }
     await sender.replaceTrack(track);

@@ -453,7 +453,7 @@ export default function PartyNewSession({ embeddedInRoom = false, onBack, onClos
                         addLink();
                       }
                     }}
-                    placeholder={queueMode ? 'https://youtu.be/…, vimeo.com/… ou link direto' : 'https://…/filme.mp4, YouTube ou Vimeo'}
+                    placeholder={queueMode ? 'YouTube ou Vimeo' : 'YouTube ou Vimeo'}
                     aria-label="Link direto do vídeo"
                     aria-invalid={linkError ? true : undefined}
                     aria-describedby={linkError ? 'party-link-error' : undefined}

@@ -1,10 +1,24 @@
 # Validação E2E da Fase 3b (relay nativo zero-transcoding) com 3 instâncias desktop.
+#
+# modo "isolado": os 3 apps no mesmo runner, sinalização local.
+# modo "maquinas-separadas": um runner por app, sinalização de produção e exe compilado com
+# VITE_RELAY_TREE=1 (o release não define essa chave). Sem "sala", um runner transmite vídeo
+# sintético; com "sala", quem transmite é o seu PC, usando o exe do artefato telinha-relay-teste.
+# O repositório é público: use sala descartável e sem senha. Com "sala" não há screenshots.
 
 name: Relay Fase 3b (E2E)
 
 on:
   workflow_dispatch:
     inputs:
+      modo:
+        description: isolado (3 apps em 1 runner) ou maquinas-separadas (1 runner por app)
+        required: true
+        default: isolado
+        type: choice
+        options:
+          - isolado
+          - maquinas-separadas
       sala:
         description: Código da sala descartável sem senha (deixe vazio para testar 100% isolado no runner)
         required: false
@@ -18,6 +32,7 @@ permissions:
 
 jobs:
   relay-validation:
+    if: inputs.modo != 'maquinas-separadas'
     name: Host + p2 + p3 (WebView2 CDP)
     runs-on: windows-latest
     timeout-minutes: 30
@@ -105,3 +120,243 @@ jobs:
           path: reports/
           retention-days: 7
           if-no-files-found: warn
+
+  compilar:
+    name: Compilar o app de teste
+    if: inputs.modo == 'maquinas-separadas'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - run: |
+          npm ci
+          npm ci --prefix web
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Compilar com o relay ligado
+        env:
+          VITE_RELAY_TREE: '1'
+        run: |
+          npm --prefix web run build
+          npx tauri build --debug --no-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telinha-relay-teste
+          path: src-tauri/target/debug/Telinha do Botecão.exe
+          retention-days: 7
+          if-no-files-found: error
+
+  testes-rust:
+    name: Testes do roteador e do host
+    if: inputs.modo == 'maquinas-separadas'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm --prefix web run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo test --lib --locked -- --skip three_viewers_drain
+        working-directory: src-tauri
+
+  host:
+    name: Host sintético
+    needs: compilar
+    if: inputs.modo == 'maquinas-separadas' && inputs.sala == ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write # apagar o artefato com o código da sala
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_API: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/viewer-bot/package-lock.json
+      - run: npm ci --prefix scripts/viewer-bot
+      - uses: actions/download-artifact@v4
+        with:
+          name: telinha-relay-teste
+          path: exe
+
+      # bash com arquivo de saída próprio: o Start-Process do pwsh repassa a saída pelo processo
+      # pai, e o bot morria quando a etapa terminava.
+      - name: Abrir a sala e transmitir
+        shell: bash
+        env:
+          RELAY_BOT_ROLE: host
+          RELAY_BOT_HARD_MS: '1500000'
+          TELINHA_SYNTHETIC_FPS: '10'
+          RELAY_BOT_EXE: exe/Telinha do Botecão.exe
+        run: |
+          mkdir -p handoff
+          nohup node scripts/viewer-bot/relay-bot.mjs > handoff/bot.log 2>&1 < /dev/null &
+          bot=$!
+          for i in $(seq 1 240); do
+            [ -s handoff/sala.txt ] && break
+            kill -0 "$bot" 2>/dev/null || break
+            sleep 2
+          done
+          if [ ! -s handoff/sala.txt ]; then
+            tail -60 handoff/bot.log
+            echo "::error::o host não colocou a live no ar"; exit 1
+          fi
+          echo "::add-mask::$(cat handoff/sala.txt)"
+
+      - name: Entregar a sala aos espectadores
+        uses: actions/upload-artifact@v4
+        with:
+          name: sala
+          path: handoff/sala.txt
+          retention-days: 1
+
+      - name: Manter a live até os espectadores terminarem
+        shell: bash
+        run: |
+          apagada=nao
+          for i in $(seq 1 100); do
+            if [ -z "$(find handoff/vivo -mmin -1 2>/dev/null)" ]; then
+              tail -60 handoff/bot.log
+              echo "::error::o host parou de transmitir antes dos espectadores"; exit 1
+            fi
+            jobs=$(gh api "$RUN_API/jobs?per_page=50" || echo '{"jobs":[]}')
+            entraram=$(jq '[.jobs[] | select(.name | startswith("Espectador")) | .steps[]? | select(.name == "Receber a sala" and .status == "completed")] | length' <<<"$jobs")
+            prontos=$(jq '[.jobs[] | select((.name | startswith("Espectador")) and .status == "completed")] | length' <<<"$jobs")
+            if [ "$apagada" = nao ] && [ "$entraram" -ge 2 ]; then
+              id=$(gh api "$RUN_API/artifacts" --jq '.artifacts[] | select(.name == "sala") | .id')
+              [ -n "$id" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" && apagada=sim
+            fi
+            [ "$prontos" -ge 2 ] && break
+            sleep 10
+          done
+
+      - name: Encerrar a live
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p handoff && touch handoff/encerrar
+          for i in $(seq 1 30); do
+            grep -q '^Finished' reports/relay-bot-summary.txt 2>/dev/null && break
+            sleep 2
+          done
+          sleep 3
+          # O bot já limpa; repete aqui para o caso de ele ter caído.
+          if [ -s handoff/sala.txt ]; then
+            find reports -type f \( -name '*.log' -o -name '*.json' -o -name '*.txt' \) -exec sed -i "s/$(cat handoff/sala.txt)/******/g" {} +
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: relay-host
+          path: reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+  espectador:
+    name: Espectador ${{ matrix.id }}
+    needs: compilar
+    if: inputs.modo == 'maquinas-separadas'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        id: [p2, p3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/viewer-bot/package-lock.json
+      - run: npm ci --prefix scripts/viewer-bot
+      - uses: actions/download-artifact@v4
+        with:
+          name: telinha-relay-teste
+          path: exe
+
+      - name: Receber a sala
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Lido do evento: em `env` o código apareceria no log antes da máscara.
+          SALA=$(jq -r '.inputs.sala // ""' "$GITHUB_EVENT_PATH" | tr -d '\r')
+          if [ -z "$SALA" ]; then
+            for i in $(seq 1 80); do
+              gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n sala -D sala 2>/dev/null && break
+              sleep 8
+            done
+            SALA=$(cat sala/sala.txt)
+          fi
+          SALA=$(tr -d ' \r\n-' <<<"$SALA" | tr a-z A-Z)
+          echo "::add-mask::$SALA"
+          echo "RELAY_BOT_SALA=$SALA" >> "$GITHUB_ENV"
+
+      - name: Assistir e medir
+        timeout-minutes: 14
+        env:
+          RELAY_BOT_ROLE: viewer
+          RELAY_BOT_ID: ${{ matrix.id }}
+          RELAY_BOT_HARD_MS: '720000'
+          RELAY_BOT_PRIVATE: ${{ inputs.sala != '' && '1' || '0' }}
+          RELAY_BOT_EXE: exe/Telinha do Botecão.exe
+        run: node scripts/viewer-bot/relay-bot.mjs
+
+      - name: Tirar o código da sala dos logs
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "$RELAY_BOT_SALA" ] && [ -d reports ]; then
+            find reports -type f \( -name '*.log' -o -name '*.json' -o -name '*.txt' \) -exec sed -i "s/$RELAY_BOT_SALA/******/g" {} +
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: relay-${{ matrix.id }}
+          path: reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+  veredito:
+    name: Veredito
+    needs: [host, espectador]
+    if: always() && inputs.modo == 'maquinas-separadas' && needs.espectador.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: relay-*
+          path: coletado
+      - run: node scripts/viewer-bot/relay-report.mjs coletado ${{ inputs.sala != '' && '--sem-host' || '' }}

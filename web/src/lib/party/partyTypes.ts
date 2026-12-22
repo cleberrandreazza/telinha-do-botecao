@@ -2,6 +2,12 @@ export interface PartySubtitle {
   lang: string;
   label: string;
   url: string;
+  /** Nome do addon que mandou a legenda, quando se sabe. */
+  origin?: string;
+  /** Achada pelo hash do arquivo que está tocando: combina com ele. */
+  matched?: true;
+  /** Só local: faixa do próprio arquivo (detalhe, ex. "Faixa 3 · SRT"). Não vai à sala. */
+  embedded?: string;
 }
 
 /** Fonte do vídeo da watch party. Sempre algo que alguém da sala trouxe: não há catálogo. */
@@ -141,6 +147,8 @@ export interface PartyState {
   readyPeerIds?: string[];
   /** Quem está com o player aberto e ainda carregando. Enquanto houver alguém, o play espera. */
   readyPendingIds?: string[];
+  /** Quem carrega com o vídeo já iniciado. Entra no ponto da sala sozinho; ninguém espera. */
+  readyLateIds?: string[];
   /** Próximas fontes; o item atual continua em source. */
   queue?: PartyQueueItem[];
   /** Muda quando a fila muda, sem forçar seek no player atual. */
@@ -157,6 +165,8 @@ export interface PartyMedia {
   /** URL que o <video> toca quando `status` é `ready`. */
   src: string | null;
   error: string | null;
+  /** Com `status: 'error'`: o app já marcou outra tentativa e segue tentando sozinho. */
+  recovering?: boolean;
   /** Pedaços que este cliente já entregou a outros (só arquivo local). */
   uploadedPieces: number;
   /** Quantos pares estão ligados no swarm agora. */

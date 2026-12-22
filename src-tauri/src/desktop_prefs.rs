@@ -5,9 +5,10 @@
 //! inicialização do Windows com o caminho do executável de debug.
 //!
 //! - Iniciar com o Windows: ligado por padrão na primeira execução; valor em `HKCU\...\Run` com `--minimizado` (sem plugin nem admin).
-//! - Bandeja: o ícone existe enquanto uma das duas opções estiver ligada. Iniciar oculto exige
-//!   o ícone, senão a janela ficaria inalcançável.
-//! - Fechar para a bandeja: o X só esconde a janela; "Sair" no menu da bandeja encerra de verdade.
+//! - Bandeja: o ícone existe sempre (o Pet depende dele). Iniciar oculto exige o ícone, senão a
+//!   janela ficaria inalcançável.
+//! - Fechar para a bandeja: ligado, o X só esconde a janela e "Sair" no menu da bandeja encerra;
+//!   desligado, o X encerra o app inteiro (Pet incluído).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -170,7 +171,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                crate::pet_overlay::show_pet(tray.app_handle());
+                // Fora de uma sala o Pet nunca aparece: o clique traz a janela principal.
+                if crate::pet_overlay::room_active() {
+                    crate::pet_overlay::show_pet(tray.app_handle());
+                } else {
+                    show_main(tray.app_handle());
+                }
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -182,20 +188,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 /// A janela do Pet e a bandeja são o ponto de entrada da experiência desktop.
 pub fn install_overlay_tray(app: &AppHandle) {
-    ensure_tray(app, true);
+    ensure_tray(app);
 }
 
-/// Liga ou desliga o ícone da bandeja conforme as opções.
-fn ensure_tray(app: &AppHandle, wanted: bool) {
-    let ready = TRAY_READY.load(Ordering::SeqCst);
-    if wanted && !ready {
-        match build_tray(app) {
-            Ok(()) => TRAY_READY.store(true, Ordering::SeqCst),
-            Err(error) => eprintln!("[telinha] bandeja não criada: {error}"),
-        }
-    } else if !wanted && ready {
-        let _ = app.remove_tray_by_id(TRAY_ID);
-        TRAY_READY.store(false, Ordering::SeqCst);
+/// Cria o ícone da bandeja se ainda não existe. Ele nunca sai: o Pet escondido só volta por ele.
+fn ensure_tray(app: &AppHandle) {
+    if TRAY_READY.load(Ordering::SeqCst) {
+        return;
+    }
+    match build_tray(app) {
+        Ok(()) => TRAY_READY.store(true, Ordering::SeqCst),
+        Err(error) => eprintln!("[telinha] bandeja não criada: {error}"),
     }
 }
 
@@ -224,21 +227,21 @@ pub fn init(app: &tauri::App) -> bool {
         // O exe pode ter mudado de pasta: regrava o caminho atual.
         let _ = set_autostart(true);
     }
-    ensure_tray(handle, stored.close_to_tray || autostart);
+    ensure_tray(handle);
     TRAY_READY.load(Ordering::SeqCst) && autostart && args_request_hidden(std::env::args())
 }
 
-/// X da janela principal: com a opção ligada (e a bandeja de pé), só esconde.
-pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-        if window.label() == "main"
-            && CLOSE_TO_TRAY.load(Ordering::SeqCst)
-            && TRAY_READY.load(Ordering::SeqCst)
-        {
-            api.prevent_close();
-            let _ = window.hide();
-        }
-    }
+/// O X só esconde a janela com a opção ligada e o ícone de pé; senão o app encerra.
+fn hides_on_close(close_to_tray: bool, tray_ready: bool) -> bool {
+    close_to_tray && tray_ready
+}
+
+/// Decisão do X da janela principal, usada por `pet_overlay::on_window_event`.
+pub fn main_close_hides() -> bool {
+    hides_on_close(
+        CLOSE_TO_TRAY.load(Ordering::SeqCst),
+        TRAY_READY.load(Ordering::SeqCst),
+    )
 }
 
 fn snapshot() -> DesktopPrefs {
@@ -275,13 +278,19 @@ pub fn desktop_prefs_set(
         stored.autostart_decided = true;
         save_stored(&app, &stored)?;
     }
-    ensure_tray(&app, CLOSE_TO_TRAY.load(Ordering::SeqCst) || autostart_enabled());
     Ok(snapshot())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn o_x_so_esconde_com_a_opcao_ligada_e_a_bandeja_de_pe() {
+        assert!(hides_on_close(true, true));
+        assert!(!hides_on_close(false, true));
+        assert!(!hides_on_close(true, false));
+    }
 
     #[test]
     fn valor_do_registro_leva_aspas_e_o_argumento_oculto() {

@@ -16,9 +16,20 @@ export function isPartyAdmin(party: Pick<PartyState, 'admins'>, peerId: string):
   return Boolean(peerId && party.admins?.some((admin) => admin.peerId === peerId));
 }
 
-/** Só quem criou a sessão encerra para todo mundo. */
-export function canEndParty(party: Pick<PartyState, 'createdById'>, myPeerId: string): boolean {
-  return Boolean(myPeerId) && party.createdById === myPeerId;
+/**
+ * Quem criou encerra para todo mundo. Se essa pessoa saiu da sala e não há mais ninguém
+ * na sessão, qualquer um da sala encerra: o evento não fica preso na lista.
+ * Espelha `canEndParty` do servidor.
+ */
+export function canEndParty(
+  party: Pick<PartyState, 'createdById' | 'participants'>,
+  myPeerId: string,
+  roomPeerIds: readonly string[],
+): boolean {
+  if (!myPeerId) return false;
+  if (party.createdById === myPeerId) return true;
+  if (party.createdById && roomPeerIds.includes(party.createdById)) return false;
+  return !party.participants.some((id) => id !== myPeerId);
 }
 
 /**

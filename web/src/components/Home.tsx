@@ -4,6 +4,7 @@ import { loadProfile, saveProfile } from '../lib/profile';
 import { codeFromPastedText } from '../lib/roomLink';
 import { DesktopDownloadModal } from './DesktopAppPrompt';
 import DiscordAccountSection from './DiscordAccountSection';
+import type { DiscordSyncResult } from '../lib/discordFollow';
 
 import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
@@ -13,6 +14,8 @@ import { AppTitlebar } from './ui/AppWindowControls';
 interface HomeProps {
   onCreateRoom: (nickname: string, password?: string) => void;
   onJoinRoom: (code: string, nickname: string, password?: string) => void;
+  /** Só no app: entra na sala do canal de voz em que a pessoa está no Discord. */
+  onSyncDiscord?: () => Promise<DiscordSyncResult>;
   /** Sala que acabou de recusar uma entrada por link sem senha: o campo de senha aparece para ela. */
   passwordCode?: string;
   error: string | null;
@@ -67,7 +70,7 @@ function codeFromTyping(raw: string): string {
   return cleanCode(raw.replace(/[^A-Za-z0-9-\s]/g, ''));
 }
 
-export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, connecting, initialCode = '', onlineNow = null, nativeTitlebar = false }: HomeProps) {
+export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, passwordCode, error, connecting, initialCode = '', onlineNow = null, nativeTitlebar = false }: HomeProps) {
   const [nickname, setNickname] = useState('');
   /** Apelido que veio salvo: com ele a tela mostra o chip em vez do campo. */
   const [savedNickname, setSavedNickname] = useState('');
@@ -397,7 +400,7 @@ export default function Home({ onCreateRoom, onJoinRoom, passwordCode, error, co
 
           <div className="border-t border-overlay/[0.06] pt-4 space-y-3">
             <p className={LABEL}>Conectar com Discord</p>
-            <DiscordAccountSection connectLabel="Conectar com Discord" />
+            <DiscordAccountSection connectLabel="Conectar com Discord" onSync={onSyncDiscord} />
           </div>
         </section>
 

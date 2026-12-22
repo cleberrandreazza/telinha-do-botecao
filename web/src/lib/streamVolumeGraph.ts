@@ -53,6 +53,8 @@ export type StreamVolumeGraph = {
   effectiveGain: () => number;
   resume: () => Promise<void>;
   destroy: () => void;
+  /** Escuta do áudio antes do ganho (mudo/volume não interferem). Só no grafo do filme. */
+  createAnalyser?: () => AnalyserNode | null;
 };
 
 // ── Normalização de volume ────────────────────────────────────────
@@ -148,7 +150,20 @@ export function createElementVolumeGraph(media: HTMLMediaElement): StreamVolumeG
   if (typeof window !== 'undefined') window.addEventListener(VOICE_SETTINGS_EVENT, onVoiceSettings);
   apply();
 
+  const analysers = new Set<AnalyserNode>();
   const graph: StreamVolumeGraph = {
+    createAnalyser: () => {
+      try {
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 2048;
+        analyser.smoothingTimeConstant = 0;
+        source.connect(analyser);
+        analysers.add(analyser);
+        return analyser;
+      } catch {
+        return null;
+      }
+    },
     setGain: (gain) => {
       targetGain = gain;
       apply();
@@ -167,6 +182,8 @@ export function createElementVolumeGraph(media: HTMLMediaElement): StreamVolumeG
       source.disconnect();
       gainNode.disconnect();
       limitNode.disconnect();
+      for (const analyser of analysers) analyser.disconnect();
+      analysers.clear();
       void ctx.close();
     },
   };

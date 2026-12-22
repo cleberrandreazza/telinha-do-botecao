@@ -26,3 +26,22 @@ export function shouldFollowJoin(input: { enabled: boolean; code: string | null;
   if (input.inRoom && input.currentCode === code) return false;
   return input.suppressedCode !== code;
 }
+
+/** Resultado de "Sincronizar com o Discord". */
+export type DiscordSyncResult = 'ok' | 'no-call' | 'desktop-only' | 'signed-out' | 'follow-off' | 'failed';
+
+export const DISCORD_SYNC_MESSAGES: Record<DiscordSyncResult, string> = {
+  ok: 'Sincronizado',
+  'no-call': 'Você não está em um canal de voz do Discord',
+  'desktop-only': 'A sincronização com o Discord só funciona no aplicativo',
+  'signed-out': 'Conecte sua conta do Discord nas Configurações',
+  'follow-off': 'Ligue “Seguir o Discord” nas Configurações',
+  failed: 'Não deu para sincronizar. Tente de novo',
+};
+
+/** Motivo para nem pedir a sincronização; null quando dá para pedir. */
+export function discordSyncBlocker(input: { desktop: boolean; enabled: boolean; sessionToken: string }): DiscordSyncResult | null {
+  if (!input.desktop) return 'desktop-only';
+  if (!discordFollowSubscription(true, input.sessionToken)) return 'signed-out';
+  return input.enabled ? null : 'follow-off';
+}

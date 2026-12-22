@@ -59,3 +59,22 @@ export function shouldIgnoreOverlappingOffer(state: OverlappingOfferState): bool
   if (!state.hasConnection) return false;
   return state.connectionState !== 'failed' && state.connectionState !== 'closed';
 }
+
+interface KindTransceiver<S> {
+  receiver: { track: { kind: string } };
+  sender: S;
+}
+
+/**
+ * Sender já negociado desta mídia, ou `null` se a conexão ainda não tem um.
+ *
+ * Quem responde nunca cria transceiver por conta própria: um criado antes de a offer ser
+ * aplicada não casa com ela e fica morto na frente do verdadeiro. A câmera e a voz iam para
+ * ele, e a câmera do outro lado era lida dele: ninguém via ninguém naquele par.
+ */
+export function senderForKind<S extends { track: { kind: string } | null }>(
+  transceivers: readonly KindTransceiver<S>[],
+  kind: 'audio' | 'video',
+): S | null {
+  return transceivers.find((t) => t.receiver.track.kind === kind || t.sender.track?.kind === kind)?.sender ?? null;
+}

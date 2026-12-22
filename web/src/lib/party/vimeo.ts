@@ -162,7 +162,7 @@ export function loadVimeoMeta(videoId: string, hash?: string): Promise<{ title: 
   const pending = pendingMeta.get(key);
   if (pending) return pending;
   const page = hash && HASH.test(hash) ? `https://vimeo.com/${videoId}/${hash}` : `https://vimeo.com/${videoId}`;
-  const job = fetch(`https://vimeo.com/api/oembed.json?url=${encodeURIComponent(page)}`, {
+  const job = fetch(`https://vimeo.com/api/oembed.json?url=${encodeURIComponent(page)}&width=1280`, {
     signal: AbortSignal.timeout(4000),
   })
     .then(async (response) => {

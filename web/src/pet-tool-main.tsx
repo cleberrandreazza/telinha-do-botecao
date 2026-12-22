@@ -4,6 +4,7 @@ import { LazyMotion, MotionConfig, domAnimation } from 'motion/react';
 import PetToolWindow from './components/PetToolWindow';
 import { listen } from '@tauri-apps/api/event';
 import { applyStoredTheme, applyTheme, type ThemeId } from './lib/theme';
+import './index.css';
 
 applyStoredTheme();
 void listen<{ id: ThemeId; animate?: boolean }>('telinha-theme-changed', ({ payload }) => {

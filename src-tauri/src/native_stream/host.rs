@@ -10,10 +10,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::session::{self, RoomShare, STOP};
+use super::signal::ToRtc;
 use super::webrtc;
 
 static HOST: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
+const LOCAL_PREVIEW_WAIT: Duration = Duration::from_secs(5);
 const BOOT_WAIT: Duration = Duration::from_secs(25);
 /// Quanto `stop` espera a thread da sessão sair. Passado disso o app segue e a thread
 /// termina sozinha; travar aqui congelaria o botão de parar.
@@ -126,10 +128,52 @@ pub fn native_stream_stats() -> Option<super::stats::NativeStreamReport> {
     super::stats::current()
 }
 
+/// RTT e perda por espectador, com o id da sala. Só para a eleição do relay.
+#[tauri::command]
+pub fn native_viewer_paths() -> Vec<super::stats::PeerPath> {
+    super::stats::peer_paths()
+}
+
 /// Liga/desliga a prévia ao vivo do próprio transmissor (evento `broadcaster-preview`).
 #[tauri::command]
 pub fn set_native_broadcast_preview(active: bool, expanded: Option<bool>) {
     super::preview::set_live_preview(active, expanded.unwrap_or(false));
+}
+
+/// Prévia com a qualidade real: a janela manda uma offer só de vídeo e recebe os mesmos
+/// quadros H.264 que os espectadores.
+#[tauri::command]
+pub async fn open_local_preview(id: String, sdp: String) -> Result<String, String> {
+    let key = local_preview_key(&id)?;
+    if !has_active_host() {
+        return Err("Nenhuma transmissão nativa ativa.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (reply, answer) = mpsc::channel();
+        if !super::signal::send_to_host(ToRtc::LocalPreview { key, sdp, reply }) {
+            return Err("Nenhuma transmissão nativa ativa.".to_string());
+        }
+        answer
+            .recv_timeout(LOCAL_PREVIEW_WAIT)
+            .map_err(|_| "A transmissão não respondeu à prévia.".to_string())?
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn close_local_preview(id: String) -> Result<(), String> {
+    let peer = local_preview_key(&id)?;
+    super::signal::send_to_host(ToRtc::Left { peer });
+    Ok(())
+}
+
+fn local_preview_key(id: &str) -> Result<String, String> {
+    let key = format!("{}{id}", webrtc::LOCAL_PREVIEW_PREFIX);
+    if id.is_empty() || !webrtc::valid_viewer_id(&key) {
+        return Err("Identificador de prévia inválido.".into());
+    }
+    Ok(key)
 }
 
 #[tauri::command]

@@ -108,7 +108,9 @@ export function subtitleLanguageName(lang: string): string {
 }
 
 function displayName(lang: string, label?: string): string {
-  const given = label?.trim() ?? '';
+  // Nome que já passou por aqui traz o " · 2" da numeração: tira antes de numerar de novo,
+  // senão vira "Português (Brasil) · 2 · 2".
+  const given = (label ?? '').replace(/(?:\s·\s\d+)+$/u, '').trim();
   const code = lang.trim();
   if (given && given.toLowerCase() !== code.toLowerCase() && given.length > 3) return given.slice(0, 40);
   return subtitleLanguageName(code);
@@ -174,10 +176,38 @@ export function groupPresentedSubtitles<T extends SubtitleTrack>(items: Array<T 
   return groups;
 }
 
+/**
+ * O que o cartão da opção mostra: de onde a legenda vem, em vez de repetir o idioma.
+ * Faixa do arquivo → "No arquivo do vídeo" + detalhe; baixada → "Baixada · <addon>".
+ */
+export function subtitleOptionText(track: { origin?: string; embedded?: string }): { title: string; detail: string } {
+  if (track.embedded !== undefined) return { title: 'No arquivo do vídeo', detail: track.embedded };
+  const origin = track.origin?.trim();
+  return { title: origin ? `Baixada · ${origin}` : 'Baixada', detail: '' };
+}
+
 /** Aviso curto quando a legenda escolhida não carregou. O vídeo continua. */
 export function subtitleFailureNotice(track: { label?: string; lang?: string } | undefined): string {
   const name = track?.label?.trim() || (track?.lang ? subtitleLanguageName(track.lang) : '');
   return name
     ? `Não consegui carregar a legenda ${name}. Escolha outra da lista.`
     : 'Não consegui carregar essa legenda. Escolha outra da lista.';
+}
+
+/**
+ * Português do Brasil: pelo código (`pob`, `pt-BR`, `pb`) ou, numa faixa marcada só `pt`/`por`,
+ * pelo nome ("Brasil", "Brazilian", "PT-BR"). `pt` sozinho pode ser de Portugal: não conta.
+ */
+export function isBrazilianPortuguese(lang: string, label?: string): boolean {
+  const key = subtitleLanguageKey(lang || '');
+  if (key === 'pob') return true;
+  return key === 'pt' && /bra[sz]il|pt[-_ ]?br\b/i.test(label ?? '');
+}
+
+/**
+ * Legenda que entra sozinha: a 1ª pt-BR da lista (as embutidas vêm antes das baixadas).
+ * Sem pt-BR, nenhuma (-1): não cai para inglês nem outra língua.
+ */
+export function preferredSubtitleIndex(options: ReadonlyArray<{ lang: string; label?: string }>): number {
+  return options.findIndex((option) => isBrazilianPortuguese(option.lang, option.label));
 }

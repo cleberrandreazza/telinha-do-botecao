@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { discordFollowMessage, discordFollowSubscription, shouldFollowJoin } from './discordFollow.ts';
+import { discordFollowMessage, discordFollowSubscription, discordSyncBlocker, shouldFollowJoin } from './discordFollow.ts';
 
 const TOKEN = 'a'.repeat(43);
 const base = { enabled: true, code: 'ABC234', inRoom: false, currentCode: '', suppressedCode: null };
@@ -41,4 +41,11 @@ test('quem saiu da sala de propósito não volta sozinho', () => {
 test('sem canal de voz ou com código inválido não entra', () => {
   assert.equal(shouldFollowJoin({ ...base, code: null }), false);
   assert.equal(shouldFollowJoin({ ...base, code: 'abc' }), false);
+});
+
+test('sincronizar exige o app, a conta conectada e o modo ligado, nesta ordem', () => {
+  assert.equal(discordSyncBlocker({ desktop: false, enabled: false, sessionToken: '' }), 'desktop-only');
+  assert.equal(discordSyncBlocker({ desktop: true, enabled: false, sessionToken: '' }), 'signed-out');
+  assert.equal(discordSyncBlocker({ desktop: true, enabled: false, sessionToken: TOKEN }), 'follow-off');
+  assert.equal(discordSyncBlocker({ desktop: true, enabled: true, sessionToken: TOKEN }), null);
 });

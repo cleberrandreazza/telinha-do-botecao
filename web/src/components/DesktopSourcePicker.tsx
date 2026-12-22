@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import { m } from 'motion/react';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { FeedbackBanner } from './ui/FeedbackBanner';
@@ -50,8 +50,14 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
     }
   }, [tab, showAll]);
 
+  // A primeira listagem captura a miniatura de cada janela e disputa a GPU: espera a entrada terminar.
+  const listedRef = useRef(false);
   useEffect(() => {
-    void refresh();
+    const timer = window.setTimeout(() => {
+      listedRef.current = true;
+      void refresh();
+    }, listedRef.current ? 0 : 260);
+    return () => window.clearTimeout(timer);
   }, [refresh]);
 
   useEffect(() => {
@@ -88,7 +94,12 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm sm:p-6" role="presentation">
+    <m.div
+      initial={externalTransition || skipEntrance ? false : { opacity: 0 }}
+      animate={{ opacity: closing ? 0 : 1 }}
+      transition={{ duration: 0.18, ease: 'easeOut' }}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm sm:p-6" role="presentation"
+    >
       <m.div
         initial={externalTransition || skipEntrance ? false : { opacity: 0, scale: 0.93, y: 14 }}
         animate={externalTransition ? { opacity: 1, scale: 1, y: 0 } : closing ? { opacity: 0, scale: 0.96, y: 8 } : { opacity: 1, scale: 1, y: 0 }}
@@ -239,7 +250,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
           </button>
         </div>
       </m.div>
-    </div>
+    </m.div>
   );
 }
 

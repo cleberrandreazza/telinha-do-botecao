@@ -148,6 +148,12 @@ export function isMockSharing(): boolean {
   return params.has('mock') && params.has('share');
 }
 
+/** ?mock&discord — a sala do mock vira a de um canal de voz do Discord. */
+export function isMockDiscord(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  return params.has('mock') && params.has('discord');
+}
+
 export function isMockCancelNotice(): boolean {
   const params = new URLSearchParams(window.location.search);
   return params.has('mock') && params.has('cancel');

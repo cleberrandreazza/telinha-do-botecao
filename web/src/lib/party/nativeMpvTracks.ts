@@ -20,6 +20,18 @@ export type NativeSubtitleOption = PartySubtitle & { sid: number | null };
 
 const EMBEDDED_PREFIX = 'mpv-sid:';
 
+/** Formato da legenda do arquivo, com o nome que as pessoas conhecem. */
+const SUB_CODECS: Record<string, string> = {
+  subrip: 'SRT', srt: 'SRT', ass: 'ASS', ssa: 'SSA', webvtt: 'VTT', mov_text: 'MP4',
+  hdmv_pgs_subtitle: 'PGS', pgssub: 'PGS', dvd_subtitle: 'VobSub', dvb_subtitle: 'DVB',
+};
+
+/** Detalhe da faixa do arquivo no menu: "Faixa 3 · SRT · Forced". */
+function embeddedDetail(track: NativeMpvTrack): string {
+  const codec = track.codec ? SUB_CODECS[track.codec.toLowerCase()] ?? track.codec.toUpperCase() : '';
+  return [`Faixa ${track.id}`, codec, track.title?.trim() ?? ''].filter(Boolean).join(' · ').slice(0, 60);
+}
+
 /** Áudios do arquivo no formato do menu de áudio, e qual está tocando. */
 export function nativeAudioMenu(tracks: NativeMpvTrack[]): { tracks: FileAudioTrack[]; ids: number[]; selected: number } {
   const audio = tracks.filter((track) => track.kind === 'audio');
@@ -42,12 +54,21 @@ export function nativeAudioMenu(tracks: NativeMpvTrack[]): { tracks: FileAudioTr
  * Junta as legendas embutidas (primeiro, para não serem cortadas pelo limite por idioma)
  * com as dos addons. Uma externa já carregada no mpv vira a própria faixa do mpv.
  */
-export function nativeSubtitleMenu(tracks: NativeMpvTrack[], external: PartySubtitle[]): { options: NativeSubtitleOption[]; selected: number } {
+/**
+ * `aliases`: cópia local (127.0.0.1) → URL do addon. A legenda baixada uma vez pelo app entra
+ * no mpv pela cópia local, e o menu continua reconhecendo pela URL do addon.
+ */
+export function nativeSubtitleMenu(
+  tracks: NativeMpvTrack[],
+  external: PartySubtitle[],
+  aliases?: ReadonlyMap<string, string>,
+): { options: NativeSubtitleOption[]; selected: number } {
   const subs = tracks.filter((track) => track.kind === 'sub');
-  const loaded = new Map(subs.filter((track) => track.external && track.externalFilename).map((track) => [track.externalFilename!, track]));
+  const loaded = new Map(subs.filter((track) => track.external && track.externalFilename)
+    .map((track) => [aliases?.get(track.externalFilename!) ?? track.externalFilename!, track]));
   const embedded = subs
     .filter((track) => !track.external)
-    .map((track) => ({ lang: track.lang || 'und', label: track.title || track.lang || 'Legenda', url: `${EMBEDDED_PREFIX}${track.id}` }));
+    .map((track) => ({ lang: track.lang || 'und', label: track.title || track.lang || 'Legenda', url: `${EMBEDDED_PREFIX}${track.id}`, embedded: embeddedDetail(track) }));
   const options = presentSubtitles([...embedded, ...external]).map((item) => ({
     ...item,
     sid: item.url.startsWith(EMBEDDED_PREFIX) ? Number(item.url.slice(EMBEDDED_PREFIX.length)) : loaded.get(item.url)?.id ?? null,
@@ -64,6 +85,8 @@ export interface NativeStatusShape {
   duration: number | null;
   eof_reached: boolean;
   buffering: boolean;
+  /** Até onde o mpv já tem dados à frente (s); ausente/null quando não diz. */
+  cache_end?: number | null;
 }
 
 const quarter = (value: number | null) => (value === null ? null : Math.round(value * 4));
@@ -75,7 +98,9 @@ export function sameNativeStatus(a: NativeStatusShape | null, b: NativeStatusSha
     && a.eof_reached === b.eof_reached
     && a.buffering === b.buffering
     && quarter(a.duration) === quarter(b.duration)
-    && quarter(a.time_pos) === quarter(b.time_pos);
+    && quarter(a.time_pos) === quarter(b.time_pos)
+    // O carregado redesenha a cada 1 s (também com o vídeo pausado, enquanto carrega).
+    && Math.round(a.cache_end ?? -1) === Math.round(b.cache_end ?? -1);
 }
 
 /** Mesma lista de faixas (ordem, seleção e nomes). */

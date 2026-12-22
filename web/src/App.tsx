@@ -6,6 +6,7 @@ import { PartyController, kickWaitLabel } from './lib/party/partyController';
 import { voiceSeatAfterSessionLeave } from './lib/party/partyLeave';
 import { seedDefaultAddons } from './lib/party/plugins';
 import { captureVideoPoster } from './lib/party/partyPoster';
+import { readPartyLog } from './lib/party/partyLog';
 import { EMPTY_PARTY_MEDIA, EMPTY_PARTY_SNAPSHOT, type PartySnapshot, type PartySource, type PartyStartOptions, type PartyState } from './lib/party/partyTypes';
 import { isVimeoUrl, loadVimeoMeta, titleNeedsVimeoLookup, VIMEO_LINK_ERROR, vimeoPartySource } from './lib/party/vimeo';
 import { isYouTubeUrl, loadYouTubeTitle, titleNeedsYouTubeLookup, youtubePartySource, youtubePosterUrl } from './lib/party/youtube';
@@ -13,6 +14,7 @@ import type { WatchPartyActions } from './components/WatchPartyStage';
 import { WebRTCManager, RESOLUTION_MAP } from './lib/webrtc';
 import type { RoomCommsSnapshot } from './lib/roomComms';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { logSinal, readSinal, stampSinal } from './lib/sinalTrace';
 import { getSignalingHttpOrigin, getSignalingUrl, isTauriDesktop } from './lib/utils';
@@ -38,13 +40,15 @@ import type {
   VoiceChannelInfo,
 } from './lib/types';
 import { mergeChatHistory, sanitizeChatText, isOwnMessage } from './lib/chat';
+import { ChatFileCancelled } from './lib/chatFileBridge';
 import { triggerBlobDownload } from './lib/chatFileProtocol';
+import { saveChatFile } from './lib/chatFileSave';
 import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled, voicePresenceSounds } from './lib/sounds';
 import { loadPetSettings } from './lib/petSettings';
 import { readStoredTheme } from './lib/theme';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
-import { discordFollowMessage, shouldFollowJoin } from './lib/discordFollow';
+import { discordFollowMessage, discordSyncBlocker, shouldFollowJoin, type DiscordSyncResult } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setDiscordFollowPreference, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
 import PetWindowTransition from './components/ui/PetWindowTransition';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
@@ -105,6 +109,7 @@ import { AppTitlebar } from './components/ui/AppWindowControls';
 import { describeCapture, readTrackSettings } from './lib/diagnostics/index';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample, ShareMode } from './lib/diagnostics/index';
 import {
+  isMockDiscord,
   isMockMode,
   isMockSharing,
   createMockLocalStream,
@@ -146,8 +151,25 @@ function readPersistedPetAction(): PetLockedAction | null {
 /** Tolerância (ms) para casar o eco do servidor com a mensagem otimista. */
 const CHAT_ECHO_TOLERANCE_MS = 15000;
 
+/** A janela principal já está à vista: abrir uma tela não pode escondê-la nem mudar o tamanho dela. */
+async function isMainOnScreen(): Promise<boolean> {
+  try {
+    const main = getCurrentWindow();
+    const [visible, minimized] = await Promise.all([main.isVisible(), main.isMinimized()]);
+    return visible && !minimized;
+  } catch {
+    return false;
+  }
+}
+
+/** A janela foi aberta no tamanho compacto e ainda precisa crescer para a próxima tela. */
+let mainIsCompact = false;
+
 async function revealMainAfterPaint(compact: boolean, mode?: string) {
-  await invoke('set_main_window_mode', { compact, mode });
+  if (!(await isMainOnScreen()) || (mainIsCompact && !compact)) {
+    await invoke('set_main_window_mode', { compact, mode });
+    if (mode !== 'join-room') mainIsCompact = compact;
+  }
   await new Promise<void>((resolve) => {
     window.requestAnimationFrame(() => resolve());
   });
@@ -463,25 +485,29 @@ export default function App() {
   const reportPetTransitionError = useCallback((cause: unknown) => {
     setPetTransitionError(describePetTransitionError(cause));
   }, []);
+  /** A `main` estava à vista quando o Pet pediu a ação: a sala não some para entrar de novo. */
+  const mainOnScreenRef = useRef(false);
   const revealPetMainAfterPaint = async (compact: boolean, mode?: string) => {
     const sequence = petTransitionSeqRef.current;
     // `petTransitionReady` só sobe após `set_main_window_mode` e
     // `show_main_window` concluírem com sucesso: as rejeições propagam.
     await revealMainAfterPaint(compact, mode);
+    mainOnScreenRef.current = true;
     if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
   };
   const revealPetMainWithoutResize = async () => {
     const sequence = petTransitionSeqRef.current;
     await revealMainWithoutResize();
+    mainOnScreenRef.current = true;
     if (sequence === petTransitionSeqRef.current) setPetTransitionReady(true);
   };
   /**
    * Emite um comando de navegação explícita à Party para a Room. A sequência
    * identifica a entrega: a Room consome cada sequência uma única vez.
    */
-  const issuePetPartyNavigation = () => {
+  const issuePetPartyNavigation = (partyId?: string) => {
     petPartyNavSeqRef.current += 1;
-    setPetPartyNav({ sequence: petPartyNavSeqRef.current, destination: 'party' });
+    setPetPartyNav({ sequence: petPartyNavSeqRef.current, destination: partyId ? 'event' : 'party', partyId });
   };
   const issuePetChatNavigation = () => {
     petChatNavSeqRef.current += 1;
@@ -498,7 +524,7 @@ export default function App() {
   };
   const markPetLockedAction = (action: PetLockedAction) => {
     bumpPetTransitionSeq();
-    setPetTransitionReady(false);
+    setPetTransitionReady(mainOnScreenRef.current);
     bumpPetTransitionVersion();
     petLockedActionRef.current = action;
     setPetActionRestored(false);
@@ -517,7 +543,7 @@ export default function App() {
   };
   const resetMainOverlays = () => {
     bumpPetTransitionSeq();
-    setPetTransitionReady(false);
+    setPetTransitionReady(mainOnScreenRef.current);
     bumpPetTransitionVersion();
     setShowSettings(false);
     setShowProfileSettings(false);
@@ -989,15 +1015,17 @@ export default function App() {
       }
       partyRef.current?.leave();
     },
-    end: () => {
+    end: (partyId) => {
       if (isMockMode()) {
         let endedId: string | null = null;
         setPartySnapshot((current) => {
-          endedId = current.party?.partyId ?? null;
+          endedId = partyId ?? current.party?.partyId ?? null;
           if (!endedId) return current;
+          const parties = current.parties.filter((item) => item.partyId !== endedId);
+          if (current.party?.partyId !== endedId) return { ...current, parties };
           return {
             ...current,
-            parties: current.parties.filter((item) => item.partyId !== endedId),
+            parties,
             party: null,
             joined: false,
             media: EMPTY_PARTY_MEDIA,
@@ -1019,7 +1047,7 @@ export default function App() {
         }
         return;
       }
-      partyRef.current?.end();
+      partyRef.current?.end(partyId);
     },
     control: (playing, position, playbackRate) => {
       if (isMockMode()) {
@@ -1054,6 +1082,7 @@ export default function App() {
     removeQueueItem: (itemId) => partyRef.current?.removeQueueItem(itemId),
     moveQueueItem: (itemId, toIndex) => partyRef.current?.moveQueueItem(itemId, toIndex),
     clearQueue: () => partyRef.current?.clearQueue(),
+    undoQueueRemoval: () => partyRef.current?.undoQueueRemoval(),
     nextQueue: () => partyRef.current?.nextQueue(),
     playQueueItem: (itemId) => partyRef.current?.playQueueItem(itemId),
     queueEnded: (expectedSeq, position) => partyRef.current?.queueEnded(expectedSeq, position),
@@ -1126,6 +1155,8 @@ export default function App() {
   const followSuppressedRef = useRef<string | null>(null);
   /** Última sala que o "Seguir o Discord" indicou (a do canal de voz atual). */
   const followTargetRef = useRef<string | null>(null);
+  /** "Sincronizar com o Discord" esperando a resposta do servidor. */
+  const discordSyncRef = useRef<((result: DiscordSyncResult) => void) | null>(null);
   const roomCodeRef = useRef('');
   const endRoomRef = useRef<(message: string) => void>(() => {});
   /** Senha desta entrada: a sala conta como privada mesmo antes do servidor confirmar. */
@@ -1163,10 +1194,13 @@ export default function App() {
   const reconnectTimerRef = useRef<number | null>(null);
   /** true quando o usuário cancelou a reconexão no meio do caminho. */
   const reconnectCancelledRef = useRef(false);
+  const reconnectStateRef = useRef(reconnectState);
+  reconnectStateRef.current = reconnectState;
   /** Contador dos ids locais das mensagens otimistas. */
   const localChatIdRef = useRef(0);
   /** Timers de "sem eco do servidor" das mensagens otimistas. */
   const chatPendingTimersRef = useRef<Map<string, number>>(new Map());
+  const activeDownloadsRef = useRef(new Set<string>());
   const pendingChatFilesRef = useRef<Map<string, File>>(new Map());
   /** Espelho da lista de chat (para casar o eco do servidor fora do setState). */
   const chatMessagesRef = useRef<ChatMessage[]>([]);
@@ -1774,7 +1808,17 @@ export default function App() {
           ...message,
           avatarUrl: peerAvatarSrc(message.avatarUrl),
         }));
-        setChatMessages((prev) => mergeChatHistory(prev, incoming, msg.channelId));
+        setChatMessages((prev) => {
+          // O servidor não sabe dos downloads: reconectar não pode apagar "Baixado" nem o progresso.
+          const local = new Map(prev.flatMap((message) => (message.attachment ? [[message.attachment.fileId, message] as const] : [])));
+          const kept = incoming.map((message) => {
+            const known = message.attachment && local.get(message.attachment.fileId);
+            if (!known) return message;
+            const { downloadActive, downloadProgress, downloadError, downloadDone, downloadPath } = known;
+            return { ...message, downloadActive, downloadProgress, downloadError, downloadDone, downloadPath };
+          });
+          return mergeChatHistory(prev, kept, msg.channelId);
+        });
         break;
       }
 
@@ -1807,6 +1851,7 @@ export default function App() {
         }
         if (followSuppressedRef.current && followSuppressedRef.current !== msg.code) followSuppressedRef.current = null;
         followTargetRef.current = msg.code ?? null;
+        discordSyncRef.current?.(msg.code ? 'ok' : 'no-call');
         void emitTo('pet', 'telinha-discord-call-state', { active: Boolean(msg.code) }).catch(() => {});
         if (shouldFollowJoin({
           enabled: discordFollowRef.current,
@@ -1833,6 +1878,11 @@ export default function App() {
       case 'error':
         // Erros da watch party ficam com o controlador dela; não derrubam a sala.
         if (msg.code?.startsWith('party-')) break;
+        // A recusa da sincronização fica no botão dela; não derruba a sala.
+        if (discordSyncRef.current && /discord/i.test(msg.message)) {
+          discordSyncRef.current('failed');
+          break;
+        }
         desktopAutoRoomStartedRef.current = false;
         if (pendingPetInviteRef.current && isTauriDesktop()) {
           pendingPetInviteRef.current = false;
@@ -3018,37 +3068,41 @@ export default function App() {
         peerId: myPeerIdRef.current,
         nickname: nickRef.current,
       };
-      if (isOwnMessage(message, me)) {
-        const owned = pendingChatFilesRef.current.get(attachment.fileId);
-        if (owned) {
-          triggerBlobDownload(attachment.name, owned);
-        }
-        return;
-      }
+      if (isOwnMessage(message, me)) return;
 
       const rtc = rtcRef.current;
       if (!rtc) return;
 
       const updateMessage = (patch: Partial<ChatMessage>) => {
-        setChatMessages((prev) => prev.map((item) => (item.id === message.id ? { ...item, ...patch } : item)));
+        setChatMessages((prev) => prev.map((item) => (item.attachment?.fileId === attachment.fileId ? { ...item, ...patch } : item)));
       };
 
-      updateMessage({ downloadActive: true, downloadProgress: 0, downloadError: undefined });
+      // Clique repetido (aqui e na janela do PET): o download em andamento continua valendo.
+      if (activeDownloadsRef.current.has(attachment.fileId)) return;
+      activeDownloadsRef.current.add(attachment.fileId);
+      updateMessage({ downloadActive: true, downloadProgress: undefined, downloadError: undefined, downloadDone: false });
       try {
         const blob = await rtc.downloadChatFile(
           message.from,
           attachment,
           (pct) => updateMessage({ downloadProgress: pct }),
         );
-        triggerBlobDownload(attachment.name, blob);
-        updateMessage({ downloadActive: false, downloadProgress: 100 });
+        const path = await saveChatFile(attachment.name, blob);
+        updateMessage({ downloadActive: false, downloadProgress: 100, downloadDone: true, downloadPath: path ?? undefined });
       } catch (error) {
-        const err = error instanceof Error ? error.message : 'Falha no download';
-        updateMessage({ downloadActive: false, downloadError: err });
+        const cancelled = error instanceof ChatFileCancelled;
+        if (!cancelled) console.warn('[chat] download falhou', error);
+        updateMessage({ downloadActive: false, downloadProgress: undefined, downloadError: cancelled ? undefined : String(error) });
+      } finally {
+        activeDownloadsRef.current.delete(attachment.fileId);
       }
     },
     [],
   );
+
+  const handleCancelChatDownload = useCallback((message: ChatMessage) => {
+    if (message.attachment) rtcRef.current?.cancelChatFileDownload(message.attachment.fileId);
+  }, []);
 
   /** Reenvia uma mensagem que ficou sem o eco do servidor. */
   const handleRetryChat = useCallback(
@@ -3142,9 +3196,10 @@ export default function App() {
           petChatFocusedRef.current = false;
         }
       }),
-      listen<{ type: 'send'; payload: ChatOutgoing | { kind: 'file'; text: string; attachment: NonNullable<ChatMessage['attachment']>; fileDataUrl: string; fileName: string; fileType: string } } | { type: 'retry' | 'download'; message: ChatMessage }>('telinha-pet-chat-action', ({ payload }) => {
+      listen<{ type: 'send'; payload: ChatOutgoing | { kind: 'file'; text: string; attachment: NonNullable<ChatMessage['attachment']>; fileDataUrl: string; fileName: string; fileType: string } } | { type: 'retry' | 'download' | 'cancel-download'; message: ChatMessage }>('telinha-pet-chat-action', ({ payload }) => {
         if (payload.type === 'retry' && payload.message) { handleRetryChat(payload.message); return; }
         if (payload.type === 'download' && payload.message) { void handleDownloadChatFile(payload.message); return; }
+        if (payload.type === 'cancel-download' && payload.message) { handleCancelChatDownload(payload.message); return; }
         if (payload.type !== 'send' || !payload.payload) return;
         const outgoing = payload.payload;
         if (outgoing.kind === 'file' && 'fileDataUrl' in outgoing) {
@@ -3157,7 +3212,7 @@ export default function App() {
       }),
     ]).then((listeners) => { if (cancelled) listeners.forEach((stop) => stop()); else stops.push(...listeners); }).catch(() => {});
     return () => { cancelled = true; stops.forEach((stop) => stop()); };
-  }, [handleSendChat, handleRetryChat, handleDownloadChatFile]);
+  }, [handleSendChat, handleRetryChat, handleDownloadChatFile, handleCancelChatDownload]);
 
   const handleCommsAppAudioMuted = useCallback((muted: boolean) => {
     rtcRef.current?.setRoomCommsAppAudioMuted(muted);
@@ -3338,6 +3393,8 @@ export default function App() {
     if (!isTauriDesktop()) return;
     const partyHosts = new Set(partySnapshot.parties.map((party) => party.hostId));
     const partyByPeer = new Map<string, string>();
+    // Quem hospeda e assiste a outro evento conta no que está assistindo.
+    for (const party of partySnapshot.parties) partyByPeer.set(party.hostId, party.partyId);
     for (const party of partySnapshot.parties) for (const peerId of party.participants) partyByPeer.set(peerId, party.partyId);
     void emitTo('pet', 'telinha-pet-room-state', {
       active: screen === 'room',
@@ -3387,6 +3444,7 @@ export default function App() {
       const selfId = myPeerIdRef.current;
       const partyHosts = new Set(partySnapshotRef.current.parties.map((party) => party.hostId));
       const partyByPeer = new Map<string, string>();
+      for (const party of partySnapshotRef.current.parties) partyByPeer.set(party.hostId, party.partyId);
       for (const party of partySnapshotRef.current.parties) {
         for (const peerId of party.participants) partyByPeer.set(peerId, party.partyId);
       }
@@ -3427,6 +3485,8 @@ export default function App() {
         generation: petRoomGenerationRef.current,
         participants,
       }).catch(() => {});
+      // O Pet tem localStorage próprio: a conta do Discord só chega por evento.
+      void emitTo('pet', 'telinha-discord-auth', { connected: Boolean(readDiscordSessionToken()) }).catch(() => {});
       // O handshake reenvia o portão nativo; no Rust o mesmo estado é idempotente.
       void invoke('set_pet_room_active', { active: petRoomActivationRef.current.active }).catch(() => {});
       void emitTo('pet', 'telinha-pet-activity', {
@@ -3549,6 +3609,7 @@ export default function App() {
     setVoiceChannels(mock.voiceChannels);
     setPartySnapshot(mock.party);
     setRoomOwner(true);
+    setDiscordEntry(isMockDiscord());
     setScreen('room');
 
     // ?mock&share — simula que você está transmitindo (preview local)
@@ -3607,7 +3668,7 @@ export default function App() {
     restoreRef.current = session;
     reconnectSessionRef.current = session;
     reconnectingRef.current = true;
-    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true }).catch(() => {});
+    if (isTauriDesktop()) void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true, room: true }).catch(() => {});
     setReconnectState('connecting');
     setReconnectError(null);
     setReconnectCanRetry(true);
@@ -3692,7 +3753,7 @@ export default function App() {
     if (!code) return;
     if (isTauriDesktop()) {
       void emitTo('pet', 'telinha-pet-room-state', { active: false, discordRoom: false, participants: [] }).catch(() => {});
-      void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true }).catch(() => {});
+      void emitTo('pet', 'telinha-pet-connection-state', { reconnecting: true, room: true }).catch(() => {});
       // A queda da sinalização pertence ao ciclo de vida da sala, não ao PET.
       // Mantém a janela principal e a ação visíveis enquanto a Room reconecta.
     }
@@ -3791,7 +3852,8 @@ export default function App() {
     if (!isTauriDesktop()) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party' | 'show-participants' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing' | 'create-room' | 'leave-room' | 'open-join-room' | 'chat'; peerId?: string; partyId?: string }>('telinha-pet-action', ({ payload }) => {
+    void listen<{ action: 'share' | 'party' | 'settings' | 'manual' | 'invite' | 'watch' | 'join-party' | 'show-participants' | 'switch-capture' | 'live-preview' | 'live-diagnostics' | 'live-settings' | 'stop-sharing' | 'create-room' | 'leave-room' | 'open-join-room' | 'sync-discord' | 'chat'; peerId?: string; partyId?: string }>('telinha-pet-action', async ({ payload }) => {
+      mainOnScreenRef.current = await isMainOnScreen();
       if (payload.action === 'chat') {
         setChatUnread(0);
         void emitTo('pet', 'telinha-pet-chat-state', { unread: 0 }).catch(() => {});
@@ -3810,8 +3872,24 @@ export default function App() {
         return;
       }
       if (payload.action === 'leave-room') {
+        // Reconectando: cancela as novas tentativas; sair como numa sala normal deixaria o app voltar para ela.
+        if (reconnectStateRef.current !== 'idle') {
+          manualDisconnectedRef.current = true;
+          followSuppressedRef.current = followTargetRef.current ?? followedCodeRef.current;
+          // O pedido de entrada pode já ter saído: desfaz no servidor também.
+          if (signalRef.current?.connected) signalRef.current.send({ type: 'leave-room' });
+          handleCancelReconnect();
+          return;
+        }
         // Mesmo caminho da saída pelo botão: sessão, RTC, watch party e estado do PET.
         void handleLeaveRoom();
+        return;
+      }
+      if (payload.action === 'sync-discord') {
+        void handleSyncDiscord()
+          .catch((): DiscordSyncResult => 'failed')
+          .then((result) => emitTo('pet', 'telinha-pet-discord-sync', { result }))
+          .catch(() => {});
         return;
       }
       if (payload.action === 'open-join-room') {
@@ -3905,7 +3983,8 @@ export default function App() {
         markPetLockedAction('join-party');
         pendingPetPartyIdRef.current = payload.partyId;
         try { window.sessionStorage.setItem(PET_PARTY_ID_KEY, payload.partyId); } catch { /* sessionStorage pode estar indisponível */ }
-        partyRef.current?.join(payload.partyId);
+        // A Room entra no evento pelo mesmo caminho da barra lateral, também no segundo clique seguido.
+        issuePetPartyNavigation(payload.partyId);
         void revealPetMainAfterPaint(false).catch(reportPetTransitionError);
         return;
       }
@@ -4222,6 +4301,31 @@ export default function App() {
     discordVoiceStateKeyRef.current = null;
   }, [discordFollow, discordFollowRev]);
 
+  /** Reenvia a inscrição: o servidor relê o canal de voz e responde com a sala dele. */
+  const ensureConnectedRef = useRef(ensureConnected);
+  ensureConnectedRef.current = ensureConnected;
+  const handleSyncDiscord = useCallback(async (): Promise<DiscordSyncResult> => {
+    if (isMockMode()) return new Promise((resolve) => window.setTimeout(() => resolve('ok'), 900));
+    const sessionToken = readDiscordSessionToken();
+    const blocker = discordSyncBlocker({ desktop: isTauriDesktop(), enabled: discordFollowRef.current, sessionToken });
+    if (blocker) return blocker;
+    // Logo depois de sair da sala a conexão nova ainda pode estar abrindo.
+    const signal = await ensureConnectedRef.current().catch(() => null);
+    if (!signal) return 'failed';
+    return new Promise((resolve) => {
+      const finish = (result: DiscordSyncResult) => {
+        window.clearTimeout(timer);
+        discordSyncRef.current = null;
+        resolve(result);
+      };
+      const timer = window.setTimeout(() => finish('failed'), 8_000);
+      discordSyncRef.current = finish;
+      // Pedido explícito: uma saída manual anterior não segura mais a sala do canal.
+      followSuppressedRef.current = null;
+      signal.setDiscordVoiceState(discordFollowMessage(true, sessionToken));
+    });
+  }, []);
+
   useEffect(() => {
     if (!isTauriDesktop()) return;
     let cancelled = false;
@@ -4388,6 +4492,19 @@ export default function App() {
       });
     });
 
+    const partyEvents = readPartyLog();
+    if (partyEvents.length > 0) {
+      const partyFile = 'watch-party/eventos.json';
+      files.push({ name: partyFile, content: JSON.stringify(sanitize(partyEvents), null, 2) });
+      manifestRecords.push({
+        file: partyFile,
+        id: `watch-party-events-${generatedAt}`,
+        recordedAt: generatedAt,
+        reason: 'snapshot-da-exportacao',
+        kind: 'watch-party-events',
+      });
+    }
+
     let nativeStream: NativeStreamReport | null = null;
     let nativePipelineError: string | null = null;
     if (isTauriDesktop() && collectionEnabledAtExport) {
@@ -4533,10 +4650,7 @@ export default function App() {
     !petLockedAction || petTransitionReady,
   );
   // ── Moldura da janela principal ──
-  // A Home usa a barra nativa do Windows; a Room e as telas do PET desenham a
-  // própria barra. O controlador serializa os pedidos: uma resposta atrasada de
-  // um pedido antigo nunca reintroduz a moldura errada depois de uma troca
-  // rápida de tela.
+  // A janela nasce sem moldura; o controlador liga a barra nativa e tenta de novo se falhar.
   const mainWindowChromeRef = useRef<MainWindowChromeController | null>(null);
   if (!mainWindowChromeRef.current) {
     mainWindowChromeRef.current = createMainWindowChrome({
@@ -4554,21 +4668,12 @@ export default function App() {
     setMainWindowDecorated(chrome.applied());
     return unsubscribe;
   }, []);
-  // A Home e a Room sem sobreposição usam a barra nativa. As telas de Join Room,
-  // ajustes, seletor de captura e participantes desenham a própria barra e
-  // precisam da janela sem moldura.
-  const nativeMainChrome = isTauriDesktop()
-    && (screen === 'home' || screen === 'room')
-    && petLockedAction !== 'join-room'
-    && !petWindowClosing
-    && !showSettings
-    && !showProfileSettings
-    && !showDesktopPicker
-    && !showPetParticipants;
+  // A barra nativa fica sempre ligada. Tirar e devolver a moldura a cada tela sobreposta
+  // mudava a altura do conteúdo e fazia o app inteiro pular ao abrir e ao fechar.
   useLayoutEffect(() => {
     if (!isTauriDesktop()) return;
-    mainWindowChromeRef.current?.request(nativeMainChrome);
-  }, [nativeMainChrome]);
+    mainWindowChromeRef.current?.request(true);
+  }, []);
 
   return (
     <>
@@ -4676,6 +4781,7 @@ export default function App() {
         <Home
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
+          onSyncDiscord={isTauriDesktop() ? handleSyncDiscord : undefined}
           error={error}
           connecting={connecting}
           initialCode={linkedCode ?? undefined}
@@ -4702,6 +4808,7 @@ export default function App() {
           code={roomCode}
           hideRoomCode={discordEntry}
           discordMode={discordEntry}
+          onSyncDiscord={handleSyncDiscord}
           myPeerId={myPeerId}
           nickname={nickname}
           peers={peers}
@@ -4732,6 +4839,7 @@ export default function App() {
           onSyncChat={handleSyncChat}
           onRetryChat={handleRetryChat}
           onDownloadChatFile={handleDownloadChatFile}
+          onCancelChatDownload={handleCancelChatDownload}
           chatUnread={chatUnread}
           onChatOpenChange={handleChatOpenChange}
           notice={shareNotice ?? restoredNotice}
@@ -4930,7 +5038,9 @@ export default function App() {
                     onClick={() => {
                       if (!canOpen) return;
                       if (peer.id === myPeerId && isSharing) {
-                        void invoke('open_pet_tool_window', { tool: 'preview' });
+                        void invoke('open_pet_tool_window', { tool: 'preview' })
+                          .then(() => emitTo('main', 'telinha-pet-live-control', { action: 'preview' }))
+                          .catch(() => {});
                         clearPetLockedAction(true);
                         return;
                       }

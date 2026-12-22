@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, m } from 'motion/react';
 import { slideMotion } from './motionSurfaces';
 import type { PeerInfo, StreamPreviewSnapshot } from '../lib/types';
-import { HoverHint } from './HoverHint';
 import AvatarFace from './AvatarFace';
 import { viewerCanWatchStream } from '../lib/streamAudience';
 import VolumeSlider from './ui/VolumeSlider';
 
 import Icon from './ui/Icon';
 import type { KickScope, KickTargets } from './KickMenu';
-import IconButton from './ui/IconButton';
+import RoomTopAction from './RoomTopAction';
+import type { DiscordSyncResult } from '../lib/discordFollow';
+
 export interface PeerStreamMeta {
   resolution?: string | null;
   fps?: number | null;
@@ -27,17 +28,11 @@ interface RoomParticipantsSidebarProps {
   /** O que o dono (da sala ou de uma sessão) pode fazer com cada pessoa. Ausente: ninguém remove. */
   kickTargetsFor?: (peerId: string) => KickTargets | null;
   onKick?: (peerId: string, scope: KickScope, minutes: number) => void;
-  /** O painel de voz está mais alto (miniatura da transmissão): reserva mais espaço no fim da lista. */
-  dockTall?: boolean;
   myPeerId: string;
   myAvatarUrl?: string;
   myIsSharing?: boolean;
   peers: PeerInfo[];
-  collapsed: boolean;
-  onCollapsedChange: (collapsed: boolean) => void;
   watchingPeerIds: string[];
-  /** Palco cheio aberto. Na lista, dá para entrar numa live mesmo com outra já selecionada. */
-  watchStageOpen?: boolean;
   peerStreamMeta?: Record<string, PeerStreamMeta>;
   streamPreviews?: Record<string, StreamPreviewSnapshot>;
   resolveHoverStreamPreview?: (peerId: string) => StreamPreviewSnapshot | null;
@@ -46,16 +41,17 @@ interface RoomParticipantsSidebarProps {
   onSwitchCapture?: () => void;
   onStopSharing?: () => void;
   roomCode?: string;
-  hideRoomCode?: boolean;
+  /** Sala de um canal de voz do Discord: o topo sincroniza em vez de copiar o código. */
+  discordMode?: boolean;
+  onSyncDiscord?: () => Promise<DiscordSyncResult>;
   peerVoiceVolumes?: Record<string, number>;
   onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
   /** Sessões de watch party visíveis para esta pessoa. */
   events?: { partyId: string; title: string }[];
-  /** Abre a criação de um evento. */
-  onCreateEvent?: () => void;
-  /** Abre a lista do evento no palco. */
+  /** Evento em que a pessoa está agora. */
+  currentEventId?: string | null;
+  /** Entra no evento e abre o player. */
   onOpenEvent?: (partyId: string) => void;
-  onLeaveRoom?: () => void;
 }
 
 const HOVER_CLOSE_MS = 150;
@@ -164,19 +160,6 @@ function PersonAvatar({
 }
 
 
-/** Selo de status da linha: mesmo formato para AO VIVO e Assistindo. */
-function StatusPill({ kind }: { kind: 'live' | 'watching' }) {
-  return (
-    <span
-        className={`inline-flex h-5 shrink-0 items-center rounded-full px-2 text-micro font-bold tracking-wide text-white ${
- kind === 'live' ? 'bg-rose-500' : 'bg-emerald-500'
- }`}
-    >
-      {kind === 'live' ? 'AO VIVO' : 'Assistindo'}
-    </span>
-  );
-}
-
 function PeerVoiceStatus({ peer }: { peer: PeerInfo }) {
   const micMuted = peer.micMuted !== false;
   const deafened = peer.deafened === true;
@@ -212,104 +195,6 @@ function metaLine(meta?: PeerStreamMeta): string | null {
   if (meta?.resolution) parts.push(meta.resolution);
   if (meta?.fps != null && Number.isFinite(meta.fps)) parts.push(`${Math.round(meta.fps)} fps`);
   return parts.length > 0 ? parts.join(' · ') : null;
-}
-
-/** "Sala temporária": um clique copia o código da sala e o ícone vira um check por um instante. */
-function RoomOptionsMenu({
-  roomCode,
-  hideRoomCode,
-}: {
-  roomCode: string;
-  hideRoomCode: boolean;
-}) {
-  const [copied, setCopied] = useState(false);
-  const resetRef = useRef<number | null>(null);
-  const canCopy = !hideRoomCode && roomCode.trim().length > 0;
-
-  useEffect(() => () => {
-    if (resetRef.current !== null) window.clearTimeout(resetRef.current);
-  }, []);
-
-  // Sala do Discord não expõe o código: o título fica só como rótulo.
-  if (!canCopy) {
-    return (
-      <div className="min-w-0 flex-1 px-1 py-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">
-        <span className="block min-w-0 truncate">Sala temporária</span>
-      </div>
-    );
-  }
-
-  const copyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(roomCode);
-    } catch {
-      return;
-    }
-    setCopied(true);
-    if (resetRef.current !== null) window.clearTimeout(resetRef.current);
-    resetRef.current = window.setTimeout(() => {
-      resetRef.current = null;
-      setCopied(false);
-    }, 1400);
-  };
-
-  return (
-    <div className="min-w-0 flex-1">
-      <HoverHint hint={copied ? 'Código copiado' : 'Copiar código da sala'} placement="bottom" className="w-full min-w-0">
-        <button
-          type="button"
-          aria-label={copied ? 'Código da sala copiado' : 'Copiar código da sala'}
-          onClick={() => void copyCode()}
-          className={`flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-1 text-left text-caption font-semibold uppercase tracking-wider transition-colors hover:bg-overlay/[0.06] ${copied ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface'}`}
-        >
-          <span className="min-w-0 truncate">Sala temporária</span>
-          <span className="relative grid h-4 w-4 shrink-0 place-items-center" aria-hidden>
-            <AnimatePresence initial={false} mode="popLayout">
-              <m.span
-                key={copied ? 'check' : 'copy'}
-                initial={{ opacity: 0, scale: 0.4, rotate: copied ? -45 : 0 }}
-                animate={{ opacity: 1, scale: 1, rotate: 0 }}
-                exit={{ opacity: 0, scale: 0.4 }}
-                transition={{ type: 'spring', stiffness: 520, damping: 26 }}
-                className="absolute inset-0 grid place-items-center"
-              >
-                <Icon name={copied ? 'check' : 'content_copy'} size={copied ? 16 : 14} />
-              </m.span>
-            </AnimatePresence>
-          </span>
-        </button>
-      </HoverHint>
-      <span className="sr-only" aria-live="polite">{copied ? 'Código da sala copiado' : ''}</span>
-    </div>
-  );
-}
-
-function SidebarHeader({
-  onCollapse,
-  collapseGlyph,
-  collapseLabel,
-  roomCode,
-  hideRoomCode,
-  onLeaveRoom,
-}: {
-  onCollapse: () => void;
-  collapseGlyph: string;
-  collapseLabel: string;
-  roomCode: string;
-  hideRoomCode: boolean;
-  onLeaveRoom?: () => void;
-}) {
-  return (
-    <div className="shrink-0 h-panel-head flex items-center justify-between gap-2 border-b border-line-soft">
-      <RoomOptionsMenu roomCode={roomCode} hideRoomCode={hideRoomCode} />
-      <IconButton
-        icon={collapseGlyph === '|<' ? 'dock_to_left' : 'dock_to_right'}
-        label={collapseLabel}
-        onClick={onCollapse}
-        size="sm"
-      />
-    </div>
-  );
 }
 
 function PopoverSideArrow({ top }: { top: number }) {
@@ -538,15 +423,11 @@ function registerAnchor(
 }
 
 export default function RoomParticipantsSidebar({
-  dockTall = false,
   myPeerId,
   myAvatarUrl,
   myIsSharing = false,
   peers,
-  collapsed,
-  onCollapsedChange,
   watchingPeerIds,
-  watchStageOpen,
   peerStreamMeta = {},
   streamPreviews = {},
   onWatch,
@@ -554,24 +435,22 @@ export default function RoomParticipantsSidebar({
   onSwitchCapture,
   onStopSharing,
   roomCode = '',
-  hideRoomCode = false,
+  discordMode = false,
+  onSyncDiscord,
   peerVoiceVolumes = {},
   onPeerVoiceVolumeChange,
   events = [],
-  onCreateEvent,
+  currentEventId = null,
   onOpenEvent,
-  onLeaveRoom,
   kickTargetsFor,
   onKick,
 }: RoomParticipantsSidebarProps) {
   const watchingSet = useMemo(() => new Set(watchingPeerIds), [watchingPeerIds]);
   const isWatching = useCallback((peerId: string) => watchingSet.has(peerId), [watchingSet]);
-  const stageOpen = watchStageOpen ?? watchingPeerIds.length > 0;
   const [hoverPeerId, setHoverPeerId] = useState<string | null>(null);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const anchorByPeer = useRef<Map<string, HTMLElement>>(new Map());
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
 
   const selfPeer = useMemo(() => {
     const found = peers.find((p) => p.id === myPeerId);
@@ -602,87 +481,6 @@ export default function RoomParticipantsSidebar({
     },
     [myPeerId, selfSharing],
   );
-
-  const participantRow = (peer: PeerInfo) => {
-    const isSelf = peer.id === myPeerId;
-    const isLive = peerLiveForHover(peer);
-    const watching = !isSelf && isWatching(peer.id);
-    const selected = !isSelf && isLive && watching;
-    const liveInteractive = peerLiveForHover(peer);
-    const label = peer.nickname;
-    const rowClass = 'w-full flex items-center gap-2 h-8 px-2 rounded-md transition-colors duration-quick ease-out';
-    const trailing = null;
-
-    if (liveInteractive) {
-      const engageHover = () => openHover(peer.id);
-      const rowSurface = selected ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.04]';
-      return (
-        <li key={peer.id}>
-          <div
-            ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
-            role="button"
-            tabIndex={0}
-            onMouseEnter={engageHover}
-            onFocus={engageHover}
-            onClick={() => (isSelf ? onWatch(peer.id) : engageHover())}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                if (isSelf) onWatch(peer.id);
-                else engageHover();
-              }
-            }}
-            onMouseLeave={scheduleClose}
-            className={`${rowClass} cursor-pointer ${rowSurface}`}
-          >
-            <PersonAvatar peer={peer} showStatusDot={isLive} size="sm" />
-            <span className="min-w-0 flex-1 truncate text-label font-medium text-on-surface">{label}</span>
-            <PeerVoiceStatus peer={peer} />
-            {isLive && <StatusPill kind={!isSelf && selected ? 'watching' : 'live'} />}
-            {trailing}
-          </div>
-        </li>
-      );
-    }
-
-    if (!isSelf) {
-      const engageHover = () => openHover(peer.id);
-      return (
-        <li key={peer.id}>
-          <div
-            ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
-            role="button"
-            tabIndex={0}
-            onMouseEnter={engageHover}
-            onFocus={engageHover}
-            onClick={engageHover}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                engageHover();
-              }
-            }}
-            onMouseLeave={scheduleClose}
-            className={`${rowClass} cursor-pointer hover:bg-overlay/[0.04]`}
-          >
-            <PersonAvatar peer={peer} size="sm" />
-            <span className="min-w-0 flex-1 truncate text-label font-medium text-on-surface">{label}</span>
-            <PeerVoiceStatus peer={peer} />
-            {trailing}
-          </div>
-        </li>
-      );
-    }
-
-    return (
-      <li key={peer.id} className={rowClass}>
-        <PersonAvatar peer={peer} size="sm" />
-        <span className="min-w-0 flex-1 truncate text-label font-medium text-on-surface">{label}</span>
-        <PeerVoiceStatus peer={peer} />
-        {trailing}
-      </li>
-    );
-  };
 
   const clearCloseTimer = useCallback(() => {
     if (closeTimer.current !== null) {
@@ -720,14 +518,14 @@ export default function RoomParticipantsSidebar({
   useEffect(() => {
     if (!hoverPeerId) return;
     updateAnchorRect();
-    const scrollEl = scrollRef.current;
-    scrollEl?.addEventListener('scroll', updateAnchorRect, { passive: true });
+    // Captura: a lista rola dentro do painel, e o scroll não borbulha.
+    window.addEventListener('scroll', updateAnchorRect, { capture: true, passive: true });
     window.addEventListener('resize', updateAnchorRect);
     return () => {
-      scrollEl?.removeEventListener('scroll', updateAnchorRect);
+      window.removeEventListener('scroll', updateAnchorRect, { capture: true });
       window.removeEventListener('resize', updateAnchorRect);
     };
-  }, [hoverPeerId, collapsed, updateAnchorRect]);
+  }, [hoverPeerId, updateAnchorRect]);
 
   useEffect(() => () => clearCloseTimer(), [clearCloseTimer]);
 
@@ -774,122 +572,141 @@ export default function RoomParticipantsSidebar({
       ) : null
     ) : null;
 
-  if (collapsed) {
-    const livePeers = participants.filter((peer) => peerLiveForHover(peer));
-    const personRow = (peer: PeerInfo, close: () => void) => {
-      const live = peerLiveForHover(peer);
-      const watching = watchingSet.has(peer.id);
-      const self = peer.id === myPeerId;
-      return (
-        <button
-          key={peer.id}
-          type="button"
-          disabled={!live || self}
-          onClick={() => {
-            if (watching) onStopWatching(peer.id);
-            else onWatch(peer.id);
-            close();
-          }}
-          className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-label text-on-surface enabled:hover:bg-overlay/[0.06] disabled:cursor-default"
-        >
-          <PersonAvatar peer={peer} size="sm" showStatusDot={live} />
-          <span className="min-w-0 flex-1 truncate">{peer.nickname}{self ? ' (você)' : ''}</span>
-          <PeerVoiceStatus peer={peer} />
-          {live && (
-            <span className={`shrink-0 rounded px-2 text-micro font-bold ${watching ? 'bg-surface-container-highest text-on-surface' : 'bg-red-500 text-white'}`}>
-              {watching ? 'ASSISTINDO' : 'AO VIVO'}
-            </span>
-          )}
-        </button>
-      );
-    };
-    return (
+  const onStage = watchingPeerIds.length > 0;
+  const personRow = (peer: PeerInfo) => {
+    const live = peerLiveForHover(peer);
+    const self = peer.id === myPeerId;
+    const watching = !self && live && isWatching(peer.id);
+    const content = (
       <>
-        <aside key="rail" className="w-full h-full flex flex-col items-center px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
-          <button
-            type="button"
-            onClick={() => onCollapsedChange(false)}
-            className="shrink-0 h-9 w-full flex items-center justify-center text-on-surface-variant hover:text-primary border-b border-line-soft cursor-pointer"
-            aria-label="Expandir sala"
-          >
-            <Icon name="panel_left_open" size={18} />
-          </button>
-          <nav aria-label="Sala" className="flex flex-col items-center gap-2 pt-3">
-            <RailFlyout icon="group" label="Pessoas na sala" badge={participants.length}>
-              {(close) => participants.map((peer) => personRow(peer, close))}
-            </RailFlyout>
-            <RailFlyout icon="screen_share" label="Ao vivo" badge={livePeers.length} tone="live">
-              {(close) => (livePeers.length > 0
-                ? livePeers.map((peer) => personRow(peer, close))
-                : <p className="px-2 py-2 text-label text-on-surface-variant">Ninguém transmitindo agora.</p>)}
-            </RailFlyout>
-            <RailFlyout icon="theaters" label="Eventos" badge={events.length}>
-              {(close) => {
-                if (events.length === 0) {
-                  return <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum evento aberto.</p>;
-                }
-                return (
-                  <>{events.map((event) => (
-                      <button
-                        key={event.partyId}
-                        type="button"
-                        onClick={() => {
-                          onOpenEvent?.(event.partyId);
-                          close();
-                        }}
-                        className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-label text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface"
-                      >
-                        <Icon name="theaters" size={16} className="shrink-0" />
-                        <span className="min-w-0 flex-1 truncate">{event.title}</span>
-                      </button>
-                    ))}</>
-                );
-              }}
-            </RailFlyout>
-          </nav>
-        </aside>
-        {hoverPopover}
+        <PersonAvatar peer={peer} size="sm" showStatusDot={live} />
+        <span className="min-w-0 flex-1 truncate">{peer.nickname}{self ? ' (você)' : ''}</span>
+        <PeerVoiceStatus peer={peer} />
       </>
     );
-  }
+    if (!live) {
+      return <div key={peer.id} className="flex h-9 items-center gap-2 rounded-lg px-2 text-label text-on-surface">{content}</div>;
+    }
+    const action = self
+      ? 'Ver minha transmissão'
+      : watching
+        ? `Voltar à live de ${peer.nickname}`
+        : onStage
+          ? `Adicionar a live de ${peer.nickname} ao palco`
+          : `Assistir à live de ${peer.nickname}`;
+    return (
+      <div
+        key={peer.id}
+        ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
+        onMouseEnter={() => openHover(peer.id)}
+        onMouseLeave={scheduleClose}
+        className={`flex h-9 items-center rounded-lg text-label text-on-surface ${watching ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.06]'}`}
+      >
+        {/* O painel continua aberto: dá para montar o palco clicando em várias pessoas. */}
+        <button
+          type="button"
+          aria-label={action}
+          onClick={() => onWatch(peer.id)}
+          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 text-left"
+        >
+          {content}
+          <span className={`flex shrink-0 items-center gap-1 rounded px-2 text-micro font-bold ${watching ? 'bg-surface-container-highest text-on-surface' : 'bg-red-500 text-white'}`}>
+            {!self && !watching && onStage && <Icon name="add" size={10} strokeWidth={3} />}
+            {watching ? 'ASSISTINDO' : 'AO VIVO'}
+          </span>
+        </button>
+        {watching && (
+          <button
+            type="button"
+            aria-label={`Deixar de assistir ${peer.nickname}`}
+            title="Deixar de assistir"
+            onClick={() => onStopWatching(peer.id)}
+            className="mr-1 grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md text-on-surface-variant hover:bg-overlay/[0.08] hover:text-on-surface"
+          >
+            <Icon name="close" size={14} />
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <>
-      <aside key="list" className="w-60 min-w-60 h-full flex flex-col px-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
-        <SidebarHeader
-          collapseLabel="Recolher"
-          onCollapse={() => onCollapsedChange(true)}
-          collapseGlyph="|<"
-          roomCode={roomCode}
-          hideRoomCode={hideRoomCode}
-          onLeaveRoom={onLeaveRoom}
-        />
-
-        <div ref={scrollRef} className={`flex-1 min-h-0 overflow-y-auto overflow-x-visible ${dockTall ? 'pb-72' : 'pb-32'} flex flex-col gap-1`}>
-          <div className="mt-3 flex items-center gap-1 px-2 py-1"><span className="min-w-0 flex-1 truncate text-caption font-semibold uppercase tracking-wider text-on-surface-variant">Pessoas na sala</span></div>
-          <ul className="flex flex-col gap-0.5">{participants.map((peer) => participantRow(peer))}</ul>
-        </div>
-      </aside>
-      {hoverPopover}
-    </>
+    <aside className="w-full h-full flex flex-col items-center px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
+      <div className="shrink-0 pb-2 border-b border-line-soft">
+        <RoomTopAction roomCode={roomCode} discordMode={discordMode} onSyncDiscord={onSyncDiscord} />
+      </div>
+      <nav aria-label="Sala" className="flex flex-col items-center gap-2 pt-3">
+        <RailFlyout
+          icon="group"
+          label="Pessoas na sala"
+          badge={participants.length}
+          onClosed={() => {
+            clearCloseTimer();
+            setHoverPeerId(null);
+            setAnchorRect(null);
+          }}
+        >
+          {() => (
+            <>
+              {participants.map((peer) => personRow(peer))}
+              {/* Filho do painel: o mouse em cima do cartão não fecha o painel. */}
+              {hoverPopover}
+            </>
+          )}
+        </RailFlyout>
+        <RailFlyout icon="theaters" label="Eventos" badge={events.length}>
+          {(close) => (events.length === 0
+            ? <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum evento aberto.</p>
+            : events.map((event) => {
+              const here = event.partyId === currentEventId;
+              return (
+                <button
+                  key={event.partyId}
+                  type="button"
+                  aria-current={here ? 'true' : undefined}
+                  onClick={() => {
+                    onOpenEvent?.(event.partyId);
+                    close();
+                  }}
+                  className={`flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-label text-on-surface ${here ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.06]'}`}
+                >
+                  <Icon name="theaters" size={16} className="shrink-0 text-on-surface-variant" />
+                  <span className="min-w-0 flex-1 truncate">{event.title}</span>
+                  {here && <span className="shrink-0 text-micro font-bold text-primary">Você está aqui</span>}
+                </button>
+              );
+            }))}
+        </RailFlyout>
+      </nav>
+    </aside>
   );
 }
+
 function RailDrawer({
   label,
   rect,
   onEnter,
   onLeave,
+  onFocus,
+  onBlur,
+  panelRef,
   children,
 }: {
   label: string;
   rect: DOMRect;
   onEnter: () => void;
   onLeave: () => void;
+  onFocus: () => void;
+  onBlur: () => void;
+  panelRef: RefObject<HTMLDivElement>;
   children: ReactNode;
 }) {
   return createPortal(
     <m.div
       {...slideMotion('left')}
+      ref={panelRef}
+      onFocus={onFocus}
+      onBlur={onBlur}
       role="dialog"
       aria-label={label}
       onMouseEnter={onEnter}
@@ -908,17 +725,30 @@ function RailDrawer({
  * Ícone da barra minimizada com contador. Passar o mouse, focar ou clicar abre um painel ao lado,
  * por cima do palco (portal: o container da barra corta o que sai dele).
  */
-function RailFlyout({ icon, label, badge, tone = 'neutral', children }: {
+function RailFlyout({ icon, label, badge, onClosed, children }: {
   icon: string;
   label: string;
   badge: number;
-  tone?: 'neutral' | 'live';
+  onClosed?: () => void;
   children: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [rect, setRect] = useState<DOMRect | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
+  /** Mouse sobre o painel: um botão que perde o foco (ou some) ali dentro não o fecha. */
+  const inside = useRef(false);
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
+  useEffect(() => {
+    if (open) return;
+    inside.current = false;
+    onClosedRef.current?.();
+  }, [open]);
+  const blur = () => {
+    if (!inside.current) hide();
+  };
   const show = () => {
     window.clearTimeout(closeTimer.current);
     if (button.current) setRect(button.current.getBoundingClientRect());
@@ -936,7 +766,9 @@ function RailFlyout({ icon, label, badge, tone = 'neutral', children }: {
   useEffect(() => {
     if (!open) return undefined;
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
+      if (event.key !== 'Escape') return;
+      if (panel.current?.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
+      close();
     };
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
@@ -952,13 +784,17 @@ function RailFlyout({ icon, label, badge, tone = 'neutral', children }: {
         onMouseEnter={show}
         onMouseLeave={hide}
         onFocus={show}
-        onBlur={hide}
-        onClick={() => (open ? close() : show())}
+        onBlur={blur}
+        onClick={(event) => {
+          show();
+          // Enter ou Espaço (detail 0): o foco entra no painel, que fica fora da ordem do Tab.
+          if (event.detail === 0) requestAnimationFrame(() => panel.current?.querySelector('button')?.focus({ preventScroll: true }));
+        }}
         className={`relative grid h-10 w-10 place-items-center rounded-xl transition-colors duration-quick ${open ? 'bg-overlay/[0.08] text-on-surface' : 'text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface'}`}
       >
         <Icon name={icon} size={20} />
         {badge > 0 && (
-          <span className={`absolute -right-1 -top-1 h-[18px] min-w-[18px] rounded-full px-1 text-center text-micro font-bold leading-[18px] ${tone === 'live' ? 'bg-red-500 text-white' : 'bg-surface-container-highest text-on-surface'}`}>
+          <span className={`absolute -right-1 -top-1 h-[18px] min-w-[18px] rounded-full px-1 text-center text-micro font-bold leading-[18px] bg-surface-container-highest text-on-surface`}>
             {badge}
           </span>
         )}
@@ -969,8 +805,17 @@ function RailFlyout({ icon, label, badge, tone = 'neutral', children }: {
             key={label}
             label={label}
             rect={rect}
-            onEnter={show}
-            onLeave={hide}
+            panelRef={panel}
+            onEnter={() => {
+              inside.current = true;
+              show();
+            }}
+            onLeave={() => {
+              inside.current = false;
+              hide();
+            }}
+            onFocus={show}
+            onBlur={blur}
           >
             {children(close)}
           </RailDrawer>

@@ -13,6 +13,11 @@ export const RELAY_CHANNEL_LABEL = 'telinha-relay';
 export const RELAY_CHANNEL_OPTIONS = { ordered: false, maxRetransmits: 0 };
 const MIN_DIRECT_BITRATE_RATIO = 0.25;
 
+/** A árvore de relay só liga em build de teste com `VITE_RELAY_TREE=1`. */
+export function relayTreeEnabledByBuild(flag: string | undefined): boolean {
+  return flag?.trim() === '1';
+}
+
 export interface RelayHopView {
   peerId: string;
   parentId: string;
@@ -142,6 +147,62 @@ export function loadExcludingOwnRelay(
     activeChildren: Math.max(0, announced.activeChildren - 1),
     activeRelayedStreams: Math.max(0, announced.activeRelayedStreams - 1),
   };
+}
+
+/**
+ * Carga que entra na eleição do relay. Sem medida anunciada o peer não é
+ * candidato (CPU 100, upload 0): valor inventado elegia quem ainda não mediu.
+ * O QA da fase 3b força valores bons para montar a árvore sempre.
+ */
+export function electionLoad(
+  announced: { uploadKbps?: number; cpuPercent?: number } | undefined,
+  qa: boolean,
+): { uploadKbps: number; cpuPercent: number } {
+  const upload = announced?.uploadKbps;
+  const cpu = announced?.cpuPercent;
+  if (qa) {
+    return {
+      uploadKbps: Math.max(upload ?? 0, 20_000),
+      cpuPercent: Math.min(cpu != null && cpu > 0 ? cpu : 15, 20),
+    };
+  }
+  return { uploadKbps: upload ?? 0, cpuPercent: cpu ?? 100 };
+}
+
+export interface MeasuredPath {
+  rttMs: number;
+  loss: number;
+}
+
+const UNMEASURED_PATH: MeasuredPath = { rttMs: 10, loss: 0 };
+
+/**
+ * Caminho host → espectador que entra na eleição. Quem está atrás de relay não tem
+ * envio direto para medir: vale a última medida dele e, sem nenhuma, o pior caminho
+ * medido na sala. Um valor otimista fixo fazia a folha parecer melhor que o relay em
+ * uso e tomava o posto dele. `lastMeasured` guarda as medidas entre as chamadas.
+ */
+export function pathForElection(
+  peerId: string,
+  reports: readonly { peerId?: string | null; rttMs: number | null; loss: number | null }[],
+  lastMeasured: Map<string, MeasuredPath>,
+): MeasuredPath {
+  for (const report of reports) {
+    if (!report.peerId || report.rttMs == null) continue;
+    lastMeasured.set(report.peerId, { rttMs: report.rttMs, loss: report.loss ?? 0 });
+  }
+  const own = lastMeasured.get(peerId);
+  if (own) return own;
+  let worst: MeasuredPath | null = null;
+  for (const path of lastMeasured.values()) {
+    if (!worst || path.rttMs > worst.rttMs) worst = path;
+  }
+  return worst ?? UNMEASURED_PATH;
+}
+
+/** O servidor não repassa `to`: sem ele, a mensagem que chegou já é desta máquina. */
+export function relaySignalIsForMe(to: string | undefined, myPeerId: string): boolean {
+  return to === undefined || to === myPeerId;
 }
 
 /** Identificador de um elo do relay: filho e pai. */

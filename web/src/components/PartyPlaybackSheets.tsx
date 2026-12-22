@@ -68,7 +68,7 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
   }
 
   return (
-    <div className="absolute inset-0 z-30 flex items-end justify-center bg-black/55 p-4 sm:items-center">
+    <div className="absolute inset-0 z-50 flex items-end justify-center bg-black/55 p-4 sm:items-center">
       <section className="flex max-h-full w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-modal">
         <header className="flex items-center justify-between gap-3 px-4 py-3">
           <div className="min-w-0">

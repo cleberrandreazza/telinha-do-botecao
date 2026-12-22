@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { groupPresentedSubtitles, presentSubtitles, subtitleFailureNotice, subtitleLanguageName } from './subtitleLabels.ts';
+import { preferredSubtitleIndex, subtitleOptionText } from './subtitleLabels.ts';
 
 test('códigos do Stremio viram o nome da língua', () => {
   assert.equal(subtitleLanguageName('pob'), 'Português (Brasil)');
@@ -49,4 +50,32 @@ test('aviso de legenda que falhou diz qual e sugere outra da lista', () => {
   assert.equal(subtitleFailureNotice({ label: 'Português (Brasil) · 2', lang: 'pob' }), 'Não consegui carregar a legenda Português (Brasil) · 2. Escolha outra da lista.');
   assert.equal(subtitleFailureNotice({ label: '', lang: 'pob' }), 'Não consegui carregar a legenda Português (Brasil). Escolha outra da lista.');
   assert.equal(subtitleFailureNotice(undefined), 'Não consegui carregar essa legenda. Escolha outra da lista.');
+});
+
+test('escolha automatica pega so pt-BR e nunca cai para ingles', () => {
+  assert.equal(preferredSubtitleIndex([{ lang: 'en', label: 'English' }, { lang: 'pob', label: 'Português (Brasil)' }]), 1);
+  assert.equal(preferredSubtitleIndex([{ lang: 'eng', label: 'FORCED' }, { lang: 'spa' }]), -1);
+  assert.equal(preferredSubtitleIndex([{ lang: 'pt', label: 'Português' }, { lang: 'en' }]), -1);
+  assert.equal(preferredSubtitleIndex([{ lang: 'pt', label: 'Brazilian' }]), 0);
+  assert.equal(preferredSubtitleIndex([{ lang: 'pt-BR' }]), 0);
+  assert.equal(preferredSubtitleIndex([]), -1);
+});
+
+test('nome ja numerado nao ganha numero de novo', () => {
+  const once = presentSubtitles([
+    { lang: 'pob', label: 'Português (Brasil)', url: 'a' },
+    { lang: 'pob', label: 'Português (Brasil)', url: 'b' },
+    { lang: 'pob', label: 'Português (Brasil)', url: 'c' },
+  ]);
+  const twice = presentSubtitles(once);
+  assert.deepEqual(twice.map((item) => item.label), ['Português (Brasil)', 'Português (Brasil) · 2', 'Português (Brasil) · 3']);
+});
+
+test('opcao de legenda mostra a origem em vez de repetir o idioma', () => {
+  assert.deepEqual(subtitleOptionText({ embedded: 'Faixa 3 · SRT' }), { title: 'No arquivo do vídeo', detail: 'Faixa 3 · SRT' });
+  assert.deepEqual(subtitleOptionText({ embedded: '' }), { title: 'No arquivo do vídeo', detail: '' });
+  assert.deepEqual(subtitleOptionText({ origin: 'OpenSubtitles v3' }), { title: 'Baixada · OpenSubtitles v3', detail: '' });
+  // Sem nome do addon (legenda que veio junto da fonte): só "Baixada".
+  assert.deepEqual(subtitleOptionText({ origin: '  ' }), { title: 'Baixada', detail: '' });
+  assert.deepEqual(subtitleOptionText({}), { title: 'Baixada', detail: '' });
 });

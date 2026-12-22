@@ -60,10 +60,19 @@ export function clampPipPosition(point: PipPoint, frame: PipSize, viewport: PipS
   };
 }
 
-/** Canto inferior direito, como ponto de partida. Depois o arraste vale. */
-export function defaultPipPosition(frame: PipSize, viewport: PipSize): PipPoint {
+/** O ícone do chat mora no canto: o mini player nasce acima dele. */
+const CHAT_ICON_CLEARANCE_PX = 68;
+
+/**
+ * Canto inferior direito, como ponto de partida. Depois o arraste vale. `chatWidth`: com o chat
+ * aberto, fica à esquerda dele (se couber).
+ */
+export function defaultPipPosition(frame: PipSize, viewport: PipSize, chatWidth = 0): PipPoint {
+  if (chatWidth > 0 && viewport.width >= chatWidth + frame.width + 48) {
+    return { x: viewport.width - chatWidth - frame.width - 24, y: viewport.height - frame.height - 12 };
+  }
   return clampPipPosition(
-    { x: viewport.width - frame.width - 16, y: viewport.height - frame.height - 16 },
+    { x: viewport.width - frame.width - 16, y: viewport.height - frame.height - CHAT_ICON_CLEARANCE_PX },
     frame,
     viewport,
   );

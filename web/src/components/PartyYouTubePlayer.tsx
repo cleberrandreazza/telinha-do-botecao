@@ -7,7 +7,6 @@ import {
   youtubeAtLiveEdge,
   youtubeBroadcastIsLive,
   youtubeEmbedUrl,
-  youtubeFrameBox,
   youtubeLiveShouldTakeEdge,
   youtubeRoomFollowsLiveEdge,
   youtubeLiveEdgeTarget,
@@ -36,9 +35,13 @@ import {
   type CaptionTrackChoice,
   type CaptionVisualChoice,
 } from '../lib/party/youtubeControls';
-import Button from './ui/Button';
+import { useEmbedFit } from '../hooks/useEmbedFit';
+import PartyAudioMenu from './PartyAudioMenu';
+import PartySubtitleMenu from './PartySubtitleMenu';
+import { PartyBarExtras, PartyEmbedCover, PartyPlayerSheet, PartyPlayerSpinner, PlayerChoices, usePartyPlayerKeys, type PartyMenu } from './PartyPlayerMenus';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { SessionPlayerHeader } from './PartySessionExit';
+import { PartyQueueButton, partyPlayerClass, usePartySessionUi } from './PartySessionUi';
 import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
@@ -46,7 +49,11 @@ import { PlayerErrorState } from './ui/PlayerErrorState';
 import PartyPlayToggle from './PartyPlayToggle';
 import PartyPlaybackEnded, { usePlaybackFinished } from './PartyPlaybackEnded';
 import { usePartyToggleGate } from '../lib/party/partySteer';
+import { EMBED_QUIET_MS, embedEntryStep, startPartyEntry } from '../lib/party/partyEntry';
+import { partyLog } from '../lib/party/partyLog';
+import { PartyEnteringLabel } from './PartyEnteringLabel';
 import { partyReadyWaitLabel } from '../lib/party/partyReady';
+import { usePlayerChrome } from '../hooks/usePlayerChrome';
 
 interface YouTubePlayerApi {
   playVideo(): void;
@@ -128,7 +135,10 @@ const QUALITY_KEY = 'botecao-party-youtube-quality';
 
 function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
   try {
-    const raw = Number(localStorage.getItem(key));
+    const stored = localStorage.getItem(key);
+    // Nada salvo não é zero: quem abre pela primeira vez ficava sem som.
+    if (stored === null) return fallback;
+    const raw = Number(stored);
     return Number.isFinite(raw) && raw >= min && raw <= max ? raw : fallback;
   } catch {
     return fallback;
@@ -148,25 +158,6 @@ function writeStored(key: string, value: string) {
     localStorage.setItem(key, value);
   } catch {
     // O player segue sem gravar a preferência.
-  }
-}
-
-function clipYouTubeFrame(frame: HTMLIFrameElement) {
-  frame.style.pointerEvents = 'none';
-  frame.style.position = 'absolute';
-  frame.style.border = '0';
-  frame.style.zIndex = '0';
-  const area = frame.parentElement;
-  const box = youtubeFrameBox(area?.clientWidth ?? 0, area?.clientHeight ?? 0);
-  if (box.width > 0 && box.height > 0) {
-    frame.style.left = `${box.left}px`;
-    frame.style.top = `${box.top}px`;
-    frame.style.width = `${box.width}px`;
-    frame.style.height = `${box.height}px`;
-  } else {
-    frame.style.inset = '0';
-    frame.style.width = '100%';
-    frame.style.height = '100%';
   }
 }
 
@@ -218,7 +209,6 @@ interface PartyYouTubePlayerProps {
   onReadyChange?: (partyId: string, ready: boolean | null) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
-  onEnd: () => void;
   /** Só quem criou o evento encerra para a sala. */
   canEnd?: boolean;
   /** Quem conduz o vídeo: avança, volta, velocidade e "ao vivo". Os demais só pausam, com intervalo. */
@@ -227,6 +217,8 @@ interface PartyYouTubePlayerProps {
   canStart?: boolean;
   /** Botões extras do canto superior direito (Encerrar, Permissões). */
   topActions?: ReactNode;
+  /** Room escondida pelo PET: sem atalhos de teclado próprios. */
+  hidden?: boolean;
   /** Passa para o próximo da fila. Só existe quando há item e a pessoa pode conduzir a fila. */
   onNext?: () => void;
 }
@@ -238,46 +230,13 @@ function liveHeadOf(player: YouTubePlayerApi): number {
 
 function YouTubeSettingsRow({ label, value, onClick }: { label: string; value: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3 text-left text-label hover:bg-white/10">
-      <span>{label}</span>
-      <span className="flex shrink-0 items-center gap-1 text-white/70">
+    <button type="button" role="menuitem" onClick={onClick} className="flex h-9 w-full cursor-pointer items-center justify-between gap-4 rounded-lg px-3 text-left text-label hover:bg-surface-container-high">
+      <span className="whitespace-nowrap">{label}</span>
+      <span className="flex shrink-0 items-center gap-1 text-on-surface-variant">
         {value}
         <Icon name="chevron_right" size={16} />
       </span>
     </button>
-  );
-}
-
-function YouTubeSettingsList({
-  title,
-  onBack,
-  options,
-  current,
-  empty,
-  onPick,
-}: {
-  title: string;
-  onBack: () => void;
-  options: { value: string; label: string; hd?: boolean }[];
-  current: string;
-  empty?: string;
-  onPick: (value: string) => void;
-}) {
-  return (
-    <div>
-      <button type="button" onClick={onBack} className="flex w-full cursor-pointer items-center gap-2 px-3 py-3 text-left text-label font-semibold hover:bg-white/10">
-        <Icon name="chevron_left" size={18} />
-        {title}
-      </button>
-      {options.map((option) => (
-        <button key={option.value || 'off'} type="button" onClick={() => onPick(option.value)} className="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left text-label hover:bg-white/10">
-          <Icon name="check" size={16} className={current === option.value ? 'text-white' : 'invisible'} />
-          <span>{option.label}</span>
-          {option.hd && <span className="text-[10px] font-bold text-red-500">HD</span>}
-        </button>
-      ))}
-      {empty && <p className="px-4 py-2 text-caption text-white/60">{empty}</p>}
-    </div>
   );
 }
 
@@ -290,27 +249,16 @@ export default function PartyYouTubePlayer({
   onReadyChange,
   onQueueEnded,
   onLeave,
-  onEnd,
   canEnd = false,
   canSteer = true,
   canStart = true,
   topActions,
+  hidden = false,
   onNext,
 }: PartyYouTubePlayerProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
-  // Mantém o iframe recortado (sem título/canal/marca do YouTube) quando a área muda de tamanho.
-  useEffect(() => {
-    const mount = mountRef.current;
-    if (!mount || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      const frame = mount.querySelector('iframe');
-      if (frame) clipYouTubeFrame(frame);
-    });
-    observer.observe(mount);
-    return () => observer.disconnect();
-  }, []);
   const playerRef = useRef<YouTubePlayerApi | null>(null);
   const partyRef = useRef(party);
   const endedSeqRef = useRef<number | null>(null);
@@ -323,12 +271,17 @@ export default function PartyYouTubePlayer({
   const [needsGesture, setNeedsGesture] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
-  const [speedOpen, setSpeedOpen] = useState(false);
+  const [menu, setMenu] = useState<PartyMenu | null>(null);
   const [availableRates, setAvailableRates] = useState<number[]>([1]);
   const [showingVideo, setShowingVideo] = useState(false);
+  /** Entrada na sala: o vídeo toca coberto e sem som até alinhar com o relógio dela. */
+  const [entered, setEntered] = useState(false);
+  const enteredRef = useRef(false);
+  const entryRef = useRef(startPartyEntry(0));
+  /** Até quando play, pausa e salto vindos do iframe são efeito da sincronia, não de alguém. */
+  const quietUntilRef = useRef(0);
   const [buffering, setBuffering] = useState(false);
   const [loaded, setLoaded] = useState(0);
-  const [chromeHover, setChromeHover] = useState(false);
   const [live, setLive] = useState(false);
   const [storyboard, setStoryboard] = useState<StoryboardSpec | null>(null);
   const [seekHover, setSeekHover] = useState<{ time: number; left: number; crop: StoryboardCrop | null } | null>(null);
@@ -340,13 +293,15 @@ export default function PartyYouTubePlayer({
   const [captionSize, setCaptionSize] = useState(() => readStoredNumber(CAPTION_SIZE_KEY, 0, -1, 3));
   const [captionLang, setCaptionLang] = useState(() => readStoredText(CAPTION_LANG_KEY));
   const [captionTracks, setCaptionTracks] = useState<CaptionTrackChoice[]>([]);
+  const captionsOn = Boolean(captionLang) && captionTracks.some((track) => track.languageCode === captionLang);
+  // Mantém o iframe recortado (sem título/canal/marca do YouTube) quando a área muda de tamanho.
+  const { mode: fitMode, cycle: cycleFit, apply: applyFit } = useEmbedFit(mountRef, 16 / 9, captionsOn);
   const [qualities, setQualities] = useState<string[]>([]);
   const [choicesSettled, setChoicesSettled] = useState(false);
   const [quality, setQuality] = useState(() => readStoredText(QUALITY_KEY) || 'default');
   const [playbackQuality, setPlaybackQuality] = useState('');
   const [visualOptions, setVisualOptions] = useState<CaptionVisualChoice[]>([]);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsPage, setSettingsPage] = useState<'home' | 'captions' | 'size' | 'quality' | 'look'>('home');
+  const [settingsPage, setSettingsPage] = useState<'home' | 'size' | 'look'>('home');
   const qualityRef = useRef(quality);
   const captionLangRef = useRef(captionLang);
   const captionSizeRef = useRef(captionSize);
@@ -366,7 +321,7 @@ export default function PartyYouTubePlayer({
   canStartRef.current = canStart;
   volumeRef.current = volume;
   mutedRef.current = muted;
-  forceMutedRef.current = forceMuted;
+  forceMutedRef.current = forceMuted || !entered;
   qualityRef.current = quality;
   captionLangRef.current = captionLang;
   captionSizeRef.current = captionSize;
@@ -497,6 +452,19 @@ export default function PartyYouTubePlayer({
     restoreAudio(active);
   }, [applyChosenQuality, readPlayerChoices, restoreAudio]);
 
+  const markEntered = useCallback((aligned: boolean) => {
+    if (enteredRef.current) return;
+    enteredRef.current = true;
+    partyLog('entrada na sala', { alinhado: aligned, saltos: entryRef.current.seeks, ms: Date.now() - entryRef.current.startedAt });
+    setEntered(true);
+  }, []);
+  /** Salto da sincronia: o que o iframe emitir em seguida não vira comando da sala. */
+  const syncSeek = useCallback((player: YouTubePlayerApi, to: number) => {
+    quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
+    player.seekTo(to, true);
+    lastObservedRef.current = to;
+  }, []);
+
   const applyState = useCallback(() => {
     const player = playerRef.current;
     const api = window.YT;
@@ -517,17 +485,18 @@ export default function PartyYouTubePlayer({
     seekLockRef.current.observe(currentTime, expected);
     const targetRate = partyRef.current.playbackRate ?? 1;
     if (Math.abs(player.getPlaybackRate() - targetRate) > 0.001) player.setPlaybackRate(targetRate);
-    if (Math.abs(currentTime - expected) > SEEK_THRESHOLD_S && !seekLockRef.current.holdRoomSync(expected)) {
-      player.seekTo(expected, true);
-      lastObservedRef.current = expected;
+    // Os saltos da entrada são do laço periódico, que mede o atraso de cada um.
+    const entering = !enteredRef.current;
+    if (!entering && Math.abs(currentTime - expected) > SEEK_THRESHOLD_S && !seekLockRef.current.holdRoomSync(expected)) {
+      syncSeek(player, expected);
     }
     const state = player.getPlayerState();
     if (partyRef.current.playing && state !== api.PlayerState.PLAYING) {
-      player.playVideo();
+      if (!entryRef.current.holding) player.playVideo();
     } else if (!partyRef.current.playing && state !== api.PlayerState.PAUSED) {
       player.pauseVideo();
     }
-  }, [alignLive, playbackEnd.localRef, ready, serverNow]);
+  }, [alignLive, playbackEnd.localRef, ready, serverNow, syncSeek]);
 
   useEffect(() => {
     let cancelled = false;
@@ -544,26 +513,27 @@ export default function PartyYouTubePlayer({
         iframe.referrerPolicy = 'strict-origin-when-cross-origin';
         iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture';
         iframe.title = 'YouTube';
-        clipYouTubeFrame(iframe);
+        applyFit();
         iframe.src = youtubeEmbedUrl(videoId, {
           origin: window.location.origin,
           pageUrl: `${window.location.origin}/`,
           desktop,
         });
         mountRef.current.replaceChildren(iframe);
-        clipYouTubeFrame(iframe);
+        applyFit();
         player = new api.Player(iframe, {
           events: {
             onReady: () => {
               if (cancelled || !player) return;
               playerRef.current = player;
               const frame = player.getIframe?.();
-              if (frame) clipYouTubeFrame(frame);
+              applyFit();
               player.loadModule?.('captions');
               setReady(true);
+              entryRef.current = startPartyEntry(Date.now());
               setDuration(player.getDuration() || 0);
               setAvailableRates(player.getAvailablePlaybackRates?.() ?? [1]);
-              if (forceMuted) player.mute();
+              if (forceMutedRef.current) player.mute();
               applyState();
             },
             onStateChange: (event) => {
@@ -608,6 +578,12 @@ export default function PartyYouTubePlayer({
                   alignLive(active);
                   if (opening) return;
                 }
+                const isLive = youtubeBroadcastIsLive(active.getVideoData?.());
+                if (!isLive && (!enteredRef.current || Date.now() < quietUntilRef.current)) {
+                  // O salto num vídeo parado faz o YouTube tocar: volta a parar, sem mexer na sala.
+                  if (!currentParty.playing && !playbackEnd.replayingRef.current) active.pauseVideo();
+                  return;
+                }
                 if (
                   !currentParty.playing
                   && canStartRef.current
@@ -623,6 +599,10 @@ export default function PartyYouTubePlayer({
                 && hasPlayedOnceRef.current
                 && !seekLockRef.current.holdRoomSync(expectedPosition(partyRef.current, serverNowRef.current(), active.getDuration() || 0))
               ) {
+                if (!youtubeBroadcastIsLive(active.getVideoData?.()) && (!enteredRef.current || Date.now() < quietUntilRef.current)) {
+                  if (!entryRef.current.holding) active.playVideo();
+                  return;
+                }
                 onControl(false, position);
               }
             },
@@ -655,6 +635,11 @@ export default function PartyYouTubePlayer({
     // A troca do ID remonta o componente no palco.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Comando da sala durante a entrada muda o alvo: as tentativas recomeçam (o prazo não).
+  useEffect(() => {
+    entryRef.current = { ...entryRef.current, seeks: Math.min(entryRef.current.seeks, 1) };
+  }, [party.seq]);
 
   useEffect(() => {
     noteRoomAnchor(party.position);
@@ -692,9 +677,35 @@ export default function PartyYouTubePlayer({
       if (broadcastNow) setLiveHead(timeline);
       if (seekLockRef.current.holdRoomSync(expectedNow)) return;
       if (broadcastNow) {
+        markEntered(true);
         alignLive(player);
         return;
       }
+      if (!enteredRef.current) {
+        // Esperando o toque da pessoa: o prazo da entrada só conta depois dele.
+        if (needsGesture) {
+          entryRef.current = startPartyEntry(Date.now());
+          return;
+        }
+        const room = partyRef.current;
+        const { state, step } = embedEntryStep(entryRef.current, {
+          now: Date.now(),
+          roomPlaying: room.playing,
+          advancing: player.getPlayerState() === api.PlayerState.PLAYING
+            && (!room.playing || (previousCurrent !== null && nextCurrent - previousCurrent > 0.1)),
+          busy: player.getPlayerState() === api.PlayerState.BUFFERING,
+          expected: expectedPosition(room, serverNow(), nextDuration),
+          currentTime: nextCurrent,
+        });
+        entryRef.current = state;
+        if (step.action === 'seek') syncSeek(player, step.to);
+        if (step.action === 'hold') player.pauseVideo();
+        if (step.action === 'play') player.playVideo();
+        if (step.action !== 'enter') return;
+        quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
+        markEntered(step.aligned);
+      }
+      if (Date.now() < quietUntilRef.current) return;
       if (partyRef.current.playing && player.getPlayerState() === api.PlayerState.PLAYING) {
         const expected = expectedPosition(partyRef.current, serverNow(), nextDuration);
         const drift = Math.abs(nextCurrent - expected);
@@ -704,13 +715,12 @@ export default function PartyYouTubePlayer({
           return;
         }
         if (drift > SEEK_THRESHOLD_S) {
-          player.seekTo(expected, true);
-          lastObservedRef.current = expected;
+          syncSeek(player, expected);
         }
       }
-    }, 500);
+    }, entered ? 500 : 250);
     return () => window.clearInterval(timer);
-  }, [alignLive, duration, ready, serverNow, onControl]);
+  }, [alignLive, duration, entered, markEntered, needsGesture, ready, serverNow, onControl, syncSeek]);
 
   useEffect(() => {
     if (!ready || optionProbeStartedRef.current) return;
@@ -740,11 +750,11 @@ export default function PartyYouTubePlayer({
   useEffect(() => {
     const player = playerRef.current;
     if (!player || !ready || optionProbeRef.current) return;
-    const level = youtubeAudioLevel(volume, outputGain, muted || forceMuted);
+    const level = youtubeAudioLevel(volume, outputGain, muted || forceMuted || !entered);
     player.setVolume(level.percent);
     if (level.mute) player.mute();
     else player.unMute();
-  }, [volume, muted, forceMuted, ready, outputGain]);
+  }, [volume, muted, forceMuted, ready, outputGain, entered]);
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current);
@@ -807,6 +817,7 @@ export default function PartyYouTubePlayer({
     const next = !partyRef.current.playing;
     if (next ? (!canStart || waitingForPeers) : !canSteer) return;
     if (!gate.take()) return;
+    quietUntilRef.current = 0;
     const position = player.getCurrentTime() || 0;
     if (!next) liveEdgeHoldRef.current = false;
     if (next) player.playVideo();
@@ -870,27 +881,114 @@ export default function PartyYouTubePlayer({
     setSeekHover({ time, left, crop: visible });
   };
   const playbackRate = party.playbackRate ?? 1;
+  /** Este vídeo ainda não chegou no ponto da sala. */
+  const entering = !entered && !error && !needsGesture;
   const coverYouTube = !showingVideo;
   const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
-  const loading = !error && !needsGesture && !playbackEnd.showing && (!ready || buffering || (party.playing && !showingVideo));
-  const showChrome = chromeHover || settingsOpen || speedOpen || scrubbing || isSeeking;
+  const loading = !error && !needsGesture && !playbackEnd.showing && (!ready || buffering || entering || (party.playing && !showingVideo));
+  // Mesma regra dos outros players e das lives (usePlayerChrome): some com o mouse parado.
+  const ui = usePartySessionUi();
+  const chrome = usePlayerChrome(Boolean(menu) || scrubbing || isSeeking || Boolean(ui?.pinned));
+  const showChrome = chrome.visible;
   const effectiveMuted = muted || forceMuted;
 
+  usePartyPlayerKeys({ hidden, onToggle: togglePlay, menu, setMenu });
+  const chooseCaption = (next: string) => {
+    setCaptionLang(next);
+    writeStored(CAPTION_LANG_KEY, next);
+    const target = playerRef.current;
+    target?.loadModule?.('captions');
+    target?.setOption?.('captions', 'fontSize', captionSize);
+    target?.setOption?.('captions', 'track', next ? { languageCode: next } : {});
+  };
+  const chooseQuality = (next: string) => {
+    setQuality(next);
+    qualityRef.current = next;
+    writeStored(QUALITY_KEY, next);
+    const target = playerRef.current;
+    if (target) applyChosenQuality(target, next);
+  };
+  // Só o YouTube deixa mudar tamanho e aparência da legenda: fica no fim do menu de qualidade.
+  const captionSettings = (
+    <>
+      {settingsPage === 'home' && (
+        <>
+          <hr className="mx-2 my-1 border-line" />
+          <YouTubeSettingsRow label="Tamanho das legendas" value={CAPTION_SIZES.find((size) => size.value === captionSize)?.label ?? 'Normal'} onClick={() => setSettingsPage('size')} />
+          {visualOptions.length > 0 && <YouTubeSettingsRow label="Aparência das legendas" value="" onClick={() => setSettingsPage('look')} />}
+        </>
+      )}
+      {settingsPage === 'size' && (
+        <>
+          <button type="button" onClick={() => setSettingsPage('home')} className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-label font-semibold hover:bg-surface-container-high">
+            <Icon name="chevron_left" size={18} />
+            Tamanho das legendas
+          </button>
+          <PlayerChoices
+            options={CAPTION_SIZES.map((size) => ({ id: String(size.value), label: size.label }))}
+            current={String(captionSize)}
+            onPick={(next) => {
+              const parsed = Number(next);
+              setCaptionSize(parsed);
+              writeStored(CAPTION_SIZE_KEY, String(parsed));
+              playerRef.current?.setOption?.('captions', 'fontSize', parsed);
+              setSettingsPage('home');
+            }}
+          />
+        </>
+      )}
+      {settingsPage === 'look' && (
+        <div className="grid gap-3 px-3 py-2">
+          <button type="button" onClick={() => setSettingsPage('home')} className="flex cursor-pointer items-center gap-2 text-left text-label font-semibold ">
+            <Icon name="chevron_left" size={18} />
+            Aparência das legendas
+          </button>
+          {visualOptions.map((option) => (
+            <label key={option.id} className="grid gap-1 text-caption text-on-surface-variant">
+              {option.label}
+              {option.kind === 'range' ? (
+                <input
+                  type="range"
+                  aria-label={option.label}
+                  min={option.min}
+                  max={option.max}
+                  step={option.step}
+                  defaultValue={option.value}
+                  onChange={(event) => playerRef.current?.setOption?.('captions', option.id, Number(event.target.value))}
+                  className="cursor-pointer accent-primary"
+                />
+              ) : option.kind === 'color' ? (
+                <input
+                  type="color"
+                  aria-label={option.label}
+                  defaultValue={String(option.value)}
+                  onChange={(event) => playerRef.current?.setOption?.('captions', option.id, event.target.value)}
+                  className="h-8 w-full cursor-pointer bg-transparent"
+                />
+              ) : (
+                <span className="text-label">{option.value}</span>
+              )}
+            </label>
+          ))}
+        </div>
+      )}
+    </>
+  );
+
   return (
-    <div ref={wrapRef} className="relative flex h-full w-full flex-col bg-black">
+    <div ref={wrapRef} className={`${partyPlayerClass(ui)} relative flex h-full w-full flex-col bg-black`}>
       <SessionPlayerHeader
         title={partyEventTitle(party)}
         onBack={onLeave}
         canEnd={canEnd}
-        onEnd={onEnd}
         actions={topActions}
-        hidden={fullscreen}
+        visible={showChrome || Boolean(error) || playbackEnd.showing}
+        hold={chrome.bar}
       />
       <div
         ref={frameRef}
-        onMouseEnter={() => setChromeHover(true)}
-        onMouseLeave={() => setChromeHover(false)}
-        className="relative min-h-0 flex-1"
+        {...chrome.area}
+        className={`relative min-h-0 flex-1 ${showChrome ? '' : 'cursor-none'}`}
       >
         <div ref={mountRef} className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-black" />
         {playbackEnd.showing && !live && (
@@ -901,13 +999,20 @@ export default function PartyYouTubePlayer({
             onNext={onNext}
           />
         )}
-        {!coverYouTube && !error && !playbackEnd.showing && (canSteer || (!party.playing && canStart)) && (
+        {!coverYouTube && !entering && !error && !playbackEnd.showing && (canSteer || (!party.playing && canStart)) && (
           <button
             type="button"
             aria-label="Pausar para todos"
             onClick={togglePlay}
             className="absolute inset-0 z-10 cursor-pointer"
           />
+        )}
+        {entering && (
+          <div data-party-entering className="party-center pointer-events-none absolute inset-0 z-10 bg-black">
+            <PartyEmbedCover party={party}>
+              <PartyEnteringLabel party={party} serverNow={serverNow} className="relative" />
+            </PartyEmbedCover>
+          </div>
         )}
         {coverYouTube && !loading && !error && !playbackEnd.showing && (
           <button
@@ -917,11 +1022,7 @@ export default function PartyYouTubePlayer({
             disabled={playbackLocked}
             className="absolute inset-0 z-10 flex cursor-pointer items-center justify-center bg-black disabled:cursor-default"
           >
-            {!party.playing && (
-              <span className={`relative flex h-16 w-16 items-center justify-center rounded-full border border-white/25 bg-black/65 text-white shadow-xl backdrop-blur ${playbackLocked ? 'opacity-40' : ''}`}>
-                <Icon name="play_arrow" size={34} />
-              </span>
-            )}
+            <PartyEmbedCover party={party} />
           </button>
         )}
         {needsGesture && !error && (
@@ -937,13 +1038,7 @@ export default function PartyYouTubePlayer({
             <span className="text-body font-semibold">Toque para entrar na sincronia</span>
           </button>
         )}
-        {loading && (
-          <div role="status" aria-label="Carregando o vídeo" className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur">
-              <Icon name="progress_activity" size={34} className="animate-spin" />
-            </span>
-          </div>
-        )}
+        {loading && <PartyPlayerSpinner raised={showChrome} />}
         {error && (
           <>
             <div className="absolute inset-0 z-10 bg-black" />
@@ -951,7 +1046,28 @@ export default function PartyYouTubePlayer({
           </>
         )}
 
-        <div className={`player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${showChrome ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
+        {menu === 'audio' && !error && (
+          <PartyPlayerSheet kind="audio" onClose={() => setMenu(null)}>
+            <PartyAudioMenu 
+              tracks={[]}
+              selectedIndex={0}
+              emptyText="O YouTube não permite trocar o áudio fora do site dele."
+              onSelect={() => undefined}
+              onClose={() => setMenu(null)} />
+          </PartyPlayerSheet>
+        )}
+        {menu === 'subtitles' && !error && (
+          <PartyPlayerSheet kind="subtitles" onClose={() => setMenu(null)}>
+            <PartySubtitleMenu
+              tracks={captionTracks.map((track) => ({ lang: track.languageCode, label: track.label, url: '' }))}
+              selectedIndex={captionTracks.findIndex((track) => track.languageCode === captionLang)}
+              onSelect={(index) => chooseCaption(captionTracks[index]?.languageCode ?? '')}
+              onClose={() => setMenu(null)}
+            />
+          </PartyPlayerSheet>
+        )}
+
+        <div {...chrome.bar} className={`party-ctl player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'}`}>
         <PlayerControlsBar
           playing={party.playing}
           onTogglePlay={togglePlay}
@@ -1015,6 +1131,8 @@ export default function PartyYouTubePlayer({
               writeStored(VOLUME_KEY, String(next));
             },
           }}
+          afterPlay={onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
+          trailing={<PartyQueueButton />}
           fullscreen={{
             active: fullscreen,
             onToggle: () => {
@@ -1024,167 +1142,45 @@ export default function PartyYouTubePlayer({
           }}
           extras={(
             <>
-        {live && !liveSynced && canSteer && (party.playing || canStart) && (
-          <button
-            type="button"
-            onClick={jumpToLive}
-            className="inline-flex h-9 shrink-0 cursor-pointer items-center rounded-full border border-white/35 px-3 text-xs font-medium tabular-nums text-white hover:bg-white/10"
-          >
-            {formatClock(shown)} · voltar
-          </button>
-        )}
-        {!live && canSteer && availableRates.length > 1 && (
-          <div className="relative shrink-0">
-            <Button variant={speedOpen ? 'secondary' : 'ghost'} size="sm" onClick={() => setSpeedOpen((open) => !open)}>{playbackRate}x</Button>
-            {speedOpen && (
-              <div className="absolute bottom-12 right-0 z-30 grid min-w-28 gap-1 rounded-xl border border-line bg-surface p-2 shadow-modal">
-                {availableRates.map((rate) => (
-                  <button key={rate} type="button" onClick={() => { setSpeedOpen(false); onControl(partyRef.current.playing, playerRef.current?.getCurrentTime() ?? current, rate); }} className={`cursor-pointer rounded-lg px-3 py-2 text-left text-label hover:bg-surface-container ${playbackRate === rate ? 'bg-primary-container text-on-primary-container' : 'text-on-surface'}`}>{rate}x{playbackRate === rate ? ' · atual' : ''}</button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        <PlayerButton
-          icon="closed_caption"
-          label={captionLang ? `Legendas: ${captionTracks.find((track) => track.languageCode === captionLang)?.label ?? 'Ativadas'}` : 'Legendas'}
-          variant={settingsOpen && settingsPage === 'captions' ? 'active' : 'ghost'}
-          onClick={() => {
-            setSpeedOpen(false);
-            setSettingsOpen((open) => {
-              if (open && settingsPage === 'captions') {
-                setSettingsPage('home');
-                return false;
-              }
-              setSettingsPage('captions');
-              return true;
-            });
-          }}
-        />
-        <div className="relative shrink-0">
-          <PlayerButton
-            icon="settings"
-            label="Configurações"
-            variant={settingsOpen && settingsPage !== 'captions' ? 'active' : 'ghost'}
-            onClick={() => {
-              setSettingsPage('home');
-              setSettingsOpen((open) => !(open && settingsPage !== 'captions'));
-            }}
-          />
-          {qualityIsHd(playbackQuality) && (
-            <span className="pointer-events-none absolute right-0.5 top-0.5 z-10 text-[9px] font-black leading-none tracking-tight text-red-500">HD</span>
-          )}
-          {settingsOpen && (
-            <>
-            <button type="button" aria-label="Fechar configurações" className="fixed inset-0 z-20 cursor-default" onClick={() => { setSettingsOpen(false); setSettingsPage('home'); }} />
-            <div className="absolute bottom-12 right-0 z-30 w-64 overflow-hidden rounded-xl bg-black/55 py-1 text-white shadow-modal backdrop-blur-md">
-              {settingsPage === 'home' && (
-                <>
-                  {captionTracks.length > 0 && (
-                    <YouTubeSettingsRow label="Tamanho das legendas" value={CAPTION_SIZES.find((size) => size.value === captionSize)?.label ?? 'Normal'} onClick={() => setSettingsPage('size')} />
-                  )}
-                  <YouTubeSettingsRow label="Qualidade" value={!quality || quality === 'default' ? (playbackQuality && qualityLabel(playbackQuality) !== playbackQuality ? `Automático (${qualityLabel(playbackQuality)})` : 'Automático') : qualityLabel(quality)} onClick={() => setSettingsPage('quality')} />
-                  {captionTracks.length > 0 && visualOptions.length > 0 && (
-                    <YouTubeSettingsRow label="Aparência das legendas" value="" onClick={() => setSettingsPage('look')} />
-                  )}
-                </>
+              {live && !liveSynced && canSteer && (party.playing || canStart) && (
+                <button
+                  type="button"
+                  onClick={jumpToLive}
+                  className="inline-flex h-9 shrink-0 cursor-pointer items-center rounded-full border border-white/35 px-3 text-xs font-medium tabular-nums text-white hover:bg-white/10"
+                >
+                  {formatClock(shown)} · voltar
+                </button>
               )}
-              {settingsPage === 'captions' && (
-                <YouTubeSettingsList
-                  title="Legendas"
-                  onBack={() => setSettingsPage('home')}
-                  current={captionTracks.some((track) => track.languageCode === captionLang) ? captionLang : ''}
-                  options={[{ value: '', label: 'Desativadas' }, ...captionTracks.map((track) => ({ value: track.languageCode, label: track.label }))]}
-                  empty={captionTracks.length === 0 ? 'Nenhuma legenda disponível' : ''}
-                  onPick={(next) => {
-                    setCaptionLang(next);
-                    writeStored(CAPTION_LANG_KEY, next);
-                    const target = playerRef.current;
-                    target?.loadModule?.('captions');
-                    target?.setOption?.('captions', 'fontSize', captionSize);
-                    target?.setOption?.('captions', 'track', next ? { languageCode: next } : {});
-                    setSettingsPage('home');
-                  }}
-                />
-              )}
-              {settingsPage === 'size' && (
-                <YouTubeSettingsList
-                  title="Tamanho das legendas"
-                  onBack={() => setSettingsPage('home')}
-                  current={String(captionSize)}
-                  options={CAPTION_SIZES.map((size) => ({ value: String(size.value), label: size.label }))}
-                  onPick={(next) => {
-                    const parsed = Number(next);
-                    setCaptionSize(parsed);
-                    writeStored(CAPTION_SIZE_KEY, String(parsed));
-                    playerRef.current?.setOption?.('captions', 'fontSize', parsed);
-                    setSettingsPage('home');
-                  }}
-                />
-              )}
-              {settingsPage === 'quality' && (
-                <YouTubeSettingsList
-                  title="Qualidade"
-                  onBack={() => setSettingsPage('home')}
-                  current={qualities.includes(quality) ? quality : 'default'}
-                  options={[
-                    ...qualityMenuLevels(qualities).map((level) => ({ value: level, label: qualityLabel(level), hd: qualityIsHd(level) })),
-                    { value: 'default', label: 'Automático' },
-                  ]}
-                  onPick={(next) => {
-                    setQuality(next);
-                    qualityRef.current = next;
-                    writeStored(QUALITY_KEY, next);
-                    const target = playerRef.current;
-                    if (target) applyChosenQuality(target, next);
-                    setSettingsPage('home');
-                  }}
-                />
-              )}
-              {settingsPage === 'look' && (
-                <div className="grid gap-3 px-4 py-2">
-                  <button type="button" onClick={() => setSettingsPage('home')} className="flex cursor-pointer items-center gap-2 text-left text-label font-semibold hover:text-white/80">
-                    <Icon name="chevron_left" size={18} />
-                    Aparência das legendas
-                  </button>
-                  {visualOptions.map((option) => (
-                    <label key={option.id} className="grid gap-1 text-caption text-white/70">
-                      {option.label}
-                      {option.kind === 'range' ? (
-                        <input
-                          type="range"
-                          aria-label={option.label}
-                          min={option.min}
-                          max={option.max}
-                          step={option.step}
-                          defaultValue={option.value}
-                          onChange={(event) => playerRef.current?.setOption?.('captions', option.id, Number(event.target.value))}
-                          className="cursor-pointer accent-primary"
-                        />
-                      ) : option.kind === 'color' ? (
-                        <input
-                          type="color"
-                          aria-label={option.label}
-                          defaultValue={String(option.value)}
-                          onChange={(event) => playerRef.current?.setOption?.('captions', option.id, event.target.value)}
-                          className="h-8 w-full cursor-pointer bg-transparent"
-                        />
-                      ) : (
-                        <span className="text-label text-white">{option.value}</span>
-                      )}
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-            </>
-          )}
-        </div>
+              <PartyBarExtras
+                menu={menu}
+                setMenu={(next) => {
+                  setSettingsPage('home');
+                  setMenu(next);
+                }}
+                speed={!live && canSteer && availableRates.length > 1 ? {
+                  rate: playbackRate,
+                  rates: availableRates,
+                  onPick: (rate) => onControl(partyRef.current.playing, playerRef.current?.getCurrentTime() ?? current, rate),
+                } : undefined}
+                subtitles={{ on: captionsOn, label: captionTracks.find((track) => track.languageCode === captionLang)?.label }}
+                quality={{
+                  options: settingsPage === 'home' ? [
+                    ...qualityMenuLevels(qualities).map((level) => ({ id: level, label: qualityLabel(level), hd: qualityIsHd(level) })),
+                    { id: 'default', label: playbackQuality && qualityLabel(playbackQuality) !== playbackQuality && (!quality || quality === 'default') ? `Automático (${qualityLabel(playbackQuality)})` : 'Automático' },
+                  ] : [],
+                  current: qualities.includes(quality) ? quality : 'default',
+                  hd: qualityIsHd(playbackQuality),
+                  onPick: chooseQuality,
+                  footer: captionTracks.length > 0 ? captionSettings : undefined,
+                }}
+                fit={{ mode: fitMode, onCycle: cycleFit }}
+              />
             </>
           )}
         />
         </div>
       </div>
+      {ui?.overlay}
     </div>
   );
 }
