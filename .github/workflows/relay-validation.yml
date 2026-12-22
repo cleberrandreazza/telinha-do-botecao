@@ -174,7 +174,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - run: cargo test --lib --locked -- --skip three_viewers_drain
+      # A simulação da árvore mede quadros em tempo real: roda em série, sem disputar CPU.
+      - run: cargo test --lib --locked -- --skip three_viewers_drain --skip tree_sim
+        working-directory: src-tauri
+      - run: cargo test --lib --locked -- --test-threads=1 tree_sim
         working-directory: src-tauri
 
   host:
