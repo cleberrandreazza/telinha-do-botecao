@@ -33,6 +33,8 @@ import {
   movePartyQueueItem,
   playPartyQueueItem,
   removePartyQueueItem,
+  removedPartyQueueItems,
+  restorePartyQueueItems,
   replacePartySource,
   sanitizePartyAudience,
   sanitizePartyName,
@@ -177,6 +179,36 @@ test('sair do player libera a espera e trocar de vídeo zera a prontidão', () =
   );
   assert.deepEqual(queued.readyPeerIds, []);
   assert.deepEqual(queued.readyPendingIds, []);
+});
+
+test('quem entra com o vídeo já iniciado não segura o play', () => {
+  const source = { kind: 'url', title: 't', url: 'https://x.test/a.mp4' };
+  const actor = { byId: 'p1', byName: 'Ana', now: 10 };
+  let party = createParty({ partyId: 'pt1', source, byId: 'p1', byName: 'Ana', now: 1 });
+  // Retomar em 20:00 antes do primeiro play ainda espera todo mundo.
+  party = applyControl(party, { partyId: 'pt1', playing: false, position: 1200 }, actor);
+  party = withParticipant(party, 'p2', true);
+  assert.equal(partyEveryoneReady(setPartyReady(party, 'p2', false)), false);
+
+  party = applyControl(party, { partyId: 'pt1', playing: true, position: 1200 }, actor);
+  const before = party;
+  party = withParticipant(party, 'p3', true);
+  assert.deepEqual([party.seq, party.playing, party.position, party.serverTs], [before.seq, before.playing, before.position, before.serverTs]);
+  party = setPartyReady(party, 'p3', false);
+  assert.deepEqual(party.readyLateIds, ['p3']);
+  assert.deepEqual(party.readyPendingIds, []);
+  assert.equal(setPartyReady(party, 'p3', false), party);
+  party = applyControl(party, { partyId: 'pt1', playing: false, position: 1300 }, actor);
+  assert.equal(partyEveryoneReady(party), true);
+  assert.deepEqual(publicParties(new Map([['pt1', party]]), new Set(['p1', 'p3']))[0].readyLateIds, ['p3']);
+  assert.deepEqual(publicParties(new Map([['pt1', party]]), new Set(['p1']))[0].readyLateIds, []);
+  assert.deepEqual(setPartyReady(party, 'p3', true).readyLateIds, []);
+  assert.deepEqual(withParticipant(party, 'p3', false).readyLateIds, []);
+
+  // Outro vídeo, parado no começo: volta a esperar.
+  const swapped = replacePartySource(party, { ...source, url: 'https://x.test/b.mp4' }, actor);
+  assert.deepEqual(swapped.readyLateIds, []);
+  assert.equal(partyEveryoneReady(setPartyReady(swapped, 'p3', false)), false);
 });
 
 test('live do YouTube não espera carregamento', () => {
@@ -385,6 +417,41 @@ test('fila permite adicionar, reordenar, remover e limpar sem alterar o seq do p
   assert.equal(removePartyQueueItem(next, 'missing'), null);
   assert.equal(movePartyQueueItem(next, 'missing', 0), null);
   assert.equal(clearPartyQueue(next), null);
+});
+
+test('desfazer devolve os itens à mesma posição, com o autor original', () => {
+  const item = (id) => ({ id, source: { kind: 'youtube', title: id, videoId: 'dQw4w9WgXcQ' }, addedById: 'p2', addedByName: 'Bia', addedAt: 2 });
+  let party = createParty({ partyId: 'undo', source: { kind: 'url', title: 'atual', url: 'https://x.test/a.mp4' }, byId: 'p1', byName: 'Ana', now: 1 });
+  for (const id of ['q1', 'q2', 'q3']) party = addPartyQueueItem(party, item(id));
+  const without = removePartyQueueItem(party, 'q2');
+  const removed = removedPartyQueueItems(party, without);
+  assert.deepEqual(removed.map((entry) => [entry.item.id, entry.index]), [['q2', 1]]);
+  const back = restorePartyQueueItems(without, removed);
+  assert.deepEqual(back.queue.map((entry) => entry.id), ['q1', 'q2', 'q3']);
+  assert.equal(back.queue[1].addedByName, 'Bia');
+  assert.equal(back.queueSeq, without.queueSeq + 1);
+  assert.equal(restorePartyQueueItems(back, removed), null);
+  // Limpar tudo e alguém adicionar outro antes do desfazer: ninguém se perde.
+  const cleared = clearPartyQueue(party);
+  const all = removedPartyQueueItems(party, cleared);
+  const restored = restorePartyQueueItems(addPartyQueueItem(cleared, item('q9')), all);
+  assert.deepEqual(restored.queue.map((entry) => entry.id), ['q1', 'q2', 'q3', 'q9']);
+});
+
+test('sem quem criou na sala, evento vazio ou com uma pessoa só pode ser encerrado', () => {
+  const party = withParticipant(createParty({ partyId: 'fim', source: { kind: 'url', title: 't', url: 'https://x.test/a.mp4' }, byId: 'host', byName: 'Ana', now: 1 }), 'eu', true);
+  assert.equal(canEndParty(party, { id: 'eu' }, new Set(['host', 'eu'])), false);
+  // "host" caiu da sala mas ainda consta nos participantes: não conta.
+  assert.equal(canEndParty(party, { id: 'eu' }, new Set(['eu', 'outro'])), true);
+  assert.equal(canEndParty(party, { id: 'outro' }, new Set(['eu', 'outro'])), false);
+  assert.equal(canEndParty(party, { id: 'outro' }, new Set(['outro'])), true);
+});
+
+test('desfazer respeita o limite de 50 itens', () => {
+  const item = (id) => ({ id, source: { kind: 'youtube', title: id, videoId: 'dQw4w9WgXcQ' }, addedById: 'p2', addedByName: 'Bia', addedAt: 2 });
+  let party = createParty({ partyId: 'undo50', source: { kind: 'url', title: 'atual', url: 'https://x.test/a.mp4' }, byId: 'p1', byName: 'Ana', now: 1 });
+  for (let i = 0; i < 50; i += 1) party = addPartyQueueItem(party, item(`q${i}`));
+  assert.equal(restorePartyQueueItems(party, [{ item: item('extra'), index: 0 }]), null);
 });
 
 test('tocar em seguida insere no início sem alterar a ordem dos outros itens', () => {
@@ -675,8 +742,8 @@ test('administrador tem os poderes do anfitrião e não encerra a sessão', () =
   assert.deepEqual(party.admins.map((admin) => admin.peerId), ['mod', 'play']);
   assert.equal(party.admins[0].clientId, 'mod-browser');
   assert.equal(party.admins[0].playPause, undefined);
-  assert.equal(canEndParty(party, { id: 'mod' }), false);
-  assert.equal(canEndParty(party, { id: 'host' }), true);
+  assert.equal(canEndParty(party, { id: 'mod' }, new Set(['host', 'mod'])), false);
+  assert.equal(canEndParty(party, { id: 'host' }, new Set(['host', 'mod'])), true);
   assert.equal(canStartPartyPlayback(party, { id: 'mod' }), true);
   assert.equal(canSteerParty(party, { id: 'mod' }), true);
   assert.equal(canManagePartyQueue(party, 'mod'), true);
@@ -845,6 +912,25 @@ test('legendas achadas pelo hash entram na fonte atual sem mexer no seq', () => 
   // A fonte já mudou (outro arquivo do torrent): a lista antiga não entra.
   assert.equal(addPartySourceSubtitles(party, { ...msg, fileIdx: 1 }, 'p1'), null);
   assert.equal(addPartySourceSubtitles(party, { ...msg, infoHash: 'e'.repeat(40) }, 'p1'), null);
+});
+
+test('legenda guarda o addon e sobe para "combina com o arquivo" pelo hash', () => {
+  const party = createParty({
+    partyId: 'pt1',
+    source: { kind: 'stream', title: 'Filme', infoHash: '', fileIdx: 0, url: 'https://cdn.test/a.m3u8', subtitles: [{ lang: 'pob', label: 'pob', url: 'https://subs.test/pob', origin: 'OpenSubtitles v3' }] },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 10,
+  });
+  assert.equal(party.source.subtitles[0].origin, 'OpenSubtitles v3');
+  assert.equal(party.source.subtitles[0].matched, undefined);
+  const next = addPartySourceSubtitles(party, { url: 'https://cdn.test/a.m3u8', subtitles: [{ lang: 'pob', url: 'https://subs.test/pob', matched: true }] }, 'p1');
+  assert.equal(next.source.subtitles.length, 1);
+  assert.equal(next.source.subtitles[0].matched, true);
+  assert.equal(next.source.subtitles[0].origin, 'OpenSubtitles v3');
+  // Só `true` conta; outro valor é descartado.
+  const odd = addPartySourceSubtitles(party, { url: 'https://cdn.test/a.m3u8', subtitles: [{ lang: 'pob', url: 'https://subs.test/pob', matched: 'sim' }] }, 'p1');
+  assert.equal(odd, null);
 });
 
 test('legendas por hash também valem para fonte por link', () => {

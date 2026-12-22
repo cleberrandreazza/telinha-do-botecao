@@ -249,7 +249,14 @@ function sanitizeSubtitles(raw) {
     const extension = pathname.match(/\.([a-z0-9]+)$/)?.[1];
     if (extension && extension !== 'vtt' && extension !== 'srt') continue;
     const lang = cleanText(item.lang, 16) || 'und';
-    out.push({ lang, label: cleanText(item.label, 40) || lang, url });
+    const origin = cleanText(item.origin, 40);
+    out.push({
+      lang,
+      label: cleanText(item.label, 40) || lang,
+      url,
+      ...(origin ? { origin } : {}),
+      ...(item.matched === true ? { matched: true } : {}),
+    });
     if (out.length >= MAX_SUBTITLES) break;
   }
   return out;
@@ -299,6 +306,10 @@ export function createParty({ partyId, source, byId, byName, now, name = '', pos
     // Quem já carregou o vídeo e quem está carregando (dentro do player). Ver setPartyReady.
     readyPeerIds: [],
     readyPendingIds: [],
+    // Quem está carregando com o vídeo já iniciado: aparece na lista, mas não segura o play.
+    readyLateIds: [],
+    // Este vídeo já tocou nesta sessão.
+    started: false,
     queue: [],
     queueSeq: 0,
     currentQueueItemId: null,
@@ -320,6 +331,7 @@ export function applyControl(party, msg, { byId, byName, now }) {
     ...party,
     seq: party.seq + 1,
     playing: msg.playing,
+    started: party.started === true || msg.playing,
     ended: false,
     playbackRate: clampPlaybackRate(msg.playbackRate ?? party.playbackRate ?? 1),
     position: clampPosition(msg.position),
@@ -355,6 +367,9 @@ export function withParticipant(party, peerId, present) {
       ...(Array.isArray(party.readyPendingIds)
         ? { readyPendingIds: party.readyPendingIds.filter((id) => id !== peerId) }
         : {}),
+      ...(Array.isArray(party.readyLateIds)
+        ? { readyLateIds: party.readyLateIds.filter((id) => id !== peerId) }
+        : {}),
     }),
   };
 }
@@ -362,27 +377,21 @@ export function withParticipant(party, peerId, present) {
 /**
  * O cliente avisa o estado do vídeo local: `true` carregado, `false` carregando e
  * `null` quando saiu do player (não conta mais para ninguém). Quem nunca avisou
- * (cliente antigo, ou fora do player) não entra na espera.
+ * (cliente antigo, ou fora do player) não entra na espera. Depois do primeiro play,
+ * quem carrega vai para `readyLateIds` e a sala segue sem esperar.
  */
 export function setPartyReady(party, peerId, ready) {
   if (!party || !peerId || !Array.isArray(party.participants) || !party.participants.includes(peerId)) return party;
   if (ready !== true && ready !== false && ready !== null) return party;
-  const readyIds = Array.isArray(party.readyPeerIds) ? party.readyPeerIds : [];
-  const pendingIds = Array.isArray(party.readyPendingIds) ? party.readyPendingIds : [];
-  let nextReady;
-  let nextPending;
-  if (ready === null) {
-    nextReady = readyIds.filter((id) => id !== peerId);
-    nextPending = pendingIds.filter((id) => id !== peerId);
-  } else if (ready) {
-    nextReady = readyIds.includes(peerId) ? readyIds : [...readyIds, peerId];
-    nextPending = pendingIds.filter((id) => id !== peerId);
-  } else {
-    nextReady = readyIds.filter((id) => id !== peerId);
-    nextPending = pendingIds.includes(peerId) ? pendingIds : [...pendingIds, peerId];
-  }
-  if (nextReady.length === readyIds.length && nextPending.length === pendingIds.length) return party;
-  return { ...party, readyPeerIds: nextReady, readyPendingIds: nextPending };
+  const without = (ids) => (Array.isArray(ids) ? ids.filter((id) => id !== peerId) : []);
+  // Com o vídeo já iniciado, quem carrega entra sozinho no ponto da sala: os outros não esperam.
+  const list = ready === null ? null : ready ? 'readyPeerIds' : party.started === true ? 'readyLateIds' : 'readyPendingIds';
+  const lists = ['readyPeerIds', 'readyPendingIds', 'readyLateIds'];
+  const isIn = (key) => Array.isArray(party[key]) && party[key].includes(peerId);
+  if (lists.every((key) => isIn(key) === (key === list))) return party;
+  const next = { ...party };
+  for (const key of lists) next[key] = key === list ? [...without(party[key]), peerId] : without(party[key]);
+  return next;
 }
 
 /** Live do YouTube não espera carregamento: cada cliente entra na borda ao vivo. */
@@ -457,9 +466,15 @@ export function canStartPartyPlayback(party, peer) {
   return party.viewersCanPlay === true;
 }
 
-/** Encerrar a sessão é só de quem criou. Administrador não entra. */
-export function canEndParty(party, peer) {
-  return peerOwnsParty(party, peer);
+/**
+ * Encerrar é de quem criou; administrador não entra. Se quem criou saiu da sala e não há mais
+ * ninguém na sessão, qualquer um da sala encerra: o evento não fica preso na lista.
+ */
+export function canEndParty(party, peer, livePeerIds) {
+  if (!party || !peer?.id) return false;
+  if (peerOwnsParty(party, peer)) return true;
+  if (livePeerIds.has(party.createdById)) return false;
+  return !(party.participants ?? []).some((id) => id !== peer.id && livePeerIds.has(id));
 }
 
 export const PARTY_ADMIN_LIMIT = 24;
@@ -635,6 +650,9 @@ export function publicParties(parties, livePeerIds) {
       readyPendingIds: waits && Array.isArray(party.readyPendingIds)
         ? party.readyPendingIds.filter((id) => live.has(id))
         : [],
+      readyLateIds: waits && Array.isArray(party.readyLateIds)
+        ? party.readyLateIds.filter((id) => live.has(id))
+        : [],
     };
   });
 }
@@ -670,11 +688,22 @@ export function addPartySourceSubtitles(party, msg, peerId) {
   if (!sameStreamSource(party.source, msg)) return null;
   const current = Array.isArray(party.source.subtitles) ? party.source.subtitles : [];
   const merged = [...current];
+  let changed = false;
   for (const item of sanitizeSubtitles(msg.subtitles)) {
-    if (merged.length >= MAX_SUBTITLES) break;
-    if (!merged.some((entry) => entry.url === item.url)) merged.push(item);
+    const at = merged.findIndex((entry) => entry.url === item.url);
+    if (at !== -1) {
+      // Já na lista: só sobe para "combina com o arquivo" quando veio pelo hash.
+      if (item.matched && !merged[at].matched) {
+        merged[at] = { ...merged[at], matched: true };
+        changed = true;
+      }
+      continue;
+    }
+    if (merged.length >= MAX_SUBTITLES) continue;
+    merged.push(item);
+    changed = true;
   }
-  if (merged.length === current.length) return null;
+  if (!changed) return null;
   return { ...party, source: { ...party.source, subtitles: merged } };
 }
 
@@ -707,6 +736,28 @@ export function clearPartyQueue(party) {
   const queue = Array.isArray(party?.queue) ? party.queue : [];
   if (!party || queue.length === 0) return null;
   return { ...party, queue: [], queueSeq: (party.queueSeq ?? 0) + 1 };
+}
+
+/** Itens que saíram da fila entre dois estados, com a posição que ocupavam (para o "Desfazer"). */
+export function removedPartyQueueItems(before, after) {
+  const kept = new Set((after?.queue ?? []).map((item) => item.id));
+  return (before?.queue ?? [])
+    .map((item, index) => ({ item, index }))
+    .filter((entry) => !kept.has(entry.item.id));
+}
+
+/** Devolve itens à fila na posição de antes, com o autor original. Null: nada coube ou já voltou. */
+export function restorePartyQueueItems(party, removed) {
+  if (!party || !Array.isArray(removed)) return null;
+  const queue = Array.isArray(party.queue) ? [...party.queue] : [];
+  const before = queue.length;
+  for (const { item, index } of removed) {
+    if (queue.length >= PARTY_QUEUE_LIMIT) break;
+    if (queue.some((entry) => entry.id === item.id)) continue;
+    queue.splice(Math.min(index, queue.length), 0, item);
+  }
+  if (queue.length === before) return null;
+  return { ...party, queue, queueSeq: (party.queueSeq ?? 0) + 1 };
 }
 
 /**
@@ -751,6 +802,8 @@ export function advancePartyQueue(party, msg, { byId, byName, now }) {
     currentQueueItemId: next?.id ?? null,
     readyPeerIds: [],
     readyPendingIds: [],
+    readyLateIds: [],
+    started: Boolean(next),
   };
 }
 
@@ -773,6 +826,8 @@ export function replacePartySource(party, source, { byId, byName, now, overview 
     currentQueueItemId: null,
     readyPeerIds: [],
     readyPendingIds: [],
+    readyLateIds: [],
+    started: false,
   };
 }
 
@@ -800,5 +855,7 @@ export function playPartyQueueItem(party, msg, { byId, byName, now }) {
     currentQueueItemId: item.id,
     readyPeerIds: [],
     readyPendingIds: [],
+    readyLateIds: [],
+    started: true,
   };
 }

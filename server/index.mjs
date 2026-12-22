@@ -79,6 +79,7 @@ import { ensureVoiceRoom, restoreVoiceRoom, normalizeWebOrigin } from './discord
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { handleYouTubeStoryboardRequest } from './youtube-storyboard.mjs';
+import { handleVimeoStoryboardRequest } from './vimeo-storyboard.mjs';
 import { readChatFileAttachment, readChatImageDataUrl } from './chat-attachments.mjs';
 import {
   PARTY_MIN_CONTROL_GAP_MS,
@@ -100,6 +101,7 @@ import {
   clearPartyQueue,
   canManagePartyQueue,
   canEditPartyQueue,
+  canEndParty,
   canEditPartyAccess,
   applyPartyAccess,
   partyAdmin,
@@ -111,6 +113,8 @@ import {
   playPartyQueueItem,
   publicParties,
   removePartyQueueItem,
+  removedPartyQueueItems,
+  restorePartyQueueItems,
   replacePartySource,
   sanitizePartyAudience,
   sanitizePartyName,
@@ -419,6 +423,8 @@ function sendPartyState(room, only = null) {
 }
 
 const PARTY_EMPTY_END_MS = 5 * 60 * 1000;
+/** Folga sobre os 8 s em que o app mostra o "Desfazer". */
+const PARTY_QUEUE_UNDO_MS = 15_000;
 function clearPartyEmptyTimer(room, partyId) {
   const timers = room.partyEmptyTimers;
   const timer = timers?.get(partyId);
@@ -713,6 +719,10 @@ const httpServer = createServer(async (req, res) => {
   }
   if (requestPath === '/api/youtube-storyboard') {
     await handleYouTubeStoryboardRequest(req, res);
+    return;
+  }
+  if (requestPath === '/api/vimeo-storyboard') {
+    await handleVimeoStoryboardRequest(req, res);
     return;
   }
   if (requestPath === '/stats' && req.method === 'GET') {
@@ -1313,6 +1323,7 @@ wss.on('connection', (ws) => {
         room.parties.set(party.partyId, party);
         if (party.participants.length === 0) schedulePartyEmptyEnd(room, party.partyId);
         peer.lastPartyAt = Date.now();
+        console.log(`[party] ${room.code}/${party.partyId}: criada por ${peer.nickname || peer.id} (${source.kind})`);
         sendPartyState(room);
         if (voiceChannel && party.channelId) {
           // Sem "Iniciar agora" o canal aparece na lista e quem criou continua no canal em que já estava.
@@ -1328,10 +1339,20 @@ wss.on('connection', (ws) => {
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party) return;
         const now = Date.now();
-        if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) return;
-        if (msg.playing === true && party.playing !== true && !canStartPartyPlayback(party, peer)) return;
+        const tag = `[party] ${room.code}/${party.partyId}: ${peer.nickname || peer.id}`;
+        if (now - (peer.lastPartyAt || 0) < PARTY_MIN_CONTROL_GAP_MS) {
+          console.log(`${tag} comando descartado (rápido demais)`);
+          return;
+        }
+        if (msg.playing === true && party.playing !== true && !canStartPartyPlayback(party, peer)) {
+          console.log(`${tag} play recusado (sem permissão)`);
+          return;
+        }
         // Ninguém sai do pause enquanto alguém dentro do player ainda está carregando o vídeo.
-        if (msg.playing === true && party.playing !== true && !partyEveryoneReady(party)) return;
+        if (msg.playing === true && party.playing !== true && !partyEveryoneReady(party)) {
+          console.log(`${tag} play recusado (${party.readyPendingIds?.length ?? 0} carregando)`);
+          return;
+        }
         const steer = canSteerParty(party, peer);
         // Quem não conduz não pausa nem busca. A exceção da live só inicia.
         const starting = !steer && msg.playing === true && party.playing !== true && canStartPartyPlayback(party, peer);
@@ -1340,9 +1361,13 @@ wss.on('connection', (ws) => {
           : starting
             ? { ...msg, position: partyPositionAt(party, now), playbackRate: party.playbackRate ?? 1 }
             : null;
-        if (!command) return;
+        if (!command) {
+          console.log(`${tag} comando recusado (não conduz a sessão)`);
+          return;
+        }
         const next = applyControl(party, command, { byId: peer.id, byName: peer.nickname || 'Anônimo', now });
         if (!next) return;
+        console.log(`${tag} ${next.playing ? 'play' : 'pause'} em ${next.position.toFixed(1)}s (x${next.playbackRate})`);
         peer.lastPartyAt = now;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
@@ -1381,11 +1406,19 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party) return;
-        if (msg.type === 'party-join' && denyPartyReturn(ws, partyReturnWait(room, party, peer, Date.now()))) return;
+        const joinTag = `[party] ${room.code}/${party.partyId}: ${peer.nickname || peer.id}`;
+        if (msg.type === 'party-join' && denyPartyReturn(ws, partyReturnWait(room, party, peer, Date.now()))) {
+          console.log(`${joinTag} entrada recusada (expulso/banido)`);
+          return;
+        }
         if (msg.type === 'party-join' && party.audience === 'channel') {
           const channel = partyAudienceChannel(room, party);
-          if (!channel || peer.voiceChannelId !== channel.id) return;
+          if (!channel || peer.voiceChannelId !== channel.id) {
+            console.log(`${joinTag} entrada recusada (fora do canal da sessão)`);
+            return;
+          }
         }
+        console.log(`${joinTag} ${msg.type === 'party-join' ? 'entrou' : 'saiu'}`);
         const current = room.parties.get(party.partyId) ?? party;
         const updated = withParticipant(current, peer.id, msg.type === 'party-join');
         room.parties.set(party.partyId, updated);
@@ -1453,6 +1486,25 @@ wss.on('connection', (ws) => {
         if (msg.type === 'party-queue-clear') next = clearPartyQueue(party);
         if (!next) return;
         peer.lastPartyAt = now;
+        if (msg.type !== 'party-queue-move') {
+          peer.partyQueueUndo = { partyId: party.partyId, at: now, removed: removedPartyQueueItems(party, next) };
+        }
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
+      // Desfaz a última retirada desta pessoa (um item ou a fila toda).
+      case 'party-queue-undo': {
+        const undo = peer.partyQueueUndo;
+        const room = peer.roomCode ? rooms.get(peer.roomCode) : null;
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party || !undo || undo.partyId !== party.partyId) return;
+        if (!party.participants.includes(peer.id) || !canEditPartyQueue(party, peer.id)) return;
+        peer.partyQueueUndo = null;
+        if (Date.now() - undo.at > PARTY_QUEUE_UNDO_MS) return;
+        const next = restorePartyQueueItems(party, undo.removed);
+        if (!next) return;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
         break;
@@ -1545,7 +1597,8 @@ wss.on('connection', (ws) => {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
-        if (!room || !party || !peerOwnsParty(party, peer)) return;
+        if (!room || !party || !canEndParty(party, peer, room.peers)) return;
+        console.log(`[party] ${room.code}/${party.partyId}: encerrada por ${peer.nickname || peer.id}`);
         clearPartyEmptyTimer(room, party.partyId);
         room.parties.delete(msg.partyId);
         clearPartyEmptyTimer(room, msg.partyId);
