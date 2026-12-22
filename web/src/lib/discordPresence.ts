@@ -80,9 +80,22 @@ async function invokeDiscord<T>(command: string, args?: Record<string, unknown>)
   }
 }
 
+/** Fila de uma tarefa por vez. Uma falha não segura as seguintes. */
+export function inOrder(): <T>(task: () => Promise<T>) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return (task) => {
+    const next = last.then(task, task);
+    last = next;
+    return next;
+  };
+}
+
+/** O comando roda fora da thread principal do app: sem fila, um estado antigo podia chegar por último. */
+const presenceInOrder = inOrder();
+
 /** No site não há IPC. Falha do Discord não volta para a tela. */
 export async function pushDiscordPresence(state: DiscordPresenceState): Promise<boolean> {
-  const connected = await invokeDiscord<boolean>('update_discord_presence', { state });
+  const connected = await presenceInOrder(() => invokeDiscord<boolean>('update_discord_presence', { state }));
   return connected === true;
 }
 

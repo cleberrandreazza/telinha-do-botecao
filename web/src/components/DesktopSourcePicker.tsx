@@ -36,17 +36,23 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
     else setClosing(true);
   };
 
+  // Trocar de aba lista de novo. Uma listagem lenta que termina depois da mais nova é
+  // descartada: ela julgava pela aba antiga e apagava a fonte já escolhida.
+  const latestListing = useRef(0);
   const refresh = useCallback(async () => {
+    const listing = ++latestListing.current;
     setLoading(true);
     setError(null);
     try {
       const next = await listCaptureSources(showAll);
+      if (listing !== latestListing.current) return;
       setSources(next);
       setSelectedId((current) => (current && next.some((source) => source.id === current && source.kind === tab) ? current : null));
     } catch (cause) {
+      if (listing !== latestListing.current) return;
       setError(cause instanceof Error ? cause.message : 'Não foi possível listar as fontes.');
     } finally {
-      setLoading(false);
+      if (listing === latestListing.current) setLoading(false);
     }
   }, [tab, showAll]);
 

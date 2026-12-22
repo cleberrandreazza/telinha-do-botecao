@@ -605,7 +605,18 @@ fn sender() -> &'static mpsc::Sender<PresenceJob> {
     })
 }
 
-fn roundtrip<T: Send + 'static>(build: impl FnOnce(mpsc::Sender<T>) -> PresenceJob) -> Result<T, String> {
+/// Pede ao `worker`, dono único do pipe, e espera a resposta por até 3 s. Os comandos são
+/// assíncronos e a espera fica no pool de bloqueio: na thread principal ela congelava a
+/// janela e a sinalização do relay sempre que o Discord demorava.
+async fn roundtrip<T: Send + 'static>(
+    build: impl FnOnce(mpsc::Sender<T>) -> PresenceJob + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || ask_worker(build))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+fn ask_worker<T>(build: impl FnOnce(mpsc::Sender<T>) -> PresenceJob) -> Result<T, String> {
     let (reply, rx) = mpsc::channel();
     sender()
         .send(build(reply))
@@ -614,20 +625,20 @@ fn roundtrip<T: Send + 'static>(build: impl FnOnce(mpsc::Sender<T>) -> PresenceJ
         .map_err(|_| "presença do Discord sem resposta".to_string())
 }
 
-#[tauri::command]
-pub fn update_discord_presence(state: PresenceState) -> Result<bool, String> {
-    roundtrip(|reply| PresenceJob::Update { state, reply })
+#[tauri::command(async)]
+pub async fn update_discord_presence(state: PresenceState) -> Result<bool, String> {
+    roundtrip(move |reply| PresenceJob::Update { state, reply }).await
 }
 
 /// Handshake no `discord-ipc-*`, e se a falha foi acesso negado por Discord elevado.
-#[tauri::command]
-pub fn get_discord_rpc_status() -> Result<DiscordRpcStatus, String> {
-    roundtrip(|reply| PresenceJob::Status { reply })
+#[tauri::command(async)]
+pub async fn get_discord_rpc_status() -> Result<DiscordRpcStatus, String> {
+    roundtrip(|reply| PresenceJob::Status { reply }).await
 }
 
-#[tauri::command]
-pub fn get_discord_rpc_voice_state() -> Result<DiscordVoiceState, String> {
-    roundtrip(|reply| PresenceJob::VoiceState { reply })?
+#[tauri::command(async)]
+pub async fn get_discord_rpc_voice_state() -> Result<DiscordVoiceState, String> {
+    roundtrip(|reply| PresenceJob::VoiceState { reply }).await?
 }
 
 /// Abre de novo este executável com o verbo `runas`. O app atual só fecha

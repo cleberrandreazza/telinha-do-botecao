@@ -59,3 +59,27 @@ test('sair da sala limpa código e contagem', () => {
   assert.equal(state.viewerCount, 0);
   assert.equal(state.isPrivate, false);
 });
+
+test('atualizacoes de presenca saem uma de cada vez e na ordem', async () => {
+  const { inOrder } = await import('./discordPresence.ts');
+  const log: string[] = [];
+  const run = inOrder();
+  const slow = run(async () => {
+    log.push('inicio 1');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    log.push('fim 1');
+    return 1;
+  });
+  const broken = run(async () => {
+    log.push('2');
+    throw new Error('falhou');
+  });
+  const last = run(async () => {
+    log.push('3');
+    return 3;
+  });
+  assert.equal(await slow, 1);
+  assert.equal(await broken.catch((error: Error) => error.message), 'falhou');
+  assert.equal(await last, 3);
+  assert.deepEqual(log, ['inicio 1', 'fim 1', '2', '3']);
+});
