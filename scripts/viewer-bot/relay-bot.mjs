@@ -994,13 +994,18 @@ async function runHostRole() {
     await startNativeShare(page);
     // Só entrega o código com a live no ar.
     await mkdir(dirname(ROOM_FILE), { recursive: true });
+    await writeFile(join(dirname(ROOM_FILE), 'vivo'), String(Date.now()), 'utf8');
     await writeFile(ROOM_FILE, code, 'utf8');
   } catch (error) {
     await captureCrashScreenshots(sessions, [profile]);
     throw error;
   }
   const deadline = Date.now() + HOST_MS;
-  while (Date.now() < deadline && !(await exists(STOP_FILE))) await sleep(2000);
+  while (Date.now() < deadline && !(await exists(STOP_FILE))) {
+    // Sinal de vida para a etapa seguinte da esteira.
+    await writeFile(join(dirname(ROOM_FILE), 'vivo'), String(Date.now()), 'utf8');
+    await sleep(2000);
+  }
   console.log('[relay-bot] host: encerrando a live');
   const telemetry = await page.evaluate(() => window.__relayBot?.telemetry ?? []).catch(() => []);
   await writeFile(join(reportsDir, 'host-telemetry.json'), JSON.stringify(telemetry), 'utf8');
@@ -1013,12 +1018,13 @@ async function runViewerRole(roomCode) {
   roomToRedact = roomCode;
   if (process.env.GITHUB_ACTIONS) maskRoom(roomCode);
   const { profile, sessions, closeLoggers, page } = await openRoleApp(BOT_ID, {});
-  const result = { id: BOT_ID, peerId: null, joined: false, firstVideoMs: null, maxGapMs: null, liveAtEnd: null, watchMs: WATCH_MS, plans: [], error: null };
+  const result = { id: BOT_ID, peerId: null, joined: false, askedLive: false, firstVideoMs: null, maxGapMs: null, liveAtEnd: null, watchMs: WATCH_MS, plans: [], error: null };
   try {
     await joinExistingRoom(page, `qa-${BOT_ID}`, roomCode);
     result.joined = true;
     const asked = Date.now();
     await watchActiveLive(page);
+    result.askedLive = true;
     await waitUntilVideoLive(page, BOT_ID);
     result.firstVideoMs = Date.now() - asked;
     const gaps = await longestFrameGaps({ [BOT_ID]: page }, WATCH_MS);

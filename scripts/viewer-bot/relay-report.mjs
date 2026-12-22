@@ -40,6 +40,8 @@ export function verdict(viewers, hostLog) {
   if (viewers.length < 2) return { status: 'INCONCLUSIVO', why: 'faltou o resultado de um espectador' };
   const absent = viewers.find((v) => !v.result.joined);
   if (absent) return { status: 'INCONCLUSIVO', why: `${absent.result.id} não entrou na sala` };
+  const noLive = viewers.find((v) => v.result.askedLive === false);
+  if (noLive) return { status: 'INCONCLUSIVO', why: `${noLive.result.id} não achou a live na sala (problema da esteira, não do relay)` };
   const noDirect = viewers.find((v) => v.result.firstVideoMs === null && relayParents(v.result).length === 0);
   if (noDirect) return { status: 'INCONCLUSIVO', why: `${noDirect.result.id} não recebeu nem o envio direto` };
   const planned = viewers.filter((v) => relayParents(v.result).length > 0);
