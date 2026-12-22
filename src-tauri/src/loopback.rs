@@ -103,7 +103,6 @@ pub struct AudioPump {
 }
 
 enum PumpKind {
-    Device(cpal::Stream),
     Process(JoinHandle<()>),
     TimedDevice {
         stream: cpal::Stream,
@@ -119,7 +118,6 @@ impl AudioPump {
     pub fn stop(self, session_stop: &AtomicBool) {
         session_stop.store(true, Ordering::SeqCst);
         match self.kind {
-            PumpKind::Device(stream) => drop(stream),
             PumpKind::Process(thread) => {
                 let _ = thread.join();
             }

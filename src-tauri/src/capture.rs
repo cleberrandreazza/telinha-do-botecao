@@ -351,10 +351,6 @@ fn skip_window(title: &str, app_name: &str) -> bool {
         || (title_l.starts_with("ole") && title_l.contains("wnd"))
 }
 
-fn even_dim(value: u32) -> u32 {
-    value - (value % 2)
-}
-
 /// JPEG da captura, ou um retângulo escuro quando o GDI não lê a janela.
 fn thumbnail_from_image(image: Option<&RgbaImage>) -> String {
     if let Some(image) = image {
