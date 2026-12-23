@@ -66,6 +66,8 @@ export async function fetchDiscordProfile(): Promise<DiscordProfile | null> {
   if (!token) return null;
   try {
     const response = await postJson('/discord/me', { sessionToken: token });
+    // Desconectou ou trocou de conta durante a busca: um 401 atrasado apagaria a conta nova.
+    if (readDiscordSessionToken() !== token) return peekDiscordProfile();
     if (response.status === 401) {
       storeToken(null);
       return null;
