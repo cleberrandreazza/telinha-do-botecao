@@ -53,6 +53,15 @@ test('pai novo tem tres segundos para o primeiro quadro', () => {
   assert.equal(relayIsSilent(watch, 3000), true);
 });
 
+test('pai novo tem oito segundos enquanto o caminho antigo ainda entrega', () => {
+  const novo = stepRelayWatch(openRelayWatch(0), { at: 1000, frames: 0, bytes: 500 });
+  assert.equal(relayIsSilent(novo, 7999, true), false);
+  assert.equal(relayIsSilent(novo, 8000, true), true);
+  // Quem ja entregava e parou nao ganha prazo maior.
+  const parado = stepRelayWatch(openRelayWatch(0), { at: 100, frames: 30, bytes: 1000 });
+  assert.equal(relayIsSilent(parado, 2100, true), true);
+});
+
 test('pronto pelo pai antigo nao vale para o pai que o plano acabou de dar', () => {
   const links = [{ sharerId: 'live', parentId: 'antigo' }];
   assert.equal(relayReadyThrough(links, 'live', 'antigo'), true);

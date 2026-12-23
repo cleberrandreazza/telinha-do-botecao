@@ -6,8 +6,13 @@
 
 /** Quadros válidos que o relay entrega antes de substituir o que está na tela. */
 export const RELAY_VALID_FRAMES = 15;
-/** Prazo para o primeiro quadro de um pai novo: entre casas o ICE demora. */
+/** Prazo para o primeiro quadro de um pai novo com a tela sem imagem. */
 export const RELAY_START_MS = 3_000;
+/**
+ * O mesmo prazo com o caminho antigo ainda entregando. Entre casas o pai novo leva de 3 a
+ * 9 s para começar; desistir dele antes só troca a árvore de lugar à toa.
+ */
+export const RELAY_START_COVERED_MS = 8_000;
 /** Vídeo que já vinha e parou por este tempo: o pai é largado. */
 export const RELAY_SILENT_MS = 2_000;
 /** O pai responde mas não tem vídeo: quem parou está acima dele. Dá tempo de o ramo se refazer. */
@@ -49,8 +54,13 @@ export function hasValidFrames(watch: RelayWatch | undefined): boolean {
   return !!watch && watch.frames - watch.base >= RELAY_VALID_FRAMES;
 }
 
-export function relayIsSilent(watch: RelayWatch, now: number): boolean {
-  if (watch.frames === watch.base) return now - watch.framesAt >= RELAY_START_MS;
+export function relayStartLimit(covered: boolean): number {
+  return covered ? RELAY_START_COVERED_MS : RELAY_START_MS;
+}
+
+/** `covered`: outro caminho ainda põe imagem na tela enquanto este pai não começa. */
+export function relayIsSilent(watch: RelayWatch, now: number, covered = false): boolean {
+  if (watch.frames === watch.base) return now - watch.framesAt >= relayStartLimit(covered);
   const starved = now - watch.bytesAt < RELAY_ALIVE_WINDOW_MS;
   return now - watch.framesAt >= (starved ? RELAY_STARVED_MS : RELAY_SILENT_MS);
 }

@@ -17,7 +17,7 @@ import {
   hasValidFrames,
   openRelayWatch,
   RELAY_RESCUE_MS,
-  RELAY_START_MS,
+  relayStartLimit,
   RelayCooldowns,
   relayIsSilent,
   relayNodeParent,
@@ -1962,7 +1962,7 @@ export class WebRTCManager {
       // O nó tem o watchdog dele (Rust), que vale até com a janela escondida.
       for (const parentId of this.relayParentsOnScreen(sharerId)) {
         const watched = this.relayWatches.get(linkKey('receiver', parentId));
-        if (parentId === NATIVE_RELAY_LOCAL_VIEWER || !watched || !relayIsSilent(watched.watch, now)) continue;
+        if (parentId === NATIVE_RELAY_LOCAL_VIEWER || !watched || !relayIsSilent(watched.watch, now, this.screenCovered(sharerId, parentId))) continue;
         this.failRelayPath(sharerId, parentId, 'mudo');
       }
       this.rescueIfDark(sharerId, now);
@@ -2056,6 +2056,9 @@ export class WebRTCManager {
    */
   private failRelayNodeParent(sharerId: string, parentId: string, reason: 'mudo' | 'saiu', silentMs = 0) {
     if (relayNodeParent(this.nativeRelayConfig.get(sharerId)) !== parentId) return;
+    // Pai que ainda não começou, com imagem na tela por outro caminho: o nó avisa de novo.
+    if (reason === 'mudo' && this.relayNodeActiveParent.get(sharerId) !== parentId
+      && silentMs < relayStartLimit(this.screenCovered(sharerId, parentId))) return;
     const now = Date.now();
     this.relayReadySharers.delete(sharerId);
     if (parentId === sharerId) {
@@ -2194,6 +2197,15 @@ export class WebRTCManager {
     const active = this.relayActiveParent.get(sharerId);
     const keys = [linkKey('receiver', sharerId), ...(active ? [linkKey('receiver', active)] : [])];
     return keys.some((key) => this.connections.get(key)?.connectionState === 'connected');
+  }
+
+  /** Há imagem na tela por um caminho que não é este pai: ele pode demorar para começar. */
+  private screenCovered(sharerId: string, parentId: string): boolean {
+    if (parentId !== sharerId && this.connections.get(linkKey('receiver', sharerId))?.connectionState === 'connected') return true;
+    // O nó segue entregando pelo pai anterior até o novo assumir.
+    if (this.nativeRelaySharers.has(sharerId)) return this.relayFramesFlow(linkKey('receiver', NATIVE_RELAY_LOCAL_VIEWER));
+    const active = this.relayActiveParent.get(sharerId);
+    return !!active && active !== parentId && this.relayFramesFlow(linkKey('receiver', active));
   }
 
   /** Elo com um pai de relay caiu: volta ao direto em vez de deixar o vídeo congelado. */
@@ -4371,7 +4383,7 @@ export class WebRTCManager {
   }
 
   /**
-   * Atrás de um relay, o vídeo tem de começar em `RELAY_START_MS`.
+   * Atrás de um relay, o vídeo tem de começar no prazo de `relayStartLimit`.
    * Entre redes diferentes (NAT, sem TURN) o elo relay → filho pode nunca
    * fechar o ICE; sem este prazo o espectador esperava o pai para sempre.
    */
@@ -4379,14 +4391,19 @@ export class WebRTCManager {
     const token = `${sharerId}|${parentId}`;
     if (this.relayPathDeadlines.get(sharerId)?.token === token) return;
     this.clearRelayPathDeadline(sharerId);
-    const timer = window.setTimeout(() => {
+    const since = Date.now();
+    const check = () => {
       if (this.relayPathDeadlines.get(sharerId)?.token !== token) return;
+      const flowing = this.relayFramesFlow(linkKey('receiver', parentId));
+      if (!flowing && Date.now() - since < relayStartLimit(this.screenCovered(sharerId, parentId))) {
+        this.relayPathDeadlines.set(sharerId, { token, timer: window.setTimeout(check, RELAY_WATCH_MS) });
+        return;
+      }
       this.relayPathDeadlines.delete(sharerId);
       // Começou: daqui em diante quem vigia é `watchRelayPaths`.
-      if (this.relayFramesFlow(linkKey('receiver', parentId))) return;
-      this.failRelayPath(sharerId, parentId);
-    }, RELAY_START_MS);
-    this.relayPathDeadlines.set(sharerId, { token, timer });
+      if (!flowing) this.failRelayPath(sharerId, parentId);
+    };
+    this.relayPathDeadlines.set(sharerId, { token, timer: window.setTimeout(check, relayStartLimit(false)) });
   }
 
   private clearRelayPathDeadline(sharerId: string) {
@@ -4414,7 +4431,7 @@ export class WebRTCManager {
    */
   private failRelayPath(sharerId: string, parentId: string, reason: 'prazo' | 'caiu' | 'saiu' | 'mudo' = 'prazo') {
     const why = reason === 'prazo'
-      ? `não entregou vídeo em ${RELAY_START_MS / 1000}s`
+      ? 'não entregou vídeo no prazo'
       : { caiu: 'perdeu o elo', mudo: 'parou de entregar vídeo', saiu: 'saiu da sala' }[reason];
     console.log(`[WebRTC] relay de ${sharerId} via ${parentId} ${why}: voltando ao envio direto`);
     // Quem saiu da sala não é um par ruim: não ocupa a lista de falhas. Nem o elo que
