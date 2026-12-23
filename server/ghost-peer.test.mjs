@@ -101,3 +101,34 @@ test('aba duplicada no navegador copia o clientId e as duas continuam na sala', 
   assert.ok(peers.some((peer) => peer.id === oldId));
   for (const client of [host, old, tab]) client.ws.terminate();
 });
+
+test('mensagem torta não derruba o servidor', async () => {
+  const client = await connect();
+  for (const raw of ['null', '5', '[]', '{"type":"join-room","code":123}', '{"type":"join-room","code":{}}']) client.ws.send(raw);
+  client.send({ type: 'create-room', nickname: 'alex', clientId: 'cliente-torto' });
+  assert.ok((await client.next('room-created')).code);
+  client.ws.terminate();
+});
+
+test('o clientId de uma pessoa não chega às outras, e ela ainda reconhece o que escreveu', async () => {
+  const identity = { clientId: 'cliente-segredo-1', ...desktop };
+  const { host, code, old } = await roomWith(identity);
+  assert.notEqual((await host.next('room-notice')).clientId, identity.clientId);
+  old.send({ type: 'chat-message', text: 'oi', clientId: identity.clientId });
+  const seen = await host.next('chat-message');
+  assert.ok(seen.clientId);
+  assert.notEqual(seen.clientId, identity.clientId);
+  assert.equal((await old.next('chat-message')).clientId, identity.clientId);
+
+  const late = await connect();
+  late.send({ type: 'join-room', code, nickname: 'juli', clientId: 'cliente-juli' });
+  const { messages } = await late.next('chat-history');
+  assert.equal(messages.find((entry) => entry.text === 'oi').clientId, seen.clientId);
+  assert.ok(!JSON.stringify(messages).includes(identity.clientId));
+
+  const back = await connect();
+  back.send({ type: 'join-room', code, nickname: 'zk', ...identity });
+  const mine = (await back.next('chat-history')).messages;
+  assert.equal(mine.find((entry) => entry.text === 'oi').clientId, identity.clientId);
+  for (const client of [host, old, late, back]) client.ws.terminate();
+});

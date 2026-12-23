@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { readAvatarUrl } from './relay-protocol.mjs';
 
 const NAME_LIMIT = 30;
@@ -60,6 +61,18 @@ export function readClientId(value) {
   return /^[A-Za-z0-9_-]{8,64}$/.test(id) ? id : '';
 }
 
+const ALIAS_KEY = randomBytes(32);
+
+/**
+ * O clientId devolve o lugar de quem volta (dono da sala, conexão antiga). Quem lê o de outra
+ * pessoa toma o lugar dela, então os outros recebem um apelido fixo que só serve para comparar.
+ */
+export function clientIdFor(entry, viewer) {
+  if (!entry.clientId) return undefined;
+  if (entry.from === viewer?.id || entry.clientId === viewer?.clientId) return entry.clientId;
+  return createHmac('sha256', ALIAS_KEY).update(entry.clientId).digest('base64url').slice(0, 32);
+}
+
 /** O F5 muda o peerId. O clientId é o que continua igual. */
 export function presenceKey({ clientId, peerId }) {
   return clientId || peerId;
@@ -86,7 +99,7 @@ export function appendRoomNotice(history, entry, limit = 50) {
   return record;
 }
 
-export function roomNoticePayload(entry) {
+export function roomNoticePayload(entry, viewer) {
   const payload = {
     type: 'room-notice',
     id: entry.id,
@@ -96,7 +109,8 @@ export function roomNoticePayload(entry) {
     ts: entry.ts,
     notice: entry.notice,
   };
-  if (entry.clientId) payload.clientId = entry.clientId;
+  const clientId = clientIdFor(entry, viewer);
+  if (clientId) payload.clientId = clientId;
   return payload;
 }
 

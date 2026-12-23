@@ -70,6 +70,7 @@ import {
   createPresenceTracker,
   presenceKey,
   readClientId,
+  clientIdFor,
   roomNoticePayload,
 } from './room-presence.mjs';
 import { addBan, banRemainingMs, formatBanWait, partyBans, sanitizeKickMinutes } from './moderation.mjs';
@@ -347,7 +348,9 @@ function sendChannelHistory(room, peer, channelId = undefined) {
   if (!peer?.ws || peer.encoder) return;
   const scope = channelId === undefined ? (peer.voiceChannelId || null) : channelId;
   const history = Array.isArray(room.history) ? room.history : [];
-  send(peer.ws, { type: 'chat-history', channelId: scope, messages: channelHistory(history, scope) });
+  send(peer.ws, { type: 'chat-history', channelId: scope, messages: channelHistory(history, scope).map((entry) => (
+    entry.clientId ? { ...entry, clientId: clientIdFor(entry, peer) } : entry
+  )) });
 }
 
 function syncVoiceMove(room, peer) {
@@ -511,6 +514,12 @@ function cancelRoomCleanup(room) {
   room.emptySince = null;
 }
 
+function broadcastNotice(room, entry, exceptId = null) {
+  for (const other of room.peers.values()) {
+    if (other.id !== exceptId) send(other.ws, roomNoticePayload(entry, other));
+  }
+}
+
 function commitNotice(room, peer, notice) {
   return appendRoomNotice(room.history, {
     id: `m${nextChatId++}`,
@@ -618,7 +627,7 @@ function removeFromRoom(peer, { kicked = false } = {}) {
       ts: Date.now(),
       clientId,
     });
-    broadcast(current, roomNoticePayload(entry));
+    broadcastNotice(current, entry);
   });
 
   // notifica os outros
@@ -831,6 +840,8 @@ wss.on('connection', (ws) => {
     } catch {
       return;
     }
+    // `null` é JSON válido, e um erro aqui dentro derruba o servidor com todas as salas.
+    if (!msg || typeof msg !== 'object') return;
 
     peer.lastSeen = Date.now();
 
@@ -942,7 +953,7 @@ wss.on('connection', (ws) => {
         });
         send(ws, { type: 'voice-channels', channels: [] });
         sendChannelHistory(room, peer, ROOM_CHAT_CHANNEL);
-        if (arrival) send(ws, roomNoticePayload(arrival));
+        if (arrival) send(ws, roomNoticePayload(arrival, peer));
         console.log(`[sala] criada: ${code} por ${peer.nickname}`);
         break;
       }
@@ -950,7 +961,7 @@ wss.on('connection', (ws) => {
       // ── Entrar na sala ──
       case 'join-room': {
         if (rejectIfUpdateRequired(ws, msg)) return;
-        const code = (msg.code || '').toUpperCase().trim();
+        const code = (typeof msg.code === 'string' ? msg.code : '').toUpperCase().trim();
         // Antes de procurar a sala: ela pode sumir durante a espera.
         const discordProfile = await discordIdentity(msg);
         if (ws.readyState !== ws.OPEN) return;
@@ -1066,7 +1077,7 @@ wss.on('connection', (ws) => {
             type: 'peer-joined',
             peer: announcedPeer(peer),
           }, peerId);
-          if (arrival) broadcast(room, roomNoticePayload(arrival), peerId);
+          if (arrival) broadcastNotice(room, arrival, peerId);
           console.log(`[sala] ${peer.nickname} entrou em ${code}`);
         } else {
           console.log(`[sala] encode de ${peer.nickname} ligado a ${peer.encoderHostId || 'ninguém'} em ${code}`);
@@ -1254,14 +1265,13 @@ wss.on('connection', (ws) => {
           text: entry.text,
           ts: entry.ts,
         };
-        if (entry.clientId) payload.clientId = entry.clientId;
         if (entry.avatarUrl) payload.avatarUrl = entry.avatarUrl;
         if (entry.imageDataUrl) payload.imageDataUrl = entry.imageDataUrl;
         if (entry.attachment) payload.attachment = entry.attachment;
         payload.channelId = channelId;
         for (const id of chatRecipientIds(room, channelId)) {
           const other = room.peers.get(id);
-          if (other?.ws) send(other.ws, payload);
+          if (other?.ws) send(other.ws, { ...payload, clientId: clientIdFor(entry, other) });
         }
         break;
       }
