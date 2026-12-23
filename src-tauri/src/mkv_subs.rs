@@ -101,6 +101,8 @@ struct Window {
 
 impl Window {
     fn get(&mut self, at: u64, len: usize, chunk: usize) -> Result<&[u8], String> {
+        // Índice estragado pode apontar para qualquer posição de 64 bits.
+        at.checked_add(len.max(chunk) as u64).ok_or("posição inválida no MKV")?;
         let inside = at >= self.start && at + len as u64 <= self.start + self.data.len() as u64;
         if !inside {
             // Repetir com menos bytes não adianta: só faria mais pedidos ao gateway.
@@ -425,7 +427,7 @@ impl MkvSubs {
                         body
                     }
                 };
-                let (id, start, size) = self.bytes.header(body + relative, SMALL_READ)?;
+                let (id, start, size) = self.bytes.header(body.saturating_add(relative), SMALL_READ)?;
                 let size = size.unwrap_or(u64::MAX);
                 if matches!(id, 0xA0 | 0xA3) && size <= MAX_TEXT as u64 {
                     let data = self.bytes.get(start, size as usize, SMALL_READ)?.to_vec();
@@ -553,6 +555,23 @@ mod tests {
     }
     fn num(id: &[u8], value: u64) -> Vec<u8> {
         el(id, &value.to_be_bytes())
+    }
+
+    #[test]
+    fn indice_apontando_para_o_fim_dos_64_bits_nao_derruba_a_leitura() {
+        for bad in [u64::MAX, u64::MAX - 5, u64::MAX - 100, 1 << 56] {
+            for (seek, cluster, relative) in [(bad, 0, 0), (0, bad, 0), (0, 0, bad)] {
+                let head = el(&[0x11, 0x4D, 0x9B, 0x74], &el(&[0x4D, 0xBB], &[num(&[0x53, 0xAB], u64::from(ID_CUES)), num(&[0x53, 0xAC], seek)].concat()));
+                let track = el(&[0xAE], &[num(&[0xD7], 2), num(&[0x83], 0x11), el(&[0x86], b"S_TEXT/UTF8")].concat());
+                let position = [num(&[0xF7], 2), num(&[0xF1], cluster), num(&[0xF0], relative)].concat();
+                let cues = el(&[0x1C, 0x53, 0xBB, 0x6B], &el(&[0xBB], &[num(&[0xB3], 0), el(&[0xB7], &position)].concat()));
+                let body = [head, el(&[0x16, 0x54, 0xAE, 0x6B], &track), cues].concat();
+                let data = [el(&[0x1A, 0x45, 0xDF, 0xA3], &[]), el(&[0x18, 0x53, 0x80, 0x67], &body)].concat();
+                if let Ok(mut file) = MkvSubs::open(Box::new(Memory(data, Default::default()))) {
+                    let _ = file.read(2, 0.0, 60.0, 0.0);
+                }
+            }
+        }
     }
     fn block(track: u8, time: i16, duration: u64, text: &[u8]) -> Vec<u8> {
         let data = [&[0x80 | track][..], &time.to_be_bytes(), &[0], text].concat();
