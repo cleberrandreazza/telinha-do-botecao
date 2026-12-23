@@ -1,4 +1,4 @@
-import type { PartyPlugin, PluginItem } from './plugins.ts';
+import type { PartyPlugin, PluginItem, PluginSource } from './plugins.ts';
 import { episodeHeading, type SeriesEpisode, type TitleShape } from './titleShape.ts';
 
 /** Ficha que esta pessoa abriu. Não circula pela sala: episódios e fontes ficam no addon local. */
@@ -55,6 +55,11 @@ export function partySourceKey(source: SourceIdentity): string {
   } catch {
     return '';
   }
+}
+
+/** A fonte com o idioma original da ficha, para todos começarem no áudio original. */
+export function withOriginalLang(source: PluginSource, shape: TitleShape | null | undefined): PluginSource {
+  return shape?.language ? { ...source, originalLang: shape.language } : source;
 }
 
 /** Guarda a ficha de quem pôs a fonte na fila, para ela voltar quando o item tocar. */

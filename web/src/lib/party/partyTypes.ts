@@ -10,6 +10,8 @@ export interface PartySubtitle {
   matched?: true;
   /** Só local: faixa do próprio arquivo (detalhe, ex. "Faixa 3 · SRT"). Não vai à sala. */
   embedded?: string;
+  /** Só local: traduzida neste PC (detalhe, ex. "Do inglês do arquivo"). Não vai à sala. */
+  translated?: string;
 }
 
 /** Fonte do vídeo da watch party. Sempre algo que alguém da sala trouxe: não há catálogo. */
@@ -43,6 +45,8 @@ export type PartySource =
       /** Link http(s) direto. Vazio quando o addon só manda infoHash. */
       url: string;
       subtitles: PartySubtitle[];
+      /** Idioma original do título (`en`), quando a ficha informa. O player começa nesse áudio. */
+      originalLang?: string;
     };
 
 /** Item futuro da fila. Arquivos locais P2P ainda não entram na fila nesta fase. */

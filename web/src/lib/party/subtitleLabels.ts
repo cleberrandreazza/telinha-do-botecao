@@ -155,6 +155,18 @@ export function presentSubtitles<T extends SubtitleTrack>(items: T[]): Array<T &
   });
 }
 
+/**
+ * Das legendas baixadas (OpenSubtitles e outros addons), só pt-BR e inglês entram no menu.
+ * As do próprio arquivo passam todas.
+ */
+export function listedSubtitles<T extends SubtitleTrack & { embedded?: string }>(items: readonly T[]): T[] {
+  return items.flatMap((item) => {
+    if (item.embedded !== undefined || subtitleLanguageKey(item.lang) === 'en') return [item];
+    // Marcada só `pt`, mas com "Brasil" no nome: fica junto das pt-BR.
+    return isBrazilianPortuguese(item.lang, item.label) ? [{ ...item, lang: 'pob' }] : [];
+  });
+}
+
 export interface SubtitleGroup<T> {
   key: string;
   name: string;
@@ -179,10 +191,12 @@ export function groupPresentedSubtitles<T extends SubtitleTrack>(items: Array<T 
 /**
  * O que o cartão da opção mostra: de onde a legenda vem, em vez de repetir o idioma.
  * Faixa do arquivo → "No arquivo do vídeo" + detalhe; baixada → "Baixada · <addon>";
- * YouTube e Vimeo → o nome que o site dá à legenda.
+ * YouTube e Vimeo → o nome que o site dá à legenda;
+ * traduzida neste PC → "Tradução automática" + de onde veio o inglês.
  */
-export function subtitleOptionText(track: { origin?: string; embedded?: string; siteLabel?: string }): { title: string; detail: string } {
+export function subtitleOptionText(track: { origin?: string; embedded?: string; siteLabel?: string; translated?: string }): { title: string; detail: string } {
   if (track.siteLabel) return { title: track.siteLabel, detail: '' };
+  if (track.translated !== undefined) return { title: 'Tradução automática', detail: track.translated };
   if (track.embedded !== undefined) return { title: 'No arquivo do vídeo', detail: track.embedded };
   const origin = track.origin?.trim();
   return { title: origin ? `Baixada · ${origin}` : 'Baixada', detail: '' };

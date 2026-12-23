@@ -164,6 +164,19 @@ fn validated_media_source(source: &str) -> Result<String, String> {
     Ok(media_value)
 }
 
+/// URL de mídia do gateway local (`http://127.0.0.1:porta/m/token`).
+pub fn is_gateway_media(source: &str) -> bool {
+    #[cfg(windows)]
+    {
+        source.starts_with("http://127.0.0.1:") && validated_media_source(source).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = source;
+        false
+    }
+}
+
 #[cfg(windows)]
 unsafe fn load_api(library: &libloading::Library) -> Result<MpvApi, String> {
     Ok(MpvApi {
@@ -471,6 +484,10 @@ pub struct NativeMpvTrack {
     pub codec: Option<String>,
     pub channels: Option<i64>,
     pub selected: bool,
+    /// O arquivo marca a faixa como do idioma original.
+    pub original: bool,
+    /// Só placas e trechos em outra língua, não o filme todo.
+    pub forced: bool,
     pub external: bool,
     pub external_filename: Option<String>,
 }
@@ -507,6 +524,8 @@ pub async fn native_mpv_tracks(state: State<'_, NativeMpvState>) -> Result<Vec<N
                 codec: text(field("codec")?),
                 channels: field("demux-channel-count")?.and_then(|v| v.parse().ok()),
                 selected: field("selected")?.as_deref() == Some("yes"),
+                original: field("original")?.as_deref() == Some("yes"),
+                forced: field("forced")?.as_deref() == Some("yes"),
                 external: field("external")?.as_deref() == Some("yes"),
                 external_filename: text(field("external-filename")?),
             });
@@ -567,6 +586,44 @@ pub async fn native_mpv_add_subtitle(state: State<'_, NativeMpvState>, url: Stri
         let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
         if code < 0 { return Err(mpv_error("sub-add", code)); }
         Ok(())
+        })
+        .await
+    }
+}
+
+/// Põe (ou atualiza) a legenda traduzida pelo app, em SRT, e a seleciona. Devolve o caminho
+/// do arquivo, que é como a faixa aparece na lista do mpv.
+#[tauri::command]
+pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: State<'_, NativeMpvState>, text: String, title: String, lang: String) -> Result<String, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, text, title, lang);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        if title.len() > 256 || lang.len() > 32 {
+            return Err("Legenda inválida".into());
+        }
+        with_instance(&state, move |instance| {
+            let path = crate::subtitle_translator::write_generated(&app, &text)?.to_string_lossy().into_owned();
+            let count = read_property(instance, "track-list/count")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+            let mut loaded = None;
+            for index in 0..count {
+                if read_property(instance, &format!("track-list/{index}/external-filename"))?.as_deref() == Some(path.as_str()) {
+                    loaded = read_property(instance, &format!("track-list/{index}/id"))?;
+                }
+            }
+            // `sub-reload` relê o arquivo inteiro e deixa a faixa selecionada.
+            let command: Vec<String> = match loaded {
+                Some(id) => vec!["sub-reload".into(), id],
+                None => vec!["sub-add".into(), path.clone(), "select".into(), title.replace('\0', ""), lang.replace('\0', "")],
+            };
+            let parts = command.into_iter().map(|part| CString::new(part).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+            let argv: Vec<_> = parts.iter().map(|part| part.as_ptr()).chain([std::ptr::null()]).collect();
+            let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
+            if code < 0 { return Err(mpv_error("legenda traduzida", code)); }
+            Ok(path)
         })
         .await
     }
@@ -659,6 +716,52 @@ pub async fn native_mpv_set_sub_margin(state: State<'_, NativeMpvState>, margin:
         let value = CString::new(value).unwrap();
         let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
         if code < 0 { return Err(mpv_error("set sub-margin-x", code)); }
+        Ok(())
+        })
+        .await
+    }
+}
+
+/// Propriedades do mpv para cor, fundo e tamanho da legenda. Cores em `#AARRGGBB`; sem fundo,
+/// fica o contorno de sempre.
+fn sub_style_properties(color: &str, background: Option<&str>, scale: f64) -> Result<Vec<(&'static str, String)>, String> {
+    let valid = |value: &str| value.len() == 9 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid(color) || background.is_some_and(|value| !valid(value)) {
+        return Err("Cor da legenda inválida".into());
+    }
+    if !scale.is_finite() || !(0.5..=2.0).contains(&scale) {
+        return Err("O tamanho da legenda precisa estar entre 0,5 e 2".into());
+    }
+    let plain = background.is_none() && color.eq_ignore_ascii_case("#ffffffff");
+    Ok(vec![
+        ("sub-color", color.to_string()),
+        ("sub-border-style", if background.is_some() { "background-box" } else { "outline-and-shadow" }.into()),
+        ("sub-back-color", background.unwrap_or("#00000000").to_string()),
+        // Com `background-box`, é a folga entre o texto e a borda do fundo.
+        ("sub-shadow-offset", if background.is_some() { "4" } else { "0" }.into()),
+        ("sub-scale", scale.to_string()),
+        // Legenda ASS traz as próprias cores: só troca se a pessoa escolheu outras.
+        ("sub-ass-override", if plain { "scale" } else { "force" }.into()),
+    ])
+}
+
+#[tauri::command]
+pub async fn native_mpv_set_sub_style(state: State<'_, NativeMpvState>, color: String, background: Option<String>, scale: f64) -> Result<(), String> {
+    let properties = sub_style_properties(&color, background.as_deref(), scale)?;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, properties);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        for (name, value) in properties {
+            let property = CString::new(name).unwrap();
+            let value = CString::new(value).map_err(|e| e.to_string())?;
+            let code = unsafe { (instance.api.set_property_string)(instance.handle, property.as_ptr(), value.as_ptr()) };
+            if code < 0 { return Err(mpv_error(name, code)); }
+        }
         Ok(())
         })
         .await
@@ -1413,7 +1516,23 @@ mod sub_speed_tests {
 
 #[cfg(test)]
 mod sub_margin_tests {
-    use super::sub_margin_value;
+    use super::{sub_margin_value, sub_style_properties};
+
+    #[test]
+    fn aparencia_da_legenda_valida_e_so_forca_ass_quando_muda_a_cor() {
+        let get = |list: &[(&str, String)], name: &str| list.iter().find(|item| item.0 == name).unwrap().1.clone();
+        let plain = sub_style_properties("#ffffffff", None, 1.3).unwrap();
+        assert_eq!(get(&plain, "sub-border-style"), "outline-and-shadow");
+        assert_eq!(get(&plain, "sub-ass-override"), "scale");
+        assert_eq!(get(&plain, "sub-scale"), "1.3");
+        let boxed = sub_style_properties("#ffffe14d", Some("#a6000000"), 1.0).unwrap();
+        assert_eq!(get(&boxed, "sub-border-style"), "background-box");
+        assert_eq!(get(&boxed, "sub-ass-override"), "force");
+        assert!(sub_style_properties("red", None, 1.0).is_err());
+        assert!(sub_style_properties("#ffffffff", Some("#ééé0"), 1.0).is_err());
+        assert!(sub_style_properties("#ffffffff", None, 5.0).is_err());
+    }
+
 
     #[test]
     fn margem_da_legenda_fica_na_faixa_do_mpv() {

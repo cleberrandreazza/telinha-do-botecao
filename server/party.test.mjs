@@ -945,3 +945,23 @@ test('legendas por hash também valem para fonte por link', () => {
   assert.equal(next.source.subtitles.length, 1);
   assert.equal(addPartySourceSubtitles(party, { url: 'https://cdn.test/b.m3u8', subtitles: [{ lang: 'pob', url: 'https://subs.test/pob' }] }, 'p1'), null);
 });
+
+test('fim falso no meio do filme não encerra a sessão', () => {
+  const source = { kind: 'stream', title: 'filme', infoHash: 'a'.repeat(40), fileIdx: 0, url: '', subtitles: [] };
+  let party = createParty({ partyId: 'pt1', source, byId: 'p1', byName: 'Ana', now: 0 });
+  party = withParticipant(party, 'p2', true);
+  party = { ...party, playing: true, position: 0, serverTs: 1000 };
+  const actor = { byId: 'p2', byName: 'Bia' };
+  const finish = { expectedSeq: party.seq, position: 6442 };
+  // 10 min de filme: o player de uma pessoa perdeu a leitura e mandou a duração como posição.
+  assert.equal(finishPartyPlayback(party, finish, { ...actor, now: 601_000 }), null);
+  // Quando o relógio da sala chega lá, o fim vale.
+  assert.equal(finishPartyPlayback(party, finish, { ...actor, now: 6_430_000 }).ended, true);
+});
+
+test('idioma original acompanha a fonte e só aceita código de idioma', () => {
+  const raw = { kind: 'stream', title: 'filme', infoHash: 'a'.repeat(40), fileIdx: 0, url: '' };
+  assert.equal(sanitizePartySource({ ...raw, originalLang: 'EN' }).originalLang, 'en');
+  assert.equal(sanitizePartySource({ ...raw, originalLang: '<b>' }).originalLang, undefined);
+  assert.equal('originalLang' in sanitizePartySource(raw), false);
+});

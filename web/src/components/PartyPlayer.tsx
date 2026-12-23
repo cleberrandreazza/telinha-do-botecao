@@ -3,10 +3,11 @@ import 'video.js/dist/video-js.css';
 import { SEEK_THRESHOLD_S, expectedPosition, formatClock, guardCorrectionSeek, planBufferedPlayback, spansFromBuffered } from '../lib/party/partyClock';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
-import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, type FileAudioTrack } from '../lib/party/audioTracks';
+import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, originalAudioIndex, type FileAudioTrack } from '../lib/party/audioTracks';
 import { partyLocalAudioFlags, partyLocalStatus, partyLocalSubtitle } from '../lib/party/partyLocal';
 import { localStatusCopy, type PartyLocalStatus } from '../lib/party/localStatus';
-import { isBrazilianPortuguese, preferredSubtitleIndex, presentSubtitles, subtitleFailureNotice, subtitleLanguageName } from '../lib/party/subtitleLabels';
+import { isBrazilianPortuguese, listedSubtitles, preferredSubtitleIndex, presentSubtitles, subtitleFailureNotice, subtitleLanguageName } from '../lib/party/subtitleLabels';
+import { loadSubtitleStyle, saveSubtitleStyle, videojsSubtitleStyle } from '../lib/party/subtitleStyle';
 import { SUBTITLE_OFFSET_FINE, applyCueTiming, nextSubtitleOffset, type ShiftableCue } from '../lib/party/subtitleOffset';
 import { loadSubtitleAutoSyncPref, parseSubtitleCues, saveSubtitleAutoSyncPref, voiceBandDb } from '../lib/party/subtitleAutoSync';
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
@@ -154,11 +155,12 @@ function PartyVideoJsPlayer({
   const [subtitleOffset, setSubtitleOffset] = useState(0);
   /** Escala de framerate (1 = normal), só a sincronia automática muda. */
   const [subtitleScale, setSubtitleScale] = useState(1);
+  const [subtitleStyle, setSubtitleStyle] = useState(loadSubtitleStyle);
   const subtitleTimingRef = useRef({ offset: 0, scale: 1 });
   subtitleTimingRef.current = { offset: subtitleOffset, scale: subtitleScale };
   const subtitleTrackRef = useRef<TextTrack | null>(null);
   const cueOriginalsRef = useRef(new WeakMap<ShiftableCue, { start: number; end: number }>());
-  const subtitleOptions = useMemo(() => presentSubtitles(media.subtitles), [media.subtitles]);
+  const subtitleOptions = useMemo(() => presentSubtitles(listedSubtitles(media.subtitles)), [media.subtitles]);
   const [renderedSubtitles, setRenderedSubtitles] = useState<PartyMedia['subtitles']>(media.subtitles);
   const [hlsSubtitleTracks, setHlsSubtitleTracks] = useState<Array<{ index: number; label: string }>>([]);
   const [hlsSubtitleIndex, setHlsSubtitleIndex] = useState(-1);
@@ -697,9 +699,12 @@ function PartyVideoJsPlayer({
     };
   }, [engineReady, src]);
 
+  /** O áudio deste vídeo já foi escolhido (o original, sozinho, ou outro pela pessoa). */
+  const audioChosenRef = useRef(false);
   useEffect(() => {
     setSubtitleIndex(-1);
     subtitleChosenRef.current = false;
+    audioChosenRef.current = false;
   }, [src]);
 
   /** A pessoa já escolheu a legenda neste vídeo (inclusive "Desativadas"): nada entra sozinho. */
@@ -850,6 +855,18 @@ function PartyVideoJsPlayer({
       for (const url of objectUrls) URL.revokeObjectURL(url);
     };
   }, [subtitleIndex, subtitleOptions]);
+
+  // O Video.js lê a aparência daqui a cada fala; o menu dele não é usado.
+  useEffect(() => {
+    if (!engineReady) return;
+    const player = playerRef.current as unknown as {
+      textTrackSettings?: { getValues: () => Record<string, string | number> };
+      textTrackDisplay?: { updateDisplay: () => void };
+    } | null;
+    if (!player?.textTrackSettings) return;
+    player.textTrackSettings.getValues = () => videojsSubtitleStyle(subtitleStyle);
+    player.textTrackDisplay?.updateDisplay();
+  }, [engineReady, src, subtitleStyle]);
 
   useEffect(() => {
     const player = playerRef.current;
@@ -1070,6 +1087,7 @@ function PartyVideoJsPlayer({
   const audioLabel = shownAudio.length ? audioTrackLines(shownAudio[Math.min(audioIndex, shownAudio.length - 1)]!).title : 'Áudio';
 
   const chooseAudio = (index: number) => {
+    audioChosenRef.current = true;
     if (index === audioIndex) return;
     const nativeTracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
     if (fileTracks.length) {
@@ -1108,6 +1126,16 @@ function PartyVideoJsPlayer({
     for (let trackIndex = 0; trackIndex < nativeTracks.length; trackIndex += 1) nativeTracks[trackIndex]!.enabled = trackIndex === index;
     setAudioTrackIndex(index);
   };
+
+  // O filme começa no áudio original, seja qual for a faixa padrão do arquivo. Uma vez por vídeo,
+  // com o vídeo já aberto: antes disso o navegador ainda não tem as faixas para trocar.
+  const originalLang = party.source.kind === 'stream' ? party.source.originalLang : undefined;
+  useEffect(() => {
+    if (audioChosenRef.current || shownAudio.length < 2 || (videoRef.current?.readyState ?? 0) < 1) return;
+    audioChosenRef.current = true;
+    const index = originalAudioIndex(shownAudio, originalLang);
+    if (index >= 0) chooseAudio(index);
+  });
 
   return (
     <div
@@ -1206,6 +1234,7 @@ function PartyVideoJsPlayer({
                 setHlsSubtitleIndex(index);
               }}
               onClose={() => setSubtitlesOpen(false)}
+              look={{ style: subtitleStyle, onChange: (next) => { saveSubtitleStyle(next); setSubtitleStyle(next); } }}
             />
           </PartyPlayerSheet>
         )}
@@ -1221,6 +1250,7 @@ function PartyVideoJsPlayer({
                   onOffsetChange={(next) => adjustSubtitleManually(() => next)}
                   scale={subtitleScale}
                   onReset={() => { adjustSubtitleManually(() => 0); setSubtitleScale(1); }}
+                  look={{ style: subtitleStyle, onChange: (next) => { saveSubtitleStyle(next); setSubtitleStyle(next); } }}
                   autoSync={{
                     on: autoSyncPref && !autoSyncPaused,
                     state: autoSync.state,

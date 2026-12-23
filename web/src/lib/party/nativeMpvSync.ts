@@ -49,22 +49,11 @@ const SAME_TARGET_S = 0.25;
 const SEEK_LATENCY_MAX_S = 60;
 /** Folga ao abrir o vídeo já no ponto da sala. */
 const OPEN_LEAD_S = 2;
-/** Distância do fim em que `eof-reached` é mesmo o fim do filme. */
-const END_MARGIN_S = 15;
 
 /** Onde o mpv deve abrir o vídeo. `null` = do começo. */
 export function nativeStartPosition(room: { playing: boolean; ended: boolean; expected: number; baseRate: number }): number | null {
   if (room.ended || !Number.isFinite(room.expected) || room.expected < 1) return null;
   return room.expected + (room.playing ? OPEN_LEAD_S * room.baseRate : 0);
-}
-
-/**
- * O mpv também diz `eof-reached` quando a fonte falha no meio (e o tempo pula para o fim).
- * Só vale como fim do filme se a última posição real, ou o último seek, estava perto dele.
- */
-export function nativeReachedEnd(duration: number | null, lastPlayed: number | null, lastSeekTarget: number | null): boolean {
-  if (duration === null || !(duration > 0)) return false;
-  return Math.max(lastPlayed ?? 0, lastSeekTarget ?? 0) >= duration - END_MARGIN_S;
 }
 
 /** A sala mudou de ponto depois do seek em andamento: ele não serve mais. */
@@ -145,4 +134,29 @@ export function noteNativeSeekLanded(
   const took = Math.min(SEEK_LATENCY_MAX_S, Math.max(0, (now - pending.startedAt) / 1000));
   // Média suave, como no player do navegador: um seek lento isolado não domina.
   return previousLatencyS > 0 ? previousLatencyS * 0.5 + took * 0.5 : took;
+}
+
+/** Entre uma tentativa e outra de retomar a leitura cortada. */
+export const NATIVE_CUT_RETRY_MS = 3_000;
+/** Retomadas por seek sem sucesso antes de reabrir o player. */
+export const NATIVE_CUT_MAX_RETRIES = 5;
+
+/**
+ * O mpv avisa "fim" (`eof-reached`) também quando a leitura do arquivo falha no meio: um pedaço
+ * do torrent que demora mais que o prazo do servidor local. Aí o tempo pula para o fim, então
+ * vale a última posição que tocou de verdade (`lastPlayed`), o último seek ou o ponto da sala
+ * (arquivo que declara duração maior do que tem).
+ */
+export function nativeEndOf(
+  status: { eof_reached: boolean; time_pos: number | null; duration: number | null },
+  expected: number,
+  lastPlayed: number | null = status.time_pos,
+  lastSeekTarget: number | null = null,
+): 'none' | 'ended' | 'cut' {
+  if (!status.eof_reached) return 'none';
+  const { duration } = status;
+  if (duration === null || !(duration > 0)) return 'ended';
+  const slack = Math.min(60, Math.max(20, duration * 0.01));
+  const reached = Math.max(lastPlayed ?? 0, lastSeekTarget ?? 0, Number.isFinite(expected) ? expected : 0);
+  return reached >= duration - slack ? 'ended' : 'cut';
 }

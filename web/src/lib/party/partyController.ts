@@ -282,6 +282,7 @@ export class PartyController {
       fileIdx,
       url,
       subtitles,
+      ...(source.originalLang ? { originalLang: source.originalLang } : {}),
     };
     void this.openParty(stream, options, stream.url || undefined);
   }
@@ -399,6 +400,7 @@ export class PartyController {
         fileIdx: Number.isInteger(source.fileIdx) && (source.fileIdx ?? 0) >= 0 ? source.fileIdx! : 0,
         url,
         subtitles,
+        ...(source.originalLang ? { originalLang: source.originalLang } : {}),
       },
       position,
       ...(queueArt(art) ? { art: queueArt(art) } : {}),
@@ -1126,6 +1128,7 @@ function pluginStream(source: PluginSource, title: string): StreamSource | Extra
     fileIdx: Number.isInteger(source.fileIdx) && (source.fileIdx ?? 0) >= 0 ? source.fileIdx! : 0,
     url,
     subtitles: vttSubtitles(source.subtitles),
+    ...(source.originalLang ? { originalLang: source.originalLang } : {}),
   };
 }
 

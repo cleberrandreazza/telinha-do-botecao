@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { nativeReachedEnd, nativeStartPosition, noteNativeSeekLanded, planNativeMpvSync, type NativeSyncInput } from './nativeMpvSync.ts';
+import { nativeEndOf, nativeStartPosition, noteNativeSeekLanded, planNativeMpvSync, type NativeSyncInput } from './nativeMpvSync.ts';
 
 const base: NativeSyncInput = {
   playing: true,
@@ -123,9 +123,25 @@ test('ponto da sala ja baixado: salta na hora e sem folga', () => {
   assert.equal(plan.seek, 100);
 });
 
-test('falha da fonte no meio nao e o fim do filme', () => {
-  assert.equal(nativeReachedEnd(7_200, 2_700, 2_702), false);
-  assert.equal(nativeReachedEnd(7_200, 7_199, 2_702), true);
-  assert.equal(nativeReachedEnd(7_200, 100, 7_195), true);
-  assert.equal(nativeReachedEnd(null, 100, null), false);
+test('leitura cortada no meio do filme nao e fim', () => {
+  // Caso real: torrent parado por 120 s aos 10 min de um filme de 107 min.
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 600, duration: 6_442 }, 601), 'cut');
+  assert.equal(nativeEndOf({ eof_reached: false, time_pos: 600, duration: 6_442 }, 601), 'none');
+});
+
+test('fim de verdade continua valendo', () => {
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 6_441.9, duration: 6_442 }, 6_442), 'ended');
+  // Vídeo que acaba alguns segundos antes da duração declarada.
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 6_400, duration: 6_442 }, 6_400), 'ended');
+  // Duração declarada muito maior que o conteúdo: vale quando a sala chega ao fim.
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 6_000, duration: 6_442 }, 6_442), 'ended');
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 30, duration: null }, 30), 'ended');
+});
+
+test('o mpv pula o tempo para o fim quando a fonte falha: nao e o fim do filme', () => {
+  const jumped = { eof_reached: true, time_pos: 7_200, duration: 7_200 };
+  assert.equal(nativeEndOf(jumped, 2_702, 2_700, null), 'cut');
+  assert.equal(nativeEndOf(jumped, 2_702, null, null), 'cut');
+  assert.equal(nativeEndOf(jumped, 2_702, 7_199, null), 'ended');
+  assert.equal(nativeEndOf(jumped, 2_702, 100, 7_195), 'ended');
 });

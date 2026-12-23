@@ -1,6 +1,6 @@
 import type { FileAudioTrack } from './audioTracks.ts';
 import type { PartySubtitle } from './partyTypes.ts';
-import { presentSubtitles } from './subtitleLabels.ts';
+import { isBrazilianPortuguese, presentSubtitles } from './subtitleLabels.ts';
 
 /** Faixa como o comando `native_mpv_tracks` devolve (track-list do mpv). */
 export interface NativeMpvTrack {
@@ -11,6 +11,10 @@ export interface NativeMpvTrack {
   codec: string | null;
   channels: number | null;
   selected: boolean;
+  /** O arquivo marca a faixa como do idioma original. */
+  original?: boolean;
+  /** Só placas e trechos em outra língua, não o filme todo. */
+  forced?: boolean;
   external: boolean;
   externalFilename: string | null;
 }
@@ -19,6 +23,15 @@ export interface NativeMpvTrack {
 export type NativeSubtitleOption = PartySubtitle & { sid: number | null };
 
 const EMBEDDED_PREFIX = 'mpv-sid:';
+
+/** Entrada do menu para a legenda pt-BR traduzida neste PC. */
+export const TRANSLATED_SUBTITLE_URL = 'telinha:pt-br';
+
+/** O arquivo já traz pt-BR do filme todo? Faixa "forçada" (só placas) não conta. */
+export function ownBrazilianSubtitle(tracks: readonly NativeMpvTrack[]): NativeMpvTrack | null {
+  return tracks.find((track) => track.kind === 'sub' && !track.external && !track.forced && !/forced|for[çc]ad/i.test(track.title ?? '')
+    && isBrazilianPortuguese(track.lang ?? '', track.title ?? undefined)) ?? null;
+}
 
 /** Formato da legenda do arquivo, com o nome que as pessoas conhecem. */
 const SUB_CODECS: Record<string, string> = {
@@ -44,6 +57,7 @@ export function nativeAudioMenu(tracks: NativeMpvTrack[]): { tracks: FileAudioTr
       isDefault: track.selected,
       enabledAt: null,
       defaultAt: null,
+      original: track.original === true,
     })),
     ids: audio.map((track) => track.id),
     selected: Math.max(0, audio.findIndex((track) => track.selected)),
@@ -51,10 +65,10 @@ export function nativeAudioMenu(tracks: NativeMpvTrack[]): { tracks: FileAudioTr
 }
 
 /**
- * Junta as legendas embutidas (primeiro, para não serem cortadas pelo limite por idioma)
- * com as dos addons. Uma externa já carregada no mpv vira a própria faixa do mpv.
- */
-/**
+ * Junta as legendas: a traduzida neste PC primeiro, depois as do arquivo (antes das baixadas,
+ * para não serem cortadas pelo limite por idioma) e as dos addons. Uma externa já carregada
+ * no mpv vira a própria faixa do mpv.
+ *
  * `aliases`: cópia local (127.0.0.1) → URL do addon. A legenda baixada uma vez pelo app entra
  * no mpv pela cópia local, e o menu continua reconhecendo pela URL do addon.
  */
@@ -69,7 +83,11 @@ export function nativeSubtitleMenu(
   const embedded = subs
     .filter((track) => !track.external)
     .map((track) => ({ lang: track.lang || 'und', label: track.title || track.lang || 'Legenda', url: `${EMBEDDED_PREFIX}${track.id}`, embedded: embeddedDetail(track) }));
-  const options = presentSubtitles([...embedded, ...external]).map((item) => ({
+  const options = presentSubtitles([
+    ...external.filter((item) => item.translated !== undefined),
+    ...embedded,
+    ...external.filter((item) => item.translated === undefined),
+  ]).map((item) => ({
     ...item,
     sid: item.url.startsWith(EMBEDDED_PREFIX) ? Number(item.url.slice(EMBEDDED_PREFIX.length)) : loaded.get(item.url)?.id ?? null,
   }));

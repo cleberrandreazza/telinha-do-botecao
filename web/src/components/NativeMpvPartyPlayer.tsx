@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { expectedPosition } from '../lib/party/partyClock';
-import { nativeReachedEnd, nativeStartPosition, noteNativeSeekLanded, planNativeMpvSync } from '../lib/party/nativeMpvSync';
+import { NATIVE_CUT_MAX_RETRIES, NATIVE_CUT_RETRY_MS, nativeEndOf, nativeStartPosition, noteNativeSeekLanded, planNativeMpvSync } from '../lib/party/nativeMpvSync';
 import { partyErrorText, partyLog } from '../lib/party/partyLog';
+import { PartyBuffering } from './PartyBuffering';
 import { usePlayerChrome } from '../hooks/usePlayerChrome';
 import { STREAM_VIEWER_GAIN_MAX, clampStreamGain } from '../lib/streamVolumeGraph';
-import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
+import { originalAudioIndex } from '../lib/party/audioTracks';
+import type { PartyMedia, PartyState, PartySubtitle } from '../lib/party/partyTypes';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { subtitleMarginFor } from '../lib/party/partySessionView';
 import { ENTRY_LIMIT_MS, ENTRY_MAX_SEEKS, entryAligned } from '../lib/party/partyEntry';
@@ -22,13 +24,16 @@ import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import PartyAudioMenu from './PartyAudioMenu';
 import PartySubtitleMenu from './PartySubtitleMenu';
-import { nativeAudioMenu, nativeSubtitleMenu, sameNativeStatus, sameNativeTracks, type NativeMpvTrack } from '../lib/party/nativeMpvTracks';
-import { preferredSubtitleIndex, subtitleFailureNotice } from '../lib/party/subtitleLabels';
+import { TRANSLATED_SUBTITLE_URL, nativeAudioMenu, nativeSubtitleMenu, ownBrazilianSubtitle, sameNativeStatus, sameNativeTracks, type NativeMpvTrack } from '../lib/party/nativeMpvTracks';
+import { listedSubtitles, subtitleFailureNotice } from '../lib/party/subtitleLabels';
+import { loadSubtitleStyle, mpvSubtitleStyle, saveSubtitleStyle } from '../lib/party/subtitleStyle';
 import { SUBTITLE_OFFSET_FINE, nextSubtitleOffset } from '../lib/party/subtitleOffset';
-import { loadSubtitleAutoSyncPref, parseSubtitleCues, saveSubtitleAutoSyncPref } from '../lib/party/subtitleAutoSync';
-import { partyLocalSubtitle } from '../lib/party/partyLocal';
+import { loadSubtitleAutoSyncPref, saveSubtitleAutoSyncPref } from '../lib/party/subtitleAutoSync';
 import { openTimeline } from '../lib/party/openTimeline';
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
+import { alignToFile, useTranslatedSubtitle } from '../hooks/useTranslatedSubtitle';
+import { partyLocalSubtitle } from '../lib/party/partyLocal';
+import { parseTimedText, type TimedText } from '../lib/party/subtitleTranslation';
 import { nextVideoFitIndex, videoFitAt } from '../lib/videoFit';
 
 const VOLUME_KEY = 'botecao-party-volume';
@@ -101,6 +106,8 @@ interface NativeMpvPartyPlayerProps {
   onFallback: () => void;
 }
 
+type SubtitleChoice = 'translated' | 'off' | number | PartySubtitle | null;
+
 export default function NativeMpvPartyPlayer({
   party, src, media, myPeerId, serverNow, onControl, onReadyChange, onQueueEnded,
   onLeave, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
@@ -123,15 +130,24 @@ export default function NativeMpvPartyPlayer({
   const [subtitleOffset, setSubtitleOffset] = useState(0);
   /** Escala de framerate (1 = normal), vira o `sub-speed` do mpv. Só a sincronia automática muda. */
   const [subtitleScale, setSubtitleScale] = useState(1);
-  /** Legenda de addon baixada uma vez pelo app: texto (para a sincronia) e cópia local → URL do addon. */
-  const subtitleTextRef = useRef(new Map<string, string>());
-  const subtitleAliasRef = useRef(new Map<string, string>());
+  const [subtitleStyle, setSubtitleStyle] = useState(loadSubtitleStyle);
   const [autoSyncPref, setAutoSyncPref] = useState(loadSubtitleAutoSyncPref);
   const [autoSyncPaused, setAutoSyncPaused] = useState(false);
-  /** A pessoa já escolheu a legenda neste vídeo (inclusive "Desativadas"): nada entra sozinho. */
-  const subtitleChosenRef = useRef(false);
-  /** Escolha automática em andamento (URL), para não baixar duas vezes. */
-  const autoPickRef = useRef<string | null>(null);
+  /**
+   * Legenda escolhida neste vídeo: `null` = ninguém escolheu (entra pt-BR sozinha), `translated`,
+   * uma faixa do arquivo (`sid`), uma baixada ou `off`.
+   */
+  const [subtitleChoice, setSubtitleChoice] = useState<SubtitleChoice>(null);
+  /** A que valia antes da última escolha: volta se a baixada não carregar. */
+  const previousChoiceRef = useRef<SubtitleChoice>(null);
+  /** Baixada em uso, já no player. `aligned`: horários acertados por uma legenda do arquivo. */
+  const [download, setDownload] = useState<{ url: string; cues: TimedText[]; aligned: boolean } | null>(null);
+  /** URL do addon → cópia local (127.0.0.1) e falas. Cada uma é baixada uma vez por vídeo. */
+  const downloadsRef = useRef(new Map<string, { url: string; cues: TimedText[] }>());
+  /** Uma baixada entra no player por vez: `sub-add` já seleciona, e a última escolha tem de valer. */
+  const downloadQueueRef = useRef<Promise<void>>(Promise.resolve());
+  /** O áudio deste vídeo já foi escolhido (o original, sozinho, ou outro pela pessoa). */
+  const audioChosenRef = useRef(false);
   /** Enquadramento, como no player do navegador: Ajustar → Preencher → Esticar. */
   const [fitIndex, setFitIndex] = useState(0);
   const fitMode = videoFitAt(fitIndex);
@@ -337,12 +353,41 @@ export default function NativeMpvPartyPlayer({
         setError(reason);
       }
     };
+    /** Última tentativa de retomar uma leitura cortada (0: leitura normal). */
+    let cutRetryAt = 0;
+    let cutRetries = 0;
     const poll = async () => {
       if (polling || cancelled) return;
       polling = true;
       try {
-        const next = await invoke<NativeMpvStatus>('native_mpv_get_status');
+        const read = await invoke<NativeMpvStatus>('native_mpv_get_status');
         if (cancelled) return;
+        const room = partyRef.current;
+        const expected = expectedPosition(room, serverNow(), read.duration ?? undefined);
+        const end = nativeEndOf(read, expected, lastPlayedRef.current, lastSeekRef.current?.target ?? null);
+        // Leitura cortada: para a tela e a sincronia é "carregando", nunca fim de filme.
+        const next = end === 'cut' ? { ...read, eof_reached: false, buffering: true } : read;
+        if (end === 'cut') {
+          if (Date.now() - cutRetryAt >= NATIVE_CUT_RETRY_MS) {
+            if (cutRetries >= NATIVE_CUT_MAX_RETRIES) {
+              reopenOrFail('A fonte do vídeo parou de responder.');
+              return;
+            }
+            cutRetries += 1;
+            // `time_pos` pulou para o fim: retoma de onde tocou de verdade.
+            const played = lastPlayedRef.current;
+            const target = room.playing ? Math.max(played ?? 0, expected) : played ?? expected;
+            if (!cutRetryAt) partyLog('mpv: leitura cortada no meio, retomando', { at: Math.round(played ?? 0), to: Math.round(target), duration: Math.round(read.duration ?? 0) }, 'warn');
+            cutRetryAt = Date.now();
+            markSeek(target);
+            await invoke('native_mpv_seek', { seconds: target }).catch((reason) => logMpvFailure('retomar leitura', reason));
+            if (cancelled) return;
+          }
+        } else if (cutRetryAt && !read.buffering && !read.eof_reached && Date.now() - cutRetryAt >= NATIVE_CUT_RETRY_MS) {
+          cutRetryAt = 0;
+          cutRetries = 0;
+          partyLog('mpv: leitura retomada', { at: Math.round(read.time_pos ?? 0) });
+        }
         if (failures > 0) partyLog('mpv: leitura voltou', { failures });
         failures = 0;
         const pendingSeek = pendingSeekRef.current;
@@ -370,12 +415,6 @@ export default function NativeMpvPartyPlayer({
           reopenOrFail('O vídeo não abriu. A fonte parou de responder.');
           return;
         }
-        if (next.eof_reached && !endedRef.current && !partyRef.current.ended
-          && !nativeReachedEnd(next.duration, lastPlayedRef.current, lastSeekRef.current?.target ?? null)) {
-          // Falha da fonte no meio do filme: não é o fim para a sala.
-          reopenOrFail('A fonte do vídeo parou de responder.');
-          return;
-        }
         if (next.eof_reached && !endedRef.current) {
           endedRef.current = true;
           onQueueEndedRef.current(partyRef.current.seq, next.duration ?? next.time_pos ?? 0);
@@ -397,7 +436,7 @@ export default function NativeMpvPartyPlayer({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [starting, error, src, reopenTurn]);
+  }, [starting, error, src, reopenTurn, serverNow]);
 
   // O relógio da sala continua autoritativo: pausado vai exato para a posição da sala;
   // tocando, deriva pequena corrige pela velocidade e grande vira seek (ver nativeMpvSync).
@@ -505,10 +544,11 @@ export default function NativeMpvPartyPlayer({
     setSubtitleOffset(0);
     setSubtitleScale(1);
     setAutoSyncPaused(false);
-    subtitleTextRef.current.clear();
-    subtitleAliasRef.current.clear();
-    subtitleChosenRef.current = false;
-    autoPickRef.current = null;
+    setSubtitleChoice(null);
+    previousChoiceRef.current = null;
+    setDownload(null);
+    downloadsRef.current.clear();
+    audioChosenRef.current = false;
     tracksStableRef.current = 0;
     if (starting || error) return;
     refreshTracks();
@@ -523,6 +563,11 @@ export default function NativeMpvPartyPlayer({
     schedule();
     return () => window.clearTimeout(timer);
   }, [starting, error, src]);
+  // O arquivo acabou de abrir: lê as faixas já, para o áudio certo entrar antes de o filme aparecer.
+  const fileOpen = Boolean(status?.duration);
+  useEffect(() => {
+    if (fileOpen && !starting && !error) refreshTracks();
+  }, [fileOpen, starting, error, src]);
 
   useEffect(() => {
     if (!subtitleNotice) return;
@@ -543,15 +588,74 @@ export default function NativeMpvPartyPlayer({
   }, [subtitleScale, starting, error, src]);
 
   const audioMenu = nativeAudioMenu(tracks);
-  const subtitleMenu = nativeSubtitleMenu(tracks, media.subtitles ?? [], subtitleAliasRef.current);
+  // Legendas: as do arquivo, a traduzida do inglês neste PC (sem pt-BR no arquivo) e, das
+  // baixadas, só pt-BR e inglês. O inglês baixado também serve para traduzir.
+  const ownBrazilian = ownBrazilianSubtitle(tracks);
+  const tracksKnown = fileOpen && tracks.length > 0;
+  // Filme falado em português: a tradução fica no menu, mas não entra sozinha.
+  const originalLang = party.source.kind === 'stream' ? party.source.originalLang : undefined;
+  const translationWanted = subtitleChoice === 'translated' || (subtitleChoice === null && !/^pt\b/.test(originalLang ?? ''));
+  const selectSubtitle = (id: number | null) => invoke('native_mpv_select_track', { track: 'sid', id }).then(refreshTracks);
+  const subtitleChoiceRef = useRef(subtitleChoice);
+  subtitleChoiceRef.current = subtitleChoice;
+  /** Uma legenda entrou no player depois de a pessoa já ter trocado: devolve a escolha dela. */
+  const restoreSubtitleChoice = async () => {
+    const choice = subtitleChoiceRef.current;
+    const wanted = choice === 'translated' ? TRANSLATED_SUBTITLE_URL : choice !== null && typeof choice === 'object' ? choice.url : null;
+    if (wanted === null) return selectSubtitle(typeof choice === 'number' ? choice : null);
+    const file = choice === 'translated' ? translatedPathRef.current : downloadsRef.current.get(wanted)?.url;
+    const loaded = (await invoke<NativeMpvTrack[]>('native_mpv_tracks')).find((track) => track.external && file && track.externalFilename === file);
+    // Ainda não entrou: quem está carregando já seleciona.
+    if (loaded) await selectSubtitle(loaded.id);
+  };
+  const translatedPathRef = useRef<string | null>(null);
+  const translation = useTranslatedSubtitle({
+    enabled: !starting && !error && tracksKnown && !ownBrazilian,
+    wanted: translationWanted,
+    src,
+    instance: `${src}|${reopenTurn}`,
+    external: media.subtitles ?? [],
+    read: () => {
+      const now = statusRef.current;
+      if (!now || now.time_pos === null || !now.duration) return null;
+      return { position: now.time_pos, duration: now.duration, ready: Math.max(now.time_pos, now.cache_end ?? 0) };
+    },
+    onPublished: refreshTracks,
+    onStale: () => {
+      void restoreSubtitleChoice().catch(() => undefined);
+    },
+  });
+  const translated = !ownBrazilian && translation.source ? [{
+    lang: 'pob',
+    label: 'Português (Brasil)',
+    url: TRANSLATED_SUBTITLE_URL,
+    translated: [
+      translation.source.kind === 'embedded' ? 'Do inglês do arquivo' : 'Do inglês do OpenSubtitles',
+      translation.progress !== null ? `baixando o tradutor (só na primeira vez) ${translation.progress}%`
+        : translation.state === 'installing' || translation.state === 'working' ? 'traduzindo…'
+          : translation.state === 'failed' ? 'não funcionou, tentando de novo' : '',
+    ].filter(Boolean).join(' · '),
+  }] : [];
+  translatedPathRef.current = translation.path;
+  const subtitleAliases = new Map([...downloadsRef.current].map(([url, local]) => [local.url, url] as const));
+  if (translation.path) subtitleAliases.set(translation.path, TRANSLATED_SUBTITLE_URL);
+  const subtitleMenu = nativeSubtitleMenu(tracks, [...translated, ...listedSubtitles(media.subtitles ?? [])], subtitleAliases);
+  // A tradução leva alguns segundos: já aparece marcada enquanto prepara.
+  if (translated.length > 0 && translationWanted) subtitleMenu.selected = subtitleMenu.options.findIndex((option) => option.url === TRANSLATED_SUBTITLE_URL);
+  const chosenDownload = subtitleChoice !== null && typeof subtitleChoice === 'object' ? subtitleChoice : null;
+  if (chosenDownload) subtitleMenu.selected = subtitleMenu.options.findIndex((option) => option.url === chosenDownload.url);
+  const activeDownload = chosenDownload && download?.url === chosenDownload.url ? download : null;
   const subtitleActive = subtitleMenu.selected >= 0;
   const activeSubtitle = subtitleActive ? subtitleMenu.options[subtitleMenu.selected] : undefined;
-  // Legenda embutida não expõe os horários das falas: sincronia automática só nas baixadas.
-  const activeDownloaded = activeSubtitle && /^https?:\/\//i.test(activeSubtitle.url) ? activeSubtitle : undefined;
+  // Sincronia pelo áudio: só para legenda baixada (ou traduzida de uma) que não deu para
+  // acertar pelos horários de outra do arquivo.
+  const looseSubtitle = chosenDownload
+    ? (activeDownload && !activeDownload.aligned && activeDownload.cues.length > 0 ? activeDownload : undefined)
+    : activeSubtitle?.url === TRANSLATED_SUBTITLE_URL && translation.source?.kind === 'download' && !translation.source.aligned
+    ? translation.source : undefined;
 
-  // Sincronia automática contínua: liga sozinha com legenda baixada (chave ligada por padrão).
   // O mpv mede o nível com o filtro astats. Ajuste manual desliga para aquela legenda.
-  const autoSyncEnabled = autoSyncPref && !autoSyncPaused && Boolean(activeDownloaded)
+  const autoSyncEnabled = autoSyncPref && !autoSyncPaused && Boolean(looseSubtitle)
     // A leitura adiantada disputa a rede: só depois que o vídeo chegou no ponto da sala.
     && revealedSrc === src;
   const adjustSubtitleManually = (change: (current: number) => number) => {
@@ -564,30 +668,12 @@ export default function NativeMpvPartyPlayer({
   const adjustManuallyRef = useRef(adjustSubtitleManually);
   adjustManuallyRef.current = adjustSubtitleManually;
   const autoSync = useSubtitleAutoSync({
-    // Escuta o filme desde o começo quando há legenda para baixar: ao ligar a chave ou trocar
-    // de legenda, a sincronia já usa o que foi ouvido.
-    collect: !starting && !error && (media.subtitles?.length ?? 0) > 0,
+    // Com a chave desligada a escuta continua: ao ligar, já usa o que foi ouvido.
+    collect: !starting && !error && Boolean(looseSubtitle),
     mediaKey: src,
     enabled: autoSyncEnabled,
     resetKey: `${src}|${activeSubtitle?.url ?? ''}`,
-    loadCues: async () => {
-      if (!activeDownloaded) throw new Error('legenda embutida');
-      const { lang, label, url } = activeDownloaded;
-      // Já baixada ao escolher: não baixa de novo.
-      const cached = subtitleTextRef.current.get(url);
-      if (cached) return parseSubtitleCues(cached);
-      let response: Response | null = null;
-      try {
-        const local = await partyLocalSubtitle({ lang, label, url });
-        response = await fetch(local.url);
-        if (!response.ok) response = null;
-      } catch {
-        response = null;
-      }
-      response ??= await fetch(url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return parseSubtitleCues(await response.text());
-    },
+    loadCues: async () => looseSubtitle?.cues ?? [],
     prepare: () => invoke('native_mpv_level_tap', { enabled: true }),
     teardown: () => {
       void invoke('native_mpv_level_tap', { enabled: false }).catch(() => undefined);
@@ -641,16 +727,29 @@ export default function NativeMpvPartyPlayer({
     return () => window.removeEventListener('keydown', onKey);
   }, [hidden, subtitleActive]);
 
-  const chooseAudio = (index: number) => {
+  const chooseAudio = (index: number, auto = false) => {
     const id = audioMenu.ids[index];
     if (id === undefined) return;
+    if (!auto) audioChosenRef.current = true;
     setAudioOpen(false);
     void invoke('native_mpv_select_track', { track: 'aid', id }).then(refreshTracks).catch((reason) => logMpvFailure('trocar áudio', reason));
   };
 
-  const chooseSubtitle = (index: number, auto = false) => {
-    if (!auto) subtitleChosenRef.current = true;
+  // O filme começa no áudio original, seja qual for a faixa padrão do arquivo. Uma vez por vídeo.
+  useEffect(() => {
+    if (starting || error || audioChosenRef.current || audioMenu.ids.length === 0) return;
+    audioChosenRef.current = true;
+    const index = originalAudioIndex(audioMenu.tracks, originalLang);
+    if (index < 0 || index === audioMenu.selected) return;
+    partyLog('áudio original escolhido', { lang: audioMenu.tracks[index]?.lang, name: audioMenu.tracks[index]?.name, ficha: originalLang ?? null });
+    chooseAudio(index, true);
+  });
+
+  const chooseSubtitle = (index: number) => {
     setSubtitlesOpen(false);
+    setSubtitleNotice(null);
+    if (index >= 0 && index === subtitleMenu.selected && chosenDownload) return;
+    previousChoiceRef.current = subtitleChoice;
     // Outra legenda tem outro tempo: a sincronia começa do zero.
     if (index !== subtitleMenu.selected) {
       setSubtitleOffset(0);
@@ -658,53 +757,91 @@ export default function NativeMpvPartyPlayer({
       setAutoSyncPaused(false);
     }
     const option = index >= 0 ? subtitleMenu.options[index] : undefined;
-    setSubtitleNotice(null);
-    // Legenda que falha não derruba o player: só avisa e deixa escolher outra.
     if (!option) {
-      void invoke('native_mpv_select_track', { track: 'sid', id: null }).then(refreshTracks).catch(() => undefined);
+      setSubtitleChoice('off');
+      void selectSubtitle(null).catch(() => undefined);
       return;
     }
-    const failed = () => {
+    if (option.url === TRANSLATED_SUBTITLE_URL) {
+      // O tradutor põe a legenda no player assim que tiver as primeiras falas.
+      setSubtitleChoice('translated');
+      if (option.sid !== null) void selectSubtitle(option.sid).catch(() => undefined);
+      return;
+    }
+    if (option.embedded === undefined || option.sid === null) {
+      setSubtitleChoice({ url: option.url, lang: option.lang, label: option.label });
+      return;
+    }
+    setSubtitleChoice(option.sid);
+    // Legenda que falha não derruba o player: só avisa e deixa escolher outra.
+    void selectSubtitle(option.sid).catch(() => {
       setSubtitleNotice(subtitleFailureNotice(option));
       refreshTracks();
-    };
-    if (auto) autoPickRef.current = option.url;
-    const settled = () => {
-      if (autoPickRef.current === option.url) autoPickRef.current = null;
-    };
-    if (option.sid !== null) {
-      void invoke('native_mpv_select_track', { track: 'sid', id: option.sid }).then(refreshTracks).catch(failed).finally(settled);
-      return;
-    }
-    // Legenda de addon ainda não carregada: o app baixa uma vez (o texto serve à sincronia)
-    // e entrega a cópia local ao mpv. Sem sessão local, o mpv baixa direto como antes.
-    void (async () => {
-      let url = option.url;
-      try {
-        const local = await partyLocalSubtitle({ lang: option.lang, label: option.label, url: option.url });
-        const response = await fetch(local.url);
-        if (response.ok) {
-          subtitleTextRef.current.set(option.url, await response.text());
-          subtitleAliasRef.current.set(local.url, option.url);
-          url = local.url;
-        }
-      } catch { /* cai no download direto pelo mpv */ }
-      await invoke('native_mpv_add_subtitle', { url, title: option.label, lang: option.lang });
-      refreshTracks();
-    })().catch(failed).finally(settled);
+    });
   };
 
-  // Legenda pt-BR entra sozinha (a do arquivo antes da baixada); sem pt-BR, fica sem legenda.
-  // Legendas que chegam depois (pelo hash) também valem, enquanto a pessoa não escolher.
-  const preferredSubtitle = preferredSubtitleIndex(subtitleMenu.options);
-  const filesKnown = tracks.length > 0;
+  // Legenda baixada: o app baixa uma vez (o texto serve à sincronia) e entrega a cópia local ao
+  // mpv; depois acerta os horários por outra legenda do arquivo. Sem ela, fica o áudio.
   useEffect(() => {
-    if (starting || error || !filesKnown || subtitleChosenRef.current || autoPickRef.current) return;
-    if (subtitleMenu.selected >= 0 || preferredSubtitle < 0) return;
-    const option = subtitleMenu.options[preferredSubtitle];
-    partyLog('legenda pt-BR escolhida sozinha', { label: option?.label, embutida: option?.sid !== null });
-    chooseSubtitle(preferredSubtitle, true);
-  });
+    if (starting || error || !chosenDownload) return;
+    const chosen = chosenDownload;
+    let stopped = false;
+    setDownload(null);
+    const load = async () => {
+      if (stopped) return;
+      let local = downloadsRef.current.get(chosen.url);
+      // Segunda tentativa: o app recusa duas baixadas ao mesmo tempo (o tradutor também baixa).
+      for (let attempt = 0; !local && attempt < 2; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => { window.setTimeout(resolve, 700); });
+        try {
+          const saved = await partyLocalSubtitle(chosen);
+          const response = await fetch(saved.url);
+          if (response.ok) local = { url: saved.url, cues: parseTimedText(await response.text()) };
+        } catch { /* tenta de novo; depois, download direto pelo mpv */ }
+        if (stopped) return;
+      }
+      const { url, cues } = local ?? { url: chosen.url, cues: [] };
+      if (local) downloadsRef.current.set(chosen.url, local);
+      const loaded = (await invoke<NativeMpvTrack[]>('native_mpv_tracks')).find((track) => track.external && track.externalFilename === url);
+      if (stopped) return;
+      if (loaded) await invoke('native_mpv_select_track', { track: 'sid', id: loaded.id });
+      else await invoke('native_mpv_add_subtitle', { url, title: chosen.label, lang: chosen.lang });
+      refreshTracks();
+      if (stopped) {
+        await restoreSubtitleChoice();
+        return;
+      }
+      // Fora da fila: ler o arquivo pode demorar e não deve segurar a próxima escolha.
+      void Promise.race([
+        cues.length > 0 ? alignToFile(src, cues) : null,
+        new Promise<null>((resolve) => { window.setTimeout(resolve, 10_000, null); }),
+      ]).catch(() => null).then((fit) => {
+        if (stopped) return;
+        // O mpv aceita até ±60 s de atraso.
+        const usable = fit && Math.abs(fit.offset) <= 60 ? fit : null;
+        if (usable) {
+          setSubtitleOffset(usable.offset);
+          setSubtitleScale(usable.scale);
+        }
+        setDownload({ url: chosen.url, cues, aligned: usable !== null });
+      });
+    };
+    downloadQueueRef.current = downloadQueueRef.current.then(load).catch((reason) => {
+      if (stopped) return;
+      logMpvFailure('legenda baixada', reason);
+      setSubtitleNotice(subtitleFailureNotice(chosen));
+      setSubtitleChoice(previousChoiceRef.current === chosen ? 'off' : previousChoiceRef.current);
+    });
+    return () => { stopped = true; };
+  }, [starting, error, chosenDownload, src, reopenTurn]);
+
+  // pt-BR entra sozinha: a do arquivo aqui; sem ela, a tradução (useTranslatedSubtitle).
+  const ownBrazilianId = ownBrazilian?.id ?? null;
+  useEffect(() => {
+    if (starting || error || subtitleChoice !== null || ownBrazilianId === null) return;
+    partyLog('legenda pt-BR do arquivo escolhida sozinha', { faixa: ownBrazilianId });
+    void selectSubtitle(ownBrazilianId).catch(() => undefined);
+  }, [starting, error, subtitleChoice, ownBrazilianId, src, reopenTurn]);
 
   const togglePlay = () => {
     if (!status || (party.playing ? !canSteer : (!canStart || waitingForPeers))) return;
@@ -762,6 +899,11 @@ export default function NativeMpvPartyPlayer({
   useEffect(() => {
     if (!revealed && readyToReveal) setRevealedSrc(src);
   }, [revealed, readyToReveal, src]);
+  useEffect(() => {
+    if (starting || error) return;
+    void invoke('native_mpv_set_sub_style', mpvSubtitleStyle(subtitleStyle)).catch((reason) => logMpvFailure('aparência da legenda', reason));
+  }, [subtitleStyle, starting, error, src]);
+
   // Com o painel aberto, a legenda do mpv quebra antes de entrar embaixo dele.
   const panelOpen = Boolean(ui?.panel);
   useEffect(() => {
@@ -774,6 +916,7 @@ export default function NativeMpvPartyPlayer({
     window.addEventListener('resize', apply);
     return () => window.removeEventListener('resize', apply);
   }, [panelOpen, starting, error, src]);
+  const loadingPart = status?.buffering === true && !party.ended;
   const loadingDetail = runtimeProgress
     ? `Baixando o player de vídeo (só na primeira vez)…${runtimeProgress.total ? ` ${Math.min(100, Math.round((runtimeProgress.received / runtimeProgress.total) * 100))}%` : ''}`
     : status?.buffering ? 'Recebendo o vídeo…' : waitingLabel ?? 'Abrindo vídeo…';
@@ -815,6 +958,12 @@ export default function NativeMpvPartyPlayer({
             ? <img src={cinema.logo} alt={party.source.title} referrerPolicy="no-referrer" className="max-h-40 max-w-md object-contain" />
             : <p className="max-w-xl text-hero font-bold text-white">{ui?.heading.main ?? party.source.title}</p>}
           <PartyWaitingPeople />
+          {loadingPart && <PartyBuffering src={src} />}
+        </div>
+      )}
+      {!error && revealed && party.playing && loadingPart && (
+        <div className="party-center pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-8">
+          <PartyBuffering src={src} />
         </div>
       )}
       {!error && revealed && party.ended && (
@@ -822,7 +971,7 @@ export default function NativeMpvPartyPlayer({
       )}
       {audioOpen && !error && revealed && (
         <PartyPlayerSheet kind="audio" onClose={() => setAudioOpen(false)}>
-            <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={chooseAudio} onClose={() => setAudioOpen(false)} />
+            <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={(index) => chooseAudio(index)} onClose={() => setAudioOpen(false)} />
         </PartyPlayerSheet>
       )}
       {subtitleNotice && !error && revealed && (
@@ -832,7 +981,7 @@ export default function NativeMpvPartyPlayer({
       )}
       {subtitlesOpen && !error && revealed && (
         <PartyPlayerSheet kind="subtitles" onClose={() => setSubtitlesOpen(false)}>
-              <PartySubtitleMenu tracks={subtitleMenu.options} selectedIndex={subtitleMenu.selected} onSelect={chooseSubtitle} onClose={() => setSubtitlesOpen(false)} offset={subtitleOffset} onOffsetChange={(next) => adjustSubtitleManually(() => next)} scale={subtitleScale} onReset={() => { adjustSubtitleManually(() => 0); setSubtitleScale(1); }} autoSync={{ on: autoSyncPref && !autoSyncPaused, state: autoSync.state, heardSeconds: autoSync.heardSeconds, playing: autoSync.playing, available: Boolean(activeDownloaded), onToggle: (on) => { saveSubtitleAutoSyncPref(on); setAutoSyncPref(on); setAutoSyncPaused(false); } }} />
+              <PartySubtitleMenu tracks={subtitleMenu.options} selectedIndex={subtitleMenu.selected} onSelect={chooseSubtitle} onClose={() => setSubtitlesOpen(false)} offset={subtitleOffset} onOffsetChange={(next) => adjustSubtitleManually(() => next)} scale={subtitleScale} onReset={() => { adjustSubtitleManually(() => 0); setSubtitleScale(1); }} look={{ style: subtitleStyle, onChange: (next) => { saveSubtitleStyle(next); setSubtitleStyle(next); } }} autoSync={{ on: autoSyncPref && !autoSyncPaused, state: autoSync.state, heardSeconds: autoSync.heardSeconds, playing: autoSync.playing, available: Boolean(looseSubtitle), note: !chosenDownload ? undefined : !activeDownload ? 'Conferindo os horários…' : activeDownload.aligned ? 'Acertada pelos horários do vídeo' : activeDownload.cues.length === 0 ? 'Não deu para ler os horários desta' : undefined, onToggle: (on) => { saveSubtitleAutoSyncPref(on); setAutoSyncPref(on); setAutoSyncPaused(false); } }} />
         </PartyPlayerSheet>
       )}
       {!error && revealed && (

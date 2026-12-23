@@ -750,6 +750,7 @@ fn handle_client(socket: &mut TcpStream, shared: &Shared) -> std::io::Result<()>
             None
         }
     });
+    let only_ready = text.lines().any(|line| line.split_once(':').is_some_and(|(name, _)| name.eq_ignore_ascii_case(ONLY_READY_HEADER)));
     if let Some(subtitle) = subtitle_target(path) {
         return write_subtitle(socket, shared, &subtitle.0, subtitle.1, method == "HEAD");
     }
@@ -757,6 +758,12 @@ fn handle_client(socket: &mut TcpStream, shared: &Shared) -> std::io::Result<()>
         let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
         return Ok(());
     };
+    if only_ready {
+        let torrent = shared.sessions.lock().iter().find(|session| session.token == token).and_then(|session| session.torrent.clone());
+        if let Some(torrent) = torrent {
+            return write_ready_torrent_media(socket, &torrent, range.as_deref());
+        }
+    }
     write_media(socket, shared, token, range.as_deref(), method == "HEAD")
 }
 
@@ -789,6 +796,7 @@ fn reason(status: u16) -> &'static str {
         206 => "Partial Content",
         404 => "Not Found",
         416 => "Range Not Satisfiable",
+        425 => "Too Early",
         _ => "Error",
     }
 }
@@ -952,6 +960,38 @@ fn mark_sparse(file: &File) -> Result<(), String> {
 #[cfg(not(windows))]
 fn mark_sparse(_file: &File) -> Result<(), String> {
     Ok(())
+}
+
+/// Pedido que só serve se os bytes já estiverem no disco (leitor de legendas).
+pub const ONLY_READY_HEADER: &str = "x-telinha-only-ready";
+
+/// Lê do torrent sem esperar pedaço nenhum; `None` quando falta algum. Um stream do librqbit que
+/// espera entra na fila de download e divide a banda com o vídeo: este nasce e morre na hora.
+async fn read_ready(torrent: &TorrentPlayback, start: u64, len: usize) -> Option<Vec<u8>> {
+    let mut stream = torrent.handle.clone().stream(torrent.file_idx).ok()?;
+    stream.seek(SeekFrom::Start(start)).await.ok()?;
+    let mut bytes = vec![0u8; len];
+    futures_util::FutureExt::now_or_never(stream.read_exact(&mut bytes))?.ok()?;
+    Some(bytes)
+}
+
+fn write_ready_torrent_media(socket: &mut TcpStream, torrent: &TorrentPlayback, range: Option<&str>) -> std::io::Result<()> {
+    let total = torrent.handle
+        .with_metadata(|metadata| metadata.file_infos.get(torrent.file_idx).map_or(0, |file| file.len))
+        .unwrap_or(0);
+    let Some((start, end)) = range.and_then(|value| parse_byte_range(value, total)) else {
+        return socket.write_all(cors_headers(416, "text/plain", &[("Content-Length", "0".into())]).as_bytes());
+    };
+    let (start, end) = clamp_range(start, end);
+    let len = (end - start + 1) as usize;
+    let Some(bytes) = torrent.runtime.block_on(read_ready(torrent, start, len)) else {
+        return socket.write_all(cors_headers(425, "text/plain", &[("Content-Length", "0".into())]).as_bytes());
+    };
+    socket.write_all(cors_headers(206, &torrent.mime, &[
+        ("Content-Range", format!("bytes {start}-{end}/{total}")),
+        ("Content-Length", len.to_string()),
+    ]).as_bytes())?;
+    socket.write_all(&bytes)
 }
 
 /// Diagnóstico só no build de dev: cada Range que o gateway serve do torrent, em
@@ -1171,6 +1211,33 @@ fn delete_session_files(session: &Session) {
     }
 }
 
+fn torrent_options(file_idx: usize, output_folder: Option<String>) -> AddTorrentOptions {
+    AddTorrentOptions {
+        only_files: Some(vec![file_idx]),
+        trackers: Some(PUBLIC_TRACKERS.iter().map(|tracker| tracker.to_string()).collect()),
+        paused: true,
+        output_folder,
+        // Filme mantido no disco: confere o que já existe e baixa só o resto. Sem isto o librqbit
+        // recusa a pasta ("allow_overwrite = false") e o filme guardado não abre mais.
+        overwrite: true,
+        ..Default::default()
+    }
+}
+
+/// Reabrir um filme mantido relê o arquivo inteiro para conferir os pedaços: 60 MB/s é um HD lento.
+fn prepare_limit(kept_bytes: u64) -> Duration {
+    Duration::from_secs(90 + kept_bytes / (60 * 1024 * 1024))
+}
+
+fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    entries.flatten().map(|entry| match entry.metadata() {
+        Ok(meta) if meta.is_dir() => dir_bytes(&entry.path()),
+        Ok(meta) => meta.len(),
+        Err(_) => 0,
+    }).sum()
+}
+
 #[tauri::command]
 pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>, request: PartyLocalStart) -> Result<PartyLocalStarted, String> {
     let started_at = std::time::Instant::now();
@@ -1222,13 +1289,8 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         // `prepare_sparse_torrent_file`) e só então o download começa (`unpause`).
         // No motor compartilhado cada filme grava na própria pasta (a mesma de antes).
         let output_folder = torrent_dir.to_string_lossy().into_owned();
-        let options = |shared: bool| AddTorrentOptions {
-            only_files: Some(vec![file_idx as usize]),
-            trackers: Some(PUBLIC_TRACKERS.iter().map(|tracker| tracker.to_string()).collect()),
-            paused: true,
-            output_folder: shared.then(|| output_folder.clone()),
-            ..Default::default()
-        };
+        let options = |shared: bool| torrent_options(file_idx as usize, shared.then(|| output_folder.clone()));
+        let kept_bytes = dir_bytes(&torrent_dir);
         // Metadados guardados da abertura anterior: reabrir não depende de achar peers
         // (DHT) só para ler a lista de arquivos. Arquivo inválido cai no magnet.
         let meta_path = torrent_meta_path(&app, &hash);
@@ -1303,11 +1365,12 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         };
         timings.metadata_ms = Some(elapsed());
         timings.metadata_from_cache = Some(!from_magnet);
-        let initialized = tokio::time::timeout(Duration::from_secs(90), handle.wait_until_initialized()).await;
+        let prepare_limit = prepare_limit(kept_bytes);
+        let initialized = tokio::time::timeout(prepare_limit, handle.wait_until_initialized()).await;
         match initialized {
             Err(_) => {
                 discard_torrent_start(torrent_session, shared_session, Some(handle.id())).await;
-                return Err("tempo esgotado preparando os arquivos do torrent (90 s).".into());
+                return Err(format!("tempo esgotado preparando os arquivos do torrent ({} s).", prepare_limit.as_secs()));
             }
             Ok(Err(err)) => {
                 discard_torrent_start(torrent_session, shared_session, Some(handle.id())).await;
@@ -1756,6 +1819,66 @@ pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), S
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod kept_torrent_tests {
+    use super::*;
+
+    /// Sem rede: o "download" é um arquivo já pronto (ou pela metade) na pasta do filme.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn filme_mantido_reabre_do_disco_e_so_o_que_falta_nao_esta_pronto() {
+        let base = std::env::temp_dir().join(format!("telinha-mantido-{}", token()));
+        let folder = base.join("filme");
+        fs::create_dir_all(&folder).unwrap();
+        let piece = 64 * 1024;
+        let movie: Vec<u8> = (0..piece * 4).map(|at| (at / 7 % 251) as u8).collect();
+        fs::write(folder.join("filme.mkv"), &movie).unwrap();
+        let created = librqbit::create_torrent(&folder.join("filme.mkv"), librqbit::CreateTorrentOptions { name: None, piece_length: Some(piece as u32) }).await.unwrap();
+        // Metade final ainda não baixada.
+        let mut half = movie.clone();
+        half[piece * 2..].fill(0);
+        fs::write(folder.join("filme.mkv"), &half).unwrap();
+
+        let session = TorrentSession::new_with_opts(base.clone(), SessionOptions { disable_dht: true, disable_dht_persistence: true, ..Default::default() }).await.unwrap();
+        let options = AddTorrentOptions { trackers: None, ..torrent_options(0, Some(folder.to_string_lossy().into_owned())) };
+        let handle = session.add_torrent(AddTorrent::from_bytes(created.as_bytes().unwrap()), Some(options)).await.unwrap().into_handle().unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        assert_eq!(handle.stats().progress_bytes, piece as u64 * 2);
+
+        let playback = TorrentPlayback {
+            _session: session.clone(), shared_session: false, handle, runtime: TokioHandle::current(), file_idx: 0,
+            mime: "video/x-matroska".into(), directory: folder.clone(), keep: true,
+        };
+        assert_eq!(read_ready(&playback, 1000, piece).await.unwrap(), movie[1000..1000 + piece]);
+        assert!(read_ready(&playback, piece as u64 * 2 - 10, 20).await.is_none());
+        assert!(read_ready(&playback, piece as u64 * 3, 10).await.is_none());
+
+        // O mesmo pelo HTTP, como o leitor de legendas pede: 425 na hora, sem esperar o pedaço.
+        let playback = tokio::task::spawn_blocking(move || {
+            let ask = |range: &str| {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                write_ready_torrent_media(&mut listener.accept().unwrap().0, &playback, Some(range)).unwrap();
+                let mut answer = Vec::new();
+                client.read_to_end(&mut answer).unwrap();
+                answer
+            };
+            let ready = ask("bytes=1000-1099");
+            assert!(ready.starts_with(b"HTTP/1.1 206") && ready.ends_with(&movie[1000..1100]));
+            assert!(ask(&format!("bytes={}-", piece * 3)).starts_with(b"HTTP/1.1 425"));
+            playback
+        }).await.unwrap();
+        session.stop().await;
+        drop(playback);
+        remove_dir_with_retry(base);
+    }
+
+    #[test]
+    fn filme_grande_tem_mais_tempo_para_conferir() {
+        assert_eq!(prepare_limit(0).as_secs(), 90);
+        assert!(prepare_limit(50 * 1024 * 1024 * 1024).as_secs() > 900);
+    }
 }
 
 #[cfg(test)]

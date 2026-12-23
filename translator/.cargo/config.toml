@@ -1,0 +1,6 @@
+# O CTranslate2 no Windows precisa do runtime C estático; assim o exe também não pede DLL extra.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+CMAKE_TOOLCHAIN_FILE = { value = "cmake-seq.cmake", relative = true, force = true }

@@ -11,7 +11,7 @@ import {
 } from '../lib/party/playbackSourceCache';
 import type { PartyPlugin, PluginItem, PluginSource } from '../lib/party/plugins';
 import { type DiscoveredPlaybackSource, type PlaybackSourceDiscovery } from '../lib/party/sourceDiscovery';
-import { stagePartyCatalog, type PartyCatalogContext } from '../lib/party/partyCatalog';
+import { stagePartyCatalog, withOriginalLang, type PartyCatalogContext } from '../lib/party/partyCatalog';
 import type { PartyQueueArt } from '../lib/party/partyTypes';
 import { episodeCode, episodeHeading, episodeRuntime, isSeriesType, seasonNumbers, type SeriesEpisode, type TitleShape } from '../lib/party/titleShape';
 import SeriesEpisodes from './SeriesEpisodes';
@@ -219,7 +219,7 @@ export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item,
       }
     }
     stagePartyCatalog(catalogContext());
-    onWatch(source, watchTitle, watchArt());
+    onWatch(withOriginalLang(source, shape), watchTitle, watchArt());
   }
 
   function watchArt(): PartyQueueArt {
@@ -285,10 +285,10 @@ export default function PartyMovieDetail({ embeddedInRoom = false, plugin, item,
     }
     const extra = { art: watchArt(), catalog: catalogContext() };
     if (!playbackKey) {
-      onQueue?.(chosen, watchTitle, position, extra);
+      onQueue?.(withOriginalLang(chosen, shape), watchTitle, position, extra);
       return;
     }
-    void playbackSourceWithSubtitles(playbackKey, chosen).then((source) => onQueue?.(source, watchTitle, position, extra));
+    void playbackSourceWithSubtitles(playbackKey, chosen).then((source) => onQueue?.(withOriginalLang(source, shape), watchTitle, position, extra));
   }
 
   const actions = queueMode ? (

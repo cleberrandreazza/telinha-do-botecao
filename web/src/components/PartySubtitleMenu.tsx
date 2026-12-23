@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { groupPresentedSubtitles, subtitleLanguageKey, subtitleOptionText } from '../lib/party/subtitleLabels';
 import { SUBTITLE_OFFSET_MAX, SUBTITLE_OFFSET_STEP, formatSubtitleOffset, nextSubtitleOffset, subtitleScaleLabel } from '../lib/party/subtitleOffset';
 import type { PartySubtitle } from '../lib/party/partyTypes';
+import type { SubtitleStyle } from '../lib/party/subtitleStyle';
+import PartySubtitleLook from './PartySubtitleLook';
 import Icon from './ui/Icon';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import IconButton from './ui/IconButton';
@@ -18,6 +20,8 @@ interface PartySubtitleMenuProps {
   scale?: number;
   /** Zera offset e escala. */
   onReset?: () => void;
+  /** Cor, fundo e tamanho. Sem isto (YouTube, Vimeo), o botão não aparece. */
+  look?: { style: SubtitleStyle; onChange: (next: SubtitleStyle) => void };
   /** Sincronia automática contínua (chave ligada por padrão). */
   autoSync?: {
     on: boolean;
@@ -25,6 +29,8 @@ interface PartySubtitleMenuProps {
     heardSeconds: number;
     playing: boolean;
     available: boolean;
+    /** Por que não se aplica a esta legenda. */
+    note?: string;
     onToggle: (on: boolean) => void;
   };
 }
@@ -34,9 +40,10 @@ function clock(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 }
 
-export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onClose, offset = 0, onOffsetChange, scale = 1, onReset, autoSync }: PartySubtitleMenuProps) {
+export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onClose, offset = 0, onOffsetChange, scale = 1, onReset, look, autoSync }: PartySubtitleMenuProps) {
   const groups = useMemo(() => groupPresentedSubtitles(tracks), [tracks]);
   const activeKey = selectedIndex >= 0 ? subtitleLanguageKey(tracks[selectedIndex]?.lang || '') : '';
+  const [lookOpen, setLookOpen] = useState(false);
   const [pickedKey, setPickedKey] = useState<string | null>(null);
   const browseKey = groups.some((group) => group.key === pickedKey)
     ? pickedKey
@@ -78,11 +85,36 @@ export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onC
     );
   }
 
+  if (look && lookOpen) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex items-center gap-2 pb-3">
+          <IconButton icon="arrow_back" label="Voltar às legendas" size="sm" onClick={() => setLookOpen(false)} />
+          <p className="flex-1 text-title font-semibold text-on-surface">Aparência da legenda</p>
+          <IconButton icon="close" label="Fechar legendas" size="sm" onClick={onClose} />
+        </div>
+        <PartySubtitleLook style={look.style} onChange={look.onChange} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between gap-3 pb-3">
         <p className="text-title font-semibold text-on-surface">Legendas</p>
-        <IconButton icon="close" label="Fechar legendas" size="sm" onClick={onClose} />
+        <span className="flex items-center gap-1">
+          {look && (
+            <button
+              type="button"
+              onClick={() => setLookOpen(true)}
+              className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-label font-semibold text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"
+            >
+              <Icon name="tune" size={16} />
+              Aparência
+            </button>
+          )}
+          <IconButton icon="close" label="Fechar legendas" size="sm" onClick={onClose} />
+        </span>
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-[13.5rem_minmax(0,1fr)] sm:gap-0">
         <section className="flex min-h-0 flex-col sm:pr-2">
@@ -188,7 +220,7 @@ export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onC
               <span className="text-body font-semibold text-on-surface">Sincronia automática</span>
               {!autoSync.available ? (
                 <span className="text-label text-on-surface-variant">
-                  {activeTrack?.embedded !== undefined ? 'Só para legendas baixadas: esta já vem no vídeo' : 'Só para legendas baixadas'}
+                  {autoSync.note ? autoSync.note : activeTrack?.embedded !== undefined || activeTrack?.translated !== undefined ? 'Esta já segue os horários do vídeo' : 'Só para legendas baixadas'}
                 </span>
               ) : syncStatus ? (
                 <span aria-live="polite" className={`inline-flex min-w-0 items-center gap-1.5 text-label tabular-nums ${toneClass[syncStatus.tone]}`}>

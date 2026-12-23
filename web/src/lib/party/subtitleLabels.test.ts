@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { groupPresentedSubtitles, presentSubtitles, subtitleFailureNotice, subtitleLanguageName } from './subtitleLabels.ts';
-import { preferredSubtitleIndex, subtitleOptionText } from './subtitleLabels.ts';
+import { listedSubtitles, preferredSubtitleIndex, subtitleOptionText } from './subtitleLabels.ts';
 
 test('códigos do Stremio viram o nome da língua', () => {
   assert.equal(subtitleLanguageName('pob'), 'Português (Brasil)');
@@ -61,6 +61,15 @@ test('escolha automatica pega so pt-BR e nunca cai para ingles', () => {
   assert.equal(preferredSubtitleIndex([]), -1);
 });
 
+test('baixadas: so pt-BR e ingles; as do arquivo passam todas', () => {
+  const list = listedSubtitles([
+    { url: 'a', lang: 'pob' }, { url: 'b', lang: 'eng' }, { url: 'c', lang: 'por' }, { url: 'd', lang: 'spa' },
+    { url: 'e', lang: 'pt', label: 'Brazilian' }, { url: 'f', lang: 'fre', embedded: 'Faixa 2 · SRT' }, { url: 'g', lang: 'pt-BR' },
+  ]);
+  assert.deepEqual(list.map((item) => item.url), ['a', 'b', 'e', 'f', 'g']);
+  assert.equal(list[2]?.lang, 'pob');
+});
+
 test('nome ja numerado nao ganha numero de novo', () => {
   const once = presentSubtitles([
     { lang: 'pob', label: 'Português (Brasil)', url: 'a' },
@@ -78,4 +87,5 @@ test('opcao de legenda mostra a origem em vez de repetir o idioma', () => {
   // Sem nome do addon (legenda que veio junto da fonte): só "Baixada".
   assert.deepEqual(subtitleOptionText({ origin: '  ' }), { title: 'Baixada', detail: '' });
   assert.deepEqual(subtitleOptionText({}), { title: 'Baixada', detail: '' });
+  assert.deepEqual(subtitleOptionText({ translated: 'Do inglês do arquivo' }), { title: 'Tradução automática', detail: 'Do inglês do arquivo' });
 });

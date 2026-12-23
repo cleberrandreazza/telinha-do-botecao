@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { audioSwitchFlags, audioTrackLines, scanAudioTracks } from './audioTracks.ts';
+import { audioSwitchFlags, audioTrackLines, originalAudioIndex, scanAudioTracks } from './audioTracks.ts';
 
 function vint(value: number): number[] {
   if (value < 0x7f) return [0x80 | value];
@@ -123,4 +123,37 @@ test('mkv real: Segment declara o arquivo inteiro e so o comeco foi lido', () =>
   const scan = scanAudioTracks(Uint8Array.from([...ebmlHeader, ...segment]));
   assert.equal(scan.done, true);
   assert.deepEqual(scan.tracks.map((track) => [track.lang, track.isDefault]), [['eng', true], ['por', false]]);
+});
+
+const audio = (lang: string, name = '', channels = 2, original = false) => ({ lang, name, channels, original });
+
+test('remux russo com 38 dublagens comeca no ingles original', () => {
+  const terminator = [
+    audio('ru', 'MVO (ОРТ)'), audio('ru', 'DUB (BD CEE)', 6), audio('ru', 'AVO (Андрей Гаврилов #1)', 8), audio('ru', 'VO (Михаил Чадов)', 8),
+    audio('en', 'Original 2.0 (UHD Disc)', 2), audio('en', 'Original 7.1 (UHD Disc)', 8), audio('en', 'Compatibility Track', 6),
+    audio('en', 'Audio Descriptive / Тифлокомментарий', 2),
+  ];
+  assert.equal(originalAudioIndex(terminator, 'en'), 5);
+  assert.equal(originalAudioIndex(terminator), 5);
+});
+
+test('audio original segue a ficha do titulo, nao o ingles', () => {
+  assert.equal(originalAudioIndex([audio('eng', 'Dubbed', 6), audio('por')], 'pt'), 1);
+  assert.equal(originalAudioIndex([audio('por'), audio('eng', '', 6), audio('jpn')], 'ja'), 2);
+  assert.equal(originalAudioIndex([audio('eng'), audio('chi')], 'cn'), 1);
+  assert.equal(originalAudioIndex([audio('pt-BR'), audio('en-US')], 'en'), 1);
+});
+
+test('sem ficha usa a marca do arquivo e depois o idioma mais provavel', () => {
+  assert.equal(originalAudioIndex([audio('eng', '', 6), audio('ita', '', 2, true)]), 1);
+  assert.equal(originalAudioIndex([audio('por', 'Dublado'), audio('eng')]), 1);
+  assert.equal(originalAudioIndex([audio('eng'), audio('jpn')]), 1);
+  assert.equal(originalAudioIndex([audio('fra'), audio('deu'), audio('jpn'), audio('eng')]), 3);
+});
+
+test('sem como saber fica a faixa do arquivo, e comentario nunca entra', () => {
+  assert.equal(originalAudioIndex([audio('eng')], 'en'), -1);
+  assert.equal(originalAudioIndex([audio('por'), audio('spa')], 'en'), -1);
+  assert.equal(originalAudioIndex([audio('und'), audio('und')]), -1);
+  assert.equal(originalAudioIndex([audio('eng', '', 2), audio('eng', 'Director Commentary', 6)], 'en'), 0);
 });
