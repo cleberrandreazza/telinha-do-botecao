@@ -41,9 +41,11 @@ A reconexão tem **6 segundos** de paciência (`RECONNECT_TIMEOUT_MS`, `web/src/
 
 Do lado do servidor, a sala que ficou vazia **não é removida na hora**: ela espera `ROOM_EMPTY_GRACE_MS` (padrão **30 s**, ajustável por variável de ambiente). Quem deu F5 volta dentro dessa janela e ainda encontra a sala e o histórico do chat. Se alguém voltou, a remoção pendente é cancelada.
 
+Quando a rede some, o app desiste do socket mudo em 15 s e entra de novo; o servidor tira conexões sem sinal em **35 s** (`PEER_TTL`, `server/index.mjs`). No desktop não há essa espera: ao entrar com o mesmo `clientId`, a conexão antiga (e o encode dela) sai na hora (`staleSelves`, `server/native-host.mjs`). Na web isso não vale, porque uma aba duplicada copia o `clientId`.
+
 ### Identidade do chat depois do F5
 
-O `peerId` que o servidor dá a cada conexão morre junto com a conexão: depois do F5 o app recebe um novo. Para que as mensagens próprias continuem do lado direito do chat, o app guarda um **clientId** estável no `sessionStorage` (chave `telinha-client-id`, `web/src/lib/session.ts`) e o envia em cada `chat-message`. O servidor guarda o `clientId` no histórico e o repassa no broadcast; o cliente compara `clientId` com o seu.
+O `peerId` que o servidor dá a cada conexão morre junto com a conexão: depois do F5 o app recebe um novo. Para que as mensagens próprias continuem do lado direito do chat, o app guarda um **clientId** estável no `sessionStorage` (no desktop, no `localStorage`, para sobreviver a fechar e abrir o app; chave `telinha-client-id`, `web/src/lib/session.ts`) e o envia em cada `chat-message`. O servidor guarda o `clientId` no histórico e o repassa no broadcast; o cliente compara `clientId` com o seu.
 
 Sem `clientId` (histórico antigo), a identidade cai para o `peerId` e, por último, para o apelido — a regra completa está em `isOwnMessage` (`web/src/lib/chat.ts`).
 

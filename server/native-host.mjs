@@ -14,6 +14,24 @@ export function visibleHost(peers, encoder) {
   return null;
 }
 
+/**
+ * Conexões antigas do mesmo app desktop, com o encode de cada uma na frente. Só o desktop:
+ * ele tem instância única, enquanto uma aba duplicada no navegador copia o clientId e
+ * continua sendo outra conexão válida.
+ */
+export function staleSelves(peers, peer) {
+  if (!peer?.clientId || !peer.isDesktop || peer.encoder) return [];
+  const stale = [];
+  for (const other of peers.values()) {
+    if (other.id === peer.id || other.encoder || !other.isDesktop) continue;
+    if (other.clientId !== peer.clientId) continue;
+    const encoder = encoderFor(peers, other.id);
+    if (encoder) stale.push(encoder);
+    stale.push(other);
+  }
+  return stale;
+}
+
 /** Socket que comprime, quando a pessoa visível é o app desktop. */
 export function encoderFor(peers, peerId) {
   for (const peer of peers.values()) {

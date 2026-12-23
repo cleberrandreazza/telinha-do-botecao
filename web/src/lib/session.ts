@@ -1,3 +1,5 @@
+import { isTauriDesktop } from './utils.ts';
+
 // ── Sessão da sala (sobrevive ao F5) ────────────────────
 
 export interface RoomSession {
@@ -108,7 +110,7 @@ export function clearRoomSession(storage?: StorageLike | null): void {
 
 // ── Client ID (identidade estável entre recargas) ──────
 
-/** Chave usada no sessionStorage para o clientId. */
+/** Chave usada no storage para o clientId. */
 export const CLIENT_ID_KEY = 'telinha-client-id';
 
 /** Tamanho máximo do clientId (o servidor também corta). */
@@ -129,7 +131,21 @@ function randomClientId(): string {
 }
 
 /**
- * Identificador estável do navegador, guardado no `sessionStorage`.
+ * No desktop o clientId fica no `localStorage`: fechar e abrir o app continua sendo a mesma
+ * pessoa, e o servidor troca a conexão antiga em vez de mostrar duas. Na web cada aba é uma
+ * conexão própria, então segue no `sessionStorage`.
+ */
+function clientIdStorage(): StorageLike | null {
+  if (!isTauriDesktop()) return defaultStorage();
+  try {
+    return typeof localStorage === 'undefined' ? defaultStorage() : localStorage;
+  } catch {
+    return defaultStorage();
+  }
+}
+
+/**
+ * Identificador estável do navegador (ver `clientIdStorage`).
  *
  * O `peerId` do servidor muda a cada conexão — e a cada F5. O `clientId` não:
  * ele é o que permite reconhecer as próprias mensagens no histórico depois
@@ -139,7 +155,7 @@ function randomClientId(): string {
  * `peerId` e, por último, para o apelido).
  */
 export function getClientId(storage?: StorageLike | null): string {
-  const store = resolveStorage(storage);
+  const store = storage === undefined ? clientIdStorage() : storage;
   if (!store) return '';
   try {
     const raw = store.getItem(CLIENT_ID_KEY);

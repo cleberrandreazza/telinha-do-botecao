@@ -73,7 +73,7 @@ import {
   roomNoticePayload,
 } from './room-presence.mjs';
 import { addBan, banRemainingMs, formatBanWait, partyBans, sanitizeKickMinutes } from './moderation.mjs';
-import { encoderFor, readEncoder, relaySpeaker, signalDestination, visibleHost } from './native-host.mjs';
+import { encoderFor, readEncoder, relaySpeaker, signalDestination, staleSelves, visibleHost } from './native-host.mjs';
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { createDiscordGateway, createVoiceStateTracker } from './discord-gateway.mjs';
@@ -154,8 +154,10 @@ function rejectIfUpdateRequired(ws, msg) {
 }
 const MAX_ROOMS = 256;
 const MAX_CONNECTIONS = 512;
-const HEARTBEAT_INTERVAL = 30_000; // 30s
-const PEER_TTL = 90_000; // 90s sem heartbeat = desconecta
+const HEARTBEAT_INTERVAL = 10_000;
+// Sem mensagem nem pong por este tempo = desconecta. O app desiste do socket mudo em 15 s e
+// volta com outro; um prazo longo aqui deixa a pessoa duplicada na sala.
+const PEER_TTL = 35_000;
 
 // Sala vazia não some na hora: ela espera este tempo antes de ser removida.
 // É o que permite a reconexão depois do F5 — quem recarregou a página volta
@@ -642,6 +644,19 @@ function removeFromRoom(peer, { kicked = false } = {}) {
   peer.isSharing = false;
 }
 
+/**
+ * O app desktop voltou enquanto a conexão antiga dele ainda não caiu aqui: tira a antiga
+ * (e o encode dela) antes da entrada, senão a pessoa aparece duas vezes na sala.
+ */
+function evictStaleSelf(room, peer) {
+  for (const old of staleSelves(room.peers, peer)) {
+    console.log(`[sala] ${old.id} substituído por ${peer.id} em ${room.code}`);
+    removeFromRoom(old);
+    peers.delete(old.ws);
+    old.ws.terminate();
+  }
+}
+
 // ── HTTP server ─────────────────────────────────────────
 const httpServer = createServer(async (req, res) => {
   if (discordOAuth && await discordOAuth.handle(req, res)) return;
@@ -968,13 +983,17 @@ wss.on('connection', (ws) => {
             return;
           }
         }
+        // O socket pode ter fechado durante as consultas acima. Entrar agora deixaria na sala
+        // alguém que nenhum 'close' nem a limpeza de inativos tira mais.
+        if (!peers.has(ws)) return;
         // sai de sala anterior
         removeFromRoom(peer);
 
         assignIdentity(peer, msg, discordProfile);
         applyClientType(ws, peer, msg);
-        peer.roomCode = code;
         peer.encoder = readEncoder(msg);
+        evictStaleSelf(room, peer);
+        peer.roomCode = code;
         if (peer.encoder) {
           peer.encoderHostId = visibleHost(room.peers, peer)?.id ?? null;
         } else if (peer.clientId) {
