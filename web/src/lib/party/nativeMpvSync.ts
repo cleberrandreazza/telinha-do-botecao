@@ -154,7 +154,8 @@ export function nativeEndOf(
 ): 'none' | 'ended' | 'cut' {
   if (!status.eof_reached) return 'none';
   const { duration } = status;
-  if (duration === null || !(duration > 0)) return 'ended';
+  // Sem duração e sem nada tocado, foi a abertura que falhou.
+  if (duration === null || !(duration > 0)) return lastPlayed === null ? 'cut' : 'ended';
   const slack = Math.min(60, Math.max(20, duration * 0.01));
   const reached = Math.max(lastPlayed ?? 0, Number.isFinite(expected) ? expected : 0);
   return reached >= duration - slack ? 'ended' : 'cut';

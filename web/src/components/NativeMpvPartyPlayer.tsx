@@ -192,6 +192,8 @@ export default function NativeMpvPartyPlayer({
   useEffect(() => { endedRef.current = false; }, [party.seq]);
   /** Último seek pedido ao mpv (pela sincronia ou pelo usuário) e quanto os seeks levam. */
   const lastSeekRef = useRef<{ at: number; target: number } | null>(null);
+  /** O último seek já pedido quando `statusRef` foi lido: se não é o atual, a posição é velha. */
+  const statusSeekRef = useRef<{ at: number; target: number } | null>(null);
   const pendingSeekRef = useRef<{ startedAt: number; target: number } | null>(null);
   const seekLatencyRef = useRef(0);
   /** Velocidade aplicada no mpv agora (a da sala, ou ela ± o ajuste fino da sincronia). */
@@ -364,8 +366,10 @@ export default function NativeMpvPartyPlayer({
       if (polling || cancelled) return;
       polling = true;
       try {
+        const seekBefore = lastSeekRef.current;
         const read = await invoke<NativeMpvStatus>('native_mpv_get_status');
-        if (cancelled) return;
+        // Um seek saiu durante a leitura: ela ainda traz a posição antiga, que valeria como chegada.
+        if (cancelled || lastSeekRef.current !== seekBefore) return;
         const room = partyRef.current;
         const expected = expectedPosition(room, serverNow(), read.duration ?? undefined);
         const end = nativeEndOf(read, expected, lastPlayedRef.current);
@@ -404,6 +408,7 @@ export default function NativeMpvPartyPlayer({
         }
         const changed = !sameNativeStatus(statusRef.current, next);
         statusRef.current = next;
+        statusSeekRef.current = seekBefore;
         // Só redesenha quando muda algo visível: o hover não disputa com renders a cada leitura.
         if (changed) setStatus(next);
         if (!readyReportedRef.current && next.duration !== null && next.duration > 0) {
@@ -454,7 +459,8 @@ export default function NativeMpvPartyPlayer({
     const synchronize = async () => {
       const state = partyRef.current;
       const actual = statusRef.current;
-      if (busy || cancelled || !actual) return;
+      // Sem leitura depois do último seek, corrigir seria saltar de novo pela posição antiga.
+      if (busy || cancelled || !actual || statusSeekRef.current !== lastSeekRef.current) return;
       busy = true;
       const now = Date.now();
       const baseRate = state.playbackRate ?? 1;
