@@ -55,6 +55,8 @@ function jobFor(src: string): Job {
 
 const MAX_DOWNLOADS = 5;
 const TRANSLATE_BATCH = 64;
+/** O app recusa o pedido inteiro se uma frase passar disto (`MAX_LINE_CHARS` no Rust). */
+const MAX_SENTENCE_CHARS = 2_000;
 /** O vídeo costuma estar um pouco à frente das outras faixas no que já foi lido. */
 const READY_MARGIN = 1;
 const wait = (ms: number) => new Promise<void>((resolve) => { window.setTimeout(resolve, ms); });
@@ -133,6 +135,8 @@ async function downloadEnglish(job: Job, tracks: EmbeddedSubtitleTrack[], extern
 }
 
 async function translateSentences(job: Job, sentences: string[]): Promise<void> {
+  // Frase absurda fica no original: recusada, ela travaria a tradução do filme inteiro.
+  for (const sentence of sentences) if (sentence.length > MAX_SENTENCE_CHARS) job.memory.set(sentence, '');
   const missing = [...new Set(sentences)].filter((sentence) => !job.memory.has(sentence));
   for (let at = 0; at < missing.length; at += TRANSLATE_BATCH) {
     const lines = missing.slice(at, at + TRANSLATE_BATCH);
