@@ -18,6 +18,29 @@ export function relayTreeEnabledByBuild(flag: string | undefined): boolean {
   return flag?.trim() === '1';
 }
 
+/** Sobe quando a árvore muda de um jeito que o app anterior não acompanha. */
+export const RELAY_PROTOCOL = 2;
+
+/** App antigo fecha o direto antes de o relay entregar, ou não volta a ele: recebe do host. */
+export function canJoinRelayTree(desktop: boolean, protocol: number | undefined): boolean {
+  return !desktop || (protocol ?? 0) >= RELAY_PROTOCOL;
+}
+
+const RELAY_SHARE_KEY = 'telinha-relay-share';
+
+/** Repassar a live a outras pessoas gasta o upload de quem assiste, que pode desligar isso. */
+export function relayShareEnabled(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): boolean {
+  try {
+    return storage?.getItem(RELAY_SHARE_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function setRelayShareEnabled(enabled: boolean, storage: Pick<Storage, 'setItem'> = globalThis.localStorage): void {
+  storage.setItem(RELAY_SHARE_KEY, enabled ? 'on' : 'off');
+}
+
 export interface RelayHopView {
   peerId: string;
   parentId: string;
@@ -155,9 +178,10 @@ export function loadExcludingOwnRelay(
  * O QA da fase 3b força valores bons para montar a árvore sempre.
  */
 export function electionLoad(
-  announced: { uploadKbps?: number; cpuPercent?: number } | undefined,
+  announced: { uploadKbps?: number; cpuPercent?: number; relayOptOut?: boolean } | undefined,
   qa: boolean,
 ): { uploadKbps: number; cpuPercent: number } {
+  if (announced?.relayOptOut) return { uploadKbps: 0, cpuPercent: 100 };
   const upload = announced?.uploadKbps;
   const cpu = announced?.cpuPercent;
   if (qa) {

@@ -15,6 +15,10 @@ import {
   loadExcludingOwnRelay,
   planWithDirectFallback,
   relayLinkId,
+  canJoinRelayTree,
+  electionLoad as relayElectionLoad,
+  relayShareEnabled,
+  setRelayShareEnabled,
   relayTreeEnabledByBuild,
   failedLinksForSharer,
   sharerOfRelayParent,
@@ -278,4 +282,28 @@ test('elo que caiu identifica a live que o pai do relay entregava', () => {
   // O próprio host (elo direto) ou um peer qualquer não é pai de relay.
   assert.equal(sharerOfRelayParent('h2', pending, active), null);
   assert.equal(sharerOfRelayParent('p5', pending, active), null);
+});
+
+test('app antigo fica fora da arvore; navegador e app novo entram', () => {
+  assert.equal(canJoinRelayTree(true, undefined), false);
+  assert.equal(canJoinRelayTree(true, 1), false);
+  assert.equal(canJoinRelayTree(true, 2), true);
+  assert.equal(canJoinRelayTree(false, undefined), true);
+});
+
+test('quem desligou o repasse nunca e eleito, nem no QA', () => {
+  const load = { uploadKbps: 90_000, cpuPercent: 3, relayOptOut: true };
+  assert.deepEqual(relayElectionLoad(load, false), { uploadKbps: 0, cpuPercent: 100 });
+  assert.deepEqual(relayElectionLoad(load, true), { uploadKbps: 0, cpuPercent: 100 });
+});
+
+test('repasse vem ligado, guarda a escolha e aguenta storage bloqueado', () => {
+  const data = new Map<string, string>();
+  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value) };
+  assert.equal(relayShareEnabled(storage), true);
+  setRelayShareEnabled(false, storage);
+  assert.equal(relayShareEnabled(storage), false);
+  setRelayShareEnabled(true, storage);
+  assert.equal(relayShareEnabled(storage), true);
+  assert.equal(relayShareEnabled({ getItem: () => { throw new Error('bloqueado'); } }), true);
 });

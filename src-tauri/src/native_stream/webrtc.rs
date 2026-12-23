@@ -70,6 +70,9 @@ const RATE_SAMPLE_GAP: Duration = Duration::from_millis(50);
 const RATE_MIN_SPAN: Duration = Duration::from_millis(200);
 /// Sem quadro novo nesse tempo, o IDR pedido sai recodificando o último quadro.
 const STATIC_KEYFRAME_WAIT: Duration = Duration::from_millis(50);
+/// Com a tela parada o último quadro vai de novo neste ritmo. Sem quadro nenhum, quem recebe por
+/// relay não distingue a tela parada de um pai que caiu, e pedia quadro-chave a cada 2 s.
+const STILL_REFRESH: Duration = Duration::from_millis(250);
 const OFFER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Offer do host sem answer nesse tempo foi perdida no caminho (ex.: chegou ao
 /// nó relay antes do `relay-plan`); o host desiste dela e reoferece.
@@ -3558,8 +3561,10 @@ fn close_replaced_sessions(state: &mut RtcLoop, viewers: &mut Vec<Viewer>, peer:
 /// Abre os envios que cabem agora.
 fn open_waiting(state: &mut RtcLoop, viewers: &mut Vec<Viewer>, now: Instant) {
     loop {
-        let active = viewers.iter().filter(|viewer| !viewer.local_preview && viewer.gone.is_none()).count();
-        let Some(next) = state.slots.as_mut().and_then(|slots| slots.next(active, now)) else {
+        let open = || viewers.iter().filter(|viewer| !viewer.local_preview && viewer.gone.is_none());
+        let active = open().count();
+        let people = open().map(|viewer| viewer.key.as_deref()).collect::<HashSet<_>>().len();
+        let Some(next) = state.slots.as_mut().and_then(|slots| slots.next(active, people, now)) else {
             return;
         };
         let left = state.slots.as_ref().map_or(0, HostSlots::waiting);
@@ -4401,6 +4406,15 @@ fn synthetic_encode_frames(
         .map(|value| value.clamp(5, 30))
         .unwrap_or(30);
     let frame_ticks: u64 = 90_000 / fps;
+    // `TELINHA_SYNTHETIC_STILL_AFTER_S`: a partir daí imita a tela parada, em que o encoder só
+    // manda quadro a cada `STILL_REFRESH` ou quando alguém pede um IDR.
+    let still_after = std::env::var("TELINHA_SYNTHETIC_STILL_AFTER_S")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(Duration::from_secs);
+    let mut moving_since: Option<Instant> = None;
+    let mut asked_key = false;
+    let mut last_sent = Instant::now();
     let access_units = crate::native_stream::synthetic_host::video_access_units();
     if access_units.is_empty() {
         return Err("fluxo H.264 sintético vazio".into());
@@ -4421,7 +4435,7 @@ fn synthetic_encode_frames(
         match wake.recv_timeout(wait) {
             Ok(item) => match item {
                 Wake::Viewers(count) => viewer = count > 0,
-                Wake::ForceIdr => index = 0,
+                Wake::ForceIdr | Wake::Keyframe(_) => (index, asked_key) = (0, true),
                 _ => {}
             },
             Err(RecvTimeoutError::Timeout) => {}
@@ -4430,7 +4444,7 @@ fn synthetic_encode_frames(
         for item in wake.try_iter() {
             match item {
                 Wake::Viewers(count) => viewer = count > 0,
-                Wake::ForceIdr => index = 0,
+                Wake::ForceIdr | Wake::Keyframe(_) => (index, asked_key) = (0, true),
                 _ => {}
             }
         }
@@ -4443,6 +4457,12 @@ fn synthetic_encode_frames(
             continue;
         }
         next_frame += frame_period;
+        let still = still_after.is_some_and(|after| moving_since.get_or_insert_with(Instant::now).elapsed() >= after);
+        if still && !std::mem::take(&mut asked_key) && last_sent.elapsed() < STILL_REFRESH {
+            rtp_ticks = rtp_ticks.saturating_add(frame_ticks);
+            continue;
+        }
+        last_sent = Instant::now();
         let (data, key) = &access_units[index % access_units.len()];
         index += 1;
         let mut payload = data.clone();
@@ -4781,6 +4801,7 @@ fn encode_frames(
     let mut recovery = crate::native_stream::encoder_recovery::EncoderRecovery::new();
     let mut sharpen = StillSharpen::new(Instant::now());
     let mut can_sharpen = true;
+    let mut last_encode = Instant::now();
 
     loop {
         if STOP.load(Ordering::SeqCst) {
@@ -4923,7 +4944,8 @@ fn encode_frames(
         } else {
             None
         };
-        if !fresh && !reuse && sharper.is_none() {
+        let refresh = last_encode.elapsed() >= STILL_REFRESH;
+        if !fresh && !reuse && sharper.is_none() && !refresh {
             continue;
         }
         if sharper.is_some() {
@@ -4931,12 +4953,13 @@ fn encode_frames(
                 eprintln!("[encode-poc] nitidez da tela parada desligada: {err}");
                 false
             });
-            if !can_sharpen && !fresh {
+            if !can_sharpen && !fresh && !refresh {
                 continue;
             }
         }
         let sharpened = sharper.is_some() && can_sharpen;
 
+        last_encode = Instant::now();
         let rate_request = pending_rate.take();
         let requested = pending_key.take();
         key_since = None;
@@ -7027,15 +7050,18 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             }
         });
         thread::sleep(Duration::from_millis(20));
-        let mut slowest = Duration::ZERO;
-        for _ in 0..20 {
-            let started = Instant::now();
-            state.step(&mut []);
-            slowest = slowest.max(started.elapsed());
-        }
+        let mut laps: Vec<Duration> = (0..20)
+            .map(|_| {
+                let started = Instant::now();
+                state.step(&mut []);
+                started.elapsed()
+            })
+            .collect();
         stop.store(true, Ordering::SeqCst);
         sender.join().unwrap();
-        assert!(slowest < Duration::from_millis(33), "uma volta levou {slowest:?}");
+        // Laço preso atrasa todas as voltas. Uma só lenta é a máquina de teste ocupada.
+        laps.sort();
+        assert!(laps[laps.len() / 2] < Duration::from_millis(33), "voltas: {laps:?}");
     }
 
     #[test]

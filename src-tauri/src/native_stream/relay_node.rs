@@ -30,11 +30,13 @@ const OPUS_PT: u8 = 111;
 pub const LOCAL_VIEWER_PEER_ID: &str = "__local_self__";
 /// Elo sem ICE por este tempo é largado. Uma oscilação curta volta antes.
 const LINK_DROP_GRACE: Duration = Duration::from_secs(8);
-/// Sem vídeo do pai por este tempo, o app é avisado (e de novo a cada `PARENT_SILENT_EVERY`).
-const PARENT_SILENT_AFTER: Duration = Duration::from_secs(3);
+/// Prazo para o pai novo entregar: entre casas o ICE demora.
+const PARENT_START_AFTER: Duration = Duration::from_secs(3);
+/// Vídeo do pai que parou por este tempo: o app é avisado (e de novo a cada `PARENT_SILENT_EVERY`).
+const PARENT_SILENT_AFTER: Duration = Duration::from_secs(2);
 /// O pai responde mas não tem vídeo: quem parou foi alguém acima dele. Espera o ramo se
 /// refazer, senão cada nível acusaria o de cima e a árvore inteira trocaria de lugar.
-const PARENT_STARVED_AFTER: Duration = Duration::from_millis(4_500);
+const PARENT_STARVED_AFTER: Duration = Duration::from_millis(3_500);
 const PARENT_ALIVE_WINDOW: Duration = Duration::from_millis(1_500);
 const PARENT_SILENT_EVERY: Duration = Duration::from_millis(500);
 /// Datagramas lidos por passo: um erro ou uma enxurrada não prende o laço.
@@ -852,7 +854,14 @@ fn report_silent_parent(session: &mut RelaySession, now: Instant) {
         && session.parent.as_ref().is_some_and(|link| {
             !link.gone && now.saturating_duration_since(link.last_packet) < PARENT_ALIVE_WINDOW
         });
-    if silent < (if starved { PARENT_STARVED_AFTER } else { PARENT_SILENT_AFTER })
+    let limit = if session.awaiting_parent.is_some() {
+        PARENT_START_AFTER
+    } else if starved {
+        PARENT_STARVED_AFTER
+    } else {
+        PARENT_SILENT_AFTER
+    };
+    if silent < limit
         || session.silent_reported.is_some_and(|at| now.saturating_duration_since(at) < PARENT_SILENT_EVERY)
     {
         return;

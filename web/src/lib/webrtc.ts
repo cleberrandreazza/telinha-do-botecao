@@ -17,10 +17,11 @@ import {
   hasValidFrames,
   openRelayWatch,
   RELAY_RESCUE_MS,
-  RELAY_SILENT_MS,
+  RELAY_START_MS,
   RelayCooldowns,
   relayIsSilent,
   relayNodeParent,
+  relayReadyThrough,
   relaySignalTarget,
   stepRelayWatch,
   viewerHoldsVideo,
@@ -38,6 +39,9 @@ import {
   failedLinksForSharer,
   sharerOfRelayParent,
   relayLinkId,
+  canJoinRelayTree,
+  RELAY_PROTOCOL,
+  relayShareEnabled,
   relayTreeEnabledByBuild,
   electionLoad,
   pathForElection,
@@ -131,8 +135,9 @@ function nativeRelayEnabled(): boolean {
  */
 const RELAY_TREE_FOR_USERS = relayTreeEnabledByBuild(import.meta.env.VITE_RELAY_TREE);
 
-function relayTreePublishEnabled(): boolean {
-  return RELAY_TREE_FOR_USERS || relayQaMode();
+/** O servidor precisa autorizar: `RELAY_TREE=off` nele desliga a árvore sem outro exe. */
+function relayTreePublishEnabled(allowedByServer: boolean): boolean {
+  return allowedByServer && (RELAY_TREE_FOR_USERS || relayQaMode());
 }
 
 /** Filhos por nó relay: o mesmo teto de `ai_router.rs`. */
@@ -339,7 +344,11 @@ export class WebRTCManager {
   private diagnosticsListeners = new Set<() => void>();
   private readonly timeline: SessionTimeline;
   private readonly desktopPeers = new Set<string>();
+  /** Autorização do servidor para publicar a árvore, dada ao entrar na sala. */
+  private relayTreeAllowed = false;
   private readonly relayAnnouncements = new Map<string, {
+    relayProtocol?: number;
+    relayOptOut?: boolean;
     uploadKbps: number;
     cpuPercent: number;
     loopGapMs?: number;
@@ -348,7 +357,7 @@ export class WebRTCManager {
     isCurrentlyBroadcasting: boolean;
     activeRelayedStreams: number;
     relayFailedLinks: { sharerId: string; parentId: string }[];
-    relayReadySharerIds: string[];
+    relayReadyLinks: { sharerId: string; parentId: string }[];
     relayVideoSharerIds: string[];
   }>();
   /** Pais que falharam há menos de um minuto, por live. */
@@ -367,7 +376,8 @@ export class WebRTCManager {
   private relayWatchTimer: number | null = null;
   private relayReplanTimer: number | null = null;
   /** Lives em que o relay já entrega e o direto foi largado (anunciado na telemetria). */
-  private readonly relayReadySharers = new Set<string>();
+  /** Lives cujo relay já entrega aqui, e por qual pai. */
+  private readonly relayReadySharers = new Map<string, string>();
   /** Troca sem corte em andamento: live → pai em teste, com o direto ainda exibido. */
   private readonly pendingRelaySwitch = new Map<string, string>();
   /** Vídeo do pai segurado até entregar quadros (o direto segue na tela). */
@@ -577,6 +587,14 @@ export class WebRTCManager {
 
   private announceSharing() {
     this.signal.send({ type: 'start-sharing', audience: this.shareAudience });
+  }
+
+  /** Outra pessoa começou a transmitir: ela sai já do papel de repassar a minha live. */
+  private noteSharingStarted(peerId: string) {
+    const known = this.relayAnnouncements.get(peerId);
+    if (!known || known.isCurrentlyBroadcasting) return;
+    known.isCurrentlyBroadcasting = true;
+    if (this.liveViewerIds.has(peerId)) this.scheduleReplan();
   }
 
   setNativeHost(active: boolean) {
@@ -1212,6 +1230,8 @@ export class WebRTCManager {
     this.relayReplanTimer = null;
     for (const sharerId of [...this.relayProbes.keys()]) this.dropRelayProbe(sharerId);
     this.mediaWatch.clear();
+    // O nó vive no Rust: sem isto ele seguia repassando depois de a pessoa sair da sala.
+    for (const sharerId of [...this.nativeRelaySharers]) void this.dropNativeRelayNode(sharerId);
     this.stopScreenShare();
     this.stopListening();
     // Encerramento da sessão: fecha os dois papéis de todos os peers.
@@ -1296,7 +1316,11 @@ export class WebRTCManager {
           linkId: msg.linkId ?? null,
         });
         break;
+      case 'room-created':
+        this.relayTreeAllowed = msg.relayTree === true;
+        break;
       case 'room-joined': {
+        this.relayTreeAllowed = msg.relayTree === true;
         this.syncRoomPeers(msg.peers.map((peer) => peer.id));
         for (const peer of msg.peers) this.noteDesktopPeer(peer.id, peer.isDesktop === true);
         const remoteIds = msg.peers.map((peer) => peer.id).filter((id) => id && id !== this.myPeerId);
@@ -1459,11 +1483,15 @@ export class WebRTCManager {
         if (!nativeRelayEnabled()) break;
         this.noteDesktopPeer(msg.from, msg.isDesktop);
         const known = this.relayAnnouncements.get(msg.from);
-        const routeOf = (report?: { relayFailedLinks?: unknown; relayReadySharerIds?: unknown; relayVideoSharerIds?: unknown }) =>
-          JSON.stringify([report?.relayFailedLinks ?? [], report?.relayReadySharerIds ?? [], report?.relayVideoSharerIds ?? []]);
+        const routeOf = (report?: { relayFailedLinks?: unknown; relayReadyLinks?: unknown; relayVideoSharerIds?: unknown }) =>
+          JSON.stringify([report?.relayFailedLinks ?? [], report?.relayReadyLinks ?? [], report?.relayVideoSharerIds ?? []]);
         // Pai que falhou ou relay que ficou pronto muda a árvore: não espera o próximo ciclo.
-        if (this.liveViewerIds.has(msg.from) && (!known || routeOf(known) !== routeOf(msg))) this.scheduleReplan();
+        // Quem começou a transmitir deixa de repassar: a live dele e a repassada usariam o mesmo elo.
+        const startedSharing = msg.isCurrentlyBroadcasting === true && known?.isCurrentlyBroadcasting !== true;
+        if (this.liveViewerIds.has(msg.from) && (startedSharing || !known || routeOf(known) !== routeOf(msg))) this.scheduleReplan();
         this.relayAnnouncements.set(msg.from, {
+          relayProtocol: msg.relayProtocol,
+          relayOptOut: msg.relayOptOut === true,
           uploadKbps: msg.uploadKbps,
           cpuPercent: msg.cpuPercent,
           loopGapMs: msg.loopGapMs,
@@ -1472,15 +1500,18 @@ export class WebRTCManager {
           isCurrentlyBroadcasting: msg.isCurrentlyBroadcasting === true,
           activeRelayedStreams: msg.activeRelayedStreams ?? 0,
           relayFailedLinks: Array.isArray(msg.relayFailedLinks) ? msg.relayFailedLinks : [],
-          relayReadySharerIds: Array.isArray(msg.relayReadySharerIds) ? msg.relayReadySharerIds : [],
+          relayReadyLinks: Array.isArray(msg.relayReadyLinks) ? msg.relayReadyLinks : [],
           relayVideoSharerIds: Array.isArray(msg.relayVideoSharerIds) ? msg.relayVideoSharerIds : [],
         });
-        this.forwardRelayReadyToNativeHost(msg.from, msg.relayReadySharerIds);
+        this.forwardRelayReadyToNativeHost(msg.from, msg.relayReadyLinks);
         break;
       }
       case 'relay-plan':
         if (msg.from === this.myPeerId) break;
         await this.handleRelayPlan(msg);
+        break;
+      case 'sharing-started':
+        this.noteSharingStarted(msg.peerId);
         break;
       case 'sharing-stopped':
         // Aquele peer parou de enviar: fecha só o papel `receiver` dele.
@@ -2001,7 +2032,7 @@ export class WebRTCManager {
     if (this.relayNodeActiveParent.get(sharerId) !== parentId) return;
     const watched = this.relayWatches.get(linkKey('receiver', NATIVE_RELAY_LOCAL_VIEWER));
     if (!hasValidFrames(watched?.watch) || !this.relayFramesFlow(linkKey('receiver', NATIVE_RELAY_LOCAL_VIEWER))) return;
-    this.relayReadySharers.add(sharerId);
+    this.relayReadySharers.set(sharerId, parentId);
     console.log(`[WebRTC] nó relay de ${sharerId} entregando por ${parentId}`);
     void this.refreshRelayPlan();
   }
@@ -2133,7 +2164,7 @@ export class WebRTCManager {
     if (this.relayActiveParent.get(sharerId) !== parentId || this.relayReadySharers.has(sharerId)) return;
     const watched = this.relayWatches.get(linkKey('receiver', parentId));
     if (!this.relayPathDelivering(sharerId, parentId) || !hasValidFrames(watched?.watch)) return;
-    this.relayReadySharers.add(sharerId);
+    this.relayReadySharers.set(sharerId, parentId);
     console.log(`[WebRTC] relay de ${sharerId} via ${parentId} entregando: em uso`);
     void this.refreshRelayPlan();
   }
@@ -2197,12 +2228,16 @@ export class WebRTCManager {
     this.heldDirectVideo.delete(sharerId);
   }
 
-  private relayPathTelemetry(): Pick<PeerTelemetryReport, 'relayFailedLinks' | 'relayReadySharerIds' | 'relayVideoSharerIds'> {
+  private relayPathTelemetry(): Pick<PeerTelemetryReport, 'relayFailedLinks' | 'relayReadyLinks' | 'relayVideoSharerIds' | 'relayProtocol' | 'relayOptOut'> {
     const failed = this.relayCooldowns.links(Date.now());
     return {
+      relayProtocol: RELAY_PROTOCOL,
+      ...(relayShareEnabled() ? {} : { relayOptOut: true }),
       ...(failed.length > 0 ? { relayFailedLinks: failed } : {}),
       ...(this.relayVideoSharers.size > 0 ? { relayVideoSharerIds: [...this.relayVideoSharers] } : {}),
-      ...(this.relayReadySharers.size > 0 ? { relayReadySharerIds: [...this.relayReadySharers] } : {}),
+      ...(this.relayReadySharers.size > 0 ? {
+        relayReadyLinks: [...this.relayReadySharers].map(([sharerId, parentId]) => ({ sharerId, parentId })),
+      } : {}),
     };
   }
 
@@ -3726,6 +3761,10 @@ export class WebRTCManager {
     }
   }
 
+  private fitsRelayTree(peerId: string): boolean {
+    return canJoinRelayTree(this.desktopPeers.has(peerId), this.relayAnnouncements.get(peerId)?.relayProtocol);
+  }
+
   private noteDesktopPeer(peerId: string, isDesktop: boolean) {
     if (isDesktop) this.desktopPeers.add(peerId);
     else this.desktopPeers.delete(peerId);
@@ -3838,7 +3877,7 @@ export class WebRTCManager {
 
   /** Refaz o plano já, sem esperar o ciclo de 2 s: alguém entrou, falhou ou ficou pronto. */
   private scheduleReplan() {
-    if (!relayTreePublishEnabled() || !isTauriDesktop() || this.relayReplanTimer !== null) return;
+    if (!relayTreePublishEnabled(this.relayTreeAllowed) || !isTauriDesktop() || this.relayReplanTimer !== null) return;
     if (!nativeHostIsBroadcasting(this.nativeHost, this.localStream != null)) return;
     this.relayReplanTimer = window.setTimeout(() => {
       this.relayReplanTimer = null;
@@ -3912,7 +3951,7 @@ export class WebRTCManager {
     for (const peerId of this.relayAnnouncements.keys()) ids.add(peerId);
     for (const peerId of this.desktopPeers) ids.add(peerId);
     const viewers = [...ids]
-      .filter((peerId) => peerId !== this.myPeerId && this.liveViewerIds.has(peerId) && !this.departedPeers.has(peerId))
+      .filter((peerId) => peerId !== this.myPeerId && this.liveViewerIds.has(peerId) && this.fitsRelayTree(peerId) && !this.departedPeers.has(peerId))
       .sort((a, b) => a.localeCompare(b));
     for (let index = 0; index < viewers.length; index += 1) {
       const peerId = viewers[index];
@@ -3987,13 +4026,14 @@ export class WebRTCManager {
 
   private async publishRoutingPlan(force: boolean) {
     if (!nativeHostIsBroadcasting(this.nativeHost, this.localStream != null)) return;
-    // A árvore só é publicada no QA da fase 3b (ver `RELAY_TREE_FOR_USERS`).
-    if (!relayTreePublishEnabled()) return;
+    // Só a captura nativa alimenta a árvore: ela repete o quadro com a tela parada e segura o
+    // direto durante a troca. Pela captura do navegador havia corte ao formar o tronco.
+    if (!this.nativeHost || !relayTreePublishEnabled(this.relayTreeAllowed)) return;
     const generation = ++this.planGeneration;
     const outOfLive = new Set(this.departedPeers);
     if (this.nativeHost) {
       for (const peerId of [...this.desktopPeers, ...this.relayAnnouncements.keys()]) {
-        if (!this.liveViewerIds.has(peerId)) outOfLive.add(peerId);
+        if (!this.liveViewerIds.has(peerId) || !this.fitsRelayTree(peerId)) outOfLive.add(peerId);
       }
     }
     for (const peerId of outOfLive) {
@@ -4307,10 +4347,10 @@ export class WebRTCManager {
    * O aviso só existe nesta máquina para o host nativo: repassa uma vez por par,
    * e o host corta o envio direto que segurava durante a troca.
    */
-  private forwardRelayReadyToNativeHost(peerId: string, readySharerIds: string[] | undefined) {
+  private forwardRelayReadyToNativeHost(peerId: string, ready: { sharerId: string; parentId: string }[] | undefined) {
     if (!this.nativeHost) return;
     const parentId = hopForPeer(this.relayPlan, peerId)?.parentId;
-    if (!parentId || !readySharerIds?.includes(this.myPeerId)) {
+    if (!parentId || !relayReadyThrough(ready, this.myPeerId, parentId)) {
       // Deixou de estar pronto: quando voltar, mesmo que pelo mesmo pai, o aviso vale outra vez.
       // Sem isto o host ficava preso à sessão que o espectador já tinha fechado.
       for (const token of [...this.relayReadyForwarded]) {
@@ -4329,7 +4369,7 @@ export class WebRTCManager {
   }
 
   /**
-   * Atrás de um relay, o vídeo tem de começar em `RELAY_SILENT_MS`.
+   * Atrás de um relay, o vídeo tem de começar em `RELAY_START_MS`.
    * Entre redes diferentes (NAT, sem TURN) o elo relay → filho pode nunca
    * fechar o ICE; sem este prazo o espectador esperava o pai para sempre.
    */
@@ -4343,7 +4383,7 @@ export class WebRTCManager {
       // Começou: daqui em diante quem vigia é `watchRelayPaths`.
       if (this.relayFramesFlow(linkKey('receiver', parentId))) return;
       this.failRelayPath(sharerId, parentId);
-    }, RELAY_SILENT_MS);
+    }, RELAY_START_MS);
     this.relayPathDeadlines.set(sharerId, { token, timer });
   }
 
@@ -4372,7 +4412,7 @@ export class WebRTCManager {
    */
   private failRelayPath(sharerId: string, parentId: string, reason: 'prazo' | 'caiu' | 'saiu' | 'mudo' = 'prazo') {
     const why = reason === 'prazo'
-      ? `não entregou vídeo em ${RELAY_SILENT_MS / 1000}s`
+      ? `não entregou vídeo em ${RELAY_START_MS / 1000}s`
       : { caiu: 'perdeu o elo', mudo: 'parou de entregar vídeo', saiu: 'saiu da sala' }[reason];
     console.log(`[WebRTC] relay de ${sharerId} via ${parentId} ${why}: voltando ao envio direto`);
     // Quem saiu da sala não é um par ruim: não ocupa a lista de falhas. Nem o elo que
@@ -4448,7 +4488,7 @@ export class WebRTCManager {
     if (!nativeRelayEnabled()) return 'waiting';
     if (this.nativeHost) {
       // `relayPlan` pode ser o de outra live que esta pessoa assistia.
-      const plan = this.relayPlan?.sharerId === this.myPeerId && relayTreePublishEnabled() ? this.relayPlan : null;
+      const plan = this.relayPlan?.sharerId === this.myPeerId && relayTreePublishEnabled(this.relayTreeAllowed) ? this.relayPlan : null;
       if (plan) await this.applyNativeHostRelayTree(plan);
       return plan?.primaryRelayId ? 'active' : 'waiting';
     }

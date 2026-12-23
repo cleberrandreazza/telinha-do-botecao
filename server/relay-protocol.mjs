@@ -19,6 +19,20 @@ export function telemetryTargets(peers, fromId) {
   return [...peers].filter((peer) => peer.id !== fromId && peer.isSharing === true && !peer.encoder);
 }
 
+/** Freio de emergência: `RELAY_TREE=off` no painel desliga a árvore nos apps sem publicar outro exe. */
+export function relayTreeAllowed(env = process.env) {
+  return String(env.RELAY_TREE ?? '').trim().toLowerCase() !== 'off';
+}
+
+/**
+ * Só o pai que o plano de quem transmite deu a esta pessoa pode oferecer vídeo a ela. Sem isto,
+ * qualquer um na sala punha a própria imagem no lugar da live.
+ */
+export function relayOfferAllowed(sharer, fromId, toId) {
+  if (!sharer) return false;
+  return sharer.id === fromId || sharer.relayParents?.get(toId) === fromId;
+}
+
 export function readIsDesktop(value) {
   return value === true;
 }
@@ -96,9 +110,9 @@ export function summarizeTelemetry(msg) {
   }
   const children = finite(msg.activeChildren);
   const loopGapMs = finite(msg.loopGapMs);
-  const relayFailedLinks = relayFailedLinkPairs(msg.relayFailedLinks);
-  const relayReadySharerIds = relayReadySharers(msg.relayReadySharerIds);
-  const relayVideoSharerIds = relayReadySharers(msg.relayVideoSharerIds);
+  const relayFailedLinks = relayLinkPairs(msg.relayFailedLinks);
+  const relayReadyLinks = relayLinkPairs(msg.relayReadyLinks);
+  const relayVideoSharerIds = relayVideoSharers(msg.relayVideoSharerIds);
   return {
     rttMs,
     jitterMs,
@@ -111,16 +125,18 @@ export function summarizeTelemetry(msg) {
     isDesktop: msg.isDesktop === true,
     isCurrentlyBroadcasting: msg.isCurrentlyBroadcasting === true,
     activeRelayedStreams: Math.max(0, Math.min(255, Math.floor(finite(msg.activeRelayedStreams) ?? 0))),
+    ...(finite(msg.relayProtocol) !== null ? { relayProtocol: msg.relayProtocol } : {}),
+    ...(msg.relayOptOut === true ? { relayOptOut: true } : {}),
     ...(relayFailedLinks.length > 0 ? { relayFailedLinks } : {}),
-    ...(relayReadySharerIds.length > 0 ? { relayReadySharerIds } : {}),
+    ...(relayReadyLinks.length > 0 ? { relayReadyLinks } : {}),
     ...(relayVideoSharerIds.length > 0 ? { relayVideoSharerIds } : {}),
   };
 }
 
 const RELAY_FAILED_MAX = 8;
 
-/** Lives cujo relay já entrega vídeo a este espectador: quem transmite avisa o host. */
-function relayReadySharers(value) {
+/** Lives com vídeo chegando agora pela árvore a este espectador. */
+function relayVideoSharers(value) {
   if (!Array.isArray(value)) return [];
   const ids = [];
   for (const item of value) {
@@ -131,8 +147,8 @@ function relayReadySharers(value) {
   return ids;
 }
 
-/** Pares (live, pai) cujo relay não entregou vídeo: a árvore não repete esse pai. */
-function relayFailedLinkPairs(value) {
+/** Pares (live, pai): os que falharam e os que já entregam. */
+function relayLinkPairs(value) {
   if (!Array.isArray(value)) return [];
   const pairs = [];
   const seen = new Set();
@@ -167,6 +183,8 @@ function summarizeHop(item) {
   return { peerId, parentId, hop };
 }
 
+const RELAY_HOPS_MAX = 512;
+
 export function summarizePlan(msg) {
   if (!msg || typeof msg !== 'object') return null;
   const primaryRelayId = peerIdOrNull(msg.primaryRelayId);
@@ -174,7 +192,7 @@ export function summarizePlan(msg) {
   const rawStream = finite(msg.streamId);
   const streamId = rawStream === null ? 0 : Math.max(0, Math.min(0xffffffff, Math.floor(rawStream)));
   const hops = Array.isArray(msg.hops)
-    ? msg.hops.map(summarizeHop).filter(Boolean)
+    ? msg.hops.slice(0, RELAY_HOPS_MAX).map(summarizeHop).filter(Boolean)
     : [];
   return {
     streamId,

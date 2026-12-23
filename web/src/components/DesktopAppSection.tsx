@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { peekDesktopPrefs, readDesktopPrefs, writeDesktopPrefs, type DesktopPrefs, type DesktopPrefsPatch } from '../lib/desktopPrefs';
+import { relayShareEnabled, setRelayShareEnabled } from '../lib/relayPath';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 
@@ -43,6 +44,7 @@ function PrefRow({
 /** "Iniciar com o Windows" e "Minimizar para a bandeja ao fechar". Aplicam na hora (são do Windows, não do Salvar). */
 export default function DesktopAppSection() {
   const [prefs, setPrefs] = useState<DesktopPrefs | null>(() => peekDesktopPrefs());
+  const [relayShare, setRelayShare] = useState(() => relayShareEnabled());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -87,9 +89,24 @@ export default function DesktopAppSection() {
         disabled={disabled}
         onChange={(closeToTray) => void apply({ closeToTray })}
       />
+      <PrefRow
+        anchor="relay-share"
+        title="Ajudar a repassar as lives"
+        desc="Em lives com mais gente, seu app usa parte do seu upload para enviar o vídeo a outras pessoas da sala. Desligue se a sua internet for limitada."
+        checked={relayShare}
+        disabled={false}
+        onChange={(next) => {
+          try {
+            setRelayShareEnabled(next);
+            setRelayShare(next);
+          } catch {
+            setError('Não foi possível salvar esta opção.');
+          }
+        }}
+      />
       {prefs && !supported && (
         <p className="text-caption leading-snug text-on-surface-variant">
-          Disponível no app instalado. No modo de desenvolvimento estas opções ficam desligadas.
+          Iniciar com o Windows e bandeja só funcionam no app instalado, não no modo de desenvolvimento.
         </p>
       )}
       {error && <FeedbackBanner tone="error" message={error} />}

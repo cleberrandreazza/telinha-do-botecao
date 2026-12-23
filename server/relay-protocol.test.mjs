@@ -9,6 +9,7 @@ import {
   telemetryTargets,
   webViewerLimit,
   summarizePlan,
+  relayTreeAllowed,
   summarizeTelemetry,
 } from './relay-protocol.mjs';
 
@@ -119,6 +120,11 @@ test('plano de rota só liga a divisão par/ímpar com dois nós', () => {
   );
 });
 
+test('plano gigante é cortado antes de ir para a sala toda', () => {
+  const hops = Array.from({ length: 20_000 }, (_, index) => ({ peerId: `p${index + 2}`, parentId: 'p1', hop: 1 }));
+  assert.equal(summarizePlan({ hops }).hops.length, 512);
+});
+
 test('sharerId segue o mesmo limite de peer id', () => {
   assert.equal(relaySharerId(' host01 '), 'host01');
   assert.equal(relaySharerId(''), null);
@@ -145,10 +151,10 @@ test('telemetria repassa os pares de relay que falharam', () => {
 test('telemetria repassa as lives cujo relay ficou pronto', () => {
   const base = { rttMs: 1, jitterMs: 1, loss: 0, uploadKbps: 1, cpuPercent: 1 };
   assert.deepEqual(
-    summarizeTelemetry({ ...base, relayReadySharerIds: ['p1', 'p1', ' ', 3] }).relayReadySharerIds,
-    ['p1'],
+    summarizeTelemetry({ ...base, relayReadyLinks: [{ sharerId: 'p1', parentId: 'p2' }, { sharerId: 'p1' }, 3] }).relayReadyLinks,
+    [{ sharerId: 'p1', parentId: 'p2' }],
   );
-  assert.equal('relayReadySharerIds' in summarizeTelemetry({ ...base }), false);
+  assert.equal('relayReadyLinks' in summarizeTelemetry({ ...base }), false);
   assert.deepEqual(summarizeTelemetry({ ...base, relayVideoSharerIds: ['p1', 'p1', 3] }).relayVideoSharerIds, ['p1']);
   assert.equal('relayVideoSharerIds' in summarizeTelemetry({ ...base }), false);
 });
@@ -169,4 +175,18 @@ test('telemetria só vai para quem transmite, nunca para quem a enviou', () => {
   ];
   assert.deepEqual(telemetryTargets(peers, 'a').map((peer) => peer.id), ['c']);
   assert.deepEqual(telemetryTargets(peers, 'b').map((peer) => peer.id), ['a', 'c']);
+});
+
+test('RELAY_TREE=off desliga a árvore; qualquer outro valor a deixa ligada', () => {
+  assert.equal(relayTreeAllowed({}), true);
+  assert.equal(relayTreeAllowed({ RELAY_TREE: '1' }), true);
+  assert.equal(relayTreeAllowed({ RELAY_TREE: ' OFF ' }), false);
+});
+
+test('a telemetria leva a versão do relay e a escolha de não repassar', () => {
+  const base = { rttMs: 1, jitterMs: 1, loss: 0, uploadKbps: 1, cpuPercent: 1 };
+  assert.equal('relayProtocol' in summarizeTelemetry(base), false);
+  const full = summarizeTelemetry({ ...base, relayProtocol: 2, relayOptOut: true });
+  assert.equal(full.relayProtocol, 2);
+  assert.equal(full.relayOptOut, true);
 });

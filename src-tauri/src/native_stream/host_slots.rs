@@ -64,12 +64,13 @@ impl HostSlots {
         self.queue.len()
     }
 
-    /// Próximo a abrir, dado quantos envios estão abertos agora.
-    pub fn next(&mut self, active: usize, now: Instant) -> Option<Waiting> {
+    /// Próximo a abrir, dado quantos envios estão abertos agora e para quantas pessoas. A segunda
+    /// conexão de quem troca de rota dura pouco e não pode deixar outra pessoa sem imagem.
+    pub fn next(&mut self, active: usize, people: usize, now: Instant) -> Option<Waiting> {
         if active < HOST_SLOTS {
             return self.queue.pop_front();
         }
-        if active >= EMERGENCY_LIMIT {
+        if people >= EMERGENCY_LIMIT {
             return None;
         }
         let late = self
@@ -89,7 +90,7 @@ mod tests {
     }
 
     fn open(slots: &mut HostSlots, active: usize, now: Instant) -> Option<String> {
-        slots.next(active, now).map(|item| item.peer)
+        slots.next(active, active, now).map(|item| item.peer)
     }
 
     #[test]
@@ -158,6 +159,15 @@ mod tests {
         assert_eq!(open(&mut slots, HOST_SLOTS, now).as_deref(), Some("orfao"));
         assert_eq!(open(&mut slots, HOST_SLOTS, now), None);
         assert_eq!(slots.waiting(), 1);
+    }
+
+    #[test]
+    fn conexao_dobrada_na_troca_de_rota_nao_tira_a_vaga_de_quem_esta_sem_imagem() {
+        let now = Instant::now() + EMERGENCY_AFTER;
+        let mut slots = HostSlots::default();
+        ask(&mut slots, "orfao", true, now);
+        slots.hurry("orfao", now);
+        assert_eq!(slots.next(EMERGENCY_LIMIT, 4, now).map(|item| item.peer).as_deref(), Some("orfao"));
     }
 
     #[test]

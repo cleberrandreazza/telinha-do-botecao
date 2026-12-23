@@ -6,6 +6,8 @@
  * depois da convergência o teste exige até 3 envios no host, quadros em todas as telas e,
  * com RELAY_BOT_KILL=1, mata um nó que tem filhos e mede em quanto tempo eles voltam
  * (RELAY_BOT_KILL=freeze congela o processo, sem ele sair da sala).
+ * RELAY_BOT_STILL=1 (com TELINHA_SYNTHETIC_STILL_AFTER_S) para a imagem do host depois da
+ * convergência, como uma tela parada, e exige que a árvore não se desfaça.
  * RELAY_BOT_WEB=1 acrescenta um espectador no Edge (folha). TELINHA_QA_RELAY_FANOUT=1
  * limita os filhos por nó e aprofunda a árvore com poucas máquinas.
  * Modo sala externa: p1 + p2 + p3 entram na sala já transmitindo (sinalização do build).
@@ -58,6 +60,7 @@ const CDP_PORTS = { a: 9222, b: 9223, c: 9224 };
 const VIEWERS = Math.min(8, Math.max(3, Number(process.env.RELAY_BOT_VIEWERS || 4)));
 /** '1' encerra o app do nó; 'freeze' só o congela: ele some sem sair da sala. */
 const KILL_RELAY = String(process.env.RELAY_BOT_KILL || '').trim();
+const STILL = process.env.RELAY_BOT_STILL === '1';
 const WITH_WEB = process.env.RELAY_BOT_WEB === '1';
 const WEB_PORT = 3002;
 /** Envios simultâneos do host com a árvore estável (`HOST_SLOTS`). */
@@ -198,7 +201,7 @@ function qaInitScript() {
           }
           if (message.type === 'peer-telemetry' && bot.telemetry.length < 3000) {
             // Entrada da eleição do relay: explica por que o plano trocou de pai.
-            bot.telemetry.push({ t: Date.now(), from: message.from, cpu: message.cpuPercent, upload: message.uploadKbps, children: message.activeChildren, relayed: message.activeRelayedStreams, ready: message.relayReadySharerIds, failed: message.relayFailedLinks });
+            bot.telemetry.push({ t: Date.now(), from: message.from, cpu: message.cpuPercent, upload: message.uploadKbps, children: message.activeChildren, relayed: message.activeRelayedStreams, ready: message.relayReadyLinks, failed: message.relayFailedLinks });
           }
           if (message.type === 'relay-plan') {
             bot.plans.push({ t: Date.now(), sharerId: message.from, primaryRelayId: message.primaryRelayId ?? null, hops: message.hops ?? [] });
@@ -981,6 +984,7 @@ async function runIsolated() {
     await Promise.all(Object.entries(pages).map(async ([id, page]) => {
       if (!(await videoFramesAdvancing(page))) noteFailure(`${id}: vídeo parado após a convergência.`);
     }));
+    if (STILL) await stillScreenKeepsTree(hostPage);
     if (KILL_RELAY) await killRelayAndMeasure(pages, peerIds, tree, showGaps, sessions);
   }
 
@@ -989,6 +993,26 @@ async function runIsolated() {
   ]);
   await validateRelayHandshake();
   return { sessions, closeLoggers };
+}
+
+/** Tela parada: o encoder quase não manda quadros, e isso não pode parecer um pai morto. */
+async function stillScreenKeepsTree(hostPage) {
+  const after = Number(process.env.TELINHA_SYNTHETIC_STILL_AFTER_S || 0) * 1000;
+  await sleep(Math.max(0, after - CONVERGE_MS) + 5_000);
+  const treeKey = async () => JSON.stringify([...(await readTree(hostPage)).parents].sort());
+  let last = await treeKey();
+  let changes = 0;
+  let maxUploads = 0;
+  for (let i = 0; i < 40; i += 1) {
+    await sleep(1000);
+    const now = await treeKey();
+    if (now !== last) changes += 1;
+    last = now;
+    maxUploads = Math.max(maxUploads, await hostUploads(hostPage));
+  }
+  console.log(`[relay-bot] tela parada por 40s: ${changes} troca(s) na árvore, até ${maxUploads} envio(s) no host`);
+  if (changes > 0) noteFailure(`tela parada: a árvore mudou ${changes} vez(es) sem ninguém entrar nem sair.`);
+  if (maxUploads > HOST_UPLOADS) noteFailure(`tela parada: host chegou a ${maxUploads} envios.`);
 }
 
 /** Suspende o processo do app: o nó para de repassar e a sinalização dele segue aberta. */

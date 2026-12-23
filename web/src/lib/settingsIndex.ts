@@ -68,6 +68,7 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'party-torrents', section: 'party', title: 'Pasta dos torrents', keywords: 'download salvar pasta abrir limpar cache manter apagar torrent', },
   { anchor: 'party-plugins', section: 'party', title: 'Plugins do Watch party', keywords: 'catálogo filmes instalar remover manifest addon stremio language region', },
   { anchor: 'autostart', section: 'app', title: 'Iniciar com o Windows', keywords: 'bandeja tray inicialização minimizado logon', desktopOnly: true },
+  { anchor: 'relay-share', section: 'app', title: 'Ajudar a repassar as lives', keywords: 'relay upload internet p2p retransmitir banda', desktopOnly: true },
   { anchor: 'close-to-tray', section: 'app', title: 'Minimizar para a bandeja ao fechar', keywords: 'bandeja tray fechar x esconder janela', desktopOnly: true },
   { anchor: 'diagnostics-recording', section: 'diagnostics', title: 'Coleta de registros', keywords: 'ativar desativar gravar coletar logs diagnóstico automático' },
   { anchor: 'export-logs', section: 'diagnostics', title: 'Exportar logs ZIP', keywords: 'diagnóstico relatório zip json transmissão conexão webrtc fps bitrate áudio rede' },

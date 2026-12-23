@@ -25,6 +25,8 @@ import {
   announcedPeer,
   publicPeer,
   relayLinkRole,
+  relayOfferAllowed,
+  relayTreeAllowed,
   relayPurpose,
   relaySharerId,
   telemetryTargets,
@@ -633,6 +635,10 @@ function removeFromRoom(peer, { kicked = false } = {}) {
   // notifica os outros
   broadcast(room, { type: 'peer-left', peerId: peer.id });
 
+  // A árvore era da live que acabou: quem volta à sala começa sem ela.
+  peer.hasRelayTree = false;
+  peer.relayParents = null;
+
   // se quem saiu estava compartilhando, notifica
   if (peer.isSharing) {
     broadcast(room, { type: 'sharing-stopped', peerId: peer.id });
@@ -963,6 +969,7 @@ wss.on('connection', (ws) => {
           hasPassword: !!room.password,
           isPrivate: roomPrivateFlag(room),
           roomOwner: true,
+          relayTree: relayTreeAllowed(),
           nickname: peer.nickname,
           ...(peer.avatarUrl ? { avatarUrl: peer.avatarUrl } : {}),
         });
@@ -1054,6 +1061,7 @@ wss.on('connection', (ws) => {
           discordRoom: room.discordRestricted === true,
           voiceChannelId: peer.voiceChannelId || null,
           roomOwner: peerOwnsRoom(room, peer),
+          relayTree: relayTreeAllowed(),
         });
 
         if (!Array.isArray(room.history)) room.history = [];
@@ -1185,6 +1193,7 @@ wss.on('connection', (ws) => {
           broadcast(room, { type: 'sharing-stopped', peerId: peer.id, transmissionId: stoppedTransmissionId }, peer.id);
         }
         (host ?? peer).hasRelayTree = false;
+        (host ?? peer).relayParents = null;
         const stoppedId = host?.id ?? peer.id;
         clearStreamPreview(room, stoppedId);
         clearWatchingSharerForViewers(room, stoppedId);
@@ -1300,6 +1309,8 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const target = room.peers.get(msg.to);
         if (!target) return;
+        if (msg.type === 'offer' && msg.purpose === 'native-relay'
+          && !relayOfferAllowed(room.peers.get(msg.sharerId), relaySpeaker(peer), target.id)) return;
         // Voz, arquivo do chat e watch party falam com o app em si; só o vídeo vai para o encode.
         const dest = signalDestination(room.peers, target, msg.purpose, relaySharerId(msg.sharerId));
 
@@ -1680,8 +1691,9 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         if (!room) return;
         const plan = summarizePlan(msg);
-        if (!plan) return;
-        peer.hasRelayTree = peer.isSharing === true && !!plan.primaryRelayId;
+        if (!plan || !peer.isSharing) return;
+        peer.hasRelayTree = !!plan.primaryRelayId;
+        peer.relayParents = new Map(plan.hops.map((hop) => [hop.peerId, hop.parentId]));
         broadcast(room, { type: 'relay-plan', from: peer.id, ...plan }, peer.id);
         break;
       }

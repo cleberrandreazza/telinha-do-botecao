@@ -7,6 +7,7 @@ import {
   RelayCooldowns,
   relayIsSilent,
   relayNodeParent,
+  relayReadyThrough,
   relaySignalTarget,
   stepRelayWatch,
   viewerHoldsVideo,
@@ -39,19 +40,34 @@ test('contador que volta a zero e uma conexao nova e nao conta quadros negativos
   assert.equal(watch.framesAt, 500);
 });
 
-test('sem nenhum pacote o pai e dado como mudo em tres segundos', () => {
+test('sem nenhum pacote o pai e dado como mudo em dois segundos', () => {
   let watch = stepRelayWatch(openRelayWatch(0), { at: 100, frames: 30, bytes: 1000 });
-  watch = stepRelayWatch(watch, { at: 3000, frames: 30, bytes: 1000 });
-  assert.equal(relayIsSilent(watch, 3000), false);
-  assert.equal(relayIsSilent(watch, 3100), true);
+  watch = stepRelayWatch(watch, { at: 2000, frames: 30, bytes: 1000 });
+  assert.equal(relayIsSilent(watch, 2000), false);
+  assert.equal(relayIsSilent(watch, 2100), true);
+});
+
+test('pai novo tem tres segundos para o primeiro quadro', () => {
+  const watch = stepRelayWatch(openRelayWatch(0), { at: 1000, frames: 0, bytes: 500 });
+  assert.equal(relayIsSilent(watch, 2999), false);
+  assert.equal(relayIsSilent(watch, 3000), true);
+});
+
+test('pronto pelo pai antigo nao vale para o pai que o plano acabou de dar', () => {
+  const links = [{ sharerId: 'live', parentId: 'antigo' }];
+  assert.equal(relayReadyThrough(links, 'live', 'antigo'), true);
+  assert.equal(relayReadyThrough(links, 'live', 'novo'), false);
+  assert.equal(relayReadyThrough(links, 'outra', 'antigo'), false);
+  assert.equal(relayReadyThrough(undefined, 'live', 'antigo'), false);
+  assert.equal(relayReadyThrough(links, 'live', undefined), false);
 });
 
 test('pai que responde sem video espera mais: quem parou foi alguem acima dele', () => {
   let watch = stepRelayWatch(openRelayWatch(0), { at: 0, frames: 30, bytes: 1000 });
-  watch = stepRelayWatch(watch, { at: 3000, frames: 30, bytes: 1100 });
-  assert.equal(relayIsSilent(watch, 3200), false);
-  watch = stepRelayWatch(watch, { at: 4400, frames: 30, bytes: 1200 });
-  assert.equal(relayIsSilent(watch, 4500), true);
+  watch = stepRelayWatch(watch, { at: 2000, frames: 30, bytes: 1100 });
+  assert.equal(relayIsSilent(watch, 2200), false);
+  watch = stepRelayWatch(watch, { at: 3400, frames: 30, bytes: 1200 });
+  assert.equal(relayIsSilent(watch, 3500), true);
 });
 
 test('pai que falhou descansa um minuto e depois volta a valer', () => {

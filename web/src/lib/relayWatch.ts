@@ -6,10 +6,12 @@
 
 /** Quadros válidos que o relay entrega antes de substituir o que está na tela. */
 export const RELAY_VALID_FRAMES = 15;
-/** Sem vídeo por este tempo, o pai é largado. */
-export const RELAY_SILENT_MS = 3_000;
+/** Prazo para o primeiro quadro de um pai novo: entre casas o ICE demora. */
+export const RELAY_START_MS = 3_000;
+/** Vídeo que já vinha e parou por este tempo: o pai é largado. */
+export const RELAY_SILENT_MS = 2_000;
 /** O pai responde mas não tem vídeo: quem parou está acima dele. Dá tempo de o ramo se refazer. */
-export const RELAY_STARVED_MS = 4_500;
+export const RELAY_STARVED_MS = 3_500;
 const RELAY_ALIVE_WINDOW_MS = 1_500;
 /** Descanso de um pai que falhou, para este espectador e esta live. */
 export const RELAY_COOLDOWN_MS = 60_000;
@@ -48,8 +50,22 @@ export function hasValidFrames(watch: RelayWatch | undefined): boolean {
 }
 
 export function relayIsSilent(watch: RelayWatch, now: number): boolean {
-  const starved = watch.frames > watch.base && now - watch.bytesAt < RELAY_ALIVE_WINDOW_MS;
+  if (watch.frames === watch.base) return now - watch.framesAt >= RELAY_START_MS;
+  const starved = now - watch.bytesAt < RELAY_ALIVE_WINDOW_MS;
   return now - watch.framesAt >= (starved ? RELAY_STARVED_MS : RELAY_SILENT_MS);
+}
+
+/**
+ * O "pronto" do espectador vale para o pai que o plano dá a ele agora? O aviso pode ter
+ * saído antes de o plano novo chegar lá e falar do pai anterior: aceitá-lo cortava o direto
+ * enquanto o pai novo nem tinha começado.
+ */
+export function relayReadyThrough(
+  links: readonly { sharerId: string; parentId: string }[] | undefined,
+  sharerId: string,
+  parentId: string | undefined,
+): boolean {
+  return !!parentId && !!links?.some((link) => link.sharerId === sharerId && link.parentId === parentId);
 }
 
 /** Pais em descanso, por live. O par vence sozinho: uma falha não condena o pai para sempre. */

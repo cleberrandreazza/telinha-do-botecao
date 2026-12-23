@@ -665,6 +665,11 @@ impl AiTopologyEngine {
             .iter()
             .filter_map(|(id, arm)| {
                 let telemetry = &arm.telemetry;
+                // Quem transmite nunca repassa a live de outro: quem assiste às duas receberia ambas
+                // da mesma pessoa, pelo mesmo elo, e uma imagem tomaria o lugar da outra.
+                if telemetry.is_currently_broadcasting {
+                    return None;
+                }
                 let own = previous.values().filter(|hop| &hop.parent_id == id).count() as u8;
                 let in_use = own > 0 || previous.get(id).is_some_and(|hop| hop.parent_id == host_id);
                 // Um pico isolado de CPU não troca o relay: custaria uma reconexão a cada filho.
@@ -1409,6 +1414,31 @@ mod tests {
         telemetry.active_relayed_streams = relayed;
         telemetry.refresh_capability();
         telemetry
+    }
+
+    /// Nem sendo o melhor da sala, nem já sendo o pai: começou a transmitir, sai na hora.
+    #[test]
+    fn quem_transmite_nunca_repassa_a_live_de_outro() {
+        let mut engine = AiTopologyEngine::new();
+        engine.local_cpu = 10.0;
+        engine.local_upload_kbps = 30_000.0;
+        let ids = ["a", "b", "c", "d", "e"];
+        for id in ids {
+            engine.update_peer(loaded(id, 10.0, false, 0));
+        }
+        let before = engine.compute_plan(7, true, "host", true, 0);
+        let relay = before.primary_relay_id.expect("relay");
+
+        engine.update_peer(loaded(&relay, 10.0, true, 0));
+        let after = engine.compute_plan(7, true, "host", true, 0);
+        assert!(after.hops.iter().all(|hop| hop.parent_id != relay), "{:?}", after.hops);
+        assert_eq!(after.hops.len(), ids.len(), "ninguém fica fora do plano");
+
+        for id in ids {
+            engine.update_peer(loaded(id, 10.0, true, 0));
+        }
+        let all = engine.compute_plan(7, true, "host", true, 0);
+        assert!(all.hops.iter().all(|hop| hop.parent_id == "host"), "{:?}", all.hops);
     }
 
     /// Três lives na mesma sala. Cada plano guarda a própria árvore, e o

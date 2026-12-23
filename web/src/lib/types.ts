@@ -37,10 +37,14 @@ export interface PeerTelemetryReport {
   activeRelayedStreams?: number;
   /** Pares (live, pai) cujo relay não entregou vídeo: a árvore não repete esse pai. */
   relayFailedLinks?: { sharerId: string; parentId: string }[];
-  /** Lives cujo relay já entrega vídeo a este espectador: quem transmite avisa o host. */
-  relayReadySharerIds?: string[];
+  /** Pares (live, pai) cujo relay já entrega vídeo a este espectador: quem transmite avisa o host. */
+  relayReadyLinks?: { sharerId: string; parentId: string }[];
   /** Lives com vídeo chegando agora pela árvore, inclusive durante a troca de pai. */
   relayVideoSharerIds?: string[];
+  /** Versão do relay deste app. Ausente em app antigo, que fica fora da árvore. */
+  relayProtocol?: number;
+  /** A pessoa desligou o repasse: só recebe. */
+  relayOptOut?: boolean;
 }
 
 export interface RelayHopReport {
@@ -182,8 +186,8 @@ export type ClientMessage =
 // ── Signaling messages (server → client) ───────────────
 export type ServerMessage =
   | { type: 'room-invite-created'; token: string; url: string }
-  | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean; roomOwner?: boolean; nickname?: string; avatarUrl?: string }
-  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean }
+  | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean; roomOwner?: boolean; nickname?: string; avatarUrl?: string; relayTree?: boolean }
+  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean; relayTree?: boolean }
   | { type: 'discord-follow-room'; code: string | null }
   | { type: 'left-room' }
   | { type: 'room-kicked'; minutes: number; by?: string }

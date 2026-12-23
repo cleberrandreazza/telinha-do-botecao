@@ -132,3 +132,47 @@ test('o clientId de uma pessoa não chega às outras, e ela ainda reconhece o qu
   assert.equal(mine.find((entry) => entry.text === 'oi').clientId, identity.clientId);
   for (const client of [host, old, late, back]) client.ws.terminate();
 });
+
+test('só o pai do plano de quem transmite consegue oferecer vídeo de relay', async () => {
+  const { host: sharer, code, old: parent, oldId: parentId } = await roomWith({ clientId: 'cliente-pai-1', ...desktop });
+  const join = async (nickname) => {
+    const client = await connect();
+    client.send({ type: 'join-room', code, nickname, clientId: `cliente-${nickname}`, ...desktop });
+    return { ...client, id: (await client.next('room-joined')).peerId };
+  };
+  const child = await join('filho');
+  const intruder = await join('intruso');
+  const sharerId = (await child.next('chat-history')) && (await (async () => {
+    parent.send({ type: 'chat-message', text: 'x' });
+    sharer.send({ type: 'chat-message', text: 'sou eu' });
+    for (;;) {
+      const msg = await child.next('chat-message');
+      if (msg.text === 'sou eu') return msg.from;
+    }
+  })());
+  const plan = { type: 'relay-plan', streamId: 1, primaryRelayId: parentId, hops: [{ peerId: parentId, parentId: sharerId, hop: 1 }, { peerId: child.id, parentId, hop: 2 }] };
+  const offer = (sdp) => ({ type: 'offer', to: child.id, purpose: 'native-relay', sharerId, sdp: { type: 'offer', sdp } });
+
+  // Quem não transmite não manda plano.
+  intruder.send({ ...plan, hops: [{ peerId: child.id, parentId: intruder.id, hop: 1 }] });
+  sharer.send({ type: 'start-sharing' });
+  await child.next('sharing-started');
+  sharer.send(plan);
+  assert.equal((await child.next('relay-plan')).from, sharerId);
+
+  intruder.send(offer('falsa'));
+  intruder.send({ ...offer('falsa'), sharerId: intruder.id, purpose: 'chat-file' });
+  assert.equal((await child.next('offer')).purpose, 'chat-file');
+  parent.send(offer('verdadeira'));
+  assert.equal((await child.next('offer')).sdp.sdp, 'verdadeira');
+
+  // Sair e voltar encerra aquela live: o plano dela não vale mais.
+  sharer.send({ type: 'leave-room' });
+  await child.next('peer-left');
+  sharer.send({ type: 'join-room', code, nickname: 'alex', clientId: 'cliente-alex', ...desktop });
+  await child.next('peer-joined');
+  parent.send(offer('velha'));
+  parent.send({ ...offer('nova'), purpose: 'chat-file' });
+  assert.equal((await child.next('offer')).purpose, 'chat-file');
+  for (const client of [sharer, parent, child, intruder]) client.ws.terminate();
+});
