@@ -116,6 +116,31 @@ test('getClientId gera ids diferentes para storages diferentes', () => {
   assert.ok(getClientId(a) !== getClientId(b));
 });
 
+test('getClientId no desktop sobrevive a fechar e abrir o app; na web cada aba tem o seu', () => {
+  const g = globalThis as Record<string, unknown>;
+  const saved = ['window', 'localStorage', 'sessionStorage'].map((key) => [key, Object.getOwnPropertyDescriptor(g, key)] as const);
+  const set = (key: string, value: unknown) => Object.defineProperty(g, key, { value, configurable: true, writable: true });
+  try {
+    set('localStorage', new MemoryStorage());
+    set('sessionStorage', new MemoryStorage());
+    set('window', { __TAURI_INTERNALS__: {} });
+    const app = getClientId();
+    set('sessionStorage', new MemoryStorage());
+    assert.equal(getClientId(), app);
+
+    set('window', {});
+    const tab = getClientId();
+    assert.ok(tab !== app);
+    set('sessionStorage', new MemoryStorage());
+    assert.ok(getClientId() !== tab);
+  } finally {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(g, key, descriptor);
+      else delete g[key];
+    }
+  }
+});
+
 test('getClientId devolve string vazia sem storage', () => {
   assert.equal(getClientId(null), '');
 });

@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+
+// Sobe o servidor de verdade: o defeito estava na entrada na sala, não num módulo isolado.
+const PORT = 20_000 + Math.floor(Math.random() * 20_000);
+let server;
+
+before(async () => {
+  server = spawn(process.execPath, [fileURLToPath(new URL('./index.mjs', import.meta.url))], {
+    env: { ...process.env, PORT: String(PORT), DATABASE_URL: '', DISCORD_CLIENT_ID: '', DISCORD_BOT_TOKEN: '' },
+    stdio: 'ignore',
+  });
+  for (let i = 0; i < 100; i += 1) {
+    const ok = await fetch(`http://127.0.0.1:${PORT}/health`).then((r) => r.ok, () => false);
+    if (ok) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('o servidor não subiu');
+});
+
+after(() => server?.kill());
+
+async function connect() {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
+  const inbox = [];
+  const waiting = [];
+  ws.on('message', (data) => {
+    inbox.push(JSON.parse(data.toString()));
+    for (const check of [...waiting]) check();
+  });
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  const next = (type) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`sem ${type}`)), 3000);
+    const check = () => {
+      const index = inbox.findIndex((msg) => msg.type === type);
+      if (index < 0) return;
+      clearTimeout(timer);
+      if (waiting.includes(check)) waiting.splice(waiting.indexOf(check), 1);
+      resolve(inbox.splice(index, 1)[0]);
+    };
+    waiting.push(check);
+    check();
+  });
+  return { ws, next, send: (msg) => ws.send(JSON.stringify(msg)) };
+}
+
+const desktop = { isDesktop: true, clientType: 'desktop', clientVersion: '99.0.0' };
+
+async function roomWith(identity) {
+  const host = await connect();
+  host.send({ type: 'create-room', nickname: 'alex', clientId: 'cliente-alex' });
+  const { code } = await host.next('room-created');
+  const old = await connect();
+  old.send({ type: 'join-room', code, nickname: 'zk', ...identity });
+  const { peerId: oldId } = await old.next('room-joined');
+  await host.next('peer-joined');
+  return { host, code, old, oldId };
+}
+
+test('app que volta com o mesmo clientId substitui a conexão antiga ainda aberta', async () => {
+  const identity = { clientId: 'cliente-zk-1', ...desktop };
+  const { host, code, old, oldId } = await roomWith(identity);
+  const back = await connect();
+  back.send({ type: 'join-room', code, nickname: 'zk', ...identity });
+  const joined = await back.next('room-joined');
+  assert.deepEqual(joined.peers.map((peer) => peer.nickname), ['alex']);
+  assert.equal((await host.next('peer-left')).peerId, oldId);
+  assert.equal((await host.next('peer-joined')).peer.id, joined.peerId);
+  for (const client of [host, old, back]) client.ws.terminate();
+});
+
+test('o encode preso da conexão antiga sai junto e não marca quem voltou como ao vivo', async () => {
+  const identity = { clientId: 'cliente-zk-2', ...desktop };
+  const { host, code, old } = await roomWith(identity);
+  const encoder = await connect();
+  encoder.send({ type: 'join-room', code, nickname: 'zk', clientId: identity.clientId, encoder: true });
+  await encoder.next('room-joined');
+  encoder.send({ type: 'start-sharing' });
+  await host.next('sharing-started');
+  const back = await connect();
+  back.send({ type: 'join-room', code, nickname: 'zk', ...identity });
+  const { peerId } = await back.next('room-joined');
+  await host.next('sharing-stopped');
+  const late = await connect();
+  late.send({ type: 'join-room', code, nickname: 'juli', clientId: 'cliente-juli' });
+  const list = (await late.next('room-joined')).peers;
+  assert.equal(list.length, 2);
+  assert.equal(list.find((peer) => peer.id === peerId).isSharing, false);
+  for (const client of [host, old, encoder, back, late]) client.ws.terminate();
+});
+
+test('aba duplicada no navegador copia o clientId e as duas continuam na sala', async () => {
+  const identity = { clientId: 'cliente-aba-1' };
+  const { host, code, old, oldId } = await roomWith(identity);
+  const tab = await connect();
+  tab.send({ type: 'join-room', code, nickname: 'zk', ...identity });
+  const { peers } = await tab.next('room-joined');
+  assert.ok(peers.some((peer) => peer.id === oldId));
+  for (const client of [host, old, tab]) client.ws.terminate();
+});

@@ -126,6 +126,8 @@ const RECONNECT_TIMEOUT_MS = 6000;
 /** Queda no meio da sessão: tenta voltar para a sala a cada 3 s por cerca de 1 minuto. */
 const SIGNAL_DROP_RETRY_MS = 3000;
 const SIGNAL_DROP_RETRIES = 20;
+/** Socket preso abrindo além disto é trocado: o navegador só desiste sozinho depois de minutos. */
+const SIGNAL_CONNECT_STUCK_MS = 10_000;
 
 /** Tempo que a mensagem otimista espera pelo eco do servidor antes de falhar. */
 const CHAT_ECHO_TIMEOUT_MS = 6000;
@@ -1217,6 +1219,8 @@ export default function App() {
   const requestedAtRef = useRef<Map<string, number>>(new Map());
   const streamsRef = useRef<StreamInfo[]>([]);
   const reconnectGenRef = useRef(0);
+  /** Sinalização ainda abrindo, para a reconexão soltar a que ficou presa. */
+  const openingSignalRef = useRef<{ signal: SignalingClient; since: number } | null>(null);
   /** Peers que o usuário mandou "parar de assistir" (não voltam sozinhos). */
   const unwatchedRef = useRef<Set<string>>(new Set());
   /** Todas as lives simuladas do mock (para poder reassistir). */
@@ -1474,6 +1478,9 @@ export default function App() {
         setConnecting(false);
         rtcRef.current?.setMyPeerId(msg.peerId);
 
+        // Entrou: um erro que chegou no meio da reconexão não pode deixar a tela de falha por cima.
+        setReconnectState('idle');
+        setReconnectError(null);
         // Sessão restaurada depois do F5: sai da tela de reconexão
         const restoring = restoreRef.current;
         if (restoring) {
@@ -1917,7 +1924,7 @@ export default function App() {
             reconnectSessionRef.current = null;
             clearRoomSession();
             if (isTauriDesktop()) {
-              // No Desktop não há overlay de reconexão: volta para a Home.
+              // No Desktop volta direto para a Home.
               // Sessão expirada não vira sala nova.
               handleCancelReconnect();
               break;
@@ -1981,7 +1988,17 @@ export default function App() {
       // "Seguir o Discord" vale para toda conexão nova, não só para a que existia ao ligar o modo.
       if (isTauriDesktop()) signal.setDiscordVoiceState(discordFollowMessage(discordFollowRef.current, readDiscordSessionToken()));
 
-      await signal.connect();
+      const opening = { signal, since: Date.now() };
+      openingSignalRef.current = opening;
+      try {
+        await signal.connect();
+      } catch (cause) {
+        rtc.destroy();
+        party.destroy();
+        throw cause;
+      } finally {
+        if (openingSignalRef.current === opening) openingSignalRef.current = null;
+      }
 
       // A conexão pode ter sido derrubada enquanto conectava (ex.: resetRoom):
       // nesse caso ela não vale mais.
@@ -3684,6 +3701,14 @@ export default function App() {
       reconnectTimerRef.current = null;
       if (!reconnectingRef.current) return;
       joinedCodeRef.current = null;
+      // Todas as tentativas esperam o mesmo socket. Se ele travou abrindo, a próxima usa outro.
+      const opening = openingSignalRef.current;
+      if (opening && Date.now() - opening.since >= SIGNAL_CONNECT_STUCK_MS) {
+        openingSignalRef.current = null;
+        signalEpochRef.current += 1;
+        connectPromiseRef.current = null;
+        opening.signal.disconnect();
+      }
       if (autoRetries > 0 && generation === reconnectGenRef.current && !reconnectCancelledRef.current) {
         void beginReconnect(session, autoRetries - 1);
         return;
@@ -3720,7 +3745,8 @@ export default function App() {
         });
       }
     } catch {
-      if (reconnectCancelledRef.current) return;
+      // Uma tentativa mais nova já cuida da reconexão (e do timer dela).
+      if (reconnectCancelledRef.current || generation !== reconnectGenRef.current) return;
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -4913,13 +4939,14 @@ export default function App() {
       </PetWindowTransition>
 
       {/* Overlay de reconexão: fica por cima da sala, que já está montada. */}
-      {!isTauriDesktop() && reconnectState !== 'idle' && (
+      {reconnectState !== 'idle' && (
         <Reconnecting
           code={roomCode}
           status={reconnectState === 'failed' ? 'failed' : 'connecting'}
           message={reconnectError}
           onRetry={reconnectCanRetry ? handleRetryReconnect : undefined}
           onCancel={handleCancelReconnect}
+          titlebar={isTauriDesktop() && mainWindowDecorated !== true}
         />
       )}
 
