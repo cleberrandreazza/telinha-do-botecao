@@ -15,6 +15,8 @@ const ID_CLUSTER: u32 = 0x1F43_B675;
 /// Índice maior que isto é arquivo estranho: melhor recusar do que encher a memória.
 const MAX_ELEMENT: u64 = 48 * 1024 * 1024;
 const MAX_TEXT: usize = 64 * 1024;
+/// Começo de fala guardado à parte pelo muxer: tem poucos bytes e se repete em cada fala.
+const MAX_PREFIX: usize = 1024;
 const SMALL_READ: usize = 4 * 1024;
 const WALK_READ: usize = 1024 * 1024;
 
@@ -225,7 +227,7 @@ fn parse_packing(data: &[u8]) -> Packing {
                 let settings = fields.iter().find(|(id, _)| *id == 0x4255).map_or(&[][..], |(_, body)| body);
                 return match algo {
                     0 => Packing::Zlib,
-                    3 => Packing::Header(settings.to_vec()),
+                    3 if settings.len() <= MAX_PREFIX => Packing::Header(settings.to_vec()),
                     _ => Packing::Unsupported,
                 };
             }
@@ -555,6 +557,16 @@ mod tests {
     }
     fn num(id: &[u8], value: u64) -> Vec<u8> {
         el(id, &value.to_be_bytes())
+    }
+
+    #[test]
+    fn prefixo_gigante_nao_e_copiado_em_cada_fala() {
+        let packing = |size: usize| {
+            let settings = [num(&[0x42, 0x54], 3), el(&[0x42, 0x55], &vec![b'a'; size])].concat();
+            parse_packing(&el(&[0x62, 0x40], &el(&[0x50, 0x34], &settings)))
+        };
+        assert!(matches!(packing(8), Packing::Header(prefix) if prefix.len() == 8));
+        assert!(matches!(packing(2 * 1024 * 1024), Packing::Unsupported));
     }
 
     #[test]

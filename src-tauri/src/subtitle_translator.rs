@@ -10,8 +10,8 @@ use crate::mkv_subs::{Bytes, MkvSubs, ReadyCues, SubTrack};
 use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
+    process::{Child, Command, Stdio},
+    sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
 use tauri::{Emitter, Manager};
@@ -36,6 +36,8 @@ const MODEL_CONFIG: &str = r#"{"add_source_bos":false,"add_source_eos":false,"bo
 
 const MAX_LINES: usize = 256;
 const MAX_LINE_CHARS: usize = 2_000;
+/// Um lote cheio leva poucos segundos; passou disto, o processo travou e é trocado.
+const REPLY_LIMIT: Duration = Duration::from_secs(120);
 const MAX_SRT: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, serde::Serialize)]
@@ -231,9 +233,11 @@ async fn download_engine(app: &tauri::AppHandle, client: &reqwest::Client) -> Re
 
 struct Engine {
     child: Child,
-    input: ChildStdin,
-    output: BufReader<std::process::ChildStdout>,
+    /// Escrita e leitura em threads próprias: um processo travado não prende quem pediu.
+    input: mpsc::Sender<String>,
+    output: mpsc::Receiver<String>,
     next: u64,
+    limit: Duration,
 }
 
 impl Drop for Engine {
@@ -264,9 +268,26 @@ impl Engine {
             command.creation_flags(0x0800_0000 | 0x0000_4000);
         }
         let mut child = command.spawn().map_err(|e| format!("abrir o tradutor: {e}"))?;
-        let input = child.stdin.take().ok_or("tradutor sem entrada")?;
-        let output = BufReader::new(child.stdout.take().ok_or("tradutor sem saída")?);
-        let mut engine = Self { child, input, output, next: 1 };
+        let mut stdin = child.stdin.take().ok_or("tradutor sem entrada")?;
+        let stdout = BufReader::new(child.stdout.take().ok_or("tradutor sem saída")?);
+        let (input, requests) = mpsc::channel::<String>();
+        let (replies, output) = mpsc::channel();
+        // As duas acabam sozinhas quando o processo fecha ou o `Engine` some.
+        std::thread::spawn(move || {
+            for request in requests {
+                if stdin.write_all(request.as_bytes()).and_then(|()| stdin.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if replies.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut engine = Self { child, input, output, next: 1, limit: REPLY_LIMIT };
         if engine.reply()?.ready != Some(true) {
             return Err("o tradutor não iniciou".into());
         }
@@ -274,18 +295,18 @@ impl Engine {
     }
 
     fn reply(&mut self) -> Result<Reply, String> {
-        let mut line = String::new();
-        if self.output.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Err("o tradutor fechou".into());
-        }
+        let line = self.output.recv_timeout(self.limit).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => "o tradutor parou de responder",
+            mpsc::RecvTimeoutError::Disconnected => "o tradutor fechou",
+        })?;
         serde_json::from_str(&line).map_err(|e| format!("resposta do tradutor inválida: {e}"))
     }
 
     fn translate(&mut self, lines: &[String]) -> Result<Vec<String>, String> {
         let id = self.next;
         self.next += 1;
-        let request = serde_json::json!({ "id": id, "lines": lines }).to_string();
-        self.input.write_all(request.as_bytes()).and_then(|()| self.input.write_all(b"\n")).and_then(|()| self.input.flush()).map_err(|e| e.to_string())?;
+        let request = serde_json::json!({ "id": id, "lines": lines }).to_string() + "\n";
+        self.input.send(request).map_err(|_| "o tradutor fechou")?;
         let reply = self.reply()?;
         if let Some(error) = reply.error {
             return Err(error);
@@ -473,6 +494,22 @@ mod tests {
         assert!(!model_ready(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(serde_json::from_str::<serde_json::Value>(MODEL_CONFIG).is_ok());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn tradutor_travado_nao_prende_o_app() {
+        let exe = std::env::temp_dir().join(format!("telinha-travado-{}.cmd", std::process::id()));
+        std::fs::write(&exe, "@echo {\"ready\":true}\r\n@ping -n 5 127.0.0.1 >nul\r\n").unwrap();
+        let mut engine = Engine::start(&exe, Path::new("modelo")).unwrap();
+        engine.limit = Duration::from_millis(300);
+        let began = std::time::Instant::now();
+        // Maior que o buffer do pipe: a escrita também travaria.
+        let error = engine.translate(&vec!["x".repeat(2_000); 200]).unwrap_err();
+        drop(engine);
+        assert_eq!(error, "o tradutor parou de responder");
+        assert!(began.elapsed() < Duration::from_secs(3));
+        let _ = std::fs::remove_file(&exe);
     }
 
     /// `TELINHA_TRADUTOR_PATH=exe TELINHA_TEST_MODEL=pasta cargo test tradutor_real -- --ignored --nocapture`.
