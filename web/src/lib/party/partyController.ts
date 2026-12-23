@@ -77,6 +77,7 @@ export class PartyController {
   private startToken = 0;
   /** Invalida a geração de thumb de uma abertura que já foi substituída. */
   private posterToken = 0;
+  /** Reserva para servidor antigo, que não manda a hora no heartbeat. */
   private offsetMs = 0;
   private readonly offsetFilter = new ServerOffsetFilter();
   private pendingHost: PendingHost | null = null;
@@ -116,7 +117,7 @@ export class PartyController {
   }
 
   /** Relógio do servidor agora, em ms. */
-  serverNow = (): number => Date.now() + this.offsetMs;
+  serverNow = (): number => Date.now() + (this.signal.clockOffsetMs ?? this.offsetMs);
 
   destroy() {
     this.playbackGen += 1;

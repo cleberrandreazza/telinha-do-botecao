@@ -1,6 +1,7 @@
 import type { ClientMessage, ServerMessage } from './types';
 import { isTauriDesktop } from './utils.ts';
 import { PING_WINDOW, smoothPing } from './connectionQuality.ts';
+import { HeartbeatClock } from './party/partyClock.ts';
 
 /** Intervalo do heartbeat; também é a cadência da medição de ping. */
 const HEARTBEAT_MS = 5_000;
@@ -32,7 +33,8 @@ export class SignalingClient {
   private _connected = false;
   private latencyHandlers = new Set<(ms: number | null) => void>();
   private latencySamples: number[] = [];
-  private heartbeatSentAt: number | null = null;
+  private heartbeatsSentAt: number[] = [];
+  private readonly clock = new HeartbeatClock();
   /** Desde quando há heartbeat sem nenhuma mensagem de volta. null quando o servidor respondeu. */
   private awaitingSince: number | null = null;
   private readonly onOnline = () => {
@@ -52,6 +54,11 @@ export class SignalingClient {
 
   get connected(): boolean {
     return this._connected;
+  }
+
+  /** Quanto somar em `Date.now()` para ter a hora do servidor. `null` sem medida (servidor antigo). */
+  get clockOffsetMs(): number | null {
+    return this.clock.offsetMs;
   }
 
   /** Latência (RTT) até o servidor de sinalização, suavizada; null enquanto não há medida. */
@@ -99,7 +106,7 @@ export class SignalingClient {
           // Qualquer mensagem prova que o socket está vivo.
           this.awaitingSince = null;
           const msg: ServerMessage = JSON.parse(event.data);
-          if (msg.type === 'heartbeat-ack') this.recordHeartbeatAck();
+          if (msg.type === 'heartbeat-ack') this.recordHeartbeatAck(msg.serverNow);
           for (const handler of this.handlers) {
             handler(msg);
           }
@@ -200,7 +207,7 @@ export class SignalingClient {
         this.dropStale();
         return;
       }
-      this.heartbeatSentAt = performance.now();
+      this.heartbeatsSentAt.push(performance.now());
       if (this.awaitingSince === null) this.awaitingSince = Date.now();
       this.send({ type: 'heartbeat' });
     };
@@ -208,10 +215,12 @@ export class SignalingClient {
     this.heartbeatTimer = setInterval(beat, HEARTBEAT_MS);
   }
 
-  private recordHeartbeatAck() {
-    if (this.heartbeatSentAt == null) return;
-    const rtt = performance.now() - this.heartbeatSentAt;
-    this.heartbeatSentAt = null;
+  private recordHeartbeatAck(serverNow?: number) {
+    // As respostas chegam na ordem dos envios: uma atrasada não pode medir o heartbeat seguinte.
+    const sentAt = this.heartbeatsSentAt.shift();
+    if (sentAt === undefined) return;
+    const rtt = performance.now() - sentAt;
+    if (typeof serverNow === 'number') this.clock.add(serverNow, Date.now(), rtt);
     this.latencySamples.push(rtt);
     if (this.latencySamples.length > PING_WINDOW) this.latencySamples.shift();
     this.setLatency(smoothPing(this.latencySamples));
@@ -219,7 +228,8 @@ export class SignalingClient {
 
   private resetLatency() {
     this.latencySamples = [];
-    this.heartbeatSentAt = null;
+    this.heartbeatsSentAt = [];
+    this.clock.reset();
     this.setLatency(null);
   }
 

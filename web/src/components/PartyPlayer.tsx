@@ -222,7 +222,7 @@ function PartyVideoJsPlayer({
   const gestureEntryRef = useRef(false);
   const entered = Boolean(src) && enteredSrc === src;
   const restartEntry = useCallback(() => {
-    entryRef.current = { src: srcRef.current, state: startPartyEntry(Date.now()) };
+    entryRef.current = { src: srcRef.current, state: startPartyEntry(Date.now(), seekLatencyRef.current * 1.3) };
     enteredSrcRef.current = null;
     setEnteredSrc(null);
   }, []);
@@ -275,6 +275,10 @@ function PartyVideoJsPlayer({
       baseRate: state.playbackRate ?? 1,
       duration: video.duration,
     });
+    if (decision.action === 'resync') {
+      restartEntry();
+      return;
+    }
     if (decision.action === 'wait') {
       if (!video.paused) video.pause();
       return;
@@ -289,7 +293,7 @@ function PartyVideoJsPlayer({
     } else if (!video.paused) {
       video.pause();
     }
-  }, [holdRoomSync, markSeek, observe, playbackEnd.localRef, serverNow, tryPlay]);
+  }, [holdRoomSync, markSeek, observe, playbackEnd.localRef, restartEntry, serverNow, tryPlay]);
 
   /** Um passo da entrada. Devolve `true` quando a sincronia normal já pode assumir. */
   const enterRoom = useCallback((video: HTMLVideoElement): boolean => {

@@ -9,7 +9,7 @@ import { mergeVimeoQualities, vimeoEmbedUrl, vimeoPlayingQuality, vimeoQualityIs
 import { outputMasterGain } from '../lib/streamVolumeGraph';
 import { VOICE_SETTINGS_EVENT } from '../lib/voiceSettings';
 import { usePartyToggleGate } from '../lib/party/partySteer';
-import { EMBED_QUIET_MS, embedEntryStep, startPartyEntry } from '../lib/party/partyEntry';
+import { EMBED_QUIET_MS, EMBED_RESYNC_REST_MS, embedEntryStep, startPartyEntry } from '../lib/party/partyEntry';
 import { partyLog } from '../lib/party/partyLog';
 import { PartyEnteringLabel } from './PartyEnteringLabel';
 import { partyReadyWaitLabel } from '../lib/party/partyReady';
@@ -145,6 +145,11 @@ function loadVimeoApi(): Promise<VimeoNamespace> {
   return apiPromise;
 }
 
+/** Play sem prender a sincronia: o Vimeo pode nunca responder, e nada mais rodava. */
+function playVimeo(player: VimeoPlayerApi): Promise<unknown> {
+  return Promise.race([player.play(), new Promise((resolve) => window.setTimeout(resolve, 2_000))]);
+}
+
 /**
  * Pula sem prender a sincronia: antes do primeiro play o Vimeo pode nunca responder ao pulo,
  * e quem entrava no meio do vídeo ficava parado em 0:00.
@@ -266,6 +271,9 @@ export default function PartyVimeoPlayer({
   const entryRef = useRef(startPartyEntry(0));
   /** Até quando play, pausa e salto vindos do iframe são efeito da sincronia, não de alguém. */
   const quietUntilRef = useRef(0);
+  /** Realinhamento depois da entrada: mesmos passos dela, com o vídeo à mostra. */
+  const resyncRef = useRef(false);
+  const resyncAfterRef = useRef(0);
   const [buffering, setBuffering] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [quality, setQuality] = useState(() => readStoredText(QUALITY_KEY) || 'auto');
@@ -362,6 +370,13 @@ export default function PartyVimeoPlayer({
   }, []);
   const isQuiet = () => !enteredRef.current || Date.now() < quietUntilRef.current;
 
+  const startResync = useCallback(() => {
+    if (resyncRef.current || Date.now() < resyncAfterRef.current) return;
+    resyncRef.current = true;
+    entryRef.current = startPartyEntry(Date.now(), entryRef.current.lead);
+    quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
+  }, []);
+
   const align = useCallback(async (player: VimeoPlayerApi) => {
     const length = await player.getDuration();
     const currentTime = await player.getCurrentTime();
@@ -380,7 +395,7 @@ export default function PartyVimeoPlayer({
     // Quem entra no meio: o primeiro play vem antes do pulo, senão o Vimeo não carrega.
     if (room.playing && paused && !hasPlayedOnceRef.current) {
       try {
-        await player.play();
+        await playVimeo(player);
         hasPlayedOnceRef.current = true;
         setNeedsGesture(false);
       } catch {
@@ -392,7 +407,8 @@ export default function PartyVimeoPlayer({
     }
     const entering = !enteredRef.current;
     if (!entering && Math.abs(currentTime - expected) > SEEK_THRESHOLD_S && !seekLockRef.current.holdRoomSync(expected)) {
-      await syncSeek(player, expected);
+      if (room.playing) { resyncAfterRef.current = 0; startResync(); }
+      else await syncSeek(player, expected);
     }
     try {
       const rate = await player.getPlaybackRate();
@@ -403,7 +419,7 @@ export default function PartyVimeoPlayer({
     if (playerRef.current !== player) return;
     if (room.playing && paused && !entryRef.current.holding) {
       try {
-        await player.play();
+        await playVimeo(player);
         setNeedsGesture(false);
       } catch {
         setNeedsGesture(true);
@@ -411,7 +427,7 @@ export default function PartyVimeoPlayer({
     } else if (!room.playing && !paused) {
       await player.pause().catch(() => undefined);
     }
-  }, [playbackEnd.localRef, playbackEnd.replayingRef, serverNow, syncSeek]);
+  }, [playbackEnd.localRef, playbackEnd.replayingRef, serverNow, startResync, syncSeek]);
 
   useEffect(() => {
     let cancelled = false;
@@ -564,7 +580,7 @@ export default function PartyVimeoPlayer({
           if (seekLockRef.current.holdRoomSync(expected)) {
             if (room.playing && paused) {
               try {
-                await player.play();
+                await playVimeo(player);
               } catch {
                 setNeedsGesture(true);
               }
@@ -573,7 +589,8 @@ export default function PartyVimeoPlayer({
             }
             return;
           }
-          if (!enteredRef.current) {
+          if (!enteredRef.current || resyncRef.current) {
+            if (resyncRef.current) quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
             // Esperando o toque da pessoa: o prazo da entrada só conta depois dele.
             if (needsGesture) {
               entryRef.current = startPartyEntry(Date.now());
@@ -589,6 +606,8 @@ export default function PartyVimeoPlayer({
             });
             entryRef.current = state;
             if (step.action === 'enter') {
+              resyncAfterRef.current = step.aligned || state.seeks === 0 ? 0 : Date.now() + EMBED_RESYNC_REST_MS;
+              resyncRef.current = false;
               enteredRef.current = true;
               quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
               partyLog('entrada na sala', { alinhado: step.aligned, saltos: state.seeks, ms: Date.now() - state.startedAt });
@@ -599,7 +618,7 @@ export default function PartyVimeoPlayer({
             else if (step.action === 'hold' || (!room.playing && !paused)) await player.pause().catch(() => undefined);
             else if (room.playing && paused && !state.holding) {
               try {
-                await player.play();
+                await playVimeo(player);
               } catch {
                 setNeedsGesture(true);
               }
@@ -614,12 +633,10 @@ export default function PartyVimeoPlayer({
               onControl(true, nextCurrent);
               return;
             }
-            if (drift > SEEK_THRESHOLD_S) {
-              await syncSeek(player, expected);
-            }
+            if (drift > SEEK_THRESHOLD_S) startResync();
           } else if (room.playing && paused) {
             try {
-              await player.play();
+              await playVimeo(player);
             } catch {
               setNeedsGesture(true);
             }
@@ -632,7 +649,7 @@ export default function PartyVimeoPlayer({
       })();
     }, entered ? 500 : 250);
     return () => window.clearInterval(timer);
-  }, [entered, needsGesture, onControl, ready, serverNow, syncSeek]);
+  }, [entered, needsGesture, onControl, ready, serverNow, startResync, syncSeek]);
 
   useEffect(() => {
     const onVoiceSettings = () => setOutputGain(outputMasterGain());

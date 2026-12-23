@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { estimateServerOffset, ServerOffsetFilter, expectedPosition, formatClock, guardCorrectionSeek, planBufferedPlayback, planCorrection } from './partyClock.ts';
+import { estimateServerOffset, HeartbeatClock, ServerOffsetFilter, expectedPosition, formatClock, guardCorrectionSeek, planBufferedPlayback, planCorrection } from './partyClock.ts';
 
 test('posição esperada avança com o relógio do servidor só enquanto toca', () => {
   const base = { playing: true, position: 10, serverTs: 1_000 };
@@ -32,11 +32,38 @@ test('pausado: só dá seek se a diferença for audível', () => {
   assert.deepEqual(planCorrection(0.5, false, 30, 1), { action: 'seek', to: 30 });
 });
 
-test('internet lenta não salta para um ponto que ainda não baixou', () => {
+test('internet lenta não salta para um ponto perto que ainda não baixou', () => {
   const slow = [{ start: 0, end: 8 }];
-  assert.deepEqual(planBufferedPlayback(5 - 40, true, 40, 5, 1, slow, 3600), { action: 'none' });
-  assert.deepEqual(planBufferedPlayback(0.2 - 40, true, 40, 0.2, 1, [{ start: 0, end: 0.5 }], 3600), { action: 'wait' });
-  assert.deepEqual(planBufferedPlayback(0 - 40, false, 40, 0, 1, slow, 3600), { action: 'wait' });
+  assert.deepEqual(planBufferedPlayback(5 - 9, true, 9, 5, 1, slow, 3600), { action: 'none' });
+  assert.deepEqual(planBufferedPlayback(0.2 - 6, true, 6, 0.2, 1, [{ start: 0, end: 0.5 }], 3600), { action: 'wait' });
+});
+
+test('longe da sala e sem o trecho dela, pede o trecho em vez de esperar para sempre', () => {
+  const slow = [{ start: 0, end: 8 }];
+  assert.deepEqual(planBufferedPlayback(5 - 40, true, 40, 5, 1, slow, 3600), { action: 'resync' });
+  assert.deepEqual(planBufferedPlayback(0.2 - 40, true, 40, 0.2, 1, [{ start: 0, end: 0.5 }], 3600), { action: 'resync' });
+  assert.deepEqual(planBufferedPlayback(0 - 40, false, 40, 0, 1, slow, 3600), { action: 'resync' });
+});
+
+test('HLS com menos de 2 s à frente mas readyState 4 já toca (o VHS só baixa mais depois do play)', () => {
+  assert.deepEqual(planBufferedPlayback(206.8 - 207, true, 207, 206.8, 1, [{ start: 204, end: 208 }], 3600, 1, 2, 4), { action: 'none' });
+});
+
+test('relogio pelo heartbeat: vale a resposta mais rapida', () => {
+  const clock = new HeartbeatClock();
+  assert.equal(clock.offsetMs, null);
+  clock.add(10_000, 5_000, 4_000);
+  clock.add(20_000, 15_050, 100);
+  assert.equal(clock.offsetMs, 5_000);
+  clock.add(30_000, 25_800, 1_600);
+  assert.equal(clock.offsetMs, 5_000);
+});
+
+test('relogio pelo heartbeat: hora do PC corrigida no meio da sessao recomeca a medida', () => {
+  const clock = new HeartbeatClock();
+  clock.add(10_000, 10_050, 100);
+  clock.add(20_000, 140_100, 200);
+  assert.equal(clock.offsetMs, -120_000);
 });
 
 test('internet rápida alinha com a sala quando o ponto já está no buffer', () => {

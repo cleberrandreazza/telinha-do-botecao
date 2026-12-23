@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { expectedPosition } from '../lib/party/partyClock';
-import { noteNativeSeekLanded, planNativeMpvSync } from '../lib/party/nativeMpvSync';
+import { nativeReachedEnd, nativeStartPosition, noteNativeSeekLanded, planNativeMpvSync } from '../lib/party/nativeMpvSync';
 import { partyErrorText, partyLog } from '../lib/party/partyLog';
 import { usePlayerChrome } from '../hooks/usePlayerChrome';
 import { STREAM_VIEWER_GAIN_MAX, clampStreamGain } from '../lib/streamVolumeGraph';
@@ -50,6 +50,10 @@ let mpvLifecycleQueue: Promise<unknown> = Promise.resolve();
 const STATUS_FAILURES_BEFORE_ERROR = 8;
 /** Reaberturas automáticas do player antes de mostrar qualquer aviso. */
 const PLAYER_AUTO_RETRIES = 2;
+/** Tocou bem por este tempo: a próxima falha volta a ter todas as tentativas. */
+const PLAYER_HEALTHY_MS = 60_000;
+/** Leituras seguidas com o mpv ocioso e sem vídeo (0,5 s cada) até concluir que a abertura falhou. */
+const IDLE_READS_BEFORE_REOPEN = 6;
 
 /** Falha de um comando ao mpv que não impede assistir: vai para o log, não para a tela. */
 function logMpvFailure(action: string, reason: unknown): void {
@@ -70,6 +74,8 @@ interface NativeMpvStatus {
   buffering: boolean;
   /** Até onde (s) o mpv já tem dados prontos à frente; null quando não diz. */
   cache_end?: number | null;
+  /** O mpv não tem nenhum arquivo aberto. */
+  idle?: boolean;
 }
 
 interface NativeMpvPartyPlayerProps {
@@ -138,8 +144,14 @@ export default function NativeMpvPartyPlayer({
   const entryRef = useRef({ hidden: true, seeks: 0 });
   entryRef.current.hidden = revealedSrc !== src;
   /** Reaberturas deste vídeo: as primeiras são automáticas, sem tirar a tela de carregamento. */
-  const [reopen, setReopen] = useState({ src, count: 0 });
+  const [reopen, setReopen] = useState({ src, count: 0, turn: 0 });
   const reopenCount = reopen.src === src ? reopen.count : 0;
+  const reopenTurn = reopen.turn;
+  const reopenPlayer = (count: number) => setReopen((current) => ({ src, count, turn: current.turn + 1 }));
+  const serverNowRef = useRef(serverNow);
+  serverNowRef.current = serverNow;
+  /** Última posição em que o vídeo tocou de verdade (o mpv pula para o fim quando a fonte falha). */
+  const lastPlayedRef = useRef<number | null>(null);
   // Controles somem com o mouse parado, como nos outros players e nas lives (usePlayerChrome).
   const menu: PartyMenu | null = speedOpen ? 'speed' : audioOpen ? 'audio' : subtitlesOpen ? 'subtitles' : null;
   const setMenu = (next: PartyMenu | null) => {
@@ -193,6 +205,7 @@ export default function NativeMpvPartyPlayer({
     lastSeekRef.current = null;
     pendingSeekRef.current = null;
     seekLatencyRef.current = 0;
+    lastPlayedRef.current = null;
     entryRef.current.seeks = 0;
     speedRef.current = 1;
     partyLog('mpv: abrindo vídeo', { partyId: party.partyId });
@@ -209,7 +222,16 @@ export default function NativeMpvPartyPlayer({
         setRuntimeProgress(null);
       }
       if (cancelled) return;
-      await invoke('native_mpv_start', { source: src });
+      // Abre já no ponto da sala: do começo, o seek só saía depois de baixar um trecho que ninguém vai ver.
+      const room = partyRef.current;
+      const start = nativeStartPosition({
+        playing: room.playing,
+        ended: Boolean(room.ended),
+        expected: expectedPosition(room, serverNowRef.current()),
+        baseRate: room.playbackRate ?? 1,
+      });
+      if (start !== null) markSeek(start);
+      await invoke('native_mpv_start', { source: src, start });
       started = true;
       if (cancelled) {
         await invoke('native_mpv_stop').catch(() => undefined);
@@ -222,7 +244,7 @@ export default function NativeMpvPartyPlayer({
       if (cancelled) return;
       partyLog('mpv: não abriu o vídeo', { partyId: party.partyId, error: partyErrorText(reason) }, 'error');
       if (reopenCount < PLAYER_AUTO_RETRIES) {
-        retryTimer = window.setTimeout(() => setReopen({ src, count: reopenCount + 1 }), 1_500);
+        retryTimer = window.setTimeout(() => reopenPlayer(reopenCount + 1), 1_500);
         return;
       }
       setStarting(false);
@@ -237,7 +259,7 @@ export default function NativeMpvPartyPlayer({
         void serializeMpvLifecycle(() => invoke('native_mpv_stop').then(() => undefined));
       }
     };
-  }, [src, party.partyId, reopenCount]);
+  }, [src, party.partyId, reopenTurn]);
 
   // Tela cheia de verdade: o player ocupa a página inteira (sem sala/chat). O Tauri já põe
   // a janela em tela cheia do Windows quando o WebView2 tem um elemento em tela cheia.
@@ -301,6 +323,20 @@ export default function NativeMpvPartyPlayer({
     let cancelled = false;
     let polling = false;
     let failures = 0;
+    let idleReads = 0;
+    const openedAt = Date.now();
+    const reopenOrFail = (reason: string) => {
+      cancelled = true;
+      const used = Date.now() - openedAt >= PLAYER_HEALTHY_MS ? 0 : reopenCount;
+      const again = used < PLAYER_AUTO_RETRIES;
+      partyLog(again ? 'mpv: reabrindo' : 'mpv: mostrando erro', { error: reason }, 'error');
+      if (again) {
+        setRevealedSrc(null);
+        reopenPlayer(used + 1);
+      } else {
+        setError(reason);
+      }
+    };
     const poll = async () => {
       if (polling || cancelled) return;
       polling = true;
@@ -315,8 +351,6 @@ export default function NativeMpvPartyPlayer({
           if (latency !== null) {
             seekLatencyRef.current = latency;
             pendingSeekRef.current = null;
-          } else if (Date.now() - pendingSeek.startedAt > 15_000) {
-            pendingSeekRef.current = null;
           }
         }
         const changed = !sameNativeStatus(statusRef.current, next);
@@ -330,6 +364,18 @@ export default function NativeMpvPartyPlayer({
           openTimeline.finish('mpvPronto');
           onReadyRef.current?.(partyRef.current.partyId, true);
         }
+        if (!next.eof_reached && !next.buffering && next.time_pos !== null) lastPlayedRef.current = next.time_pos;
+        idleReads = next.idle && next.duration === null ? idleReads + 1 : 0;
+        if (idleReads >= IDLE_READS_BEFORE_REOPEN) {
+          reopenOrFail('O vídeo não abriu. A fonte parou de responder.');
+          return;
+        }
+        if (next.eof_reached && !endedRef.current && !partyRef.current.ended
+          && !nativeReachedEnd(next.duration, lastPlayedRef.current, lastSeekRef.current?.target ?? null)) {
+          // Falha da fonte no meio do filme: não é o fim para a sala.
+          reopenOrFail('A fonte do vídeo parou de responder.');
+          return;
+        }
         if (next.eof_reached && !endedRef.current) {
           endedRef.current = true;
           onQueueEndedRef.current(partyRef.current.seq, next.duration ?? next.time_pos ?? 0);
@@ -339,15 +385,7 @@ export default function NativeMpvPartyPlayer({
         failures += 1;
         if (failures === 1) logMpvFailure('ler estado', reason);
         if (failures >= STATUS_FAILURES_BEFORE_ERROR) {
-          cancelled = true;
-          const again = reopenCount < PLAYER_AUTO_RETRIES;
-          partyLog(again ? 'mpv: sem resposta, reabrindo' : 'mpv: sem resposta, mostrando erro', { failures, error: partyErrorText(reason) }, 'error');
-          if (again) {
-            setRevealedSrc(null);
-            setReopen({ src, count: reopenCount + 1 });
-          } else {
-            setError(partyErrorText(reason));
-          }
+          reopenOrFail(partyErrorText(reason));
         }
       } finally {
         polling = false;
@@ -359,7 +397,7 @@ export default function NativeMpvPartyPlayer({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [starting, error, src, reopenCount]);
+  }, [starting, error, src, reopenTurn]);
 
   // O relógio da sala continua autoritativo: pausado vai exato para a posição da sala;
   // tocando, deriva pequena corrige pela velocidade e grande vira seek (ver nativeMpvSync).
@@ -380,6 +418,7 @@ export default function NativeMpvPartyPlayer({
         timePos: actual.time_pos,
         duration: actual.duration,
         buffering: actual.buffering,
+        cacheEnd: actual.cache_end,
         paused: actual.paused,
         expected: expectedPosition(state, serverNow(), actual.duration ?? Number.POSITIVE_INFINITY),
         now,
@@ -512,7 +551,9 @@ export default function NativeMpvPartyPlayer({
 
   // Sincronia automática contínua: liga sozinha com legenda baixada (chave ligada por padrão).
   // O mpv mede o nível com o filtro astats. Ajuste manual desliga para aquela legenda.
-  const autoSyncEnabled = autoSyncPref && !autoSyncPaused && Boolean(activeDownloaded);
+  const autoSyncEnabled = autoSyncPref && !autoSyncPaused && Boolean(activeDownloaded)
+    // A leitura adiantada disputa a rede: só depois que o vídeo chegou no ponto da sala.
+    && revealedSrc === src;
   const adjustSubtitleManually = (change: (current: number) => number) => {
     if (autoSyncEnabled) {
       setAutoSyncPaused(true);
@@ -762,7 +803,7 @@ export default function NativeMpvPartyPlayer({
           background={cinema?.background}
           logo={cinema?.logo}
           message={error}
-          onRetry={() => setReopen({ src, count: reopenCount + 1 })}
+          onRetry={() => reopenPlayer(reopenCount + 1)}
           onOpenSources={onOpenSources}
           onFallback={onFallback}
         />

@@ -49,7 +49,7 @@ import { PlayerErrorState } from './ui/PlayerErrorState';
 import PartyPlayToggle from './PartyPlayToggle';
 import PartyPlaybackEnded, { usePlaybackFinished } from './PartyPlaybackEnded';
 import { usePartyToggleGate } from '../lib/party/partySteer';
-import { EMBED_QUIET_MS, embedEntryStep, startPartyEntry } from '../lib/party/partyEntry';
+import { EMBED_PLAY_RETRY_MS, EMBED_QUIET_MS, EMBED_RESYNC_REST_MS, embedEntryStep, startPartyEntry } from '../lib/party/partyEntry';
 import { partyLog } from '../lib/party/partyLog';
 import { PartyEnteringLabel } from './PartyEnteringLabel';
 import { partyReadyWaitLabel } from '../lib/party/partyReady';
@@ -280,6 +280,10 @@ export default function PartyYouTubePlayer({
   const entryRef = useRef(startPartyEntry(0));
   /** Até quando play, pausa e salto vindos do iframe são efeito da sincronia, não de alguém. */
   const quietUntilRef = useRef(0);
+  /** Realinhamento depois da entrada: mesmos passos dela, com o vídeo à mostra. */
+  const resyncRef = useRef(false);
+  const resyncAfterRef = useRef(0);
+  const playTryRef = useRef(0);
   const [buffering, setBuffering] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [live, setLive] = useState(false);
@@ -449,6 +453,11 @@ export default function PartyYouTubePlayer({
     optionProbeRef.current = false;
     setChoicesSettled(true);
     if (!partyRef.current.playing) active.pauseVideo?.();
+    else if (active.getPlayerState() === window.YT?.PlayerState.PLAYING) {
+      // A sala deu play durante a sondagem: o iframe já toca e não avisa de novo.
+      hasPlayedOnceRef.current = true;
+      setShowingVideo(true);
+    }
     restoreAudio(active);
   }, [applyChosenQuality, readPlayerChoices, restoreAudio]);
 
@@ -463,6 +472,22 @@ export default function PartyYouTubePlayer({
     quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
     player.seekTo(to, true);
     lastObservedRef.current = to;
+  }, []);
+
+  /** O iframe às vezes ignora o play sem avisar: pede de novo, com intervalo. */
+  const retryPlay = useCallback((player: YouTubePlayerApi) => {
+    const states = window.YT?.PlayerState;
+    if (!states || Date.now() - playTryRef.current < EMBED_PLAY_RETRY_MS) return;
+    if ([states.PLAYING, states.BUFFERING, states.ENDED].includes(player.getPlayerState())) return;
+    playTryRef.current = Date.now();
+    player.playVideo();
+  }, []);
+
+  const startResync = useCallback(() => {
+    if (resyncRef.current || Date.now() < resyncAfterRef.current) return;
+    resyncRef.current = true;
+    entryRef.current = startPartyEntry(Date.now(), entryRef.current.lead);
+    quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
   }, []);
 
   const applyState = useCallback(() => {
@@ -488,7 +513,8 @@ export default function PartyYouTubePlayer({
     // Os saltos da entrada são do laço periódico, que mede o atraso de cada um.
     const entering = !enteredRef.current;
     if (!entering && Math.abs(currentTime - expected) > SEEK_THRESHOLD_S && !seekLockRef.current.holdRoomSync(expected)) {
-      syncSeek(player, expected);
+      if (partyRef.current.playing) { resyncAfterRef.current = 0; startResync(); }
+      else syncSeek(player, expected);
     }
     const state = player.getPlayerState();
     if (partyRef.current.playing && state !== api.PlayerState.PLAYING) {
@@ -496,7 +522,7 @@ export default function PartyYouTubePlayer({
     } else if (!partyRef.current.playing && state !== api.PlayerState.PAUSED) {
       player.pauseVideo();
     }
-  }, [alignLive, playbackEnd.localRef, ready, serverNow, syncSeek]);
+  }, [alignLive, playbackEnd.localRef, ready, serverNow, startResync, syncSeek]);
 
   useEffect(() => {
     let cancelled = false;
@@ -681,7 +707,8 @@ export default function PartyYouTubePlayer({
         alignLive(player);
         return;
       }
-      if (!enteredRef.current) {
+      if (!enteredRef.current || resyncRef.current) {
+        if (resyncRef.current) quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
         // Esperando o toque da pessoa: o prazo da entrada só conta depois dele.
         if (needsGesture) {
           entryRef.current = startPartyEntry(Date.now());
@@ -701,7 +728,10 @@ export default function PartyYouTubePlayer({
         if (step.action === 'seek') syncSeek(player, step.to);
         if (step.action === 'hold') player.pauseVideo();
         if (step.action === 'play') player.playVideo();
+        if (step.action === 'wait' && room.playing && !state.holding) retryPlay(player);
         if (step.action !== 'enter') return;
+        resyncAfterRef.current = step.aligned || state.seeks === 0 ? 0 : Date.now() + EMBED_RESYNC_REST_MS;
+        resyncRef.current = false;
         quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
         markEntered(step.aligned);
       }
@@ -714,13 +744,13 @@ export default function PartyYouTubePlayer({
           onControl(true, nextCurrent);
           return;
         }
-        if (drift > SEEK_THRESHOLD_S) {
-          syncSeek(player, expected);
-        }
+        if (drift > SEEK_THRESHOLD_S) startResync();
+      } else if (partyRef.current.playing && !needsGesture) {
+        retryPlay(player);
       }
     }, entered ? 500 : 250);
     return () => window.clearInterval(timer);
-  }, [alignLive, duration, entered, markEntered, needsGesture, ready, serverNow, onControl, syncSeek]);
+  }, [alignLive, duration, entered, markEntered, needsGesture, ready, serverNow, onControl, retryPlay, startResync, syncSeek]);
 
   useEffect(() => {
     if (!ready || optionProbeStartedRef.current) return;

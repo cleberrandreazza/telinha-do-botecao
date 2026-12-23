@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { noteNativeSeekLanded, planNativeMpvSync, type NativeSyncInput } from './nativeMpvSync.ts';
+import { nativeReachedEnd, nativeStartPosition, noteNativeSeekLanded, planNativeMpvSync, type NativeSyncInput } from './nativeMpvSync.ts';
 
 const base: NativeSyncInput = {
   playing: true,
@@ -90,4 +90,42 @@ test('mede quanto o seek levou quando o mpv volta a tocar no ponto', () => {
   assert.equal(noteNativeSeekLanded({ startedAt: 1_000, target: 50 }, { timePos: 50.2, buffering: false }, 3_000, 4), 3);
   assert.equal(noteNativeSeekLanded({ startedAt: 1_000, target: 50 }, { timePos: 10, buffering: false }, 3_000, 0), null);
   assert.equal(noteNativeSeekLanded({ startedAt: 1_000, target: 50 }, { timePos: 50.2, buffering: true }, 3_000, 0), null);
+});
+
+test('abre ja no ponto da sala, com folga se ela esta tocando', () => {
+  assert.equal(nativeStartPosition({ playing: true, ended: false, expected: 600, baseRate: 1 }), 602);
+  assert.equal(nativeStartPosition({ playing: false, ended: false, expected: 600, baseRate: 1 }), 600);
+  assert.equal(nativeStartPosition({ playing: true, ended: false, expected: 0.4, baseRate: 1 }), null);
+  assert.equal(nativeStartPosition({ playing: false, ended: true, expected: 7_200, baseRate: 1 }), null);
+});
+
+test('chegou antes da sala: espera parado, sem saltar de volta', () => {
+  const ahead = { ...base, timePos: 112, lastSeekAt: 90_000, lastSeekTarget: 112 };
+  assert.deepEqual(planNativeMpvSync(ahead), { pause: true, seek: null, speed: null });
+  assert.deepEqual(planNativeMpvSync({ ...ahead, paused: true }), { pause: null, seek: null, speed: null });
+  assert.deepEqual(planNativeMpvSync({ ...ahead, paused: true, expected: 111.9 }), { pause: false, seek: null, speed: null });
+});
+
+test('seek ainda carregando: so repete se a sala mudou de ponto', () => {
+  const loading = { ...base, buffering: true, timePos: 100, lastSeekTarget: 100, lastSeekAt: 80_000 };
+  assert.equal(planNativeMpvSync({ ...loading, expected: 119 }).seek, null);
+  assert.equal(planNativeMpvSync({ ...loading, expected: 900 }).seek, 900);
+  assert.equal(planNativeMpvSync({ ...loading, expected: 20 }).seek, 20);
+});
+
+test('sala pausada: seek demorado nao e repetido enquanto carrega', () => {
+  const plan = planNativeMpvSync({ ...base, playing: false, paused: true, buffering: true, timePos: 0, expected: 2_700, lastSeekAt: 40_000, lastSeekTarget: 2_700 });
+  assert.equal(plan.seek, null);
+});
+
+test('ponto da sala ja baixado: salta na hora e sem folga', () => {
+  const plan = planNativeMpvSync({ ...base, timePos: 94, cacheEnd: 160, seekLatencyS: 6, lastSeekAt: 99_000, lastSeekTarget: 94 });
+  assert.equal(plan.seek, 100);
+});
+
+test('falha da fonte no meio nao e o fim do filme', () => {
+  assert.equal(nativeReachedEnd(7_200, 2_700, 2_702), false);
+  assert.equal(nativeReachedEnd(7_200, 7_199, 2_702), true);
+  assert.equal(nativeReachedEnd(7_200, 100, 7_195), true);
+  assert.equal(nativeReachedEnd(null, 100, null), false);
 });
