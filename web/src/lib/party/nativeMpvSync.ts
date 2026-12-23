@@ -144,19 +144,18 @@ export const NATIVE_CUT_MAX_RETRIES = 5;
 /**
  * O mpv avisa "fim" (`eof-reached`) também quando a leitura do arquivo falha no meio: um pedaço
  * do torrent que demora mais que o prazo do servidor local. Aí o tempo pula para o fim, então
- * vale a última posição que tocou de verdade (`lastPlayed`), o último seek ou o ponto da sala
- * (arquivo que declara duração maior do que tem).
+ * vale a última posição que tocou de verdade desde o último seek (`lastPlayed`) ou o ponto da
+ * sala (arquivo que declara duração maior do que tem). O alvo de um seek não prova nada.
  */
 export function nativeEndOf(
   status: { eof_reached: boolean; time_pos: number | null; duration: number | null },
   expected: number,
   lastPlayed: number | null = status.time_pos,
-  lastSeekTarget: number | null = null,
 ): 'none' | 'ended' | 'cut' {
   if (!status.eof_reached) return 'none';
   const { duration } = status;
   if (duration === null || !(duration > 0)) return 'ended';
   const slack = Math.min(60, Math.max(20, duration * 0.01));
-  const reached = Math.max(lastPlayed ?? 0, lastSeekTarget ?? 0, Number.isFinite(expected) ? expected : 0);
+  const reached = Math.max(lastPlayed ?? 0, Number.isFinite(expected) ? expected : 0);
   return reached >= duration - slack ? 'ended' : 'cut';
 }

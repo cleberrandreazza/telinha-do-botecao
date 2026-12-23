@@ -55,7 +55,7 @@ let mpvLifecycleQueue: Promise<unknown> = Promise.resolve();
 const STATUS_FAILURES_BEFORE_ERROR = 8;
 /** Reaberturas automáticas do player antes de mostrar qualquer aviso. */
 const PLAYER_AUTO_RETRIES = 2;
-/** Tocou bem por este tempo: a próxima falha volta a ter todas as tentativas. */
+/** Teve imagem por este tempo: a próxima falha volta a ter todas as tentativas. */
 const PLAYER_HEALTHY_MS = 60_000;
 /** Leituras seguidas com o mpv ocioso e sem vídeo (0,5 s cada) até concluir que a abertura falhou. */
 const IDLE_READS_BEFORE_REOPEN = 6;
@@ -148,6 +148,8 @@ export default function NativeMpvPartyPlayer({
   const downloadQueueRef = useRef<Promise<void>>(Promise.resolve());
   /** O áudio deste vídeo já foi escolhido (o original, sozinho, ou outro pela pessoa). */
   const audioChosenRef = useRef(false);
+  /** Faixa de áudio (`aid`) que a pessoa escolheu: volta depois de reabrir o player. */
+  const audioPickRef = useRef<number | null>(null);
   /** Enquadramento, como no player do navegador: Ajustar → Preencher → Esticar. */
   const [fitIndex, setFitIndex] = useState(0);
   const fitMode = videoFitAt(fitIndex);
@@ -198,6 +200,8 @@ export default function NativeMpvPartyPlayer({
     const now = Date.now();
     lastSeekRef.current = { at: now, target };
     pendingSeekRef.current = { startedAt: now, target };
+    // A posição tocada antes do seek não prova nada sobre o ponto novo.
+    lastPlayedRef.current = null;
   };
   const reportedReady: boolean | null = error ? null : readyReportedRef.current;
   const serverAgrees = partyReadyAgrees(party, myPeerId, reportedReady);
@@ -340,10 +344,10 @@ export default function NativeMpvPartyPlayer({
     let polling = false;
     let failures = 0;
     let idleReads = 0;
-    const openedAt = Date.now();
+    let playedReads = 0;
     const reopenOrFail = (reason: string) => {
       cancelled = true;
-      const used = Date.now() - openedAt >= PLAYER_HEALTHY_MS ? 0 : reopenCount;
+      const used = playedReads * 500 >= PLAYER_HEALTHY_MS ? 0 : reopenCount;
       const again = used < PLAYER_AUTO_RETRIES;
       partyLog(again ? 'mpv: reabrindo' : 'mpv: mostrando erro', { error: reason }, 'error');
       if (again) {
@@ -364,7 +368,7 @@ export default function NativeMpvPartyPlayer({
         if (cancelled) return;
         const room = partyRef.current;
         const expected = expectedPosition(room, serverNow(), read.duration ?? undefined);
-        const end = nativeEndOf(read, expected, lastPlayedRef.current, lastSeekRef.current?.target ?? null);
+        const end = nativeEndOf(read, expected, lastPlayedRef.current);
         // Leitura cortada: para a tela e a sincronia é "carregando", nunca fim de filme.
         const next = end === 'cut' ? { ...read, eof_reached: false, buffering: true } : read;
         if (end === 'cut') {
@@ -409,7 +413,10 @@ export default function NativeMpvPartyPlayer({
           openTimeline.finish('mpvPronto');
           onReadyRef.current?.(partyRef.current.partyId, true);
         }
-        if (!next.eof_reached && !next.buffering && next.time_pos !== null) lastPlayedRef.current = next.time_pos;
+        if (!next.eof_reached && !next.buffering && next.time_pos !== null) {
+          lastPlayedRef.current = next.time_pos;
+          playedReads += 1;
+        }
         idleReads = next.idle && next.duration === null ? idleReads + 1 : 0;
         if (idleReads >= IDLE_READS_BEFORE_REOPEN) {
           reopenOrFail('O vídeo não abriu. A fonte parou de responder.');
@@ -537,10 +544,8 @@ export default function NativeMpvPartyPlayer({
       })
       .catch(() => undefined);
   };
+  // Escolhas valem por vídeo: reabrir o player (falha da fonte) não apaga.
   useEffect(() => {
-    setTracks([]);
-    setAudioOpen(false);
-    setSubtitlesOpen(false);
     setSubtitleOffset(0);
     setSubtitleScale(1);
     setAutoSyncPaused(false);
@@ -548,7 +553,14 @@ export default function NativeMpvPartyPlayer({
     previousChoiceRef.current = null;
     setDownload(null);
     downloadsRef.current.clear();
-    audioChosenRef.current = false;
+    audioPickRef.current = null;
+  }, [src]);
+  useEffect(() => {
+    setTracks([]);
+    setAudioOpen(false);
+    setSubtitlesOpen(false);
+    // Instância nova do mpv: sem escolha da pessoa, o áudio original entra de novo sozinho.
+    audioChosenRef.current = audioPickRef.current !== null;
     tracksStableRef.current = 0;
     if (starting || error) return;
     refreshTracks();
@@ -730,7 +742,10 @@ export default function NativeMpvPartyPlayer({
   const chooseAudio = (index: number, auto = false) => {
     const id = audioMenu.ids[index];
     if (id === undefined) return;
-    if (!auto) audioChosenRef.current = true;
+    if (!auto) {
+      audioChosenRef.current = true;
+      audioPickRef.current = id;
+    }
     setAudioOpen(false);
     void invoke('native_mpv_select_track', { track: 'aid', id }).then(refreshTracks).catch((reason) => logMpvFailure('trocar áudio', reason));
   };
@@ -842,6 +857,16 @@ export default function NativeMpvPartyPlayer({
     partyLog('legenda pt-BR do arquivo escolhida sozinha', { faixa: ownBrazilianId });
     void selectSubtitle(ownBrazilianId).catch(() => undefined);
   }, [starting, error, subtitleChoice, ownBrazilianId, src, reopenTurn]);
+
+  // Player reaberto: devolve a faixa do arquivo (ou o desligado) e o áudio que a pessoa escolheu.
+  // A baixada e a traduzida voltam pelos efeitos delas.
+  useEffect(() => {
+    if (starting || error || !fileOpen || reopenTurn === 0) return;
+    const choice = subtitleChoiceRef.current;
+    if (choice === 'off' || typeof choice === 'number') void selectSubtitle(choice === 'off' ? null : choice).catch(() => undefined);
+    const audio = audioPickRef.current;
+    if (audio !== null) void invoke('native_mpv_select_track', { track: 'aid', id: audio }).then(refreshTracks).catch((reason) => logMpvFailure('trocar áudio', reason));
+  }, [starting, error, fileOpen, reopenTurn]);
 
   const togglePlay = () => {
     if (!status || (party.playing ? !canSteer : (!canStart || waitingForPeers))) return;

@@ -140,8 +140,9 @@ test('fim de verdade continua valendo', () => {
 
 test('o mpv pula o tempo para o fim quando a fonte falha: nao e o fim do filme', () => {
   const jumped = { eof_reached: true, time_pos: 7_200, duration: 7_200 };
-  assert.equal(nativeEndOf(jumped, 2_702, 2_700, null), 'cut');
-  assert.equal(nativeEndOf(jumped, 2_702, null, null), 'cut');
-  assert.equal(nativeEndOf(jumped, 2_702, 7_199, null), 'ended');
-  assert.equal(nativeEndOf(jumped, 2_702, 100, 7_195), 'ended');
+  assert.equal(nativeEndOf(jumped, 2_702, 2_700), 'cut');
+  // Seek ainda a caminho: não há posição tocada, vale só o ponto da sala.
+  assert.equal(nativeEndOf(jumped, 2_702, null), 'cut');
+  assert.equal(nativeEndOf(jumped, 2_702, 7_199), 'ended');
+  assert.equal(nativeEndOf(jumped, 7_195, null), 'ended');
 });
