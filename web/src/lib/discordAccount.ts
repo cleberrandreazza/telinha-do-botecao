@@ -39,16 +39,16 @@ export function peekDiscordProfile(): DiscordProfile | null {
 
 function storeToken(token: string | null) {
   cachedProfile = null;
-  try {
-    if (token) {
-      window.localStorage.setItem(DISCORD_SESSION_KEY, token);
-      window.sessionStorage.setItem(DISCORD_SESSION_KEY, token);
-    } else {
-      window.localStorage.removeItem(DISCORD_SESSION_KEY);
-      storeDiscordProfile(window.localStorage, '', null);
-      window.sessionStorage.removeItem(DISCORD_SESSION_KEY);
-    }
-  } catch { /* storage indisponível */ }
+  // Cada storage por si: o local cheio não pode perder o login que cabe no da aba.
+  for (const storage of [() => window.localStorage, () => window.sessionStorage]) {
+    try {
+      if (token) storage().setItem(DISCORD_SESSION_KEY, token);
+      else storage().removeItem(DISCORD_SESSION_KEY);
+    } catch { /* storage indisponível */ }
+  }
+  if (!token) {
+    try { storeDiscordProfile(window.localStorage, '', null); } catch { /* storage indisponível */ }
+  }
   window.dispatchEvent(new CustomEvent(DISCORD_ACCOUNT_EVENT));
 }
 
@@ -60,10 +60,14 @@ async function postJson(path: string, body: Record<string, unknown>): Promise<Re
   });
 }
 
+let profileFetchTurn = 0;
+let profileAppliedTurn = 0;
+
 /** Perfil da conta conectada. `null` quando não há sessão ou ela expirou (a sessão local é limpa). */
 export async function fetchDiscordProfile(): Promise<DiscordProfile | null> {
   const token = readDiscordSessionToken();
   if (!token) return null;
+  const turn = ++profileFetchTurn;
   try {
     const response = await postJson('/discord/me', { sessionToken: token });
     // Desconectou ou trocou de conta durante a busca: um 401 atrasado apagaria a conta nova.
@@ -75,8 +79,9 @@ export async function fetchDiscordProfile(): Promise<DiscordProfile | null> {
     // Servidor fora do ar (ex.: acordando): mantém o perfil já conhecido em vez de mostrar "Conectar".
     if (!response.ok) return peekDiscordProfile();
     const profile = await response.json() as DiscordProfile;
-    // Desconectou ou trocou de conta durante a busca: a resposta é da sessão antiga.
-    if (readDiscordSessionToken() !== token) return peekDiscordProfile();
+    // Desconectou, trocou de conta ou uma busca mais nova já respondeu.
+    if (readDiscordSessionToken() !== token || turn < profileAppliedTurn) return peekDiscordProfile();
+    profileAppliedTurn = turn;
     const previous = peekDiscordProfile();
     cachedProfile = { token, profile };
     try { storeDiscordProfile(window.localStorage, token, profile); } catch { /* storage indisponível */ }

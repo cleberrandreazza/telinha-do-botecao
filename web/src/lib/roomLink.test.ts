@@ -44,6 +44,7 @@ test('a sessão do Discord sobrevive a uma aba nova', () => {
   const session = { getItem: () => null };
   assert.equal(readStoredDiscordSession(local, session), token);
   assert.equal(readStoredDiscordSession({ getItem: () => null }, { getItem: () => token }), token);
+  assert.equal(readStoredDiscordSession({ getItem: () => { throw new Error('bloqueado'); } }, { getItem: () => token }), token);
   assert.equal(readStoredDiscordSession({ getItem: () => 'curto' }, { getItem: () => null }), '');
 });
 

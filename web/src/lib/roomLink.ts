@@ -24,9 +24,15 @@ export function readStoredDiscordSession(
   local: { getItem(key: string): string | null } | null | undefined,
   session: { getItem(key: string): string | null } | null | undefined,
 ): string {
-  return normalizeDiscordCode(local?.getItem(DISCORD_SESSION_KEY))
-    ?? normalizeDiscordCode(session?.getItem(DISCORD_SESSION_KEY))
-    ?? '';
+  // Um storage bloqueado não impede de ler o outro.
+  const read = (storage: typeof local) => {
+    try {
+      return normalizeDiscordCode(storage?.getItem(DISCORD_SESSION_KEY));
+    } catch {
+      return null;
+    }
+  };
+  return read(local) ?? read(session) ?? '';
 }
 
 export function normalizeDiscordCode(raw: string | null | undefined): string | null {

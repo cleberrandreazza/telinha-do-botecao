@@ -39,6 +39,8 @@ export function createDiscordStore(databaseUrl) {
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
   });
+  // O banco fecha conexões paradas quando reinicia. Sem ouvinte, isso encerra o processo.
+  pool.on('error', (error) => console.warn('[discord] conexão com o banco caiu:', error.message));
 
   return {
     async initialize() {

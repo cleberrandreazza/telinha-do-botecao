@@ -667,7 +667,16 @@ function evictStaleSelf(room, peer) {
 }
 
 // ── HTTP server ─────────────────────────────────────────
-const httpServer = createServer(async (req, res) => {
+// Erro sem tratamento num pedido (URL torta, banco fora do ar) fecharia o processo com todas as salas.
+const httpServer = createServer((req, res) => {
+  handleHttp(req, res).catch((error) => {
+    console.error('[http] pedido falhou:', error?.message || error);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  });
+});
+
+async function handleHttp(req, res) {
   if (discordOAuth && await discordOAuth.handle(req, res)) return;
   // health check
   const requestPath = (req.url || '').split('?')[0];
@@ -777,7 +786,7 @@ const httpServer = createServer(async (req, res) => {
   }
   res.writeHead(404);
   res.end();
-});
+}
 
 // ── WebSocket server ────────────────────────────────────
 // maxPayload: SDP e ICE cabem em poucos KB; o teto maior permite foto do chat.
@@ -833,14 +842,20 @@ wss.on('connection', (ws) => {
   sendPresenceNow(ws);
   broadcastPresenceStats();
 
-  ws.on('message', async (data) => {
+  ws.on('message', (data) => {
+    handleMessage(data).catch((error) => {
+      console.error(`[peer] mensagem de ${peerId} falhou:`, error?.message || error);
+    });
+  });
+
+  async function handleMessage(data) {
     let msg;
     try {
       msg = JSON.parse(data.toString());
     } catch {
       return;
     }
-    // `null` é JSON válido, e um erro aqui dentro derruba o servidor com todas as salas.
+    // `null` também é JSON válido.
     if (!msg || typeof msg !== 'object') return;
 
     peer.lastSeen = Date.now();
@@ -967,7 +982,7 @@ wss.on('connection', (ws) => {
         if (ws.readyState !== ws.OPEN) return;
         let room = rooms.get(code);
         if (!room && discordStore) {
-          const mapping = await discordStore.getVoiceRoomByCode(code);
+          const mapping = await discordStore.getVoiceRoomByCode(code).catch(() => null);
           if (mapping) room = restoreVoiceRoom(rooms, code, mapping.voiceChannelId, mapping.guildId);
         }
         if (!room) {
@@ -1888,7 +1903,7 @@ wss.on('connection', (ws) => {
       default:
         break;
     }
-  });
+  }
 
   ws.on('close', () => {
     removeFromRoom(peer);
