@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  addSpan, cleanCue, coveredUntil, firstHole, looksEnglish, nextChunk, parseTimedText, pickEnglishTrack, pickReferenceTrack, placeUnit,
-  planUnits, shouldPublish, splitByWeight, splitSentences, toSrt, unlabelledTracks, type EmbeddedSubtitleTrack,
-} from './subtitleTranslation.ts';
+import { addSpan, cleanCue, coveredUntil, firstHole, looksEnglish, nextChunk, parseTimedText, pickEnglishTrack, pickReferenceTrack, placeUnit, planUnits, shouldPublish, splitByWeight, splitSentences, toSrt, unlabelledTracks, type EmbeddedSubtitleTrack, wrapLines } from './subtitleTranslation.ts';
 
 const track = (partial: Partial<EmbeddedSubtitleTrack> & { number: number }): EmbeddedSubtitleTrack => ({
   lang: 'eng', name: '', codec: 'S_TEXT/UTF8', text: true, forced: false, hearing_impaired: false, indexed: 1000, ...partial,
@@ -130,4 +127,16 @@ test('legenda inteira: depois do que vem pela frente, preenche o que ficou para 
   assert.deepEqual(firstHole([[92, 6000]], 6000), [0, 60]);
   assert.deepEqual(firstHole([[0, 60], [92, 6000]], 6000), [60, 92]);
   assert.equal(firstHole([[0, 6000]], 6000), null);
+});
+
+test('texto enorme nao trava a reparticao das falas', () => {
+  const text = Array.from({ length: 30_000 }, (_, index) => `palavra${index}`).join(' ');
+  const started = performance.now();
+  assert.equal(splitByWeight(text, [1, 1, 1, 1]).join(' '), text);
+  assert.equal(wrapLines(text).replace('\n', ' '), text);
+  assert.ok(performance.now() - started < 3_000);
+});
+
+test('tempo nao finito vira zero no SRT', () => {
+  assert.ok(!/NaN|Infinity/.test(toSrt([{ start: Number.POSITIVE_INFINITY, end: Number.NaN, text: 'oi' }])));
 });

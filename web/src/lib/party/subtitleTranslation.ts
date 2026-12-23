@@ -174,10 +174,18 @@ export function planUnits(cues: readonly TimedText[]): { units: TranslationUnit[
   return { units, open };
 }
 
+/** `[i]` = tamanho das `i` primeiras palavras juntas com um espaço. */
+function joinedLengths(words: readonly string[]): number[] {
+  const lengths = [0];
+  for (const word of words) lengths.push(lengths[lengths.length - 1]! + (lengths.length > 1 ? 1 : 0) + word.length);
+  return lengths;
+}
+
 /** Parte o texto em pedaços proporcionais aos pesos, sem cortar palavra. */
 export function splitByWeight(text: string, weights: readonly number[]): string[] {
   const words = text.split(/\s+/).filter(Boolean);
   const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+  const lengths = joinedLengths(words);
   const parts: string[] = [];
   let from = 0;
   let share = 0;
@@ -188,7 +196,7 @@ export function splitByWeight(text: string, weights: readonly number[]): string[
     let best = Math.min(from + 1, Math.max(from, maxTo));
     let bestCost = Number.POSITIVE_INFINITY;
     for (let to = from + 1; to <= maxTo; to += 1) {
-      const length = words.slice(0, to).join(' ').length;
+      const length = lengths[to]!;
       // Depois de vírgula ou ponto a quebra soa natural: vale uns 12 caracteres de desvio.
       const cost = Math.abs(length - target) - (/[,.;:?!…]$/.test(words[to - 1]!) ? 12 : 0);
       if (cost < bestCost) { best = to; bestCost = cost; }
@@ -206,12 +214,14 @@ export function wrapLines(text: string, width = 42): string {
   const words = text.split(' ');
   let best = text;
   let bestCost = Number.POSITIVE_INFINITY;
+  let bestAt = 0;
+  const lengths = joinedLengths(words);
+  const all = lengths[words.length]!;
   for (let at = 1; at < words.length; at += 1) {
-    const top = words.slice(0, at).join(' ');
-    const bottom = words.slice(at).join(' ');
-    const cost = Math.max(top.length, bottom.length);
-    if (cost < bestCost) { best = `${top}\n${bottom}`; bestCost = cost; }
+    const cost = Math.max(lengths[at]!, all - lengths[at]! - 1);
+    if (cost < bestCost) { bestAt = at; bestCost = cost; }
   }
+  if (bestAt > 0) best = `${words.slice(0, bestAt).join(' ')}\n${words.slice(bestAt).join(' ')}`;
   return best;
 }
 
@@ -241,7 +251,7 @@ export function placeUnit(unit: TranslationUnit, translated: readonly string[]):
 }
 
 function stamp(seconds: number): string {
-  const ms = Math.max(0, Math.round(seconds * 1000));
+  const ms = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
   const pad = (value: number, size = 2) => String(value).padStart(size, '0');
   return `${pad(Math.floor(ms / 3_600_000))}:${pad(Math.floor(ms / 60_000) % 60)}:${pad(Math.floor(ms / 1000) % 60)},${pad(ms % 1000, 3)}`;
 }
