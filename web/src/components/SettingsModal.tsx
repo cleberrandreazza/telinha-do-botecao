@@ -181,6 +181,11 @@ export function setHideDiscordActivity(hidden: boolean): void {
   saveSettings(next);
 }
 
+/** O seletor do app grava a resolução aqui: a escolha é a mesma nos dois lugares. */
+export function setShareResolutionPreference(resolution: '720p' | '1080p'): void {
+  saveSettings({ ...loadSettings(), resolution });
+}
+
 /** O login Discord entra no canal de voz automaticamente por padrão. */
 export function setDiscordFollowPreference(enabled: boolean): void {
   saveSettings({ ...loadSettings(), discordFollow: enabled });

@@ -1,6 +1,6 @@
 //! BGRA da captura para NV12 na GPU, com o mesmo encaixe 16:9 do app.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,8 @@ pub struct Gpu {
     done: DoneSignal,
     waits: WaitCounters,
     state: Mutex<Option<Converter>>,
+    /// Teto de altura da saída. Mudou: o próximo quadro refaz o conversor.
+    target_height: AtomicU32,
 }
 
 /// Como saber que a GPU terminou o blit sem esvaziar a fila a cada consulta.
@@ -187,6 +189,7 @@ impl Gpu {
             done,
             waits: WaitCounters::default(),
             state: Mutex::new(None),
+            target_height: AtomicU32::new(TARGET_HEIGHT),
         })
     }
 
@@ -248,6 +251,11 @@ impl Gpu {
 
     pub fn d3d_lock(&self) -> Arc<RawMutex> {
         Arc::clone(&self.lock)
+    }
+
+    /// Vale no próximo quadro convertido.
+    pub fn set_target_height(&self, height: u32) {
+        self.target_height.store(height, Ordering::Relaxed);
     }
 
     /// Converte o quadro do WGC e espera a GPU antes de devolver a textura ao pool.
@@ -475,7 +483,8 @@ impl Gpu {
         src_width: u32,
         src_height: u32,
     ) -> Result<&'state mut Converter, String> {
-        let (dst_width, dst_height) = schedule::output_size(src_width, src_height, TARGET_HEIGHT);
+        let target_height = self.target_height.load(Ordering::Relaxed);
+        let (dst_width, dst_height) = schedule::output_size(src_width, src_height, target_height);
         let rebuild = match state.as_ref() {
             Some(current) => {
                 current.src_width != src_width

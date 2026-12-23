@@ -65,6 +65,7 @@ pub fn run() {
             native_stream::host::start_native_transmission,
             native_stream::host::stop_native_transmission,
             native_stream::host::switch_native_capture,
+            native_stream::host::set_native_resolution,
             native_stream::host::push_native_signal,
             native_stream::host::sync_native_relay_node,
             native_stream::host::stop_native_relay_node,

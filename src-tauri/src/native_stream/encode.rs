@@ -77,6 +77,12 @@ pub trait LiveEncode {
         action: FrameAction,
     ) -> Result<EncodedFrame, String>;
     fn encoder_name(&self) -> &str;
+    /// Teto de QP dos próximos quadros; `None` volta ao normal. `false`: o encoder não tem
+    /// esse controle e a tela parada fica como saiu.
+    fn cap_qp(&mut self, _max: Option<u32>) -> Result<bool, String> {
+        Ok(false)
+    }
+
     fn frame_size(&self) -> (u32, u32);
     fn profile_name(&self) -> &'static str;
     fn rate_label(&self) -> &'static str {

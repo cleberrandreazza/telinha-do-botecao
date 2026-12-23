@@ -70,7 +70,7 @@ import Room from './components/Room';
 import Reconnecting from './components/Reconnecting';
 import StreamSettings from './components/StreamSettings';
 import DesktopSourcePicker from './components/DesktopSourcePicker';
-import { streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
+import { captureQualityFromSettings, nativeTargetHeight, streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
 import { clearNativePipelineError, noteNativePipelineError, readNativePipelineError } from './lib/nativePipeline';
 import {
   BROWSER_SHARE_LABEL,
@@ -2209,6 +2209,18 @@ export default function App() {
     );
     setPeers((prev) => prev.map((p) => (p.id === myPeerIdRef.current ? { ...p, ...patch } : p)));
     rtcRef.current?.reloadRoomCommsSettings();
+    // Live nativa no ar: a resolução nova vale já no próximo quadro, sem reiniciar.
+    if (nativeActiveRef.current) {
+      const quality = captureQualityFromSettings(settings.resolution);
+      if (quality !== streamResolutionRef.current) {
+        void invoke('set_native_resolution', { targetHeight: nativeTargetHeight(quality) }).then(() => {
+          streamResolutionRef.current = quality;
+          setStreamResolution(quality);
+        }).catch(() => {
+          setStreamerNotice('Não foi possível mudar a resolução. A transmissão continua como estava.');
+        });
+      }
+    }
   }, [nickname]);
 
   const roomCommsSnapshot = useMemo((): RoomCommsSnapshot => {
@@ -2754,6 +2766,10 @@ export default function App() {
         sourceId: request.sourceId,
         kind: request.kind,
       });
+      await invoke('set_native_resolution', { targetHeight: nativeTargetHeight(request.quality) });
+      const resolution = streamConfigForShare(request).resolution;
+      streamResolutionRef.current = resolution;
+      setStreamResolution(resolution);
       setShowDesktopPicker(false);
       returnToPetAfterCapture();
     } catch (cause) {
@@ -2789,6 +2805,7 @@ export default function App() {
         password: roomSecretRef.current || null,
         clientId: myClientIdRef.current || null,
         fpsMode: request.fpsMode ?? 'auto',
+        targetHeight: nativeTargetHeight(request.quality),
       });
     } catch (cause) {
       let message = shareErrorText(cause);
@@ -2832,6 +2849,9 @@ export default function App() {
     const nativeFps: StreamFrameRate = request.fpsMode === '30' ? 30 : 60;
     streamFrameRateRef.current = nativeFps;
     setStreamFrameRate(nativeFps);
+    const nativeResolution = streamConfigForShare(request).resolution;
+    streamResolutionRef.current = nativeResolution;
+    setStreamResolution(nativeResolution);
     const shareAudience = request.audience === 'channel' ? 'channel' : 'room';
     rtcRef.current?.setShareAudience(shareAudience);
     setPeers((prev) => prev.map((peer) => peer.id === myPeerId ? { ...peer, isSharing: true, streamAudience: shareAudience } : peer));

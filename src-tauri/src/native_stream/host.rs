@@ -193,6 +193,7 @@ pub async fn start_native_transmission(
     password: Option<String>,
     client_id: Option<String>,
     fps_mode: Option<String>,
+    target_height: Option<u32>,
 ) -> Result<(), String> {
     let synthetic_qa = super::synthetic_host::enabled();
     let capture_audio = if synthetic_qa {
@@ -217,6 +218,7 @@ pub async fn start_native_transmission(
         fps_mode: fps_mode
             .filter(|mode| !mode.trim().is_empty())
             .unwrap_or_else(|| "auto".to_string()),
+        target_height: super::schedule::target_height_from_choice(target_height),
     };
     super::signal::bind_app(app);
     tauri::async_runtime::spawn_blocking(move || start(share))
@@ -270,6 +272,12 @@ pub async fn stop_native_transmission() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(stop)
         .await
         .map_err(|err| err.to_string())
+}
+
+/// Resolução (720 ou 1080) da transmissão que já está no ar.
+#[tauri::command]
+pub fn set_native_resolution(target_height: u32) -> Result<(), String> {
+    session::request_target_height(super::schedule::target_height_from_choice(Some(target_height)))
 }
 
 #[tauri::command]

@@ -6,6 +6,14 @@
 use std::time::Duration;
 
 pub const TARGET_HEIGHT: u32 = 1080;
+
+/// Altura escolhida no app (720p ou 1080p). Ausente ou desconhecida cai no padrão de 1080.
+pub fn target_height_from_choice(height: Option<u32>) -> u32 {
+    match height {
+        Some(720) => 720,
+        _ => TARGET_HEIGHT,
+    }
+}
 pub const STEP_SECS: u64 = 10;
 pub const MEASURE_SECS: f64 = 2.0;
 pub const BITRATE_HIGH: i64 = 6_000_000;
@@ -172,6 +180,8 @@ pub struct RunConfig {
     pub test_content: TestContent,
     /// Modo de FPS da transmissão nativa (automático ou fixo).
     pub fps_mode: super::fps_controller::FpsMode,
+    /// Teto de altura do vídeo enviado (720 ou 1080).
+    pub target_height: u32,
 }
 
 /// Conteúdo sintético do `--teste-troca-bitrate`.
@@ -293,6 +303,7 @@ impl Default for RunConfig {
             password: None,
             app_bridge: false,
             fps_mode: super::fps_controller::FpsMode::Auto,
+            target_height: TARGET_HEIGHT,
         }
     }
 }
@@ -1248,6 +1259,10 @@ mod tests {
     fn output_fits_inside_the_16_by_9_box() {
         assert_eq!(output_size(2560, 1080, 1080), (1920, 810));
         assert_eq!(output_size(2560, 1080, 720), (1280, 540));
+        assert_eq!(output_size(1920, 1080, target_height_from_choice(Some(720))), (1280, 720));
+        assert_eq!(output_size(1920, 1080, target_height_from_choice(Some(1080))), (1920, 1080));
+        assert_eq!(target_height_from_choice(None), TARGET_HEIGHT);
+        assert_eq!(target_height_from_choice(Some(0)), TARGET_HEIGHT);
         assert_eq!(output_size(1920, 1080, 1080), (1920, 1080));
         assert_eq!(output_size(1280, 720, 0), (1280, 720));
         assert_eq!(output_size(3440, 1440, 1080), (1920, 802));

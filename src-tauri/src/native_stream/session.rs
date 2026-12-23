@@ -75,9 +75,23 @@ pub(crate) struct Session {
     pending_source: Mutex<Option<(String, u32)>>,
     /// Ritmo alvo da captura (WGC); o controlador de FPS atualiza ao vivo.
     pub(crate) target_fps: Arc<AtomicU32>,
+    /// Teto de altura do vídeo (720 ou 1080); o app troca ao vivo.
+    target_height: AtomicU32,
 }
 
 pub(crate) static ROOM_SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
+
+/// Troca a resolução da transmissão ativa. Vale no próximo quadro capturado: o conversor
+/// muda de tamanho e o encode reabre o encoder com IDR, sem derrubar quem assiste.
+pub(crate) fn request_target_height(height: u32) -> Result<(), String> {
+    let session = ROOM_SESSION
+        .lock()
+        .expect("room")
+        .clone()
+        .ok_or_else(|| "Nenhuma transmissão nativa ativa.".to_string())?;
+    session.target_height.store(height, Ordering::SeqCst);
+    Ok(())
+}
 
 /// Troca a janela ou tela capturada enquanto a transmissão nativa está ativa.
 pub(crate) fn request_source_switch(kind: String, source_id: u32) -> Result<(), String> {
@@ -207,6 +221,8 @@ pub(crate) struct RoomShare {
     pub client_id: String,
     /// `auto`, `30` ou `60`.
     pub fps_mode: String,
+    /// Teto de altura do vídeo (720 ou 1080).
+    pub target_height: u32,
 }
 
 fn room_config_from_share(share: &RoomShare) -> Result<RunConfig, String> {
@@ -237,6 +253,7 @@ fn room_config_from_share(share: &RoomShare) -> Result<RunConfig, String> {
         share.signal.clone()
     };
     config.fps_mode = super::fps_controller::parse_fps_mode(&share.fps_mode);
+    config.target_height = share.target_height;
     Ok(config)
 }
 
@@ -260,11 +277,12 @@ pub(crate) fn run_in_room(share: RoomShare) -> Result<(), String> {
     let target = resolve_source(&share.kind, share.source_id)?;
     let config = room_config_from_share(&share)?;
     eprintln!(
-        "[encode-poc] sala={} {} audio={} fps_mode={}",
+        "[encode-poc] sala={} {} audio={} fps_mode={} resolucao={}p",
         config.room_code.as_deref().unwrap_or("-"),
         target.describe(),
         config.audio.map(|audio| audio.name()).unwrap_or("sem"),
         share.fps_mode,
+        share.target_height,
     );
     launch(
         config,
@@ -290,6 +308,7 @@ fn launch_synthetic_only(config: RunConfig, source: (String, u32)) -> Result<(),
         source: Mutex::new(Some(source.clone())),
         pending_source: Mutex::new(None),
         target_fps,
+        target_height: AtomicU32::new(config.target_height),
     });
     *ROOM_SESSION.lock().expect("room") = Some(Arc::clone(&session));
     let (wake_tx, wake_rx) =
@@ -329,6 +348,7 @@ fn launch(
         source: Mutex::new(source.clone()),
         pending_source: Mutex::new(None),
         target_fps,
+        target_height: AtomicU32::new(config.target_height),
     });
     let encode_session = Arc::clone(&session);
     let encode_thread = thread::spawn(move || {
@@ -756,7 +776,10 @@ impl GraphicsCaptureApiHandler for CaptureApp {
         } else {
             let gpu = self.gpu.clone();
             match gpu {
-                Some(gpu) => self.bridge.accept(frame, &gpu),
+                Some(gpu) => {
+                    gpu.set_target_height(self.session.target_height.load(Ordering::Relaxed));
+                    self.bridge.accept(frame, &gpu)
+                }
                 None => Err("a etapa pede o Gpu, que não foi criado".to_string()),
             }
         };
@@ -1164,6 +1187,7 @@ pub(crate) fn test_session_arc() -> Arc<Session> {
         source: Mutex::new(None),
         pending_source: Mutex::new(None),
         target_fps: Arc::new(AtomicU32::new(30)),
+        target_height: AtomicU32::new(TARGET_HEIGHT),
     })
 }
 

@@ -640,13 +640,7 @@ impl NvencEncoder {
 
     fn reconfigure(&mut self, bitrate: i64) -> Result<(), String> {
         self.write_rate(bitrate)?;
-        self.init.encode_config = ptr::addr_of_mut!(self.config);
-        let mut params = zeroed::<ReconfigureParams>();
-        params.version = version_high(self.api_version, 2);
-        params.re_init = self.init;
-        params.flags = 0;
-        let status = unsafe { (self.api.reconfigure)(self.session, &mut params) };
-        self.init.encode_config = ptr::null_mut();
+        let status = self.push_config();
         eprintln!(
             "[encode-poc] nvenc taxa pedida={bitrate} anterior={} reset=0 force_idr=0 status={status}",
             self.current_bps
@@ -654,6 +648,18 @@ impl NvencEncoder {
         self.check(status, "nvEncReconfigureEncoder")?;
         self.current_bps = bitrate;
         Ok(())
+    }
+
+    /// Aplica `self.config` na sessão aberta, sem reset nem IDR.
+    fn push_config(&mut self) -> i32 {
+        self.init.encode_config = ptr::addr_of_mut!(self.config);
+        let mut params = zeroed::<ReconfigureParams>();
+        params.version = version_high(self.api_version, 2);
+        params.re_init = self.init;
+        params.flags = 0;
+        let status = unsafe { (self.api.reconfigure)(self.session, &mut params) };
+        self.init.encode_config = ptr::null_mut();
+        status
     }
 
     fn write_rate(&mut self, bitrate: i64) -> Result<(), String> {
@@ -789,6 +795,13 @@ impl LiveEncode for NvencEncoder {
         let texture = self.texture.clone();
         gpu.copy_slot(slot, &texture, 0)?;
         self.encode_texture(&texture, action)
+    }
+
+    fn cap_qp(&mut self, max: Option<u32>) -> Result<bool, String> {
+        self.config.rc.max_qp = qp_all(max.unwrap_or(QP_MAX));
+        let status = self.push_config();
+        self.check(status, "nvEncReconfigureEncoder (qp)")?;
+        Ok(true)
     }
 
     fn encoder_name(&self) -> &str {
@@ -980,5 +993,91 @@ mod tests {
         out[6..8].copy_from_slice(&guid.data3.to_le_bytes());
         out[8..].copy_from_slice(&guid.data4);
         out
+    }
+
+    /// Tela que rola e para. Mede o QP: sem repetir o quadro parado, quem assiste fica com
+    /// o último quadro da rolagem, o mais comprimido.
+    #[test]
+    #[ignore = "precisa de uma placa NVIDIA"]
+    fn repeating_a_still_frame_sharpens_it() {
+        use crate::native_stream::convert::Gpu;
+        use windows::Win32::Graphics::Direct3D11::*;
+        const W: u32 = 1920;
+        const H: u32 = 1080;
+        let (device, context) =
+            crate::native_stream::d3d11_device::create_d3d11_hardware_or_warp(
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            )
+            .unwrap();
+        let gpu = Gpu::new(&device, &context).unwrap();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: W,
+            Height: H,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture = None;
+        unsafe { gpu.device().CreateTexture2D(&desc, None, Some(&mut texture)) }.unwrap();
+        let texture = texture.unwrap();
+        // Linhas de texto: 40 letras inventadas de 8x14 (pontos de 2 px), palavras e margens.
+        let hash = |value: u32| {
+            let mixed = (value ^ (value >> 15)).wrapping_mul(2_246_822_519);
+            mixed ^ (mixed >> 13)
+        };
+        let page = |scroll: u32| {
+            let mut data = vec![20u8; (W * H * 4) as usize];
+            for y in 0..H {
+                let (row, line) = ((y + scroll) / 20, (y + scroll) % 20);
+                if line >= 14 {
+                    continue;
+                }
+                for x in 0..W {
+                    let (column, dot) = (x / 10, x % 10);
+                    let letter = hash(row * 977 + column * 31) % 48;
+                    if dot >= 8 || letter >= 40 || column > 40 + hash(row) % 140 {
+                        continue;
+                    }
+                    if hash(letter * 1009 + (line / 2) * 8 + dot / 2) % 5 < 2 {
+                        let at = ((y * W + x) * 4) as usize;
+                        data[at..at + 3].fill(220);
+                    }
+                }
+            }
+            data
+        };
+        let mut encoder = NvencEncoder::open(gpu.device(), W, H, 4_500_000, 1000).unwrap();
+        let mut last = 0;
+        let mut slot = 0;
+        for frame in 0..60u32 {
+            let shown = gpu.upload_bgra(&texture, &page(frame * 97), W, H, W * 4).unwrap();
+            slot = shown.slot;
+            last = encoder.encode_frame(&gpu, slot, FrameAction::None).unwrap().qp.unwrap();
+        }
+        let mut now = Instant::now();
+        let mut sharpen = crate::native_stream::still_sharpen::StillSharpen::new(now);
+        let mut still = Vec::new();
+        for frame in 0..90 {
+            now += std::time::Duration::from_millis(16);
+            let cap = sharpen.due(now);
+            if cap.is_some() {
+                encoder.cap_qp(cap).unwrap();
+            }
+            let action = if frame == 80 { FrameAction::Keyframe } else { FrameAction::None };
+            let encoded = encoder.encode_frame(&gpu, slot, action).unwrap();
+            if cap.is_some() {
+                encoder.cap_qp(None).unwrap();
+            }
+            sharpen.observe(now, encoded.bytes, encoded.key, cap.is_some(), 4_500_000);
+            still.push((encoded.qp.unwrap(), encoded.bytes, encoded.key));
+        }
+        eprintln!("MEDE QP ao parar: {last}; parado (qp, bytes, idr): {still:?}");
+        let sharp = still.iter().map(|item| item.0).min().unwrap();
+        assert!(sharp + 15 <= last, "a imagem parada não ficou mais nítida: {sharp}");
     }
 }

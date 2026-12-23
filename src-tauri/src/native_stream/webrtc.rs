@@ -41,6 +41,7 @@ use crate::native_stream::viewers::{
     self, IdrGate, IdrReason, RateGovernor, ViewerEstimate, ViewerId, MAX_VIEWERS,
 };
 use crate::native_stream::host_slots::{HostSlots, EMERGENCY_LIMIT};
+use crate::native_stream::still_sharpen::StillSharpen;
 use crate::native_stream::{latest, mbps, mbps_i, print_wait_summary, Session, FIRST_FRAME_WAIT, STOP};
 
 /// Payload type local do Opus (o mesmo que o Chrome e o WebKit usam). Quando a offer vem
@@ -824,35 +825,58 @@ struct Unit {
     bitrate_changed: bool,
 }
 
-/// Entre encode e str0m: no máximo 2 quadros; ao encher, o mais velho sai.
-const VIDEO_UNIT_QUEUE_DEPTH: usize = 2;
+/// Entre encode e str0m: no máximo 6 quadros (100 ms a 60 FPS).
+const VIDEO_UNIT_QUEUE_DEPTH: usize = 6;
 
+/// Cada quadro P depende do anterior e o RTP numera só o que sai daqui: descartar um do
+/// meio não aparece como perda, e o navegador decodifica por cima da referência errada
+/// (pedaços do quadro antigo na tela). Por isso a fila sai em ordem e, ao encher, nada
+/// mais entra até o próximo IDR.
 #[derive(Default)]
 struct VideoUnitQueue {
-    inner: Mutex<VecDeque<Unit>>,
+    inner: Mutex<VideoUnits>,
     dropped: AtomicU64,
+}
+
+#[derive(Default)]
+struct VideoUnits {
+    queue: VecDeque<Unit>,
+    /// Um quadro foi descartado: os próximos não têm referência até um IDR.
+    broken: bool,
 }
 
 impl VideoUnitQueue {
     fn push(&self, unit: Unit) {
-        let mut queue = self.inner.lock().expect("video_units");
-        while queue.len() >= VIDEO_UNIT_QUEUE_DEPTH {
-            queue.pop_front();
+        let mut units = self.inner.lock().expect("video_units");
+        if unit.key {
+            // O IDR não depende de nada: numa fila cheia, o que está atrás dele é só atraso.
+            if units.queue.len() >= VIDEO_UNIT_QUEUE_DEPTH {
+                self.dropped.fetch_add(units.queue.len() as u64, Ordering::Relaxed);
+                units.queue.clear();
+            }
+            units.broken = false;
+        } else if units.broken || units.queue.len() >= VIDEO_UNIT_QUEUE_DEPTH {
+            units.broken = true;
             self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
         }
-        queue.push_back(unit);
+        units.queue.push_back(unit);
     }
 
-    /// O quadro mais recente; o restante da fila é descartado (evita rajada no str0m).
-    fn take_freshest(&self) -> Option<Unit> {
-        let mut queue = self.inner.lock().expect("video_units");
-        let unit = queue.pop_back()?;
-        queue.clear();
-        Some(unit)
+    /// Falta um IDR e a fila já saiu: hora de pedir. Antes disso ele entraria na mesma fila presa.
+    fn needs_key(&self) -> bool {
+        let units = self.inner.lock().expect("video_units");
+        units.broken && units.queue.is_empty()
     }
 
+    /// Tudo o que esperava, em ordem.
+    fn take_all(&self) -> VecDeque<Unit> {
+        std::mem::take(&mut self.inner.lock().expect("video_units").queue)
+    }
+
+    /// Sem espectadores. Quem entrar depois espera um IDR de qualquer jeito.
     fn drain_all(&self) {
-        self.inner.lock().expect("video_units").clear();
+        *self.inner.lock().expect("video_units") = VideoUnits::default();
     }
 }
 
@@ -3979,7 +4003,7 @@ fn rtc_loop(
             }
             thread::sleep(SOCKET_WAIT_MAX);
         } else {
-            if let Some(unit) = units.take_freshest() {
+            for unit in units.take_all() {
                 state.write(&mut viewers, unit, Instant::now());
             }
             // O áudio vai antes do passo do socket e depois do vídeo; é leve (50 pacotes
@@ -4755,6 +4779,8 @@ fn encode_frames(
     // Falha do encoder no meio da live: reabre (ou troca NVENC <-> MF) em vez de derrubar.
     let mut open_kind = encoder_kind;
     let mut recovery = crate::native_stream::encoder_recovery::EncoderRecovery::new();
+    let mut sharpen = StillSharpen::new(Instant::now());
+    let mut can_sharpen = true;
 
     loop {
         if STOP.load(Ordering::SeqCst) {
@@ -4811,6 +4837,10 @@ fn encode_frames(
             }
         }
 
+        if viewer && units.needs_key() {
+            pending_key.get_or_insert(IdrReason::Fila);
+        }
+
         let Some(published) = latest(session) else {
             if wait_started.elapsed() > FIRST_FRAME_WAIT {
                 return Err("a captura não entregou um quadro".into());
@@ -4835,7 +4865,8 @@ fn encode_frames(
                 gpu,
                 published.width,
                 published.height,
-                start_bps,
+                // Trocar de tamanho no meio da live mantém o bitrate que o governor já aplicou.
+                applied,
                 config,
             ) {
                 Ok(opened) => opened,
@@ -4855,7 +4886,7 @@ fn encode_frames(
                 opened.encoder_name(),
                 opened.profile_name(),
                 opened.rate_label(),
-                mbps_i(start_bps),
+                mbps_i(applied),
                 config.vbv_ms,
                 published.width,
                 published.height,
@@ -4869,6 +4900,8 @@ fn encode_frames(
             );
             crate::native_stream::stats::set_encoder(opened.encoder_name());
             encoder = Some(opened);
+            sharpen = StillSharpen::new(Instant::now());
+            can_sharpen = true;
             if !encoder_ready {
                 encoder_ready = true;
                 report_boot(Ok(()));
@@ -4884,9 +4917,25 @@ fn encode_frames(
         let reuse = !fresh
             && pending_key.is_some()
             && key_since.get_or_insert_with(Instant::now).elapsed() >= STATIC_KEYFRAME_WAIT;
-        if !fresh && !reuse {
+        // Num pedido de IDR ou troca de bitrate o quadro já sai diferente: o degrau espera.
+        let sharper = if can_sharpen && pending_key.is_none() && pending_rate.is_none() {
+            sharpen.due(Instant::now())
+        } else {
+            None
+        };
+        if !fresh && !reuse && sharper.is_none() {
             continue;
         }
+        if sharper.is_some() {
+            can_sharpen = active.cap_qp(sharper).unwrap_or_else(|err| {
+                eprintln!("[encode-poc] nitidez da tela parada desligada: {err}");
+                false
+            });
+            if !can_sharpen && !fresh {
+                continue;
+            }
+        }
+        let sharpened = sharper.is_some() && can_sharpen;
 
         let rate_request = pending_rate.take();
         let requested = pending_key.take();
@@ -4954,6 +5003,13 @@ fn encode_frames(
             }
         };
         let encoder = active;
+        if sharpened {
+            if let Err(err) = encoder.cap_qp(None) {
+                eprintln!("[encode-poc] teto de qp não voltou ao normal: {err}");
+                can_sharpen = false;
+            }
+        }
+        sharpen.observe(Instant::now(), encoded.bytes, encoded.key, sharpened, applied);
         counters
             .encode_us_sum
             .fetch_add((encoded.encode_ms * 1000.0) as u64, Ordering::Relaxed);
@@ -7026,6 +7082,37 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         assert!(!wants_node_session(&viewers, &parents, "filho"), "não é retransmissor");
         viewers[0].connected_at = None;
         assert!(!wants_node_session(&viewers, &parents, "no"), "ainda abrindo");
+    }
+
+    #[test]
+    fn a_full_video_queue_never_breaks_the_reference_chain() {
+        let queue = VideoUnitQueue::default();
+        let push = |ticks: u64, key: bool| {
+            queue.push(Unit {
+                data: vec![1],
+                rtp_ticks: ticks,
+                wallclock: Instant::now(),
+                key,
+                bitrate_changed: false,
+            })
+        };
+        let taken = || queue.take_all().iter().map(|unit| unit.rtp_ticks).collect::<Vec<_>>();
+        push(0, true);
+        push(1, false);
+        push(2, false);
+        assert_eq!(taken(), [0, 1, 2], "atraso curto: tudo sai, em ordem");
+        for ticks in 3..12 {
+            push(ticks, false);
+        }
+        assert!(!queue.needs_key(), "a fila ainda não saiu");
+        assert_eq!(taken(), [3, 4, 5, 6, 7, 8], "sai só o trecho contínuo");
+        assert!(queue.needs_key());
+        push(12, false);
+        assert!(taken().is_empty(), "sem a referência, nada sai até o IDR");
+        push(13, true);
+        push(14, false);
+        assert!(!queue.needs_key());
+        assert_eq!(taken(), [13, 14]);
     }
 
     #[test]
