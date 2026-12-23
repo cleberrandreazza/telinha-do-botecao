@@ -88,6 +88,8 @@ declare global {
 let apiPromise: Promise<VimeoNamespace> | null = null;
 
 const VOLUME_KEY = 'botecao-party-volume';
+/** Consulta de qualidade sem resposta: depois disto, tenta outra. */
+const QUALITY_PULL_LIMIT_MS = 10_000;
 const QUALITY_KEY = 'botecao-party-vimeo-quality';
 const CAPTION_KEY = 'botecao-party-vimeo-caption';
 
@@ -328,27 +330,42 @@ export default function PartyVimeoPlayer({
     setCaption(track ? index : list.findIndex((item) => item.mode === 'showing'));
   };
 
+  /** Níveis já vistos: depois do play o Vimeo às vezes só devolve "auto". */
+  const knownQualitiesRef = useRef<VimeoQualityLevel[]>([]);
+  /** Quando saiu a consulta em andamento (0: nenhuma). Sem resposta, outra só depois de um tempo. */
+  const pullingSinceRef = useRef(0);
   const pullQualities = useCallback(async (player: VimeoPlayerApi) => {
+    if (!player.getQualities || Date.now() - pullingSinceRef.current < QUALITY_PULL_LIMIT_MS) return;
+    const since = Date.now();
+    pullingSinceRef.current = since;
+    try { await readQualities(player); } finally {
+      if (pullingSinceRef.current === since) pullingSinceRef.current = 0;
+    }
+  }, []);
+  const readQualities = async (player: VimeoPlayerApi) => {
     if (!player.getQualities) return;
     const list = await player.getQualities().catch(() => null);
     if (playerRef.current !== player || !Array.isArray(list)) return;
     const levels = list.filter((item) => item && typeof item.id === 'string');
-    setQualities((previous) => mergeVimeoQualities(previous, levels));
+    const known = mergeVimeoQualities(knownQualitiesRef.current, levels);
+    knownQualitiesRef.current = known;
+    setQualities(known);
     if (player.getQuality) {
       const reported = qualityId(await player.getQuality().catch(() => ''));
       if (playerRef.current === player && reported && reported.toLowerCase() !== 'unknown') {
         setPlaybackQuality(reported);
       }
     }
-    if (!player.setQuality || !levels.length) return;
+    if (playerRef.current !== player || !player.setQuality || !known.length) return;
     const wanted = (qualityRef.current || 'auto').toLowerCase();
     // O primeiro pedido sai mesmo em automático: é ele que diz se o vídeo aceita trocar.
-    const target = levels.find((item) => item.id.toLowerCase() === wanted)?.id ?? 'auto';
+    // Pela lista já vista: a curta de depois do play não desfaz a escolha da pessoa.
+    const target = known.find((item) => item.id.toLowerCase() === wanted)?.id ?? 'auto';
     if (appliedQualityRef.current === target) return;
     appliedQualityRef.current = target;
     const accepted = await player.setQuality(target).then(() => true, () => false);
     if (playerRef.current === player) setQualityLocked(!accepted);
-  }, []);
+  };
   const pullQualitiesRef = useRef(pullQualities);
   pullQualitiesRef.current = pullQualities;
   const {
@@ -382,6 +399,19 @@ export default function PartyVimeoPlayer({
     quietUntilRef.current = Date.now() + EMBED_QUIET_MS;
   }, []);
 
+  /** Velocidade da sala já pedida ao player: um comando que chega no meio de outro não se perde. */
+  const appliedRateRef = useRef<number | null>(null);
+  const applyRate = useCallback(async (player: VimeoPlayerApi) => {
+    const target = partyRef.current.playbackRate ?? 1;
+    appliedRateRef.current = target;
+    try {
+      const rate = await player.getPlaybackRate();
+      if (Math.abs(rate - target) > 0.01) await player.setPlaybackRate(target);
+    } catch {
+      // O Vimeo recusa velocidades fora de 0,5x–2x.
+    }
+  }, []);
+
   const align = useCallback(async (player: VimeoPlayerApi) => {
     const length = await player.getDuration();
     const currentTime = await player.getCurrentTime();
@@ -396,7 +426,6 @@ export default function PartyVimeoPlayer({
       if (!paused) await player.pause().catch(() => undefined);
       return;
     }
-    const targetRate = room.playbackRate ?? 1;
     // Quem entra no meio: o primeiro play vem antes do pulo, senão o Vimeo não carrega.
     if (room.playing && paused && !hasPlayedOnceRef.current) {
       try {
@@ -415,12 +444,7 @@ export default function PartyVimeoPlayer({
       if (room.playing) { resyncAfterRef.current = 0; startResync(); }
       else await syncSeek(player, expected);
     }
-    try {
-      const rate = await player.getPlaybackRate();
-      if (Math.abs(rate - targetRate) > 0.01) await player.setPlaybackRate(targetRate);
-    } catch {
-      // O Vimeo recusa velocidades fora de 0,5x–2x.
-    }
+    await applyRate(player);
     if (playerRef.current !== player) return;
     if (room.playing && paused && !entryRef.current.holding) {
       try {
@@ -432,7 +456,7 @@ export default function PartyVimeoPlayer({
     } else if (!room.playing && !paused) {
       await player.pause().catch(() => undefined);
     }
-  }, [playbackEnd.localRef, playbackEnd.replayingRef, serverNow, startResync, syncSeek]);
+  }, [applyRate, playbackEnd.localRef, playbackEnd.replayingRef, serverNow, startResync, syncSeek]);
 
   useEffect(() => {
     let cancelled = false;
@@ -577,11 +601,14 @@ export default function PartyVimeoPlayer({
           if (paint) lastObservedRef.current = nextCurrent;
           if (nextDuration > 0) setDuration(nextDuration);
           if (paint) setCurrent(nextCurrent);
-          const ranges = player.getBuffered ? await player.getBuffered().catch(() => []) : [];
-          const bufferedEnd = bufferedEndOf(ranges);
-          const fraction = nextDuration > 0 ? Math.min(1, bufferedEnd / nextDuration) : 0;
-          if (Number.isFinite(fraction)) setLoaded((prev) => (Math.abs(prev - fraction) < 0.01 ? prev : fraction));
-          await pullQualitiesRef.current(player);
+          // Fora da espera: o Vimeo pode não responder, e isto não pode parar a sincronia.
+          void player.getBuffered?.().then((ranges) => {
+            if (playerRef.current !== player) return;
+            const fraction = nextDuration > 0 ? Math.min(1, bufferedEndOf(ranges) / nextDuration) : 0;
+            if (Number.isFinite(fraction)) setLoaded((prev) => (Math.abs(prev - fraction) < 0.01 ? prev : fraction));
+          }).catch(() => undefined);
+          void pullQualitiesRef.current(player);
+          if (hasPlayedOnceRef.current && appliedRateRef.current !== (room.playbackRate ?? 1)) void applyRate(player);
           if (seekLockRef.current.holdRoomSync(expected)) {
             if (room.playing && paused) {
               try {
@@ -654,7 +681,7 @@ export default function PartyVimeoPlayer({
       })();
     }, entered ? 500 : 250);
     return () => window.clearInterval(timer);
-  }, [entered, needsGesture, onControl, ready, serverNow, startResync, syncSeek]);
+  }, [applyRate, entered, needsGesture, onControl, ready, serverNow, startResync, syncSeek]);
 
   useEffect(() => {
     const onVoiceSettings = () => setOutputGain(outputMasterGain());

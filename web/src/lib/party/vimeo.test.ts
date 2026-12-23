@@ -111,6 +111,12 @@ test('o menu de qualidade do Vimeo lista do maior para o menor e marca HD a part
   assert.equal(vimeoPlayingQuality([{ id: 'auto', label: 'Auto', active: true }], 'auto'), '');
 });
 
+test('qualidade informada pelo player vale mais que o active de uma lista antiga', () => {
+  const stale = [{ id: '1080p', label: '1080p', active: true }, { id: '360p', label: '360p' }];
+  assert.equal(vimeoPlayingQuality(stale, '360p'), '360p');
+  assert.equal(vimeoPlayingQuality(stale, 'auto'), '1080p');
+});
+
 test('uma leitura vazia depois do play não apaga as qualidades já listadas', () => {
   const first = [
     { id: 'auto', label: 'Auto', active: true },

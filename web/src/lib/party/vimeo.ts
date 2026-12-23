@@ -278,11 +278,10 @@ export function mergeVimeoQualities(previous: readonly VimeoQualityLevel[], next
   return incoming;
 }
 
-/** Nível que o vídeo está usando. O flag active do Vimeo vale mais do que o id "auto". */
+/** Nível que o vídeo está usando: o que o player diz; em "auto", o que o Vimeo marca como active. */
 export function vimeoPlayingQuality(levels: readonly VimeoQualityLevel[], reported: string): string {
-  const active = levels.find((level) => level.active && level.id.trim().toLowerCase() !== 'auto');
-  if (active) return active.id;
   const raw = reported.trim();
   if (raw && raw.toLowerCase() !== 'auto') return raw;
-  return '';
+  const active = levels.find((level) => level.active && level.id.trim().toLowerCase() !== 'auto');
+  return active?.id ?? '';
 }
