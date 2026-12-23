@@ -48,6 +48,8 @@ export interface PluginSource {
   /** ID de vídeo do YouTube vindo de addons Stremio. */
   ytId?: string;
   subtitles?: PluginSubtitle[];
+  /** Idioma original do título, pela ficha. O player começa nesse áudio. */
+  originalLang?: string;
 }
 
 export interface PluginItem {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { episodeItem, setPartyEpisode, type PartyCatalogContext } from '../lib/party/partyCatalog';
+import { episodeItem, setPartyEpisode, withOriginalLang, type PartyCatalogContext } from '../lib/party/partyCatalog';
 import { loadPlaybackSources } from '../lib/party/playbackSourceCache';
 import type { DiscoveredPlaybackSource } from '../lib/party/sourceDiscovery';
 import { episodeDate, episodeHeading, seasonNumbers, type SeriesEpisode } from '../lib/party/titleShape';
@@ -63,7 +63,7 @@ export default function PartyPlaybackSheets({ mode, context, partyId, onClose, o
     const source = sources?.[index]?.source;
     if (!source || !target) return;
     setSelected(index);
-    onPickSource(source, target.title, picked?.overview || context.item.description);
+    onPickSource(withOriginalLang(source, context.shape), target.title, picked?.overview || context.item.description);
     onClose();
   }
 

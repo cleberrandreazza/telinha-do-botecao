@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { noteNativeSeekLanded, planNativeMpvSync, type NativeSyncInput } from './nativeMpvSync.ts';
+import { nativeEndOf, noteNativeSeekLanded, planNativeMpvSync, type NativeSyncInput } from './nativeMpvSync.ts';
 
 const base: NativeSyncInput = {
   playing: true,
@@ -90,4 +90,19 @@ test('mede quanto o seek levou quando o mpv volta a tocar no ponto', () => {
   assert.equal(noteNativeSeekLanded({ startedAt: 1_000, target: 50 }, { timePos: 50.2, buffering: false }, 3_000, 4), 3);
   assert.equal(noteNativeSeekLanded({ startedAt: 1_000, target: 50 }, { timePos: 10, buffering: false }, 3_000, 0), null);
   assert.equal(noteNativeSeekLanded({ startedAt: 1_000, target: 50 }, { timePos: 50.2, buffering: true }, 3_000, 0), null);
+});
+
+test('leitura cortada no meio do filme nao e fim', () => {
+  // Caso real: torrent parado por 120 s aos 10 min de um filme de 107 min.
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 600, duration: 6_442 }, 601), 'cut');
+  assert.equal(nativeEndOf({ eof_reached: false, time_pos: 600, duration: 6_442 }, 601), 'none');
+});
+
+test('fim de verdade continua valendo', () => {
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 6_441.9, duration: 6_442 }, 6_442), 'ended');
+  // Vídeo que acaba alguns segundos antes da duração declarada.
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 6_400, duration: 6_442 }, 6_400), 'ended');
+  // Duração declarada muito maior que o conteúdo: vale quando a sala chega ao fim.
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 6_000, duration: 6_442 }, 6_442), 'ended');
+  assert.equal(nativeEndOf({ eof_reached: true, time_pos: 30, duration: null }, 30), 'ended');
 });

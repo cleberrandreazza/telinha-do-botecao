@@ -1,4 +1,4 @@
-import { subtitleLanguageName } from './subtitleLabels.ts';
+import { subtitleLanguageKey, subtitleLanguageName } from './subtitleLabels.ts';
 
 export interface FileAudioTrack {
   lang: string;
@@ -8,6 +8,8 @@ export interface FileAudioTrack {
   isDefault: boolean;
   enabledAt: number | null;
   defaultAt: number | null;
+  /** O arquivo marca a faixa como do idioma original (FlagOriginal). */
+  original?: boolean;
 }
 
 export interface AudioScan {
@@ -398,4 +400,53 @@ export function audioTrackLines(track: Pick<FileAudioTrack, 'lang' | 'name' | 'c
     ? titled
     : (language !== 'Legenda' && language.toLowerCase() !== title.toLowerCase() ? language : '');
   return { title, detail };
+}
+
+const DUBBED = /\b(dub(bed|bing)?|dublad[oa]|dublagem|[mda]vo|voice[- ]?over)\b|дуб|озвуч|перевод/i;
+const NOT_THE_FILM = /comment|coment[aá]rio|descri(ption|ptive|tive|ção)|тифло|коммент|isolated|music only/i;
+const ORIGINAL = /\boriginal\b|оригинал/i;
+const ASIAN = new Set(['ja', 'ko', 'zh']);
+const AUDIO_ALIASES: Record<string, string> = { cn: 'zh', cmn: 'zh', yue: 'zh', nb: 'no', nob: 'no', pob: 'pt' };
+
+/** Idioma do áudio sem região: `pt-BR`, `por` e `pob` são `pt`. */
+function audioLanguageKey(lang: string): string {
+  const key = subtitleLanguageKey(lang.split(/[-_]/)[0] ?? '');
+  return AUDIO_ALIASES[key] ?? key;
+}
+
+/**
+ * A faixa com o áudio original do filme, ou -1 para deixar a que o arquivo escolheu.
+ * A ordem do arquivo não serve: um remux russo traz 38 dublagens antes do inglês.
+ * Vale, nesta ordem: o idioma da ficha, a marca de "original" do arquivo e, sem nenhum dos
+ * dois, japonês/coreano/chinês junto de uma dublagem, ou inglês. No idioma, a de mais canais.
+ */
+export function originalAudioIndex(
+  tracks: ReadonlyArray<Pick<FileAudioTrack, 'lang' | 'name' | 'channels' | 'original'>>,
+  originalLang?: string,
+): number {
+  if (tracks.length < 2) return -1;
+  const all = tracks.map((track, index) => ({ index, name: track.name, channels: track.channels, original: track.original === true, lang: audioLanguageKey(track.lang) }));
+  const film = all.filter((track) => !NOT_THE_FILM.test(track.name));
+  const spoken = film.filter((track) => !DUBBED.test(track.name));
+  const best = (list: typeof all) => list.reduce((top, track) => (track.channels > top.channels ? track : top)).index;
+
+  const wanted = originalLang ? audioLanguageKey(originalLang) : '';
+  if (wanted) {
+    const same = spoken.filter((track) => track.lang === wanted);
+    if (same.length) return best(same);
+    const dubbed = film.filter((track) => track.lang === wanted);
+    if (dubbed.length) return best(dubbed);
+  }
+  const marked = spoken.filter((track) => track.original);
+  if (marked.length) return best(marked);
+  const named = spoken.filter((track) => ORIGINAL.test(track.name));
+  if (named.length) return best(named);
+  // A ficha diz o idioma e o arquivo não tem: não adivinha outro.
+  if (wanted) return -1;
+  const languages = new Set(spoken.map((track) => track.lang));
+  const asian = spoken.filter((track) => ASIAN.has(track.lang));
+  // Com muitos idiomas, japonês é só mais uma dublagem de um filme em inglês.
+  if (asian.length && languages.size <= 3) return best(asian);
+  const english = spoken.filter((track) => track.lang === 'en');
+  return english.length ? best(english) : -1;
 }

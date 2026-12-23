@@ -99,3 +99,23 @@ export function noteNativeSeekLanded(
   // Média suave, como no player do navegador: um seek lento isolado não domina.
   return previousLatencyS > 0 ? previousLatencyS * 0.5 + took * 0.5 : took;
 }
+
+/** Entre uma tentativa e outra de retomar a leitura cortada. */
+export const NATIVE_CUT_RETRY_MS = 3_000;
+
+/**
+ * O mpv avisa "fim" (`eof-reached`) também quando a leitura do arquivo falha no meio: um pedaço
+ * do torrent que demora mais que o prazo do servidor local. Só é fim perto do fim do filme, ou
+ * se a sala já chegou lá (arquivo que declara duração maior do que tem).
+ */
+export function nativeEndOf(
+  status: { eof_reached: boolean; time_pos: number | null; duration: number | null },
+  expected: number,
+): 'none' | 'ended' | 'cut' {
+  if (!status.eof_reached) return 'none';
+  const { duration, time_pos: timePos } = status;
+  if (duration === null || !(duration > 0) || timePos === null) return 'ended';
+  const slack = Math.min(60, Math.max(20, duration * 0.01));
+  const reached = Math.max(timePos, Number.isFinite(expected) ? expected : 0);
+  return reached >= duration - slack ? 'ended' : 'cut';
+}

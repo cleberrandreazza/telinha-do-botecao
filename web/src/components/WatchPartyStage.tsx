@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { AnimatePresence, m } from 'motion/react';
 import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import { rememberContinueWatching } from '../lib/party/continueWatching';
-import { bindPartyCatalog, episodeItem, partyCatalog, rememberQueuedCatalog, syncPartyCatalog } from '../lib/party/partyCatalog';
+import { bindPartyCatalog, episodeItem, partyCatalog, rememberQueuedCatalog, syncPartyCatalog, withOriginalLang } from '../lib/party/partyCatalog';
 import { loadPlaybackSources } from '../lib/party/playbackSourceCache';
 import { discoverPlaybackSources } from '../lib/party/sourceDiscovery';
 import { partyTorrentWarmup } from '../lib/party/partyLocal';
@@ -311,7 +311,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
         return;
       }
       rememberQueuedCatalog(party.partyId, source, { ...catalog, episodeId: next.id });
-      actions.addPlaybackToQueue(source, title, 'end', {
+      actions.addPlaybackToQueue(withOriginalLang(source, catalog.shape), title, 'end', {
         poster: next.thumbnail || catalog.shape?.poster || catalog.item.poster,
         background: catalog.shape?.background || catalog.item.background,
         logo: catalog.shape?.logo || catalog.item.logo,

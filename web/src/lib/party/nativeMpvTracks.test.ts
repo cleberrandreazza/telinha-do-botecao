@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { nativeAudioMenu, nativeSubtitleMenu, sameNativeStatus, sameNativeTracks, type NativeMpvTrack } from './nativeMpvTracks.ts';
+import { TRANSLATED_SUBTITLE_URL, nativeAudioMenu, nativeSubtitleMenu, ownBrazilianSubtitle, sameNativeStatus, sameNativeTracks, type NativeMpvTrack } from './nativeMpvTracks.ts';
 
 function track(partial: Partial<NativeMpvTrack> & Pick<NativeMpvTrack, 'id' | 'kind'>): NativeMpvTrack {
   return { lang: null, title: null, codec: null, channels: null, selected: false, external: false, externalFilename: null, ...partial };
@@ -39,6 +39,14 @@ test('menu de legenda junta embutidas e externas e reconhece a externa ja carreg
   assert.equal(menu.options[menu.selected]?.url, 'https://subs.example/a.srt');
 });
 
+test('em pt-BR a traducao vem primeiro, depois a do arquivo e as baixadas', () => {
+  const menu = nativeSubtitleMenu([track({ id: 1, kind: 'sub', lang: 'pt-BR', forced: true })], [
+    { lang: 'pob', label: 'pt-BR', url: 'https://subs.example/a.srt', origin: 'OpenSubtitles v3' },
+    { lang: 'pob', label: 'Português (Brasil)', url: TRANSLATED_SUBTITLE_URL, translated: 'Do inglês do arquivo' },
+  ]);
+  assert.deepEqual(menu.options.map((option) => option.url), [TRANSLATED_SUBTITLE_URL, 'mpv-sid:1', 'https://subs.example/a.srt']);
+});
+
 test('sem legenda ativa o menu fica em desativadas', () => {
   const menu = nativeSubtitleMenu([track({ id: 3, kind: 'sub', lang: 'por' })], []);
   assert.equal(menu.selected, -1);
@@ -72,4 +80,23 @@ test('legenda entregue pela copia local continua reconhecida pela url do addon',
   const option = menu.options[menu.selected];
   assert.equal(option?.url, addon);
   assert.equal(option?.sid, 7);
+});
+
+test('pt-BR do arquivo: vale a completa, nao a forcada nem a de Portugal nem a externa', () => {
+  const forced = track({ id: 1, kind: 'sub', lang: 'pt-BR', forced: true });
+  const named = track({ id: 2, kind: 'sub', lang: 'pt-BR', title: 'Forçada' });
+  const portugal = track({ id: 3, kind: 'sub', lang: 'por' });
+  const external = track({ id: 4, kind: 'sub', lang: 'pt-BR', external: true, externalFilename: 'C:/x.srt' });
+  assert.equal(ownBrazilianSubtitle([forced, named, portugal, external]), null);
+  assert.equal(ownBrazilianSubtitle([forced, track({ id: 5, kind: 'sub', lang: 'por', title: 'Brazilian' })])?.id, 5);
+});
+
+test('a legenda traduzida aparece uma vez so, ligada ao arquivo gerado', () => {
+  const file = 'C:/dados/legenda-1.srt';
+  const entry = { lang: 'pob', label: 'Português (Brasil)', url: TRANSLATED_SUBTITLE_URL, translated: 'Do inglês do arquivo' };
+  const tracks = [track({ id: 1, kind: 'sub', lang: 'eng' }), track({ id: 2, kind: 'sub', external: true, externalFilename: file, selected: true })];
+  const menu = nativeSubtitleMenu(tracks, [entry], new Map([[file, TRANSLATED_SUBTITLE_URL]]));
+  assert.equal(menu.options.length, 2);
+  assert.equal(menu.options[menu.selected]?.translated, 'Do inglês do arquivo');
+  assert.equal(menu.options[menu.selected]?.sid, 2);
 });

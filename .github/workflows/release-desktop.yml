@@ -38,7 +38,9 @@ jobs:
       - name: Cache do Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            translator
 
       - name: Validar versão da tag com manifestos
         if: startsWith(github.ref, 'refs/tags/v')
@@ -52,6 +54,22 @@ jobs:
             exit 1
           fi
           echo "Versão alinhada: ${TAG}"
+
+      # O tradutor de legendas é um exe à parte, baixado da release no primeiro uso. O app leva
+      # o SHA-256 dele, então precisa ser compilado antes.
+      - name: Compilar o tradutor de legendas
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd translator && cargo build --release --locked)
+          mkdir -p tradutor-dist
+          cp translator/target/release/telinha-tradutor.exe tradutor-dist/
+          echo "TELINHA_TRADUTOR_SHA256=$(sha256sum tradutor-dist/telinha-tradutor.exe | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          gzip -9 -c tradutor-dist/telinha-tradutor.exe > tradutor-dist/telinha-tradutor.exe.gz
+
+      - name: Conferir que o tradutor só usa DLLs do Windows
+        shell: pwsh
+        run: ./scripts/check-exe-dlls.ps1 -Exe translator/target/release/telinha-tradutor.exe
 
       - name: Compilar o executável portátil
         env:
@@ -94,6 +112,7 @@ jobs:
           files: |
             src-tauri/target/release/Telinha do Botecão.exe
             libmpv-dist/libmpv-2.dll.gz
+            tradutor-dist/telinha-tradutor.exe.gz
             libmpv-dist/libmpv-LICENSE.LGPL.txt
           fail_on_unmatched_files: true
 

@@ -11,10 +11,12 @@ mod chat_file;
 mod external_url;
 mod json_export;
 mod loopback;
+mod mkv_subs;
 mod packet_buffer;
 mod party_guard;
 mod party_local;
 mod pet_overlay;
+mod subtitle_translator;
 mod system_idle;
 mod updater;
 mod youtube_storyboard;
@@ -123,6 +125,7 @@ pub fn run() {
             native_mpv::native_mpv_set_speed,
             native_mpv::native_mpv_set_sub_delay,
             native_mpv::native_mpv_set_sub_margin,
+            native_mpv::native_mpv_set_sub_style,
             native_mpv::native_mpv_set_sub_speed,
             native_mpv::native_mpv_level_tap,
             native_mpv::native_mpv_audio_levels,
@@ -140,6 +143,14 @@ pub fn run() {
             native_mpv::native_mpv_select_track,
             #[cfg(windows)]
             native_mpv::native_mpv_add_subtitle,
+            #[cfg(windows)]
+            native_mpv::native_mpv_set_generated_subtitle,
+            subtitle_translator::subtitle_translator_ensure,
+            subtitle_translator::subtitle_translate,
+            subtitle_translator::subtitle_translator_stop,
+            subtitle_translator::embedded_subtitles_open,
+            subtitle_translator::embedded_subtitles_timeline,
+            subtitle_translator::embedded_subtitles_read,
             party_local::party_pick_torrent_dir,
             party_local::party_open_torrent_dir,
             party_local::party_clear_torrent_cache,
@@ -193,6 +204,7 @@ pub fn run() {
             }
             native_stream::bind_signal_app(app.handle().clone());
             updater::spawn_startup(app.handle().clone());
+            subtitle_translator::sweep_generated(app.handle());
             #[cfg(windows)]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;

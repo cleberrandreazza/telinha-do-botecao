@@ -28,6 +28,8 @@ export interface TitleShape {
   runtime?: string;
   genres?: string[];
   description?: string;
+  /** Idioma original do título, como `en` (o catálogo de fábrica manda). */
+  language?: string;
   episodes: SeriesEpisode[];
 }
 
@@ -188,6 +190,7 @@ export function shapeFromMeta(meta: StremioMeta): TitleShape {
     ...(meta.runtime?.trim() ? { runtime: meta.runtime.trim() } : {}),
     ...(genres.length ? { genres } : {}),
     ...(description ? { description } : {}),
+    ...(meta.language?.trim() ? { language: meta.language.trim().toLowerCase() } : {}),
     episodes: kind === 'series' ? episodes : [],
   };
 }

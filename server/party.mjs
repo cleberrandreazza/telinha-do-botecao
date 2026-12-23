@@ -159,7 +159,16 @@ export function sanitizePartySource(raw) {
     if (!url && !infoHash) return null;
     const fileIdx = raw.fileIdx == null || raw.fileIdx === '' ? 0 : Number(raw.fileIdx);
     if (!Number.isInteger(fileIdx) || fileIdx < 0 || fileIdx > 100_000) return null;
-    return { kind: 'stream', title, infoHash, fileIdx, url: url ?? '', subtitles: sanitizeSubtitles(raw.subtitles) };
+    const originalLang = typeof raw.originalLang === 'string' ? raw.originalLang.trim().toLowerCase() : '';
+    return {
+      kind: 'stream',
+      title,
+      infoHash,
+      fileIdx,
+      url: url ?? '',
+      subtitles: sanitizeSubtitles(raw.subtitles),
+      ...(/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(originalLang) ? { originalLang } : {}),
+    };
   }
   return null;
 }
@@ -760,14 +769,26 @@ export function restorePartyQueueItems(party, removed) {
   return { ...party, queue, queueSeq: (party.queueSeq ?? 0) + 1 };
 }
 
+/** Fontes com começo e fim fixos. YouTube e Vimeo contam o próprio tempo (e têm live). */
+const PARTY_FILE_KINDS = new Set(['stream', 'url', 'file']);
+/** Quanto (s) o fim relatado pode passar da posição da sala. */
+const PARTY_END_AHEAD_S = 90;
+
 /**
  * O vídeo chegou ao fim. A sala para nesse ponto e a fila fica.
  * Quem está na sessão escolhe tocar de novo ou passar para o próximo.
  * Vários clientes podem reportar o mesmo fim; só o primeiro vale.
+ *
+ * Num arquivo, um fim muito à frente do relógio da sala é leitura que falhou em um dos players
+ * (torrent parado): ele manda a duração do filme como posição. Não encerra para todo mundo.
  */
 export function finishPartyPlayback(party, msg, { byId, byName, now }) {
   if (!party || !Number.isInteger(msg.expectedSeq) || msg.expectedSeq !== party.seq) return null;
   if (!party.participants.includes(byId)) return null;
+  if (
+    PARTY_FILE_KINDS.has(party.source?.kind)
+    && clampPosition(msg.position) - partyPositionAt(party, now) > PARTY_END_AHEAD_S
+  ) return null;
   return {
     ...party,
     seq: party.seq + 1,
