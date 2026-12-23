@@ -132,11 +132,11 @@ export type ChatOutgoing =
 // ── Signaling messages (client → server) ───────────────
 export type ClientMessage =
   | { type: 'hello'; clientVersion?: string; isDesktop?: boolean; clientType?: 'desktop' | 'web' }
-  | { type: 'create-room'; nickname: string; password?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
+  | { type: 'create-room'; nickname: string; password?: string; discordSession?: string; isDesktop?: boolean; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
   | { type: 'create-room-invite' }
   | { type: 'join-room'; code: string; nickname: string; password?: string; isDesktop?: boolean; ticket?: string; discordSession?: string; clientId?: string; clientVersion?: string; avatarUrl?: string | null }
   | { type: 'discord-voice-state'; discordSession: string; follow: boolean; guildId?: string | null; channelId?: string | null }
-  | { type: 'update-profile'; nickname?: string; avatarUrl?: string | null }
+  | { type: 'update-profile'; nickname?: string; discordSession?: string; avatarUrl?: string | null }
   | { type: 'leave-room' }
   | { type: 'start-sharing'; audience?: 'room' | 'channel' }
   | { type: 'stop-sharing' }
@@ -182,7 +182,7 @@ export type ClientMessage =
 // ── Signaling messages (server → client) ───────────────
 export type ServerMessage =
   | { type: 'room-invite-created'; token: string; url: string }
-  | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean; roomOwner?: boolean }
+  | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean; roomOwner?: boolean; nickname?: string; avatarUrl?: string }
   | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean }
   | { type: 'discord-follow-room'; code: string | null }
   | { type: 'left-room' }

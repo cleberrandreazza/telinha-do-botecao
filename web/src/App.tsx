@@ -47,7 +47,7 @@ import { installAudioUnlock, playSound, setSoundVolumes, setSoundsEnabled, voice
 import { loadPetSettings } from './lib/petSettings';
 import { readStoredTheme } from './lib/theme';
 import type { SectionId } from './lib/settingsIndex';
-import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
+import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, DISCORD_PROFILE_EVENT, fetchDiscordProfile, peekDiscordProfile, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
 import { discordFollowMessage, discordSyncBlocker, shouldFollowJoin, type DiscordSyncResult } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setDiscordFollowPreference, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
 import PetWindowTransition from './components/ui/PetWindowTransition';
@@ -95,6 +95,7 @@ import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './lib/diag
 import type { StreamFrameRate } from './components/StreamSettings';
 import { describeSwitchError, type DisplaySource } from './lib/sourceSwitch';
 import type { StreamConfig } from './lib/webrtc';
+import { resolveIdentity } from './lib/discordProfile';
 import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } from './lib/profile';
 import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
 import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
@@ -368,6 +369,11 @@ function clearChatPendingTimer(timers: Map<string, number>, id: string): void {
     window.clearTimeout(timer);
     timers.delete(id);
   }
+}
+
+/** Nick e foto com que a pessoa aparece na sala: os da conta do Discord, se conectada; senão os locais. */
+function roomIdentity(localNickname: string) {
+  return resolveIdentity(peekDiscordProfile(), { nickname: localNickname, avatarUrl: clientAvatarForSignaling() });
 }
 
 export default function App() {
@@ -1364,12 +1370,15 @@ export default function App() {
       case 'room-created': {
         desktopAutoRoomStartedRef.current = false;
         setDiscordEntry(false);
+        const createdNick = msg.nickname?.trim() || nickRef.current;
+        nickRef.current = createdNick;
+        setNickname(createdNick);
         const selfPeer: PeerInfo = {
           id: msg.peerId,
           nickname: nickRef.current,
           isSharing: false,
           isDesktop: isTauriDesktop(),
-          avatarUrl: clientAvatarForSignaling(),
+          avatarUrl: peerAvatarSrc(msg.avatarUrl) ?? roomIdentity(createdNick).avatarUrl,
           micMuted: true,
           camOn: false,
           speaking: false,
@@ -2040,7 +2049,8 @@ export default function App() {
   }, []);
 
   // ── Ações ──
-  const handleCreateRoom = async (nick: string, password?: string) => {
+  const handleCreateRoom = async (localNick: string, password?: string) => {
+    const { nickname: nick, avatarUrl } = roomIdentity(localNick);
     manualDisconnectedRef.current = false;
     desktopAutoRoomStartedRef.current = true;
     setError(null);
@@ -2058,7 +2068,8 @@ export default function App() {
         isDesktop: isTauriDesktop(),
         clientVersion: __DESKTOP_VERSION__,
         clientId: myClientIdRef.current || undefined,
-        ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
+        ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
+        ...(avatarUrl ? { avatarUrl } : {}),
       });
     } catch (err) {
       desktopAutoRoomStartedRef.current = false;
@@ -2067,7 +2078,8 @@ export default function App() {
     }
   };
 
-  const handleJoinRoom = async (code: string, nick: string, password?: string, ticket?: string | null) => {
+  const handleJoinRoom = async (code: string, localNick: string, password?: string, ticket?: string | null) => {
+    const { nickname: nick, avatarUrl } = roomIdentity(localNick);
     // Entrar em outra sala por escolha também pausa o "seguir" (a entrada do próprio modo usa o código dele).
     if (followTargetRef.current && followTargetRef.current !== code.toUpperCase()) followSuppressedRef.current = followTargetRef.current;
     setError(null);
@@ -2089,7 +2101,7 @@ export default function App() {
         ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
         ...(ticket ? { ticket } : {}),
         ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
-        ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
+        ...(avatarUrl ? { avatarUrl } : {}),
       });
     } catch (err) {
       setError('Não foi possível conectar ao servidor. Verifique se o servidor está rodando.');
@@ -2161,10 +2173,15 @@ export default function App() {
   };
 
   const handleProfileSettingsSave = useCallback((settings: BotecaoSettings) => {
-    const nick = (settings.displayName || nickname).trim();
-    const avatarUrl =
-      settings.avatarUrl && peerAvatarSrc(settings.avatarUrl) ? settings.avatarUrl : null;
-    saveProfile(nick, avatarUrl);
+    // Com o Discord conectado, o perfil local fica guardado e não vai para a sala.
+    const discord = peekDiscordProfile();
+    const localNick = (settings.displayName || nickname).trim();
+    const localAvatar =
+      settings.avatarUrl && peerAvatarSrc(settings.avatarUrl) ? settings.avatarUrl : undefined;
+    if (!discord) saveProfile(localNick, localAvatar ?? null);
+    const identity = resolveIdentity(discord, { nickname: localNick, avatarUrl: localAvatar });
+    const nick = identity.nickname;
+    const avatarUrl = identity.avatarUrl ?? null;
     nickRef.current = nick;
     setNickname(nick);
     setDiscordFollow(settings.discordFollow);
@@ -3673,8 +3690,9 @@ export default function App() {
     setReconnectError(null);
     setReconnectCanRetry(true);
     setRoomCode(session.code);
-    setNickname(session.nickname);
-    nickRef.current = session.nickname;
+    const identity = roomIdentity(session.nickname);
+    setNickname(identity.nickname);
+    nickRef.current = identity.nickname;
     // A sala fica montada por baixo da overlay (a TV não "pisca")
     setScreen('room');
 
@@ -3710,13 +3728,13 @@ export default function App() {
         signal.send({
           type: 'join-room',
           code: session.code,
-          nickname: session.nickname,
+          nickname: identity.nickname,
           isDesktop: isTauriDesktop(),
           clientVersion: __DESKTOP_VERSION__,
           ...(roomSecretRef.current ? { password: roomSecretRef.current } : {}),
           ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
           ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
-          ...(clientAvatarForSignaling() ? { avatarUrl: clientAvatarForSignaling() } : {}),
+          ...(identity.avatarUrl ? { avatarUrl: identity.avatarUrl } : {}),
         });
       }
     } catch {
@@ -3825,8 +3843,7 @@ export default function App() {
         window.location.assign(desktopRoomUrl(link.code, link.ticket, link.discordCode));
         return;
       }
-      const nick = loadProfile()?.nickname?.trim();
-      if (nick) {
+      if (peekDiscordProfile() || loadProfile()?.nickname?.trim()) {
         pendingSecretRef.current = false;
         joinLinkRef.current(link.code, link.ticket, link.discordCode);
       }
@@ -4278,10 +4295,38 @@ export default function App() {
         signalRef.current?.setDiscordVoiceState(null);
         if (screenRef.current === 'room') void handleLeaveRoom();
         void emitTo('pet', 'telinha-discord-call-state', { active: false }).catch(() => {});
+        // Sem a conta, volta a valer o perfil local.
+        const localNick = loadProfile()?.nickname?.trim() ?? '';
+        nickRef.current = localNick;
+        setNickname(localNick);
+      } else {
+        void fetchDiscordProfile();
       }
     };
     window.addEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
     return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onAccount);
+  }, []);
+
+  // Nome e foto da conta conectada valem assim que chegam, mesmo com a sala já aberta.
+  useEffect(() => {
+    if (isMockMode()) return;
+    const applyProfile = () => {
+      const profile = peekDiscordProfile();
+      if (!profile) return;
+      const identity = resolveIdentity(profile, { nickname: '' });
+      nickRef.current = identity.nickname;
+      setNickname(identity.nickname);
+      if (screenRef.current !== 'room') return;
+      rtcRef.current?.updateRoomProfile({
+        nickname: identity.nickname,
+        avatarUrl: identity.avatarUrl ?? null,
+        discordSession: readDiscordSessionToken(),
+      });
+    };
+    applyProfile();
+    window.addEventListener(DISCORD_PROFILE_EVENT, applyProfile);
+    void fetchDiscordProfile();
+    return () => window.removeEventListener(DISCORD_PROFILE_EVENT, applyProfile);
   }, []);
 
   useEffect(() => {

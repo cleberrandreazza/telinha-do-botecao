@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { cleanCode, formatCode, isTauriDesktop } from '../lib/utils';
 import { loadProfile, saveProfile } from '../lib/profile';
+import { useDiscordProfile } from '../hooks/useDiscordProfile';
 import { codeFromPastedText } from '../lib/roomLink';
 import { DesktopDownloadModal } from './DesktopAppPrompt';
+import AvatarFace from './AvatarFace';
 import DiscordAccountSection from './DiscordAccountSection';
 import type { DiscordSyncResult } from '../lib/discordFollow';
 
@@ -71,6 +73,8 @@ function codeFromTyping(raw: string): string {
 }
 
 export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, passwordCode, error, connecting, initialCode = '', onlineNow = null, nativeTitlebar = false }: HomeProps) {
+  /** Conta conectada: o nome e a foto dela valem no lugar do apelido local. */
+  const discordProfile = useDiscordProfile();
   const [nickname, setNickname] = useState('');
   /** Apelido que veio salvo: com ele a tela mostra o chip em vez do campo. */
   const [savedNickname, setSavedNickname] = useState('');
@@ -120,6 +124,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
 
   /** Valida o apelido; se faltar, reabre o campo com o erro. */
   const takeNickname = (): string | null => {
+    if (discordProfile) return discordProfile.username;
     const nick = nickname.trim();
     if (!nick) {
       setEditingNickname(true);
@@ -226,7 +231,14 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
 
         <section className={`w-full max-w-[560px] mx-auto ${twoColumns ? 'lg:col-start-2 lg:row-start-1 lg:row-span-2' : ''} bg-surface-card/90 backdrop-blur-md border border-surface-border rounded-2xl p-6 sm:p-7 shadow-card-glow flex flex-col gap-5`}>
           {/* Apelido: chip quando já está salvo, campo na primeira visita ou ao trocar */}
-          {editingNickname ? (
+          {discordProfile ? (
+            <div className="flex items-center gap-3 min-w-0">
+              <AvatarFace nickname={discordProfile.username} avatarUrl={discordProfile.avatarUrl ?? undefined} className="w-8 h-8 rounded-full shrink-0" />
+              <p className="text-body text-subtle truncate">
+                Entrando como <strong className="text-white font-semibold">{discordProfile.username}</strong> (Discord)
+              </p>
+            </div>
+          ) : editingNickname ? (
             <div className="space-y-2">
               <label htmlFor="home-nickname" className={LABEL}>
                 {savedNickname ? 'Seu apelido' : 'Como te chamam?'}
@@ -311,7 +323,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
                 }}
                 placeholder="Código ou link da sala"
                 required
-                autoFocus={!editingNickname}
+                autoFocus={Boolean(discordProfile) || !editingNickname}
                 aria-describedby={fieldError?.field === 'code' ? 'join-code-error' : 'join-code-hint'}
                 aria-invalid={fieldError?.field === 'code' ? true : undefined}
                 className={`${INPUT} flex-1 min-w-0 ${fieldError?.field === 'code' ? 'border-red-400 focus:border-red-400 focus:ring-red-500/20' : 'border-overlay/10 focus:border-amber-400 focus:ring-amber-400/20'} text-amber-400 font-mono font-bold tracking-wider uppercase placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:tracking-normal`}

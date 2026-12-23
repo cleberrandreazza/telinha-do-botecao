@@ -1172,7 +1172,7 @@ export class WebRTCManager {
   }
 
   /** Propaga foto de perfil e apelido pela sinalização da sala. */
-  updateRoomProfile(patch: { nickname?: string; avatarUrl?: string | null }) {
+  updateRoomProfile(patch: { nickname?: string; discordSession?: string; avatarUrl?: string | null }) {
     if (!this.signal.connected) return;
     this.signal.send({ type: 'update-profile', ...patch });
   }

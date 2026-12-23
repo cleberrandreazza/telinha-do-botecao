@@ -1,3 +1,5 @@
+import { readAvatarUrl } from './relay-protocol.mjs';
+
 const NAME_LIMIT = 30;
 
 function cleanName(value) {
@@ -23,6 +25,32 @@ export function discordAvatarUrl(userId, avatarHash) {
   }
   const index = Number((BigInt(id) >> 22n) % 6n);
   return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
+}
+
+/**
+ * Entrada na sala. Com a conta do Discord validada, nick e foto vêm dela, e ela
+ * fica no peer para as próximas atualizações. Sem conta, vale o que o cliente enviou.
+ */
+export function assignProfile(peer, msg, discordProfile) {
+  peer.discordProfile = discordProfile || null;
+  peer.nickname = roomNickname(msg.nickname, discordProfile?.username);
+  peer.avatarUrl = readAvatarUrl(discordProfile?.avatarUrl) || readAvatarUrl(msg.avatarUrl);
+}
+
+/** `update-profile`: o perfil local nunca sobrescreve o da conta do Discord. */
+export function applyProfileUpdate(peer, msg, discordProfile = null) {
+  const account = discordProfile || peer.discordProfile;
+  if (account) {
+    assignProfile(peer, msg, account);
+    return;
+  }
+  if (typeof msg.nickname === 'string') peer.nickname = roomNickname(msg.nickname, null);
+  if (msg.avatarUrl === null || msg.avatarUrl === '') {
+    peer.avatarUrl = '';
+  } else if (msg.avatarUrl !== undefined) {
+    const nextAvatar = readAvatarUrl(msg.avatarUrl);
+    if (nextAvatar) peer.avatarUrl = nextAvatar;
+  }
 }
 
 /** clientId do navegador. Formato inesperado vira vazio e a chave cai no peer. */

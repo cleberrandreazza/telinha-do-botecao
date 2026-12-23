@@ -24,7 +24,6 @@ if (existsSync(envFile)) {
 import {
   announcedPeer,
   publicPeer,
-  readAvatarUrl,
   relayLinkRole,
   relayPurpose,
   relaySharerId,
@@ -66,10 +65,11 @@ import {
 } from './voice-channels.mjs';
 import {
   appendRoomNotice,
+  applyProfileUpdate,
+  assignProfile,
   createPresenceTracker,
   presenceKey,
   readClientId,
-  roomNickname,
   roomNoticePayload,
 } from './room-presence.mjs';
 import { addBan, banRemainingMs, formatBanWait, partyBans, sanitizeKickMinutes } from './moderation.mjs';
@@ -523,10 +523,19 @@ function commitNotice(room, peer, notice) {
 function assignIdentity(peer, msg, discordProfile) {
   peer.clientId = readClientId(msg.clientId);
   peer.presenceKey = presenceKey({ clientId: peer.clientId, peerId: peer.id });
-  peer.nickname = roomNickname(msg.nickname, discordProfile?.username);
-  const discordAvatar = discordProfile?.avatarUrl ? readAvatarUrl(discordProfile.avatarUrl) : '';
-  const clientAvatar = readAvatarUrl(msg.avatarUrl);
-  peer.avatarUrl = discordAvatar || clientAvatar;
+  assignProfile(peer, msg, discordProfile);
+}
+
+const DISCORD_IDENTITY_TIMEOUT_MS = 3000;
+
+/** Conta do Discord da mensagem. Banco lento ou fora do ar vira `null`: não segura a entrada na sala. */
+async function discordIdentity(msg) {
+  const token = typeof msg.discordSession === 'string' ? msg.discordSession : '';
+  if (!discordOAuth || !/^[A-Za-z0-9_-]{40,64}$/.test(token)) return null;
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), DISCORD_IDENTITY_TIMEOUT_MS); });
+  const identity = discordOAuth.validateIdentity(token).catch(() => null);
+  return Promise.race([identity, timeout]).finally(() => clearTimeout(timer));
 }
 
 /** Entrada nova vira linha no chat. A saída também, na hora. */
@@ -872,6 +881,8 @@ wss.on('connection', (ws) => {
       // ── Criar sala ──
       case 'create-room': {
         if (rejectIfUpdateRequired(ws, msg)) return;
+        const discordProfile = await discordIdentity(msg);
+        if (ws.readyState !== ws.OPEN) return;
         if (rooms.size >= MAX_ROOMS) {
           send(ws, { type: 'error', message: 'Limite de salas atingido.' });
           return;
@@ -882,7 +893,7 @@ wss.on('connection', (ws) => {
         const code = generateCode();
         applyClientType(ws, peer, msg);
         peer.roomCode = code;
-        assignIdentity(peer, msg, null);
+        assignIdentity(peer, msg, discordProfile);
 
         /** @type {Room} */
         const room = {
@@ -911,6 +922,8 @@ wss.on('connection', (ws) => {
           hasPassword: !!room.password,
           isPrivate: roomPrivateFlag(room),
           roomOwner: true,
+          nickname: peer.nickname,
+          ...(peer.avatarUrl ? { avatarUrl: peer.avatarUrl } : {}),
         });
         send(ws, { type: 'voice-channels', channels: [] });
         sendChannelHistory(room, peer, ROOM_CHAT_CHANNEL);
@@ -923,6 +936,9 @@ wss.on('connection', (ws) => {
       case 'join-room': {
         if (rejectIfUpdateRequired(ws, msg)) return;
         const code = (msg.code || '').toUpperCase().trim();
+        // Antes de procurar a sala: ela pode sumir durante a espera.
+        const discordProfile = await discordIdentity(msg);
+        if (ws.readyState !== ws.OPEN) return;
         let room = rooms.get(code);
         if (!room && discordStore) {
           const mapping = await discordStore.getVoiceRoomByCode(code);
@@ -936,18 +952,14 @@ wss.on('connection', (ws) => {
           send(ws, { type: 'error', message: 'Senha incorreta.' });
           return;
         }
-        let discordProfile = null;
         if (room.discordRestricted) {
-          const sessionToken = typeof msg.discordSession === 'string' ? msg.discordSession : '';
-          const authorization = discordOAuth ? await discordOAuth.validateIdentity(sessionToken) : null;
-          const currentlyInRoomCall = peer.discordUserId === authorization?.discordUserId
+          const currentlyInRoomCall = peer.discordUserId === discordProfile?.discordUserId
             && peer.discordGuildId === room.guildId
             && peer.discordVoiceChannelId === room.voiceChannelId;
-          if (!authorization || !currentlyInRoomCall) {
+          if (!discordProfile || !currentlyInRoomCall) {
             send(ws, { type: 'error', message: 'Entre no canal de voz associado a esta sala no Discord.' });
             return;
           }
-          discordProfile = authorization;
         }
         {
           const wait = banRemainingMs(room.bans, { id: peer.id, clientId: readClientId(msg.clientId) }, Date.now());
@@ -1045,18 +1057,11 @@ wss.on('connection', (ws) => {
 
       case 'update-profile': {
         if (!peer.roomCode) return;
+        // Conta conectada com a pessoa já dentro da sala.
+        const discordProfile = await discordIdentity(msg);
         const room = rooms.get(peer.roomCode);
         if (!room) return;
-        if (typeof msg.nickname === 'string') {
-          const nextNick = roomNickname(msg.nickname, null);
-          if (nextNick) peer.nickname = nextNick;
-        }
-        if (msg.avatarUrl === null || msg.avatarUrl === '') {
-          peer.avatarUrl = '';
-        } else if (msg.avatarUrl !== undefined) {
-          const nextAvatar = readAvatarUrl(msg.avatarUrl);
-          if (nextAvatar) peer.avatarUrl = nextAvatar;
-        }
+        applyProfileUpdate(peer, msg, discordProfile);
         broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) }, peer.id);
         send(ws, { type: 'peer-updated', peer: publicPeer(peer) });
         break;

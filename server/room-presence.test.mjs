@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   appendRoomNotice,
+  applyProfileUpdate,
+  assignProfile,
   createPresenceTracker,
   discordAvatarUrl,
   presenceKey,
@@ -142,4 +144,42 @@ test('apagar a sala cancela a saída pendente', () => {
   tracker.clearRoom('AB234C');
   assert.equal(timers[0].cleared, true);
   assert.equal(timers[1].cleared, undefined);
+});
+
+const DISCORD = { discordUserId: '1', username: 'zk', avatarUrl: 'https://cdn.discordapp.com/embed/avatars/1.png' };
+const LOCAL_AVATAR = 'data:image/webp;base64,QUJD';
+
+test('entrar com o Discord conectado ignora nick e foto locais', () => {
+  const peer = {};
+  assignProfile(peer, { nickname: 'local', avatarUrl: LOCAL_AVATAR }, DISCORD);
+  assert.equal(peer.nickname, 'zk');
+  assert.equal(peer.avatarUrl, DISCORD.avatarUrl);
+});
+
+test('salvar o perfil local não sobrescreve o do Discord', () => {
+  const peer = {};
+  assignProfile(peer, { nickname: 'local' }, DISCORD);
+  applyProfileUpdate(peer, { nickname: 'local', avatarUrl: LOCAL_AVATAR });
+  assert.equal(peer.nickname, 'zk');
+  assert.equal(peer.avatarUrl, DISCORD.avatarUrl);
+  applyProfileUpdate(peer, { nickname: 'local', avatarUrl: null });
+  assert.equal(peer.avatarUrl, DISCORD.avatarUrl);
+});
+
+test('conectar o Discord já dentro da sala troca a identidade', () => {
+  const peer = {};
+  assignProfile(peer, { nickname: 'local', avatarUrl: LOCAL_AVATAR }, null);
+  applyProfileUpdate(peer, {}, DISCORD);
+  assert.equal(peer.nickname, 'zk');
+  assert.equal(peer.avatarUrl, DISCORD.avatarUrl);
+});
+
+test('sem Discord o perfil local continua editável, inclusive depois de sair da conta', () => {
+  const peer = {};
+  assignProfile(peer, { nickname: 'local' }, DISCORD);
+  assignProfile(peer, { nickname: 'local', avatarUrl: LOCAL_AVATAR }, null);
+  assert.equal(peer.nickname, 'local');
+  applyProfileUpdate(peer, { nickname: 'novo', avatarUrl: null });
+  assert.equal(peer.nickname, 'novo');
+  assert.equal(peer.avatarUrl, '');
 });

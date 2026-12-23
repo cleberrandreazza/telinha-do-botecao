@@ -5,6 +5,8 @@ import VoiceSettingsTab from './VoiceSettingsTab';
 import ThemeSettingsTab from './ThemeSettingsTab';
 import DesktopAppSection from './DesktopAppSection';
 import DiscordAdminNotice from './DiscordAdminNotice';
+import { useDiscordProfile } from '../hooks/useDiscordProfile';
+import AvatarFace from './AvatarFace';
 import DiscordAccountSection from './DiscordAccountSection';
 import PartyPluginsSection from './PartyPluginsSection';
 import { SECTIONS, SETTING_ITEMS, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
@@ -30,7 +32,7 @@ import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { emitTo } from '@tauri-apps/api/event';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { loadPetSettings, savePetSettings, type PetMood, type PetSettings } from '../lib/petSettings';
-import { DISCORD_ACCOUNT_EVENT, readDiscordSessionToken } from '../lib/discordAccount';
+import { DISCORD_ACCOUNT_EVENT, peekDiscordProfile, readDiscordSessionToken } from '../lib/discordAccount';
 import { listCaptureSources, type CaptureSource } from '../lib/nativeCapture';
 import retroPetPreview from '../assets/pet/idle.png';
 const STORAGE_KEY = 'botecao-settings';
@@ -275,9 +277,11 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const [exportLogsFeedback, setExportLogsFeedback] = useState('');
   useEffect(() => onDiagnosticsRecordingChange(setDiagnosticsRecordingState), []);
 
+  /** Conta conectada: nome e foto vêm dela e o perfil local fica guardado, sem edição. */
+  const discordProfile = useDiscordProfile();
   const [settings, setSettings] = useState<BotecaoSettings>(() => {
     const loaded = loadSettings();
-    if (!loaded.displayName) loaded.displayName = nickname;
+    if (!loaded.displayName && !peekDiscordProfile()) loaded.displayName = nickname;
     return loaded;
   });
   const [petSettings, setPetSettings] = useState<PetSettings>(() => loadPetSettings(readDiscordSessionToken() ? 'discord' : 'free'));
@@ -397,9 +401,9 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   };
 
   const handleSave = () => {
-    const nick = (settings.displayName || nickname).trim();
+    const nick = (settings.displayName || (discordProfile ? '' : nickname)).trim();
     const normalized = normalizeSettingsForSave({ ...settings, displayName: nick }, desktop);
-    saveProfile(nick, normalized.avatarUrl ?? null);
+    if (!discordProfile) saveProfile(nick, normalized.avatarUrl ?? null);
     saveSettings(normalized);
     saveVoiceSettings(voiceSettings);
     saveThemePreference(themePref);
@@ -570,26 +574,37 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                 <Icon name="badge" size={18} className="absolute left-3.5 text-outline pointer-events-none" />
                 <input
                   id="settings-display-name"
-                  className="w-full bg-surface-container border border-surface-container-high focus:border-primary rounded-xl pl-10 pr-3 py-3 text-on-surface font-body-md text-body placeholder:text-outline focus:outline-none transition-colors shadow-inner"
+                  className="w-full bg-surface-container border border-surface-container-high focus:border-primary rounded-xl pl-10 pr-3 py-3 text-on-surface font-body-md text-body placeholder:text-outline focus:outline-none transition-colors shadow-inner disabled:opacity-60"
                   maxLength={30}
                   placeholder={nickname}
-                  value={settings.displayName}
+                  disabled={Boolean(discordProfile)}
+                  aria-describedby={discordProfile ? 'settings-discord-profile-hint' : undefined}
+                  value={discordProfile ? discordProfile.username : settings.displayName}
                   onChange={(e) => update('displayName', e.target.value)}
                   type="text"
                 />
               </div>
+              {discordProfile && (
+                <p id="settings-discord-profile-hint" className="text-caption text-on-surface-variant">
+                  Nome e foto vêm da sua conta do Discord. Desconecte a conta para usar um perfil local.
+                </p>
+              )}
             </div>
             </div>
             <div data-setting="avatar" className="empty:hidden">
             <div className="flex flex-col gap-2">
               <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">FOTO DE PERFIL</span>
               <div className="flex justify-center p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
-                <AvatarPicker
-                  nickname={settings.displayName || nickname}
-                  avatarUrl={settings.avatarUrl}
-                  onChange={(next) => update('avatarUrl', next)}
-                  sizeClass="w-24 h-24"
-                />
+                {discordProfile ? (
+                  <AvatarFace nickname={discordProfile.username} avatarUrl={discordProfile.avatarUrl ?? undefined} className="w-24 h-24 rounded-full" initialsClassName="text-title font-bold" />
+                ) : (
+                  <AvatarPicker
+                    nickname={settings.displayName || nickname}
+                    avatarUrl={settings.avatarUrl}
+                    onChange={(next) => update('avatarUrl', next)}
+                    sizeClass="w-24 h-24"
+                  />
+                )}
               </div>
             </div>
             </div>

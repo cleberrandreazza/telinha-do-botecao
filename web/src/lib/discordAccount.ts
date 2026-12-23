@@ -1,4 +1,5 @@
 import { DISCORD_SESSION_KEY, normalizeDiscordCode, readStoredDiscordSession } from './roomLink';
+import { readStoredDiscordProfile, storeDiscordProfile, type DiscordProfile } from './discordProfile';
 import { getSignalingHttpOrigin, isTauriDesktop } from './utils';
 
 /** Mesmo código reservado do servidor (`ACCOUNT_ROOM`): o retorno do login avulso não entra em sala. */
@@ -6,10 +7,10 @@ export const DISCORD_ACCOUNT_ROOM = 'ACCT22';
 /** Disparado quando conecta ou desconecta, para a tela e o App relerem a sessão. */
 export const DISCORD_ACCOUNT_EVENT = 'telinha-discord-account';
 
-export interface DiscordProfile {
-  username: string;
-  avatarUrl?: string | null;
-}
+/** Disparado quando o nome ou a foto da conta conectada chega ou muda. */
+export const DISCORD_PROFILE_EVENT = 'telinha-discord-profile';
+
+export type { DiscordProfile };
 
 export function readDiscordSessionToken(): string {
   try {
@@ -25,7 +26,15 @@ let cachedProfile: { token: string; profile: DiscordProfile } | null = null;
 /** Perfil já conhecido desta sessão (sem rede), ou `null`. */
 export function peekDiscordProfile(): DiscordProfile | null {
   const token = readDiscordSessionToken();
-  return token && cachedProfile?.token === token ? cachedProfile.profile : null;
+  if (!token) return null;
+  if (cachedProfile?.token === token) return cachedProfile.profile;
+  try {
+    const profile = readStoredDiscordProfile(window.localStorage, token);
+    if (profile) cachedProfile = { token, profile };
+    return profile;
+  } catch {
+    return null;
+  }
 }
 
 function storeToken(token: string | null) {
@@ -36,6 +45,7 @@ function storeToken(token: string | null) {
       window.sessionStorage.setItem(DISCORD_SESSION_KEY, token);
     } else {
       window.localStorage.removeItem(DISCORD_SESSION_KEY);
+      storeDiscordProfile(window.localStorage, '', null);
       window.sessionStorage.removeItem(DISCORD_SESSION_KEY);
     }
   } catch { /* storage indisponível */ }
@@ -63,7 +73,14 @@ export async function fetchDiscordProfile(): Promise<DiscordProfile | null> {
     // Servidor fora do ar (ex.: acordando): mantém o perfil já conhecido em vez de mostrar "Conectar".
     if (!response.ok) return peekDiscordProfile();
     const profile = await response.json() as DiscordProfile;
+    // Desconectou ou trocou de conta durante a busca: a resposta é da sessão antiga.
+    if (readDiscordSessionToken() !== token) return peekDiscordProfile();
+    const previous = peekDiscordProfile();
     cachedProfile = { token, profile };
+    try { storeDiscordProfile(window.localStorage, token, profile); } catch { /* storage indisponível */ }
+    if (previous?.username !== profile.username || (previous?.avatarUrl ?? null) !== (profile.avatarUrl ?? null)) {
+      window.dispatchEvent(new CustomEvent(DISCORD_PROFILE_EVENT));
+    }
     return profile;
   } catch {
     return peekDiscordProfile();
