@@ -75,6 +75,8 @@ jobs:
         env:
           # Embutida no frontend durante o build (prefixo VITE_). Sem ela o GIF só funciona com arquivo local.
           VITE_GIPHY_API_KEY: ${{ secrets.VITE_GIPHY_API_KEY }}
+          # Repasse das lives entre apps. `RELAY_TREE=off` no servidor desliga sem outro exe.
+          VITE_RELAY_TREE: '1'
         run: npm run tauri:build
 
       - name: Conferir que o exe só usa DLLs do Windows

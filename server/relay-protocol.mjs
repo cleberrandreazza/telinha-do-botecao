@@ -6,12 +6,21 @@
 const PEER_ID_MAX = 64;
 /** Filhos por nó relay (o mesmo teto de `ai_router.rs`). */
 const RELAY_CHILDREN_MAX = 3;
-/** Espectadores por live quando há árvore: quem os alimenta são os nós, não o host. */
-const RELAY_TREE_VIEWERS = 50;
+/** Vagas para navegador que um plano pode anunciar (o mesmo teto de `ai_router.rs`). */
+const WEB_TREE_SLOTS_MAX = 48;
 
-/** Navegadores que cabem na live. O limite baixo protege o upload de quem envia direto. */
-export function webViewerLimit(sharer, directLimit) {
-  return sharer?.hasRelayTree === true ? Math.max(RELAY_TREE_VIEWERS, directLimit) : directLimit;
+/** Vagas para navegador atrás de quem repassa, contadas pelo app de quem transmite. */
+export function readWebTreeSlots(value) {
+  return Number.isInteger(value) && value >= 0 && value <= WEB_TREE_SLOTS_MAX ? value : 0;
+}
+
+/**
+ * Navegadores que cabem na live: os que quem transmite atende direto mais as vagas da árvore. O
+ * número vem do app; daqui sai o teto do que as pessoas no app conseguiriam repassar.
+ */
+export function webViewerLimit(sharer, directLimit, desktopViewers) {
+  const possible = RELAY_CHILDREN_MAX * Math.max(0, desktopViewers || 0);
+  return directLimit + Math.min(readWebTreeSlots(sharer?.webTreeSlots), possible);
 }
 
 /** Só quem transmite usa a carga dos outros. Repassar a todos crescia com o quadrado da sala. */
@@ -113,6 +122,7 @@ export function summarizeTelemetry(msg) {
   const relayFailedLinks = relayLinkPairs(msg.relayFailedLinks);
   const relayReadyLinks = relayLinkPairs(msg.relayReadyLinks);
   const relayVideoSharerIds = relayVideoSharers(msg.relayVideoSharerIds);
+  const relayNodeSharerId = peerIdOrNull(msg.relayNodeSharerId);
   return {
     rttMs,
     jitterMs,
@@ -130,6 +140,7 @@ export function summarizeTelemetry(msg) {
     ...(relayFailedLinks.length > 0 ? { relayFailedLinks } : {}),
     ...(relayReadyLinks.length > 0 ? { relayReadyLinks } : {}),
     ...(relayVideoSharerIds.length > 0 ? { relayVideoSharerIds } : {}),
+    ...(relayNodeSharerId ? { relayNodeSharerId } : {}),
   };
 }
 

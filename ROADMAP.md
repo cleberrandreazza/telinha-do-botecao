@@ -16,6 +16,6 @@ Concluído neste ciclo:
 - **Fase 3.4** (itens 1–9) — transmissão nativa beta no app (WGC → NVENC/MFT → `str0m`), áudio WASAPI, TURN RFC 5766, entrada suave de espectadores; **chat de voz + webcam P2P** na sala (Mic, PTT, configurações de áudio, volume 0–200%, câmera isolada).
 - **Fase 4** — 60 FPS automático com histerese na transmissão nativa: começa em **Automático (até 60 FPS)** no app; controlador Rust (`fps_controller.rs`) nos degraus **30 ↔ 40 ↔ 48 ↔ 60** com fila (`queue_ms`), perda, tempo de encode e bitrate aplicado; orçamento dinâmico no WGC (`session.rs`, `target_fps` atômico); seletor **Auto (60) | 30 | 60** em `DesktopSourcePicker`; encoders NVENC/MF a 60 Hz nominal.
 - [~] **Fase 3b** — Relay P2P Nativo Zero-Transcoding entre Desktops (`native-relay`, `relay_node.rs`, `AiTopologyEngine` + str0m). *Em validação: teste real com 3 instâncias desktop deve mostrar `Via Nó Relay IA` no StatsPanel e `host_desktop_streams = 1`.*
-- [x] **Soft Cap de 2 espectadores Web por transmissão** — `MAX_WEB_VIEWERS_PER_STREAM` no servidor + modal de incentivo ao app desktop na sala.
+- [x] **Limite de navegadores por transmissão** — 2 diretos (`MAX_WEB_VIEWERS_PER_STREAM`) mais as vagas que a árvore de repasse tem livres (`webTreeSlots`, contadas pelo app de quem transmite), com fila por ordem de chegada (`server/web-queue.mjs`).
 
 Próximo marco explícito no documento: **release beta** (3.4 item 11) e testes com quem está fora da rede local.

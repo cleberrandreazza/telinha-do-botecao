@@ -41,6 +41,8 @@ export interface PeerTelemetryReport {
   relayReadyLinks?: { sharerId: string; parentId: string }[];
   /** Lives com vídeo chegando agora pela árvore, inclusive durante a troca de pai. */
   relayVideoSharerIds?: string[];
+  /** Live que o nó relay desta máquina atende. Só há um nó: ele não repassa outra. */
+  relayNodeSharerId?: string;
   /** Versão do relay deste app. Ausente em app antigo, que fica fora da árvore. */
   relayProtocol?: number;
   /** A pessoa desligou o repasse: só recebe. */
@@ -60,6 +62,8 @@ export interface RelayPlanReport {
   splitEvenOdd: boolean;
   canLocalNodeRelay: boolean;
   hops?: RelayHopReport[];
+  /** Vagas para navegador atrás de quem repassa: o servidor soma às 2 diretas. */
+  webTreeSlots?: number;
 }
 
 export interface VoiceChannelInfo {
@@ -145,6 +149,7 @@ export type ClientMessage =
   | { type: 'start-sharing'; audience?: 'room' | 'channel' }
   | { type: 'stop-sharing' }
   | { type: 'request-stream'; sharerId: string }
+  | { type: 'leave-web-queue'; sharerId: string }
   | { type: 'stop-watching'; sharerId: string }
   | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string; transmissionId?: string }
@@ -200,6 +205,7 @@ export type ServerMessage =
   | { type: 'stream-preview'; from: string; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'stream-requested'; from: string; nickname: string; transmissionId?: string; linkId?: string }
   | { type: 'stream-web-limit'; sharerId: string; limit: number; message: string }
+  | { type: 'stream-web-ready'; sharerId: string }
   | { type: 'stream-channel-blocked'; sharerId: string; message: string }
   | { type: 'voice-channels'; channels: VoiceChannelInfo[] }
   | { type: 'stop-watching'; from: string }

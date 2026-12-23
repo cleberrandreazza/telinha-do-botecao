@@ -278,6 +278,11 @@ interface RoomProps {
   webLimitNotice?: { sharerId: string; message: string } | null;
   webBlockedSharers?: string[];
   onDismissWebLimitNotice?: () => void;
+  onShowWebLimitNotice?: (sharerId: string) => void;
+  onLeaveWebQueue?: (sharerId: string) => void;
+  /** Lives cheias que abriram vaga para esta pessoa. */
+  webSeatsReady?: string[];
+  onWebSeatsTaken?: () => void;
   gridMode?: import('../lib/types').GridMode;
   onRequestStream?: (peerId: string) => void;
   onStreamRemoved?: (peerId: string) => void;
@@ -366,6 +371,10 @@ export default function Room({
   webLimitNotice = null,
   webBlockedSharers = [],
   onDismissWebLimitNotice,
+  onShowWebLimitNotice,
+  onLeaveWebQueue,
+  webSeatsReady,
+  onWebSeatsTaken,
   onRequestStream,
   onStreamRemoved,
   onReconnectStream,
@@ -989,7 +998,10 @@ export default function Room({
       const mine = peers.find((item) => item.id === myPeerId);
       if (!viewerCanWatchStream(peer, mine?.voiceChannelId)) return false;
       if (watchedPeerIds.includes(peerId)) return false;
-      if (blockedSharers.has(peerId)) return false;
+      if (blockedSharers.has(peerId)) {
+        onShowWebLimitNotice?.(peerId);
+        return false;
+      }
 
       installAudioUnlock();
       consumeInitialStagePreview();
@@ -999,8 +1011,18 @@ export default function Room({
       setVolumeByPeer((prev) => ({ ...prev, [peerId]: DEFAULT_LIVE_STREAM_GAIN }));
       return true;
     },
-    [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, consumeInitialStagePreview],
+    [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, onShowWebLimitNotice, consumeInitialStagePreview],
   );
+
+  // Abriu vaga: entra sozinho. Com outra live no palco, esta se junta a ela.
+  useEffect(() => {
+    if (!webSeatsReady?.length) return;
+    onWebSeatsTaken?.();
+    if (webSeatsReady.map((peerId) => handleWatch(peerId)).some(Boolean)) {
+      setHideLiveMini(true);
+      setStageView('watch');
+    }
+  }, [webSeatsReady, onWebSeatsTaken, handleWatch]);
 
   /** Na lista, entrar troca a seleção. Não empilha: empilhar continua no botão do palco. */
   const enterLiveFromList = useCallback(
@@ -1010,7 +1032,10 @@ export default function Room({
       if (!peer?.isSharing) return;
       const mine = peers.find((item) => item.id === myPeerId);
       if (!viewerCanWatchStream(peer, mine?.voiceChannelId)) return;
-      if (blockedSharers.has(peerId)) return;
+      if (blockedSharers.has(peerId)) {
+        onShowWebLimitNotice?.(peerId);
+        return;
+      }
 
       installAudioUnlock();
       consumeInitialStagePreview();
@@ -1026,7 +1051,7 @@ export default function Room({
       setHideLiveMini(true);
       setStageView('watch');
     },
-    [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, onStreamRemoved, consumeInitialStagePreview],
+    [myPeerId, peers, watchedPeerIds, blockedSharers, onRequestStream, onStreamRemoved, onShowWebLimitNotice, consumeInitialStagePreview],
   );
 
   /** Fecha a conversa da live: a coluna some e a seleção do fio também. O assento de voz fica. */
@@ -1947,7 +1972,7 @@ export default function Room({
             </div>
             <div className="flex flex-col gap-2">
               <h2 id="web-limit-modal-title" className="text-callout font-bold text-white">
-                Limite de espectadores no navegador
+                A live está cheia para navegador
               </h2>
               <p className="text-body leading-relaxed text-violet-100/90">{webLimitNotice.message}</p>
             </div>
@@ -1958,16 +1983,23 @@ export default function Room({
                 rel="noopener noreferrer"
                 className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-violet-500 px-4 py-3 text-body font-bold text-white shadow-float shadow-violet-500/25 transition-colors hover:bg-violet-400"
               >
-                Baixar App Desktop (Windows)
+                Baixar o app
               </a>
               <button
                 type="button"
                 onClick={() => onDismissWebLimitNotice?.()}
-                className="cursor-pointer rounded-xl border border-overlay/15 px-4 py-3 text-body font-medium text-overlay/80 transition-colors hover:bg-overlay/10"
+                className="flex-1 cursor-pointer rounded-xl border border-overlay/15 px-4 py-3 text-body font-medium text-overlay/80 transition-colors hover:bg-overlay/10"
               >
-                Entendi
+                Esperar uma vaga
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => onLeaveWebQueue?.(webLimitNotice.sharerId)}
+              className="cursor-pointer text-body font-medium text-overlay/60 underline-offset-4 transition-colors hover:text-overlay hover:underline"
+            >
+              Sair da fila
+            </button>
           </div>
         </div>
       )}

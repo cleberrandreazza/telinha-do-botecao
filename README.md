@@ -25,7 +25,7 @@
 - **Transmissão nativa (Rust, beta no desktop)** — captura **WGC**, conversão na **GPU**, encode **NVENC direto** ou **Media Foundation** (sem FFmpeg no caminho padrão), WebRTC com **`str0m`**, áudio WASAPI (`pu64QPCPosition`), **TURN** RFC 5766 com fallback limpo, política de bitrate com **`JOIN_GRACE`** para entradas suaves de espectadores.
 - **Chat de voz na sala** — WebRTC P2P isolado (`room-comms`): microfone, **Push-to-Talk** (ícone estilo Discord), perfis de isolamento/estúdio, ducking, **volume da voz e da live de 0% a 200%** (com amplificação no player).
 - **Webcam** — faixa P2P separada da live de tela; tiles só quando a câmera está ligada.
-- **Relay multi-salto (desktop)** — motor experimental **desligado por padrão**; a sala usa WebRTC direto até a fase 3b.
+- **Repasse entre apps (desktop)** — quem assiste pelo app ajuda a repassar a live, até 3 cópias por pessoa conforme a internet e o PC. Ligado por padrão a partir da 0.1.36; dá para desligar em **Configurações → Ajudar a repassar as lives**.
 
 <span title="Desenvolvido com Google AI">✦ **Desenvolvido com Google AI**</span> — planejamento, implementação e revisão do roadmap de desempenho e das features acima com assistência de IA (Google).
 
@@ -96,7 +96,7 @@ O executável portátil não tem instalador. Ele abre a mesma interface da web e
 - **`windows-capture`** — captura da janela ou da tela pelo Windows Graphics Capture, em BGRA.
 - **WASAPI Process Loopback** — áudio isolado do programa compartilhado, sem mixar o som do Windows inteiro.
 - **Auto-update portátil** — o app confere a última release no GitHub e troca o próprio `.exe`.
-- **Motor P2P multi-salto (experimental)** — código de relay entre apps desktop permanece no repositório, **desligado por padrão** até a fase 3b; transmissão e voz usam conexões diretas na prática.
+- **Repasse P2P da live** — o app recebe o vídeo e o entrega a outras pessoas sem recodificar. Se o caminho por outra pessoa falhar, quem assiste volta a receber direto de quem transmite. A voz continua em conexões diretas.
 
 Baixe o `.exe` em [Releases](https://github.com/cleberrandreazza/telinha-do-botecao/releases):
 

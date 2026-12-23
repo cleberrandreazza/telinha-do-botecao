@@ -106,6 +106,20 @@ O aviso **some sozinho em 6 s** e desaparece na hora se a pessoa clicar de novo 
 | `CLIENT_ID_KEY` | `web/src/lib/session.ts` | `telinha-client-id` |
 | `RECONNECT_TIMEOUT_MS` | `web/src/App.tsx` | `6000` ms |
 
+### Limite de navegadores por live
+
+Quem assiste pelo app não conta. Para navegador, cada live tem 2 lugares diretos (`MAX_WEB_VIEWERS_PER_STREAM`) mais as vagas livres atrás de quem repassa. O app de quem transmite conta essas vagas ao montar a árvore (`web_capacity` em `ai_router.rs`) e as manda no `relay-plan` como `webTreeSlots`; o servidor aceita só um inteiro de 0 a 48, limitado a 3 por pessoa que assiste no app. Número ausente ou inválido vale 0, ou seja, 2 lugares. Com internet boa, a conta dá:
+
+| No app | Navegadores |
+|---|---|
+| 0 | 2 |
+| 1 | 5 |
+| 2 | 8 |
+| 4 | 12 |
+| 8 | 20 |
+
+O número cai na hora e só sobe depois de se manter por 8 s. Ele vale para quem entra: ninguém que já assiste é derrubado. Sem vaga, a pessoa vai para a fila daquela live (`server/web-queue.mjs`), na ordem de chegada. Quando abre um lugar, o servidor manda `stream-web-ready`, guarda o lugar por 10 s e o site pede a live sozinho. **Sair da fila** (`leave-web-queue`), sair da sala ou não responder perde o lugar.
+
 O limite de 4 transmissões é do cliente (`MAX_SIMULTANEOUS_STREAMS`): ele segura o número de streams *pedidos* por sala, e o servidor não impõe teto de transmissões.
 
 O endereço do servidor de sinalização é outra variável, e essa é de build: `VITE_SIGNAL_HOST` (só o host, sem esquema e sem porta), lida em `web/src/lib/utils.ts` (`getSignalingHost` / `getSignalingUrl`). Sem ela, o app cai no fallback `${hostname}:4000`.

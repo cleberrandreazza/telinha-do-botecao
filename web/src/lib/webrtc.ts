@@ -35,6 +35,7 @@ import {
   shouldRefreshUplinkCap,
   allowedDirectPeersFromHops,
   loadExcludingOwnRelay,
+  relayTakenElsewhere,
   planWithDirectFallback,
   failedLinksForSharer,
   sharerOfRelayParent,
@@ -126,12 +127,9 @@ function nativeRelayEnabled(): boolean {
 
 /**
  * Árvore de relay publicada por quem transmite para espectadores reais.
- * Desligada: entre redes de verdade (NAT, sem TURN), o elo amigo → amigo do
- * relay nativo não fecha o ICE e a live fica preta para todos (validado em
- * 2026-12-19: com a árvore, ninguém recebia; sem ela, envio direto chegou).
- * Só volta depois de medida entre máquinas em redes diferentes (docs/missao.md).
- * O QA da fase 3b (`__telinhaRelayQa`) continua montando a árvore, e o build de
- * teste com `VITE_RELAY_TREE=1` a publica nas condições reais. O release não define a chave.
+ * O release a liga com `VITE_RELAY_TREE=1`; sem a chave, o build não a publica. O elo
+ * amigo → amigo usa só STUN e pode não fechar entre certas redes: quem assiste guarda o
+ * direto até o relay entregar vídeo e volta a ele quando o elo falha.
  */
 const RELAY_TREE_FOR_USERS = relayTreeEnabledByBuild(import.meta.env.VITE_RELAY_TREE);
 
@@ -359,6 +357,7 @@ export class WebRTCManager {
     relayFailedLinks: { sharerId: string; parentId: string }[];
     relayReadyLinks: { sharerId: string; parentId: string }[];
     relayVideoSharerIds: string[];
+    relayNodeSharerId?: string;
   }>();
   /** Pais que falharam há menos de um minuto, por live. */
   private readonly relayCooldowns = new RelayCooldowns();
@@ -1483,8 +1482,8 @@ export class WebRTCManager {
         if (!nativeRelayEnabled()) break;
         this.noteDesktopPeer(msg.from, msg.isDesktop);
         const known = this.relayAnnouncements.get(msg.from);
-        const routeOf = (report?: { relayFailedLinks?: unknown; relayReadyLinks?: unknown; relayVideoSharerIds?: unknown }) =>
-          JSON.stringify([report?.relayFailedLinks ?? [], report?.relayReadyLinks ?? [], report?.relayVideoSharerIds ?? []]);
+        const routeOf = (report?: { relayFailedLinks?: unknown; relayReadyLinks?: unknown; relayVideoSharerIds?: unknown; relayNodeSharerId?: unknown }) =>
+          JSON.stringify([report?.relayFailedLinks ?? [], report?.relayReadyLinks ?? [], report?.relayVideoSharerIds ?? [], report?.relayNodeSharerId ?? '']);
         // Pai que falhou ou relay que ficou pronto muda a árvore: não espera o próximo ciclo.
         // Quem começou a transmitir deixa de repassar: a live dele e a repassada usariam o mesmo elo.
         const startedSharing = msg.isCurrentlyBroadcasting === true && known?.isCurrentlyBroadcasting !== true;
@@ -1502,6 +1501,7 @@ export class WebRTCManager {
           relayFailedLinks: Array.isArray(msg.relayFailedLinks) ? msg.relayFailedLinks : [],
           relayReadyLinks: Array.isArray(msg.relayReadyLinks) ? msg.relayReadyLinks : [],
           relayVideoSharerIds: Array.isArray(msg.relayVideoSharerIds) ? msg.relayVideoSharerIds : [],
+          relayNodeSharerId: msg.relayNodeSharerId,
         });
         this.forwardRelayReadyToNativeHost(msg.from, msg.relayReadyLinks);
         break;
@@ -2228,13 +2228,14 @@ export class WebRTCManager {
     this.heldDirectVideo.delete(sharerId);
   }
 
-  private relayPathTelemetry(): Pick<PeerTelemetryReport, 'relayFailedLinks' | 'relayReadyLinks' | 'relayVideoSharerIds' | 'relayProtocol' | 'relayOptOut'> {
+  private relayPathTelemetry(): Pick<PeerTelemetryReport, 'relayFailedLinks' | 'relayReadyLinks' | 'relayVideoSharerIds' | 'relayNodeSharerId' | 'relayProtocol' | 'relayOptOut'> {
     const failed = this.relayCooldowns.links(Date.now());
     return {
       relayProtocol: RELAY_PROTOCOL,
       ...(relayShareEnabled() ? {} : { relayOptOut: true }),
       ...(failed.length > 0 ? { relayFailedLinks: failed } : {}),
       ...(this.relayVideoSharers.size > 0 ? { relayVideoSharerIds: [...this.relayVideoSharers] } : {}),
+      ...(this.nativeRelaySharers.size > 0 ? { relayNodeSharerId: [...this.nativeRelaySharers][0] } : {}),
       ...(this.relayReadySharers.size > 0 ? {
         relayReadyLinks: [...this.relayReadySharers].map(([sharerId, parentId]) => ({ sharerId, parentId })),
       } : {}),
@@ -3933,7 +3934,7 @@ export class WebRTCManager {
             isDesktop: true,
             ...this.announcedLoadForMyPlan(peerId, announced),
             isDesktopRelayCapable: false,
-            isCurrentlyBroadcasting: announced?.isCurrentlyBroadcasting === true,
+            isCurrentlyBroadcasting: relayTakenElsewhere(announced, this.myPeerId),
           },
         });
       }
@@ -3975,7 +3976,7 @@ export class WebRTCManager {
             otherRelays: load.activeRelayedStreams,
           }),
           isDesktopRelayCapable: false,
-          isCurrentlyBroadcasting: announced?.isCurrentlyBroadcasting === true,
+          isCurrentlyBroadcasting: relayTakenElsewhere(announced, this.myPeerId),
         },
       });
     }
@@ -4083,6 +4084,7 @@ export class WebRTCManager {
       splitEvenOdd: published.splitEvenOdd,
       canLocalNodeRelay: published.canLocalNodeRelay,
       hops: plan.hops,
+      webTreeSlots: this.nativeHost && relayTreePublishEnabled(this.relayTreeAllowed) ? computed.webTreeSlots ?? 0 : 0,
     });
   }
 

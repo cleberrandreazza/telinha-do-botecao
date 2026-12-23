@@ -55,6 +55,8 @@ export interface RelayPlan {
   canLocalNodeRelay: boolean;
   sharerId?: string | null;
   hops?: RelayHopView[];
+  /** Vagas para navegador atrás de quem repassa. Só o app de quem transmite calcula. */
+  webTreeSlots?: number;
 }
 
 export interface TopologyView {
@@ -170,6 +172,18 @@ export function loadExcludingOwnRelay(
     activeChildren: Math.max(0, announced.activeChildren - 1),
     activeRelayedStreams: Math.max(0, announced.activeRelayedStreams - 1),
   };
+}
+
+/**
+ * Esta pessoa não pode repassar a live de `sharerId`: ela transmite a própria, ou o nó relay da
+ * máquina dela (só há um) já atende outra. Os filhos esperariam 3 s por um vídeo que não vem.
+ */
+export function relayTakenElsewhere(
+  announced: { isCurrentlyBroadcasting?: boolean; relayNodeSharerId?: string } | undefined,
+  sharerId: string,
+): boolean {
+  return announced?.isCurrentlyBroadcasting === true
+    || (!!announced?.relayNodeSharerId && announced.relayNodeSharerId !== sharerId);
 }
 
 /**

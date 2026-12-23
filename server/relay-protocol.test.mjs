@@ -157,13 +157,24 @@ test('telemetria repassa as lives cujo relay ficou pronto', () => {
   assert.equal('relayReadyLinks' in summarizeTelemetry({ ...base }), false);
   assert.deepEqual(summarizeTelemetry({ ...base, relayVideoSharerIds: ['p1', 'p1', 3] }).relayVideoSharerIds, ['p1']);
   assert.equal('relayVideoSharerIds' in summarizeTelemetry({ ...base }), false);
+  assert.equal(summarizeTelemetry({ ...base, relayNodeSharerId: 'p1' }).relayNodeSharerId, 'p1');
+  assert.equal('relayNodeSharerId' in summarizeTelemetry({ ...base, relayNodeSharerId: 7 }), false);
 });
 
-test('com árvore de relay o limite de navegadores sobe; sem ela fica o de sempre', () => {
-  assert.equal(webViewerLimit({ hasRelayTree: false }, 2), 2);
-  assert.equal(webViewerLimit({}, 2), 2);
-  assert.equal(webViewerLimit({ hasRelayTree: true }, 2), 50);
-  assert.equal(webViewerLimit({ hasRelayTree: true }, 80), 80);
+test('o limite de navegadores é 2 mais as vagas que o app anuncia', () => {
+  assert.equal(webViewerLimit({}, 2, 0), 2);
+  assert.equal(webViewerLimit({ webTreeSlots: 0 }, 2, 4), 2);
+  for (const [desktops, slots, limit] of [[1, 3, 5], [2, 6, 8], [4, 10, 12], [8, 18, 20]]) {
+    assert.equal(webViewerLimit({ webTreeSlots: slots }, 2, desktops), limit);
+  }
+});
+
+test('número de vagas torto, ausente ou impossível não abre a live', () => {
+  for (const bad of [undefined, null, '10', -1, 2.5, 49, 1e9, NaN, Infinity, {}, []]) {
+    assert.equal(webViewerLimit({ webTreeSlots: bad }, 2, 8), 2, String(bad));
+  }
+  assert.equal(webViewerLimit({ webTreeSlots: 48 }, 2, 0), 2, 'sem ninguém no app não há quem repasse');
+  assert.equal(webViewerLimit({ webTreeSlots: 48 }, 2, 1), 5, 'uma pessoa no app repassa no máximo 3');
 });
 
 test('telemetria só vai para quem transmite, nunca para quem a enviou', () => {

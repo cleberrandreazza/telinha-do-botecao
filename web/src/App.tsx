@@ -770,7 +770,18 @@ export default function App() {
   const [streamLimitNotice, setStreamLimitNotice] = useState<string | null>(null);
   const [webLimitNotice, setWebLimitNotice] = useState<{ sharerId: string; message: string } | null>(null);
   /** Lives bloqueadas pelo teto de espectadores web nesta sessão. */
+  /** Lives cheias para navegador em que esta pessoa espera uma vaga. */
   const [webBlockedSharers, setWebBlockedSharers] = useState<string[]>([]);
+  const webBlockedSharersRef = useRef<string[]>([]);
+  webBlockedSharersRef.current = webBlockedSharers;
+  /** Lives que abriram vaga: a sala entra nelas sozinha. */
+  const [webSeatsReady, setWebSeatsReady] = useState<string[]>([]);
+  const openWebSeats = (sharerIds: string[]) => {
+    if (sharerIds.length === 0) return;
+    setWebBlockedSharers((prev) => prev.filter((id) => !sharerIds.includes(id)));
+    setWebLimitNotice((prev) => (prev && sharerIds.includes(prev.sharerId) ? null : prev));
+    setWebSeatsReady(sharerIds);
+  };
   /**
    * Modo da grade: 1, 2 ou 4 telas. O modo escolhido na sala define
    * quantas lives são assistidas ao mesmo tempo (e fica salvo no browser).
@@ -1465,6 +1476,8 @@ export default function App() {
         setDiscordEntry(msg.discordRoom === true);
         setMyPeerId(msg.peerId);
         setPeers(peersWithSelf);
+        // A fila de vagas era da conexão que caiu: pede de novo as lives que ainda estão no ar.
+        openWebSeats(webBlockedSharersRef.current.filter((id) => msg.peers.some((peer) => peer.id === id && peer.isSharing)));
         setScreen('room');
         applyPetRoomActivation({ type: 'room-confirmed', roomCode: msg.code });
         roomGeneration.current = petRoomGenerationRef.current;
@@ -1684,12 +1697,18 @@ export default function App() {
         requestedSharersRef.current.delete(msg.peerId);
         unwatchedRef.current.delete(msg.peerId);
         setWebBlockedSharers((prev) => prev.filter((id) => id !== msg.peerId));
+        setWebLimitNotice((prev) => (prev?.sharerId === msg.peerId ? null : prev));
         setStreamPreviews((prev) => {
           if (!(msg.peerId in prev)) return prev;
           const next = { ...prev };
           delete next[msg.peerId];
           return next;
         });
+        break;
+
+      case 'stream-web-ready':
+        // Quem desistiu com o aviso a caminho não volta para a live.
+        if (webBlockedSharersRef.current.includes(msg.sharerId)) openWebSeats([msg.sharerId]);
         break;
 
       case 'stream-web-limit': {
@@ -3310,6 +3329,7 @@ export default function App() {
     setStreamLimitNotice(null);
     setWebLimitNotice(null);
     setWebBlockedSharers([]);
+    setWebSeatsReady([]);
     setShowDesktopPrompt(false);
     setWebQualityLimited(false);
     webQualityLimitedRef.current = false;
@@ -4956,6 +4976,14 @@ export default function App() {
           webLimitNotice={webLimitNotice}
           webBlockedSharers={webBlockedSharers}
           onDismissWebLimitNotice={() => setWebLimitNotice(null)}
+          onShowWebLimitNotice={(sharerId) => setWebLimitNotice({ sharerId, message: 'Abra pelo app ou aguarde: quando abrir uma vaga, você entra sozinho, na ordem de chegada.' })}
+          onLeaveWebQueue={(sharerId) => {
+            signalRef.current?.send({ type: 'leave-web-queue', sharerId });
+            setWebBlockedSharers((prev) => prev.filter((id) => id !== sharerId));
+            setWebLimitNotice(null);
+          }}
+          webSeatsReady={webSeatsReady}
+          onWebSeatsTaken={() => setWebSeatsReady([])}
           gridMode={gridMode}
           onRequestStream={handleRequestStream}
           onStreamRemoved={handleStreamRemoved}

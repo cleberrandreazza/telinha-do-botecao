@@ -13,6 +13,7 @@ import {
   relaySignalIsForMe,
   fragmentPayload,
   loadExcludingOwnRelay,
+  relayTakenElsewhere,
   planWithDirectFallback,
   relayLinkId,
   canJoinRelayTree,
@@ -306,4 +307,12 @@ test('repasse vem ligado, guarda a escolha e aguenta storage bloqueado', () => {
   setRelayShareEnabled(true, storage);
   assert.equal(relayShareEnabled(storage), true);
   assert.equal(relayShareEnabled({ getItem: () => { throw new Error('bloqueado'); } }), true);
+});
+
+test('quem transmite ou ja tem o no em outra live nao repassa esta', () => {
+  assert.equal(relayTakenElsewhere(undefined, 'live'), false);
+  assert.equal(relayTakenElsewhere({}, 'live'), false);
+  assert.equal(relayTakenElsewhere({ relayNodeSharerId: 'live' }, 'live'), false);
+  assert.equal(relayTakenElsewhere({ relayNodeSharerId: 'outra' }, 'live'), true);
+  assert.equal(relayTakenElsewhere({ isCurrentlyBroadcasting: true, relayNodeSharerId: 'live' }, 'live'), true);
 });

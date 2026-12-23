@@ -63,6 +63,9 @@ const KILL_RELAY = String(process.env.RELAY_BOT_KILL || '').trim();
 const STILL = process.env.RELAY_BOT_STILL === '1';
 const WITH_WEB = process.env.RELAY_BOT_WEB === '1';
 const WEB_PORT = 3002;
+/** '1' põe duas lives na sala e todos assistem às duas. A segunda sai em outro FPS: é o que as distingue. */
+const DUAL = process.env.RELAY_BOT_DUAL === '1';
+const DUAL_FPS = { host: 30, host2: 12 };
 /** Envios simultâneos do host com a árvore estável (`HOST_SLOTS`). */
 const HOST_UPLOADS = 3;
 /** Prazo para os filhos de um nó que morreu voltarem a ter imagem. */
@@ -75,6 +78,7 @@ const ISOLATED_PROFILES = [
     cdp: CDP_PORTS.a + 1 + index,
     log: `console-p${index + 2}.log`,
   })),
+  ...(DUAL ? [{ id: 'host2', cdp: CDP_PORTS.a + 1 + VIEWERS, log: 'console-host2.log' }] : []),
 ];
 
 const EXTERNAL_PROFILES = [
@@ -180,7 +184,9 @@ function qaInitScript() {
       window.__relayBot = bot;
       ${ROLE ? '' : "window.__telinhaRelayQa = { roomCode: '' };"}
       const Original = window.WebSocket;
-      function Wrapped(url, protocols) {
+      function Wrapped(address, protocols) {
+        // O site cai na porta padrão do servidor: aqui ela é a do teste, nunca a de quem desenvolve.
+        const url = String(address).replace(/^ws:\\/\\/127\\.0\\.0\\.1:4000/, 'ws://127.0.0.1:${SIGNAL_PORT}');
         const socket = protocols === undefined ? new Original(url) : new Original(url, protocols);
         const send = socket.send.bind(socket);
         socket.send = (data) => {
@@ -643,7 +649,8 @@ async function longestFrameGaps(pages, durationMs, sampleMs = SAMPLE_MS) {
 async function validateRelayHandshake() {
   const read = (name) => readFile(join(reportsDir, name), 'utf8').catch(() => '');
   if (!BLACKHOLE) {
-    if (!(await read('rust-host.log')).includes('motivo=relay-tree-ready')) {
+    // Com duas lives as pessoas chegam espaçadas e podem nascer atrás do relay: não há direto a trocar.
+    if (!DUAL && !(await read('rust-host.log')).includes('motivo=relay-tree-ready')) {
       noteFailure('host não concluiu a troca para o relay (sem motivo=relay-tree-ready no rust-host.log).');
     }
     if (!(await read('console-host.log')).includes('pronto: avisando o host')) {
@@ -855,8 +862,8 @@ async function launchApps(profiles) {
   for (let index = 0; index < profiles.length; index += 1) {
     const profile = profiles[index];
     const extraEnv =
-      profiles === ISOLATED_PROFILES && index === 0
-        ? { TELINHA_SYNTHETIC_HOST: '1' }
+      profiles === ISOLATED_PROFILES && DUAL_FPS[profile.id]
+        ? { TELINHA_SYNTHETIC_HOST: '1', ...(DUAL ? { TELINHA_SYNTHETIC_FPS: String(DUAL_FPS[profile.id]) } : {}) }
         : profiles === ISOLATED_PROFILES && BLACKHOLE
           ? { TELINHA_QA_RELAY_BLACKHOLE: '1' }
           : {};
@@ -914,7 +921,7 @@ async function hostUploads(hostPage) {
 }
 
 async function runIsolated() {
-  const viewerIds = ISOLATED_PROFILES.slice(1).map((profile) => profile.id);
+  const viewerIds = ISOLATED_PROFILES.filter((profile) => !DUAL_FPS[profile.id]).map((profile) => profile.id);
   console.log(`[relay-bot] modo isolado (host + ${viewerIds.join(' + ')}${WITH_WEB ? ' + web' : ''}, sinalização local)`);
 
   startSignalingServer();
@@ -933,7 +940,9 @@ async function runIsolated() {
     console.log('[relay-bot] sala criada');
     maskRoom(roomCode);
     await ensureVoiceChannel(hostPage, 'host');
+    if (DUAL) await joinExistingRoom(sessions.host2.page, 'qa-host2', roomCode);
     await startNativeShare(hostPage);
+    if (DUAL) await startNativeShare(sessions.host2.page);
 
     if (WITH_WEB) {
       sessions.web = await openWebViewer(closeLoggers);
@@ -946,6 +955,7 @@ async function runIsolated() {
     }));
     await Promise.all(viewerIds.map((id) => watchActiveLive(sessions[id].page)));
     await Promise.all(viewerIds.map((id) => waitUntilVideoLive(sessions[id].page, id)));
+    if (DUAL) await Promise.all(viewerIds.map((id) => addOtherLive(sessions[id].page, id)));
   } catch (error) {
     await captureCrashScreenshots(sessions, ISOLATED_PROFILES);
     throw error;
@@ -984,8 +994,19 @@ async function runIsolated() {
     await Promise.all(Object.entries(pages).map(async ([id, page]) => {
       if (!(await videoFramesAdvancing(page))) noteFailure(`${id}: vídeo parado após a convergência.`);
     }));
+    if (DUAL) {
+      const uploads2 = await hostUploads(sessions.host2.page);
+      const tree2 = await readTree(sessions.host2.page);
+      console.log(`[relay-bot] segunda live: host2 com ${uploads2} envio(s); nível ${Object.entries(peerIds).map(([id, peerId]) => `${id}=${tree2.depth(peerId)}`).join(' ')}`);
+      // Cada app tem um nó só, o da primeira live: a segunda pode sair toda direta (um por pessoa, mais o outro host).
+      if (uploads2 > viewerIds.length + 1) noteFailure(`host2 com ${uploads2} envios para ${viewerIds.length + 1} pessoas.`);
+      await checkBothLives(pages);
+    }
     if (STILL) await stillScreenKeepsTree(hostPage);
-    if (KILL_RELAY) await killRelayAndMeasure(pages, peerIds, tree, showGaps, sessions);
+    if (KILL_RELAY) {
+      await killRelayAndMeasure(pages, peerIds, tree, showGaps, sessions);
+      if (DUAL) await checkBothLives(Object.fromEntries(Object.entries(pages).filter(([id]) => sessions[id])));
+    }
   }
 
   await exportViewerArtifacts([
@@ -993,6 +1014,39 @@ async function runIsolated() {
   ]);
   await validateRelayHandshake();
   return { sessions, closeLoggers };
+}
+
+/** Põe no palco a live que ainda não está nele. */
+async function addOtherLive(page, id) {
+  await page.getByRole('button', { name: 'Organizar palco' }).click({ timeout: 30_000 });
+  await page.getByRole('region', { name: 'Ao vivo agora' }).getByRole('button').first().click({ timeout: 30_000 });
+  await page.keyboard.press('Escape');
+  console.log(`[relay-bot] ${id}: pôs a segunda live no palco`);
+}
+
+/** Quadros por segundo de cada vídeo que está andando na tela, do mais rápido ao mais lento. */
+async function liveRates(page, windowMs = 6000) {
+  return page.evaluate(async (ms) => {
+    const read = () => new Map([...document.querySelectorAll('video')].map((video) => [video, video.getVideoPlaybackQuality().totalVideoFrames]));
+    const before = read();
+    const started = performance.now();
+    await new Promise((done) => setTimeout(done, ms));
+    const seconds = (performance.now() - started) / 1000;
+    return [...read()].map(([video, frames]) => (frames - (before.get(video) ?? 0)) / seconds).filter((rate) => rate > 1).sort((a, b) => b - a);
+  }, windowMs);
+}
+
+/** Cada espectador precisa ver as duas lives, cada uma no FPS dela: duas iguais são a mesma imagem. */
+async function checkBothLives(pages) {
+  await Promise.all(Object.entries(pages).map(async ([id, page]) => {
+    const rates = await liveRates(page);
+    const shown = rates.map((rate) => rate.toFixed(0)).join(' e ') || 'nada';
+    console.log(`[relay-bot] duas lives: ${id} vê ${shown} FPS`);
+    const middle = (DUAL_FPS.host + DUAL_FPS.host2) / 2;
+    if (rates.length !== 2 || rates[0] <= middle || rates[1] >= middle) {
+      noteFailure(`duas lives: ${id} vê ${shown} FPS (esperado uma de ${DUAL_FPS.host} e outra de ${DUAL_FPS.host2}).`);
+    }
+  }));
 }
 
 /** Tela parada: o encoder quase não manda quadros, e isso não pode parecer um pai morto. */

@@ -31,9 +31,11 @@ import {
   relaySharerId,
   telemetryTargets,
   webViewerLimit,
+  readWebTreeSlots,
   summarizePlan,
   summarizeTelemetry,
 } from './relay-protocol.mjs';
+import { callWebQueue, claimWebSeat, leaveWebQueue } from './web-queue.mjs';
 import {
   canWatchStream,
   channelHistory,
@@ -170,7 +172,9 @@ const ROOM_EMPTY_GRACE_MS = parseInt(process.env.ROOM_EMPTY_GRACE_MS || '30000',
 /** Evento de watch party sobrevive 5 min depois que o último sai da sala. */
 const PARTY_ROOM_HOLD_MS = 5 * 60 * 1000;
 const DISCORD_VOICE_GRACE_MS = 10_000;
-/** Espectadores web por live (desktop segue ilimitado / árvore P2P). */
+/** De quanto em quanto tempo a fila de navegadores confere se abriu vaga. */
+const WEB_QUEUE_INTERVAL_MS = 1_000;
+/** Navegadores atendidos direto por quem transmite. A árvore soma as vagas dela; o app não conta. */
 const MAX_WEB_VIEWERS_PER_STREAM = parseInt(process.env.MAX_WEB_VIEWERS_PER_STREAM || '2', 10);
 
 // ── Chat ────────────────────────────────────────────────
@@ -566,6 +570,42 @@ function clearWatchingSharerForViewers(room, sharerId) {
   }
 }
 
+/** A árvore e a fila eram da live que acabou: a próxima começa sem elas. */
+function forgetRelayTree(sharer) {
+  sharer.relayParents = null;
+  sharer.webTreeSlots = 0;
+  sharer.webQueue = [];
+}
+
+/** Navegadores que assistem a esta live e quantos cabem agora. */
+function webSeats(room, sharer) {
+  let taken = 0;
+  let desktops = 0;
+  for (const viewer of room.peers.values()) {
+    if (viewer.encoder || !watchedSharerIds(viewer).has(sharer.id)) continue;
+    if (viewer.isDesktop) desktops += 1;
+    else taken += 1;
+  }
+  return { taken, limit: webViewerLimit(sharer, MAX_WEB_VIEWERS_PER_STREAM, desktops), now: Date.now() };
+}
+
+/** Avisa quem está na fila quando abre uma vaga, na ordem de chegada. */
+function callWaitingWebViewers() {
+  for (const room of rooms.values()) {
+    for (const sharer of room.peers.values()) {
+      if (!sharer.webQueue?.length) continue;
+      const canWatch = (id) => {
+        const viewer = room.peers.get(id);
+        return !!viewer && sharer.isSharing && canWatchStream(sharer, viewer);
+      };
+      for (const id of callWebQueue(sharer, { ...webSeats(room, sharer), canWatch })) {
+        send(room.peers.get(id).ws, { type: 'stream-web-ready', sharerId: sharer.id });
+      }
+    }
+  }
+}
+setInterval(callWaitingWebViewers, WEB_QUEUE_INTERVAL_MS).unref();
+
 function removeFromRoom(peer, { kicked = false } = {}) {
   if (peer.discordGraceTimer) {
     clearTimeout(peer.discordGraceTimer);
@@ -610,7 +650,7 @@ function removeFromRoom(peer, { kicked = false } = {}) {
     const host = peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
     if (host?.isSharing) {
       host.isSharing = false;
-      host.hasRelayTree = false;
+      forgetRelayTree(host);
       broadcast(room, { type: 'sharing-stopped', peerId: host.id });
       clearWatchingSharerForViewers(room, host.id);
     }
@@ -636,8 +676,8 @@ function removeFromRoom(peer, { kicked = false } = {}) {
   broadcast(room, { type: 'peer-left', peerId: peer.id });
 
   // A árvore era da live que acabou: quem volta à sala começa sem ela.
-  peer.hasRelayTree = false;
-  peer.relayParents = null;
+  forgetRelayTree(peer);
+  for (const sharer of room.peers.values()) leaveWebQueue(sharer, peer.id);
 
   // se quem saiu estava compartilhando, notifica
   if (peer.isSharing) {
@@ -1192,8 +1232,7 @@ wss.on('connection', (ws) => {
         } else {
           broadcast(room, { type: 'sharing-stopped', peerId: peer.id, transmissionId: stoppedTransmissionId }, peer.id);
         }
-        (host ?? peer).hasRelayTree = false;
-        (host ?? peer).relayParents = null;
+        forgetRelayTree(host ?? peer);
         const stoppedId = host?.id ?? peer.id;
         clearStreamPreview(room, stoppedId);
         clearWatchingSharerForViewers(room, stoppedId);
@@ -1692,7 +1731,7 @@ wss.on('connection', (ws) => {
         if (!room) return;
         const plan = summarizePlan(msg);
         if (!plan || !peer.isSharing) return;
-        peer.hasRelayTree = !!plan.primaryRelayId;
+        peer.webTreeSlots = relayTreeAllowed() ? readWebTreeSlots(msg.webTreeSlots) : 0;
         peer.relayParents = new Map(plan.hops.map((hop) => [hop.peerId, hop.parentId]));
         broadcast(room, { type: 'relay-plan', from: peer.id, ...plan }, peer.id);
         break;
@@ -1714,19 +1753,13 @@ wss.on('connection', (ws) => {
           return;
         }
         if (!peer.isDesktop && !watchedSharerIds(peer).has(sharer.id)) {
-          let webViewers = 0;
-          for (const p of room.peers.values()) {
-            if (p.isDesktop || p.encoder) continue;
-            if (watchedSharerIds(p).has(sharer.id)) webViewers += 1;
-          }
-          const limit = webViewerLimit(sharer, MAX_WEB_VIEWERS_PER_STREAM);
-          if (webViewers >= limit) {
+          const seats = webSeats(room, sharer);
+          if (!claimWebSeat(sharer, peer.id, seats)) {
             send(ws, {
               type: 'stream-web-limit',
               sharerId: sharer.id,
-              limit,
-              message:
-                'Limite de espectadores via navegador atingido nesta live para preservar a qualidade. Baixe o App Desktop (Windows) para assistir sem limites via rede P2P!',
+              limit: seats.limit,
+              message: 'Abra pelo app ou aguarde: quando abrir uma vaga, você entra sozinho, na ordem de chegada.',
             });
             return;
           }
@@ -1749,6 +1782,12 @@ wss.on('connection', (ws) => {
         } else if (!liveChannel) {
           sendChannelHistory(room, peer, liveChatChannelId(sharer.id));
         }
+        break;
+      }
+
+      case 'leave-web-queue': {
+        const room = peer.roomCode ? rooms.get(peer.roomCode) : null;
+        leaveWebQueue(room?.peers.get(msg.sharerId), peer.id);
         break;
       }
 
