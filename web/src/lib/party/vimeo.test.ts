@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isVimeoUrl, mergeVimeoQualities, parseVimeoVideo, posterFromVimeoOEmbed, titleFromVimeoOEmbed, titleNeedsVimeoLookup, vimeoEmbedUrl, vimeoPartySource, vimeoPlayingQuality, vimeoQualityIsHd, vimeoQualityMenu, VIMEO_UNTITLED } from './vimeo.ts';
+import { isVimeoUrl, mergeVimeoQualities, parseVimeoVideo, posterFromVimeoOEmbed, titleFromVimeoOEmbed, titleNeedsVimeoLookup, vimeoEmbedUrl, vimeoErrorIsFatal, vimeoPartySource, vimeoPlayingQuality, vimeoQualityIsHd, vimeoQualityMenu, VIMEO_UNTITLED } from './vimeo.ts';
 
 const ID = '123456789';
 const HASH = 'Abcd1234ef';
@@ -123,4 +123,10 @@ test('uma leitura vazia depois do play não apaga as qualidades já listadas', (
     { id: 'auto', label: 'Auto', active: false },
     { id: '360p', label: '360p', active: true },
   ]).find((level) => level.active)?.id, '360p');
+});
+
+test('recusa de comando do Vimeo nao e erro do video', () => {
+  assert.equal(vimeoErrorIsFatal({ name: 'Error', message: 'Setting the quality is not enabled for this video.', method: 'setQuality' }), false);
+  assert.equal(vimeoErrorIsFatal({ name: 'PlaybackError', message: 'An error occurred during playback.' }), true);
+  assert.equal(vimeoErrorIsFatal({ name: 'PrivacyError', method: 'ready' }), true);
 });

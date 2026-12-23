@@ -835,7 +835,7 @@ export default function NativeMpvPartyPlayer({
                 menu={menu}
                 setMenu={setMenu}
                 speed={canSteer ? { rate: party.playbackRate ?? 1, onPick: (rate) => onControl(partyRef.current.playing, current, rate) } : undefined}
-                subtitles={{ on: subtitleMenu.selected >= 0 }}
+                subtitles={{ on: subtitleMenu.selected >= 0, available: subtitleMenu.options.length > 0 }}
                 onOpenEpisodes={onOpenEpisodes}
                 onOpenSources={onOpenSources}
                 fit={{ mode: fitMode, onCycle: () => setFitIndex((index) => nextVideoFitIndex(index)) }}

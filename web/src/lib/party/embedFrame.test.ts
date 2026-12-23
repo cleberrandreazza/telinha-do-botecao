@@ -29,3 +29,13 @@ test('area ainda sem tamanho nao quebra', () => {
 test('com legenda ligada a folga some e o pe do iframe fica dentro da area', () => {
   assert.deepEqual(embedFrameBox(1280, 720, 'contain', 16 / 9, 0), { left: 0, top: 0, width: 1280, height: 720, scaleX: 1, scaleY: 1 });
 });
+
+test('qualidade escolhida desenha o iframe em outro tamanho e escala para a mesma area', () => {
+  const small = embedFrameBox(1280, 720, 'contain', 16 / 9, 80, 360);
+  assert.deepEqual(small, { left: 320, top: 100, width: 640, height: 520, scaleX: 2, scaleY: 2 });
+  const big = embedFrameBox(960, 540, 'contain', 16 / 9, 0, 1080);
+  assert.deepEqual(big, { left: -480, top: -270, width: 1920, height: 1080, scaleX: 0.5, scaleY: 0.5 });
+  const fill = embedFrameBox(2000, 900, 'fill', 16 / 9, 80, 720);
+  assert.equal(fill.width * fill.scaleX, 2000);
+  assert.equal(720 * fill.scaleY, 900);
+});

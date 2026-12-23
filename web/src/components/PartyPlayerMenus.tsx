@@ -65,7 +65,8 @@ interface PartyBarExtrasProps {
   /** Só quem conduz muda a velocidade da sala. */
   speed?: { rate: number; rates?: number[]; onPick: (rate: number) => void };
   audioLabel?: string;
-  subtitles: { on: boolean; label?: string };
+  /** `available: false` desabilita o botão: o vídeo não tem legenda para escolher. */
+  subtitles: { on: boolean; available: boolean; label?: string };
   /** Ausente quando a fonte tem uma qualidade só. */
   quality?: { options: PlayerChoice[]; current: string; hd?: boolean; onPick: (id: string) => void; footer?: ReactNode };
   onOpenEpisodes?: () => void;
@@ -93,7 +94,7 @@ export function PartyBarExtras({ menu, setMenu, speed, audioLabel, subtitles, qu
         </div>
       )}
       <PlayerButton icon="headset" label={audioLabel ? `Áudio: ${audioLabel}` : 'Áudio'} variant={menu === 'audio' ? 'active' : 'ghost'} onClick={() => toggle('audio')} />
-      <PlayerButton icon="closed_caption" label={subtitles.label ? `Legendas: ${subtitles.label}` : 'Legendas'} variant={menu === 'subtitles' || subtitles.on ? 'active' : 'ghost'} onClick={() => toggle('subtitles')} />
+      <PlayerButton icon="closed_caption" label={!subtitles.available ? 'Sem legendas neste vídeo' : subtitles.label ? `Legendas: ${subtitles.label}` : 'Legendas'} disabled={!subtitles.available} variant={menu === 'subtitles' || subtitles.on ? 'active' : 'ghost'} onClick={() => toggle('subtitles')} />
       {quality && (
         <div className="relative shrink-0">
           <PlayerButton icon="settings" label="Qualidade" variant={menu === 'quality' ? 'active' : 'ghost'} onClick={() => toggle('quality')} />

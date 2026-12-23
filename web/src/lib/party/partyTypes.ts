@@ -1,4 +1,6 @@
 export interface PartySubtitle {
+  /** Nome da legenda no YouTube ou no Vimeo. */
+  siteLabel?: string;
   lang: string;
   label: string;
   url: string;
