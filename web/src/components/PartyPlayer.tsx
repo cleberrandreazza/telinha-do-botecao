@@ -1330,6 +1330,7 @@ function PartyVideoJsPlayer({
               } : undefined}
               audioLabel={shownAudio.length ? audioLabel : undefined}
               subtitles={{
+                available: subtitleOptions.length > 0 || hlsSubtitleTracks.length > 0,
                 on: subtitleIndex >= 0 || hlsSubtitleIndex >= 0,
                 label: subtitleIndex >= 0
                   ? subtitleLanguageName(subtitleOptions[subtitleIndex]?.lang ?? '')

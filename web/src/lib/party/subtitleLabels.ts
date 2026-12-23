@@ -178,9 +178,11 @@ export function groupPresentedSubtitles<T extends SubtitleTrack>(items: Array<T 
 
 /**
  * O que o cartão da opção mostra: de onde a legenda vem, em vez de repetir o idioma.
- * Faixa do arquivo → "No arquivo do vídeo" + detalhe; baixada → "Baixada · <addon>".
+ * Faixa do arquivo → "No arquivo do vídeo" + detalhe; baixada → "Baixada · <addon>";
+ * YouTube e Vimeo → o nome que o site dá à legenda.
  */
-export function subtitleOptionText(track: { origin?: string; embedded?: string }): { title: string; detail: string } {
+export function subtitleOptionText(track: { origin?: string; embedded?: string; siteLabel?: string }): { title: string; detail: string } {
+  if (track.siteLabel) return { title: track.siteLabel, detail: '' };
   if (track.embedded !== undefined) return { title: 'No arquivo do vídeo', detail: track.embedded };
   const origin = track.origin?.trim();
   return { title: origin ? `Baixada · ${origin}` : 'Baixada', detail: '' };

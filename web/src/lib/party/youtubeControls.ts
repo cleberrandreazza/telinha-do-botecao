@@ -35,6 +35,8 @@ const SKIPPED_CAPTION_OPTIONS = new Set(['fontSize', 'track', 'tracklist', 'relo
 export interface CaptionTrackChoice {
   languageCode: string;
   label: string;
+  /** Idioma da legenda original, quando o texto é traduzido pelo próprio YouTube. */
+  translatedFrom?: string;
 }
 
 export interface CaptionVisualChoice {
@@ -62,25 +64,45 @@ export function qualityIsHd(level: string | null | undefined): boolean {
 }
 
 /**
- * Faixa que o player aceita. Automático abre do menor ao maior nível disponível.
- * Uma escolha fixa trava os dois lados no mesmo nível: `setPlaybackQuality` sozinho o YouTube ignora.
+ * O YouTube embutido ignora `setPlaybackQuality` e escolhe o nível pelo tamanho do iframe.
+ * Altura do vídeo em que cada nível aparece, medida no Chrome. Pequeno, ele entrega 480p ou,
+ * se o vídeo não tem 480p, o nível logo abaixo. Menos que isso e mais que 1080p não saem,
+ * então ficam fora do menu.
  */
+const RENDER_HEIGHT: Record<string, number> = { large: 360, hd720: 720, hd1080: 1080 };
+
 /** Maior primeiro, como a lista de qualidade do YouTube. */
 export function qualityMenuLevels(available: readonly string[]): string[] {
-  return [...QUALITY_ORDER].reverse().filter((level) => available.includes(level));
+  const levels = [...QUALITY_ORDER].reverse().filter((level) => available.includes(level));
+  const lowest = levels.find((level) => youtubeQualityChoice(level) === 'large');
+  return levels.filter((level) => level === lowest || level === 'hd720' || level === 'hd1080');
 }
 
-export function youtubeQualityBounds(choice: string, available: readonly string[]): { min: string; max: string } {
-  const ordered = QUALITY_ORDER.filter((level) => available.includes(level));
-  if (!ordered.length) return { min: 'small', max: 'highres' };
-  if (!choice || choice === 'default' || choice === 'auto' || !ordered.includes(choice as (typeof QUALITY_ORDER)[number])) {
-    return { min: ordered[0], max: ordered[ordered.length - 1] };
-  }
-  return { min: choice, max: choice };
+/** Preferência salva por versões antigas cai no nível mais perto que o embutido entrega. */
+export function youtubeQualityChoice(stored: string): string {
+  const rank = QUALITY_ORDER.indexOf(stored as (typeof QUALITY_ORDER)[number]);
+  if (rank < 0) return 'default';
+  if (rank <= QUALITY_ORDER.indexOf('large')) return 'large';
+  return rank >= QUALITY_ORDER.indexOf('hd1080') ? 'hd1080' : stored;
 }
 
-export function normalizeCaptionTracks(raw: unknown): CaptionTrackChoice[] {
-  if (!Array.isArray(raw)) return [];
+/** Altura em que o iframe desenha o vídeo. 0 = tamanho da tela (automático). */
+export function youtubeRenderHeight(choice: string): number {
+  return RENDER_HEIGHT[youtubeQualityChoice(choice)] ?? 0;
+}
+
+/** Item marcado no menu: quem escolheu 480p vê 360p marcado num vídeo que só vai até aí. */
+export function youtubeMenuCurrent(choice: string, menu: readonly string[]): string {
+  const wanted = youtubeQualityChoice(choice);
+  return menu.find((level) => youtubeQualityChoice(level) === wanted) ?? 'default';
+}
+
+/**
+ * Legendas do vídeo. A automática não vem em `tracklist`: o YouTube só a informa como faixa atual
+ * (`track`). Se o idioma também tem legenda escrita, a escrita vale.
+ */
+export function normalizeCaptionTracks(tracklist: unknown, current?: unknown): CaptionTrackChoice[] {
+  const raw = [...(Array.isArray(tracklist) ? tracklist : []), current];
   const seen = new Set<string>();
   const tracks: CaptionTrackChoice[] = [];
   for (const item of raw) {
@@ -89,10 +111,41 @@ export function normalizeCaptionTracks(raw: unknown): CaptionTrackChoice[] {
     const languageCode = typeof record.languageCode === 'string' ? record.languageCode.trim() : '';
     if (!languageCode || seen.has(languageCode)) continue;
     seen.add(languageCode);
+    if (record.kind === 'asr') {
+      tracks.push({ languageCode, label: 'Legenda automática' });
+      continue;
+    }
     const label = [record.displayName, record.languageName, record.name].find((value) => typeof value === 'string' && value.trim());
     tracks.push({ languageCode, label: typeof label === 'string' ? label.trim() : languageCode });
   }
   return tracks;
+}
+
+const isPortuguese = (code: string) => /^pt(-|$)/i.test(code);
+
+/**
+ * Sem legenda em português, oferece a tradução automática do YouTube a partir da primeira do vídeo.
+ * O código `pt` do YouTube é o português do Brasil.
+ */
+export function withPortugueseCaption(tracks: CaptionTrackChoice[], translationLanguages: unknown): CaptionTrackChoice[] {
+  const source = tracks[0];
+  if (!source || tracks.some((track) => isPortuguese(track.languageCode)) || !Array.isArray(translationLanguages)) return tracks;
+  if (!translationLanguages.some((item) => item?.languageCode === 'pt')) return tracks;
+  return [{ languageCode: 'pt-BR', label: 'Tradução automática', translatedFrom: source.languageCode }, ...tracks];
+}
+
+/** Legenda guardada como preferência. Quem escolheu português aceita qualquer português do vídeo. */
+export function captionTrackFor(tracks: readonly CaptionTrackChoice[], wanted: string): CaptionTrackChoice | undefined {
+  if (!wanted) return undefined;
+  return tracks.find((track) => track.languageCode === wanted)
+    ?? (isPortuguese(wanted) ? tracks.find((track) => isPortuguese(track.languageCode)) : undefined);
+}
+
+/** Valor de `setOption('captions', 'track')`. Vazio desliga a legenda. */
+export function captionTrackOption(track: CaptionTrackChoice | undefined): Record<string, unknown> {
+  if (!track) return {};
+  if (!track.translatedFrom) return { languageCode: track.languageCode };
+  return { languageCode: track.translatedFrom, translationLanguage: { languageCode: 'pt', languageName: 'Portuguese' } };
 }
 
 export function captionVisualChoices(names: unknown, readValue: (name: string) => unknown): CaptionVisualChoice[] {

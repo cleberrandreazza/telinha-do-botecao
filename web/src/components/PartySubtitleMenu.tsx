@@ -108,7 +108,12 @@ export default function PartySubtitleMenu({ tracks, selectedIndex, onSelect, onC
                   type="button"
                   data-browsed={browsedRow ? 'true' : undefined}
                   aria-pressed={browsedRow}
-                  onClick={() => setPickedKey(group.key)}
+                  onClick={() => {
+                    setPickedKey(group.key);
+                    // Idioma com uma opção só: não há o que escolher ao lado, então já liga.
+                    const only = group.tracks.length === 1 ? group.tracks[0] : undefined;
+                    if (only && only.index !== selectedIndex) onSelect(only.index);
+                  }}
                   className={`relative flex items-center gap-2 rounded-lg px-3 py-2 text-left text-body ${browsedRow ? 'bg-surface-container-high font-medium text-on-surface' : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'}`}
                 >
                   {browsedRow && <span aria-hidden className="absolute inset-y-2 left-0 w-[3px] rounded-full bg-primary" />}

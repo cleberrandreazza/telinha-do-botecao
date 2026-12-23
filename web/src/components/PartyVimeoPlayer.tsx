@@ -5,7 +5,7 @@ import type { StoryboardCrop } from '../lib/party/youtubeStoryboard';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
 import type { PartyState } from '../lib/party/partyTypes';
-import { mergeVimeoQualities, vimeoEmbedUrl, vimeoPlayingQuality, vimeoQualityIsHd, vimeoQualityLabel, vimeoQualityMenu, type VimeoQualityLevel } from '../lib/party/vimeo';
+import { mergeVimeoQualities, vimeoEmbedUrl, vimeoErrorIsFatal, vimeoPlayingQuality, vimeoQualityIsHd, vimeoQualityLabel, vimeoQualityMenu, type VimeoQualityLevel } from '../lib/party/vimeo';
 import { outputMasterGain } from '../lib/streamVolumeGraph';
 import { VOICE_SETTINGS_EVENT } from '../lib/voiceSettings';
 import { usePartyToggleGate } from '../lib/party/partySteer';
@@ -25,6 +25,7 @@ import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
+import PartyEmbedFrame from './PartyEmbedFrame';
 import PartyPlayToggle from './PartyPlayToggle';
 import PartyPlaybackEnded, { usePlaybackFinished } from './PartyPlaybackEnded';
 import { usePlayerChrome } from '../hooks/usePlayerChrome';
@@ -69,6 +70,8 @@ interface VimeoEventData {
   duration?: number;
   name?: string;
   message?: string;
+  /** Comando recusado, quando o erro não é do vídeo. */
+  method?: string;
   quality?: string;
 }
 
@@ -271,6 +274,8 @@ export default function PartyVimeoPlayer({
   const [quality, setQuality] = useState(() => readStoredText(QUALITY_KEY) || 'auto');
   const [qualities, setQualities] = useState<VimeoQualityLevel[]>([]);
   const [playbackQuality, setPlaybackQuality] = useState('');
+  /** O Vimeo só libera a troca de qualidade conforme o plano de quem publicou o vídeo. */
+  const [qualityLocked, setQualityLocked] = useState(false);
   const [captions, setCaptions] = useState<VimeoTrack[]>([]);
   const [caption, setCaption] = useState(-1);
   const [audios, setAudios] = useState<VimeoTrack[]>([]);
@@ -327,14 +332,14 @@ export default function PartyVimeoPlayer({
         setPlaybackQuality(reported);
       }
     }
+    if (!player.setQuality || !levels.length) return;
     const wanted = (qualityRef.current || 'auto').toLowerCase();
-    if (wanted === 'auto') return;
-    const match = levels.find((item) => item.id.toLowerCase() === wanted);
-    if (!match || match.active || appliedQualityRef.current === match.id) return;
-    appliedQualityRef.current = match.id;
-    await player.setQuality?.(match.id).catch(() => {
-      appliedQualityRef.current = null;
-    });
+    // O primeiro pedido sai mesmo em automático: é ele que diz se o vídeo aceita trocar.
+    const target = levels.find((item) => item.id.toLowerCase() === wanted)?.id ?? 'auto';
+    if (appliedQualityRef.current === target) return;
+    appliedQualityRef.current = target;
+    const accepted = await player.setQuality(target).then(() => true, () => false);
+    if (playerRef.current === player) setQualityLocked(!accepted);
   }, []);
   const pullQualitiesRef = useRef(pullQualities);
   pullQualitiesRef.current = pullQualities;
@@ -485,7 +490,7 @@ export default function PartyVimeoPlayer({
           if (seekLockRef.current.observe(position, expected, true)) setCurrent(position);
         });
         player.on('error', (data) => {
-          if (!cancelled) setError(vimeoError(data));
+          if (!cancelled && vimeoErrorIsFatal(data)) setError(vimeoError(data));
         });
         player.on('bufferstart', () => {
           if (!cancelled) setBuffering(true);
@@ -709,9 +714,7 @@ export default function PartyVimeoPlayer({
     qualityRef.current = id;
     appliedQualityRef.current = id;
     writeStored(QUALITY_KEY, id);
-    void playerRef.current?.setQuality?.(id).catch(() => {
-      appliedQualityRef.current = null;
-    });
+    void playerRef.current?.setQuality?.(id).catch(() => setQualityLocked(true));
   };
 
   const commitSeek = (value: number) => {
@@ -796,7 +799,7 @@ export default function PartyVimeoPlayer({
         className={`relative min-h-0 flex-1 ${showChrome ? '' : 'cursor-none'}`}
         {...chrome.area}
       >
-        <div ref={mountRef} className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-black" />
+        <PartyEmbedFrame mountRef={mountRef} lifted={caption >= 0 && showChrome} />
         {playbackEnd.showing && (
           <PartyPlaybackEnded
             canReplay={canStart && !waitingForPeers}
@@ -863,7 +866,7 @@ export default function PartyVimeoPlayer({
         {menu === 'subtitles' && !error && (
           <PartyPlayerSheet kind="subtitles" onClose={() => setMenu(null)}>
             <PartySubtitleMenu
-              tracks={captions.map((track) => ({ lang: track.language, label: track.label, url: '' }))}
+              tracks={captions.map((track) => ({ lang: track.language, label: track.label, url: '', siteLabel: track.label }))}
               selectedIndex={caption}
               onSelect={chooseCaption}
               onClose={() => setMenu(null)}
@@ -964,15 +967,18 @@ export default function PartyVimeoPlayer({
                 rate: playbackRate,
                 onPick: (rate) => void playerRef.current?.getCurrentTime().then((position) => onControl(partyRef.current.playing, position || current, rate)),
               } : undefined}
-              subtitles={{ on: caption >= 0, label: captions[caption]?.label }}
+              subtitles={{ on: caption >= 0, available: captions.length > 0, label: captions[caption]?.label }}
               quality={qualityLevels.length > 0 ? {
                 options: [
-                  ...qualityLevels.map((level) => ({ id: level.id, label: vimeoQualityLabel(level.id, level.label), hd: vimeoQualityIsHd(level.id) })),
+                  ...(qualityLocked ? [] : qualityLevels).map((level) => ({ id: level.id, label: vimeoQualityLabel(level.id, level.label), hd: vimeoQualityIsHd(level.id) })),
                   { id: 'auto', label: 'Automático' },
                 ],
-                current: chosenQuality,
+                current: qualityLocked ? 'auto' : chosenQuality,
                 hd: vimeoQualityIsHd(playingQuality),
-                onPick: chooseQuality,
+                onPick: qualityLocked ? () => undefined : chooseQuality,
+                footer: qualityLocked ? (
+                  <p className="w-56 px-3 pb-2 pt-1 text-caption text-on-surface-variant">Quem publicou este vídeo não liberou a troca de qualidade no Vimeo.</p>
+                ) : undefined,
               } : undefined}
               fit={{ mode: fitMode, onCycle: cycleFit }}
             />

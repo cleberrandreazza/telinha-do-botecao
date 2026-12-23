@@ -26,12 +26,17 @@ import { outputMasterGain } from '../lib/streamVolumeGraph';
 import { VOICE_SETTINGS_EVENT } from '../lib/voiceSettings';
 import {
   CAPTION_SIZES,
+  captionTrackFor,
+  captionTrackOption,
   captionVisualChoices,
   normalizeCaptionTracks,
   qualityIsHd,
   qualityLabel,
   qualityMenuLevels,
-  youtubeQualityBounds,
+  youtubeMenuCurrent,
+  youtubeQualityChoice,
+  youtubeRenderHeight,
+  withPortugueseCaption,
   type CaptionTrackChoice,
   type CaptionVisualChoice,
 } from '../lib/party/youtubeControls';
@@ -46,6 +51,7 @@ import Icon from './ui/Icon';
 import { PlayerButton } from './StreamControls';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
+import PartyEmbedFrame from './PartyEmbedFrame';
 import PartyPlayToggle from './PartyPlayToggle';
 import PartyPlaybackEnded, { usePlaybackFinished } from './PartyPlaybackEnded';
 import { usePartyToggleGate } from '../lib/party/partySteer';
@@ -76,8 +82,7 @@ interface YouTubePlayerApi {
   getPlaybackQuality?(): string;
   /** Fração 0–1 do vídeo que o player já baixou. */
   getVideoLoadedFraction?(): number;
-  setPlaybackQuality?(quality: string): void;
-  setPlaybackQualityRange?(min: string, max: string): void;
+  loadVideoById?(video: { videoId: string; startSeconds?: number }): void;
   loadModule?(name: string): void;
   getOptions?(module?: string, option?: string): unknown;
   getOption?(module: string, option: string): unknown;
@@ -132,6 +137,12 @@ const VOLUME_KEY = 'botecao-party-volume';
 const CAPTION_SIZE_KEY = 'botecao-party-caption-size';
 const CAPTION_LANG_KEY = 'botecao-party-caption-lang';
 const QUALITY_KEY = 'botecao-party-youtube-quality';
+/** Recarregar para trocar a qualidade demora mais que um salto: nada disso vira comando da sala. */
+const QUALITY_RELOAD_QUIET_MS = 6_000;
+/** Depois de tocar, pular ou recarregar, o YouTube mostra título, compartilhar e "Mais vídeos" por uns 4 s. */
+const SITE_ITEMS_MS = 4_500;
+/** Tempo até conferir se a recarga trouxe a qualidade pedida. */
+const QUALITY_RELOAD_CHECK_MS = 8_000;
 
 function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -293,16 +304,31 @@ export default function PartyYouTubePlayer({
   const [captionSize, setCaptionSize] = useState(() => readStoredNumber(CAPTION_SIZE_KEY, 0, -1, 3));
   const [captionLang, setCaptionLang] = useState(() => readStoredText(CAPTION_LANG_KEY));
   const [captionTracks, setCaptionTracks] = useState<CaptionTrackChoice[]>([]);
-  const captionsOn = Boolean(captionLang) && captionTracks.some((track) => track.languageCode === captionLang);
-  // Mantém o iframe recortado (sem título/canal/marca do YouTube) quando a área muda de tamanho.
-  const { mode: fitMode, cycle: cycleFit, apply: applyFit } = useEmbedFit(mountRef, 16 / 9, captionsOn);
+  const activeCaption = captionTrackFor(captionTracks, captionLang);
+  const captionsOn = activeCaption !== undefined;
   const [qualities, setQualities] = useState<string[]>([]);
   const [choicesSettled, setChoicesSettled] = useState(false);
-  const [quality, setQuality] = useState(() => readStoredText(QUALITY_KEY) || 'default');
+  const [quality, setQuality] = useState(() => youtubeQualityChoice(readStoredText(QUALITY_KEY)));
+  /** O YouTube está mostrando os botões dele por cima do vídeo. */
+  const [siteItemsShown, setSiteItemsShown] = useState(true);
+  const siteItemsTimerRef = useRef(0);
+  /** `settled`: o vídeo está tocando, então os botões somem daqui a pouco. */
+  const noteSiteItems = useCallback((settled: boolean) => {
+    window.clearTimeout(siteItemsTimerRef.current);
+    setSiteItemsShown(true);
+    if (settled) siteItemsTimerRef.current = window.setTimeout(() => setSiteItemsShown(false), SITE_ITEMS_MS);
+  }, []);
+  useEffect(() => () => window.clearTimeout(siteItemsTimerRef.current), []);
+  // Mantém o iframe recortado (sem título/canal/marca do YouTube) quando a área muda de tamanho.
+  const { mode: fitMode, cycle: cycleFit, apply: applyFit } = useEmbedFit(mountRef, 16 / 9, captionsOn, youtubeRenderHeight(quality), siteItemsShown);
   const [playbackQuality, setPlaybackQuality] = useState('');
   const [visualOptions, setVisualOptions] = useState<CaptionVisualChoice[]>([]);
   const [settingsPage, setSettingsPage] = useState<'home' | 'size' | 'look'>('home');
-  const qualityRef = useRef(quality);
+  /**
+   * Qualidade trocada: falta recarregar no ponto atual para largar o que já baixou na anterior.
+   * Às vezes o YouTube volta em outro nível, então há uma segunda tentativa.
+   */
+  const qualityReloadRef = useRef({ wanted: '', triesLeft: 0, notBefore: 0 });
   const captionLangRef = useRef(captionLang);
   const captionSizeRef = useRef(captionSize);
   const canStartRef = useRef(canStart);
@@ -322,7 +348,6 @@ export default function PartyYouTubePlayer({
   volumeRef.current = volume;
   mutedRef.current = muted;
   forceMutedRef.current = forceMuted || !entered;
-  qualityRef.current = quality;
   captionLangRef.current = captionLang;
   captionSizeRef.current = captionSize;
 
@@ -418,16 +443,16 @@ export default function PartyYouTubePlayer({
     let tracks: CaptionTrackChoice[] = [];
     try {
       active.loadModule?.('captions');
-      tracks = normalizeCaptionTracks(active.getOption?.('captions', 'tracklist'));
+      tracks = withPortugueseCaption(
+        normalizeCaptionTracks(active.getOption?.('captions', 'tracklist'), active.getOption?.('captions', 'track')),
+        active.getOption?.('captions', 'translationLanguages'),
+      );
       if (tracks.length) setCaptionTracks(tracks);
       const visuals = captionVisualChoices(active.getOptions?.('captions'), (name) => active.getOption?.('captions', name));
       if (visuals.length) setVisualOptions(visuals);
       active.setOption?.('captions', 'fontSize', captionSizeRef.current);
-      if (tracks.length) {
-        const lang = captionLangRef.current;
-        const usable = !lang || tracks.some((track) => track.languageCode === lang) ? lang : '';
-        active.setOption?.('captions', 'track', usable ? { languageCode: usable } : {});
-      }
+      // `loadModule` liga a legenda sozinho: sem escolha da pessoa, desliga mesmo com a lista vazia.
+      active.setOption?.('captions', 'track', captionTrackOption(captionTrackFor(tracks, captionLangRef.current)));
     } catch {
       // O módulo de legendas ainda não expõe as opções.
     }
@@ -436,21 +461,14 @@ export default function PartyYouTubePlayer({
     return filled;
   }, []);
 
-  const applyChosenQuality = useCallback((active: YouTubePlayerApi, choice: string) => {
-    const bounds = youtubeQualityBounds(choice, active.getAvailableQualityLevels?.() ?? []);
-    active.setPlaybackQualityRange?.(bounds.min, bounds.max);
-    active.setPlaybackQuality?.(!choice || choice === 'default' || choice === 'auto' ? 'default' : choice);
-  }, []);
-
   const finishOptionProbe = useCallback((active: YouTubePlayerApi) => {
     if (!optionProbeRef.current) return;
     readPlayerChoices(active);
-    applyChosenQuality(active, qualityRef.current || 'default');
     optionProbeRef.current = false;
     setChoicesSettled(true);
     if (!partyRef.current.playing) active.pauseVideo?.();
     restoreAudio(active);
-  }, [applyChosenQuality, readPlayerChoices, restoreAudio]);
+  }, [readPlayerChoices, restoreAudio]);
 
   const markEntered = useCallback((aligned: boolean) => {
     if (enteredRef.current) return;
@@ -539,6 +557,7 @@ export default function PartyYouTubePlayer({
             onStateChange: (event) => {
               if (cancelled || !player) return;
               setBuffering(event.data === api.PlayerState.BUFFERING);
+              noteSiteItems(event.data === api.PlayerState.PLAYING);
               const active = player;
               const currentParty = partyRef.current;
               const position = player.getCurrentTime() || 0;
@@ -572,13 +591,15 @@ export default function PartyYouTubePlayer({
                 const roomExpected = expectedPosition(partyRef.current, serverNowRef.current(), length);
                 seekLockRef.current.observe(position, roomExpected, true);
                 readPlayerChoices(active);
-                applyChosenQuality(active, qualityRef.current || 'default');
                 if (youtubeBroadcastIsLive(active.getVideoData?.())) {
                   const opening = partyRef.current.position < 1 && !partyRef.current.playing;
                   alignLive(active);
                   if (opening) return;
                 }
                 const isLive = youtubeBroadcastIsLive(active.getVideoData?.());
+                // Recarregar o vídeo volta a velocidade para 1x.
+                const roomRate = currentParty.playbackRate ?? 1;
+                if (!isLive && Math.abs(active.getPlaybackRate() - roomRate) > 0.001) active.setPlaybackRate(roomRate);
                 if (!isLive && (!enteredRef.current || Date.now() < quietUntilRef.current)) {
                   // O salto num vídeo parado faz o YouTube tocar: volta a parar, sem mexer na sala.
                   if (!currentParty.playing && !playbackEnd.replayingRef.current) active.pauseVideo();
@@ -706,6 +727,26 @@ export default function PartyYouTubePlayer({
         markEntered(step.aligned);
       }
       if (Date.now() < quietUntilRef.current) return;
+      const pending = qualityReloadRef.current;
+      if (
+        pending.triesLeft > 0
+        && Date.now() >= pending.notBefore
+        && partyRef.current.playing
+        && player.loadVideoById
+        && player.getPlayerState() === api.PlayerState.PLAYING
+      ) {
+        if (pending.notBefore > 0 && reported === pending.wanted) {
+          pending.triesLeft = 0;
+          return;
+        }
+        pending.triesLeft -= 1;
+        pending.notBefore = Date.now() + QUALITY_RELOAD_CHECK_MS;
+        const at = expectedPosition(partyRef.current, serverNow(), nextDuration);
+        quietUntilRef.current = Date.now() + QUALITY_RELOAD_QUIET_MS;
+        player.loadVideoById({ videoId: youtubeId, startSeconds: at });
+        lastObservedRef.current = at;
+        return;
+      }
       if (partyRef.current.playing && player.getPlayerState() === api.PlayerState.PLAYING) {
         const expected = expectedPosition(partyRef.current, serverNow(), nextDuration);
         const drift = Math.abs(nextCurrent - expected);
@@ -720,7 +761,7 @@ export default function PartyYouTubePlayer({
       }
     }, entered ? 500 : 250);
     return () => window.clearInterval(timer);
-  }, [alignLive, duration, entered, markEntered, needsGesture, ready, serverNow, onControl, syncSeek]);
+  }, [alignLive, duration, entered, markEntered, needsGesture, ready, serverNow, onControl, syncSeek, youtubeId]);
 
   useEffect(() => {
     if (!ready || optionProbeStartedRef.current) return;
@@ -899,14 +940,15 @@ export default function PartyYouTubePlayer({
     const target = playerRef.current;
     target?.loadModule?.('captions');
     target?.setOption?.('captions', 'fontSize', captionSize);
-    target?.setOption?.('captions', 'track', next ? { languageCode: next } : {});
+    target?.setOption?.('captions', 'track', captionTrackOption(captionTrackFor(captionTracks, next)));
   };
   const chooseQuality = (next: string) => {
+    if (next === quality) return;
     setQuality(next);
-    qualityRef.current = next;
     writeStored(QUALITY_KEY, next);
-    const target = playerRef.current;
-    if (target) applyChosenQuality(target, next);
+    // Automático e live se ajustam sozinhos; recarregar tiraria a live do ponto da sala.
+    const reload = next !== 'default' && next !== playbackQuality && !live;
+    qualityReloadRef.current = { wanted: next, triesLeft: reload ? 2 : 0, notBefore: 0 };
   };
   // Só o YouTube deixa mudar tamanho e aparência da legenda: fica no fim do menu de qualidade.
   const captionSettings = (
@@ -990,7 +1032,7 @@ export default function PartyYouTubePlayer({
         {...chrome.area}
         className={`relative min-h-0 flex-1 ${showChrome ? '' : 'cursor-none'}`}
       >
-        <div ref={mountRef} className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-black" />
+        <PartyEmbedFrame mountRef={mountRef} lifted={captionsOn && showChrome} />
         {playbackEnd.showing && !live && (
           <PartyPlaybackEnded
             canReplay={canStart && !waitingForPeers}
@@ -1059,8 +1101,8 @@ export default function PartyYouTubePlayer({
         {menu === 'subtitles' && !error && (
           <PartyPlayerSheet kind="subtitles" onClose={() => setMenu(null)}>
             <PartySubtitleMenu
-              tracks={captionTracks.map((track) => ({ lang: track.languageCode, label: track.label, url: '' }))}
-              selectedIndex={captionTracks.findIndex((track) => track.languageCode === captionLang)}
+              tracks={captionTracks.map((track) => ({ lang: track.languageCode, label: track.label, url: '', siteLabel: track.label }))}
+              selectedIndex={activeCaption ? captionTracks.indexOf(activeCaption) : -1}
               onSelect={(index) => chooseCaption(captionTracks[index]?.languageCode ?? '')}
               onClose={() => setMenu(null)}
             />
@@ -1162,13 +1204,13 @@ export default function PartyYouTubePlayer({
                   rates: availableRates,
                   onPick: (rate) => onControl(partyRef.current.playing, playerRef.current?.getCurrentTime() ?? current, rate),
                 } : undefined}
-                subtitles={{ on: captionsOn, label: captionTracks.find((track) => track.languageCode === captionLang)?.label }}
+                subtitles={{ on: captionsOn, available: captionTracks.length > 0, label: activeCaption?.translatedFrom ? 'Português (tradução automática)' : activeCaption?.label }}
                 quality={{
                   options: settingsPage === 'home' ? [
                     ...qualityMenuLevels(qualities).map((level) => ({ id: level, label: qualityLabel(level), hd: qualityIsHd(level) })),
                     { id: 'default', label: playbackQuality && qualityLabel(playbackQuality) !== playbackQuality && (!quality || quality === 'default') ? `Automático (${qualityLabel(playbackQuality)})` : 'Automático' },
                   ] : [],
-                  current: qualities.includes(quality) ? quality : 'default',
+                  current: youtubeMenuCurrent(quality, qualityMenuLevels(qualities)),
                   hd: qualityIsHd(playbackQuality),
                   onPick: chooseQuality,
                   footer: captionTracks.length > 0 ? captionSettings : undefined,

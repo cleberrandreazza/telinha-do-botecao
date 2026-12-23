@@ -203,6 +203,14 @@ export function vimeoEmbedUrl(videoId: string, hash?: string): string {
   return `https://player.vimeo.com/video/${videoId}?${params.toString()}`;
 }
 
+/**
+ * O evento `error` do Vimeo também traz a recusa de um comando (trocar a qualidade, a legenda),
+ * com o nome do método. O vídeo segue tocando: só os outros erros viram aviso na tela.
+ */
+export function vimeoErrorIsFatal(data: { name?: string; message?: string; method?: string }): boolean {
+  return !data.method || ['PasswordError', 'PrivacyError', 'NotFoundError'].includes(data.name ?? '');
+}
+
 export interface VimeoQualityLevel {
   id: string;
   label: string;
