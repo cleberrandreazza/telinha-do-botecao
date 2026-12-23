@@ -29,6 +29,15 @@ export interface NativeShareRequest {
   audience?: 'room' | 'channel';
 }
 
+/** Configurações → qualidade da transmissão nativa, que só tem 720p e 1080p. */
+export function captureQualityFromSettings(resolution: string): '720' | '1080' {
+  return resolution === '720p' ? '720' : '1080';
+}
+
+/** Teto de altura que o Rust recebe. */
+export function nativeTargetHeight(quality: CaptureQuality): 720 | 1080 {
+  return quality === '720' ? 720 : 1080;
+}
 
 export function streamConfigForShare(request: NativeShareRequest): StreamConfig {
   return {

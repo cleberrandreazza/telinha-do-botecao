@@ -4,10 +4,12 @@ import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import { HoverHint } from './HoverHint';
 import {
+  captureQualityFromSettings,
   listCaptureSources,
   type CaptureSource,
   type NativeShareRequest,
 } from '../lib/nativeCapture';
+import { loadSettings, setShareResolutionPreference } from './SettingsModal';
 import { frameRateForNative, type NativeFpsMode } from '../lib/nativeSharePath';
 import { isTauriDesktop } from '../lib/utils';
 import { AppTitlebar } from './ui/AppWindowControls';
@@ -29,6 +31,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
+  const [quality, setQuality] = useState(() => captureQualityFromSettings(loadSettings().resolution));
   const [captureAudio, setCaptureAudio] = useState(true);
   const [showAll, setShowAll] = useState(false);
   const requestClose = () => {
@@ -84,7 +87,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
     const request = {
       sourceId: selected.id,
       kind: selected.kind,
-      quality: '1080' as const,
+      quality,
       fps: frameRateForNative(true, fpsMode),
       fpsMode,
       captureAudio,
@@ -92,6 +95,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
     };
     try {
       await onNativeStart(request);
+      setShareResolutionPreference(quality === '720' ? '720p' : '1080p');
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível iniciar a captura.');
@@ -227,6 +231,15 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
           </div>
         )}
         <div className="flex flex-wrap items-center gap-3 border-t border-overlay/10 bg-background px-4 py-3">
+          <Segmented
+            label="Resolução"
+            value={quality}
+            options={[
+              { value: '720', label: '720p' },
+              { value: '1080', label: '1080p' },
+            ]}
+            onChange={setQuality}
+          />
           <Segmented
             label="FPS"
             value={fpsMode}

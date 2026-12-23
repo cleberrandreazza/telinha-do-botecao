@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { streamConfigForShare } from './nativeCapture.ts';
+import { captureQualityFromSettings, nativeTargetHeight, streamConfigForShare } from './nativeCapture.ts';
 import { clearNativePipelineError, noteNativePipelineError, readNativePipelineError } from './nativePipeline.ts';
 import { buildHostEnvelope } from './diagnostics/export.ts';
 
@@ -28,6 +28,12 @@ test('a reserva pela captura do navegador usa o preset de vídeo e o áudio do s
     audio: true,
     audioMode: 'system',
   });
+});
+
+test('a resolucao salva nas configuracoes chega ao Rust como altura', () => {
+  assert.equal(nativeTargetHeight(captureQualityFromSettings('720p')), 720);
+  assert.equal(nativeTargetHeight(captureQualityFromSettings('1080p')), 1080);
+  assert.equal(nativeTargetHeight(captureQualityFromSettings('2160p')), 1080);
 });
 
 test('sem o Modo compatível, o relatório mantém os campos da captura em canvas como null', () => {
