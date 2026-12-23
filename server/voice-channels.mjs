@@ -406,7 +406,7 @@ function canUseLiveChat(peer, sharerId) {
 }
 
 /**
- * Canal da mensagem. Sem pedido, vale o assento.
+ * Canal da mensagem. Sem pedido, é o chat geral da sala.
  * Um canal explícito diferente do assento só vale se a pessoa assiste uma live de lá.
  * `live:<id>` é o fio da transmissão sem canal de voz.
  * `party:<id>` é o fio do evento sem canal de voz. O canal do evento também vale para quem participa e não está sentado nele.
@@ -423,6 +423,7 @@ export function resolveChatChannel(peer, room, requested) {
   if (!asked || asked === ROOM_CHAT_CHANNEL) return ROOM_CHAT_CHANNEL;
   const askedChannel = room?.voiceChannels?.get?.(asked);
   if (!askedChannel || askedChannel.kind === 'away') return null;
+  if (peer?.voiceChannelId === asked) return asked;
   if (watchesChannel(peer, room, asked) || watchesPartyChannel(peer, room, asked)) return asked;
   return null;
 }

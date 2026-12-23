@@ -208,7 +208,8 @@ test('chat da live segue o canal de quem transmite sem tirar a pessoa do assento
 
   assert.equal(resolveChatChannel(viewer, room, channel.id), channel.id);
   assert.equal(resolveChatChannel(viewer, room, 'canal-que-nao-existe'), null);
-  assert.equal(resolveChatChannel(seated, room, null), channel.id);
+  assert.equal(resolveChatChannel(seated, room, null), 'room');
+  assert.equal(resolveChatChannel(seated, room, channel.id), channel.id);
   assert.equal(resolveChatChannel({ id: 'x', voiceChannelId: null }, room, channel.id), null);
   assert.deepEqual(chatRecipientIds(room, channel.id).sort(), ['o', 's', 'v']);
 });
