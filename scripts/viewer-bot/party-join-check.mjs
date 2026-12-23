@@ -6,8 +6,9 @@
  *   A: anfitrião, só WebSocket (manda play, pause e posição).
  *   B: navegador que já assiste. Não pode pausar nem saltar quando C chega.
  *   C: navegador que entra no meio.
+ * Nos cenários salto e salto-pausado, A pula para longe depois da entrada: B e C têm que ir junto.
  *
- * Uso:   node party-join-check.mjs [--cenario tocando,lenta,pausa,pausado,condutor,atraso]
+ * Uso:   node party-join-check.mjs [--cenario tocando,lenta,pausa,pausado,condutor,atraso,salto,salto-pausado]
  *                                  [--sem-build] [--fonte youtube:ID | vimeo:ID] [--simulado] [--fotos]
  * `--simulado` troca a API do YouTube/Vimeo pela do embed-sim.js: sem internet, com o vídeo local.
  * Requer ffmpeg no PATH (gera um vídeo de teste de 10 min) e o Chromium do Playwright.
@@ -30,6 +31,7 @@ const WEB_PORT = SIGNAL_PORT + 1;
 const START_AT = 300;
 const TOLERANCE_S = 0.5;
 const ENTRY_LIMIT_MS = 20_000;
+const GROUP = 4;
 
 const argv = process.argv.slice(2);
 const option = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
@@ -39,7 +41,7 @@ const embed = option('--fonte');
 const simulated = argv.includes('--simulado');
 /** Vídeo de verdade no YouTube ou no Vimeo. */
 const remote = embed && !simulated;
-const chosen = (option('--cenario') || (remote ? 'tocando,condutor' : embed ? 'tocando,lenta,pausa,pausado,condutor,condutor-pausado' : 'tocando,lenta,pausa,pausado,condutor,atraso')).split(',');
+const chosen = (option('--cenario') || (remote ? 'tocando,condutor' : embed ? 'tocando,lenta,pausa,pausado,condutor,condutor-pausado' : 'tocando,lenta,pausa,pausado,condutor,atraso,salto,salto-pausado')).split(',');
 
 function prepare() {
   mkdirSync(WORK, { recursive: true });
@@ -282,6 +284,11 @@ async function run(browser, scenario) {
       if (!playback) fails.push('A deu play e o servidor recusou porque C carregava');
     }
     await sleep(['lenta', 'atraso', 'pausa'].includes(scenario) ? 24_000 : 9_000);
+    const jumped = scenario.startsWith('salto');
+    if (jumped) {
+      await host.control(scenario === 'salto', 30);
+      await sleep(10_000);
+    }
     if (argv.includes('--fotos')) await c.page.screenshot({ path: join(WORK, `${scenario}-dentro.png`) });
 
     const [logB, logC] = [await read(b), await read(c)];
@@ -294,10 +301,12 @@ async function run(browser, scenario) {
     if (first && first.time !== null) {
       const seen = samples.filter((item) => item.shown);
       result.diferencaAoAparecer = round(first.time - first.expected);
+      if (Math.abs(seen.at(-1).time - seen.at(-1).expected) > TOLERANCE_S) fails.push('C terminou longe da sala');
       result.piorDiferencaVista = round(seen.reduce((worst, item) => (Math.abs(item.time - item.expected) > Math.abs(worst) ? item.time - item.expected : worst), 0));
       result.diferencaNoFim = round(seen.at(-1).time - seen.at(-1).expected);
       const late = result.loadingMs >= ENTRY_LIMIT_MS - 1_000;
-      result.somAntesDeAparecer = samples.some((item) => item.at < first.at && item.paused === false && item.muted === false);
+      // Uma amostra só (50 ms) é o React trocando a tela no mesmo instante do play.
+      result.somAntesDeAparecer = samples.filter((item) => item.at < first.at && item.paused === false && item.muted === false).length > 1;
       if (Math.abs(result.diferencaAoAparecer) > TOLERANCE_S && !late) fails.push(`C apareceu a ${result.diferencaAoAparecer}s da sala`);
       if (embed && seen.at(-1).muted) fails.push('C entrou e continuou sem som');
       if (result.somAntesDeAparecer) fails.push('som antes de o vídeo aparecer');
@@ -313,7 +322,11 @@ async function run(browser, scenario) {
     const b2 = disturbance(logB, since);
     result.saltosDeB = b2.jumps;
     result.pausasDeB = b2.stalls;
-    if (b2.jumps || b2.stalls) fails.push(`B sentiu: ${b2.jumps} salto(s), ${b2.stalls} pausa(s)`);
+    if (jumped) {
+      const lastB = logB.samples.filter((item) => item.time !== null).at(-1);
+      result.diferencaDeB = round(lastB.time - lastB.expected);
+      if (Math.abs(result.diferencaDeB) > TOLERANCE_S) fails.push('B não acompanhou o salto');
+    } else if (b2.jumps || b2.stalls) fails.push(`B sentiu: ${b2.jumps} salto(s), ${b2.stalls} pausa(s)`);
     if (playback !== null) result.playComCCarregando = playback;
     return { result, fails };
   } finally {
@@ -334,8 +347,12 @@ try {
     ...(remote ? { channel: 'chrome' } : {}),
     args: ['--headless=new', '--disable-dev-shm-usage', '--mute-audio', `--host-resolver-rules=MAP video.teste.example:80 127.0.0.1:${WEB_PORT}`],
   });
-  // Cada cenário tem sala própria: rodam em paralelo.
-  const done = await Promise.all(chosen.map((name) => run(browser, name).catch((error) => ({ result: { cenario: name }, fails: [error.message] }))));
+  // Cada cenário tem sala própria: rodam em paralelo, em grupos. Com muitas páginas tocando ao
+  // mesmo tempo o Chromium congela o vídeo por segundos ("tocando" sem andar) e acusa falha falsa.
+  const done = [];
+  for (let i = 0; i < chosen.length; i += GROUP) {
+    done.push(...await Promise.all(chosen.slice(i, i + GROUP).map((name) => run(browser, name).catch((error) => ({ result: { cenario: name }, fails: [error.message] })))));
+  }
   for (const { result, fails } of done) {
     console.log(`${fails.length ? 'FALHOU' : 'ok    '} ${JSON.stringify(result)}`);
     for (const fail of fails) console.log(`         - ${fail}`);

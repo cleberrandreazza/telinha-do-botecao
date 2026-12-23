@@ -5,8 +5,10 @@
  * posição da sala; tocando, deriva pequena corrige pela velocidade e grande vira
  * seek mirando à frente pelo tempo que o trecho leva para carregar. Logo depois
  * de um seek não salta de novo (torrent demora: saltar de novo era perseguir a sala).
+ * Se o trecho chega antes da hora, espera parado a sala alcançar o ponto.
  */
-import { guardCorrectionSeek, planCorrection } from './partyClock.ts';
+import { NUDGE_THRESHOLD_S, SEEK_THRESHOLD_S, guardCorrectionSeek, planCorrection } from './partyClock.ts';
+import { VIDEO_LEAD_MAX_S } from './partyEntry.ts';
 
 export interface NativeSyncInput {
   /** Estado da sala. */
@@ -15,7 +17,10 @@ export interface NativeSyncInput {
   /** Estado do mpv. `null` enquanto o arquivo abre. */
   timePos: number | null;
   duration: number | null;
+  /** Esperando dados, inclusive no meio de um seek (o mpv já informa o tempo do alvo antes de chegar). */
   buffering: boolean;
+  /** Até onde (s) o mpv já tem dados à frente. */
+  cacheEnd?: number | null;
   paused: boolean;
   /** Posição esperada da sala agora, em segundos. */
   expected: number;
@@ -40,6 +45,35 @@ export interface NativeSyncPlan {
 /** Pausado, o mesmo seek não se repete antes disso (o mpv ainda está indo). */
 export const NATIVE_PAUSED_SEEK_RETRY_MS = 3_000;
 const SAME_TARGET_S = 0.25;
+/** Teto de um seek na média. */
+const SEEK_LATENCY_MAX_S = 60;
+/** Folga ao abrir o vídeo já no ponto da sala. */
+const OPEN_LEAD_S = 2;
+/** Distância do fim em que `eof-reached` é mesmo o fim do filme. */
+const END_MARGIN_S = 15;
+
+/** Onde o mpv deve abrir o vídeo. `null` = do começo. */
+export function nativeStartPosition(room: { playing: boolean; ended: boolean; expected: number; baseRate: number }): number | null {
+  if (room.ended || !Number.isFinite(room.expected) || room.expected < 1) return null;
+  return room.expected + (room.playing ? OPEN_LEAD_S * room.baseRate : 0);
+}
+
+/**
+ * O mpv também diz `eof-reached` quando a fonte falha no meio (e o tempo pula para o fim).
+ * Só vale como fim do filme se a última posição real, ou o último seek, estava perto dele.
+ */
+export function nativeReachedEnd(duration: number | null, lastPlayed: number | null, lastSeekTarget: number | null): boolean {
+  if (duration === null || !(duration > 0)) return false;
+  return Math.max(lastPlayed ?? 0, lastSeekTarget ?? 0) >= duration - END_MARGIN_S;
+}
+
+/** A sala mudou de ponto depois do seek em andamento: ele não serve mais. */
+function seekIsStale(input: NativeSyncInput): boolean {
+  if (input.lastSeekTarget === null) return false;
+  const moved = input.expected - input.lastSeekTarget;
+  const elapsed = Math.max(0, (input.now - input.lastSeekAt) / 1000) * input.baseRate;
+  return moved < -(VIDEO_LEAD_MAX_S * input.baseRate + SEEK_THRESHOLD_S) || moved > elapsed + SEEK_THRESHOLD_S;
+}
 
 export function planNativeMpvSync(input: NativeSyncInput): NativeSyncPlan {
   const shouldPause = !input.playing || input.ended;
@@ -55,19 +89,27 @@ export function planNativeMpvSync(input: NativeSyncInput): NativeSyncPlan {
     return plan;
   }
   // Sem dados (torrent carregando): mexer na posição só reinicia a espera.
-  if (input.playing && input.buffering) return plan;
+  if (input.playing && input.buffering && !seekIsStale(input)) return plan;
 
   const duration = input.duration ?? Number.POSITIVE_INFINITY;
   const expected = Math.min(Math.max(0, input.expected), duration);
   const drift = (input.timePos as number) - expected;
+  // Chegou antes da sala (a folga do seek sobrou): espera parado em vez de voltar e carregar de novo.
+  if (input.playing && drift > NUDGE_THRESHOLD_S && landedAhead(input, drift)) {
+    plan.pause = input.paused ? null : true;
+    return plan;
+  }
   const planned = planCorrection(drift, input.playing, expected, input.currentSpeed, input.baseRate);
+  // O ponto da sala já está baixado: o seek é na hora, sem folga nem intervalo.
+  const cached = drift < 0 && (input.cacheEnd ?? 0) >= expected + SEEK_THRESHOLD_S;
   const decision = guardCorrectionSeek(planned, {
     drift,
     playing: input.playing,
     expected,
     now: input.now,
-    lastSeekAt: input.lastSeekAt,
-    seekLatencyS: input.seekLatencyS,
+    lastSeekAt: cached ? 0 : input.lastSeekAt,
+    seekLatencyS: cached ? 0 : input.seekLatencyS,
+    leadMaxS: VIDEO_LEAD_MAX_S,
     currentRate: input.currentSpeed,
     baseRate: input.baseRate,
     duration,
@@ -77,10 +119,16 @@ export function planNativeMpvSync(input: NativeSyncInput): NativeSyncPlan {
     const repeating = !input.playing
       && input.lastSeekTarget !== null
       && Math.abs(input.lastSeekTarget - decision.to) <= SAME_TARGET_S
-      && input.now - input.lastSeekAt < NATIVE_PAUSED_SEEK_RETRY_MS;
+      && (input.buffering || input.now - input.lastSeekAt < NATIVE_PAUSED_SEEK_RETRY_MS);
     if (!repeating) plan.seek = Math.max(0, decision.to);
   }
   return plan;
+}
+
+function landedAhead(input: NativeSyncInput, drift: number): boolean {
+  if (input.lastSeekTarget === null || input.timePos === null) return false;
+  const sinceTarget = input.timePos - input.lastSeekTarget;
+  return drift <= VIDEO_LEAD_MAX_S * input.baseRate + SEEK_THRESHOLD_S && sinceTarget >= -0.5 && sinceTarget <= SEEK_THRESHOLD_S * 2;
 }
 
 /**
@@ -94,8 +142,7 @@ export function noteNativeSeekLanded(
   previousLatencyS: number,
 ): number | null {
   if (status.buffering || status.timePos === null || status.timePos < pending.target - 0.5) return null;
-  const took = (now - pending.startedAt) / 1000;
-  if (!(took >= 0 && took <= 15)) return previousLatencyS;
+  const took = Math.min(SEEK_LATENCY_MAX_S, Math.max(0, (now - pending.startedAt) / 1000));
   // Média suave, como no player do navegador: um seek lento isolado não domina.
   return previousLatencyS > 0 ? previousLatencyS * 0.5 + took * 0.5 : took;
 }

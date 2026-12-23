@@ -1852,7 +1852,7 @@ wss.on('connection', (ws) => {
 
       // ── Heartbeat ──
       case 'heartbeat': {
-        send(ws, { type: 'heartbeat-ack' });
+        send(ws, { type: 'heartbeat-ack', serverNow: Date.now() });
         break;
       }
 

@@ -482,6 +482,20 @@ fn pinned_client(target: &PinnedUrl) -> Result<reqwest::blocking::Client, String
         .map_err(|err| format!("cliente http: {err}"))
 }
 
+/// Uma falha solta da fonte não pode virar 502: o mpv trata como fim do filme.
+fn fetch_range_retrying(url: &str, allow_local: bool, start: u64, end: u64) -> Result<(Vec<u8>, Option<u64>), String> {
+    let mut last = String::new();
+    for wait_ms in [0, 500, 1_500] {
+        thread::sleep(Duration::from_millis(wait_ms));
+        match fetch_range(url, allow_local, start, end) {
+            Ok((body, total)) if !body.is_empty() => return Ok((body, total)),
+            Ok(_) => last = "a fonte respondeu vazio".into(),
+            Err(err) => last = err,
+        }
+    }
+    Err(last)
+}
+
 /// Busca a URL fixando o IP já conferido. Cada redirecionamento é conferido de novo.
 fn send_checked(url: &str, allow_local: bool, method: FetchMethod, range: Option<(u64, u64)>) -> Result<reqwest::blocking::Response, String> {
     let mut current = url.to_string();
@@ -849,7 +863,7 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
     let bytes = if range_covered(&spans, start, end + 1) {
         read_at(&path, start, len).unwrap_or_default()
     } else if let Some(url) = upstream.as_deref() {
-        match fetch_range(url, allow_local, start, end) {
+        match fetch_range_retrying(url, allow_local, start, end) {
             Ok((body, discovered)) => {
                 if let Some(discovered) = discovered.filter(|value| *value > 0) {
                     if total == 0 {
@@ -896,7 +910,6 @@ fn write_media(socket: &mut TcpStream, shared: &Shared, token: &str, range: Opti
 enum TorrentBody {
     Head { total: u64, start: u64, end: u64 },
     Streamed,
-    Unavailable(String),
     /// O corpo já começou. Fechar o socket, sem um segundo status HTTP.
     Broken,
 }
@@ -957,6 +970,23 @@ fn gateway_debug(line: std::fmt::Arguments<'_>) {
     }
 }
 
+/// Termina quando o player fecha a conexão (saltou para outro ponto ou saiu).
+async fn client_gone(socket: &TcpStream) {
+    let mut byte = [0u8; 1];
+    loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // O modo não bloqueante vale para o socket inteiro: volta antes de qualquer escrita.
+        let _ = socket.set_nonblocking(true);
+        let peeked = socket.peek(&mut byte);
+        let _ = socket.set_nonblocking(false);
+        match peeked {
+            Ok(0) => return,
+            Err(err) if err.kind() != std::io::ErrorKind::WouldBlock => return,
+            _ => {}
+        }
+    }
+}
+
 fn write_torrent_media(
     socket: &mut TcpStream,
     torrent: &TorrentPlayback,
@@ -993,38 +1023,33 @@ fn write_torrent_media(
         let mut writer = writer.ok_or_else(|| "socket do torrent sem escrita".to_string())?;
         let mut left = length;
         let mut offset = start;
-        let mut header_sent = false;
+        // O cabeçalho sai antes dos pedaços: enquanto a conexão está aberta o player espera o tempo
+        // que for. Um 503 por demora virava "fim do filme" para a sala inteira.
+        let header = cors_headers(
+            206,
+            &torrent.mime,
+            &[
+                ("Content-Range", format!("bytes {start}-{end}/{total}")),
+                ("Content-Length", length.to_string()),
+            ],
+        );
+        if writer.write_all(header.as_bytes()).is_err() {
+            return Ok(TorrentBody::Broken);
+        }
         while left > 0 {
             let size = usize::try_from(left.min(TORRENT_SLICE as u64)).unwrap_or(TORRENT_SLICE);
             let mut bytes = vec![0u8; size];
-            match tokio::time::timeout(Duration::from_secs(120), stream.read_exact(&mut bytes)).await {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) if !header_sent => {
-                    return Ok(TorrentBody::Unavailable(format!("aguardar pedaços do torrent: {error}")));
-                }
-                Ok(Err(_)) => return Ok(TorrentBody::Broken),
-                Err(_) if !header_sent => {
-                    return Ok(TorrentBody::Unavailable(
-                        "tempo esgotado aguardando os pedaços solicitados; verifique se há peers disponíveis".to_string(),
-                    ));
-                }
-                Err(_) => return Ok(TorrentBody::Broken),
+            // Player que desistiu solta o stream na hora: senão o librqbit continua dividindo o
+            // download com um trecho que ninguém mais espera.
+            let read = tokio::select! {
+                read = stream.read_exact(&mut bytes) => read.map(|_| ()),
+                _ = client_gone(&writer) => return Ok(TorrentBody::Broken),
+            };
+            if let Err(error) = read {
+                gateway_debug(format_args!("ler pedaços do torrent: {error}"));
+                return Ok(TorrentBody::Broken);
             }
             apply_audio_flags(&mut bytes, offset, audio_flags);
-            if !header_sent {
-                let header = cors_headers(
-                    206,
-                    &torrent.mime,
-                    &[
-                        ("Content-Range", format!("bytes {start}-{end}/{total}")),
-                        ("Content-Length", length.to_string()),
-                    ],
-                );
-                if writer.write_all(header.as_bytes()).is_err() {
-                    return Ok(TorrentBody::Broken);
-                }
-                header_sent = true;
-            }
             if writer.write_all(&bytes).is_err() {
                 return Ok(TorrentBody::Broken);
             }
@@ -1039,8 +1064,8 @@ fn write_torrent_media(
         match &result {
             Ok(TorrentBody::Head { .. }) => "HEAD".to_string(),
             Ok(TorrentBody::Streamed) => "enviado inteiro".to_string(),
-            Ok(TorrentBody::Broken) => "cortado no meio (mpv fechou ou timeout)".to_string(),
-            Ok(TorrentBody::Unavailable(error)) | Err(error) => format!("503: {error}"),
+            Ok(TorrentBody::Broken) => "cortado no meio (o player fechou ou a leitura falhou)".to_string(),
+            Err(error) => format!("503: {error}"),
         }
     ));
     match result {
@@ -1058,7 +1083,7 @@ fn write_torrent_media(
             Ok(())
         }
         Ok(TorrentBody::Streamed) | Ok(TorrentBody::Broken) => Ok(()),
-        Ok(TorrentBody::Unavailable(error)) | Err(error) => {
+        Err(error) => {
             let body = error.as_bytes();
             let header = format!(
                 "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1993,5 +2018,26 @@ mod torrent_engine_tests {
         assert!(Arc::ptr_eq(&second, &shared_torrent_session(&base).await.unwrap()));
         shutdown_shared_torrent().await;
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod client_gone_tests {
+    use super::*;
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (client, listener.accept().unwrap().0)
+    }
+
+    #[test]
+    fn player_que_fecha_a_conexao_solta_a_espera_do_torrent() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (client, server) = pair();
+        // Conectado e quieto: continua esperando, e o socket segue bloqueante para a escrita.
+        assert!(runtime.block_on(async { tokio::time::timeout(Duration::from_millis(700), client_gone(&server)).await }).is_err());
+        drop(client);
+        assert!(runtime.block_on(async { tokio::time::timeout(Duration::from_secs(3), client_gone(&server)).await }).is_ok());
     }
 }

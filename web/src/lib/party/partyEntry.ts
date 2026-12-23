@@ -4,13 +4,15 @@
  * espera parado o trecho baixar e começa quando a sala alcança aquele ponto.
  * Só depois disso a sincronia normal (partyClock) assume. A entrada nunca manda comando.
  */
-import { BUFFER_CUSHION_S, SEEK_THRESHOLD_S, spanCovers, type MediaSpan } from './partyClock.ts';
+import { BUFFER_CUSHION_S, SEEK_THRESHOLD_S, playableHere, spanCovers, type MediaSpan } from './partyClock.ts';
 
 /** Passou disto, entra com o que houver: ninguém fica preso no carregamento. */
 export const ENTRY_LIMIT_MS = 20_000;
 export const ENTRY_MAX_SEEKS = 3;
 const FIRST_LEAD_S = 1;
 const LEAD_MAX_S = 8;
+/** `<video>` e mpv esperam parados no ponto: fonte lenta pode mirar bem à frente. */
+export const VIDEO_LEAD_MAX_S = 20;
 /** O trecho já está baixado: folga só para o salto em si. */
 const LOADED_LEAD_S = 0.4;
 /** Quanto a sala pode ter passado do ponto e ainda valer entrar ali. */
@@ -26,6 +28,10 @@ const HOLD_RELEASE_S = 0.15;
 const EMBED_SETTLE_MS = 700;
 /** Depois de um salto automático, play e pausa do iframe não são de ninguém: não vão para a sala. */
 export const EMBED_QUIET_MS = 3_000;
+/** O alinhamento gastou os saltos e não chegou: descansa antes de tentar de novo, em vez de saltar sem fim. */
+export const EMBED_RESYNC_REST_MS = 20_000;
+/** Play que o iframe ignorou é pedido de novo neste intervalo. */
+export const EMBED_PLAY_RETRY_MS = 1_500;
 
 export interface PartyEntryState {
   startedAt: number;
@@ -35,6 +41,8 @@ export interface PartyEntryState {
   lead: number;
   /** Iframe à frente da sala: parado até ela alcançar. */
   holding?: boolean;
+  /** Folga do primeiro salto, quando já se sabe quanto um salto demora aqui. */
+  firstLead?: number;
 }
 
 export type PartyEntryStep =
@@ -63,8 +71,9 @@ interface PartyEntryResult {
   step: PartyEntryStep;
 }
 
-export function startPartyEntry(now: number): PartyEntryState {
-  return { startedAt: now, seeks: 0, seekAt: 0, lead: 0 };
+/** `firstLead`: folga já aprendida neste player, para não começar a medir do zero. */
+export function startPartyEntry(now: number, firstLead = 0): PartyEntryState {
+  return { startedAt: now, seeks: 0, seekAt: 0, lead: 0, firstLead };
 }
 
 /** Player com `<video>` (link, HLS, arquivo da sala). O vídeo fica pausado até `enter`. */
@@ -77,7 +86,7 @@ export function stepPartyEntry(state: PartyEntryState, input: PartyEntryInput): 
   if (input.seeking) return wait;
 
   const drift = currentTime - expected;
-  const loaded = spanCovers(spans, currentTime, duration, playing ? BUFFER_CUSHION_S : 0.2)
+  const loaded = playableHere(spans, currentTime, duration, playing ? BUFFER_CUSHION_S : 0.2, input.readyState)
     || (spans.length === 0 && input.readyState >= 3);
   const seek = (lead: number): PartyEntryResult => ({
     state: { ...state, seeks: state.seeks + 1, seekAt: now, lead },
@@ -88,7 +97,7 @@ export function stepPartyEntry(state: PartyEntryState, input: PartyEntryInput): 
   const far = playing
     ? drift < -SEEK_THRESHOLD_S || drift > state.lead * baseRate + SEEK_THRESHOLD_S
     : Math.abs(drift) > PAUSED_TOLERANCE_S;
-  if (far && (state.seeks === 0 || !playing || drift > 0)) return seek(playing ? FIRST_LEAD_S : 0);
+  if (far && (state.seeks === 0 || !playing || drift > 0)) return seek(playing ? Math.min(VIDEO_LEAD_MAX_S, Math.max(FIRST_LEAD_S, state.firstLead ?? 0)) : 0);
   if (!loaded) return wait;
   if (!playing) return enter(true);
   if (drift > 0.05) return wait;
@@ -96,7 +105,7 @@ export function stepPartyEntry(state: PartyEntryState, input: PartyEntryInput): 
   if (state.seeks >= ENTRY_MAX_SEEKS) return enter(false);
   if (spanCovers(spans, expected + LOADED_LEAD_S, duration, BUFFER_CUSHION_S)) return seek(LOADED_LEAD_S);
   const took = state.seekAt > 0 ? (now - state.seekAt) / 1000 : 0;
-  return seek(Math.min(LEAD_MAX_S, Math.max(FIRST_LEAD_S, took * 1.3)));
+  return seek(Math.min(VIDEO_LEAD_MAX_S, Math.max(FIRST_LEAD_S, took * 1.3)));
 }
 
 export interface EmbedEntryInput {
@@ -133,7 +142,7 @@ export function embedEntryStep(state: PartyEntryState, input: EmbedEntryInput): 
   if (catchable && drift > 0) return { state: { ...state, holding: true }, step: { action: 'hold' } };
   if (state.seeks >= EMBED_MAX_SEEKS) return { state, step: { action: 'enter', aligned: false } };
   const lead = !input.roomPlaying ? 0 : state.seeks === 0
-    ? EMBED_FIRST_LEAD_S
+    ? Math.min(LEAD_MAX_S, Math.max(EMBED_FIRST_LEAD_S, state.firstLead ?? 0))
     : Math.min(LEAD_MAX_S, Math.max(0, state.lead - drift));
   return {
     state: { ...state, seeks: state.seeks + 1, seekAt: now, lead },

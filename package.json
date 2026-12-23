@@ -12,6 +12,7 @@
     "build": "cd web && npm run build",
     "test": "npm test --prefix web",
     "test:load": "node scripts/load-test.mjs",
+    "test:party": "node scripts/viewer-bot/party-join-check.mjs && node --experimental-strip-types scripts/viewer-bot/native-join-check.mjs",
     "test:relay": "node scripts/viewer-bot/relay-bot.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --no-bundle"

@@ -335,6 +335,8 @@ export class PartySwarm {
       this.lastRetry = now;
       for (const link of this.links.values()) this.sendControl(link, { t: 'manifest-req' });
     }
+    // Conexão derrubada volta sozinha, sem depender de alguém mexer na sala.
+    this.syncLinks();
     this.schedule();
   }
 
@@ -672,6 +674,9 @@ export class PartySwarm {
   private async onChunk(link: Link, index: number, offset: number, payload: Uint8Array) {
     const session = this.session;
     if (!session?.hashes || !link.inflight.has(index)) return;
+    // Chegou dado: a conexão está viva. O limite vale para silêncio, não para upload lento.
+    const now = Date.now();
+    for (const pending of link.inflightAt.keys()) link.inflightAt.set(pending, now);
     const length = pieceLength(session.source.size, session.source.pieceSize, index);
     if (offset + payload.byteLength > length) {
       if (isDiagnosticsRecording()) link.integrityFailures += 1;

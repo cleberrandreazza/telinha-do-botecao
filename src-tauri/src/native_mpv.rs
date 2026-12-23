@@ -228,15 +228,22 @@ fn restore_webview_background(window: &tauri::WebviewWindow) {
     });
 }
 
+/// Posição inicial no formato do mpv. `None` = do começo.
+fn start_option(start: Option<f64>) -> Option<CString> {
+    let seconds = start.filter(|value| value.is_finite() && *value > 0.0)?;
+    CString::new(format!("{seconds:.3}")).ok()
+}
+
 #[tauri::command]
-pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>, source: String) -> Result<(), String> {
+pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>, source: String, start: Option<f64>) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        let _ = (window, state, source);
+        let _ = (window, state, source, start);
         return Err("O player libmpv está disponível somente no Windows".into());
     }
     #[cfg(windows)]
     {
+        let start = start_option(start);
         let mut slot = state.instance.lock().map_err(|e| e.to_string())?;
         if slot.is_some() {
             return Err("Já existe uma instância libmpv ativa; encerre-a antes de abrir outro arquivo".into());
@@ -287,6 +294,15 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                     return Err(mpv_error("mpv_set_option_string", code));
                 }
             }
+            // Quem entra no meio abre direto no ponto da sala. Abrindo do começo, o mpv só atende o
+            // seek depois de terminar a leitura do início, que num torrent pode demorar muito.
+            if let Some(start) = &start {
+                let code = unsafe { (api.set_option_string)(handle, c"start".as_ptr(), start.as_ptr()) };
+                if code < 0 {
+                    unsafe { (api.terminate_destroy)(handle) };
+                    return Err(mpv_error("opção start", code));
+                }
+            }
             // Diagnóstico só no build de dev: log do mpv (demux, rede, decoder) em
             // `%TEMP%\telinha-mpv-debug.log`. O app usa `terminal=no`, então sem isto
             // não há como ver em que passo a abertura parou.
@@ -333,6 +349,8 @@ pub struct NativeMpvStatus {
     pub buffering: bool,
     /// Até onde (s do filme) o mpv já tem dados prontos à frente. `None` quando o mpv não diz.
     pub cache_end: Option<f64>,
+    /// Nenhum arquivo aberto: a abertura falhou.
+    pub idle: bool,
 }
 
 #[cfg(windows)]
@@ -361,9 +379,13 @@ pub async fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<N
         let time_pos = read_property(instance, "time-pos")?.and_then(|v| v.parse().ok());
         let duration = read_property(instance, "duration")?.and_then(|v| v.parse().ok());
         let eof_reached = read_property(instance, "eof-reached")?.as_deref() == Some("yes");
-        let buffering = read_property(instance, "paused-for-cache")?.as_deref() == Some("yes");
+        // No meio de um seek o mpv já informa o tempo do alvo e `paused-for-cache=no`: sem ler
+        // `seeking`, o app achava que tinha chegado e saltava de novo, sem fim.
+        let buffering = read_property(instance, "paused-for-cache")?.as_deref() == Some("yes")
+            || read_property(instance, "seeking")?.as_deref() == Some("yes");
+        let idle = read_property(instance, "idle-active")?.as_deref() == Some("yes");
         let cache_end = read_property(instance, "demuxer-cache-time")?.and_then(|v| v.parse().ok());
-        Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached, buffering, cache_end })
+        Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached, buffering, cache_end, idle })
         })
         .await
     }
@@ -1400,5 +1422,18 @@ mod sub_margin_tests {
         assert_eq!(sub_margin_value(900.0).unwrap(), "300");
         assert_eq!(sub_margin_value(-5.0).unwrap(), "0");
         assert!(sub_margin_value(f64::NAN).is_err());
+    }
+}
+
+#[cfg(test)]
+mod start_option_tests {
+    use super::start_option;
+
+    #[test]
+    fn abre_no_ponto_da_sala_ou_do_comeco() {
+        assert_eq!(start_option(Some(2702.5)).unwrap().to_str().unwrap(), "2702.500");
+        for start in [None, Some(0.0), Some(-3.0), Some(f64::NAN), Some(f64::INFINITY)] {
+            assert!(start_option(start).is_none());
+        }
     }
 }

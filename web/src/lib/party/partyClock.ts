@@ -39,6 +39,43 @@ export class ServerOffsetFilter {
   }
 }
 
+/**
+ * Relógio do servidor pelo heartbeat: cada resposta traz a hora dele e o tempo de ida e
+ * volta daquela mesma mensagem. Vale a amostra mais rápida, que erra no máximo metade do RTT.
+ * Amostra que não cabe nessa margem quer dizer que o relógio deste PC mudou: recomeça dela.
+ */
+export class HeartbeatClock {
+  private samples: { offset: number; rtt: number }[] = [];
+  private readonly size: number;
+
+  constructor(size = 12) {
+    this.size = size;
+  }
+
+  /** Deslocamento (ms) a somar em `Date.now()`, ou `null` sem nenhuma amostra. */
+  get offsetMs(): number | null {
+    return this.best()?.offset ?? null;
+  }
+
+  add(serverNowMs: number, clientNowMs: number, rttMs: number): void {
+    const sample = { offset: estimateServerOffset(serverNowMs, clientNowMs, rttMs), rtt: rttMs };
+    const best = this.best();
+    if (best && Math.abs(sample.offset - best.offset) > (sample.rtt + best.rtt) / 2 + CLOCK_STEP_SLACK_MS) this.samples = [];
+    this.samples.push(sample);
+    if (this.samples.length > this.size) this.samples.shift();
+  }
+
+  reset(): void {
+    this.samples = [];
+  }
+
+  private best(): { offset: number; rtt: number } | null {
+    return this.samples.reduce<{ offset: number; rtt: number } | null>((a, b) => (a && a.rtt <= b.rtt ? a : b), null);
+  }
+}
+
+const CLOCK_STEP_SLACK_MS = 250;
+
 export const SEEK_THRESHOLD_S = 1.5;
 export const NUDGE_THRESHOLD_S = 0.3;
 export const SETTLED_THRESHOLD_S = 0.1;
@@ -77,7 +114,15 @@ export function spanCovers(spans: readonly MediaSpan[], time: number, duration: 
   return spans.some((span) => span.start - 0.05 <= time && span.end - time >= need);
 }
 
-export type PartyPlayback = PartyCorrection | { action: 'wait' };
+/** Mesma régua do `mediaBuffered`: readyState 4 com dados aqui já toca. O HLS (VHS) só baixa um segmento antes do 1º play. */
+export function playableHere(spans: readonly MediaSpan[], currentTime: number, duration: number, cushion: number, readyState: number): boolean {
+  return spanCovers(spans, currentTime, duration, readyState >= 4 ? Math.min(cushion, 0.2) : cushion);
+}
+
+/** Longe assim, o buffer daqui não alcança a sala: tem que pedir o trecho dela. */
+export const RESYNC_DRIFT_S = 8;
+
+export type PartyPlayback = PartyCorrection | { action: 'wait' } | { action: 'resync' };
 
 /**
  * Cada pessoa baixa no próprio ritmo. O relógio da sala não puxa ninguém
@@ -103,7 +148,8 @@ export function planBufferedPlayback(
   if (spans.length === 0 && readyState >= 3) return planCorrection(drift, playing, expected, currentRate, baseRate);
   const hold = playing ? cushion : 0.2;
   if (!spanCovers(spans, expected, duration, hold)) {
-    if (playing && spanCovers(spans, currentTime, duration, cushion)) {
+    if (spans.length > 0 && Math.abs(drift) > (playing ? RESYNC_DRIFT_S : 0.25)) return { action: 'resync' };
+    if (playing && playableHere(spans, currentTime, duration, cushion, readyState)) {
       return currentRate === baseRate ? { action: 'none' } : { action: 'rate', rate: baseRate };
     }
     return { action: 'wait' };
@@ -163,6 +209,8 @@ export interface SeekGuardState {
   currentRate: number;
   baseRate?: number;
   duration?: number;
+  /** Teto da folga. O padrão serve a quem não espera parado no ponto. */
+  leadMaxS?: number;
 }
 
 /**
@@ -181,7 +229,7 @@ export function guardCorrectionSeek(decision: PartyPlayback, state: SeekGuardSta
     const rate = Number((baseRate * (state.drift > 0 ? 1 - CATCHUP_RATE : 1 + CATCHUP_RATE)).toFixed(3));
     return rate === state.currentRate ? { action: 'none' } : { action: 'rate', rate };
   }
-  const lead = Math.min(SEEK_LEAD_MAX_S, latency) * baseRate;
+  const lead = Math.min(state.leadMaxS ?? SEEK_LEAD_MAX_S, latency) * baseRate;
   const target = decision.to + lead;
   const to = state.duration && Number.isFinite(state.duration) && state.duration > 0 ? Math.min(target, state.duration) : target;
   return { action: 'seek', to };

@@ -210,7 +210,7 @@ export type ServerMessage =
   | { type: 'error'; message: string; code?: string }
   | { type: 'presence-stats'; total: number; web: number; desktop: number }
   | { type: 'parties-state'; parties: PartyState[]; serverNow: number }
-  | { type: 'heartbeat-ack' }
+  | { type: 'heartbeat-ack'; serverNow?: number }
   | ({ type: 'peer-telemetry'; from: string } & PeerTelemetryReport)
   | ({ type: 'relay-plan'; from: string } & RelayPlanReport);
 
