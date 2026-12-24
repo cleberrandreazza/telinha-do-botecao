@@ -29,3 +29,6 @@ saida.*
 
 # Troca de codigo da sala do relay-bot por papel
 /handoff/
+
+# Testes locais de estresse e E2E (logs, exes, scripts soltos)
+/.stress/
