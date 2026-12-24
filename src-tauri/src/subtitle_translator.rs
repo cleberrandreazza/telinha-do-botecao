@@ -452,20 +452,57 @@ pub fn write_generated(app: &tauri::AppHandle, text: &str) -> Result<PathBuf, St
     let dir = data_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Um arquivo por processo: dois Telinhas abertos (perfil de QA) não se atropelam.
-    let path = dir.join(format!("legenda-{}.srt", std::process::id()));
+    let path = generated_path(&dir);
     let part = path.with_extension("srt.part");
     std::fs::write(&part, text).map_err(|e| e.to_string())?;
     std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
-/// Apaga as legendas traduzidas que ficaram de outras vezes.
+fn generated_path(dir: &Path) -> PathBuf {
+    dir.join(format!("legenda-{}.srt", std::process::id()))
+}
+
+/// Apaga a legenda traduzida deste app, que está fechando. Sair da sessão não apaga.
+pub fn remove_generated(app: &tauri::AppHandle) {
+    if let Ok(dir) = data_dir(app) {
+        remove_own(&dir);
+    }
+}
+
+fn remove_own(dir: &Path) {
+    let path = generated_path(dir);
+    let _ = std::fs::remove_file(path.with_extension("srt.part"));
+    let _ = std::fs::remove_file(path);
+}
+
+/// Apaga o que ficou de outras vezes: legendas de Telinhas já fechados e tradutores de outras versões.
 pub fn sweep_generated(app: &tauri::AppHandle) {
-    let Ok(entries) = data_dir(app).and_then(|dir| std::fs::read_dir(dir).map_err(|e| e.to_string())) else { return };
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+    let Ok(dir) = data_dir(app) else { return };
+    let engine = downloaded_engine(app).and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned()));
+    sweep_dir(&dir, engine.as_deref(), |pid| {
+        let pid = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        system.process(pid).is_some()
+    });
+}
+
+/// `engine`: nome, sem extensão, do tradutor desta versão. Sem ele (dev), nenhum tradutor é apagado.
+fn sweep_dir(dir: &Path, engine: Option<&str>, alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let old = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(86_400));
-        if name.starts_with("legenda-") && old {
+        let stale = if let Some(rest) = name.strip_prefix("legenda-") {
+            // `legenda-<processo>.srt`: outro Telinha aberto ainda usa a dele.
+            let old = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(86_400));
+            old || rest.split('.').next().and_then(|pid| pid.parse().ok()).is_some_and(|pid| !alive(pid))
+        } else {
+            name.starts_with("telinha-tradutor-") && engine.is_some_and(|engine| !name.starts_with(engine))
+        };
+        // Um tradutor em uso não sai agora: o Windows recusa, e fica para a próxima abertura.
+        if stale {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -494,6 +531,40 @@ mod tests {
         assert!(!model_ready(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(serde_json::from_str::<serde_json::Value>(MODEL_CONFIG).is_ok());
+    }
+
+    #[test]
+    fn fechar_o_app_apaga_so_a_legenda_deste_app() {
+        let dir = std::env::temp_dir().join(format!("telinha-saida-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = dir.join("legenda-1.srt");
+        std::fs::write(&other, b"x").unwrap();
+        std::fs::write(generated_path(&dir), b"x").unwrap();
+        remove_own(&dir);
+        assert!(!generated_path(&dir).exists());
+        assert!(other.exists());
+        // Nada para apagar: não falha.
+        remove_own(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn limpeza_apaga_legendas_de_apps_fechados_e_tradutores_antigos() {
+        let dir = std::env::temp_dir().join(format!("telinha-limpeza-{}", std::process::id()));
+        let left = || {
+            let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        std::fs::create_dir_all(dir.join("opus-mt-tc-big-en-pt")).unwrap();
+        for name in ["legenda-10.srt", "legenda-20.srt", "legenda-20.srt.part", "telinha-tradutor-aaa.exe", "telinha-tradutor-bbb.exe", "telinha-tradutor-aaa.gz.part"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        sweep_dir(&dir, None, |pid| pid == 10);
+        assert_eq!(left(), ["legenda-10.srt", "opus-mt-tc-big-en-pt", "telinha-tradutor-aaa.exe", "telinha-tradutor-aaa.gz.part", "telinha-tradutor-bbb.exe"]);
+        sweep_dir(&dir, Some("telinha-tradutor-bbb"), |pid| pid == 10);
+        assert_eq!(left(), ["legenda-10.srt", "opus-mt-tc-big-en-pt", "telinha-tradutor-bbb.exe"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

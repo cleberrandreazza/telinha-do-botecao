@@ -16,9 +16,10 @@ O player do navegador segue o mesmo filtro, sem a tradução.
 
 1. **Do próprio arquivo**, se houver uma faixa pt-BR completa. Faixa "forçada" (só placas) não conta.
 2. **Traduzida do inglês do arquivo**, faixa em texto (SRT, ASS ou VTT). Faixa sem idioma marcado é lida para saber se é inglês.
-3. **Traduzida do inglês do OpenSubtitles**, quando o arquivo não tem inglês em texto.
+3. **Que veio no mesmo torrent**, ao lado do vídeo (`Subs/English.eng.srt`): a pt-BR entra direto, antes de qualquer tradução; a em inglês é traduzida. É da mesma versão do filme, então não passa por sincronia (`torrentSubtitles.ts`).
+4. **Traduzida do inglês do OpenSubtitles**, quando nem o arquivo nem o torrent têm inglês em texto.
 
-A tradução entra sozinha, menos em filme falado em português. Cada PC traduz a sua: nada passa pela sala.
+A tradução entra sozinha, menos em filme falado em português. Cada PC traduz a sua: pela sala passa só o ajuste dos tempos.
 
 ## Como funciona
 
@@ -26,7 +27,7 @@ A tradução entra sozinha, menos em filme falado em português. Cada PC traduz 
 - `web/src/hooks/useTranslatedSubtitle.ts` coordena: acha o inglês, traduz a partir de onde se está e atualiza a legenda no mpv quando a de lá está acabando.
 - `web/src/lib/party/subtitleTranslation.ts` limpa o texto, junta frase partida em várias legendas e devolve cada pedaço ao seu horário.
 - `web/src/lib/party/subtitleReference.ts` acerta os horários da legenda baixada comparando com qualquer outra legenda do arquivo, mesmo em imagem ou em outra língua. Sem nenhuma, vale a sincronia pelo áudio e o ajuste manual.
-- `translator/` é o motor: um executável à parte, que fecha quando o filme acaba.
+- `translator/` é o motor: um executável à parte, que fecha quando o filme acaba. A legenda traduzida é apagada ao fechar o app (sair da sessão mantém). Ao abrir, o app apaga os tradutores de outras versões e as legendas que uma queda tenha deixado.
 
 ## Tradutor
 
@@ -40,3 +41,15 @@ A tradução entra sozinha, menos em filme falado em português. Cada PC traduz 
 - Tradução automática erra, principalmente em gíria e em palavra com dois sentidos.
 - A legenda embutida só é lida em MKV. Nos outros formatos vale a do OpenSubtitles.
 - O site e o player do navegador não traduzem.
+
+## Conferir antes do play
+
+Só quando a legenda vem do OpenSubtitles (`useTranslatedSubtitle.ts`, `subtitlePick.ts`). O play espera com "Acertando a legenda…" por no máximo 20 s, e só antes de o vídeo tocar pela primeira vez na sala. Até 5 candidatas em inglês são testadas, nesta ordem:
+
+1. **Ajuste da sala**: se alguém já acertou, todos usam a mesma legenda com os mesmos tempos (`party-subtitle-timing`; o primeiro fica e deixa de valer ao trocar o vídeo).
+2. **Horários de outra legenda do vídeo**, de qualquer língua, dentro do arquivo ou no torrent.
+3. **Áudio**: 6 trechos de até 90 s, entre 20% e 80% do filme, lidos em paralelo. A abertura quase só tem música e engana.
+
+Sem certeza, o play é liberado sem legenda, com aviso. Ela aparece quando a sincronia travar durante o filme, ou quando outra pessoa da sala acertar. Escolher a legenda no menu mostra na hora, mesmo sem certeza. Com a sincronia automática desligada, nada disso acontece: entra a primeira.
+
+Medido com 4 filmes antigos em domínio público, de áudio mono e ruidoso (32 casos): 26 acertados, 6 sem certeza, nenhum errado. Com 4 legendas de outros filmes misturadas à certa: 25 acertos e 1 erro. Os limites foram escolhidos com esses mesmos filmes; em filme novo ainda não foi medido. O acerto pediu de 4 a 9 min de áudio: num 1080p de 2,4 GB, uns 80 a 180 MB, então internet lenta tende a passar dos 20 s.

@@ -14,9 +14,8 @@ const RELEASES_URL: &str =
 const EVENT_AVAILABLE: &str = "desktop-update-available";
 const EVENT_PROGRESS: &str = "desktop-update-progress";
 
-static RELEASE_CHECK: tokio::sync::OnceCell<Result<Option<UpdateInfo>, String>> =
-    tokio::sync::OnceCell::const_new();
-static RELEASE_CHECK_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+type ReleaseCheck = (std::time::Instant, Result<Option<UpdateInfo>, String>);
+static RELEASE_CHECK: tokio::sync::Mutex<Option<ReleaseCheck>> = tokio::sync::Mutex::const_new(None);
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Serialize)]
@@ -112,16 +111,22 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Versão achada vale até o app fechar. "Não há" e falha valem só um instante: a abertura
+/// pergunta duas vezes seguidas, mas quem fica com o app aberto precisa achar a release que
+/// saiu depois, senão a atualização exigida pelo servidor prende a pessoa no aviso.
+fn check_still_valid(found_update: bool, age: Duration) -> bool {
+    found_update || age < Duration::from_secs(20)
+}
+
 async fn cached_latest_release() -> Result<Option<UpdateInfo>, String> {
-    if let Some(cached) = RELEASE_CHECK.get() {
-        return cached.clone();
-    }
-    let _guard = RELEASE_CHECK_MUTEX.lock().await;
-    if let Some(cached) = RELEASE_CHECK.get() {
-        return cached.clone();
+    let mut last = RELEASE_CHECK.lock().await;
+    if let Some((at, result)) = last.as_ref() {
+        if check_still_valid(matches!(result, Ok(Some(_))), at.elapsed()) {
+            return result.clone();
+        }
     }
     let result = latest_release().await;
-    let _ = RELEASE_CHECK.set(result.clone());
+    *last = Some((std::time::Instant::now(), result.clone()));
     result
 }
 
@@ -298,12 +303,22 @@ pub async fn install_portable_update(app: AppHandle) -> Result<(), String> {
     std::process::Command::new(&current)
         .spawn()
         .map_err(|error| format!("Não iniciei o executável novo: {error}"))?;
+    // Sai sem passar pelo fim normal do app: a limpeza é aqui.
+    crate::subtitle_translator::remove_generated(&app);
     std::process::exit(0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn so_a_versao_achada_fica_guardada() {
+        let hour = std::time::Duration::from_secs(3600);
+        assert!(super::check_still_valid(true, hour));
+        assert!(super::check_still_valid(false, std::time::Duration::from_secs(5)));
+        assert!(!super::check_still_valid(false, hour));
+    }
 
     #[test]
     fn tag_com_v_maior_que_a_versao_local_pede_update() {

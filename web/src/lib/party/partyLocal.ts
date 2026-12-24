@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { PartySubtitle } from './partyTypes';
 import type { PartyLocalStatus } from './localStatus';
 import { loadPartyTorrentSettings } from './torrentSettings';
+import { torrentSubtitles, type TorrentFiles } from './torrentSubtitles';
 import { isTauriDesktop } from '../utils';
 
 export interface PartyLocalStartRequest {
@@ -78,6 +79,14 @@ export function partyLocalSubtitle(subtitle: PartySubtitle): Promise<PartySubtit
   return invoke<PartySubtitle>('party_local_subtitle', {
     request: { url: subtitle.url, lang: subtitle.lang, label: subtitle.label },
   });
+}
+
+/** Legendas que vêm no mesmo torrent do vídeo. Só a lista: cada uma baixa por `partyLocalSubtitle`. */
+export async function partyTorrentSubtitles(playbackUrl: string): Promise<PartySubtitle[]> {
+  const token = partyLocalToken(playbackUrl);
+  if (!isTauriDesktop() || !token) return [];
+  const found = await invoke<TorrentFiles | null>('party_local_torrent_files', { token }).catch(() => null);
+  return found ? torrentSubtitles(found) : [];
 }
 
 /**

@@ -1095,6 +1095,7 @@ export default function App() {
       if (isMockMode()) return;
       partyRef.current?.reportReady(partyId, ready);
     },
+    shareSubtitleTiming: (partyId, timing) => partyRef.current?.shareSubtitleTiming(partyId, timing),
     addQueueUrl: (url, position) => partyRef.current?.addQueueUrl(url, undefined, position),
     addPlaybackToQueue: (source, title, position, art) => partyRef.current?.addPlaybackToQueue(source, title, position, art),
     replacePlayback: (source, title, overview) => partyRef.current?.replacePlayback(source, title, overview),

@@ -101,6 +101,7 @@ import {
   canStartPartyPlayback,
   canKickPartyViewer,
   partyEveryoneReady,
+  setPartySubtitleTiming,
   partyKickWaitMs,
   partyPositionAt,
   prunePartyKicks,
@@ -1623,6 +1624,19 @@ wss.on('connection', (ws) => {
         const next = addPartySourceSubtitles(party, msg, peer.id);
         if (!next) return;
         peer.lastPartyAt = now;
+        room.parties.set(party.partyId, next);
+        sendPartyState(room);
+        break;
+      }
+
+      case 'party-subtitle-timing': {
+        if (!peer.roomCode || peer.encoder) return;
+        const room = rooms.get(peer.roomCode);
+        const party = room?.parties?.get(msg.partyId);
+        if (!room || !party) return;
+        // Só o primeiro ajuste de cada vídeo passa: não precisa de intervalo entre mensagens.
+        const next = setPartySubtitleTiming(party, msg, peer.id);
+        if (!next) return;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
         break;

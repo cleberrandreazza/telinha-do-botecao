@@ -101,6 +101,7 @@ pub fn run() {
             desktop_prefs::desktop_prefs_set,
             party_local::party_local_start,
             party_local::party_local_subtitle,
+            party_local::party_local_torrent_files,
             party_local::party_torrent_warmup,
             party_local::party_local_status,
             party_local::party_local_audio_flags,
@@ -128,6 +129,7 @@ pub fn run() {
             native_mpv::native_mpv_set_speed,
             native_mpv::native_mpv_set_sub_delay,
             native_mpv::native_mpv_set_sub_margin,
+            native_mpv::native_mpv_set_sub_visible,
             native_mpv::native_mpv_set_sub_style,
             native_mpv::native_mpv_set_sub_speed,
             native_mpv::native_mpv_level_tap,
@@ -221,9 +223,10 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o Telinha do Botecao")
-        .run(|_app, event| {
+        .run(|app, event| {
             // Motor BitTorrent compartilhado: para com calma ao fechar (no máximo 3 s).
             if let tauri::RunEvent::Exit = event {
+                subtitle_translator::remove_generated(app);
                 tauri::async_runtime::block_on(async {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), party_local::shutdown_shared_torrent()).await;
                 });

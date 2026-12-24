@@ -148,6 +148,10 @@ export interface PartyState {
   viewersCanQueue?: boolean;
   /** Expulsões e banimentos desta sessão. */
   kicks?: PartyKick[];
+  /** O vídeo atual já tocou alguma vez. Servidor antigo não manda. */
+  started?: boolean;
+  /** Ajuste que alguém da sala já achou para uma das legendas da fonte: todos usam o mesmo. */
+  subtitleTiming?: { url: string; offset: number; scale: number };
   participants: string[];
   /** Quem já carregou o vídeo nesta fonte (o servidor limpa ao trocar o vídeo). */
   readyPeerIds?: string[];

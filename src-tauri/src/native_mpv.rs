@@ -717,6 +717,26 @@ fn sub_margin_value(margin: f64) -> Result<String, String> {
     Ok((margin.round().clamp(0.0, 300.0) as i64).to_string())
 }
 
+/// Esconde a legenda sem trocar de faixa: enquanto os tempos dela não estão certos.
+#[tauri::command]
+pub async fn native_mpv_set_sub_visible(state: State<'_, NativeMpvState>, visible: bool) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, visible);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        let name = CString::new("sub-visibility").unwrap();
+        let value = CString::new(if visible { "yes" } else { "no" }).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set sub-visibility", code)); }
+        Ok(())
+        }).await
+    }
+}
+
 #[tauri::command]
 pub async fn native_mpv_set_sub_margin(state: State<'_, NativeMpvState>, margin: f64) -> Result<(), String> {
     let value = sub_margin_value(margin)?;
@@ -821,12 +841,13 @@ const CENTER_RMS_KEY: &str = "lavfi.astats.3.RMS_level";
 /// Medidor da sincronia de legenda. O áudio passa intacto (`[o]`); uma cópia vai para a faixa
 /// de voz, mede o nível por canal a cada 100 ms e grava cada bloco com o tempo do filme
 /// (`pts_time`) no arquivo. Ler `af-metadata` em intervalos dava só o último bloco processado,
-/// adiantado e em rajadas, e borrava o tempo de cada nível.
+/// adiantado e em rajadas, e borrava o tempo de cada nível. `direct=1`: sem ele o FFmpeg segura
+/// a escrita num buffer que leva minutos para encher, e o app concluía que o vídeo não tinha áudio.
 fn level_tap_filter(path: &Path) -> String {
     // Escape do filtergraph: `\` vira `/`, `:` vira `\:`, e o valor vai entre aspas simples.
     let file = path.to_string_lossy().replace('\\', "/").replace(':', "\\:").replace('\'', "");
     format!(
-        "@{LEVEL_TAP_LABEL}:lavfi=[asplit=2[o][m];[m]highpass=f=200,lowpass=f=3500,asetnsamples=n=4800:p=0,astats=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=RMS_level,ametadata=mode=print:file='{file}',anullsink]"
+        "@{LEVEL_TAP_LABEL}:lavfi=[asplit=2[o][m];[m]highpass=f=200,lowpass=f=3500,asetnsamples=n=4800:p=0,astats=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=RMS_level,ametadata=mode=print:file='{file}':direct=1,anullsink]"
     )
 }
 
@@ -965,7 +986,9 @@ struct ScanJob {
     channels: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
-static SCAN: std::sync::Mutex<Option<ScanJob>> = std::sync::Mutex::new(None);
+/// Uma leitura por trecho, todas ao mesmo tempo.
+static SCAN: std::sync::Mutex<Vec<ScanJob>> = std::sync::Mutex::new(Vec::new());
+const MAX_SCAN_WINDOWS: usize = 6;
 static SCAN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Até onde a leitura vai: `max_seconds` de filme, sem passar de `max_bytes` do arquivo
@@ -1043,9 +1066,9 @@ pub struct NativeMpvScanPoll {
     pub done: bool,
 }
 
-/// Começa a leitura adiantada (cancela a anterior).
+/// Começa a leitura adiantada (cancela a anterior). `from`: começo de cada trecho, em segundos.
 #[tauri::command]
-pub async fn native_mpv_scan_start(app: tauri::AppHandle, source: String, from: f64, max_seconds: f64, max_megabytes: f64) -> Result<(), String> {
+pub async fn native_mpv_scan_start(app: tauri::AppHandle, source: String, from: Vec<f64>, max_seconds: f64, max_megabytes: f64) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (app, source, from, max_seconds, max_megabytes);
@@ -1057,37 +1080,55 @@ pub async fn native_mpv_scan_start(app: tauri::AppHandle, source: String, from: 
         use std::sync::Arc;
         let media = validated_media_source(&source)?;
         let library_path = dll_path(&app)?;
-        let from = if from.is_finite() { from.max(0.0) } else { 0.0 };
+        if from.is_empty() || from.len() > MAX_SCAN_WINDOWS {
+            return Err("quantidade de trechos inválida".into());
+        }
         let max_seconds = if max_seconds.is_finite() { max_seconds.clamp(30.0, 1800.0) } else { 600.0 };
         let max_bytes = if max_megabytes.is_finite() { max_megabytes.clamp(16.0, 16384.0) * 1024.0 * 1024.0 } else { 512.0 * 1024.0 * 1024.0 };
-        let seq = SCAN_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("telinha-scan-{}-{seq}.txt", std::process::id()));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let done = Arc::new(AtomicBool::new(false));
-        let channels = Arc::new(AtomicU32::new(0));
-        {
-            let mut slot = SCAN.lock().map_err(|e| e.to_string())?;
-            if let Some(previous) = slot.take() {
-                previous.cancel.store(true, Ordering::Relaxed);
-            }
-            *slot = Some(ScanJob {
+        let mut jobs = Vec::new();
+        for from in from {
+            let from = if from.is_finite() { from.max(0.0) } else { 0.0 };
+            let seq = SCAN_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("telinha-scan-{}-{seq}.txt", std::process::id()));
+            let job = ScanJob {
                 file: LevelTapFile { path: Some(path.clone()), offset: 0, pending: String::new() },
-                cancel: Arc::clone(&cancel),
-                done: Arc::clone(&done),
-                channels: Arc::clone(&channels),
-            });
+                cancel: Arc::new(AtomicBool::new(false)),
+                done: Arc::new(AtomicBool::new(false)),
+                channels: Arc::new(AtomicU32::new(0)),
+            };
+            let (cancel, done, channels) = (Arc::clone(&job.cancel), Arc::clone(&job.done), Arc::clone(&job.channels));
+            jobs.push((job, from, path, cancel, done, channels));
         }
-        std::thread::Builder::new()
-            .name("mpv-subtitle-scan".into())
-            .spawn(move || {
-                if let Err(err) = run_scan(library_path, media, from, max_seconds, max_bytes, path.clone(), cancel, channels) {
-                    eprintln!("[telinha] leitura adiantada do áudio: {err}");
-                }
-                done.store(true, Ordering::Relaxed);
-                // O arquivo fica até a última leitura; o próximo início ou o fim apagam.
-            })
-            .map_err(|e| format!("thread da leitura adiantada: {e}"))?;
+        let mut slot = SCAN.lock().map_err(|e| e.to_string())?;
+        cancel_scans(&mut slot);
+        for (job, from, path, cancel, done, channels) in jobs {
+            let (library_path, media) = (library_path.clone(), media.clone());
+            std::thread::Builder::new()
+                .name("mpv-subtitle-scan".into())
+                .spawn(move || {
+                    if let Err(err) = run_scan(library_path, media, from, max_seconds, max_bytes, path.clone(), Arc::clone(&cancel), channels) {
+                        eprintln!("[telinha] leitura adiantada do áudio: {err}");
+                    }
+                    // Cancelada, ninguém mais lê o arquivo; terminada, quem apaga é a última leitura.
+                    if cancel.load(Ordering::Relaxed) {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    done.store(true, Ordering::Relaxed);
+                })
+                .map_err(|e| format!("thread da leitura adiantada: {e}"))?;
+            slot.push(job);
+        }
         Ok(())
+    }
+}
+
+fn cancel_scans(jobs: &mut Vec<ScanJob>) {
+    for job in jobs.drain(..) {
+        job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Já terminada: a thread não está mais lá para apagar.
+        if job.done.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(path) = job.file.path { let _ = std::fs::remove_file(path); }
+        }
     }
 }
 
@@ -1096,18 +1137,22 @@ pub async fn native_mpv_scan_start(app: tauri::AppHandle, source: String, from: 
 pub async fn native_mpv_scan_poll() -> Result<NativeMpvScanPoll, String> {
     tauri::async_runtime::spawn_blocking(|| {
         use std::sync::atomic::Ordering;
-        let mut slot = SCAN.lock().map_err(|e| e.to_string())?;
-        let Some(job) = slot.as_mut() else { return Ok(NativeMpvScanPoll { samples: Vec::new(), done: true }) };
-        // Lido o "terminou" antes do arquivo: o que foi escrito até ali entra nesta leitura.
-        let done = job.done.load(Ordering::Relaxed);
-        let channels = job.channels.load(Ordering::Relaxed);
-        let key = level_key((channels > 0).then_some(channels));
-        let samples = read_level_tail(&mut job.file, key)?;
-        if done {
-            if let Some(path) = job.file.path.take() { let _ = std::fs::remove_file(path); }
-            *slot = None;
+        let mut jobs = SCAN.lock().map_err(|e| e.to_string())?;
+        let mut samples = Vec::new();
+        let mut open = Vec::new();
+        for mut job in jobs.drain(..) {
+            // Lido o "terminou" antes do arquivo: o que foi escrito até ali entra nesta leitura.
+            let done = job.done.load(Ordering::Relaxed);
+            let channels = job.channels.load(Ordering::Relaxed);
+            samples.extend(read_level_tail(&mut job.file, level_key((channels > 0).then_some(channels))).unwrap_or_default());
+            if !done {
+                open.push(job);
+            } else if let Some(path) = job.file.path.take() {
+                let _ = std::fs::remove_file(path);
+            }
         }
-        Ok(NativeMpvScanPoll { samples, done })
+        *jobs = open;
+        Ok(NativeMpvScanPoll { samples, done: jobs.is_empty() })
     })
     .await
     .map_err(|e| format!("leitura adiantada interrompida: {e}"))?
@@ -1116,11 +1161,7 @@ pub async fn native_mpv_scan_poll() -> Result<NativeMpvScanPoll, String> {
 /// Para a leitura adiantada.
 #[tauri::command]
 pub async fn native_mpv_scan_stop() -> Result<(), String> {
-    use std::sync::atomic::Ordering;
-    let mut slot = SCAN.lock().map_err(|e| e.to_string())?;
-    if let Some(job) = slot.take() {
-        job.cancel.store(true, Ordering::Relaxed);
-    }
+    cancel_scans(&mut *SCAN.lock().map_err(|e| e.to_string())?);
     Ok(())
 }
 
@@ -1512,6 +1553,33 @@ mod scan_real_tests {
         assert!(samples.len() > 5000);
         assert!((samples[0].t - 60.0).abs() < 2.0);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Antes do play: seis trechos do miolo do filme ao mesmo tempo, com o tempo certo em cada um.
+    #[test]
+    #[ignore]
+    fn scan_real_le_seis_trechos_juntos() {
+        let dll = PathBuf::from(std::env::var("TELINHA_LIBMPV_PATH").expect("TELINHA_LIBMPV_PATH"));
+        let media = std::env::var("TELINHA_SCAN_FILE").expect("TELINHA_SCAN_FILE");
+        let began = std::time::Instant::now();
+        let workers: Vec<_> = (0..MAX_SCAN_WINDOWS).map(|index| {
+            let (dll, media) = (dll.clone(), media.clone());
+            std::thread::spawn(move || {
+                let from = 200.0 + 150.0 * index as f64;
+                let path = std::env::temp_dir().join(format!("telinha-scan-teste-{index}.txt"));
+                let _ = std::fs::remove_file(&path);
+                let channels = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+                run_scan(dll, media, from, 90.0, 512.0 * 1024.0 * 1024.0, path.clone(), Default::default(), std::sync::Arc::clone(&channels)).unwrap();
+                let mut tap = LevelTapFile { path: Some(path.clone()), offset: 0, pending: String::new() };
+                let count = channels.load(std::sync::atomic::Ordering::Relaxed);
+                let samples = read_level_tail(&mut tap, level_key(Some(count))).unwrap();
+                let _ = std::fs::remove_file(path);
+                println!("de {:.1} a {:.1}, {} blocos, {:.1} s", samples[0].t, samples.last().unwrap().t, samples.len(), began.elapsed().as_secs_f64());
+                assert!((samples[0].t - from).abs() < 2.0);
+                assert!(samples.last().unwrap().t >= from + 85.0);
+            })
+        }).collect();
+        for worker in workers { worker.join().unwrap(); }
     }
 }
 

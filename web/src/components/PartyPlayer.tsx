@@ -95,6 +95,8 @@ export interface PartyPlayerProps {
   onControl: (playing: boolean, position: number, playbackRate?: number) => void;
   /** Avisa a sala quando este player carregou o vídeo (ou saiu do player, com null). */
   onReadyChange?: (partyId: string, ready: boolean | null) => void;
+  /** Ajuste achado para uma legenda baixada (player nativo). */
+  onSubtitleTiming?: (partyId: string, timing: { url: string; offset: number; scale: number }) => void;
   onQueueEnded: (expectedSeq: number, position: number) => void;
   onLeave: () => void;
   /** Só quem criou o evento encerra para a sala. */

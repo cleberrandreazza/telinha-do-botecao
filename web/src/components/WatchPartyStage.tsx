@@ -46,6 +46,8 @@ export interface WatchPartyActions {
   control: (playing: boolean, position: number, playbackRate?: number) => void;
   /** Estado do vídeo neste cliente: carregado, carregando ou fora do player (null). */
   reportReady: (partyId: string, ready: boolean | null) => void;
+  /** Ajuste achado para uma legenda baixada: vale para a sala. */
+  shareSubtitleTiming: (partyId: string, timing: { url: string; offset: number; scale: number }) => void;
   addQueueUrl: (url: string, position?: 'next' | 'end') => void;
   addPlaybackToQueue: (source: PluginSource, title: string, position?: 'next' | 'end', art?: PartyQueueArt) => void;
   replacePlayback: (source: PluginSource, title: string, overview?: string) => void;
@@ -597,6 +599,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 forceMuted={forceMuted}
                 onControl={actions.control}
                 onReadyChange={actions.reportReady}
+                onSubtitleTiming={actions.shareSubtitleTiming}
                 onQueueEnded={actions.queueEnded}
                 onLeave={leaveSession}
                 canEnd={canEnd(party)}

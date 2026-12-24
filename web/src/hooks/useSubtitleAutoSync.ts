@@ -64,7 +64,7 @@ const SLOW_RETRY_EVERY = 15;
 // Escuta por filme, fora do componente: trocar de legenda, desligar e religar a chave ou
 // remontar o player não joga fora o que já foi ouvido. Só o filme atual fica guardado.
 const timelines = new Map<string, SpeechTimeline>();
-function timelineFor(mediaKey: string): SpeechTimeline {
+export function timelineFor(mediaKey: string): SpeechTimeline {
   let timeline = timelines.get(mediaKey);
   if (!timeline) {
     timelines.clear();
@@ -91,6 +91,8 @@ export function useSubtitleAutoSync(options: Options) {
   const [playing, setPlaying] = useState(true);
   /** Problema da escuta (sem acesso ao áudio / áudio mudo), para a análise avisar. */
   const [audioProblem, setAudioProblem] = useState<string | null>(null);
+  /** A leitura adiantada não depende da escuta ao vivo: enquanto lê, ainda dá para travar. */
+  const [scanning, setScanning] = useState(false);
   const optionsRef = useRef(options);
   optionsRef.current = options;
   /** A análise ativa recebe cada novo trecho ouvido. */
@@ -141,13 +143,15 @@ export function useSubtitleAutoSync(options: Options) {
               if (timeline.heardSeconds() > 0) return;
               deafSince ??= Date.now();
               if (Date.now() - deafSince >= DEAF_LIMIT_MS) {
-                window.clearInterval(timer);
+                // Segue escutando: vídeo que demora a tocar ainda pode dar áudio.
+                deafSince = Number.POSITIVE_INFINITY;
                 partyLog('legenda: sincronia automática sem áudio', undefined, 'warn');
                 setAudioProblem('Não deu para ouvir o áudio deste vídeo.');
               }
               return;
             }
             deafSince = null;
+            setAudioProblem(null);
             for (const item of measured) timeline.addSample(item.time, item.db);
             const heard = timeline.heardSeconds();
             setHeardSeconds(Math.floor(heard));
@@ -170,12 +174,6 @@ export function useSubtitleAutoSync(options: Options) {
     onHeardRef.current = null;
     if (!options.enabled) {
       setState('off');
-      return;
-    }
-    if (audioProblem) {
-      // Falha não vira aviso na tela: o estado aparece no menu de legendas.
-      setState('failed');
-      partyLog('legenda: sincronia automática sem áudio', { reason: audioProblem }, 'warn');
       return;
     }
     let stopped = false;
@@ -257,6 +255,7 @@ export function useSubtitleAutoSync(options: Options) {
         return;
       }
       scanStop = scan.stop;
+      setScanning(true);
       const began = Date.now();
       while (!stopped && !tracker) {
         await new Promise((resolve) => window.setTimeout(resolve, SCAN_POLL_MS));
@@ -276,16 +275,20 @@ export function useSubtitleAutoSync(options: Options) {
           break;
         }
       }
+      if (stopped) return;
       if (tracker) scan.stop();
       scanStop = null;
+      setScanning(false);
     })();
 
     return () => {
       stopped = true;
       onHeardRef.current = null;
       scanStop?.();
+      setScanning(false);
     };
-  }, [options.enabled, options.resetKey, options.mediaKey, audioProblem]);
+  }, [options.enabled, options.resetKey, options.mediaKey]);
 
-  return { state, heardSeconds, playing };
+  // Falha não vira aviso na tela: o estado aparece no menu de legendas.
+  return { state: state === 'listening' && audioProblem && !scanning ? 'failed' as const : state, heardSeconds, playing };
 }

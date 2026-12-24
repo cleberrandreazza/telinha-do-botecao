@@ -466,6 +466,9 @@ fn info_hash(value: &str) -> Option<String> {
 fn token() -> String {
     let mut state = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1);
     state ^= std::process::id() as u128;
+    // O relógio do Windows anda de 100 em 100 ns: dois pedidos juntos sairiam iguais.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    state ^= (NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u128) << 32;
     let mut out = String::with_capacity(32);
     for index in 0..16 {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(index + 1);
@@ -570,7 +573,12 @@ fn fetch_range(url: &str, allow_local: bool, start: u64, end: u64) -> Result<(Ve
 }
 
 fn subtitle_as_vtt(body: &[u8]) -> Option<Vec<u8>> {
-    let text = String::from_utf8_lossy(body).trim_start_matches('\u{feff}').to_string();
+    let text = match std::str::from_utf8(body) {
+        // Legenda antiga em Latin-1: cada byte é um caractere. Cortada no limite não é o caso.
+        Err(error) if error.error_len().is_some() => body.iter().map(|byte| char::from(*byte)).collect(),
+        _ => String::from_utf8_lossy(body),
+    };
+    let text = text.trim_start_matches('\u{feff}').to_string();
     let trimmed = text.trim_start();
     if trimmed.starts_with("WEBVTT") {
         return Some(text.into_bytes());
@@ -599,7 +607,11 @@ fn save_subtitle(dir: &Path, token: &str, index: usize, url: &str, allow_local: 
     }
     let mut body = Vec::new();
     response.take(SUBTITLE_LIMIT as u64).read_to_end(&mut body).ok()?;
-    let body = subtitle_as_vtt(&body)?;
+    store_subtitle(dir, token, index, &body)
+}
+
+fn store_subtitle(dir: &Path, token: &str, index: usize, body: &[u8]) -> Option<PathBuf> {
+    let body = subtitle_as_vtt(body)?;
     let path = dir.join(format!("{token}-{index}.vtt"));
     fs::write(&path, &body).ok()?;
     Some(path)
@@ -1558,10 +1570,89 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
     })
 }
 
+/// Legenda do mesmo torrent: `telinha-torrent:<arquivo>` (ver `torrentSubtitles.ts`).
+const TORRENT_SUBTITLE: &str = "telinha-torrent:";
+/// Quanto esperar o pedaço da legenda chegar. Depois disso vale a do OpenSubtitles.
+const TORRENT_SUBTITLE_LIMIT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct PartyTorrentFile {
+    pub index: usize,
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyTorrentFiles {
+    pub file_idx: usize,
+    pub files: Vec<PartyTorrentFile>,
+}
+
+fn has_extension(path: &Path, accepted: &[&str]) -> bool {
+    path.extension().and_then(|value| value.to_str()).is_some_and(|value| accepted.contains(&value.to_ascii_lowercase().as_str()))
+}
+
+/// Vídeos e legendas em texto do torrent. Legenda grande demais fica de fora.
+fn torrent_files(handle: &ManagedTorrent) -> Vec<PartyTorrentFile> {
+    handle.with_metadata(|metadata| {
+        metadata.file_infos.iter().enumerate().filter(|(_, file)| {
+            let path = &file.relative_filename;
+            has_extension(path, &["mp4", "m4v", "webm", "mkv", "mov", "avi", "ogv", "ts"])
+                || (file.len <= SUBTITLE_LIMIT as u64 && has_extension(path, &["srt", "vtt"]))
+        }).map(|(index, file)| PartyTorrentFile { index, path: file.relative_filename.to_string_lossy().into_owned(), size: file.len }).collect()
+    }).unwrap_or_default()
+}
+
+/// Lê do torrent uma legenda que não está entre os arquivos escolhidos: só os pedaços dela
+/// entram na frente da fila, e o resto do torrent continua sem baixar.
+async fn read_torrent_subtitle(handle: &Arc<ManagedTorrent>, file: usize) -> Result<Vec<u8>, String> {
+    if !torrent_files(handle).iter().any(|item| item.index == file && has_extension(Path::new(&item.path), &["srt", "vtt"])) {
+        return Err("essa legenda não está no torrent".into());
+    }
+    let began = std::time::Instant::now();
+    while began.elapsed() < TORRENT_SUBTITLE_LIMIT {
+        let mut stream = handle.clone().stream(file).map_err(|e| format!("abrir a legenda do torrent: {e:#}"))?;
+        let mut body = Vec::new();
+        // Com o filme completo o motor solta os peers, e só abrir uma leitura os chama de volta:
+        // por isso reabre de tempos em tempos. O que já baixou continua no disco.
+        if let Ok(read) = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut body)).await {
+            return read.map(|_| body).map_err(|e| format!("ler a legenda do torrent: {e}"));
+        }
+    }
+    Err("a legenda do torrent demorou a chegar".into())
+}
+
+/// Torrent da sessão atual e o token dela. `None` sem sessão ou quando o vídeo é um link.
+fn current_torrent(gateway: &PartyGateway) -> Option<(String, Arc<TorrentPlayback>)> {
+    let inner = gateway.inner.lock();
+    let token = inner.token.clone()?;
+    let shared = inner.shared.clone()?;
+    let sessions = shared.sessions.lock();
+    let torrent = sessions.iter().find(|session| session.token == token)?.torrent.clone()?;
+    Some((token, torrent))
+}
+
+/// O que veio no mesmo torrent do vídeo de `token`. `None` se não é a sessão atual ou não é torrent.
+#[tauri::command]
+pub fn party_local_torrent_files(gateway: State<'_, PartyGateway>, token: String) -> Option<PartyTorrentFiles> {
+    let (_, torrent) = current_torrent(&gateway).filter(|(current, _)| *current == token)?;
+    Some(PartyTorrentFiles { file_idx: torrent.file_idx, files: torrent_files(&torrent.handle) })
+}
+
 /// Baixa uma legenda da lista quando a pessoa escolhe. Não baixa a lista inteira na abertura.
 #[tauri::command]
 pub async fn party_local_subtitle(gateway: State<'_, PartyGateway>, request: PartyLocalSubtitleIn) -> Result<PartyLocalSubtitleOut, String> {
-    let subtitle_url = http_url(&request.url).ok_or_else(|| "legenda sem URL http(s)".to_string())?;
+    // Lida antes de reservar o número: a espera pelo pedaço não recusa outra legenda pedida junto.
+    let bundled = match request.url.strip_prefix(TORRENT_SUBTITLE) {
+        Some(file) => {
+            let file = file.parse().map_err(|_| "legenda do torrent inválida".to_string())?;
+            let (token, torrent) = current_torrent(&gateway).ok_or("o vídeo atual não é um torrent")?;
+            Some((token, read_torrent_subtitle(&torrent.handle, file).await?))
+        }
+        None => None,
+    };
+    let subtitle_url = if bundled.is_some() { String::new() } else { http_url(&request.url).ok_or_else(|| "legenda sem URL http(s)".to_string())? };
     let (dir, token, allow_local, index, port) = {
         let inner = gateway.inner.lock();
         let token = inner.token.clone().ok_or_else(|| "nenhuma sessão local aberta".to_string())?;
@@ -1575,11 +1666,17 @@ pub async fn party_local_subtitle(gateway: State<'_, PartyGateway>, request: Par
         }
         (dir, token, session.allow_local, session.subtitles.len(), port)
     };
+    if bundled.as_ref().is_some_and(|(from, _)| *from != token) {
+        return Err("a sessão local foi encerrada".into());
+    }
     let saved = run_without_runtime({
         let dir = dir.clone();
         let token = token.clone();
         let subtitle_url = subtitle_url.clone();
-        move || save_subtitle(&dir, &token, index, &subtitle_url, allow_local)
+        move || match bundled {
+            Some((_, body)) => store_subtitle(&dir, &token, index, &body),
+            None => save_subtitle(&dir, &token, index, &subtitle_url, allow_local),
+        }
     }).await?;
     let Some(path) = saved else {
         return Err("não consegui baixar essa legenda".into());
@@ -1938,6 +2035,49 @@ mod kept_torrent_tests {
         remove_dir_with_retry(base);
     }
 
+    /// Só o vídeo está escolhido e ainda baixa: a legenda ao lado vem quando pedida.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn legenda_ao_lado_do_video_baixa_do_torrent() {
+        let base = std::env::temp_dir().join(format!("telinha-legenda-{}", token()));
+        let (seed, folder) = (base.join("origem"), base.join("destino"));
+        fs::create_dir_all(seed.join("Subs")).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let movie: Vec<u8> = (0..256 * 1024usize).map(|at| (at / 7 % 251) as u8).collect();
+        let subtitle = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n".repeat(900).into_bytes();
+        fs::write(seed.join("filme.mkv"), &movie).unwrap();
+        fs::write(seed.join("Subs").join("English.srt"), &subtitle).unwrap();
+        fs::write(seed.join("capa.jpg"), vec![7u8; 90_000]).unwrap();
+        // Falta o meio do filme em quem envia: ele não termina durante o teste. As pontas ficam,
+        // porque dividem pedaço com o arquivo vizinho.
+        let created = librqbit::create_torrent(&seed, librqbit::CreateTorrentOptions { name: None, piece_length: Some(16 * 1024) }).await.unwrap();
+        let bytes = created.as_bytes().unwrap();
+        let mut half = movie.clone();
+        half[64 * 1024..192 * 1024].fill(255);
+        fs::write(seed.join("filme.mkv"), &half).unwrap();
+        let quiet = || SessionOptions { disable_dht: true, disable_dht_persistence: true, ..Default::default() };
+        let options = |video: usize, folder: &Path| AddTorrentOptions { trackers: None, ..torrent_options(video, Some(folder.to_string_lossy().into_owned())) };
+
+        let seeder = TorrentSession::new_with_opts(seed.clone(), SessionOptions { listen_port_range: Some(42_331..42_350), ..quiet() }).await.unwrap();
+        let seeding = seeder.add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(AddTorrentOptions { paused: false, only_files: None, ..options(0, &seed) })).await.unwrap().into_handle().unwrap();
+        seeding.wait_until_initialized().await.unwrap();
+        let files = torrent_files(&seeding);
+        assert_eq!(files.len(), 2, "{files:?}");
+        let index = |end: &str| files.iter().find(|file| file.path.ends_with(end)).unwrap().index;
+
+        let session = TorrentSession::new_with_opts(base.clone(), quiet()).await.unwrap();
+        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], seeder.tcp_listen_port().unwrap()));
+        let handle = session.add_torrent(AddTorrent::from_bytes(bytes), Some(AddTorrentOptions { initial_peers: Some(vec![peer]), ..options(index("filme.mkv"), &folder) })).await.unwrap().into_handle().unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        session.unpause(&handle).await.unwrap();
+        assert_eq!(read_torrent_subtitle(&handle, index("English.srt")).await.unwrap(), subtitle);
+        assert!(read_torrent_subtitle(&handle, index("filme.mkv")).await.is_err());
+        assert!(!handle.stats().finished);
+        session.stop().await;
+        seeder.stop().await;
+        drop((handle, seeding));
+        remove_dir_with_retry(base);
+    }
+
     #[test]
     fn filme_grande_tem_mais_tempo_para_conferir() {
         assert_eq!(prepare_limit(0).as_secs(), 90);
@@ -1964,6 +2104,12 @@ mod subtitle_format_tests {
         assert!(converted.starts_with("WEBVTT\n\n"));
         assert!(converted.contains("00:00:01.200 --> 00:00:03.400"));
         assert!(converted.contains("Hello"));
+    }
+
+    #[test]
+    fn legenda_em_latin1_mantem_os_acentos() {
+        let converted = subtitle_as_vtt(b"1\n00:00:01,000 --> 00:00:02,000\nN\xe3o, voc\xea\n").unwrap();
+        assert!(String::from_utf8(converted).unwrap().contains("Não, você"));
     }
 
     #[test]
@@ -2121,6 +2267,12 @@ mod tests {
 #[cfg(test)]
 mod sparse_tests {
     use super::*;
+
+    #[test]
+    fn token_nao_se_repete_nem_no_mesmo_instante() {
+        let all: std::collections::HashSet<_> = (0..20_000).map(|_| token()).collect();
+        assert_eq!(all.len(), 20_000);
+    }
 
     #[test]
     fn arquivo_do_torrent_fica_esparso_com_o_tamanho_todo_sem_ocupar_disco() {

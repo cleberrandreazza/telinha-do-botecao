@@ -3,6 +3,7 @@ import { CONTINUE_WATCHING_EVENT, loadContinueWatching, type ContinueWatchingEnt
 import { isPlayablePartyLink, PLAYABLE_LINK_ERROR } from '../lib/party/playableLink';
 import type { PartyStartOptions } from '../lib/party/partyTypes';
 import { loadInstalledPlugins, PARTY_PLUGINS_CHANGED_EVENT, pluginKey, toPlugin, type PartyCatalogQuery, type PartyPlugin, type PluginItem } from '../lib/party/plugins';
+import { animeLoader, isAnimation, isAnimeCatalog, japaneseOption } from '../lib/party/animeCatalog';
 import { isSeriesType } from '../lib/party/titleShape';
 import { posterThumb } from '../lib/party/posterThumb';
 import { isTrendingMoviesName, isTrendingSeriesName, trendingHero, withoutHeroItems } from '../lib/party/trendingHero';
@@ -69,7 +70,7 @@ export function Poster({ item, className = '' }: { item: PluginItem; className?:
   );
 }
 
-type BrowseKind = 'all' | 'movie' | 'series';
+type BrowseKind = 'all' | 'movie' | 'series' | 'anime';
 
 interface CatalogRow {
   key: string;
@@ -99,7 +100,7 @@ export default function PartyNewSession({ embeddedInRoom = false, onBack, onClos
   const [query, setQuery] = useState('');
   // Busca escondida atrás da lupa: o campo só aparece quando a pessoa pede.
   const [searchOpen, setSearchOpen] = useState(false);
-  // Abas da home, como nos streamings: tudo, só filmes ou só séries. As categorias seguem a aba.
+  // Abas da home, como nos streamings: tudo, só filmes, só séries ou só animes. As categorias seguem a aba.
   const [browse, setBrowse] = useState<BrowseKind>('all');
   const [rows, setRows] = useState<Record<string, { items: PluginItem[]; loading: boolean; error: string | null; exhausted: boolean }>>({});
   const rowsRef = useRef(rows);
@@ -118,17 +119,18 @@ export default function PartyNewSession({ embeddedInRoom = false, onBack, onClos
   const seriesCatalogs = catalogs.filter((catalog) => catalog.kind === 'series');
   const otherCatalogs = catalogs.filter((catalog) => catalog.kind === 'other');
   const bothKinds = movieCatalogs.length > 0 && seriesCatalogs.length > 0;
-  const browseCatalogs = browse === 'movie' ? movieCatalogs : browse === 'series' ? seriesCatalogs : catalogs;
+  const animeCatalogs = useMemo(() => animeRows(catalogs), [catalogs]);
+  const browseCatalogs = browse === 'movie' ? movieCatalogs : browse === 'series' ? seriesCatalogs : browse === 'anime' ? animeCatalogs : catalogs;
   const term = query.trim();
   const searching = screen === 'catalog' && term.length > 0;
   // Resultados da busca: o primeiro catálogo de cada tipo que aceita busca, na aba atual.
   // A chave leva o termo, para cada busca ter a própria linha e as fileiras da home ficarem intactas.
   const searchTargets = useMemo<CatalogRow[]>(() => {
     if (!term) return [];
-    const kinds: Array<'movie' | 'series'> = browse === 'all' ? ['movie', 'series'] : [browse];
+    const kinds: Array<'movie' | 'series'> = browse === 'all' || browse === 'anime' ? ['movie', 'series'] : [browse];
     const targets = kinds.flatMap((kind) => {
       const catalog = catalogs.find((candidate) => candidate.kind === kind && candidate.supportsSearch);
-      return catalog ? [{ catalog, label: kind === 'series' ? 'Séries' : 'Filmes' }] : [];
+      return catalog ? [{ catalog, label: `${kind === 'series' ? 'Séries' : 'Filmes'}${browse === 'anime' ? ' de anime' : ''}` }] : [];
     });
     if (targets.length === 0 && browse === 'all') {
       const other = catalogs.find((candidate) => candidate.supportsSearch);
@@ -136,12 +138,15 @@ export default function PartyNewSession({ embeddedInRoom = false, onBack, onClos
     }
     return targets.map(({ catalog, label }) => ({
       ...catalog,
-      key: `busca:${term}:${catalog.key}`,
+      key: `busca:${browse === 'anime' ? 'anime:' : ''}${term}:${catalog.key}`,
       title: `${label} para “${term}”`,
-      load: (input?: PartyCatalogQuery) => catalog.load({ ...input, query: term }),
+      load: async (input?: PartyCatalogQuery) => {
+        const items = await catalog.load({ ...input, query: term });
+        return browse === 'anime' ? items.filter(isAnimation) : items;
+      },
     }));
   }, [catalogs, browse, term]);
-  const category = catalogs.find((catalog) => catalog.key === categoryKey) ?? null;
+  const category = [...catalogs, ...animeCatalogs].find((catalog) => catalog.key === categoryKey) ?? null;
   const visible = browseCatalogs;
   const shown = screen === 'home'
     ? []
@@ -290,20 +295,21 @@ export default function PartyNewSession({ embeddedInRoom = false, onBack, onClos
     return () => cancelAnimationFrame(frame);
   }, [suspended, screen]);
 
-  const trendingMovies = catalogs.find((catalog) => catalog.kind === 'movie' && isTrendingMoviesName(catalog.name)) ?? null;
-  const trendingSeries = catalogs.find((catalog) => catalog.kind === 'series' && isTrendingSeriesName(catalog.name)) ?? null;
+  // Nos animes o destaque sai das próprias fileiras: não há um "em alta" só deles.
+  const trendingMovies = browseCatalogs.find((catalog) => catalog.kind === 'movie' && (browse === 'anime' || isTrendingMoviesName(catalog.name))) ?? null;
+  const trendingSeries = browseCatalogs.find((catalog) => catalog.kind === 'series' && (browse === 'anime' || isTrendingSeriesName(catalog.name))) ?? null;
   const featuredPicks = useMemo(() => {
-    const movies = trendingMovies && browse !== 'series' ? rows[trendingMovies.key]?.items ?? [] : [];
-    const series = trendingSeries && browse !== 'movie' ? rows[trendingSeries.key]?.items ?? [] : [];
+    const movies = trendingMovies ? rows[trendingMovies.key]?.items ?? [] : [];
+    const series = trendingSeries ? rows[trendingSeries.key]?.items ?? [] : [];
     return trendingHero(movies, series).flatMap((entry) => {
       const catalog = entry.lane === 'movie' ? trendingMovies : trendingSeries;
       return catalog ? [{ catalog, item: entry.item }] : [];
     });
-  }, [rows, trendingMovies, trendingSeries, browse]);
+  }, [rows, trendingMovies, trendingSeries]);
   const featured = featuredPicks[Math.min(featuredIndex, Math.max(featuredPicks.length - 1, 0))];
   const catalogNavigation = (
     <>
-      {bothKinds && ([['all', 'Início'], ['movie', 'Filmes'], ['series', 'Séries']] as const).map(([kind, label]) => (
+      {bothKinds && ([['all', 'Início'], ['movie', 'Filmes'], ['series', 'Séries'], ...(animeCatalogs.length > 0 ? [['anime', 'Animes'] as const] : [])] as const).map(([kind, label]) => (
         <button
           key={kind}
           type="button"
@@ -321,7 +327,7 @@ export default function PartyNewSession({ embeddedInRoom = false, onBack, onClos
       <CategoryMenu
         groups={browse === 'all'
           ? [{ label: 'Filmes', items: movieCatalogs }, { label: 'Séries', items: seriesCatalogs }, { label: 'Outros', items: otherCatalogs }]
-          : [{ label: browse === 'series' ? 'Séries' : 'Filmes', items: browseCatalogs }]}
+          : [{ label: browse === 'anime' ? 'Animes' : browse === 'series' ? 'Séries' : 'Filmes', items: browseCatalogs }]}
         onPick={(catalog) => {
           savedScroll.current = catalogScroll.current?.scrollTop ?? 0;
           setCategoryKey(catalog.key);
@@ -335,7 +341,7 @@ export default function PartyNewSession({ embeddedInRoom = false, onBack, onClos
       compact={compact}
       open={searchOpen}
       value={query}
-      placeholder={browse === 'series' ? 'Buscar séries' : browse === 'movie' ? 'Buscar filmes' : 'Buscar filmes e séries'}
+      placeholder={browse === 'anime' ? 'Buscar animes' : browse === 'series' ? 'Buscar séries' : browse === 'movie' ? 'Buscar filmes' : 'Buscar filmes e séries'}
       onOpen={() => setSearchOpen(true)}
       onChange={(value) => {
         setQuery(value);
@@ -951,6 +957,19 @@ function catalogRows(key: string, plugin: PartyPlugin): CatalogRow[] {
     genres: [],
     load: (input) => plugin.search(input?.query ?? ''),
   }];
+}
+
+/** Fileiras da aba Animes: séries, filmes e os catálogos de addons que já são só de anime. */
+function animeRows(catalogs: CatalogRow[]): CatalogRow[] {
+  const ready = catalogs.filter(isAnimeCatalog);
+  const derived = (['series', 'movie'] as const).flatMap((kind) => {
+    const catalog = catalogs.find((item) => item.kind === kind && !isAnimeCatalog(item) && japaneseOption(item.genres));
+    const genre = catalog && japaneseOption(catalog.genres);
+    if (!catalog || !genre) return [];
+    const name = kind === 'series' ? 'Séries de anime' : 'Filmes de anime';
+    return [{ ...catalog, key: `anime:${catalog.key}`, name, title: name, supportsSearch: false, load: animeLoader(catalog.load, genre) }];
+  });
+  return [...derived, ...ready];
 }
 
 /**

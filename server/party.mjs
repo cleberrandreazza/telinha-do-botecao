@@ -639,7 +639,8 @@ export function publicParties(parties, livePeerIds) {
   if (!parties) return [];
   const now = Date.now();
   return [...parties.values()].map((party) => {
-    const { createdByClientId, kicks, admins, ...rest } = party;
+    const { createdByClientId, kicks, admins, subtitleTiming: _subtitleTiming, ...rest } = party;
+    const subtitleTiming = currentSubtitleTiming(party);
     const visible = visibleKicks(kicks, now);
     const publicAdmins = Array.isArray(admins)
       ? admins.filter((admin) => admin?.peerId).map((admin) => ({ peerId: admin.peerId }))
@@ -651,6 +652,7 @@ export function publicParties(parties, livePeerIds) {
       ...rest,
       ...(publicAdmins.length ? { admins: publicAdmins } : {}),
       ...(visible ? { kicks: visible } : {}),
+      ...(subtitleTiming ? { subtitleTiming } : {}),
       participants,
       // Live do YouTube não espera: todos aparecem prontos.
       readyPeerIds: waits && Array.isArray(party.readyPeerIds)
@@ -714,6 +716,31 @@ export function addPartySourceSubtitles(party, msg, peerId) {
   }
   if (!changed) return null;
   return { ...party, source: { ...party.source, subtitles: merged } };
+}
+
+/**
+ * Atraso e velocidade que alguém já acertou para uma legenda baixada. Vale para quem está na
+ * sessão, não só para quem conduz: é medida, não escolha. O primeiro fica, para a sala inteira
+ * ver a mesma fala. Fica fora de `source` (app antigo reabriria o vídeo) e guarda de que vídeo é:
+ * trocou, deixa de valer. Não muda o seq. `null` quando nada muda.
+ */
+export function setPartySubtitleTiming(party, msg, peerId) {
+  if (!party || !party.participants?.includes(peerId) || !sameStreamSource(party.source, msg)) return null;
+  if (currentSubtitleTiming(party)) return null;
+  const url = httpUrl(msg.subtitleUrl);
+  if (!url || !party.source.subtitles?.some((item) => item.url === url)) return null;
+  const { offset, scale } = msg;
+  if (typeof offset !== 'number' || !Number.isFinite(offset) || Math.abs(offset) > 180) return null;
+  if (typeof scale !== 'number' || !(scale >= 0.9 && scale <= 1.1)) return null;
+  return { ...party, subtitleTiming: { url, offset, scale, media: streamMedia(party.source) } };
+}
+
+const streamMedia = (source) => (source?.kind === 'stream' ? `${source.infoHash || source.url}#${source.fileIdx}` : '');
+
+/** O ajuste guardado, se ainda for do vídeo atual. */
+function currentSubtitleTiming(party) {
+  const { media, ...timing } = party.subtitleTiming ?? {};
+  return media && media === streamMedia(party.source) ? timing : null;
 }
 
 export const PARTY_QUEUE_LIMIT = 50;

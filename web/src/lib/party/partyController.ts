@@ -681,6 +681,14 @@ export class PartyController {
     this.signal.send({ type: 'party-ready', partyId, ready });
   }
 
+  /** Achei o ajuste de uma legenda da fonte atual: a sala inteira passa a usar o mesmo. */
+  shareSubtitleTiming(partyId: string, timing: { url: string; offset: number; scale: number }): void {
+    const { party } = this.snapshot;
+    if (!this.snapshot.joined || party?.partyId !== partyId || party.source.kind !== 'stream' || party.subtitleTiming) return;
+    const { infoHash, fileIdx, url } = party.source;
+    this.signal.send({ type: 'party-subtitle-timing', partyId, infoHash, fileIdx, url, subtitleUrl: timing.url, offset: timing.offset, scale: timing.scale });
+  }
+
   /** Reabre a fonte da sessão em que estou (depois de um erro ao abrir). */
   retryMedia(): void {
     const party = this.snapshot.party;

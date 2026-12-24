@@ -12,6 +12,7 @@ import {
   canSteerParty,
   canStartPartyPlayback,
   partyEveryoneReady,
+  setPartySubtitleTiming,
   partyKickWaitMs,
   prunePartyKicks,
   publicParties,
@@ -912,6 +913,29 @@ test('legendas achadas pelo hash entram na fonte atual sem mexer no seq', () => 
   // A fonte já mudou (outro arquivo do torrent): a lista antiga não entra.
   assert.equal(addPartySourceSubtitles(party, { ...msg, fileIdx: 1 }, 'p1'), null);
   assert.equal(addPartySourceSubtitles(party, { ...msg, infoHash: 'e'.repeat(40) }, 'p1'), null);
+});
+
+test('ajuste da legenda vale para a sala: o primeiro fica e some com a troca de vídeo', () => {
+  const infoHash = 'd'.repeat(40);
+  const source = { kind: 'stream', title: 'Filme', infoHash, fileIdx: 0, url: '', subtitles: [{ lang: 'en', label: 'en', url: 'https://subs.test/en' }] };
+  let party = createParty({ partyId: 'pt1', source, byId: 'p1', byName: 'Ana', now: 10 });
+  party = withParticipant(party, 'p2', true);
+  const msg = { infoHash, fileIdx: 0, url: '', subtitleUrl: 'https://subs.test/en', offset: 16.2, scale: 1 };
+  // Quem só assiste também mede.
+  const next = setPartySubtitleTiming(party, msg, 'p2');
+  assert.equal(next.seq, party.seq);
+  const seen = (value) => publicParties(new Map([['pt1', value]]), new Set(['p1', 'p2']))[0].subtitleTiming;
+  assert.deepEqual(seen(next), { url: 'https://subs.test/en', offset: 16.2, scale: 1 });
+  // App antigo compara a fonte inteira: ela não pode mudar.
+  assert.deepEqual(next.source, party.source);
+  assert.equal(setPartySubtitleTiming(next, { ...msg, offset: 3 }, 'p1'), null);
+  for (const bad of [{ offset: 181 }, { offset: '16' }, { offset: null }, { scale: 2 }, { scale: undefined }, { subtitleUrl: 'https://subs.test/outra' }, { subtitleUrl: null }, { fileIdx: 1 }]) {
+    assert.equal(setPartySubtitleTiming(party, { ...msg, ...bad }, 'p1'), null, JSON.stringify(bad));
+  }
+  assert.equal(setPartySubtitleTiming(party, msg, 'p9'), null);
+  const other = replacePartySource(next, { ...source, infoHash: 'e'.repeat(40) }, { byId: 'p1', byName: 'Ana', now: 20 });
+  assert.equal(seen(other), undefined);
+  assert.equal(setPartySubtitleTiming(other, { ...msg, infoHash: 'e'.repeat(40), offset: 2 }, 'p2').subtitleTiming.offset, 2);
 });
 
 test('legenda guarda o addon e sobe para "combina com o arquivo" pelo hash', () => {
