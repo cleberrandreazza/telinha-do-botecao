@@ -1,6 +1,6 @@
 {
   "name": "telinha-server",
-  "version": "0.1.7",
+  "version": "0.1.39",
   "type": "module",
   "description": "Servidor de sinalizacao WebSocket para telinha-do-botecao",
   "main": "index.mjs",
