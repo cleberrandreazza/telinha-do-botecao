@@ -97,7 +97,32 @@ fn list_window_sources(own_pid: u32, show_all: bool) -> Result<Vec<CaptureSource
     Ok(sources)
 }
 
-fn enum_hwnds() -> Result<Vec<HWND>, String> {
+/// Executáveis com janela aberta, sem repetir. Não tira miniaturas, então responde na hora.
+#[tauri::command]
+pub async fn list_open_apps() -> Result<Vec<String>, String> {
+    let own_pid = std::process::id();
+    let mut apps: Vec<String> = Vec::new();
+    for hwnd in enum_hwnds()? {
+        if unsafe { !IsWindowVisible(hwnd).as_bool() } || is_cloaked(hwnd) || is_tool_window(hwnd) {
+            continue;
+        }
+        let class = window_class(hwnd);
+        let pid = window_pid(hwnd);
+        if pid == own_pid || is_shell_class(&class) {
+            continue;
+        }
+        let app = executable_name(pid);
+        if app.is_empty() || always_hidden(&class, &app) || skip_window(&window_title(hwnd), &app) {
+            continue;
+        }
+        if !apps.contains(&app) {
+            apps.push(app);
+        }
+    }
+    Ok(apps)
+}
+
+pub(crate) fn enum_hwnds() -> Result<Vec<HWND>, String> {
     let mut hwnds = Vec::new();
     unsafe {
         EnumWindows(Some(push_hwnd), LPARAM(&mut hwnds as *mut Vec<HWND> as isize))
@@ -169,7 +194,7 @@ fn window_source(
 
 /// Barras flutuantes e overlays (NVIDIA, Steam, Discord) usam WS_EX_TOOLWINDOW.
 /// É a mesma regra do Alt+Tab: janela de ferramenta só entra se também for APPWINDOW.
-fn is_tool_window(hwnd: HWND) -> bool {
+pub(crate) fn is_tool_window(hwnd: HWND) -> bool {
     let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
     tool_window_style(ex)
 }
@@ -199,7 +224,7 @@ fn is_own_app(app_name: &str) -> bool {
     app_l.contains("telinha-do-botecao") || app_l.contains("telinha do botecao")
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     let read = unsafe {
         DwmGetWindowAttribute(
@@ -249,7 +274,7 @@ fn is_shell_class(class_name: &str) -> bool {
     )
 }
 
-fn window_pid(hwnd: HWND) -> u32 {
+pub(crate) fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0u32;
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -257,7 +282,7 @@ fn window_pid(hwnd: HWND) -> u32 {
     pid
 }
 
-fn window_title(hwnd: HWND) -> String {
+pub(crate) fn window_title(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
     if n <= 0 {
@@ -267,7 +292,7 @@ fn window_title(hwnd: HWND) -> String {
 }
 
 /// Caminho do executável. `ACCESS_DENIED` devolve vazio e a janela continua.
-fn executable_name(pid: u32) -> String {
+pub(crate) fn executable_name(pid: u32) -> String {
     if pid == 0 {
         return String::new();
     }

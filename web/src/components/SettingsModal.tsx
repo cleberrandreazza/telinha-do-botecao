@@ -32,8 +32,8 @@ import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 import { emitTo } from '@tauri-apps/api/event';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { loadPetSettings, savePetSettings, type PetMood, type PetSettings } from '../lib/petSettings';
-import { DISCORD_ACCOUNT_EVENT, peekDiscordProfile, readDiscordSessionToken } from '../lib/discordAccount';
-import { listCaptureSources, type CaptureSource } from '../lib/nativeCapture';
+import { peekDiscordProfile, readDiscordSessionToken } from '../lib/discordAccount';
+import { DEFAULT_PET_APP, petAppOptions } from '../lib/petApps';
 import retroPetPreview from '../assets/pet/idle.png';
 const STORAGE_KEY = 'botecao-settings';
 const slotPetSprites = import.meta.glob('../assets/pet/{slot2,slot3,slot4}/*.png', { eager: true, import: 'default' }) as Record<string, string>;
@@ -293,39 +293,22 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const petFileRef = useRef<HTMLInputElement>(null);
   const petUploadMoodRef = useRef<PetMood>('idle');
   const [petSpriteError, setPetSpriteError] = useState('');
-  const [discordLoggedIn, setDiscordLoggedIn] = useState(() => Boolean(readDiscordSessionToken()));
-  const [choosePetWindow, setChoosePetWindow] = useState(() => petSettings.behavior === 'discord' && !Boolean(readDiscordSessionToken()));
-  const [petWindows, setPetWindows] = useState<CaptureSource[]>([]);
-  const [petWindowsLoading, setPetWindowsLoading] = useState(false);
-  const [petWindowsError, setPetWindowsError] = useState(false);
+  const [openApps, setOpenApps] = useState<string[]>([]);
+  const [openAppsError, setOpenAppsError] = useState(false);
+  const [showAllPetApps, setShowAllPetApps] = useState(false);
+  const petApp = petSettings.targetApp ?? DEFAULT_PET_APP;
 
   useEffect(() => {
-    const onDiscordAccountChange = () => {
-      const loggedIn = Boolean(readDiscordSessionToken());
-      setDiscordLoggedIn(loggedIn);
-      if (petSettings.behavior === 'discord') {
-        if (!loggedIn) setChoosePetWindow(true);
-        else if (!petSettings.targetWindowTitle) setChoosePetWindow(false);
-      }
-    };
-    window.addEventListener(DISCORD_ACCOUNT_EVENT, onDiscordAccountChange);
-    return () => window.removeEventListener(DISCORD_ACCOUNT_EVENT, onDiscordAccountChange);
-  }, [petSettings.behavior, petSettings.targetWindowTitle]);
-
-  useEffect(() => {
-    if (section !== 'pet' || petSettings.behavior !== 'discord' || (discordLoggedIn && !choosePetWindow)) return;
+    if (section !== 'pet' || petSettings.behavior !== 'discord') return;
     let active = true;
-    setPetWindowsLoading(true);
-    setPetWindowsError(false);
-    void listCaptureSources(false).then((sources) => {
-      if (active) setPetWindows(sources.filter((source) => source.kind === 'window'));
+    setOpenAppsError(false);
+    void invoke<string[]>('list_open_apps').then((apps) => {
+      if (active) setOpenApps(apps);
     }).catch(() => {
-      if (active) setPetWindowsError(true);
-    }).finally(() => {
-      if (active) setPetWindowsLoading(false);
+      if (active) setOpenAppsError(true);
     });
     return () => { active = false; };
-  }, [section, petSettings.behavior, discordLoggedIn, choosePetWindow]);
+  }, [section, petSettings.behavior]);
 
   const nativeOn = desktop && settings.nativeStream;
 
@@ -826,10 +809,18 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                     <p className="mb-2 mt-4 text-caption font-medium text-on-surface-variant">Posição rápida na tela</p>
                     <div className="grid grid-cols-2 gap-2">{([{id:'top-left',label:'Superior esquerdo'},{id:'top-right',label:'Superior direito'},{id:'bottom-left',label:'Inferior esquerdo'},{id:'bottom-right',label:'Inferior direito'}] as const).map((corner) => <button key={corner.id} type="button" aria-pressed={petSettings.position === corner.id} onClick={() => { const next = { ...petSettings, position: corner.id }; setPetSettings(next); savePetSettings(next); void invoke('move_pet_to_corner', { corner: corner.id }).catch(() => {}); void invoke('apply_pet_settings', { settings: next }).catch(() => {}); void emitTo('pet', 'telinha-pet-settings', next).catch(() => {}); }} className={`rounded-lg border px-3 py-2 text-left text-caption ${petSettings.position === corner.id ? 'border-primary bg-primary/10 text-primary' : 'border-outline-variant/40 bg-surface-container/60'}`}>{corner.label}</button>)}</div>
                   </section>
-                  <div data-setting="pet-behavior"><p className="mb-2 font-body-md font-medium">Comportamento e posição</p><div className="grid gap-2">{([{id:'free',title:'Sempre no topo · livre na tela'},{id:'discord',title:'Acompanhar janela'},{id:'desktop',title:'Apenas na área de trabalho'}] as const).map((mode) => <button key={mode.id} type="button" onClick={() => { setPetSettings((p) => ({ ...p, behavior: mode.id })); if (mode.id === 'discord') setChoosePetWindow(!discordLoggedIn || Boolean(petSettings.targetWindowTitle)); }} className={`rounded-xl border p-3 text-left ${petSettings.behavior === mode.id ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>{mode.title}</button>)}</div>
+                  <div data-setting="pet-behavior"><p className="mb-2 font-body-md font-medium">Comportamento e posição</p><div className="grid gap-2">{([{id:'free',title:'Sempre no topo · livre na tela'},{id:'discord',title:'Acompanhar um app'},{id:'desktop',title:'Apenas na área de trabalho'}] as const).map((mode) => <button key={mode.id} type="button" onClick={() => setPetSettings((p) => ({ ...p, behavior: mode.id }))} className={`rounded-xl border p-3 text-left ${petSettings.behavior === mode.id ? 'border-primary bg-primary/10' : 'border-outline-variant/40 bg-surface-container/60'}`}>{mode.title}</button>)}</div>
                     {petSettings.behavior === 'discord' && <div className="mt-3 rounded-xl border border-outline-variant/30 bg-surface-container/50 p-3">
-                      {discordLoggedIn && !choosePetWindow ? <div className="flex items-center justify-between gap-3"><p className="text-caption text-on-surface-variant">{petSettings.targetWindowTitle ? `Acompanhando: ${petSettings.targetWindowTitle}` : 'Acompanhando a janela do Discord.'}</p><button type="button" onClick={() => setChoosePetWindow(true)} className="shrink-0 text-caption font-medium text-primary">Escolher outra janela</button></div>
-                        : <div className="flex flex-col gap-2"><label htmlFor="pet-target-window" className="text-caption font-medium">Escolha a janela para acompanhar</label><select id="pet-target-window" value={petSettings.targetWindowTitle ?? ''} onChange={(event) => setPetSettings((p) => ({ ...p, targetWindowTitle: event.target.value || null }))} disabled={petWindowsLoading || petWindows.length === 0} className="w-full rounded-lg border border-outline-variant/40 bg-surface-container-high px-3 py-2 text-sm text-on-surface"><option value="">{petWindowsLoading ? 'Carregando janelas…' : 'Selecione uma janela'}</option>{petWindows.map((source) => <option key={source.id} value={source.title}>{source.appName ? `${source.title} — ${source.appName}` : source.title}</option>)}</select>{petWindowsError && <p className="text-caption text-error">Não foi possível listar as janelas abertas.</p>}{!petWindowsLoading && !petWindowsError && petWindows.length === 0 && <p className="text-caption text-on-surface-variant">Nenhuma janela disponível.</p>}{discordLoggedIn && <button type="button" onClick={() => { setPetSettings((p) => ({ ...p, targetWindowTitle: null })); setChoosePetWindow(false); }} className="self-start text-caption text-primary">Usar Discord</button>}</div>}
+                      <div className="flex flex-col gap-2">
+                        <label htmlFor="pet-target-app" className="text-caption font-medium">App para acompanhar</label>
+                        <select id="pet-target-app" value={petApp} onChange={(event) => setPetSettings((p) => ({ ...p, targetApp: event.target.value }))} className="w-full rounded-lg border border-outline-variant/40 bg-surface-container-high px-3 py-2 text-sm text-on-surface">
+                          {petAppOptions(openApps, petApp, showAllPetApps).map((app) => <option key={app.id} value={app.id}>{app.label}</option>)}
+                        </select>
+                        <div className="flex items-center justify-between gap-3">
+                          <p className={`text-caption ${openAppsError ? 'text-error' : 'text-on-surface-variant'}`}>{openAppsError ? 'Não foi possível listar os apps abertos.' : 'O Pet aparece quando o app está aberto na tela.'}</p>
+                          <button type="button" aria-pressed={showAllPetApps} onClick={() => setShowAllPetApps((all) => !all)} className="shrink-0 text-caption font-medium text-primary">{showAllPetApps ? 'Só apps comuns' : 'Mostrar todos'}</button>
+                        </div>
+                      </div>
                     </div>}
                   </div>
                 </div>}

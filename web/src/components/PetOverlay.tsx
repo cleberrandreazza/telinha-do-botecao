@@ -110,7 +110,7 @@ type PopoverPanelContext = { isOpening: () => boolean; reportHeight: (height: nu
 const PopoverPanelContext = createContext<PopoverPanelContext>({ isOpening: () => true, reportHeight: () => {} });
 
 // Painel único: abre já acima da dock e, ao trocar de menu, só ajusta a altura.
-function DockPopoverPanel({ originX, below, children }: { originX: number; below: boolean; children: ReactNode }) {
+function DockPopoverPanel({ originX, below, onHeight, children }: { originX: number; below: boolean; onHeight: (height: number) => void; children: ReactNode }) {
   const height = useMotionValue(0);
   const targetHeight = useRef<number | null>(null);
   const [panel] = useState<PopoverPanelContext>(() => ({
@@ -120,6 +120,7 @@ function DockPopoverPanel({ originX, below, children }: { originX: number; below
       if (targetHeight.current === null) height.set(next);
       else animate(height, next, { type: 'spring', stiffness: 480, damping: 42 });
       targetHeight.current = next;
+      onHeight(next);
     },
   }));
   return (
@@ -345,6 +346,7 @@ export default function PetOverlay() {
   const [petSettings, setPetSettings] = useState<PetSettings>(() => loadPetSettings());
   // Perto do topo da tela os menus abrem para baixo da dock (quem mede é o app).
   const [popoverBelow, setPopoverBelow] = useState(false);
+  const [popoverHeight, setPopoverHeight] = useState(0);
   const justDragged = useRef(false);
   const spriteSize = Math.round(72 * Math.min(1.5, Math.max(0.7, petSettings.scale ?? 1)));
   const petVisibleRef = useRef(petSettings.visible);
@@ -688,6 +690,19 @@ export default function PetOverlay() {
     }, DOCK_CLOSE_DELAY);
   };
   useEffect(() => cancelDockClose, []);
+  // O app só deixa clicar no bicho e no que estiver aberto; o resto da janela passa o clique adiante.
+  const openPopoverHeight = openPopover ? popoverHeight : 0;
+  useEffect(() => {
+    void invoke('set_pet_panel', { dockOpen: isDockVisible, popoverHeight: openPopoverHeight }).catch(() => {});
+  }, [isDockVisible, openPopoverHeight]);
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen('telinha-pet-pointer-left', () => scheduleDockClose())
+      .then((stop) => { if (cancelled) stop(); else unlisten = stop; })
+      .catch(() => {});
+    return () => { cancelled = true; unlisten?.(); };
+  }, []);
   const handleEnter = () => {
     cancelDockClose();
     setHovered(true);
@@ -770,15 +785,15 @@ export default function PetOverlay() {
           onPointerMove={noPet ? (event) => void movePet(event) : undefined}
           onPointerUp={noPet ? finishDrag : undefined}
           onPointerCancel={noPet ? () => { pointer.current = null; } : undefined}
-          className={`pointer-events-auto absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5 px-3 ${isDockVisible ? 'bg-black/[0.01]' : ''}`}
+          className="pointer-events-none absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5"
         >
           {/* Popover lives inside the hover container so moving the cursor to it never closes it. */}
           <div
-            className={`${activePopover !== null ? 'pointer-events-auto bg-black/[0.01]' : 'pointer-events-none'} absolute left-1/2 z-10 grid -translate-x-1/2 px-3 ${popoverBelow ? 'top-full pt-2' : 'bottom-10 pb-2'}`}
+            className={`${activePopover !== null ? 'pointer-events-auto bg-black/[0.01]' : 'pointer-events-none'} absolute left-1/2 z-10 grid -translate-x-1/2 ${popoverBelow ? 'top-full pt-2' : 'bottom-10 pb-2'}`}
           >
             <AnimatePresence initial={false}>
               {openPopover && (
-              <DockPopoverPanel key="pet-popover" below={popoverBelow} originX={POPOVER_ORIGIN_X[openPopover]}>
+              <DockPopoverPanel key="pet-popover" onHeight={setPopoverHeight} below={popoverBelow} originX={POPOVER_ORIGIN_X[openPopover]}>
               {openPopover === 'live' && (
                 <DockPopover
                   key="live-options-popover"
@@ -968,7 +983,7 @@ export default function PetOverlay() {
               pointer.current = null;
             }}
             style={{ width: spriteSize + 12, height: spriteSize + 12 }}
-            className="relative z-0 flex shrink-0 cursor-grab items-center justify-center touch-none rounded-full bg-transparent active:cursor-grabbing"
+            className={`pointer-events-auto relative z-0 flex shrink-0 cursor-grab items-center justify-center touch-none rounded-2xl bg-transparent active:cursor-grabbing ${isDockVisible ? "after:absolute after:inset-x-0 after:top-full after:h-1.5 after:content-['']" : ''}`}
           >
   
             <PetSprite
@@ -990,7 +1005,7 @@ export default function PetOverlay() {
             animate={isDockVisible ? 'expanded' : 'collapsed'}
             variants={dockVariants}
             style={{ transformOrigin: 'center' }}
-            className={`relative z-20 h-10 w-[252px] rounded-full border border-line bg-surface-container text-on-surface shadow-[0_2px_10px_rgba(0,0,0,.4)] ${!isDockVisible ? 'pointer-events-none' : ''}`}
+            className={`relative z-20 h-10 w-[252px] rounded-full border border-line bg-surface-container text-on-surface shadow-[0_2px_10px_rgba(0,0,0,.4)] ${isDockVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
           >
             <motion.div
               initial="collapsed"

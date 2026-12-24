@@ -60,3 +60,9 @@ Ações do Pet (`telinha-pet-action`) abrem direto na tela final, **nunca** em l
 - **`party`:** `WatchPartyStage` em `mode: 'new'` ("Colar link" / "Filmes"), nunca `mode: 'list'`.
 - **`join-party`:** conecta e abre direto no player da sessão (`partyId`).
 - **`live-preview`:** abre/foca a janela solta `pet-tool-preview` já conectada à captura ativa.
+
+## 5. Janela do Pet: área clicável, posição e camada
+
+- **Área clicável:** a janela do Pet é quase toda transparente. Só recebem clique o bicho e, abertos, a dock e o menu (`hit_regions` em `pet_overlay.rs`). O `PetOverlay` informa o que está aberto por `set_pet_panel`; mudou uma medida no TSX, mude também em `hit_regions` e `pet_content_box`.
+- **Posição:** soltar o Pet grava `pet-position.json` (`free` = lugar na tela, `follow` = distância até o canto da janela acompanhada). Escolher um canto nas configurações apaga o lugar guardado daquele modo.
+- **Camada ao acompanhar uma janela:** o Pet fica logo acima dela (a janela do app escolhido, achada pelo executável em `targetApp`), fora do "sempre no topo": o que cobre a janela cobre o Pet. Só o modo livre fica por cima de tudo.
