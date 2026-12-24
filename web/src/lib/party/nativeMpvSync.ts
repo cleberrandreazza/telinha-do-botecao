@@ -8,6 +8,7 @@
  * Se o trecho chega antes da hora, espera parado a sala alcançar o ponto.
  */
 import { NUDGE_THRESHOLD_S, SEEK_THRESHOLD_S, guardCorrectionSeek, planCorrection } from './partyClock.ts';
+import { NATIVE_LEAD_MAX_S } from './nativeLead.ts';
 import { VIDEO_LEAD_MAX_S } from './partyEntry.ts';
 
 export interface NativeSyncInput {
@@ -28,7 +29,9 @@ export interface NativeSyncInput {
   /** Último seek pedido ao mpv (ms) e para onde. */
   lastSeekAt: number;
   lastSeekTarget: number | null;
-  /** Quanto os seeks recentes levaram até voltar a tocar, em segundos. */
+  /** Quanto aquele seek mirou à frente da sala (s). Ausente: seek da pessoa, folga desconhecida. */
+  lastSeekLead?: number | null;
+  /** Folga do próximo seek (`nativeLeadSeconds`), em segundos. */
   seekLatencyS: number;
   /** Velocidade aplicada no mpv agora e a velocidade da sala. */
   currentSpeed: number;
@@ -56,12 +59,19 @@ export function nativeStartPosition(room: { playing: boolean; ended: boolean; ex
   return room.expected + (room.playing ? OPEN_LEAD_S * room.baseRate : 0);
 }
 
+/** Folga do último seek que ainda resta: ela encolhe enquanto a sala anda. */
+function remainingLead(input: NativeSyncInput): number {
+  if (typeof input.lastSeekLead !== 'number') return VIDEO_LEAD_MAX_S * input.baseRate;
+  const elapsed = Math.max(0, (input.now - input.lastSeekAt) / 1000) * input.baseRate;
+  return Math.max(0, input.lastSeekLead - elapsed);
+}
+
 /** A sala mudou de ponto depois do seek em andamento: ele não serve mais. */
 function seekIsStale(input: NativeSyncInput): boolean {
   if (input.lastSeekTarget === null) return false;
   const moved = input.expected - input.lastSeekTarget;
   const elapsed = Math.max(0, (input.now - input.lastSeekAt) / 1000) * input.baseRate;
-  return moved < -(VIDEO_LEAD_MAX_S * input.baseRate + SEEK_THRESHOLD_S) || moved > elapsed + SEEK_THRESHOLD_S;
+  return moved < -(remainingLead(input) + SEEK_THRESHOLD_S) || moved > elapsed + SEEK_THRESHOLD_S;
 }
 
 export function planNativeMpvSync(input: NativeSyncInput): NativeSyncPlan {
@@ -98,7 +108,7 @@ export function planNativeMpvSync(input: NativeSyncInput): NativeSyncPlan {
     now: input.now,
     lastSeekAt: cached ? 0 : input.lastSeekAt,
     seekLatencyS: cached ? 0 : input.seekLatencyS,
-    leadMaxS: VIDEO_LEAD_MAX_S,
+    leadMaxS: NATIVE_LEAD_MAX_S,
     currentRate: input.currentSpeed,
     baseRate: input.baseRate,
     duration,
@@ -117,7 +127,7 @@ export function planNativeMpvSync(input: NativeSyncInput): NativeSyncPlan {
 function landedAhead(input: NativeSyncInput, drift: number): boolean {
   if (input.lastSeekTarget === null || input.timePos === null) return false;
   const sinceTarget = input.timePos - input.lastSeekTarget;
-  return drift <= VIDEO_LEAD_MAX_S * input.baseRate + SEEK_THRESHOLD_S && sinceTarget >= -0.5 && sinceTarget <= SEEK_THRESHOLD_S * 2;
+  return drift <= remainingLead(input) + SEEK_THRESHOLD_S && sinceTarget >= -0.5 && sinceTarget <= SEEK_THRESHOLD_S * 2;
 }
 
 /**

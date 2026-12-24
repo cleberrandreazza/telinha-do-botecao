@@ -53,3 +53,7 @@ test('fonte invalida e disco cheio nao ficam tentando', () => {
   assert.equal(canRetryOpen('a fonte respondeu 503 Service Unavailable'), true);
   assert.equal(canRetryOpen(TIMEOUT), true);
 });
+
+test('arquivo que nao cabe no disco nao e tentado de novo', () => {
+  assert.equal(canRetryOpen('sem espaço no disco: o arquivo tem 132,0 GB e há 18,0 GB livres'), false);
+});

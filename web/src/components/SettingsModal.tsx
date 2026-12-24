@@ -9,7 +9,7 @@ import { useDiscordProfile } from '../hooks/useDiscordProfile';
 import AvatarFace from './AvatarFace';
 import DiscordAccountSection from './DiscordAccountSection';
 import PartyPluginsSection from './PartyPluginsSection';
-import { SECTIONS, SETTING_ITEMS, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
+import { SECTIONS, SETTING_ITEMS, forPlatform, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
 import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
 import { loadProfile, saveProfile } from '../lib/profile';
@@ -214,11 +214,11 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingAnchor = useRef<string | null>(initialAnchor);
-  const visibleSections = SECTIONS.filter((sec) => (!sec.desktopOnly || desktop) && !(desktop && sec.id === 'voice'));
+  const visibleSections = forPlatform(SECTIONS, desktop);
   const currentSection = visibleSections.find((sec) => sec.id === section) ?? visibleSections[0];
   const searching = query.trim().length > 0;
   const results = useMemo(
-    () => searchSettings(query, SETTING_ITEMS.filter((item) => (!item.desktopOnly || desktop) && !(desktop && item.section === 'voice'))),
+    () => searchSettings(query, forPlatform(SETTING_ITEMS, desktop)),
     [query, desktop],
   );
   const sectionLabel = (id: SectionId) => SECTIONS.find((sec) => sec.id === id)?.label ?? '';

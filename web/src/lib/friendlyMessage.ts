@@ -14,7 +14,7 @@ export interface FriendlyCopy {
 interface FriendlyRule {
   test: RegExp;
   title: string;
-  body: string;
+  body: string | ((match: RegExpExecArray) => string);
   tone: 'warning' | 'error';
 }
 
@@ -35,6 +35,12 @@ const RULES: FriendlyRule[] = [
     test: /infoHash.*válido|URL HTTP\(S\).*infoHash|não trouxe.*(infoHash|torrent)/i,
     title: 'Esta fonte não pode ser usada',
     body: 'Ela não trouxe um arquivo ou link que dê para reproduzir. Escolha outra fonte.',
+    tone: 'error',
+  },
+  {
+    test: /sem espaço no disco: o arquivo tem ([\d,]+) GB e há ([\d,]+) GB livres/i,
+    title: 'Este arquivo não cabe no seu computador',
+    body: (match) => `Ele tem ${match[1]} GB e o disco tem ${match[2]} GB livres. Escolha uma fonte menor, libere espaço ou mude a pasta dos vídeos nas Configurações.`,
     tone: 'error',
   },
   {
@@ -194,8 +200,9 @@ const TECHNICAL = /\b(CORS|codec|HLS|WebRTC|ICE|TURN|VP9|H\.264|AAC|m3u8|DOMExce
 export function friendlyCopy(raw: string): FriendlyCopy {
   const text = raw.replace(/\s+/g, ' ').trim();
   for (const rule of RULES) {
-    if (rule.test.test(text)) {
-      return { title: rule.title, body: rule.body, tone: rule.tone, rewritten: true };
+    const match = rule.test.exec(text);
+    if (match) {
+      return { title: rule.title, body: typeof rule.body === 'function' ? rule.body(match) : rule.body, tone: rule.tone, rewritten: true };
     }
   }
   if (!text || TECHNICAL.test(text) || text.length > 220) {

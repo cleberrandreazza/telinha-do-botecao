@@ -43,9 +43,11 @@ export interface VoiceSettings {
   sensitivityThreshold: number;
   camResolution: CamResolution;
   camFps: CamFps;
-  /** Espelha a prévia da câmera (a imagem enviada à sala não é espelhada). */
+  /** Espelha a sua câmera para você, na prévia e na sala (a imagem enviada à sala não é espelhada). */
   camMirror: boolean;
   camAdjust: CamAdjust;
+  /** Valores da câmera antes do primeiro ajuste de cada controle: é para onde "Restaurar" volta. */
+  camOriginal: CamAdjust;
 }
 
 /** Tecla padrão do Push-to-Talk: F8 não costuma ser usada por jogos nem pelo Windows. */
@@ -77,6 +79,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   camFps: 30,
   camMirror: true,
   camAdjust: {},
+  camOriginal: {},
 };
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -139,6 +142,7 @@ export function normalizeVoiceSettings(raw: Partial<VoiceSettings> | null | unde
     camFps: source.camFps === 15 ? 15 : 30,
     camMirror: clampBool(source.camMirror, true),
     camAdjust: normalizeCamAdjust(source.camAdjust),
+    camOriginal: normalizeCamAdjust(source.camOriginal),
   };
 }
 
@@ -216,6 +220,41 @@ export function videoConstraintsForDevice(
     height: { ideal: size.height },
     frameRate: { ideal: fps, max: fps },
   };
+}
+
+/**
+ * Envio da câmera por par. O teto acompanha a resolução: com 500 kbps fixos, 720p e 1080p chegavam
+ * aos outros com 270 a 360 linhas. Quem escolhe 720p ou 1080p mantém a resolução e, na internet
+ * fraca, perde quadros; em 360p a fluidez continua na frente.
+ */
+export function camSendPolicy(resolution: CamResolution): { maxBitrate: number; degradationPreference: 'maintain-resolution' | 'maintain-framerate' } {
+  if (resolution === '1080p') return { maxBitrate: 2_500_000, degradationPreference: 'maintain-resolution' };
+  if (resolution === '720p') return { maxBitrate: 1_500_000, degradationPreference: 'maintain-resolution' };
+  return { maxBitrate: 500_000, degradationPreference: 'maintain-framerate' };
+}
+
+/** Troca de câmera: os ajustes são nas unidades da câmera anterior e não servem para a nova. */
+export function withCamera(settings: VoiceSettings, videoDeviceId: string): VoiceSettings {
+  if (videoDeviceId === settings.videoDeviceId) return settings;
+  return { ...settings, videoDeviceId, camAdjust: {}, camOriginal: {} };
+}
+
+/** Junta um ajuste e guarda o valor que a câmera tinha antes dele (`current`). */
+export function withCamAdjust(settings: VoiceSettings, patch: CamAdjust, current: CamAdjust): VoiceSettings {
+  const original: Record<string, unknown> = { ...settings.camOriginal };
+  for (const key of Object.keys(patch) as (keyof CamAdjust)[]) {
+    if (settings.camAdjust[key] === undefined && original[key] === undefined) original[key] = current[key];
+  }
+  return { ...settings, camAdjust: { ...settings.camAdjust, ...patch }, camOriginal: normalizeCamAdjust(original) };
+}
+
+/** Valores que desfazem os ajustes. Sem o original guardado (versão antiga), usa o neutro da câmera. */
+export function restoredCamAdjust(settings: VoiceSettings, caps: CamCapabilities): CamAdjust {
+  const middle = (range?: CamRange) => (range ? Math.round((range.min + range.max) / 2) : undefined);
+  const neutral: CamAdjust = { brightness: middle(caps.brightness), contrast: middle(caps.contrast), zoom: caps.zoom?.min, autoFocus: true };
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(settings.camAdjust) as (keyof CamAdjust)[]) out[key] = settings.camOriginal[key] ?? neutral[key];
+  return normalizeCamAdjust(out);
 }
 
 /** Faixa suportada pela câmera para um controle numérico (getCapabilities). */

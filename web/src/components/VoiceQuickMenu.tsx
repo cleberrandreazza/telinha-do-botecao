@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
+import { loadVoiceSettings, saveVoiceSettings, withCamera, type VoiceSettings } from '../lib/voiceSettings';
 import VolumeSlider from './ui/VolumeSlider';
 import { HoverHint } from './HoverHint';
 import Icon from './ui/Icon';
@@ -130,11 +130,10 @@ function QuickPopover({
   }, [input]);
 
   const patch = useCallback((next: Partial<VoiceSettings>) => {
-    setSettings((prev) => {
-      const merged = { ...prev, ...next };
-      saveVoiceSettings(merged);
-      return merged;
-    });
+    // Grava antes de avisar: dentro do setState podia ficar para depois, e a sala relia o valor antigo.
+    const merged = { ...loadVoiceSettings(), ...next };
+    saveVoiceSettings(merged);
+    setSettings(merged);
     onChanged?.();
   }, [onChanged]);
 
@@ -273,11 +272,10 @@ export function CameraQuickPanel({
   }, []);
 
   const patch = (next: Partial<VoiceSettings>) => {
-    setSettings((prev) => {
-      const merged = { ...prev, ...next };
-      saveVoiceSettings(merged);
-      return merged;
-    });
+    // Grava antes de avisar: dentro do setState podia ficar para depois, e a sala relia o valor antigo.
+    const merged = { ...loadVoiceSettings(), ...next };
+    saveVoiceSettings(merged);
+    setSettings(merged);
     onChanged?.();
   };
 
@@ -308,7 +306,7 @@ export function CameraQuickPanel({
                   type="button"
                   role="option"
                   aria-selected={active}
-                  onClick={() => { patch({ videoDeviceId: d.deviceId }); setView('main'); }}
+                  onClick={() => { patch(withCamera(settings, d.deviceId)); setView('main'); }}
                   className={`w-full flex items-center gap-2 min-h-9 px-3 py-2 rounded-lg text-body text-left cursor-pointer transition-colors duration-quick ease-out ${
                     active ? 'text-primary bg-primary-container/10' : 'text-on-surface hover:bg-overlay/[0.06]'
                   }`}

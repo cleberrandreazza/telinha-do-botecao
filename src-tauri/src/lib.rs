@@ -15,6 +15,7 @@ mod mkv_subs;
 mod packet_buffer;
 mod party_guard;
 mod party_local;
+mod party_storage;
 mod pet_overlay;
 mod subtitle_translator;
 mod system_idle;

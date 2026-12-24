@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
 use crate::party_guard::{self, PinnedUrl};
+use crate::party_storage;
 
 pub const CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const RANGE_CHUNK: u64 = 1024 * 1024;
@@ -209,6 +210,12 @@ async fn discard_torrent_start(session: Arc<TorrentSession>, shared: bool, id: O
 #[tauri::command]
 pub async fn party_torrent_warmup(app: AppHandle) -> Result<(), String> {
     let base = torrent_base_dir(&app, None)?;
+    // Sobras de quando o app fechou com o filme aberto. O que estiver em uso fica.
+    if let Ok(entries) = fs::read_dir(&base) {
+        for path in entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir() && is_ephemeral_torrent_dir(path)) {
+            party_storage::remove_unused(&path);
+        }
+    }
     shared_torrent_session(&base).await.map(|_| ())
 }
 
@@ -631,10 +638,10 @@ async fn finish_torrent(torrent: Arc<TorrentPlayback>) {
     remove_dir_with_retry(directory);
 }
 
-/// No Windows, arquivo aberto não é apagado. Conexões antigas do player ainda
+/// Arquivo aberto não é apagado (ver `remove_unused`). Conexões antigas do player ainda
 /// seguram o torrent por alguns segundos: tenta de novo em segundo plano.
 fn remove_dir_with_retry(directory: PathBuf) {
-    if fs::remove_dir_all(&directory).is_ok() || !directory.exists() {
+    if party_storage::remove_unused(&directory) {
         return;
     }
     let _ = thread::Builder::new()
@@ -642,7 +649,7 @@ fn remove_dir_with_retry(directory: PathBuf) {
         .spawn(move || {
             for _ in 0..30 {
                 thread::sleep(Duration::from_secs(2));
-                if fs::remove_dir_all(&directory).is_ok() || !directory.exists() {
+                if party_storage::remove_unused(&directory) {
                     return;
                 }
             }
@@ -660,6 +667,16 @@ fn sweep_stale_torrent_dirs(base: &Path, current: &Path) {
         }
         remove_dir_with_retry(path);
     }
+}
+
+/// O que `sweep_stale_torrent_dirs` vai liberar quando este filme abrir.
+fn stale_torrent_bytes(base: &Path, current: &Path) -> u64 {
+    let Ok(read) = fs::read_dir(base) else { return 0 };
+    read.flatten()
+        .map(|item| item.path())
+        .filter(|path| path != current && path.is_dir() && is_ephemeral_torrent_dir(path))
+        .map(|path| party_storage::allocated_bytes(&path))
+        .sum()
 }
 
 /// Metadados (.torrent) por infoHash. Fica fora das pastas de download, que são apagadas.
@@ -927,7 +944,7 @@ enum TorrentBody {
 /// num disco com 42 GB livres falhava no primeiro pedaço ("error writing chunk to
 /// disk") e o torrent inteiro parava em erro. Esparso, só ocupa o que foi baixado.
 /// O arquivo fica em `dir/relativo` (um arquivo só) ou `dir/<nome>/relativo`.
-fn prepare_sparse_torrent_file(dir: &Path, relative: &Path, len: u64) -> Result<(), String> {
+pub(crate) fn prepare_sparse_torrent_file(dir: &Path, relative: &Path, len: u64) -> Result<(), String> {
     let mut candidates = vec![dir.join(relative)];
     if let Ok(entries) = fs::read_dir(dir) {
         candidates.extend(entries.flatten().filter(|entry| entry.path().is_dir()).map(|entry| entry.path().join(relative)));
@@ -1289,8 +1306,8 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
         // `prepare_sparse_torrent_file`) e só então o download começa (`unpause`).
         // No motor compartilhado cada filme grava na própria pasta (a mesma de antes).
         let output_folder = torrent_dir.to_string_lossy().into_owned();
-        let options = |shared: bool| torrent_options(file_idx as usize, shared.then(|| output_folder.clone()));
         let kept_bytes = dir_bytes(&torrent_dir);
+        let options = |shared: bool| torrent_options(file_idx as usize, shared.then(|| output_folder.clone()));
         // Metadados guardados da abertura anterior: reabrir não depende de achar peers
         // (DHT) só para ler a lista de arquivos. Arquivo inválido cai no magnet.
         let meta_path = torrent_meta_path(&app, &hash);
@@ -1383,6 +1400,16 @@ pub async fn party_local_start(app: AppHandle, gateway: State<'_, PartyGateway>,
             .ok()
             .flatten();
         if let Some((relative, len)) = relative {
+            if let Some(free) = party_storage::free_bytes(&torrent_dir) {
+                let kept = party_storage::allocated_bytes(&torrent_dir);
+                if let Err(err) = party_storage::check_disk_room(len, kept, free, stale_torrent_bytes(&base, &torrent_dir)) {
+                    discard_torrent_start(torrent_session, shared_session, Some(handle.id())).await;
+                    if !keep_download {
+                        remove_dir_with_retry(torrent_dir);
+                    }
+                    return Err(err);
+                }
+            }
             if let Err(err) = prepare_sparse_torrent_file(&torrent_dir, &relative, len) {
                 // Sem esparso o download ainda pode dar certo (disco com espaço sobrando).
                 eprintln!("[party_local] arquivo esparso: {err}");
@@ -1729,10 +1756,11 @@ fn clear_dir_except(dir: &Path, keep: &[PathBuf]) {
             }
             continue;
         }
-        if path.is_dir() {
-            let _ = fs::remove_dir_all(&path);
+        // Vídeo ainda abrindo não está em `keep`: a pasta em uso fica.
+        if path.is_dir() && !is_ephemeral_torrent_dir(&path) && path.file_name().is_some_and(|name| name == "torrents") {
+            clear_dir_except(&path, keep);
         } else {
-            let _ = fs::remove_file(&path);
+            party_storage::remove_unused(&path);
         }
     }
 }
@@ -1804,13 +1832,13 @@ pub async fn party_local_clear(gateway: State<'_, PartyGateway>) -> Result<(), S
                 if path.is_file() {
                     let _ = fs::remove_file(path);
                 } else if path.is_dir() && is_ephemeral_torrent_dir(&path) {
-                    let _ = fs::remove_dir_all(path);
+                    party_storage::remove_unused(&path);
                 } else if path.is_dir() && path.file_name().and_then(|name| name.to_str()) == Some("torrents") {
                     if let Ok(children) = fs::read_dir(&path) {
                         for child in children.flatten() {
                             let child_path = child.path();
                             if child_path.is_dir() && is_ephemeral_torrent_dir(&child_path) {
-                                let _ = fs::remove_dir_all(child_path);
+                                party_storage::remove_unused(&child_path);
                             }
                         }
                     }
@@ -1871,6 +1899,42 @@ mod kept_torrent_tests {
         }).await.unwrap();
         session.stop().await;
         drop(playback);
+        remove_dir_with_retry(base);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pasta_nova_baixa_grava_e_confere() {
+        let base = std::env::temp_dir().join(format!("telinha-novo-{}", token()));
+        let (seed, folder) = (base.join("origem"), base.join("destino"));
+        fs::create_dir_all(&seed).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let movie: Vec<u8> = (0..256 * 1024usize).map(|at| (at / 7 % 251) as u8).collect();
+        fs::write(seed.join("filme.mkv"), &movie).unwrap();
+        let created = librqbit::create_torrent(&seed.join("filme.mkv"), librqbit::CreateTorrentOptions { name: None, piece_length: Some(16 * 1024) }).await.unwrap();
+        let bytes = created.as_bytes().unwrap();
+        let options = || AddTorrentOptions { trackers: None, ..torrent_options(0, Some(folder.to_string_lossy().into_owned())) };
+        let quiet = || SessionOptions { disable_dht: true, disable_dht_persistence: true, ..Default::default() };
+        let session = TorrentSession::new_with_opts(base.clone(), quiet()).await.unwrap();
+        let handle = session.add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(options())).await.unwrap().into_handle().unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        assert_eq!(handle.stats().progress_bytes, 0);
+
+        // Baixa de verdade de outra sessão local e confere o conteúdo.
+        let seeder = TorrentSession::new_with_opts(seed.clone(), SessionOptions { listen_port_range: Some(42_310..42_330), ..quiet() }).await.unwrap();
+        let source = AddTorrentOptions { paused: false, trackers: None, ..torrent_options(0, Some(seed.to_string_lossy().into_owned())) };
+        let seeding = seeder.add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(source)).await.unwrap().into_handle().unwrap();
+        seeding.wait_until_initialized().await.unwrap();
+        session.delete(TorrentIdOrHash::Id(handle.id()), true).await.unwrap();
+        drop(handle);
+        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], seeder.tcp_listen_port().unwrap()));
+        let handle = session.add_torrent(AddTorrent::from_bytes(bytes), Some(AddTorrentOptions { initial_peers: Some(vec![peer]), ..options() })).await.unwrap().into_handle().unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        session.unpause(&handle).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), handle.wait_until_completed()).await.expect("o download não terminou").unwrap();
+        assert_eq!(fs::read(folder.join("filme.mkv")).unwrap(), movie);
+        session.stop().await;
+        seeder.stop().await;
+        drop((handle, seeding));
         remove_dir_with_retry(base);
     }
 

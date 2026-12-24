@@ -13,7 +13,10 @@ import {
   mediaConstraintsForProfile,
   mouseButtonToPttCode,
   type VoiceSettings,
+  restoredCamAdjust,
   videoConstraintsForDevice,
+  withCamAdjust,
+  withCamera,
   voicePercentToGain,
 } from '../lib/voiceSettings';
 import { globalShortcutForPttCode } from '../lib/globalPtt';
@@ -452,8 +455,8 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
     }
   };
 
-  // Trocar resolução ou quadros com a prévia ligada reabre a câmera já com o novo valor.
-  const camQualityKey = `${settings.camResolution}/${settings.camFps}`;
+  // Trocar câmera, resolução ou quadros com a prévia ligada reabre a câmera já com o novo valor.
+  const camQualityKey = `${settings.videoDeviceId}/${settings.camResolution}/${settings.camFps}`;
   const camQualityRef = useRef(camQualityKey);
   useEffect(() => {
     if (camQualityRef.current === camQualityKey) return;
@@ -463,9 +466,17 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
   }, [camQualityKey]);
 
   const setCamAdjust = (patch: Partial<CamAdjust>) => {
-    const camAdjust = { ...settings.camAdjust, ...patch };
-    onChange({ ...settings, camAdjust });
+    const { focusMode, ...current } = camCurrent;
+    onChange(withCamAdjust(settings, patch, { ...current, autoFocus: focusMode ? focusMode !== 'manual' : undefined }));
     void applyCamAdjust(camStreamRef.current?.getVideoTracks()[0], patch);
+  };
+
+  const camRestored = restoredCamAdjust(settings, camCaps);
+  const camAdjusted = (Object.keys(settings.camAdjust) as (keyof CamAdjust)[]).some((key) => settings.camAdjust[key] !== camRestored[key]);
+  // Os valores originais ficam salvos: só esquecer os ajustes deixava a câmera como estava.
+  const restoreCam = () => {
+    onChange({ ...settings, camAdjust: camRestored });
+    void applyCamAdjust(camStreamRef.current?.getVideoTracks()[0], camRestored);
   };
 
   useEffect(() => () => {
@@ -639,7 +650,7 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
           label="Câmera"
           deviceId={settings.videoDeviceId}
           devices={cameras}
-          onChange={(videoDeviceId) => onChange({ ...settings, videoDeviceId })}
+          onChange={(videoDeviceId) => onChange(withCamera(settings, videoDeviceId))}
         />
         <div className="flex flex-col gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
           <TestCardHeader
@@ -681,7 +692,7 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
               options={[{ value: 15, label: '15 fps' }, { value: 30, label: '30 fps' }]}
               onChange={(camFps) => onChange({ ...settings, camFps })}
             />
-            <ToggleRow label="Espelhar prévia" checked={settings.camMirror} onChange={(camMirror) => onChange({ ...settings, camMirror })} />
+            <ToggleRow label="Espelhar minha câmera (só para você)" checked={settings.camMirror} onChange={(camMirror) => onChange({ ...settings, camMirror })} />
             {camPreview && camCaps.brightness && (
               <CamSlider
                 label="Brilho"
@@ -713,10 +724,10 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
                 onChange={(autoFocus) => setCamAdjust({ autoFocus })}
               />
             )}
-            {camPreview && Object.keys(settings.camAdjust).length > 0 && (
+            {camPreview && camAdjusted && (
               <button
                 type="button"
-                onClick={() => onChange({ ...settings, camAdjust: {} })}
+                onClick={restoreCam}
                 className="self-start text-label font-semibold text-primary cursor-pointer hover:underline"
               >
                 Restaurar ajustes da câmera

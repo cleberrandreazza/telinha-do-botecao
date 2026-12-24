@@ -5,6 +5,10 @@ import {
   DEFAULT_VOICE_SETTINGS,
   mediaConstraintsForProfile,
   applyCamAdjust,
+  camSendPolicy,
+  restoredCamAdjust,
+  withCamAdjust,
+  withCamera,
   readCamCapabilities,
   videoConstraintsForDevice,
   formatPttKeybind,
@@ -88,4 +92,28 @@ test('perfil padrão (Isolamento de voz) pede ganho automático: sem ele a voz s
   assert.equal(c.echoCancellation, true);
   // Estúdio continua sem nenhum processamento.
   assert.equal(mediaConstraintsForProfile({ ...DEFAULT_VOICE_SETTINGS, inputProfile: 'studio' }, 'default').autoGainControl, false);
+});
+
+test('câmera: o envio à sala acompanha a resolução escolhida', () => {
+  assert.equal(camSendPolicy('360p').maxBitrate, 500_000);
+  assert.ok(camSendPolicy('720p').maxBitrate > camSendPolicy('360p').maxBitrate);
+  assert.ok(camSendPolicy('1080p').maxBitrate > camSendPolicy('720p').maxBitrate);
+  assert.equal(camSendPolicy('1080p').degradationPreference, 'maintain-resolution');
+});
+
+test('câmera: restaurar volta aos valores de antes do primeiro ajuste', () => {
+  let s = withCamAdjust(DEFAULT_VOICE_SETTINGS, { brightness: 200 }, { brightness: 120 });
+  s = withCamAdjust(s, { brightness: 230 }, { brightness: 200 });
+  s = withCamAdjust(s, { autoFocus: false }, { autoFocus: true });
+  assert.deepEqual(s.camAdjust, { brightness: 230, autoFocus: false });
+  assert.deepEqual(restoredCamAdjust(s, {}), { brightness: 120, autoFocus: true });
+  const old = normalizeVoiceSettings({ camAdjust: { brightness: 200, zoom: 3 } });
+  assert.deepEqual(restoredCamAdjust(old, { brightness: { min: 0, max: 255, step: 1 }, zoom: { min: 1, max: 5, step: 1 } }), { brightness: 128, zoom: 1 });
+});
+
+test('câmera: trocar de câmera descarta os ajustes da anterior', () => {
+  const s = withCamAdjust(DEFAULT_VOICE_SETTINGS, { brightness: 200 }, { brightness: 120 });
+  assert.equal(withCamera(s, s.videoDeviceId), s);
+  assert.deepEqual(withCamera(s, 'outra').camAdjust, {});
+  assert.deepEqual(withCamera(s, 'outra').camOriginal, {});
 });

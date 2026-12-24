@@ -277,6 +277,7 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 return Err("mpv_create retornou um handle nulo".into());
             }
             let hwnd_text = CString::new(child_hwnd.to_string()).expect("HWND decimal não contém NUL");
+            let forward = CString::new(format!("{}MiB", forward_buffer_mib(available_memory_mib()))).expect("número não contém NUL");
             let options: [(&str, &std::ffi::CStr); 14] = [
                 ("wid", hwnd_text.as_c_str()),
                 ("config", c"no"),
@@ -290,11 +291,11 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 // GPU decodifica: menos CPU e menos quadros na RAM.
                 ("hwdec", c"auto-safe"),
                 // O gateway é 127.0.0.1 (conta como rede). Medido com um 2160p HEVC parado:
-                // 64MiB/60 s guardava 18,7 s à frente; 256MiB/120 s guarda até 256 MiB (~96 s
-                // num 4K, ~2 min num 1080p). É o trecho "carregado" que a barra mostra.
-                ("demuxer-max-bytes", c"256MiB"),
-                ("demuxer-max-back-bytes", c"16MiB"),
-                ("cache-secs", c"120"),
+                // 256 MiB são ~96 s num 4K comum e só 12 s num remaster de 176 Mbps. Usa até 2 GiB
+                // conforme a RAM livre, no máximo 10 min. É o trecho "carregado" que a barra mostra.
+                ("demuxer-max-bytes", forward.as_c_str()),
+                ("demuxer-max-back-bytes", c"64MiB"),
+                ("cache-secs", c"600"),
                 // Sem escolha automática de legenda (o mpv ligava a "forçada"/"padrão" do
                 // arquivo, em inglês). O app escolhe: pt-BR, ou nenhuma.
                 ("sid", c"no"),
@@ -626,6 +627,21 @@ pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: Sta
             Ok(path)
         })
         .await
+    }
+}
+
+/// Buffer do filme à frente: um oitavo da RAM livre, entre 256 MiB e 2 GiB.
+fn forward_buffer_mib(available_mib: u64) -> u64 {
+    (available_mib / 8).clamp(256, 2048)
+}
+
+#[cfg(windows)]
+fn available_memory_mib() -> u64 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    match unsafe { GlobalMemoryStatusEx(&mut memory) } {
+        Ok(()) => memory.ullAvailPhys / (1024 * 1024),
+        Err(_) => 0,
     }
 }
 
@@ -1554,5 +1570,19 @@ mod start_option_tests {
         for start in [None, Some(0.0), Some(-3.0), Some(f64::NAN), Some(f64::INFINITY)] {
             assert!(start_option(start).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::*;
+
+    #[test]
+    fn buffer_do_filme_acompanha_a_ram_livre() {
+        assert_eq!(forward_buffer_mib(0), 256);
+        assert_eq!(forward_buffer_mib(8 * 1024), 1024);
+        assert_eq!(forward_buffer_mib(64 * 1024), 2048);
+        #[cfg(windows)]
+        assert!(available_memory_mib() > 0);
     }
 }

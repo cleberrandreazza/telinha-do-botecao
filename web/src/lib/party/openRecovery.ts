@@ -5,7 +5,7 @@
 export const OPEN_RETRY_DELAYS_MS: readonly number[] = [3_000, 15_000, 45_000];
 
 /** Tentar de novo não muda o resultado: fonte inválida, link recusado, disco cheio. */
-const PERMANENT = /infoHash BitTorrent válido|HLS abre direto|a fonte respondeu 4\d\d|a fonte ignorou|muitos redirecionamentos|rede local|não pode ser buscado|usuário ou senha|precisa ser um|os error 112|not enough space/i;
+const PERMANENT = /infoHash BitTorrent válido|HLS abre direto|a fonte respondeu 4\d\d|a fonte ignorou|muitos redirecionamentos|rede local|não pode ser buscado|usuário ou senha|precisa ser um|sem espaço no disco|os error 112|not enough space/i;
 
 export function canRetryOpen(message: string): boolean {
   return !PERMANENT.test(message);

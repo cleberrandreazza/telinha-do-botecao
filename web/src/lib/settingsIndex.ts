@@ -52,7 +52,7 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'voice-advanced', section: 'voice', title: 'Configurações avançadas de voz', keywords: 'atenuação reduzir volume outros falando aviso sem áudio' },
   { anchor: 'webcam', section: 'video', title: 'Câmera e prévia', keywords: 'webcam camera dispositivo testar prévia' },
   { anchor: 'webcam', section: 'video', title: 'Resolução e quadros da câmera', keywords: 'camera webcam 360p 720p 1080p 15 30 fps' },
-  { anchor: 'webcam', section: 'video', title: 'Espelhar prévia', keywords: 'camera webcam espelho invertida' },
+  { anchor: 'webcam', section: 'video', title: 'Espelhar minha câmera', keywords: 'camera webcam espelho invertida prévia' },
   { anchor: 'webcam', section: 'video', title: 'Brilho, contraste, zoom e foco', keywords: 'camera webcam ajustes imagem foco automático' },
   { anchor: 'event-sounds', section: 'sounds', title: 'Sons de eventos', keywords: 'bipes entrar sair mensagem avisos' },
   { anchor: 'event-sounds', section: 'sounds', title: 'Volume de cada som', keywords: 'volume por evento entrada saída transmissão mensagem' },
@@ -74,6 +74,11 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'export-logs', section: 'diagnostics', title: 'Exportar logs ZIP', keywords: 'diagnóstico relatório zip json transmissão conexão webrtc fps bitrate áudio rede' },
   { anchor: 'delete-logs', section: 'diagnostics', title: 'Apagar registros', keywords: 'diagnóstico apagar limpar excluir deletar registros logs' },
 ];
+
+/** O que aparece nesta plataforma: tudo no desktop; na web, sem o que é só do app. */
+export function forPlatform<T extends { desktopOnly?: boolean }>(entries: T[], desktop: boolean): T[] {
+  return entries.filter((entry) => !entry.desktopOnly || desktop);
+}
 
 export function normalizeSearch(text: string): string {
   return text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();

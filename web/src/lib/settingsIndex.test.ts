@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SECTIONS, SETTING_ITEMS, normalizeSearch, searchSettings } from './settingsIndex.ts';
+import { SECTIONS, SETTING_ITEMS, forPlatform, normalizeSearch, searchSettings } from './settingsIndex.ts';
 
 test('busca ignora acento e maiúsculas e exige todos os termos', () => {
   assert.equal(normalizeSearch('  Câmera '), 'camera');
@@ -19,4 +19,13 @@ test('título pesa mais que sinônimo', () => {
 test('todo item aponta para uma seção que existe', () => {
   const ids = new Set(SECTIONS.map((s) => s.id));
   for (const item of SETTING_ITEMS) assert.ok(ids.has(item.section), item.anchor);
+});
+
+test('voz e audio aparece no menu e na busca, no desktop e na web', () => {
+  for (const desktop of [true, false]) {
+    assert.ok(forPlatform(SECTIONS, desktop).some((section) => section.id === 'voice'));
+    const found = searchSettings('microfone', forPlatform(SETTING_ITEMS, desktop));
+    assert.ok(found.some((item) => item.anchor === 'devices'));
+  }
+  assert.ok(!forPlatform(SECTIONS, false).some((section) => section.id === 'app'));
 });

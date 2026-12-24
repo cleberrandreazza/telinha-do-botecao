@@ -7,7 +7,7 @@ import Icon from './ui/Icon';
 const SHOW_AFTER_MS = 500;
 
 /** Aviso de que o filme parou para carregar (salto ou rede lenta). Em torrent, diz de quantos peers e a que velocidade. */
-export function PartyBuffering({ src }: { src: string }) {
+export function PartyBuffering({ src, title = 'Carregando este trecho…' }: { src: string; title?: string }) {
   const [visible, setVisible] = useState(false);
   const [line, setLine] = useState<string | null>(null);
   useEffect(() => {
@@ -30,7 +30,7 @@ export function PartyBuffering({ src }: { src: string }) {
   return (
     <div role="status" className="flex max-w-md flex-col items-center gap-2 rounded-xl bg-black/70 px-6 py-4 text-center text-white">
       <Icon name="progress_activity" size={36} className="animate-spin" />
-      <p className="text-body font-medium">Carregando este trecho…</p>
+      <p className="text-body font-medium">{title}</p>
       {line && <p className="text-label text-white/70">{line}</p>}
     </div>
   );

@@ -77,3 +77,9 @@ test('disco cheio diz o que fazer', () => {
   const copy = friendlyCopy('iniciar o download do torrent: There is not enough space on the disk. (os error 112)');
   assert.equal(copy.title, 'Falta espaço no computador');
 });
+
+test('arquivo maior que o disco diz os dois tamanhos', () => {
+  const copy = friendlyCopy('sem espaço no disco: o arquivo tem 132,0 GB e há 18,0 GB livres');
+  assert.equal(copy.title, 'Este arquivo não cabe no seu computador');
+  assert.ok(copy.body.startsWith('Ele tem 132,0 GB e o disco tem 18,0 GB livres.'));
+});

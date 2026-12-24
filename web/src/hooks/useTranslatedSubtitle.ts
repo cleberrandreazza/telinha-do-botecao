@@ -287,6 +287,11 @@ export function useTranslatedSubtitle(options: Options) {
       if (shouldPublish(shown, job.spans, position, now.duration) && !(left > 8 && cueVisible(shownCues, position))) {
         const spans = job.spans;
         const cues = job.cues;
+        // Trecho sem falas (abertura do filme): o mpv recusa uma legenda vazia (código -12).
+        if (cues.length === 0) {
+          shown = spans;
+          return chunk !== null;
+        }
         const file = await invoke<string>('native_mpv_set_generated_subtitle', { text: toSrt(cues), title: 'Português (Brasil)', lang: 'pt-BR' });
         if (stopped) {
           optionsRef.current.onStale();

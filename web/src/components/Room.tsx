@@ -1520,6 +1520,16 @@ export default function Room({
       {isTauriDesktop() && !isRoomFullscreen && !nativeTitlebar && (
         <AppTitlebar className="relative z-20 h-9 shrink-0 border-b border-line-soft bg-background px-2" />
       )}
+      {roomComms && (
+        <WebcamStrip
+          myPeerId={myPeerId}
+          peers={peers}
+          localCamStream={roomComms.localCamStream}
+          remoteCamStreams={roomComms.remoteCamStreams}
+          remoteCommsState={roomComms.remoteCommsState}
+          localSpeaking={roomComms.speaking}
+        />
+      )}
       {/* No celular o chat aberto cobre também o dock (z-40). */}
       <div className={`relative flex-1 flex min-h-0 w-full ${chatOpen && phoneRoom ? 'z-[45]' : 'z-10'}`}>
         <div
@@ -1753,17 +1763,6 @@ export default function Room({
               </LivePipFrame>
             )}
           </div>
-
-          {roomComms && (
-            <WebcamStrip
-              myPeerId={myPeerId}
-              peers={peers}
-              localCamStream={roomComms.localCamStream}
-              remoteCamStreams={roomComms.remoteCamStreams}
-              remoteCommsState={roomComms.remoteCommsState}
-              localSpeaking={roomComms.speaking}
-            />
-          )}
 
           {partyInvite && (
             <div key={partyInvite.key} className="absolute right-4 top-4 z-30 w-[min(92%,26rem)]">

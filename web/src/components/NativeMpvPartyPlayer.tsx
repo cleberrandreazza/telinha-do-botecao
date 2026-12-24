@@ -32,7 +32,9 @@ import { loadSubtitleAutoSyncPref, saveSubtitleAutoSyncPref } from '../lib/party
 import { openTimeline } from '../lib/party/openTimeline';
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
 import { alignToFile, useTranslatedSubtitle } from '../hooks/useTranslatedSubtitle';
-import { partyLocalSubtitle } from '../lib/party/partyLocal';
+import { partyLocalStatus, partyLocalSubtitle } from '../lib/party/partyLocal';
+import { NativeFillMeter, nativeLeadSeconds } from '../lib/party/nativeLead';
+import { StarvationMeter, averageMbps, heavySourceNotice, mibpsToMbps } from '../lib/party/sourceStarvation';
 import { parseTimedText, type TimedText } from '../lib/party/subtitleTranslation';
 import { nextVideoFitIndex, videoFitAt } from '../lib/videoFit';
 
@@ -155,6 +157,8 @@ export default function NativeMpvPartyPlayer({
   const fitMode = videoFitAt(fitIndex);
   /** Legenda que não carregou: aviso curto, o vídeo continua. */
   const [subtitleNotice, setSubtitleNotice] = useState<string | null>(null);
+  /** Internet daqui não acompanha o arquivo: fica na tela enquanto durar. */
+  const [heavyNotice, setHeavyNotice] = useState<string | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   /** Vídeo que já apareceu para a sala (ver `revealed`). */
   const [revealedSrc, setRevealedSrc] = useState<string | null>(null);
@@ -191,16 +195,20 @@ export default function NativeMpvPartyPlayer({
   onQueueEndedRef.current = onQueueEnded;
   useEffect(() => { endedRef.current = false; }, [party.seq]);
   /** Último seek pedido ao mpv (pela sincronia ou pelo usuário) e quanto os seeks levam. */
-  const lastSeekRef = useRef<{ at: number; target: number } | null>(null);
+  const lastSeekRef = useRef<{ at: number; target: number; lead: number | null } | null>(null);
   /** O último seek já pedido quando `statusRef` foi lido: se não é o atual, a posição é velha. */
-  const statusSeekRef = useRef<{ at: number; target: number } | null>(null);
+  const statusSeekRef = useRef<{ at: number; target: number; lead: number | null } | null>(null);
   const pendingSeekRef = useRef<{ startedAt: number; target: number } | null>(null);
   const seekLatencyRef = useRef(0);
+  const fillRef = useRef(new NativeFillMeter());
+  /** Parado à frente da sala, juntando vídeo: segundos até ela chegar. */
+  const [rejoinS, setRejoinS] = useState<number | null>(null);
   /** Velocidade aplicada no mpv agora (a da sala, ou ela ± o ajuste fino da sincronia). */
   const speedRef = useRef(1);
-  const markSeek = (target: number) => {
+  const markSeek = (target: number, lead: number | null = null) => {
     const now = Date.now();
-    lastSeekRef.current = { at: now, target };
+    fillRef.current.jumped();
+    lastSeekRef.current = { at: now, target, lead };
     pendingSeekRef.current = { startedAt: now, target };
     // A posição tocada antes do seek não prova nada sobre o ponto novo.
     lastPlayedRef.current = null;
@@ -227,6 +235,8 @@ export default function NativeMpvPartyPlayer({
     lastSeekRef.current = null;
     pendingSeekRef.current = null;
     seekLatencyRef.current = 0;
+    fillRef.current = new NativeFillMeter();
+    setRejoinS(null);
     lastPlayedRef.current = null;
     entryRef.current.seeks = 0;
     speedRef.current = 1;
@@ -246,13 +256,14 @@ export default function NativeMpvPartyPlayer({
       if (cancelled) return;
       // Abre já no ponto da sala: do começo, o seek só saía depois de baixar um trecho que ninguém vai ver.
       const room = partyRef.current;
+      const expected = expectedPosition(room, serverNowRef.current());
       const start = nativeStartPosition({
         playing: room.playing,
         ended: Boolean(room.ended),
-        expected: expectedPosition(room, serverNowRef.current()),
+        expected,
         baseRate: room.playbackRate ?? 1,
       });
-      if (start !== null) markSeek(start);
+      if (start !== null) markSeek(start, room.playing ? start - expected : null);
       await invoke('native_mpv_start', { source: src, start });
       started = true;
       if (cancelled) {
@@ -398,6 +409,7 @@ export default function NativeMpvPartyPlayer({
         }
         if (failures > 0) partyLog('mpv: leitura voltou', { failures });
         failures = 0;
+        fillRef.current.add(Date.now(), next.time_pos, next.cache_end);
         const pendingSeek = pendingSeekRef.current;
         if (pendingSeek) {
           const latency = noteNativeSeekLanded(pendingSeek, { timePos: next.time_pos, buffering: next.buffering }, Date.now(), seekLatencyRef.current);
@@ -450,6 +462,40 @@ export default function NativeMpvPartyPlayer({
     };
   }, [starting, error, src, reopenTurn, serverNow]);
 
+  // Arquivo pesado demais para esta internet: avisa e registra os números.
+  useEffect(() => {
+    setHeavyNotice(null);
+    if (starting || error) return;
+    const meter = new StarvationMeter();
+    let cancelled = false;
+    let loggedAt = 0;
+    const measure = window.setInterval(() => {
+      const actual = statusRef.current;
+      const room = partyRef.current;
+      if (actual?.duration) meter.add(Date.now(), room.playing && !room.ended, actual.buffering || actual.paused);
+    }, 500);
+    const check = window.setInterval(() => {
+      if (!meter.starved) {
+        setHeavyNotice(null);
+        return;
+      }
+      void partyLocalStatus(src).then((local) => {
+        if (cancelled || !local?.torrent) return;
+        const need = averageMbps(local.fileTotal, statusRef.current?.duration ?? 0);
+        const got = mibpsToMbps(local.downloadMibps);
+        setHeavyNotice(heavySourceNotice(need, got));
+        if (Date.now() - loggedAt < 60_000) return;
+        loggedAt = Date.now();
+        partyLog('download não acompanha o vídeo', { pedeMbps: need === null ? null : Math.round(need), chegaMbps: Math.round(got), arquivoGB: Math.round(local.fileTotal / 1e8) / 10, peers: local.peersLive }, 'warn');
+      });
+    }, 5_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(measure);
+      window.clearInterval(check);
+    };
+  }, [starting, error, src, reopenTurn]);
+
   // O relógio da sala continua autoritativo: pausado vai exato para a posição da sala;
   // tocando, deriva pequena corrige pela velocidade e grande vira seek (ver nativeMpvSync).
   useEffect(() => {
@@ -464,6 +510,11 @@ export default function NativeMpvPartyPlayer({
       busy = true;
       const now = Date.now();
       const baseRate = state.playbackRate ?? 1;
+      const expected = expectedPosition(state, serverNow(), actual.duration ?? Number.POSITIVE_INFINITY);
+      const rate = fillRef.current.rate;
+      const chasing = fillRef.current.chasing(now);
+      const ahead = state.playing && !state.ended && actual.paused && actual.time_pos !== null ? actual.time_pos - expected : 0;
+      setRejoinS(ahead > 1 ? Math.ceil(ahead / baseRate) : null);
       const plan = planNativeMpvSync({
         playing: state.playing,
         ended: Boolean(state.ended),
@@ -472,13 +523,14 @@ export default function NativeMpvPartyPlayer({
         buffering: actual.buffering,
         cacheEnd: actual.cache_end,
         paused: actual.paused,
-        expected: expectedPosition(state, serverNow(), actual.duration ?? Number.POSITIVE_INFINITY),
+        expected,
         now,
         lastSeekAt: state.playing && entryRef.current.hidden && !pendingSeekRef.current && entryRef.current.seeks < ENTRY_MAX_SEEKS
           ? 0
           : lastSeekRef.current?.at ?? 0,
         lastSeekTarget: lastSeekRef.current?.target ?? null,
-        seekLatencyS: seekLatencyRef.current,
+        lastSeekLead: lastSeekRef.current?.lead,
+        seekLatencyS: nativeLeadSeconds(seekLatencyRef.current, rate === null ? null : rate / baseRate, chasing),
         currentSpeed: speedRef.current,
         baseRate,
       });
@@ -489,9 +541,12 @@ export default function NativeMpvPartyPlayer({
             to: Math.round(plan.seek * 10) / 10,
             playing: state.playing,
             latencyS: Math.round(seekLatencyRef.current * 10) / 10,
+            folgaS: Math.round((plan.seek - expected) * 10) / 10,
+            ritmo: rate === null ? null : Math.round(rate * 100) / 100,
           });
+          if (state.playing) fillRef.current.syncSeek(now);
           entryRef.current.seeks += 1;
-          markSeek(plan.seek);
+          markSeek(plan.seek, state.playing ? plan.seek - expected : null);
           await invoke('native_mpv_seek', { seconds: plan.seek }).catch((reason) => logMpvFailure('seek da sincronia', reason));
         }
         if (cancelled) return;
@@ -992,9 +1047,9 @@ export default function NativeMpvPartyPlayer({
           {loadingPart && <PartyBuffering src={src} />}
         </div>
       )}
-      {!error && revealed && party.playing && loadingPart && (
+      {!error && revealed && party.playing && (loadingPart || rejoinS !== null) && (
         <div className="party-center pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-8">
-          <PartyBuffering src={src} />
+          <PartyBuffering src={src} title={rejoinS !== null ? `Juntando vídeo. Você volta com a sala em ${rejoinS} s` : undefined} />
         </div>
       )}
       {!error && revealed && party.ended && (
@@ -1005,9 +1060,9 @@ export default function NativeMpvPartyPlayer({
             <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={(index) => chooseAudio(index)} onClose={() => setAudioOpen(false)} />
         </PartyPlayerSheet>
       )}
-      {subtitleNotice && !error && revealed && (
+      {(heavyNotice || subtitleNotice) && !error && revealed && (
         <div role="status" className="absolute left-1/2 top-28 z-30 -translate-x-1/2 rounded-xl border border-primary/30 bg-surface/95 px-3 py-2 text-label text-on-surface shadow-modal">
-          {subtitleNotice}
+          {heavyNotice ?? subtitleNotice}
         </div>
       )}
       {subtitlesOpen && !error && revealed && (

@@ -12,6 +12,7 @@ import {
   mediaConstraintsForProfile,
   videoConstraintsForDevice,
   applyCamAdjust,
+  camSendPolicy,
   mouseButtonToPttCode,
   type VoiceSettings,
   voicePercentToGain,
@@ -52,7 +53,6 @@ function clampPeerVoicePercent(value: number): number {
   return Math.min(200, Math.max(0, Math.round(value)));
 }
 
-const CAM_MAX_BITRATE_BPS = 500_000;
 const VAD_INTERVAL_MS = 48;
 const VAD_SPEAKING_THRESHOLD = 0.018;
 /** Tempo que o gate de sensibilidade fica aberto depois que o som cai abaixo do limite (ms). */
@@ -109,6 +109,7 @@ export class RoomCommsManager {
 
   private micMuted = true;
   private camOn = false;
+  private camOpening = false;
   private speaking = false;
   private pttEnabled = false;
   private pttActive = false;
@@ -244,11 +245,7 @@ export class RoomCommsManager {
       if (this.rawMicStream) this.stopMicPipeline();
     }
 
-    if (this.camOn && (
-      prev.videoDeviceId !== this.settings.videoDeviceId
-      || prev.camResolution !== this.settings.camResolution
-      || prev.camFps !== this.settings.camFps
-    )) {
+    if (this.camOn && this.camCaptureKey(prev) !== this.camCaptureKey()) {
       void this.restartCam();
     } else if (this.camOn && JSON.stringify(prev.camAdjust) !== JSON.stringify(this.settings.camAdjust)) {
       void applyCamAdjust(this.localCamStream?.getVideoTracks()[0], this.settings.camAdjust);
@@ -676,8 +673,9 @@ export class RoomCommsManager {
     try {
       const params = sender.getParameters();
       if (!params.encodings?.length) params.encodings = [{}];
-      params.encodings[0].maxBitrate = CAM_MAX_BITRATE_BPS;
-      (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+      const policy = camSendPolicy(this.settings.camResolution);
+      params.encodings[0].maxBitrate = policy.maxBitrate;
+      (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = policy.degradationPreference;
       await sender.setParameters(params);
     } catch {
       // navegador sem suporte
@@ -856,8 +854,10 @@ export class RoomCommsManager {
   }
 
   private async setCamOn(next: boolean) {
-    if (next === this.camOn) return;
+    if (next === this.camOn || (next && this.camOpening)) return;
+    const opened = this.camCaptureKey();
     if (next) {
+      this.camOpening = true;
       const open = (deviceId: string) => navigator.mediaDevices.getUserMedia({
         video: videoConstraintsForDevice(deviceId, this.settings),
         audio: false,
@@ -873,8 +873,13 @@ export class RoomCommsManager {
         this.lastError = null;
       } catch (err) {
         this.lastError = describeMediaError(err, 'câmera');
+        // Reabrir com outro ajuste falhou: sem isto os outros ficavam com a última imagem congelada.
+        await this.syncVideoTrackToPeers();
+        this.publishCommsState();
         this.emit();
         return;
+      } finally {
+        this.camOpening = false;
       }
       if (this.destroyed) {
         this.stopLocalCam();
@@ -894,6 +899,13 @@ export class RoomCommsManager {
     await Promise.all(tasks);
     this.publishCommsState();
     this.emit();
+    // Mudou de novo enquanto a câmera abria.
+    if (next && this.camOn && this.camCaptureKey() !== opened) await this.restartCam();
+  }
+
+  /** O que obriga a reabrir a câmera quando muda. */
+  private camCaptureKey(settings = this.settings): string {
+    return `${settings.videoDeviceId}/${settings.camResolution}/${settings.camFps}`;
   }
 
   private async restartCam() {
