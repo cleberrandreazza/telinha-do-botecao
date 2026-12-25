@@ -211,7 +211,7 @@ function youtubeError(code: number): string {
   return 'Não foi possível tocar este vídeo.';
 }
 
-interface PartyYouTubePlayerProps {
+export interface PartyYouTubePlayerProps {
   party: PartyState;
   serverNow: () => number;
   forceMuted?: boolean;

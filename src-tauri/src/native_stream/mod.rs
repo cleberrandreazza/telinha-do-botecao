@@ -19,6 +19,7 @@ mod fps_controller;
 pub(crate) mod host;
 mod host_slots;
 mod live_heartbeat;
+mod live_pacer;
 pub(crate) mod live_tap;
 mod loopback;
 mod opus;

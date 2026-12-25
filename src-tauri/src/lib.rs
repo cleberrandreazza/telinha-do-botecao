@@ -4,7 +4,9 @@ mod capture;
 mod native_stream;
 mod native_player_poc;
 mod native_mpv;
+mod webview_memory;
 mod live_mpv;
+mod youtube_mpv;
 mod deep_link;
 mod desktop_prefs;
 mod discord_rpc;
@@ -52,6 +54,7 @@ pub fn run() {
     builder
         .on_window_event(|window, event| {
             pet_overlay::on_window_event(window, event);
+            webview_memory::on_window_event(window, event);
         })
         .manage(ai_router::RouterState::default())
         .manage(chat_file::SavedChatFiles::default())
@@ -160,6 +163,8 @@ pub fn run() {
             live_mpv::live_mpv_stop,
             #[cfg(windows)]
             live_mpv::live_mpv_status,
+            #[cfg(windows)]
+            youtube_mpv::youtube_mpv_resolve,
             subtitle_translator::subtitle_translator_ensure,
             subtitle_translator::subtitle_translate,
             subtitle_translator::subtitle_translator_stop,

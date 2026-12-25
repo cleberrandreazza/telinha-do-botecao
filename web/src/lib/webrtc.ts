@@ -29,6 +29,7 @@ import {
 } from './relayWatch';
 import { isTauriDesktop } from './utils';
 import { liveMpvEnabled } from './liveMpv';
+import { applyLiveMpvStats } from './liveMpvStats';
 import {
   RELAY_CHANNEL_LABEL,
   RELAY_CHANNEL_OPTIONS,
@@ -2705,6 +2706,8 @@ export class WebRTCManager {
     const monitor = new ConnectionMonitor({
       pc: pc as unknown as PeerConnectionLike,
       role,
+      // Receptor: enquanto o mpv mostra a live, os números de quadro/fps vêm dele.
+      adjustSample: role === 'receiver' ? (sample) => applyLiveMpvStats(remotePeerId === NATIVE_RELAY_LOCAL_VIEWER ? null : remotePeerId, sample, Date.now()) : undefined,
       sessionId: this.sessionId,
       transmissionId: diagnosticIdentity?.transmissionId ?? null,
       linkId: diagnosticIdentity?.linkId ?? null,

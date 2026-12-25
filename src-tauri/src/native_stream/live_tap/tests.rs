@@ -5,11 +5,11 @@ use std::time::Duration;
 #[test]
 fn descarta_antes_do_quadro_chave() {
     let queue = LiveQueue::new();
-    queue.push(b"p", false, false);
+    queue.push(b"p", false, false, 0);
     assert_eq!(queue.queued(), 0);
     assert!(queue.take_wants_key());
-    queue.push(b"k", true, false);
-    queue.push(b"d", false, false);
+    queue.push(b"k", true, false, 0);
+    queue.push(b"d", false, false, 0);
     assert_eq!(queue.queued(), 2);
     queue.close();
 }
@@ -17,15 +17,15 @@ fn descarta_antes_do_quadro_chave() {
 #[test]
 fn buraco_espera_quadro_chave_e_pede_outro() {
     let queue = LiveQueue::new();
-    queue.push(b"k", true, false);
+    queue.push(b"k", true, false, 0);
     assert_eq!(queue.queued(), 1);
     let _ = queue.take_wants_key();
     assert!(!queue.take_wants_key());
-    queue.push(b"d", false, true);
-    queue.push(b"d2", false, false);
+    queue.push(b"d", false, true, 0);
+    queue.push(b"d2", false, false, 0);
     assert_eq!(queue.queued(), 1);
     assert!(queue.take_wants_key());
-    queue.push(b"k2", true, false);
+    queue.push(b"k2", true, false, 0);
     assert_eq!(queue.queued(), 2);
     queue.close();
 }
@@ -34,22 +34,22 @@ fn buraco_espera_quadro_chave_e_pede_outro() {
 fn estouro_com_quadro_comum_e_com_quadro_chave() {
     let comum = LiveQueue::new();
     for i in 0..MAX_FRAMES {
-        comum.push(&[i as u8], true, false);
+        comum.push(&[i as u8], true, false, 0);
     }
     assert_eq!(comum.queued(), MAX_FRAMES);
     let _ = comum.take_wants_key();
-    comum.push(b"d", false, false);
+    comum.push(b"d", false, false, 0);
     assert_eq!(comum.queued(), 0);
     assert!(comum.take_wants_key());
-    comum.push(b"d", false, false);
+    comum.push(b"d", false, false, 0);
     assert_eq!(comum.queued(), 0);
 
     let chave = LiveQueue::new();
     for i in 0..MAX_FRAMES {
-        chave.push(&[i as u8], true, false);
+        chave.push(&[i as u8], true, false, 0);
     }
     assert_eq!(chave.queued(), MAX_FRAMES);
-    chave.push(b"k", true, false);
+    chave.push(b"k", true, false, 0);
     assert_eq!(chave.queued(), 1);
     let mut buf = [0u8; 16];
     let n = chave.read(&mut buf);
@@ -63,7 +63,7 @@ fn leitura_parcial_e_buf_vazio() {
     let queue = LiveQueue::new();
     let mut empty = [];
     assert_eq!(queue.read(&mut empty), 0);
-    queue.push(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true, false);
+    queue.push(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true, false, 0);
     let mut first = [0u8; 4];
     assert_eq!(queue.read(&mut first), 4);
     assert_eq!(&first, &[1, 2, 3, 4]);
@@ -95,15 +95,73 @@ fn close_acorda_leitor_bloqueado() {
 }
 
 #[test]
+fn close_acorda_quem_espera_liberacao_em_menos_de_50ms() {
+    let queue = LiveQueue::new();
+    let mut buf = [0u8; 64];
+    // Ancora a mídia e adianta 100 ms para o atraso mínimo ficar bem baixo.
+    queue.push(b"f0", true, false, 0);
+    assert!(queue.read(&mut buf) > 0);
+    queue.push(b"f1", false, false, 9_000);
+    // 70 ms de chegada acima do mínimo: jitter alto, alvo de folga em 60 ms.
+    thread::sleep(Duration::from_millis(70));
+    queue.push(b"f2", false, false, 9_000);
+    for _ in 0..60 {
+        queue.push(b"f3", false, false, 9_000);
+    }
+    while queue.queued() > 0 {
+        assert!(queue.read(&mut buf) > 0);
+    }
+    // Mídia salta 500 ms sem relógio: vira o novo mínimo e a folga de 60 ms espera.
+    queue.push(b"f4", false, false, 9_000 + 45_000);
+    let started = Arc::new(queue);
+    let waiter = Arc::clone(&started);
+    let handle = thread::spawn(move || {
+        let mut b = [0u8; 64];
+        waiter.read(&mut b)
+    });
+    thread::sleep(Duration::from_millis(5));
+    let t0 = Instant::now();
+    started.close();
+    let n = handle.join().unwrap();
+    let elapsed = t0.elapsed();
+    println!("close acordou em {:.2}ms", elapsed.as_secs_f64() * 1000.0);
+    assert_eq!(n, 0);
+    assert!(elapsed < Duration::from_millis(50), "close levou {:?}", elapsed);
+}
+
+#[test]
 fn delimitador_no_fim() {
     let queue = LiveQueue::new();
-    queue.push(b"abc", true, false);
+    queue.push(b"abc", true, false, 0);
     let mut buf = [0u8; 9];
     let mut got = 0;
     while got < buf.len() {
         got += queue.read(&mut buf[got..]);
     }
     assert_eq!(&buf, b"abc\x00\x00\x00\x01\x09\xf0");
+    queue.close();
+}
+
+#[test]
+fn ordem_e_bytes_preservados() {
+    let queue = LiveQueue::new();
+    let parts: [&[u8]; 3] = [b"um", b"dois", b"tres"];
+    let mut expected = Vec::new();
+    let mut ticks = 0u32;
+    for part in parts {
+        queue.push(part, true, false, ticks);
+        ticks += 1_500;
+        expected.extend_from_slice(part);
+        expected.extend_from_slice(&AUD);
+    }
+    let mut got = Vec::new();
+    let mut buf = [0u8; 3];
+    while queue.queued() > 0 {
+        let n = queue.read(&mut buf);
+        assert!(n > 0);
+        got.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(got, expected, "ordem ou bytes mudaram");
     queue.close();
 }
 

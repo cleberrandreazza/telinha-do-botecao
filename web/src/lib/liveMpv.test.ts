@@ -32,18 +32,19 @@ const status = (width: number, height: number): LiveMpvStatus => ({
   hwdec: 'd3d11va',
 });
 
-test('a live no mpv so liga no desktop com a chave em on', () => {
-  assert.equal(liveMpvEnabled(true, storageWith(null)), false);
-  assert.equal(liveMpvEnabled(true, storageWith('off')), false);
+test('a live no mpv liga por padrao no desktop, e so o off desliga', () => {
+  assert.equal(liveMpvEnabled(true, storageWith(null)), true);
   assert.equal(liveMpvEnabled(true, storageWith('on')), true);
+  assert.equal(liveMpvEnabled(true, storageWith('off')), false);
 });
 
-test('fora do desktop o recurso nunca liga, mesmo com a chave', () => {
+test('fora do desktop o recurso nunca liga, mesmo sem a chave', () => {
+  assert.equal(liveMpvEnabled(false, storageWith(null)), false);
   assert.equal(liveMpvEnabled(false, storageWith('on')), false);
 });
 
-test('storage bloqueado desliga o recurso em vez de quebrar a tela', () => {
-  assert.equal(liveMpvEnabled(true, brokenStorage), false);
+test('storage bloqueado mantem o padrao (ligado) em vez de quebrar a tela', () => {
+  assert.equal(liveMpvEnabled(true, brokenStorage), true);
 });
 
 test('o mpv so mostra a live com uma vaga, sem zoom, sem pausa e fora do mini player', () => {

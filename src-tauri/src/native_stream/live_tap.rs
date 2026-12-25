@@ -1,20 +1,23 @@
 //! Fila em memória dos quadros H.264 (Annex B) que o relay entrega ao mpv da live.
 //! Não conhece mpv nem Tauri: só fila, espera no Condvar e o tap ativo único.
 
+use crate::native_stream::live_pacer::Pacer;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 const AUD: [u8; 6] = [0, 0, 0, 1, 0x09, 0xF0];
 const MAX_FRAMES: usize = 120;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 struct QueueState {
-    frames: VecDeque<(Vec<u8>, usize)>,
+    frames: VecDeque<(Vec<u8>, usize, Instant)>,
     bytes: usize,
     awaiting_key: bool,
     closed: bool,
     wants_key: bool,
+    pacer: Pacer,
 }
 
 /// Fila de quadros do tap. `push` nunca espera pelo leitor; `read` bloqueia até dados ou `close`.
@@ -23,10 +26,17 @@ pub struct LiveQueue {
     ready: Condvar,
     /// O mpv já mostrou imagem; o elo local passa a receber só quadros de vida.
     shown: AtomicBool,
+    paced: bool,
+    timer: AtomicBool,
 }
 
 impl LiveQueue {
     fn new() -> Self {
+        let paced = !std::env::var("TELINHA_LIVE_PACER")
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
+        if paced {
+            begin_period();
+        }
         Self {
             state: Mutex::new(QueueState {
                 frames: VecDeque::new(),
@@ -34,10 +44,17 @@ impl LiveQueue {
                 awaiting_key: true,
                 closed: false,
                 wants_key: true,
+                pacer: Pacer::new(),
             }),
             ready: Condvar::new(),
             shown: AtomicBool::new(false),
+            paced,
+            timer: AtomicBool::new(paced),
         }
+    }
+
+    fn end_period(&self) {
+        if self.timer.swap(false, Ordering::AcqRel) { end_period(); }
     }
 
     pub fn set_shown(&self) {
@@ -48,7 +65,7 @@ impl LiveQueue {
         self.shown.load(Ordering::Acquire)
     }
 
-    pub fn push(&self, data: &[u8], key: bool, gap: bool) {
+    pub fn push(&self, data: &[u8], key: bool, gap: bool, ticks: u32) {
         if data.is_empty() {
             return;
         }
@@ -58,6 +75,7 @@ impl LiveQueue {
         }
         if gap {
             state.awaiting_key = true;
+            state.pacer.reset();
         }
         if state.awaiting_key && !key {
             state.wants_key = true;
@@ -76,11 +94,17 @@ impl LiveQueue {
                 return;
             }
         }
+        let now = Instant::now();
+        let release = if self.paced {
+            state.pacer.release_at(ticks, now)
+        } else {
+            now
+        };
         let mut frame = Vec::with_capacity(size);
         frame.extend_from_slice(data);
         frame.extend_from_slice(&AUD);
         state.bytes += frame.len();
-        state.frames.push_back((frame, 0));
+        state.frames.push_back((frame, 0, release));
         self.ready.notify_all();
     }
 
@@ -93,23 +117,40 @@ impl LiveQueue {
             if state.closed {
                 return 0;
             }
-            if !state.frames.is_empty() {
-                let (n, done) = {
-                    let (frame, offset) = state.frames.front_mut().expect("fila não vazia");
-                    let remaining = &frame[*offset..];
-                    let n = remaining.len().min(buf.len());
-                    buf[..n].copy_from_slice(&remaining[..n]);
-                    *offset += n;
-                    (n, *offset >= frame.len())
-                };
-                if done {
-                    if let Some((frame, _)) = state.frames.pop_front() {
-                        state.bytes = state.bytes.saturating_sub(frame.len());
-                    }
-                }
-                return n;
+            if state.frames.is_empty() {
+                state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+                continue;
             }
-            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+            let (offset, release) = {
+                let front = state.frames.front().expect("fila não vazia");
+                (front.1, front.2)
+            };
+            // Só o começo de um quadro novo espera; o resto continua na hora.
+            if offset == 0 && self.paced && state.frames.len() <= 12 {
+                let now = Instant::now();
+                if let Some(wait) = release.checked_duration_since(now) {
+                    let (next, _) = self
+                        .ready
+                        .wait_timeout(state, wait)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = next;
+                    continue;
+                }
+            }
+            let (n, done) = {
+                let (frame, offset, _) = state.frames.front_mut().expect("fila não vazia");
+                let remaining = &frame[*offset..];
+                let n = remaining.len().min(buf.len());
+                buf[..n].copy_from_slice(&remaining[..n]);
+                *offset += n;
+                (n, *offset >= frame.len())
+            };
+            if done {
+                if let Some((frame, _, _)) = state.frames.pop_front() {
+                    state.bytes = state.bytes.saturating_sub(frame.len());
+                }
+            }
+            return n;
         }
     }
 
@@ -119,6 +160,8 @@ impl LiveQueue {
         state.bytes = 0;
         state.closed = true;
         self.ready.notify_all();
+        drop(state);
+        self.end_period();
     }
 
     pub fn take_wants_key(&self) -> bool {
@@ -130,6 +173,22 @@ impl LiveQueue {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).frames.len()
     }
 }
+
+impl Drop for LiveQueue {
+    fn drop(&mut self) {
+        self.end_period();
+    }
+}
+
+/// Resolução do timer em 1 ms para o `wait_timeout` acordar perto da liberação.
+#[cfg(windows)]
+fn begin_period() { unsafe { let _ = windows::Win32::Media::timeBeginPeriod(1); } }
+#[cfg(windows)]
+fn end_period() { unsafe { let _ = windows::Win32::Media::timeEndPeriod(1); } }
+#[cfg(not(windows))]
+fn begin_period() {}
+#[cfg(not(windows))]
+fn end_period() {}
 
 struct ActiveTap {
     sharer_id: String,

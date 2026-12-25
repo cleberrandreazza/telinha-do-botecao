@@ -14,7 +14,8 @@ use std::time::Duration;
 /// estimativa inicial do str0m.
 pub const START_BPS: i64 = 4_500_000;
 pub const MIN_BPS: i64 = 2_000_000;
-pub const MAX_BPS: i64 = 14_000_000;
+/// Teto para cena rápida em 1080p60. Cena parada gasta menos sozinha (QP mínimo do encoder).
+pub const MAX_BPS: i64 = 24_000_000;
 
 /// Folga somada ao bitrate do Opus para os cabeçalhos RTP e SRTP. É uma aproximação, não
 /// uma medida: 50 pacotes por segundo.
@@ -88,12 +89,12 @@ impl Change {
     }
 }
 
-/// A estimativa presa entre 2 e 10 Mbps.
+/// A estimativa presa entre 2 e 24 Mbps.
 pub fn clamp_target(estimate_bps: i64) -> i64 {
     estimate_bps.clamp(MIN_BPS, MAX_BPS)
 }
 
-/// 90% da taxa que saiu pelo socket, presa em 2–10 Mbps.
+/// 90% da taxa que saiu pelo socket, presa em 2–24 Mbps.
 pub fn send_ceiling(sent_bps: i64) -> i64 {
     if sent_bps <= 0 {
         return MIN_BPS;
@@ -136,7 +137,7 @@ pub fn ema_step(previous: Option<f64>, sample: f64, dt: Duration) -> f64 {
     alpha * sample + (1.0 - alpha) * previous
 }
 
-/// Alvo de uma subida: 90% do mínimo suavizado, preso em 2–14 Mbps.
+/// Alvo de uma subida: 90% do mínimo suavizado, preso em 2–24 Mbps.
 pub fn rise_target(smoothed_min_bps: i64) -> i64 {
     clamp_target(((smoothed_min_bps as f64) * RISE_FRACTION).round() as i64)
 }
@@ -328,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn estimate_is_clamped_between_two_and_fourteen() {
+    fn estimate_is_clamped_between_two_and_twenty_four() {
         assert_eq!(clamp_target(50 * MBPS), MAX_BPS);
         assert_eq!(clamp_target(500_000), MIN_BPS);
         assert_eq!(
@@ -464,7 +465,7 @@ mod tests {
     #[test]
     fn send_ceiling_is_ninety_percent_and_a_stuck_queue_needs_a_real_deficit() {
         assert_eq!(send_ceiling(7_500_000), 6_750_000);
-        assert_eq!(send_ceiling(16 * MBPS), MAX_BPS);
+        assert_eq!(send_ceiling(30 * MBPS), MAX_BPS);
         assert_eq!(send_ceiling(1_000_000), MIN_BPS);
         assert_eq!(queue_delay_ms(168_750, 7_500_000), Some(180));
         assert!(queue_is_stuck(301, 9_500_000, 7_500_000));
@@ -478,9 +479,9 @@ mod tests {
         assert_eq!(parse_fixed_mbps("5"), Ok(5_000_000));
         assert_eq!(START_BPS, 4_500_000);
         assert_eq!(parse_fixed_mbps("2"), Ok(MIN_BPS));
-        assert_eq!(parse_fixed_mbps("14"), Ok(MAX_BPS));
+        assert_eq!(parse_fixed_mbps("24"), Ok(MAX_BPS));
         assert!(parse_fixed_mbps("1").is_err());
-        assert!(parse_fixed_mbps("15").is_err());
+        assert!(parse_fixed_mbps("25").is_err());
         assert!(parse_fixed_mbps("x").is_err());
     }
 }

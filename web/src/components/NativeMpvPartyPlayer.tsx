@@ -39,6 +39,7 @@ import { StarvationMeter, averageMbps, heavySourceNotice, mibpsToMbps } from '..
 import { parseTimedText, type TimedText } from '../lib/party/subtitleTranslation';
 import type { RoomTiming } from '../lib/party/subtitlePick';
 import { nextVideoFitIndex, videoFitAt } from '../lib/videoFit';
+import { YOUTUBE_MPV_OPEN_LIMIT_MS, youtubeMpvFailureCode, youtubeMpvMaxHeight, youtubeMpvVideoId, type YouTubeMpvResolved } from '../lib/party/youtubeMpv';
 
 const VOLUME_KEY = 'botecao-party-volume';
 
@@ -110,18 +111,32 @@ interface NativeMpvPartyPlayerProps {
   topActions?: ReactNode;
   cinema?: { background?: string; logo?: string; description?: string };
   hidden?: boolean;
-  onFallback: () => void;
+  /** Só o YouTube no mpv chama com motivo: a sala troca para o player oficial. */
+  onFallback: (reason?: string) => void;
 }
 
 type SubtitleChoice = 'translated' | 'off' | number | PartySubtitle | null;
 
 export default function NativeMpvPartyPlayer({
-  party, src, media, myPeerId, serverNow, onControl, onReadyChange, onSubtitleTiming, onQueueEnded,
+  party, src, media, myPeerId, serverNow, onControl: onControlProp, onReadyChange, onSubtitleTiming, onQueueEnded,
   onLeave, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
   forceMuted = false, topActions, cinema, hidden = false, onFallback,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** `youtube:<id>` toca no mpv. Qualquer falha dele vira troca para o player oficial. */
+  const youtubeId = youtubeMpvVideoId(src);
+  /** Depois da troca, este componente não manda mais nada para a sala (nem o null da desmontagem). */
+  const fallenRef = useRef(false);
+  const fallBack = (reason: string) => {
+    if (fallenRef.current) return;
+    fallenRef.current = true;
+    partyLog('mpv: YouTube trocado pelo player oficial', { reason }, 'warn');
+    onFallback(reason);
+  };
+  const onControl: NativeMpvPartyPlayerProps['onControl'] = (playing, position, playbackRate) => {
+    if (!fallenRef.current) onControlProp(playing, position, playbackRate);
+  };
   const [starting, setStarting] = useState(true);
   /** Download do libmpv na primeira vez (app portátil sem a DLL). */
   const [runtimeProgress, setRuntimeProgress] = useState<{ received: number; total: number | null } | null>(null);
@@ -196,8 +211,8 @@ export default function NativeMpvPartyPlayer({
   const readyReportedRef = useRef(false);
   const onReadyRef = useRef(onReadyChange);
   const onQueueEndedRef = useRef(onQueueEnded);
-  onReadyRef.current = onReadyChange;
-  onQueueEndedRef.current = onQueueEnded;
+  onReadyRef.current = onReadyChange && ((partyId, ready) => { if (!fallenRef.current) onReadyChange(partyId, ready); });
+  onQueueEndedRef.current = (expectedSeq, position) => { if (!fallenRef.current) onQueueEnded(expectedSeq, position); };
   useEffect(() => { endedRef.current = false; }, [party.seq]);
   /** Último seek pedido ao mpv (pela sincronia ou pelo usuário) e quanto os seeks levam. */
   const lastSeekRef = useRef<{ at: number; target: number; lead: number | null } | null>(null);
@@ -233,6 +248,8 @@ export default function NativeMpvPartyPlayer({
     let cancelled = false;
     let started = false;
     let retryTimer = 0;
+    let openTimer = 0;
+    fallenRef.current = false;
     setStarting(true);
     setError(null);
     setStatus(null);
@@ -261,6 +278,28 @@ export default function NativeMpvPartyPlayer({
         stopProgress();
         setRuntimeProgress(null);
       }
+      // YouTube: endereços novos a cada abertura. A posição da sala sai só depois da resposta.
+      if (youtubeId) {
+        let resolved: YouTubeMpvResolved;
+        try {
+          resolved = await invoke<YouTubeMpvResolved>('youtube_mpv_resolve', {
+            videoId: youtubeId,
+            maxHeight: youtubeMpvMaxHeight(window.screen.height * window.devicePixelRatio),
+          });
+        } catch (reason) {
+          if (!cancelled) fallBack(youtubeMpvFailureCode(reason));
+          return;
+        }
+        if (cancelled) return;
+        if (resolved.live) {
+          fallBack('live');
+          return;
+        }
+        openTimer = window.setTimeout(() => {
+          // Duração conhecida não basta: preso carregando também troca.
+          if (!cancelled && (!readyReportedRef.current || statusRef.current?.buffering)) fallBack('demorou');
+        }, YOUTUBE_MPV_OPEN_LIMIT_MS);
+      }
       if (cancelled) return;
       // Abre já no ponto da sala: do começo, o seek só saía depois de baixar um trecho que ninguém vai ver.
       const room = partyRef.current;
@@ -288,6 +327,10 @@ export default function NativeMpvPartyPlayer({
         retryTimer = window.setTimeout(() => reopenPlayer(reopenCount + 1), 1_500);
         return;
       }
+      if (youtubeId) {
+        fallBack(youtubeMpvFailureCode(reason));
+        return;
+      }
       setStarting(false);
       setError(partyErrorText(reason));
       onReadyRef.current?.(party.partyId, null);
@@ -295,6 +338,7 @@ export default function NativeMpvPartyPlayer({
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer);
+      window.clearTimeout(openTimer);
       onReadyRef.current?.(party.partyId, null);
       if (started) {
         void serializeMpvLifecycle(() => invoke('native_mpv_stop').then(() => undefined));
@@ -374,6 +418,8 @@ export default function NativeMpvPartyPlayer({
       if (again) {
         setRevealedSrc(null);
         reopenPlayer(used + 1);
+      } else if (youtubeId) {
+        fallBack(reason);
       } else {
         setError(reason);
       }
@@ -472,7 +518,8 @@ export default function NativeMpvPartyPlayer({
   // Arquivo pesado demais para esta internet: avisa e registra os números.
   useEffect(() => {
     setHeavyNotice(null);
-    if (starting || error) return;
+    // Arquivo de torrent/gateway só: o YouTube não tem download local para medir.
+    if (starting || error || youtubeId) return;
     const meter = new StarvationMeter();
     let cancelled = false;
     let loggedAt = 0;
@@ -694,6 +741,8 @@ export default function NativeMpvPartyPlayer({
   const [bundled, setBundled] = useState<{ src: string; items: PartySubtitle[] } | null>(null);
   useEffect(() => {
     let stopped = false;
+    // Sem legendas do gateway no YouTube: sem lista, a tradução também fica parada.
+    if (youtubeId) return;
     void partyTorrentSubtitles(src).then((items) => {
       if (!stopped) setBundled({ src, items });
     });

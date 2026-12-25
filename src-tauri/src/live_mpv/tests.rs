@@ -23,9 +23,11 @@ fn toca_quadros_sinteticos_e_encerra_rapido() {
     assert!(!units.is_empty(), "sem quadros sintéticos");
     let began = Instant::now();
     let mut width = 0u32;
+    let mut ticks = 0u32;
     while began.elapsed() < Duration::from_secs(3) {
         for (data, key) in &units {
-            queue.push(data, *key, false);
+            queue.push(data, *key, false, ticks);
+            ticks = ticks.wrapping_add(1_500);
             std::thread::sleep(Duration::from_millis(16));
             if width == 0 {
                 let guard = instance.player.lock().unwrap_or_else(|e| e.into_inner());

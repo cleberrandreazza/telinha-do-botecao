@@ -834,7 +834,7 @@ fn feed_live_tap(session: &mut RelaySession, units: &[MediaUnit]) {
         return;
     };
     for unit in units.iter().filter(|unit| !unit.audio) {
-        queue.push(&unit.data, is_keyframe(&unit.data), unit.gap);
+        queue.push(&unit.data, is_keyframe(&unit.data), unit.gap, unit.rtp_ticks);
     }
     if queue.take_wants_key() {
         session.key_wanted = true;

@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { liveMpvHasPicture, liveMpvSurface, type LiveMpvStatus } from '../lib/liveMpv';
+import { noteLiveMpvStatus } from '../lib/liveMpvStats';
 
 /** Intervalo da consulta ao estado do mpv. */
 const POLL_MS = 500;
@@ -39,6 +40,7 @@ export function useLiveMpv({ sharerId, containerRef, wanted }: UseLiveMpvOptions
     const giveUp = (reason: unknown, what: string) => {
       cancelled = true;
       console.warn(`live no mpv: ${what}; volta ao <video>`, reason);
+      noteLiveMpvStatus(id, null, Date.now());
       setShowing(false);
       setOpened(false);
       void serializeLiveMpv(() => invoke('live_mpv_stop')).catch(() => undefined);
@@ -51,6 +53,7 @@ export function useLiveMpv({ sharerId, containerRef, wanted }: UseLiveMpvOptions
           const status = await invoke<LiveMpvStatus | null>('live_mpv_status');
           if (cancelled) return;
           failures = 0;
+          noteLiveMpvStatus(id, liveMpvHasPicture(status) ? status : null, Date.now());
           setShowing(liveMpvHasPicture(status));
         } catch (reason) {
           if (cancelled) return;
@@ -83,6 +86,7 @@ export function useLiveMpv({ sharerId, containerRef, wanted }: UseLiveMpvOptions
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      noteLiveMpvStatus(id, null, Date.now());
       setShowing(false);
       setOpened(false);
       void serializeLiveMpv(() => invoke('live_mpv_stop')).catch(() => undefined);

@@ -3,19 +3,19 @@
  * O vídeo fica numa janela nativa; a página só deixa o retângulo transparente.
  */
 
-/** Chave do localStorage. Sem o valor `on`, o recurso fica desligado. */
+/** Chave do localStorage. Sem valor ou com `on`, o recurso fica ligado no desktop. */
 export const LIVE_MPV_KEY = 'telinha-live-mpv';
 
-/** Só no app desktop, e só quando a pessoa ligou a chave. */
+/** Só no app desktop. Ligado por padrão; só o valor `off` desliga. */
 export function liveMpvEnabled(
   desktop: boolean,
   storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage,
 ): boolean {
   if (!desktop) return false;
   try {
-    return storage?.getItem(LIVE_MPV_KEY) === 'on';
+    return storage?.getItem(LIVE_MPV_KEY) !== 'off';
   } catch {
-    return false;
+    return true;
   }
 }
 

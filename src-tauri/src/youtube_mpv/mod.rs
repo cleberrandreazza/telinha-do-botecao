@@ -1,0 +1,152 @@
+//! Encaixe do mpv com YouTube: resolve o vídeo com yt-dlp (process.rs),
+//! guarda o resultado por até 5 min e entrega ao player (native_mpv.rs).
+
+pub(crate) mod link;
+mod process;
+
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use tauri::Manager;
+
+/// `yt-dlp.exe` ao lado do executável; senão `<app_local_data_dir>/yt-dlp/yt-dlp.exe`.
+pub fn tool_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let beside = exe.parent()?.join("yt-dlp.exe");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    let dir = app.path().app_local_data_dir().ok()?;
+    let path = dir.join("yt-dlp").join("yt-dlp.exe");
+    path.is_file().then_some(path)
+}
+
+/// Argumentos do yt-dlp (pura). Altura fora de 144..=2160 vira 1080.
+pub(super) fn tool_args(id: &str, max_height: u32) -> Vec<String> {
+    let height = if (144..=2160).contains(&max_height) { max_height } else { 1080 };
+    let format = format!("bv*[height<={height}][vcodec!^=av01]+ba/bv*[height<={height}]+ba/b");
+    vec![
+        "--no-config".to_string(),
+        "--no-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--no-js-runtimes".to_string(),
+        "--socket-timeout".to_string(),
+        "8".to_string(),
+        "-f".to_string(),
+        format,
+        "--print".to_string(),
+        "%(.{is_live,live_status,duration,url,height,fps,vcodec,requested_formats})j".to_string(),
+        "--".to_string(),
+        format!("https://www.youtube.com/watch?v={id}"),
+    ]
+}
+
+#[derive(serde::Serialize)]
+pub struct YoutubeResolved {
+    pub live: bool,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
+    pub codec: String,
+}
+
+struct Stored {
+    id: String,
+    resolved: link::Resolved,
+    at: Instant,
+}
+
+static STORED: Mutex<Option<Stored>> = Mutex::new(None);
+
+fn store(stored: Stored) {
+    let mut guard = STORED.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(stored);
+}
+
+/// Retira o guardado se for do mesmo id e tiver menos de 5 min.
+pub(crate) fn take(id: &str) -> Option<link::Resolved> {
+    let mut guard = STORED.lock().unwrap_or_else(|e| e.into_inner());
+    let stored = guard.as_ref()?;
+    if stored.id != id || stored.at.elapsed() >= Duration::from_secs(300) {
+        return None;
+    }
+    guard.take().map(|stored| stored.resolved)
+}
+
+#[tauri::command]
+pub async fn youtube_mpv_resolve(
+    app: tauri::AppHandle,
+    video_id: String,
+    max_height: u32,
+) -> Result<YoutubeResolved, String> {
+    if !link::valid_video_id(&video_id) {
+        return Err("indisponivel".to_string());
+    }
+    let exe = tool_path(&app).ok_or("sem-ferramenta")?;
+    let args = tool_args(&video_id, max_height);
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        process::run_tool(&exe, &args, Duration::from_secs(10))
+    })
+    .await
+    .map_err(|_| "falha".to_string())?
+    .map_err(|e| e.to_string())?;
+    if !out.ok {
+        return Err(link::error_code(&out.stderr).to_string());
+    }
+    let resolved = link::parse_resolved(out.stdout.trim()).map_err(|e| e.to_string())?;
+    if resolved.live {
+        // Live não fica guardado; limpa o guardado do mesmo id.
+        let mut guard = STORED.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|s| s.id == video_id) {
+            *guard = None;
+        }
+        return Ok(YoutubeResolved { live: true, height: None, fps: None, codec: String::new() });
+    }
+    store(Stored { id: video_id.clone(), resolved: resolved.clone(), at: Instant::now() });
+    Ok(YoutubeResolved {
+        live: false,
+        height: resolved.height,
+        fps: resolved.fps,
+        codec: resolved.codec,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_pura() {
+        let args = tool_args("dQw4w9WgXcQ", 720);
+        assert!(args.contains(&"--no-config".to_string()));
+        assert!(args.contains(&"--no-js-runtimes".to_string()));
+        assert!(args.contains(&"bv*[height<=720][vcodec!^=av01]+ba/bv*[height<=720]+ba/b".to_string()));
+        assert_eq!(args.last().unwrap(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        // Altura fora da faixa vira 1080.
+        let args = tool_args("dQw4w9WgXcQ", 100);
+        assert!(args.contains(&"bv*[height<=1080][vcodec!^=av01]+ba/bv*[height<=1080]+ba/b".to_string()));
+    }
+
+    #[test]
+    fn take_guardado() {
+        let resolved = link::Resolved {
+            live: false,
+            video: "https://rr1.googlevideo.com/v".to_string(),
+            audio: None,
+            duration: None,
+            height: None,
+            fps: None,
+            codec: "vp9".to_string(),
+        };
+        // Retira uma vez só.
+        store(Stored { id: "take1test01".to_string(), resolved: resolved.clone(), at: Instant::now() });
+        assert!(take("take1test01").is_some());
+        assert!(take("take1test01").is_none());
+        // Id diferente não retira.
+        store(Stored { id: "take2test01".to_string(), resolved, at: Instant::now() });
+        assert!(take("outraCoisa1").is_none());
+        assert!(take("take2test01").is_some());
+    }
+}

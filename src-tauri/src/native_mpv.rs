@@ -8,6 +8,8 @@ use std::{
 };
 use tauri::State;
 
+mod film;
+
 #[cfg(windows)]
 use windows::{
     core::w,
@@ -48,6 +50,7 @@ struct MpvInstance {
     api: MpvApi,
     handle: *mut c_void,
     child_hwnd: isize,
+    quality: Mutex<film::QualityGuard>,
 }
 
 #[cfg(windows)]
@@ -282,7 +285,15 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
         if source.trim().is_empty() || source.len() > 4096 || source.contains('\0') {
             return Err("A fonte de reprodução é inválida".into());
         }
-        let media_value = validated_media_source(&source)?;
+        // YouTube: o endereço já foi validado em youtube_mpv::link; não passa por
+        // validated_media_source. O áudio (separado) entra na opção audio-files.
+        let (media_value, audio_url) = match source.strip_prefix("youtube:") {
+            Some(id) => {
+                let resolved = crate::youtube_mpv::take(id).ok_or("endereco expirou".to_string())?;
+                (resolved.video, resolved.audio)
+            }
+            None => (validated_media_source(&source)?, None),
+        };
         let media = CString::new(media_value.as_bytes())
             .map_err(|_| "A fonte contém caractere NUL".to_string())?;
         let child_hwnd = create_child(&window)?;
@@ -309,8 +320,8 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 // GPU decodifica: menos CPU e menos quadros na RAM.
                 ("hwdec", c"auto-safe"),
                 // O gateway é 127.0.0.1 (conta como rede). Medido com um 2160p HEVC parado:
-                // 256 MiB são ~96 s num 4K comum e só 12 s num remaster de 176 Mbps. Usa até 2 GiB
-                // conforme a RAM livre, no máximo 10 min. É o trecho "carregado" que a barra mostra.
+                // 256 MiB são ~96 s num 4K comum e só 12 s num remaster de 176 Mbps. Usa de 128 MiB
+                // a 512 MiB conforme a RAM livre (~3 min no teto). É o trecho "carregado" da barra.
                 ("demuxer-max-bytes", forward.as_c_str()),
                 ("demuxer-max-back-bytes", c"64MiB"),
                 ("cache-secs", c"600"),
@@ -326,6 +337,16 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                     return Err(mpv_error("mpv_set_option_string", code));
                 }
             }
+            // Áudio separado do YouTube: opção audio-files (lista separada por ';').
+            if let Some(audio) = &audio_url {
+                // link.rs já recusou NUL; vazio só abriria o vídeo sem som.
+                let value = CString::new(crate::youtube_mpv::link::option_list_item(audio)).unwrap_or_default();
+                let code = unsafe { (api.set_option_string)(handle, c"audio-files".as_ptr(), value.as_ptr()) };
+                if code < 0 {
+                    unsafe { (api.terminate_destroy)(handle) };
+                    return Err(mpv_error("mpv_set_option_string", code));
+                }
+            }
             // Quem entra no meio abre direto no ponto da sala. Abrindo do começo, o mpv só atende o
             // seek depois de terminar a leitura do início, que num torrent pode demorar muito.
             if let Some(start) = &start {
@@ -335,10 +356,16 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                     return Err(mpv_error("opção start", code));
                 }
             }
+            // Imagem do filme (quadros originais, sem interpolação). Recusa só avisa.
+            film::apply_options(|name, value| {
+                let (Ok(name), Ok(value)) = (CString::new(name), CString::new(value)) else { return -1 };
+                unsafe { (api.set_option_string)(handle, name.as_ptr(), value.as_ptr()) }
+            });
             // Diagnóstico só no build de dev: log do mpv (demux, rede, decoder) em
             // `%TEMP%\telinha-mpv-debug.log`. O app usa `terminal=no`, então sem isto
-            // não há como ver em que passo a abertura parou.
-            if cfg!(debug_assertions) {
+            // não há como ver em que passo a abertura parou. No YouTube o log é
+            // desligado: registraria os endereços (têm o IP da pessoa).
+            if cfg!(debug_assertions) && !source.starts_with("youtube:") {
                 let log_path = std::env::temp_dir().join("telinha-mpv-debug.log");
                 if let Ok(log_path) = CString::new(log_path.to_string_lossy().as_bytes()) {
                     for (name, value) in [(c"log-file", log_path.as_c_str()), (c"msg-level", c"all=v")] {
@@ -358,7 +385,7 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 unsafe { (api.terminate_destroy)(handle) };
                 return Err(mpv_error("loadfile", loaded));
             }
-            Ok(MpvInstance { _library: library, api, handle, child_hwnd })
+            Ok(MpvInstance { _library: library, api, handle, child_hwnd, quality: Mutex::new(film::QualityGuard::new()) })
         })();
         match setup {
             Ok(instance) => { *slot = Some(instance); Ok(()) }
@@ -417,6 +444,9 @@ pub async fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<N
             || read_property(instance, "seeking")?.as_deref() == Some("yes");
         let idle = read_property(instance, "idle-active")?.as_deref() == Some("yes");
         let cache_end = read_property(instance, "demuxer-cache-time")?.and_then(|v| v.parse().ok());
+        // Qualidade é melhor esforço: nunca faz o status falhar.
+        let playing = !paused && !buffering && !eof_reached && !idle;
+        film::tick_quality(instance, playing, time_pos);
         Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached, buffering, cache_end, idle })
         })
         .await
@@ -648,9 +678,10 @@ pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: Sta
     }
 }
 
-/// Buffer do filme à frente: um oitavo da RAM livre, entre 256 MiB e 2 GiB.
+/// Buffer do filme à frente: um oitavo da RAM livre, entre 128 MiB e 512 MiB.
+/// 256 MiB são ~96 s de um 4K comum; 512 MiB, ~3 min. `cache-secs` segue como teto de tempo.
 fn forward_buffer_mib(available_mib: u64) -> u64 {
-    (available_mib / 8).clamp(256, 2048)
+    (available_mib / 8).clamp(128, 512)
 }
 
 #[cfg(windows)]
@@ -1028,7 +1059,7 @@ fn run_scan(library_path: PathBuf, media: String, from: f64, max_seconds: f64, m
     if handle.is_null() {
         return Err("mpv_create retornou nulo".into());
     }
-    let instance = MpvInstance { _library: library, api, handle, child_hwnd: 0 };
+    let instance = MpvInstance { _library: library, api, handle, child_hwnd: 0, quality: Mutex::new(film::QualityGuard::new()) };
     let start = format!("{from:.3}");
     let filter = level_tap_filter(&path);
     let options: [(&str, &str); 12] = [
@@ -1665,9 +1696,10 @@ mod buffer_tests {
 
     #[test]
     fn buffer_do_filme_acompanha_a_ram_livre() {
-        assert_eq!(forward_buffer_mib(0), 256);
-        assert_eq!(forward_buffer_mib(8 * 1024), 1024);
-        assert_eq!(forward_buffer_mib(64 * 1024), 2048);
+        assert_eq!(forward_buffer_mib(0), 128);
+        assert_eq!(forward_buffer_mib(2 * 1024), 256);
+        assert_eq!(forward_buffer_mib(8 * 1024), 512);
+        assert_eq!(forward_buffer_mib(64 * 1024), 512);
         #[cfg(windows)]
         assert!(available_memory_mib() > 0);
     }
