@@ -28,6 +28,7 @@ import {
   type RelayWatch,
 } from './relayWatch';
 import { isTauriDesktop } from './utils';
+import { liveMpvEnabled } from './liveMpv';
 import {
   RELAY_CHANNEL_LABEL,
   RELAY_CHANNEL_OPTIONS,
@@ -413,6 +414,8 @@ export class WebRTCManager {
   private relaySeq = 0;
   /** Transmissões para as quais este desktop atua como nó relay nativo. */
   private readonly nativeRelaySharers = new Set<string>();
+  /** Lives em que o próprio nó relay já foi ligado para o mpv (uma vez por live). */
+  private readonly ownNodeWatched = new Set<string>();
   private readonly nativeRelayConfig = new Map<string, string>();
   /** Nó relay ainda abrindo (socket e STUN): o direto segue na tela até ele ficar pronto. */
   private readonly relayNodeStarting = new Set<string>();
@@ -1200,6 +1203,7 @@ export class WebRTCManager {
    */
   stopReceiving(peerId: string) {
     this.leftLives.add(peerId);
+    this.ownNodeWatched.delete(peerId);
     // Pelo relay, o vídeo vem do pai: largá-lo aqui evita que o próximo plano peça
     // de volta uma live que a pessoa fechou.
     for (const parentId of [this.pendingRelaySwitch.get(peerId), this.relayActiveParent.get(peerId)]) {
@@ -2922,6 +2926,10 @@ export class WebRTCManager {
       if (pc.connectionState === 'connected') {
         monitor.markConnected();
         this.cancelLinkDrop(key);
+        // Só o direto com quem transmite (não o loopback nem um pai de relay).
+        if (role === 'receiver' && tilePeerId === remotePeerId && remotePeerId !== NATIVE_RELAY_LOCAL_VIEWER) {
+          this.watchThroughOwnNode(remotePeerId);
+        }
       } else if (pc.connectionState === 'connecting') {
         this.cancelLinkDrop(key);
       } else if (pc.connectionState === 'failed') {
@@ -4133,9 +4141,23 @@ export class WebRTCManager {
     for (const sharerId of [...this.nativeRelaySharers]) {
       const listeners = this.receiverStreamListeners.get(sharerId);
       this.stopReceiving(sharerId);
+      // O nó próprio já falhou nesta live: não entrar nele de novo quando o direto conectar.
+      this.ownNodeWatched.add(sharerId);
       if (listeners) this.receiverStreamListeners.set(sharerId, listeners);
       this.requestStream(sharerId);
     }
+  }
+
+  /** Com o mpv ligado, quem assiste pelo desktop recebe pelo próprio nó relay (só uma vez por live). */
+  private watchThroughOwnNode(sharerId: string) {
+    if (!liveMpvEnabled(isTauriDesktop())) return;
+    if (this.localStream || this.nativeHost) return;
+    if (this.nativeRelaySharers.size > 0 || this.leftLives.has(sharerId)) return;
+    if (this.ownNodeWatched.has(sharerId)) return;
+    this.ownNodeWatched.add(sharerId);
+    this.syncRelayNode(sharerId, sharerId, []).catch((reason) => {
+      console.warn(`[WebRTC] nó relay próprio de ${sharerId} não abriu`, reason);
+    });
   }
 
   /** Desliga o nó relay desta live. O estado some já, antes de o app nativo responder. */

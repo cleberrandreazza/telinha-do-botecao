@@ -4,6 +4,7 @@ mod capture;
 mod native_stream;
 mod native_player_poc;
 mod native_mpv;
+mod live_mpv;
 mod deep_link;
 mod desktop_prefs;
 mod discord_rpc;
@@ -59,6 +60,7 @@ pub fn run() {
         .manage(party_local::PartyGateway::default())
         .manage(native_player_poc::NativePlayerPocState::default())
         .manage(native_mpv::NativeMpvState::default())
+        .manage(live_mpv::LiveMpvState::default())
         .invoke_handler(tauri::generate_handler![
             system_idle::system_idle_ms,
             updater::check_for_update,
@@ -150,6 +152,14 @@ pub fn run() {
             native_mpv::native_mpv_add_subtitle,
             #[cfg(windows)]
             native_mpv::native_mpv_set_generated_subtitle,
+            #[cfg(windows)]
+            live_mpv::live_mpv_start,
+            #[cfg(windows)]
+            live_mpv::live_mpv_resize,
+            #[cfg(windows)]
+            live_mpv::live_mpv_stop,
+            #[cfg(windows)]
+            live_mpv::live_mpv_status,
             subtitle_translator::subtitle_translator_ensure,
             subtitle_translator::subtitle_translate,
             subtitle_translator::subtitle_translator_stop,

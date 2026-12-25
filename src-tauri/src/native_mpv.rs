@@ -20,26 +20,26 @@ use windows::{
     },
 };
 
-type MpvCreate = unsafe extern "C" fn() -> *mut c_void;
-type MpvSetOptionString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
-type MpvInitialize = unsafe extern "C" fn(*mut c_void) -> c_int;
-type MpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
-type MpvGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
-type MpvSetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
-type MpvFree = unsafe extern "C" fn(*mut c_void);
-type MpvTerminateDestroy = unsafe extern "C" fn(*mut c_void);
+pub(crate) type MpvCreate = unsafe extern "C" fn() -> *mut c_void;
+pub(crate) type MpvSetOptionString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+pub(crate) type MpvInitialize = unsafe extern "C" fn(*mut c_void) -> c_int;
+pub(crate) type MpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
+pub(crate) type MpvGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
+pub(crate) type MpvSetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+pub(crate) type MpvFree = unsafe extern "C" fn(*mut c_void);
+pub(crate) type MpvTerminateDestroy = unsafe extern "C" fn(*mut c_void);
 
 #[cfg(windows)]
 #[derive(Clone, Copy)]
-struct MpvApi {
-    create: MpvCreate,
-    set_option_string: MpvSetOptionString,
-    initialize: MpvInitialize,
-    command: MpvCommand,
-    get_property_string: MpvGetPropertyString,
-    set_property_string: MpvSetPropertyString,
-    free: MpvFree,
-    terminate_destroy: MpvTerminateDestroy,
+pub(crate) struct MpvApi {
+    pub(crate) create: MpvCreate,
+    pub(crate) set_option_string: MpvSetOptionString,
+    pub(crate) initialize: MpvInitialize,
+    pub(crate) command: MpvCommand,
+    pub(crate) get_property_string: MpvGetPropertyString,
+    pub(crate) set_property_string: MpvSetPropertyString,
+    pub(crate) free: MpvFree,
+    pub(crate) terminate_destroy: MpvTerminateDestroy,
 }
 
 #[cfg(windows)]
@@ -76,8 +76,26 @@ async fn with_instance<T: Send + 'static>(
     .map_err(|e| format!("chamada ao mpv interrompida: {e}"))?
 }
 
-fn mpv_error(operation: &str, code: c_int) -> String {
+pub(crate) fn mpv_error(operation: &str, code: c_int) -> String {
     format!("libmpv: {operation} falhou (código {code})")
+}
+
+/// Há um filme aberto no player principal? A live só restaura o fundo do WebView se não houver.
+pub(crate) fn is_active(state: &NativeMpvState) -> bool {
+    #[cfg(windows)]
+    {
+        // Roda na thread da janela: nunca espera. Trava ocupada significa filme em uso.
+        match state.instance.try_lock() {
+            Ok(instance) => instance.is_some(),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        false
+    }
 }
 
 /// SHA-256 do `libmpv-2.dll` (mpv 0.42.0, x86_64, LGPL). O workflow de release confere o mesmo valor.
@@ -99,7 +117,7 @@ fn runtime_dll(app: &tauri::AppHandle) -> Option<PathBuf> {
 
 /// `TELINHA_LIBMPV_PATH`, depois a pasta do exe (dev), depois a DLL baixada pelo app.
 #[cfg(windows)]
-fn dll_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn dll_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     match dll_beside_exe() {
         Ok(path) => Ok(path),
         Err(error) if std::env::var_os("TELINHA_LIBMPV_PATH").is_some() => Err(error),
@@ -127,7 +145,7 @@ fn dll_beside_exe() -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-unsafe fn load_symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Result<T, String> {
+pub(crate) unsafe fn load_symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Result<T, String> {
     library.get::<T>(name).map(|symbol| *symbol).map_err(|e| {
         format!("Símbolo {} ausente na libmpv: {e}", String::from_utf8_lossy(&name[..name.len() - 1]))
     })
@@ -178,7 +196,7 @@ pub fn is_gateway_media(source: &str) -> bool {
 }
 
 #[cfg(windows)]
-unsafe fn load_api(library: &libloading::Library) -> Result<MpvApi, String> {
+pub(crate) unsafe fn load_api(library: &libloading::Library) -> Result<MpvApi, String> {
     Ok(MpvApi {
         create: load_symbol(library, b"mpv_create\0")?,
         set_option_string: load_symbol(library, b"mpv_set_option_string\0")?,
@@ -192,7 +210,7 @@ unsafe fn load_api(library: &libloading::Library) -> Result<MpvApi, String> {
 }
 
 #[cfg(windows)]
-fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
+pub(crate) fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
     use windows_core::Interface;
 
@@ -231,7 +249,7 @@ fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
 }
 
 #[cfg(windows)]
-fn restore_webview_background(window: &tauri::WebviewWindow) {
+pub(crate) fn restore_webview_background(window: &tauri::WebviewWindow) {
     let _ = window.with_webview(|webview| unsafe {
         use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
         use windows_core::Interface;

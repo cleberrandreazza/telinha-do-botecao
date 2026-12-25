@@ -28,6 +28,8 @@ import {
   type StreamVolumeGraph,
 } from '../lib/streamVolumeGraph';
 import { isTauriDesktop } from '../lib/utils';
+import { liveMpvCanShow, liveMpvEnabled } from '../lib/liveMpv';
+import { useLiveMpv } from '../hooks/useLiveMpv';
 import { usePlayerChrome } from '../hooks/usePlayerChrome';
 import Icon from './ui/Icon';
 
@@ -54,6 +56,8 @@ interface StreamViewerProps {
   showNickname?: boolean;
   /** Leva a grade inteira para o mini player. Um controle só, na barra de baixo. */
   onPip?: () => void;
+  /** Quantas lives o palco mostra. O mpv atrás do WebView2 só entra com uma. */
+  liveSlots?: number;
 }
 
 export default function StreamViewer({
@@ -75,6 +79,7 @@ export default function StreamViewer({
   compact = false,
   showNickname = true,
   onPip,
+  liveSlots = 1,
 }: StreamViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [fitVideo, setFitVideo] = useState<HTMLVideoElement | null>(null);
@@ -460,6 +465,16 @@ export default function StreamViewer({
   // (limitado às bordas). O pan é local do player.
   const { pan, dragging, onPointerDown, onPointerMove, onPointerUp, onPointerCancel } = useZoomPan(containerRef, zoom);
 
+  // Prova do mpv atrás do WebView2: o <video> continua vivo para o som e como reserva.
+  const liveMpvWanted = liveMpvCanShow({
+    enabled: liveMpvEnabled(isTauriDesktop()),
+    compact,
+    zoom,
+    paused: isPaused,
+    slots: liveSlots,
+  });
+  const { showing: liveMpvShowing } = useLiveMpv({ sharerId: stagePeerId, containerRef, wanted: liveMpvWanted });
+
   // Volume 0 silencia. Desmutar fica no gesto (botão ou slider), não neste efeito.
   const applyStreamVolume = useCallback((gain: number) => {
     const video = videoRef.current;
@@ -703,7 +718,8 @@ export default function StreamViewer({
       {...chrome.area}
       onDoubleClick={compact ? undefined : onStageDoubleClick}
       aria-label="Player da live assistida"
-      className={`relative w-full h-full flex items-center justify-center bg-black rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60 transition-opacity duration-fast ease-out ${
+      data-native-mpv-viewport={liveMpvShowing ? '' : undefined}
+      className={`relative w-full h-full flex items-center justify-center ${liveMpvShowing ? 'bg-transparent' : 'bg-black'} rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60 transition-opacity duration-fast ease-out ${
  crtState === 'turning-on' ? 'animate-fade-in' : ''
  } ${crtState === 'turning-off' ? 'opacity-0' : 'opacity-100'}`}
     >
@@ -726,8 +742,8 @@ export default function StreamViewer({
             touchAction: zoom > 1 ? 'none' : undefined,
             cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : undefined,
           }}
-          className={`w-full h-full bg-black rounded-none transition-opacity ${
- isLoading && !p2pBlocked ? 'opacity-0' : 'opacity-100'
+          className={`w-full h-full ${liveMpvShowing ? 'bg-transparent' : 'bg-black'} rounded-none transition-opacity ${
+ liveMpvShowing || (isLoading && !p2pBlocked) ? 'opacity-0' : 'opacity-100'
  } ${dragging ? '' : 'transition-transform duration-fast ease-out'}`}
         />
 
@@ -744,7 +760,7 @@ export default function StreamViewer({
       )}
 
       {/* Carregando: só a mensagem, sem animação pesada sobre o vídeo */}
-      {isLoading && !p2pBlocked && (
+      {isLoading && !p2pBlocked && !liveMpvShowing && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black animate-fade-in">
           {compact ? (
             <div className="flex min-w-0 items-center gap-2 px-3 text-caption text-on-surface-variant">

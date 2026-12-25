@@ -1679,6 +1679,9 @@ export default function Room({
               </div>
             )}
 
+            {/* Com a live no mpv a página fica transparente: a faixa do dock precisa de fundo próprio. */}
+            {liveShown && !liveMini && <div aria-hidden className="absolute inset-x-0 bottom-0 h-20 bg-background" />}
+
             {/* Fora da troca de telas: o mesmo nó de vídeo vai para o palco ou para a janela PiP. */}
             {liveShown && (
               <LivePipFrame
@@ -1754,6 +1757,7 @@ export default function Room({
                         }
                         compact={liveMini}
                         showNickname={stageSlotCount > 1}
+                        liveSlots={stageSlotCount}
                         onPip={minimizeLives}
                       />
                     </div>
