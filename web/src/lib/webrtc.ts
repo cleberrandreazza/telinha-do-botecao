@@ -3054,10 +3054,23 @@ export class WebRTCManager {
   }
 
   subscribeStats(peerId: string, listener: (snapshot: DiagnosticsSnapshot) => void): () => void {
-    const key = this.resolveLinkKey(peerId);
-    const monitor = key ? this.monitors.get(key) : undefined;
-    if (!monitor) return () => {};
-    return monitor.subscribe(listener);
+    // A live pode trocar de conexão (direta, repasse, nó local): a assinatura acompanha.
+    let current: ConnectionMonitor | undefined;
+    let release: () => void = () => {};
+    const attach = () => {
+      const key = this.resolveLinkKey(peerId);
+      const monitor = key ? this.monitors.get(key) : undefined;
+      if (!monitor || monitor === current) return;
+      release();
+      current = monitor;
+      release = monitor.subscribe(listener);
+    };
+    attach();
+    const timer = setInterval(attach, 1_000);
+    return () => {
+      clearInterval(timer);
+      release();
+    };
   }
 
   subscribeDiagnostics(listener: () => void): () => void {
@@ -3138,6 +3151,9 @@ export class WebRTCManager {
    * assisto), depois o `sender` (a live que eu transmito).
    */
   private resolveLinkKey(peerId: string): string | null {
+    // Live que chega por um repasse (ou pelo nó local): a conexão leva o id do pai, não o de quem transmite.
+    const parent = this.nativeRelaySharers.has(peerId) ? NATIVE_RELAY_LOCAL_VIEWER : this.relayActiveParent.get(peerId);
+    if (parent && parent !== peerId && this.monitors.has(linkKey('receiver', parent))) return linkKey('receiver', parent);
     const receiverKey = linkKey('receiver', peerId);
     if (this.monitors.has(receiverKey) || this.connections.has(receiverKey)) return receiverKey;
     const senderKey = linkKey('sender', peerId);
