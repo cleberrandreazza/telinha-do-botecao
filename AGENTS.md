@@ -2,6 +2,13 @@
 
 Guidance for AI assistants working on **Telinha do Botecão** — a free, open-source, no-signup P2P screen-sharing app (WebRTC frontend + Node signaling server + Tauri/Rust desktop). Repo: `cleberrandreazza/telinha-do-botecao`, MIT.
 
+## Agent Workflow
+
+- **Read `docs/agentes.md` before delegating or implementing.** The orchestrator (Claude Opus, `medium`) decides scope and acceptance; code goes to subagents through `delegate_task`, always at `low`.
+- If you were started as a subagent, do the task yourself: no further delegation, no commit or push unless the task says so.
+- Whoever wrote the code does not review it. At most 3 attempts per task. Clean up everything the task created.
+- Merging to `main` and releasing require the user's approval. Reply to the user in Portuguese.
+
 ## Project Overview
 
 - **Purpose**: watch someone's screen without installing anything, without an account, without paying. Video flows peer-to-peer via WebRTC; the signaling server only makes the initial connection — no video passes through it.
@@ -86,7 +93,7 @@ telinha-do-botecao/
 - **Diagnostics rules** (`docs/diagnostics.md`, `docs/audio.md`): a missing value stays **empty** — `null` in JSON means "the browser didn't expose it" and shows as **n/d**; never fill a missing metric from another metric (requested FPS ≠ measured; 1080p label ≠ track size ≠ encoder size ≠ received size). Zero is a real measurement and stays zero. Valid interval 200 ms–5 s; counter reset → `countersReset` (interval discarded, not a spike).
 - **Audio rules** (`docs/audio.md`): `maxaveragebitrate=192000`/`usedtx=0` are receive preferences, not sent-bitrate config; `windowAudio` never omitted when audio present; the processing trio (`echoCancellation/noiseSuppression/autoGainControl: false`) is applied on the returned track, never inside `getDisplayMedia`; `track.label` never used for policy; `NotAllowedError` (cancel) never retried.
 - **Animation** (`docs/animacoes.md`): strictly `motion/react` (the `motion` package, ^15) — never mix with `framer-motion` or manual CSS `@keyframes`. Never animate `width/height: "auto"` (use ResizeObserver px measurement or `layout`). Never rewrite existing variants/springs/delays unless asked — point diffs only. `initial={false}` on state-controlled inner elements. Pet-opened screens use `PetWindowTransition` as the only animation layer.
-- **Pop-out windows** (`docs/janelas-desktop.md`): a pop-out reuses the **exact same React component** with a boolean mode prop (`fillWindow?`/`standalone?`) — drop card/modal styles (`rounded-xl`, `border`, `shadow-modal`, `bg-black/85`, `backdrop-blur-*`), root becomes `h-full w-full` + `bg-background`. All pop-outs use `decorations: false` and `<AppTitlebar>`/`<AppWindowControls>` from `web/src/components/ui/AppWindowControls.tsx` (`data-tauri-drag-region`, `startDragging()`, `[data-no-drag]`). Capabilities need `core:window:allow-start-dragging/close/minimize/maximize/toggle-maximize/is-maximized` + `os:allow-platform`.
+- **Pop-out windows** (`docs/janelas-desktop.md`): a pop-out reuses the **exact same React component** with a boolean mode prop (`fillWindow?`/`standalone?`) — drop card/modal styles (`rounded-xl`, `border`, `shadow-modal`, `bg-black/85`, `backdrop-blur-*`), root becomes `h-full w-full` + `bg-background`. All pop-outs use `decorations: false` and `<AppTitlebar>`/`<AppWindowControls>` from `web/src/components/ui/AppWindowControls.tsx` (drag and double-click handled in `web/src/lib/windowDrag.ts`; never add `data-tauri-drag-region`). Capabilities need `core:window:allow-start-dragging/close/minimize/maximize/toggle-maximize/is-maximized` + `os:allow-platform`.
 - **Pet actions** (`telinha-pet-action`): `watch`, `party`, `join-party`, `live-preview` open **directly in the final screen**, never in an intermediate lobby/list.
 - **State management**: no Redux/Zustand — pure React state (`useState`/`useRef` in `App.tsx` and components) + the signaling messages (`ClientMessage`/`ServerMessage` unions in `lib/types.ts`) as the event bus + `emitTo`/`listen` for the pet-window bridge. `main` window is the source of truth for desktop windows; `sessionStorage` for room session (`telinha-room-session`, 12 h TTL) + chat identity (`telinha-client-id`); `localStorage` for `audioMode`, addon config, desktop prefs.
 - **Naming**: components PascalCase `.tsx`, one per file; lib modules camelCase `.ts`; types PascalCase in `lib/types.ts`; server modules kebab/camel `.mjs`; tests `*.test.*`.
