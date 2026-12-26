@@ -304,6 +304,25 @@ export function swatchBackground(id: string): string {
   return `linear-gradient(135deg, ${rgb('surface-container-high')} 0%, ${rgb('primary-container')} 100%)`;
 }
 
+/** Cores da barra de título nativa (janela principal do Windows). */
+export function titleBarColors(id: string): {
+  background: [number, number, number];
+  text: [number, number, number];
+  dark: boolean;
+} {
+  const tokens = resolveTokens(id);
+  const theme = getTheme(id);
+  // Doomed: acompanha o topo do degradê do index.css.
+  const background: [number, number, number] = theme.id === 'doomed'
+    ? [124, 2, 69]
+    : parseTriplet(tokens['background']);
+  return {
+    background,
+    text: parseTriplet(tokens['on-surface']),
+    dark: theme.scheme !== 'light',
+  };
+}
+
 // ── Preferência salva ────────────────────────────────────────────
 
 export interface ThemePreference {
@@ -387,7 +406,11 @@ export function applyTheme(id: ThemeId, options: { animate?: boolean } = {}): vo
   document.body?.style.setProperty('background-color', `rgb(${bg})`);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', `rgb(${bg})`);
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(THEME_APPLIED_EVENT));
 }
+
+/** Avisa a cada aplicação de tema (a barra nativa escuta). */
+export const THEME_APPLIED_EVENT = 'telinha-theme-applied';
 
 /** Aplica a preferência salva (chame antes de montar o React, para não piscar). */
 export function applyStoredTheme(): ThemePreference {

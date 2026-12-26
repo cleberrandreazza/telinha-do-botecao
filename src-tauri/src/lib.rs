@@ -22,6 +22,7 @@ mod party_storage;
 mod pet_overlay;
 mod subtitle_translator;
 mod system_idle;
+mod title_bar;
 mod updater;
 mod youtube_storyboard;
 
@@ -196,6 +197,7 @@ pub fn run() {
             pet_overlay::remove_pet_sprite,
             pet_overlay::exit_application,
             desktop_mock_mode,
+            title_bar::set_title_bar_theme,
         ])
         .setup(move |app| {
             use tauri::Manager;

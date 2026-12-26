@@ -66,6 +66,7 @@ import DesktopUpdateNotice from './components/DesktopUpdateNotice';
 import Icon from './components/ui/Icon';
 import { useVersionCheck } from './hooks/useVersionCheck';
 import { useDesktopUpdate } from './hooks/useDesktopUpdate';
+import { useTitleBarTheme } from './hooks/useTitleBarTheme';
 import Room from './components/Room';
 import Reconnecting from './components/Reconnecting';
 import StreamSettings from './components/StreamSettings';
@@ -4815,6 +4816,7 @@ export default function App() {
   }
   /** Moldura nativa confirmada; null enquanto o pedido está pendente ou falhou. */
   const [mainWindowDecorated, setMainWindowDecorated] = useState<boolean | null>(null);
+  useTitleBarTheme(mainWindowDecorated === true);
   // Assina antes do primeiro pedido e ressincroniza o estado confirmado: numa
   // remontagem (StrictMode) o controlador pode já ter aplicado a moldura.
   useLayoutEffect(() => {
