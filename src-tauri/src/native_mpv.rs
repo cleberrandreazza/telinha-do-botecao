@@ -807,6 +807,36 @@ pub async fn native_mpv_set_sub_margin(state: State<'_, NativeMpvState>, margin:
     }
 }
 
+/// `sub-pos` para subir a legenda `percent` da altura do vídeo (0 a 40); 100 é o lugar normal.
+fn sub_raise_value(percent: f64) -> Result<String, String> {
+    if !percent.is_finite() {
+        return Err("Altura da legenda inválida".into());
+    }
+    Ok((100.0 - percent.clamp(0.0, 40.0)).to_string())
+}
+
+/// Sobe a legenda enquanto os controles estão na tela.
+#[tauri::command]
+pub async fn native_mpv_set_sub_raise(state: State<'_, NativeMpvState>, percent: f64) -> Result<(), String> {
+    let value = sub_raise_value(percent)?;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, value);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        let name = CString::new("sub-pos").unwrap();
+        let value = CString::new(value).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set sub-pos", code)); }
+        Ok(())
+        })
+        .await
+    }
+}
+
 /// Propriedades do mpv para cor, fundo e tamanho da legenda. Cores em `#AARRGGBB`; sem fundo,
 /// fica o contorno de sempre.
 fn sub_style_properties(color: &str, background: Option<&str>, scale: f64) -> Result<Vec<(&'static str, String)>, String> {
@@ -1490,6 +1520,14 @@ mod runtime_tests {
 #[cfg(test)]
 mod fit_tests {
     use super::fit_properties;
+
+    #[test]
+    fn subtitle_raise_stays_within_limits() {
+        assert_eq!(super::sub_raise_value(0.0).unwrap(), "100");
+        assert_eq!(super::sub_raise_value(7.5).unwrap(), "92.5");
+        assert_eq!(super::sub_raise_value(90.0).unwrap(), "60");
+        assert!(super::sub_raise_value(f64::NAN).is_err());
+    }
 
     #[test]
     fn enquadramento_vira_propriedades_do_mpv() {

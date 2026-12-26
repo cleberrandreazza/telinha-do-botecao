@@ -134,6 +134,7 @@ pub fn run() {
             native_mpv::native_mpv_set_speed,
             native_mpv::native_mpv_set_sub_delay,
             native_mpv::native_mpv_set_sub_margin,
+            native_mpv::native_mpv_set_sub_raise,
             native_mpv::native_mpv_set_sub_visible,
             native_mpv::native_mpv_set_sub_style,
             native_mpv::native_mpv_set_sub_speed,

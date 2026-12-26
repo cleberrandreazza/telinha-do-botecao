@@ -32,6 +32,7 @@ import { SUBTITLE_OFFSET_FINE, nextSubtitleOffset } from '../lib/party/subtitleO
 import { loadSubtitleAutoSyncPref, saveSubtitleAutoSyncPref } from '../lib/party/subtitleAutoSync';
 import { openTimeline } from '../lib/party/openTimeline';
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
+import { useSubtitleAboveControls } from '../hooks/useSubtitleAboveControls';
 import { alignToFile, useTranslatedSubtitle } from '../hooks/useTranslatedSubtitle';
 import { partyLocalStatus, partyLocalSubtitle, partyTorrentSubtitles } from '../lib/party/partyLocal';
 import { isTorrentSubtitle } from '../lib/party/torrentSubtitles';
@@ -1131,6 +1132,8 @@ export default function NativeMpvPartyPlayer({
     window.addEventListener('resize', apply);
     return () => window.removeEventListener('resize', apply);
   }, [panelOpen, starting, error, src]);
+  const barRef = useRef<HTMLDivElement>(null);
+  useSubtitleAboveControls(barRef, wrapperRef, !error && revealed && chrome.visible, `${src}|${reopenTurn}|${starting}`);
   const loadingPart = status?.buffering === true && !party.ended;
   const loadingDetail = runtimeProgress
     ? `Baixando o player de vídeo (só na primeira vez)…${runtimeProgress.total ? ` ${Math.min(100, Math.round((runtimeProgress.received / runtimeProgress.total) * 100))}%` : ''}`
@@ -1200,7 +1203,7 @@ export default function NativeMpvPartyPlayer({
         </PartyPlayerSheet>
       )}
       {!error && revealed && (
-        <div {...chrome.bar} className={`party-ctl player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${chrome.visible ? 'is-open opacity-100' : 'pointer-events-none opacity-0'}`}>
+        <div ref={barRef} {...chrome.bar} className={`party-ctl player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${chrome.visible ? 'is-open opacity-100' : 'pointer-events-none opacity-0'}`}>
           <PlayerControlsBar
             playing={party.playing}
             onTogglePlay={togglePlay}
