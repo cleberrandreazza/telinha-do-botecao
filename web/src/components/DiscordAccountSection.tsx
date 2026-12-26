@@ -102,9 +102,9 @@ export default function DiscordAccountSection({ connectLabel = 'Conectar', onSyn
         {error && <p role="alert" className="text-caption pt-1 text-red-300">{error}</p>}
       </div>
       {state === 'in' ? (
-        <Button size="sm" variant="secondary" loading={busy} onClick={() => void disconnect()} className="shrink-0">Desconectar</Button>
+        <Button size="sm" variant="secondary" loading={busy} onClick={() => void disconnect()} className="shrink-0 max-sm:min-h-11 max-sm:basis-full">Desconectar</Button>
       ) : (
-        <Button size="sm" variant="primary" loading={busy} disabled={state === 'loading'} onClick={() => void connect()} className="shrink-0">
+        <Button size="sm" variant="primary" loading={busy} disabled={state === 'loading'} onClick={() => void connect()} className="shrink-0 max-sm:min-h-11 max-sm:basis-full">
           {waiting ? 'Tentar de novo' : connectLabel}
         </Button>
       )}
