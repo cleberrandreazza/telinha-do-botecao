@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { browserFullscreenMode, toggleFullscreen as toggleFullscreenFor } from '../lib/fullscreen';
 import { useHeldVisualDispatch } from '../lib/useHeldVisualUpdate';
 import StatsPanel from './StatsPanel';
 import StreamControls, { PlayerButton, ZOOM_LEVELS } from './StreamControls';
@@ -59,6 +60,9 @@ interface StreamViewerProps {
   /** Quantas lives o palco mostra. O mpv atrás do WebView2 só entra com uma. */
   liveSlots?: number;
 }
+
+/** Este navegador tem tela cheia para o player (div no desktop, <video> no iPhone). Sem ela, o botão some. */
+const canFullscreen = browserFullscreenMode(true) !== 'none';
 
 export default function StreamViewer({
   stream,
@@ -547,13 +551,9 @@ export default function StreamViewer({
   };
 
   // ── Fullscreen ──
+  // iPhone: a div não entra em tela cheia; o botão usa o próprio <video> (lib/fullscreen.ts).
   const toggleFullscreen = useCallback(() => {
-    if (!containerRef.current) return;
-    if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen();
-    } else {
-      document.exitFullscreen();
-    }
+    toggleFullscreenFor(containerRef.current, videoRef.current);
   }, []);
 
   const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -701,7 +701,7 @@ export default function StreamViewer({
       zoom={zoom}
       onZoomChange={(next) => setZoomIndex(Math.max(0, ZOOM_LEVELS.findIndex((level) => level === next)))}
       fullscreen={isFullscreen}
-      onToggleFullscreen={toggleFullscreen}
+      onToggleFullscreen={canFullscreen ? toggleFullscreen : undefined}
       onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
       statsActive={showStats}
       onToggleTheater={onToggleTheater}
@@ -808,7 +808,7 @@ export default function StreamViewer({
       {!compact && (
         <div
           {...chrome.bar}
-          className={`player-chrome absolute top-3 right-3 z-30 flex items-center gap-1 transition-opacity duration-medium ${
+          className={`player-chrome absolute top-3 right-3 z-40 flex items-center gap-1 transition-opacity duration-medium ${
             showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
           }`}
         >

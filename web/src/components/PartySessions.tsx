@@ -141,7 +141,10 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, canEn
     </AnimatePresence>
     <div className="flex h-full w-full flex-col overflow-auto px-6 pb-6 md:px-10">
       <PartyHeader embeddedInRoom={embeddedInRoom} backTo="Home" onBack={onBack} trail={['Home']} title="Watch party" showControls={false}>
-        <Button variant="primary" icon="add" onClick={onCreate}>Criar nova sessão</Button>
+        {/* Abaixo de sm (celular estreito) sobra só o ícone: o título "Watch party" não pode ser cortado. */}
+        <Button variant="primary" icon="add" aria-label="Criar nova sessão" onClick={onCreate} className="max-sm:px-2.5">
+          <span className="hidden sm:inline">Criar nova sessão</span>
+        </Button>
       </PartyHeader>
 
       {featured && (() => {

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import StreamControls, { ZOOM_LEVELS } from './StreamControls';
 import { PlayerErrorState } from './ui/PlayerErrorState';
 import StatsPanel from './StatsPanel';
+import { browserFullscreenMode, toggleFullscreen as toggleFullscreenFor } from '../lib/fullscreen';
 import { useZoomPan } from '../lib/useZoomPan';
 import {
   PlaybackMonitor,
@@ -50,6 +51,9 @@ interface StreamTileProps {
   /** Alterna pausa/reprodução deste tile. */
   onTogglePause: () => void;
 }
+
+/** Este navegador tem tela cheia para o tile (div no desktop, <video> no iPhone). Sem ela, o botão some. */
+const canFullscreen = browserFullscreenMode(true) !== 'none';
 
 /**
  * Tile compacto de uma transmissão dentro da grade.
@@ -124,11 +128,9 @@ export default function StreamTile({
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  // iPhone: a div não entra em tela cheia; o botão usa o próprio <video> (lib/fullscreen.ts).
   const toggleFullscreen = () => {
-    const node = containerRef.current;
-    if (!node) return;
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void node.requestFullscreen();
+    toggleFullscreenFor(containerRef.current, videoRef.current);
   };
 
   // Zoom + arrasto: o pan é local do tile e nunca deixa a imagem sair do quadro.
@@ -448,7 +450,7 @@ export default function StreamTile({
           zoom={currentZoom}
           onZoomChange={applyZoom}
           fullscreen={tileFullscreen}
-          onToggleFullscreen={toggleFullscreen}
+          onToggleFullscreen={canFullscreen ? toggleFullscreen : undefined}
           onShowStats={subscribeStats ? () => setShowStats((open) => !open) : undefined}
           statsActive={showStats}
           onStopWatching={onStopWatching}

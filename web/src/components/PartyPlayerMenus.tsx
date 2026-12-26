@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { PartyState } from '../lib/party/partyTypes';
 import { videoFitLabel, type VideoFitMode } from '../lib/videoFit';
 import { PartyThumb, sessionArt } from './PartySessions';
@@ -48,11 +48,53 @@ export function PlayerChoices({ options, current, onPick }: { options: PlayerCho
   );
 }
 
+/** Distância mínima entre o menu e as bordas do player (px). */
+const MENU_EDGE_PX = 8;
+
+/**
+ * Menu que abre preso ao botão (alinhado à direita). No celular o botão fica à esquerda e o menu
+ * sairia da tela: depois de abrir, mede o menu e desloca na horizontal para caber no player.
+ * Em tela larga a medição dá zero e o menu fica igual.
+ */
 function PlayerPopover({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [shift, setShift] = useState(0);
+  const [, setLayoutTick] = useState(0);
+
+  // Girar o aparelho muda a largura do player: remede no próximo render.
+  useEffect(() => {
+    const onResize = () => setLayoutTick((tick) => tick + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Sem dependências de propósito: a cada render mede a posição real (já com o deslocamento aplicado).
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    // O menu fica dentro da barra do player (`player-chrome`), que tem a largura do player inteiro.
+    const player = menu.closest('.player-chrome')?.getBoundingClientRect();
+    const boxLeft = player?.left ?? 0;
+    const boxWidth = player?.width ?? window.innerWidth;
+    const rect = menu.getBoundingClientRect();
+    const natural = rect.left - shift;
+    const min = boxLeft + MENU_EDGE_PX;
+    const max = boxLeft + boxWidth - MENU_EDGE_PX - rect.width;
+    const left = Math.max(min, Math.min(natural, max));
+    const next = left - natural;
+    if (Math.abs(next - shift) > 0.5) setShift(next);
+  });
+
   return (
     <>
       <button type="button" tabIndex={-1} aria-label={`Fechar ${label.toLowerCase()}`} className="fixed inset-0 z-20 cursor-default" onClick={onClose} />
-      <div role="menu" aria-label={label} className="absolute bottom-12 right-0 z-30 max-h-[60vh] min-w-36 overflow-y-auto rounded-xl border border-line bg-surface p-1 text-on-surface shadow-modal [text-shadow:none]">
+      <div
+        ref={menuRef}
+        role="menu"
+        aria-label={label}
+        style={shift ? { transform: `translateX(${shift}px)` } : undefined}
+        className="absolute bottom-12 right-0 z-30 max-h-[60vh] min-w-36 max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl border border-line bg-surface p-1 text-on-surface shadow-modal [text-shadow:none]"
+      >
         {children}
       </div>
     </>

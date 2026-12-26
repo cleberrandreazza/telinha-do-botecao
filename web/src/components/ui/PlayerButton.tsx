@@ -3,6 +3,7 @@ import Icon from './Icon';
 
 /**
  * Botão redondo da barra do player: 36px (ou 40px com `large`), ícone Lucide e HoverHint.
+ * No toque, a área que recebe o dedo passa 2px de cada lado (40px) sem mudar o desenho.
  */
 export function PlayerButton({
   icon,
@@ -35,7 +36,7 @@ export function PlayerButton({
         aria-label={ariaLabel ?? label}
         aria-expanded={expanded}
         disabled={disabled}
-        className={`${large ? 'h-10 w-10' : 'h-9 w-9'} flex items-center justify-center rounded-full cursor-pointer transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.94] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:active:scale-100 ${
+        className={`${large ? 'h-10 w-10' : 'h-9 w-9'} relative [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-0.5 [@media(pointer:coarse)]:after:content-[''] flex items-center justify-center rounded-full cursor-pointer transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.94] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:active:scale-100 ${
           variant === 'active'
             ? 'bg-white/15 text-white'
             : 'text-white/90 hover:bg-white/10 hover:text-white'
