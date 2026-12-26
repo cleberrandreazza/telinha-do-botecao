@@ -3,6 +3,7 @@
 
 pub(crate) mod captions;
 pub(crate) mod link;
+mod probe;
 mod process;
 
 use std::{
@@ -39,7 +40,7 @@ pub(super) fn tool_args(id: &str, max_height: u32) -> Vec<String> {
         "-f".to_string(),
         format,
         "--print".to_string(),
-        "%(.{is_live,live_status,duration,url,height,fps,vcodec,acodec,requested_formats,subtitles,automatic_captions})j".to_string(),
+        "%(.{is_live,live_status,duration,url,height,fps,vcodec,acodec,filesize,requested_formats,subtitles,automatic_captions})j".to_string(),
         "--".to_string(),
         format!("https://www.youtube.com/watch?v={id}"),
     ]
@@ -79,6 +80,24 @@ pub(crate) fn take(id: &str) -> Option<link::Resolved> {
     guard.take().map(|stored| stored.resolved)
 }
 
+/// Endereços que tocam até o fim. Recusados pelo YouTube, pede outros (ver `probe`).
+async fn resolve(exe: &std::path::Path, args: &[String]) -> Result<(link::Resolved, Vec<captions::Caption>), String> {
+    for _ in 0..probe::ATTEMPTS {
+        let (exe, args) = (exe.to_path_buf(), args.to_vec());
+        let out = tauri::async_runtime::spawn_blocking(move || process::run_tool(&exe, &args, Duration::from_secs(10)))
+            .await
+            .map_err(|_| "falha".to_string())??;
+        if !out.ok {
+            return Err(link::error_code(&out.stderr).to_string());
+        }
+        let resolved = link::parse_resolved(out.stdout.trim())?;
+        if resolved.live || probe::playable(&resolved).await {
+            return Ok((resolved, captions::parse(out.stdout.trim())));
+        }
+    }
+    Err("recusado".to_string())
+}
+
 #[tauri::command]
 pub async fn youtube_mpv_resolve(
     app: tauri::AppHandle,
@@ -89,17 +108,7 @@ pub async fn youtube_mpv_resolve(
         return Err("indisponivel".to_string());
     }
     let exe = tool_path(&app).ok_or("sem-ferramenta")?;
-    let args = tool_args(&video_id, max_height);
-    let out = tauri::async_runtime::spawn_blocking(move || {
-        process::run_tool(&exe, &args, Duration::from_secs(10))
-    })
-    .await
-    .map_err(|_| "falha".to_string())?
-    .map_err(|e| e.to_string())?;
-    if !out.ok {
-        return Err(link::error_code(&out.stderr).to_string());
-    }
-    let resolved = link::parse_resolved(out.stdout.trim()).map_err(|e| e.to_string())?;
+    let (resolved, found) = resolve(&exe, &tool_args(&video_id, max_height)).await?;
     if resolved.live {
         // Live não fica guardado; limpa o guardado do mesmo id.
         let mut guard = STORED.lock().unwrap_or_else(|e| e.into_inner());
@@ -108,7 +117,6 @@ pub async fn youtube_mpv_resolve(
         }
         return Ok(YoutubeResolved { live: true, height: None, fps: None, codec: String::new(), audio: false, captions: Vec::new() });
     }
-    let found = captions::parse(out.stdout.trim());
     captions::keep(&video_id, found.clone());
     store(Stored { id: video_id.clone(), resolved: resolved.clone(), at: Instant::now() });
     Ok(YoutubeResolved {
@@ -148,6 +156,8 @@ mod tests {
             fps: None,
             codec: "vp9".to_string(),
             has_audio: true,
+            video_size: None,
+            audio_size: None,
         };
         // Retira uma vez só.
         store(Stored { id: "take1test01".to_string(), resolved: resolved.clone(), at: Instant::now() });
@@ -165,11 +175,9 @@ mod tests {
     fn youtube_de_verdade() {
         let exe = PathBuf::from(std::env::var("TELINHA_YTDLP").expect("TELINHA_YTDLP"));
         let id = "dQw4w9WgXcQ";
-        let out = process::run_tool(&exe, &tool_args(id, 1080), Duration::from_secs(20)).expect("yt-dlp");
-        assert!(out.ok, "{}", link::error_code(&out.stderr));
-        let resolved = link::parse_resolved(out.stdout.trim()).unwrap();
-        assert!(resolved.has_audio && resolved.audio.is_some());
-        let found = captions::parse(out.stdout.trim());
+        let (resolved, found) = tauri::async_runtime::block_on(resolve(&exe, &tool_args(id, 1080))).unwrap();
+        assert!(resolved.has_audio && resolved.audio.is_some() && resolved.audio_size.is_some());
+        assert!(tauri::async_runtime::block_on(probe::playable(&resolved)));
         assert!(found.iter().any(|item| item.key == "pt-BR"));
         captions::keep(id, found);
         for key in ["en", "pt-BR"] {

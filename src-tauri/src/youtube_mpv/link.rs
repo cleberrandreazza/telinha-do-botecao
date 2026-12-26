@@ -62,6 +62,9 @@ pub(crate) struct Resolved {
     pub fps: Option<f64>,
     pub codec: String,
     pub has_audio: bool,
+    /// Bytes de cada arquivo, quando o YouTube diz (HLS não diz).
+    pub video_size: Option<u64>,
+    pub audio_size: Option<u64>,
 }
 
 // Debug sem os endereços: contêm o IP da pessoa.
@@ -110,11 +113,14 @@ pub(crate) fn parse_resolved(json: &str) -> Result<Resolved, &'static str> {
             fps: None,
             codec: String::new(),
             has_audio: false,
+            video_size: None,
+            audio_size: None,
         });
     }
 
     let formats = obj.get("requested_formats").and_then(|x| x.as_array());
-    let (video_url, audio_url, height, fps, codec) = match formats {
+    let size = |item: &serde_json::Value| item.get("filesize").and_then(|x| x.as_u64());
+    let (video_url, audio_url, height, fps, codec, video_size, audio_size) = match formats {
         Some(items) => {
             let mut video: Option<&serde_json::Value> = None;
             let mut audio: Option<&serde_json::Value> = None;
@@ -143,6 +149,8 @@ pub(crate) fn parse_resolved(json: &str) -> Result<Resolved, &'static str> {
                     .and_then(|x| x.as_str())
                     .unwrap_or("none")
                     .to_string(),
+                size(video),
+                audio.and_then(size),
             )
         }
         None => {
@@ -156,6 +164,8 @@ pub(crate) fn parse_resolved(json: &str) -> Result<Resolved, &'static str> {
                     .and_then(|x| x.as_str())
                     .unwrap_or("none")
                     .to_string(),
+                size(&v),
+                None,
             )
         }
     };
@@ -173,6 +183,8 @@ pub(crate) fn parse_resolved(json: &str) -> Result<Resolved, &'static str> {
     Ok(Resolved {
         live: false,
         has_audio: audio_url.is_some() || muxed,
+        video_size,
+        audio_size,
         video: video_url,
         audio: audio_url,
         duration,
@@ -238,7 +250,7 @@ mod tests {
         let json = r#"{"is_live":false,"live_status":null,"duration":180.0,
             "requested_formats":[
               {"url":"https://rr1.googlevideo.com/v","vcodec":"vp9","acodec":"none","height":720,"fps":30.0},
-              {"url":"https://rr1.googlevideo.com/a","vcodec":"none","acodec":"opus","height":null,"fps":null}],
+              {"url":"https://rr1.googlevideo.com/a","vcodec":"none","acodec":"opus","filesize":3433755,"height":null,"fps":null}],
             "vcodec":"none","height":null,"fps":null}"#;
         let r = parse_resolved(json).unwrap();
         assert!(!r.live);
@@ -248,6 +260,7 @@ mod tests {
         assert_eq!(r.fps, Some(30.0));
         assert_eq!(r.codec, "vp9");
         assert_eq!(r.duration, Some(180.0));
+        assert_eq!((r.video_size, r.audio_size), (None, Some(3_433_755)));
     }
 
     #[test]

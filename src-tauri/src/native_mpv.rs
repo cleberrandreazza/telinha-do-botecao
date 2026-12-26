@@ -337,6 +337,16 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                     return Err(mpv_error("mpv_set_option_string", code));
                 }
             }
+            if source.starts_with("youtube:") {
+                // O YouTube recusa (403) quem pede o arquivo inteiro de uma vez. E sem o script do
+                // mpv, que chamaria outro yt-dlp por conta própria quando um endereço falha.
+                for (name, value) in [(c"curl-max-request-size", c"10MiB"), (c"ytdl", c"no")] {
+                    let code = unsafe { (api.set_option_string)(handle, name.as_ptr(), value.as_ptr()) };
+                    if code < 0 {
+                        eprintln!("[telinha] opção do YouTube recusada pelo mpv: código {code}");
+                    }
+                }
+            }
             // Áudio separado do YouTube: opção audio-files (lista separada por ';').
             if let Some(audio) = &audio_url {
                 // link.rs já recusou NUL; vazio só abriria o vídeo sem som.
