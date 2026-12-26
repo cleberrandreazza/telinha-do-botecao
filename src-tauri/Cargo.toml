@@ -1,6 +1,6 @@
 [package]
 name = "telinha-do-botecao"
-version = "0.1.40"
+version = "0.1.41"
 description = "Telinha do Botecao para Windows"
 license = "MIT"
 edition = "2021"
