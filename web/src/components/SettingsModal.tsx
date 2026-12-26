@@ -10,6 +10,7 @@ import AvatarFace from './AvatarFace';
 import DiscordAccountSection from './DiscordAccountSection';
 import PartyPluginsSection from './PartyPluginsSection';
 import VideoMpvSettings from './VideoMpvSettings';
+import { currentDeviceSupport } from '../lib/deviceSupport';
 import { SECTIONS, SETTING_ITEMS, forPlatform, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
 import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
@@ -218,12 +219,13 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   // Há mais seções para rolar na lista lateral (esmaecido no fim enquanto houver).
   const [navHasMore, setNavHasMore] = useState(false);
   const pendingAnchor = useRef<string | null>(initialAnchor);
-  const visibleSections = forPlatform(SECTIONS, desktop);
+  const [support] = useState(currentDeviceSupport);
+  const visibleSections = forPlatform(SECTIONS, desktop, support);
   const currentSection = visibleSections.find((sec) => sec.id === section) ?? visibleSections[0];
   const searching = query.trim().length > 0;
   const results = useMemo(
-    () => searchSettings(query, forPlatform(SETTING_ITEMS, desktop)),
-    [query, desktop],
+    () => searchSettings(query, forPlatform(SETTING_ITEMS, desktop, support)),
+    [query, desktop, support],
   );
   useEffect(() => {
     const el = navRef.current;
@@ -586,7 +588,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
               <div key={section} className="flex flex-col gap-4 animate-rise-in">
                 <div className="pb-1">
                   <h3 className="font-headline-md text-title font-semibold text-on-surface">{currentSection.label}</h3>
-                  <p className="text-label text-on-surface-variant pt-0.5">{currentSection.description}</p>
+                  <p className="text-label text-on-surface-variant pt-0.5">{currentSection.id !== 'voice' || desktop || support.keyboard ? currentSection.description : support.mic ? 'Microfone, volumes e sensibilidade.' : 'Volume do som da sala.'}</p>
                 </div>
 
                 {section === 'profile' && (

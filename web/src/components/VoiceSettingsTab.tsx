@@ -27,6 +27,7 @@ import VolumeSlider from './ui/VolumeSlider';
 import Icon from './ui/Icon';
 import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
+import { currentDeviceSupport } from '../lib/deviceSupport';
 import MicMeter, { levelFromRms, meterStatus } from './MicMeter';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 interface VoiceSettingsTabProps {
@@ -351,6 +352,8 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
   const [camError, setCamError] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   // Push to Talk depende de teclado ou mouse: sem ponteiro fino (celular/tablet) o bloco some.
+  /** Esconde o que este navegador não oferece (microfone, câmera, escolher a saída). */
+  const [support] = useState(currentDeviceSupport);
   const [finePointer, setFinePointer] = useState(() =>
     typeof window === 'undefined' || typeof window.matchMedia !== 'function'
       ? true
@@ -586,30 +589,30 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
     <div className="flex flex-col gap-4">
       {showVoice && (
       <>
-      <div data-setting="devices" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <DevicePicker
+      {(support.mic || support.output) && <div data-setting="devices" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {support.mic && <DevicePicker
           label="Microfone"
           deviceId={settings.inputDeviceId}
           devices={inputs}
           onChange={(inputDeviceId) => onChange({ ...settings, inputDeviceId })}
-        />
-        <DevicePicker
+        />}
+        {support.output && <DevicePicker
           label="Saída de Áudio (Alto-falante)"
           deviceId={settings.outputDeviceId}
           devices={outputs}
           onChange={(outputDeviceId) => onChange({ ...settings, outputDeviceId })}
-        />
-      </div>
+        />}
+      </div>}
 
       <div data-setting="volumes" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <VolumeSlider
+        {support.mic && <VolumeSlider
           layout="stack"
           label="Volume do Microfone"
           min={0}
           max={200}
           value={settings.inputVolume}
           onChange={(inputVolume) => onChange({ ...settings, inputVolume })}
-        />
+        />}
         <VolumeSlider
           layout="stack"
           label="Volume de Saída"
@@ -620,7 +623,7 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
         />
       </div>
 
-      <div data-setting="mic-test" className="flex flex-col gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+      {support.mic && <div data-setting="mic-test" className="flex flex-col gap-3 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
         <TestCardHeader
           icon="mic"
           title="Testar microfone"
@@ -653,7 +656,7 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
               : 'Arraste o marcador na barra: só o som acima dele é transmitido. Com PTT ligado, a tecla manda.'}
           </p>
         </div>
-      </div>
+      </div>}
       </>
       )}
 
@@ -759,7 +762,7 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
 
       {showVoice && (
       <>
-      <div data-setting="input-profile" className="flex flex-col gap-2">
+      {support.mic && <div data-setting="input-profile" className="flex flex-col gap-2">
         <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Perfil de Entrada</span>
         <div className="grid gap-2">
           {profileCards.map((opt) => {
@@ -788,9 +791,9 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
             <ToggleRow label="Controle Automático de Ganho" checked={settings.customAutoGainControl} onChange={(customAutoGainControl) => onChange({ ...settings, customAutoGainControl })} />
           </div>
         )}
-      </div>
+      </div>}
 
-      <div data-setting="ptt" className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
+      {support.mic && (finePointer || settings.pttEnabled) && <div data-setting="ptt" className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
         <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Push to Talk</span>
         {finePointer ? (
           <>
@@ -840,16 +843,14 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
           </>
         ) : (
           <>
+            {/* Só chega aqui quem já tinha o PTT ligado: fica o interruptor para poder desligar. */}
             <p className="text-caption text-on-surface-variant leading-snug">
               Push to Talk precisa de teclado ou mouse. No celular, use o botão do microfone.
             </p>
-            {/* Se o PTT já estava ligado, deixa só o interruptor para poder desligar. */}
-            {settings.pttEnabled && (
-              <ToggleRow label="Ativar PTT" checked={settings.pttEnabled} onChange={(pttEnabled) => onChange({ ...settings, pttEnabled })} />
-            )}
+            <ToggleRow label="Ativar PTT" checked={settings.pttEnabled} onChange={(pttEnabled) => onChange({ ...settings, pttEnabled })} />
           </>
         )}
-      </div>
+      </div>}
 
       <button
         type="button"
@@ -867,11 +868,11 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
             max={100}
             onChange={(attenuationStrength) => onChange({ ...settings, attenuationStrength })}
           />
-          <ToggleRow
+          {support.mic && <ToggleRow
             label="Quando eu falo"
             checked={settings.attenuateWhenISpeak}
             onChange={(attenuateWhenISpeak) => onChange({ ...settings, attenuateWhenISpeak })}
-          />
+          />}
           <ToggleRow
             label="Quando outros falam"
             checked={settings.attenuateWhenOthersSpeak}

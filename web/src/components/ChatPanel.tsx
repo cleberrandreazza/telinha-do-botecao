@@ -13,7 +13,7 @@ import { FeedbackBanner } from './ui/FeedbackBanner';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import { PHONE_ROOM_QUERY, WIDE_ROOM_QUERY } from '../lib/roomPanels';
+import { WIDE_ROOM_QUERY } from '../lib/roomPanels';
 
 import Icon from './ui/Icon';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
@@ -130,7 +130,6 @@ export default function ChatPanel({
 }: ChatPanelProps) {
   // Abaixo de lg a faixa de cima da sala já traz o botão de baixar o app.
   const wideRoom = useMediaQuery(WIDE_ROOM_QUERY);
-  const phoneRoom = useMediaQuery(PHONE_ROOM_QUERY);
   const [draft, setDraft] = useState('');
   const [cooldown, setCooldown] = useState(false);
   const [attachBusy, setAttachBusy] = useState(false);
@@ -318,8 +317,7 @@ export default function ChatPanel({
         </div>
       )}
 
-      {/* No celular, o compartilhamento só aparece quando a pessoa pode transmitir (ou já está transmitindo). */}
-      {(onStartSharing || onStopSharing) && (!phoneRoom || canShare || isSharing) && (
+      {(onStartSharing || onStopSharing) && (
         <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <button
             type="button"

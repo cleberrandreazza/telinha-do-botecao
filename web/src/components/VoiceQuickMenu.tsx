@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { loadVoiceSettings, saveVoiceSettings, withCamera, type VoiceSettings } from '../lib/voiceSettings';
+import { currentDeviceSupport } from '../lib/deviceSupport';
 import VolumeSlider from './ui/VolumeSlider';
 import { HoverHint } from './HoverHint';
 import Icon from './ui/Icon';
@@ -146,6 +147,8 @@ function QuickPopover({
   const [view, setView] = useState<'main' | 'devices'>('main');
   const popoverRef = useClampPopoverX<HTMLDivElement>(true);
   const input = kind === 'input';
+  const [support] = useState(currentDeviceSupport);
+  const canPick = input ? support.mic : support.output;
 
   useEffect(() => {
     let alive = true;
@@ -218,7 +221,7 @@ function QuickPopover({
         </div>
       ) : (
         <>
-          <button
+          {canPick && <button
             type="button"
             onClick={() => setView('devices')}
             className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left cursor-pointer hover:bg-overlay/[0.06] transition-colors duration-quick ease-out"
@@ -228,7 +231,7 @@ function QuickPopover({
               <span className="block truncate text-caption text-on-surface-variant pt-0.5">{deviceName(deviceId, devices)}</span>
             </span>
             <Icon name="chevron_right" size={16} className="shrink-0 text-on-surface-variant" />
-          </button>
+          </button>}
 
           <div className="px-3 py-2">
             <VolumeSlider
@@ -242,7 +245,7 @@ function QuickPopover({
             />
           </div>
 
-          {input && (
+          {input && (support.keyboard || settings.pttEnabled) && (
             <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg">
               <span id={`${id}-ptt`} className="text-body font-medium text-on-surface">Push-to-Talk</span>
               <button

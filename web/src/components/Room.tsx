@@ -34,6 +34,7 @@ import { useYouTubeTitleResolver } from '../lib/party/youtubeTitles';
 import { collectStreamViewers, viewerCanWatchStream } from '../lib/streamAudience';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import { WINDOWS_ONLY_SESSION_MESSAGE } from '../lib/devicePlatform';
+import { currentDeviceSupport } from '../lib/deviceSupport';
 import { loadPetSettings, savePetSettings } from '../lib/petSettings';
 import StreamPreviewStage from './StreamPreviewStage';
 import LiveLobby from './LiveLobby';
@@ -699,6 +700,8 @@ export default function Room({
   }, [notice]);
 
   const screenShare = useMemo(() => detectScreenShareSupport(readScreenShareEnvironment()), []);
+  /** Microfone, câmera e tela só aparecem quando o navegador consegue usar. */
+  const deviceSupport = useMemo(() => currentDeviceSupport(), []);
   const peerPings = useMemo(
     () =>
       Object.entries(roomComms?.peerRtt ?? {})
@@ -1838,8 +1841,8 @@ export default function Room({
                   isSharing,
                   canShare,
                   shareTitle: canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message,
-                  onStartSharing,
-                  onStopSharing,
+                  onStartSharing: deviceSupport.screen ? onStartSharing : undefined,
+                  onStopSharing: deviceSupport.screen || isSharing ? onStopSharing : undefined,
                   showDesktopCta,
                   showDesktopStabilityHint: showDesktopStabilityHint && !desktopHintDismissed && showDesktopCta,
                   onDismissDesktopHint: () => setDesktopHintDismissed(true),
@@ -1855,6 +1858,7 @@ export default function Room({
         <RoomMeetDock
           hidden={hidden}
           isSharing={isSharing}
+          shareSupported={deviceSupport.screen}
           canShare={canShare}
           shareTitle={canShare ? undefined : shareSlotsFull ? SHARE_SLOTS_FULL_NOTICE : screenShare.message}
           onStartSharing={onStartSharing}
@@ -1893,9 +1897,9 @@ export default function Room({
           petVisible={petVisible}
           onVoiceSettingsChanged={onVoiceSettingsChanged}
           micMuted={roomComms?.micMuted}
-          onToggleMic={onToggleCommsMic}
+          onToggleMic={deviceSupport.mic ? onToggleCommsMic : undefined}
           camOn={roomComms?.camOn}
-          onToggleCam={onToggleCommsCam}
+          onToggleCam={deviceSupport.camera ? onToggleCommsCam : undefined}
           pttEnabled={roomComms?.pttEnabled}
           pttActive={roomComms?.pttActive}
           showDiagnostics={isSharing && (nativeSharing || Boolean(localStream))}

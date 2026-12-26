@@ -19,6 +19,8 @@ import { dockBadges } from '../lib/dockBadges';
  */
 interface RoomMeetDockProps {
   isSharing: boolean;
+  /** O navegador consegue compartilhar a tela. Sem isso (celular), o botão nem aparece. */
+  shareSupported?: boolean;
   canShare: boolean;
   shareTitle?: string;
   onStartSharing: () => void;
@@ -275,6 +277,7 @@ function ShareSplitButton({
 
 export default function RoomMeetDock({
   isSharing,
+  shareSupported = true,
   canShare,
   shareTitle,
   onStartSharing,
@@ -358,7 +361,8 @@ export default function RoomMeetDock({
   const preview = selfPreview ? <div className="pt-2">{selfPreview}</div> : null;
 
   // Câmera e tela só dentro de um canal. A transmissão em curso continua parável.
-  const mediaRow = (
+  const showShare = shareSupported || isSharing;
+  const mediaRow = !showShare && !onToggleCam ? (selfPreview ? null : <div className="h-2" />) : (
       <div className="p-2">
         <div className="flex items-center gap-2">
           {onToggleCam && (
@@ -381,7 +385,7 @@ export default function RoomMeetDock({
               />
             </ShareSplitButton>
           )}
-          <ShareSplitButton items={moreItems} variant={isSharing ? 'off' : 'default'}>
+          {showShare && <ShareSplitButton items={moreItems} variant={isSharing ? 'off' : 'default'}>
             {isSharing ? (
               <WideButton icon="stop_screen_share" label="Parar minha transmissão" onClick={onStopSharing} variant="plain" />
             ) : (
@@ -394,9 +398,9 @@ export default function RoomMeetDock({
                 variant="plain"
               />
             )}
-          </ShareSplitButton>
+          </ShareSplitButton>}
         </div>
-        {!isSharing && !canShare && shareTitle && (
+        {showShare && !isSharing && !canShare && shareTitle && (
           <>
             <span className="sr-only [@media(pointer:coarse)]:hidden">{shareTitle}</span>
             {/* No toque não há hover: o motivo de não poder compartilhar fica visível abaixo dos botões. */}
