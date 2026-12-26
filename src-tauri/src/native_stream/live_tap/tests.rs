@@ -198,8 +198,10 @@ fn taxa_medida_segue_a_cadencia_real_e_nao_60() {
         while queue.queued() > 0 { queue.read(&mut buf); }
         std::thread::sleep(std::time::Duration::from_millis(41));
     }
-    let fps = queue.delivered_fps();
+    let (fps, bps) = queue.delivered_rate();
     assert!((18.0..27.0).contains(&fps), "medido {fps}");
+    // 6 bytes do quadro + 6 do delimitador.
+    assert!((bps - fps * 12.0 * 8.0).abs() < 1.0, "medido {bps}");
     std::thread::sleep(std::time::Duration::from_millis(2_100));
-    assert_eq!(queue.delivered_fps(), 0.0);
+    assert_eq!(queue.delivered_rate(), (0.0, 0.0));
 }

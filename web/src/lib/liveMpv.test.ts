@@ -29,6 +29,7 @@ const status = (width: number, height: number): LiveMpvStatus => ({
   fps: 30,
   dropped: 0,
   queued: 0,
+  bitrate: 0,
   hwdec: 'd3d11va',
 });
 

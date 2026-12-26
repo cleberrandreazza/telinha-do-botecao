@@ -34,6 +34,7 @@ pub struct LiveMpvStatus {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    pub bitrate: f64,
     pub dropped: u64,
     pub queued: usize,
     pub hwdec: String,
@@ -273,7 +274,7 @@ pub async fn live_mpv_status(state: State<'_, LiveMpvState>) -> Result<Option<Li
             } else {
                 shown_hits.store(0, Ordering::Release);
             }
-            let fps = queue.delivered_fps();
+            let (fps, bitrate) = queue.delivered_rate();
             let dropped = ["frame-drop-count", "decoder-frame-drop-count"]
                 .iter()
                 .filter_map(|name| stream::property(api, handle, name))
@@ -286,6 +287,7 @@ pub async fn live_mpv_status(state: State<'_, LiveMpvState>) -> Result<Option<Li
                 width,
                 height,
                 fps,
+                bitrate,
                 dropped,
                 queued: queue.queued(),
                 hwdec,

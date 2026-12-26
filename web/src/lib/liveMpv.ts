@@ -25,6 +25,8 @@ export interface LiveMpvStatus {
   width: number;
   height: number;
   fps: number;
+  /** Bits de vídeo por segundo entregues ao mpv. */
+  bitrate: number;
   dropped: number;
   queued: number;
   hwdec: string;

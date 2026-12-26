@@ -51,8 +51,8 @@ export function applyLiveMpvStats(peerId: string | null, sample: MetricSample, n
       // Contagem acumulada do mpv: vira o equivalente de framesDropped. Sem taxa, droppedFps fica null.
       framesDropped: mpv.dropped,
       droppedFps: null,
-      // Bitrate do elo local não representa a live: null em vez de um número falso.
-      bitrate: null,
+      // O elo local só leva o quadro de vida: vale o que chegou ao mpv.
+      bitrate: mpv.bitrate > 0 ? mpv.bitrate : null,
     },
     playback: playback && playback.api !== 'none' ? { ...playback, presentedFps: fps, droppedFps: null } : playback,
   };

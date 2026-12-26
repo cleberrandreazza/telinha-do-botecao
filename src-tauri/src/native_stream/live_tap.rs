@@ -20,8 +20,8 @@ struct QueueState {
     closed: bool,
     wants_key: bool,
     pacer: Pacer,
-    /// Horários dos quadros já entregues ao mpv, só os da janela.
-    delivered: VecDeque<Instant>,
+    /// Horário e tamanho dos quadros já entregues ao mpv, só os da janela.
+    delivered: VecDeque<(Instant, usize)>,
 }
 
 /// Fila de quadros do tap. `push` nunca espera pelo leitor; `read` bloqueia até dados ou `close`.
@@ -153,10 +153,10 @@ impl LiveQueue {
             if done {
                 if let Some((frame, _, _)) = state.frames.pop_front() {
                     state.bytes = state.bytes.saturating_sub(frame.len());
+                    let now = Instant::now();
+                    state.delivered.push_back((now, frame.len()));
+                    trim_rate(&mut state.delivered, now);
                 }
-                let now = Instant::now();
-                state.delivered.push_back(now);
-                trim_rate(&mut state.delivered, now);
             }
             return n;
         }
@@ -177,12 +177,14 @@ impl LiveQueue {
         std::mem::take(&mut state.wants_key)
     }
 
-    /// Quadros por segundo entregues ao mpv nos últimos 2 s. O `estimated-vf-fps` do mpv não serve:
+    /// Quadros e bits por segundo entregues ao mpv nos últimos 2 s. O `estimated-vf-fps` do mpv não serve:
     /// o H.264 da live não traz horário, então ele só repete o `container-fps-override`.
-    pub fn delivered_fps(&self) -> f64 {
+    pub fn delivered_rate(&self) -> (f64, f64) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         trim_rate(&mut state.delivered, Instant::now());
-        state.delivered.len() as f64 / RATE_WINDOW.as_secs_f64()
+        let seconds = RATE_WINDOW.as_secs_f64();
+        let bytes: usize = state.delivered.iter().map(|(_, size)| size).sum();
+        (state.delivered.len() as f64 / seconds, bytes as f64 * 8.0 / seconds)
     }
 
     pub fn queued(&self) -> usize {
@@ -196,8 +198,8 @@ impl Drop for LiveQueue {
     }
 }
 
-fn trim_rate(delivered: &mut VecDeque<Instant>, now: Instant) {
-    while delivered.front().is_some_and(|at| now.duration_since(*at) > RATE_WINDOW) {
+fn trim_rate(delivered: &mut VecDeque<(Instant, usize)>, now: Instant) {
+    while delivered.front().is_some_and(|(at, _)| now.duration_since(*at) > RATE_WINDOW) {
         delivered.pop_front();
     }
 }

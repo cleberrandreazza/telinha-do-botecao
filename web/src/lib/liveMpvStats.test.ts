@@ -6,7 +6,7 @@ import type { LiveMpvStatus } from './liveMpv.ts';
 import type { MetricSample, PlaybackSample } from './diagnostics/types.ts';
 
 const mpv = (width: number, height: number, fps = 30, dropped = 4): LiveMpvStatus => ({
-  sharerId: 'p1', width, height, fps, dropped, queued: 0, hwdec: 'd3d11va',
+  sharerId: 'p1', width, height, fps, bitrate: 9_000_000, dropped, queued: 0, hwdec: 'd3d11va',
 });
 
 function sample(role: 'receiver' | 'sender' = 'receiver', api: 'none' | 'rvfc' = 'rvfc'): MetricSample {
@@ -51,7 +51,7 @@ test('com status recente, quadro, fps e descartes vem do mpv', () => {
   assert.equal(out.playback?.presentedFps, 30);
 });
 
-test('bytes, perda, jitter e RTT continuam os do elo local; bitrate vira null', () => {
+test('bytes, perda, jitter e RTT continuam os do elo local; bitrate vem do mpv', () => {
   const s = sample();
   noteLiveMpvStatus('p4', mpv(1280, 720), 1_000);
   const out = applyLiveMpvStats('p4', s, 1_000);
@@ -59,7 +59,7 @@ test('bytes, perda, jitter e RTT continuam os do elo local; bitrate vira null', 
   assert.equal(out.inbound?.packetsLost, 2);
   assert.equal(out.inbound?.lossPct, 0.5);
   assert.equal(out.inbound?.jitterMs, 3);
-  assert.equal(out.inbound?.bitrate, null);
+  assert.equal(out.inbound?.bitrate, 9_000_000);
 });
 
 test('sem API de apresentacao o presentedFps continua null; fps zero nao vira numero', () => {
