@@ -127,3 +127,57 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_RELEASE_CHANNEL_ID: "639193357188595775"
         run: node scripts/post-release-note.mjs --tag "${GITHUB_REF_NAME}"
+
+  # Versão publicada: apaga a branch de release usada e abre a próxima, já com a versão seguinte.
+  proxima:
+    name: Abrir a próxima branch de release
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Criar a branch da próxima versão
+        shell: bash
+        run: |
+          set -euo pipefail
+          CURRENT="${GITHUB_REF_NAME#v}"
+          [[ "$CURRENT" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "::error::Tag fora do padrão vX.Y.Z"; exit 1; }
+          NEXT="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+          BRANCH="release/v$NEXT"
+          if git ls-remote --exit-code --heads origin "refs/heads/$BRANCH" > /dev/null; then
+            echo "$BRANCH já existe."
+            exit 0
+          fi
+          git switch -c "$BRANCH"
+          node scripts/release-version.mjs prepare "$NEXT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json "docs/release-notes/$NEXT.md"
+          git commit -m "chore(desktop): abre a versão v$NEXT"
+          git push origin "$BRANCH"
+          echo "Branch aberta: \`$BRANCH\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Apagar a branch da versão publicada
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="release/$GITHUB_REF_NAME"
+          TIP=$(git ls-remote --heads origin "refs/heads/$BRANCH" | cut -f1)
+          if [ -z "$TIP" ]; then echo "$BRANCH já não existe."; exit 0; fi
+          # Só apaga se tudo o que está nela entrou na main pelo PR. Commit posterior fica guardado.
+          MERGED=$(gh pr list --head "$BRANCH" --base main --state merged --json headRefOid -q '.[].headRefOid')
+          if grep -qx "$TIP" <<< "$MERGED"; then
+            git push origin --delete "$BRANCH"
+          else
+            echo "::warning::$BRANCH tem commits que não entraram na main; não foi apagada."
+          fi

@@ -56,7 +56,7 @@ Como o orquestrador divide o trabalho entre os subagentes. O guia técnico do pr
 
 ## Entrega
 
-- Trabalho em branch própria e PR. Listar os arquivos no commit, sem `git add .`.
+- Trabalho em branch própria e PR, com base na branch `release/vX.Y.Z` aberta. Só correção urgente do site ou do servidor vai direto para a `main`. Listar os arquivos no commit, sem `git add .`.
 - Juntar na `main` e lançar versão só depois de o usuário testar e aprovar. `push --force`, reescrever histórico enviado e apagar branches exigem pedido dele.
 - Mudança no app: gerar um exe de teste com as mesmas variáveis do `release-desktop.yml` (`VITE_RELAY_TREE=1` e `TELINHA_TRADUTOR_SHA256`). Sem o hash, a legenda traduzida não funciona.
 - Testes contra o servidor oficial exigem autorização. Usar o servidor local ou o `?mock`.
