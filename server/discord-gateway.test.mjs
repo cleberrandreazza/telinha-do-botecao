@@ -126,3 +126,26 @@ test('queda comum reconecta e token recusado para de tentar', () => {
   FakeSocket.last.emit('close', 4004);
   assert.equal(timers.timeouts.length, 1);
 });
+
+test('guarda nome e foto do servidor antes de avisar a call', () => {
+  let seen = null;
+  const tracker = createVoiceStateTracker({ onChange: () => { seen = tracker.guild(GUILD); } });
+  tracker.apply('GUILD_CREATE', { id: GUILD, name: 'Botecão', icon: 'a1b2c3d4', voice_states: [{ user_id: USER, channel_id: CHANNEL }] });
+  const expected = { name: 'Botecão', iconUrl: `https://cdn.discordapp.com/icons/${GUILD}/a1b2c3d4.png?size=96` };
+  assert.deepEqual(seen, expected);
+  // A queda do gateway não apaga a foto; quem entra na sala durante a queda ainda a recebe.
+  tracker.reset();
+  assert.deepEqual(tracker.guild(GUILD), expected);
+});
+
+test('troca de foto, servidor sem foto e bot removido', () => {
+  const { tracker } = tracked();
+  tracker.apply('GUILD_CREATE', { id: GUILD, name: 'Botecão', icon: 'a1b2c3d4' });
+  tracker.apply('GUILD_UPDATE', { id: GUILD, name: 'Boteco', icon: null });
+  assert.deepEqual(tracker.guild(GUILD), { name: 'Boteco' });
+  tracker.apply('GUILD_UPDATE', { id: GUILD, name: 'Boteco', icon: '../x' });
+  assert.deepEqual(tracker.guild(GUILD), { name: 'Boteco' });
+  tracker.apply('GUILD_DELETE', { id: GUILD });
+  assert.equal(tracker.guild(GUILD), null);
+  assert.equal(tracker.guild(null), null);
+});

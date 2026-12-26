@@ -1,4 +1,5 @@
 import type { PartyAdmin, PartyQueueArt, PartySource, PartyState, PartySubtitle } from './party/partyTypes';
+import type { DiscordGuild } from './discordGuild';
 // ── Peers & Room ───────────────────────────────────────
 export interface PeerInfo {
   id: string;
@@ -194,8 +195,8 @@ export type ClientMessage =
 export type ServerMessage =
   | { type: 'room-invite-created'; token: string; url: string }
   | { type: 'room-created'; code: string; peerId: string; hasPassword: boolean; isPrivate?: boolean; roomOwner?: boolean; nickname?: string; avatarUrl?: string; relayTree?: boolean }
-  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean; relayTree?: boolean }
-  | { type: 'discord-follow-room'; code: string | null }
+  | { type: 'room-joined'; code: string; peerId: string; peers: PeerInfo[]; isPrivate?: boolean; discordRoom?: boolean; discordGuild?: DiscordGuild; nickname?: string; avatarUrl?: string; voiceChannelId?: string | null; roomOwner?: boolean; relayTree?: boolean }
+  | { type: 'discord-follow-room'; code: string | null; discordGuild?: DiscordGuild }
   | { type: 'left-room' }
   | { type: 'room-kicked'; minutes: number; by?: string }
   | { type: 'party-kicked'; partyId: string; minutes: number; by?: string; ban?: boolean }

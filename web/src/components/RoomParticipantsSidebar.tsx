@@ -12,6 +12,7 @@ import type { KickScope, KickTargets } from './KickMenu';
 import RoomTopAction from './RoomTopAction';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import type { DiscordSyncResult } from '../lib/discordFollow';
+import type { DiscordGuild } from '../lib/discordGuild';
 import { useStreamMetaLine, type SubscribeStats } from '../hooks/useStreamMetaLine';
 
 /** Ordem estável: apelido (pt-BR) e depois id. */
@@ -43,6 +44,7 @@ interface RoomParticipantsSidebarProps {
   discordMode?: boolean;
   /** Canal do Discord disponível numa sala temporária: aparece o botão de sincronizar acima do de copiar. */
   discordOffer?: boolean;
+  discordGuild?: DiscordGuild | null;
   onSyncDiscord?: () => Promise<DiscordSyncResult>;
   peerVoiceVolumes?: Record<string, number>;
   onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
@@ -454,6 +456,7 @@ export default function RoomParticipantsSidebar({
   roomCode = '',
   discordMode = false,
   discordOffer = false,
+  discordGuild = null,
   onSyncDiscord,
   peerVoiceVolumes = {},
   onPeerVoiceVolumeChange,
@@ -703,7 +706,7 @@ export default function RoomParticipantsSidebar({
   if (bar) {
     return (
       <aside className="flex h-12 w-full shrink-0 items-center gap-1 border-b border-line bg-surface/95 px-2 backdrop-blur-xl animate-fade-in">
-        <RoomTopAction layout="bar" roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} onSyncDiscord={onSyncDiscord} />
+        <RoomTopAction layout="bar" roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} discordGuild={discordGuild} onSyncDiscord={onSyncDiscord} />
         <nav aria-label="Sala" className="flex items-center gap-1">
           {flyouts}
         </nav>
@@ -723,7 +726,7 @@ export default function RoomParticipantsSidebar({
   return (
     <aside className="w-full h-full flex flex-col items-center px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
       <div className="shrink-0 pb-2 border-b border-line-soft">
-        <RoomTopAction roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} onSyncDiscord={onSyncDiscord} />
+        <RoomTopAction roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} discordGuild={discordGuild} onSyncDiscord={onSyncDiscord} />
       </div>
       <nav aria-label="Sala" className="flex flex-col items-center gap-2 pt-3">
         {flyouts}

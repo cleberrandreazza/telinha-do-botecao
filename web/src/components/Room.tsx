@@ -22,6 +22,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useNativePreviewStream } from '../hooks/useNativePreviewStream';
 import { CHAT_CARD_WIDTH } from '../lib/floatingChat';
 import type { DiscordSyncResult } from '../lib/discordFollow';
+import type { DiscordGuild } from '../lib/discordGuild';
 import { PHONE_ROOM_QUERY, WIDE_ROOM_QUERY } from '../lib/roomPanels';
 import RoomParticipantsSidebar, {
   comparePeersByNameAndId,
@@ -229,6 +230,8 @@ interface RoomProps {
   discordMode?: boolean;
   /** Canal do Discord disponível numa sala temporária: o topo mostra o botão de sincronizar. */
   discordOffer?: boolean;
+  /** Servidor do Discord da sala (ou da oferta): a foto dele vira o botão de sincronizar. */
+  discordGuild?: DiscordGuild | null;
   /** Pede ao servidor o canal de voz atual do Discord e entra na sala dele. */
   onSyncDiscord?: () => Promise<DiscordSyncResult>;
   myPeerId: string;
@@ -332,6 +335,7 @@ export default function Room({
   hideRoomCode = false,
   discordMode = false,
   discordOffer = false,
+  discordGuild = null,
   onSyncDiscord,
   myPeerId,
   nickname,
@@ -1542,6 +1546,7 @@ export default function Room({
             roomCode={code}
             discordMode={discordMode}
             discordOffer={discordOffer}
+            discordGuild={discordGuild}
             onSyncDiscord={onSyncDiscord}
             peerVoiceVolumes={roomComms?.peerVoiceVolumes}
             onPeerVoiceVolumeChange={onPeerVoiceVolumeChange}
