@@ -350,6 +350,20 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
   const [micError, setMicError] = useState<string | null>(null);
   const [camError, setCamError] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  // Push to Talk depende de teclado ou mouse: sem ponteiro fino (celular/tablet) o bloco some.
+  const [finePointer, setFinePointer] = useState(() =>
+    typeof window === 'undefined' || typeof window.matchMedia !== 'function'
+      ? true
+      : window.matchMedia('(any-pointer: fine)').matches,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(any-pointer: fine)');
+    const update = () => setFinePointer(media.matches);
+    update();
+    media.addEventListener?.('change', update);
+    return () => media.removeEventListener?.('change', update);
+  }, []);
   const testStreamRef = useRef<MediaStream | null>(null);
   const testCtxRef = useRef<AudioContext | null>(null);
   const testRafRef = useRef<number | null>(null);
@@ -778,49 +792,63 @@ export default function VoiceSettingsTab({ settings, onChange, part = 'all' }: V
 
       <div data-setting="ptt" className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container/60 border border-outline-variant/30">
         <span className="font-label-md text-caption font-bold uppercase tracking-wider text-outline">Push to Talk</span>
-        <ToggleRow label="Ativar PTT" checked={settings.pttEnabled} onChange={(pttEnabled) => onChange({ ...settings, pttEnabled })} />
-        <ToggleRow
-          label="Manter ícone do microfone aberto"
-          checked={settings.pttKeepMicIconOpen}
-          onChange={(pttKeepMicIconOpen) => onChange({ ...settings, pttKeepMicIconOpen })}
-        />
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setRecordingKey((recording) => !recording)}
-            aria-live="polite"
-            className={`flex-1 min-w-0 h-10 rounded-lg border text-body font-medium cursor-pointer transition-colors duration-quick ease-out ${
+        {finePointer ? (
+          <>
+            <ToggleRow label="Ativar PTT" checked={settings.pttEnabled} onChange={(pttEnabled) => onChange({ ...settings, pttEnabled })} />
+            <ToggleRow
+              label="Manter ícone do microfone aberto"
+              checked={settings.pttKeepMicIconOpen}
+              onChange={(pttKeepMicIconOpen) => onChange({ ...settings, pttKeepMicIconOpen })}
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRecordingKey((recording) => !recording)}
+                aria-live="polite"
+                className={`flex-1 min-w-0 h-10 rounded-lg border text-body font-medium cursor-pointer transition-colors duration-quick ease-out ${
  recordingKey ? 'border-primary text-primary bg-primary-container/10' : 'border-outline-variant/40 text-on-surface hover:bg-surface-container-high'
  }`}
-          >
-            {recordingKey ? 'Pressione uma tecla ou botão do mouse…' : `Atalho: ${formatPttKeybind(settings.pttKeybind)}`}
-          </button>
-          {recordingKey ? (
-            <Button size="sm" variant="ghost" onClick={() => setRecordingKey(false)} className="shrink-0">Cancelar (Esc)</Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={settings.pttKeybind === DEFAULT_PTT_KEYBIND}
-              onClick={() => onChange({ ...settings, pttKeybind: DEFAULT_PTT_KEYBIND })}
-              className="shrink-0"
-            >
-              Restaurar padrão ({formatPttKeybind(DEFAULT_PTT_KEYBIND)})
-            </Button>
-          )}
-        </div>
-        {isTauriDesktop() && globalShortcutForPttCode(settings.pttKeybind) ? (
-          <p className="text-caption text-outline leading-snug">
-            No app desktop o atalho também funciona com a janela fora de foco (jogando). Nesse caso o
-            Windows reserva a tecla e ela não chega ao jogo; prefira uma tecla que você não usa, como F8.
-          </p>
-        ) : null}
-        <PercentSlider
-          label="Atraso ao Soltar"
-          value={settings.pttReleaseDelayMs}
-          max={1000}
-          onChange={(pttReleaseDelayMs) => onChange({ ...settings, pttReleaseDelayMs })}
-        />
+              >
+                {recordingKey ? 'Pressione uma tecla ou botão do mouse…' : `Atalho: ${formatPttKeybind(settings.pttKeybind)}`}
+              </button>
+              {recordingKey ? (
+                <Button size="sm" variant="ghost" onClick={() => setRecordingKey(false)} className="shrink-0">Cancelar (Esc)</Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={settings.pttKeybind === DEFAULT_PTT_KEYBIND}
+                  onClick={() => onChange({ ...settings, pttKeybind: DEFAULT_PTT_KEYBIND })}
+                  className="shrink-0"
+                >
+                  Restaurar padrão ({formatPttKeybind(DEFAULT_PTT_KEYBIND)})
+                </Button>
+              )}
+            </div>
+            {isTauriDesktop() && globalShortcutForPttCode(settings.pttKeybind) ? (
+              <p className="text-caption text-outline leading-snug">
+                No app desktop o atalho também funciona com a janela fora de foco (jogando). Nesse caso o
+                Windows reserva a tecla e ela não chega ao jogo; prefira uma tecla que você não usa, como F8.
+              </p>
+            ) : null}
+            <PercentSlider
+              label="Atraso ao Soltar"
+              value={settings.pttReleaseDelayMs}
+              max={1000}
+              onChange={(pttReleaseDelayMs) => onChange({ ...settings, pttReleaseDelayMs })}
+            />
+          </>
+        ) : (
+          <>
+            <p className="text-caption text-on-surface-variant leading-snug">
+              Push to Talk precisa de teclado ou mouse. No celular, use o botão do microfone.
+            </p>
+            {/* Se o PTT já estava ligado, deixa só o interruptor para poder desligar. */}
+            {settings.pttEnabled && (
+              <ToggleRow label="Ativar PTT" checked={settings.pttEnabled} onChange={(pttEnabled) => onChange({ ...settings, pttEnabled })} />
+            )}
+          </>
+        )}
       </div>
 
       <button

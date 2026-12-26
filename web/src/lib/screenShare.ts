@@ -34,9 +34,9 @@ export const SCREEN_SHARE_MESSAGES: Record<ScreenShareBlockReason, string> = {
   'insecure-context':
     'O navegador bloqueia a captura de tela fora de HTTPS. Abra o app em http://localhost:3000 ou por HTTPS e tente de novo.',
   'unsupported-platform':
-    'Celular e tablet não compartilham a tela: a captura existe só em navegadores de computador. Compartilhe pelo PC (Chrome, Edge ou Firefox) e assista pelo celular.',
+    'Celular e tablet não compartilham a tela. Transmita pelo computador e assista por aqui.',
   'missing-api':
-    'Este navegador não oferece captura de tela (getDisplayMedia). Use Chrome, Edge ou Firefox no computador.',
+    'Este navegador não consegue compartilhar a tela. Use Chrome, Edge ou Firefox no computador.',
 };
 
 /**
