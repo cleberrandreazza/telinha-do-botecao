@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type FocusEvent } from 'react';
-import { PLAYER_CHROME_IDLE_MS, playerChromeVisible } from '../lib/playerChrome';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FocusEvent } from 'react';
+import { PLAYER_CHROME_IDLE_MS, playerChromeRegistry, playerChromeVisible } from '../lib/playerChrome';
+
+/** Os controles do player estão na tela? `null` sem player. */
+export function usePlayerChromeShown(): boolean | null {
+  return useSyncExternalStore(playerChromeRegistry.subscribe, playerChromeRegistry.visible);
+}
 
 /**
  * Controles do player que somem com o mouse parado (ver lib/playerChrome).
@@ -41,6 +46,9 @@ export function usePlayerChrome(pinned = false) {
   }, [pinned, arm]);
 
   const visible = playerChromeVisible({ idle, held, pinned });
+  const [id] = useState(() => Symbol('player'));
+  useEffect(() => { playerChromeRegistry.set(id, visible); }, [id, visible]);
+  useEffect(() => () => playerChromeRegistry.remove(id), [id]);
 
   return {
     visible,

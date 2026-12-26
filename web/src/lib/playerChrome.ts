@@ -10,3 +10,28 @@ export const PLAYER_CHROME_IDLE_MS = 3_000;
 export function playerChromeVisible(state: { idle: boolean; held: boolean; pinned: boolean }): boolean {
   return !state.idle || state.held || state.pinned;
 }
+
+/** Players na tela e se os controles de cada um aparecem: o chat some e volta junto com eles. */
+export function createPlayerChromeRegistry() {
+  const players = new Map<symbol, boolean>();
+  const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach((listener) => listener());
+  return {
+    set(id: symbol, visible: boolean) {
+      if (players.get(id) === visible) return;
+      players.set(id, visible);
+      notify();
+    },
+    remove(id: symbol) {
+      if (players.delete(id)) notify();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    /** `null` sem player na tela. */
+    visible: (): boolean | null => (players.size === 0 ? null : [...players.values()].some(Boolean)),
+  };
+}
+
+export const playerChromeRegistry = createPlayerChromeRegistry();
