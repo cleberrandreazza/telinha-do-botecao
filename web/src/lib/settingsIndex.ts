@@ -1,3 +1,5 @@
+import type { DeviceFeature, DeviceSupport } from './deviceSupport.ts';
+
 /**
  * Índice das Configurações: seções do menu lateral e o que cada opção chama, para a busca.
  * `anchor` é o `data-setting` do elemento que recebe o foco e o destaque.
@@ -12,13 +14,15 @@ export interface SectionDef {
   description: string;
   /** Só no app desktop. */
   desktopOnly?: boolean;
+  /** Some quando o navegador não oferece o recurso. */
+  needs?: DeviceFeature;
 }
 
 export const SECTIONS: SectionDef[] = [
   { id: 'profile', label: 'Perfil', icon: 'badge', description: 'Como os outros veem você na sala.' },
-  { id: 'stream', label: 'Transmissão', icon: 'screen_share', description: 'Qualidade e áudio de quem transmite a tela.' },
+  { id: 'stream', label: 'Transmissão', icon: 'screen_share', description: 'Qualidade e áudio de quem transmite a tela.', needs: 'screen' },
   { id: 'voice', label: 'Voz e áudio', icon: 'mic', description: 'Microfone, saída, sensibilidade e Push-to-Talk.' },
-  { id: 'video', label: 'Vídeo e webcam', icon: 'videocam', description: 'Câmera usada na sala e ajustes da imagem.' },
+  { id: 'video', label: 'Vídeo e webcam', icon: 'videocam', description: 'Câmera usada na sala e ajustes da imagem.', needs: 'camera' },
   { id: 'sounds', label: 'Sons', icon: 'volume_up', description: 'Avisos sonoros de eventos da sala.' },
   { id: 'appearance', label: 'Aparência', icon: 'tune', description: 'Tema e cores do app.' },
   { id: 'pet', label: 'Pet', icon: 'pets', description: 'Personalização, posição e visibilidade do Pet.', desktopOnly: true },
@@ -36,24 +40,26 @@ export interface SettingItem {
   keywords: string;
   /** Só no app desktop. */
   desktopOnly?: boolean;
+  /** Some quando o navegador não oferece o recurso. */
+  needs?: DeviceFeature;
 }
 
 export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'display-name', section: 'profile', title: 'Nome de exibição', keywords: 'apelido nome nickname' },
   { anchor: 'avatar', section: 'profile', title: 'Foto de perfil', keywords: 'avatar imagem foto' },
-  { anchor: 'resolution', section: 'stream', title: 'Resolução da transmissão', keywords: '720p 1080p 1440p qualidade tela' },
-  { anchor: 'fps', section: 'stream', title: 'Taxa de quadros da transmissão', keywords: 'fps 30 60 quadros por segundo' },
-  { anchor: 'audio-mode', section: 'stream', title: 'Áudio da transmissão', keywords: 'som do jogo sistema janela separado', desktopOnly: true },
-  { anchor: 'devices', section: 'voice', title: 'Microfone e saída de áudio', keywords: 'dispositivo entrada saída fone caixa de som alto-falante' },
+  { anchor: 'resolution', section: 'stream', title: 'Resolução da transmissão', keywords: '720p 1080p 1440p qualidade tela', needs: 'screen' },
+  { anchor: 'fps', section: 'stream', title: 'Taxa de quadros da transmissão', keywords: 'fps 30 60 quadros por segundo', needs: 'screen' },
+  { anchor: 'audio-mode', section: 'stream', title: 'Áudio da transmissão', keywords: 'som do jogo sistema janela separado', desktopOnly: true, needs: 'screen' },
+  { anchor: 'devices', section: 'voice', title: 'Microfone e saída de áudio', keywords: 'dispositivo entrada saída fone caixa de som alto-falante', needs: 'mic' },
   { anchor: 'volumes', section: 'voice', title: 'Volume de entrada e de saída', keywords: 'volume microfone ganho' },
-  { anchor: 'mic-test', section: 'voice', title: 'Testar microfone e sensibilidade', keywords: 'medidor nível limite automático ruído gate' },
-  { anchor: 'input-profile', section: 'voice', title: 'Perfil de entrada', keywords: 'isolamento de ruído estúdio personalizado cancelamento de eco ganho automático supressão' },
-  { anchor: 'ptt', section: 'voice', title: 'Push to Talk', keywords: 'atalho tecla falar apertar para falar ptt' },
+  { anchor: 'mic-test', section: 'voice', title: 'Testar microfone e sensibilidade', keywords: 'medidor nível limite automático ruído gate', needs: 'mic' },
+  { anchor: 'input-profile', section: 'voice', title: 'Perfil de entrada', keywords: 'isolamento de ruído estúdio personalizado cancelamento de eco ganho automático supressão', needs: 'mic' },
+  { anchor: 'ptt', section: 'voice', title: 'Push to Talk', keywords: 'atalho tecla falar apertar para falar ptt', needs: 'keyboard' },
   { anchor: 'voice-advanced', section: 'voice', title: 'Configurações avançadas de voz', keywords: 'atenuação reduzir volume outros falando aviso sem áudio' },
-  { anchor: 'webcam', section: 'video', title: 'Câmera e prévia', keywords: 'webcam camera dispositivo testar prévia' },
-  { anchor: 'webcam', section: 'video', title: 'Resolução e quadros da câmera', keywords: 'camera webcam 360p 720p 1080p 15 30 fps' },
-  { anchor: 'webcam', section: 'video', title: 'Espelhar minha câmera', keywords: 'camera webcam espelho invertida prévia' },
-  { anchor: 'webcam', section: 'video', title: 'Brilho, contraste, zoom e foco', keywords: 'camera webcam ajustes imagem foco automático' },
+  { anchor: 'webcam', section: 'video', title: 'Câmera e prévia', keywords: 'webcam camera dispositivo testar prévia', needs: 'camera' },
+  { anchor: 'webcam', section: 'video', title: 'Resolução e quadros da câmera', keywords: 'camera webcam 360p 720p 1080p 15 30 fps', needs: 'camera' },
+  { anchor: 'webcam', section: 'video', title: 'Espelhar minha câmera', keywords: 'camera webcam espelho invertida prévia', needs: 'camera' },
+  { anchor: 'webcam', section: 'video', title: 'Brilho, contraste, zoom e foco', keywords: 'camera webcam ajustes imagem foco automático', needs: 'camera' },
   { anchor: 'event-sounds', section: 'sounds', title: 'Sons de eventos', keywords: 'bipes entrar sair mensagem avisos' },
   { anchor: 'event-sounds', section: 'sounds', title: 'Volume de cada som', keywords: 'volume por evento entrada saída transmissão mensagem' },
   { anchor: 'theme', section: 'appearance', title: 'Tema', keywords: 'claro escuro preto cores gradiente paleta' },
@@ -75,9 +81,9 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'delete-logs', section: 'diagnostics', title: 'Apagar registros', keywords: 'diagnóstico apagar limpar excluir deletar registros logs' },
 ];
 
-/** O que aparece nesta plataforma: tudo no desktop; na web, sem o que é só do app. */
-export function forPlatform<T extends { desktopOnly?: boolean }>(entries: T[], desktop: boolean): T[] {
-  return entries.filter((entry) => !entry.desktopOnly || desktop);
+/** O que aparece nesta plataforma: na web, sem o que é só do app; com `support`, sem o que o navegador não oferece. */
+export function forPlatform<T extends { desktopOnly?: boolean; needs?: DeviceFeature }>(entries: T[], desktop: boolean, support?: DeviceSupport): T[] {
+  return entries.filter((entry) => (!entry.desktopOnly || desktop) && (desktop || !support || !entry.needs || support[entry.needs]));
 }
 
 export function normalizeSearch(text: string): string {

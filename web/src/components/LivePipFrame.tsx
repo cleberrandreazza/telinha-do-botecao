@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { browserFullscreenMode, toggleFullscreen as toggleFullscreenFor } from '../lib/fullscreen';
 import { createPortal } from 'react-dom';
 import {
   clampPipPosition,
@@ -111,6 +112,9 @@ function PipControl({
   );
 }
 
+/** Este navegador tem tela cheia para o mini player (div no desktop; no iPhone o botão some). */
+const canFullscreen = browserFullscreenMode(false) !== 'none';
+
 /**
  * Uma janela para a grade inteira. O mesmo nó de vídeo muda de pai (palco, painel ou
  * Document PiP) para não remontar o player.
@@ -212,11 +216,8 @@ export default function LivePipFrame({
     pipWindow.document.title = label || 'Live';
   }, [pipWindow, label]);
 
-  const toggleFullscreen = () => {
-    const doc = host.ownerDocument;
-    if (doc.fullscreenElement) void doc.exitFullscreen();
-    else void host.requestFullscreen().catch(() => {});
-  };
+  // Sem <video> próprio: o host é a div do mini player (lib/fullscreen.ts cuida das recusas).
+  const toggleFullscreen = () => toggleFullscreenFor(host, null, host.ownerDocument);
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!floating || event.button !== 0) return;
@@ -288,12 +289,14 @@ export default function LivePipFrame({
                 gainMax={STREAM_VIEWER_GAIN_MAX}
                 onChange={(next) => onGain(percentToGain(next))}
               />
-              <PipControl
-                icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
-                label={fullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-                pressed={fullscreen}
-                onClick={toggleFullscreen}
-              />
+              {canFullscreen && (
+                <PipControl
+                  icon={fullscreen ? 'fullscreen_exit' : 'fullscreen'}
+                  label={fullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                  pressed={fullscreen}
+                  onClick={toggleFullscreen}
+                />
+              )}
               <PipControl icon="close" label="Fechar" onClick={onClose} />
             </div>
           )}

@@ -18,6 +18,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { logSinal, readSinal, stampSinal } from './lib/sinalTrace';
 import { getSignalingHttpOrigin, getSignalingUrl, isTauriDesktop } from './lib/utils';
+import { currentDeviceCanRunDesktopApp } from './lib/devicePlatform';
 import { startDesktopVisualPause } from './lib/desktopVisualPause';
 import { useHeldVisualDispatch } from './lib/useHeldVisualUpdate';
 import {
@@ -5007,7 +5008,7 @@ export default function App() {
           onStreamRemoved={handleStreamRemoved}
           onReconnectStream={reconnectReceiverStream}
           streamPreviews={streamPreviews}
-          showDesktopCta={!isTauriDesktop()}
+          showDesktopCta={!isTauriDesktop() && currentDeviceCanRunDesktopApp()}
           showDesktopStabilityHint={webViewerShouldSuggestDesktop({
             isDesktopApp: isTauriDesktop(),
             isSharing,

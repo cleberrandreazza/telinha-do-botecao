@@ -10,6 +10,7 @@ import AvatarFace from './AvatarFace';
 import DiscordAccountSection from './DiscordAccountSection';
 import PartyPluginsSection from './PartyPluginsSection';
 import VideoMpvSettings from './VideoMpvSettings';
+import { currentDeviceSupport } from '../lib/deviceSupport';
 import { SECTIONS, SETTING_ITEMS, forPlatform, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
 import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
@@ -214,14 +215,37 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  // Há mais seções para rolar na lista lateral (esmaecido no fim enquanto houver).
+  const [navHasMore, setNavHasMore] = useState(false);
   const pendingAnchor = useRef<string | null>(initialAnchor);
-  const visibleSections = forPlatform(SECTIONS, desktop);
+  const [support] = useState(currentDeviceSupport);
+  const visibleSections = forPlatform(SECTIONS, desktop, support);
   const currentSection = visibleSections.find((sec) => sec.id === section) ?? visibleSections[0];
   const searching = query.trim().length > 0;
   const results = useMemo(
-    () => searchSettings(query, forPlatform(SETTING_ITEMS, desktop)),
-    [query, desktop],
+    () => searchSettings(query, forPlatform(SETTING_ITEMS, desktop, support)),
+    [query, desktop, support],
   );
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el) return;
+    const update = () => {
+      const moreY = el.scrollHeight - el.scrollTop - el.clientHeight > 2;
+      const moreX = el.scrollWidth - el.scrollLeft - el.clientWidth > 2;
+      setNavHasMore(moreY || moreX);
+    };
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      el.removeEventListener('scroll', update);
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [visibleSections.length]);
   const sectionLabel = (id: SectionId) => SECTIONS.find((sec) => sec.id === id)?.label ?? '';
   const goToSection = (id: SectionId) => {
     setQuery('');
@@ -479,7 +503,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
           : closing ? 'closed' : 'open'}
         exit={externalTransition ? undefined : { opacity: 0, scale: 0.96, y: 8 }}
         transition={externalTransition ? { duration: 0 } : desktop ? { type: 'spring', stiffness: 360, damping: 28 } : MODAL_TRANSITION}
-        className="relative flex h-[min(90vh,680px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface-container-low shadow-modal"
+        className="relative flex h-[min(90dvh,680px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface-container-low shadow-modal"
       >
         <AppTitlebar onClose={requestClose} showMinimize={false} showMaximize={false} className="shrink-0 gap-3 px-6 h-panel-head">
           <div className="flex items-center gap-2 text-on-surface shrink-0">
@@ -506,25 +530,38 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
         </AppTitlebar>
 
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row border-t border-line-soft">
-          <nav aria-label="Seções das configurações" className="shrink-0 flex sm:flex-col gap-1 p-2 sm:w-52 overflow-x-auto sm:overflow-y-auto border-b sm:border-b-0 sm:border-r border-line-soft">
-            {visibleSections.map((sec) => {
-              const active = !searching && section === sec.id;
-              return (
-                <button
-                  key={sec.id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => goToSection(sec.id)}
-                  className={`flex items-center gap-3 shrink-0 h-9 px-3 rounded-lg text-body font-medium text-left cursor-pointer whitespace-nowrap transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.98] ${
-                    active ? 'bg-primary/15 text-primary' : 'text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface'
-                  }`}
-                >
-                  <Icon name={sec.icon} size={16} className={active ? 'text-primary' : 'text-outline'} />
-                  <span>{sec.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+          <div className="relative flex shrink-0 min-h-0 sm:w-52">
+            <nav
+              ref={navRef}
+              aria-label="Seções das configurações"
+              className="flex h-full w-full min-h-0 min-w-0 sm:flex-col gap-1 p-2 overflow-x-auto sm:overflow-y-auto overscroll-contain touch-pan-x sm:touch-pan-y [-webkit-overflow-scrolling:touch] border-b sm:border-b-0 sm:border-r border-line-soft"
+            >
+              {visibleSections.map((sec) => {
+                const active = !searching && section === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => goToSection(sec.id)}
+                    className={`flex items-center gap-3 shrink-0 h-9 px-3 rounded-lg text-body font-medium text-left cursor-pointer whitespace-nowrap transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.98] ${
+                      active ? 'bg-primary/15 text-primary' : 'text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface'
+                    }`}
+                  >
+                    <Icon name={sec.icon} size={16} className={active ? 'text-primary' : 'text-outline'} />
+                    <span>{sec.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+            {navHasMore && (
+              <>
+                {/* Esmaecido no fim da lista vertical (telas largas) e horizontal (celular em pé). */}
+                <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 hidden h-8 bg-gradient-to-t from-surface-container-low via-surface-container-low/80 to-transparent sm:block" />
+                <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-surface-container-low via-surface-container-low/80 to-transparent sm:hidden" />
+              </>
+            )}
+          </div>
 
           <div ref={scrollRef} className="flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain px-6 pt-5 pb-8 scroll-pt-3">
             {searching ? (
@@ -551,7 +588,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
               <div key={section} className="flex flex-col gap-4 animate-rise-in">
                 <div className="pb-1">
                   <h3 className="font-headline-md text-title font-semibold text-on-surface">{currentSection.label}</h3>
-                  <p className="text-label text-on-surface-variant pt-0.5">{currentSection.description}</p>
+                  <p className="text-label text-on-surface-variant pt-0.5">{currentSection.id !== 'voice' || desktop || support.keyboard ? currentSection.description : support.mic ? 'Microfone, volumes e sensibilidade.' : 'Volume do som da sala.'}</p>
                 </div>
 
                 {section === 'profile' && (

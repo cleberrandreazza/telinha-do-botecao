@@ -162,8 +162,9 @@ export function HoverHint({
     <div
       ref={anchorRef}
       className={`relative ${setsDisplay ? '' : 'inline-flex'} ${className}`}
-      onMouseEnter={show}
-      onMouseLeave={hide}
+      // No toque o navegador emula mouseenter/mouseleave e a dica ficava presa por cima da tela seguinte.
+      onPointerEnter={(event) => { if (event.pointerType !== 'touch') show(); }}
+      onPointerLeave={(event) => { if (event.pointerType !== 'touch') hide(); }}
       // Só foco de teclado: o clique também dá foco e reabria a dica por cima da tela que ele abriu.
       onFocus={(event) => { if (event.target.matches(':focus-visible')) show(); }}
       onBlur={hide}
@@ -183,8 +184,8 @@ export function HoverHint({
               visibility: place ? 'visible' : 'hidden',
             }}
             className={`${content ? '' : 'pointer-events-none '}w-max min-w-0 max-w-[min(280px,calc(100vw-1rem))] rounded-xl border border-line bg-surface-container-low px-3 py-2 shadow-modal backdrop-blur-xl`}
-            onMouseEnter={content ? show : undefined}
-            onMouseLeave={content ? hide : undefined}
+            onPointerEnter={content ? (event) => { if (event.pointerType !== 'touch') show(); } : undefined}
+            onPointerLeave={content ? (event) => { if (event.pointerType !== 'touch') hide(); } : undefined}
           >
             <span
               className={`pointer-events-none absolute block h-0 w-0 -translate-x-1/2 border-x-[7px] border-x-transparent ${

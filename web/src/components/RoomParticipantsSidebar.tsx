@@ -10,6 +10,7 @@ import VolumeSlider from './ui/VolumeSlider';
 import Icon from './ui/Icon';
 import type { KickScope, KickTargets } from './KickMenu';
 import RoomTopAction from './RoomTopAction';
+import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import type { DiscordSyncResult } from '../lib/discordFollow';
 import { useStreamMetaLine, type SubscribeStats } from '../hooks/useStreamMetaLine';
 
@@ -51,6 +52,30 @@ interface RoomParticipantsSidebarProps {
   currentEventId?: string | null;
   /** Entra no evento e abre o player. */
   onOpenEvent?: (partyId: string) => void;
+  /** rail: coluna fina à esquerda (desktop, a partir de lg). bar: faixa no topo (celular e janela estreita). */
+  layout?: 'rail' | 'bar';
+  /** Só na faixa: botão "Baixar app" no fim. Quem chama decide se o aparelho pode rodar o .exe. */
+  showDownloadButton?: boolean;
+}
+
+/** Painel da faixa: 16 rem, mas nunca mais largo que a tela menos 8 px de cada lado. */
+const BAR_DRAWER_MAX_WIDTH = 256;
+/** Entrada do painel da faixa: desce de cima, sem depender de `slideMotion` (que só anda na horizontal). */
+const BAR_DRAWER_MOTION = {
+  initial: { opacity: 0, y: -6 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, y: -6 },
+  transition: { duration: 0.16, ease: 'easeOut' as const },
+};
+
+/** Posição do painel abaixo do botão, presa à tela com 8 px de margem. */
+function barDrawerStyle(rect: DOMRect): { left: number; top: number; width: number; maxHeight: number } {
+  const viewportW = window.innerWidth;
+  const viewportH = window.innerHeight;
+  const width = Math.min(BAR_DRAWER_MAX_WIDTH, viewportW - 16);
+  const left = Math.max(8, Math.min(rect.left, viewportW - 8 - width));
+  const top = Math.max(8, rect.bottom + 8);
+  return { left, top, width, maxHeight: Math.max(80, viewportH - top - 8) };
 }
 
 const HOVER_CLOSE_MS = 150;
@@ -437,7 +462,10 @@ export default function RoomParticipantsSidebar({
   onOpenEvent,
   kickTargetsFor,
   onKick,
+  layout = 'rail',
+  showDownloadButton = false,
 }: RoomParticipantsSidebarProps) {
+  const bar = layout === 'bar';
   const watchingSet = useMemo(() => new Set(watchingPeerIds), [watchingPeerIds]);
   const isWatching = useCallback((peerId: string) => watchingSet.has(peerId), [watchingSet]);
   const [hoverPeerId, setHoverPeerId] = useState<string | null>(null);
@@ -567,7 +595,7 @@ export default function RoomParticipantsSidebar({
     ) : null;
 
   const onStage = watchingPeerIds.length > 0;
-  const personRow = (peer: PeerInfo) => {
+  const personRow = (peer: PeerInfo, close: () => void) => {
     const live = peerLiveForHover(peer);
     const self = peer.id === myPeerId;
     const watching = !self && live && isWatching(peer.id);
@@ -592,15 +620,16 @@ export default function RoomParticipantsSidebar({
       <div
         key={peer.id}
         ref={(node) => registerAnchor(peer.id, node, anchorByPeer.current)}
-        onMouseEnter={() => openHover(peer.id)}
-        onMouseLeave={scheduleClose}
-        className={`flex h-9 items-center rounded-lg text-label text-on-surface ${watching ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.06]'}`}
+        // Na faixa (toque) o cartão de hover não abre: a própria linha já assiste.
+        onMouseEnter={bar ? undefined : () => openHover(peer.id)}
+        onMouseLeave={bar ? undefined : scheduleClose}
+        className={`flex ${bar ? 'h-10' : 'h-9'} items-center rounded-lg text-label text-on-surface ${watching ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.06]'}`}
       >
-        {/* O painel continua aberto: dá para montar o palco clicando em várias pessoas. */}
+        {/* No trilho o painel continua aberto, para montar o palco com várias pessoas. Na faixa ele cobriria a live: fecha. */}
         <button
           type="button"
           aria-label={action}
-          onClick={() => onWatch(peer.id)}
+          onClick={() => { onWatch(peer.id); if (bar) close(); }}
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 text-left"
         >
           {content}
@@ -615,7 +644,7 @@ export default function RoomParticipantsSidebar({
             aria-label={`Deixar de assistir ${peer.nickname}`}
             title="Deixar de assistir"
             onClick={() => onStopWatching(peer.id)}
-            className="mr-1 grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md text-on-surface-variant hover:bg-overlay/[0.08] hover:text-on-surface"
+            className={`mr-1 grid shrink-0 cursor-pointer place-items-center rounded-md text-on-surface-variant hover:bg-overlay/[0.08] hover:text-on-surface ${bar ? 'h-10 w-10' : 'h-7 w-7'}`}
           >
             <Icon name="close" size={14} />
           </button>
@@ -624,13 +653,10 @@ export default function RoomParticipantsSidebar({
     );
   };
 
-  return (
-    <aside className="w-full h-full flex flex-col items-center px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
-      <div className="shrink-0 pb-2 border-b border-line-soft">
-        <RoomTopAction roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} onSyncDiscord={onSyncDiscord} />
-      </div>
-      <nav aria-label="Sala" className="flex flex-col items-center gap-2 pt-3">
+  const flyouts = (
+    <>
         <RailFlyout
+          bar={bar}
           icon="group"
           label="Pessoas na sala"
           badge={participants.length}
@@ -640,15 +666,15 @@ export default function RoomParticipantsSidebar({
             setAnchorRect(null);
           }}
         >
-          {() => (
+          {(close) => (
             <>
-              {participants.map((peer) => personRow(peer))}
+              {participants.map((peer) => personRow(peer, close))}
               {/* Filho do painel: o mouse em cima do cartão não fecha o painel. */}
               {hoverPopover}
             </>
           )}
         </RailFlyout>
-        <RailFlyout icon="theaters" label="Eventos" badge={events.length}>
+        <RailFlyout bar={bar} icon="theaters" label="Eventos" badge={events.length}>
           {(close) => (events.length === 0
             ? <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum evento aberto.</p>
             : events.map((event) => {
@@ -671,6 +697,36 @@ export default function RoomParticipantsSidebar({
               );
             }))}
         </RailFlyout>
+    </>
+  );
+
+  if (bar) {
+    return (
+      <aside className="flex h-12 w-full shrink-0 items-center gap-1 border-b border-line bg-surface/95 px-2 backdrop-blur-xl animate-fade-in">
+        <RoomTopAction layout="bar" roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} onSyncDiscord={onSyncDiscord} />
+        <nav aria-label="Sala" className="flex items-center gap-1">
+          {flyouts}
+        </nav>
+        {showDownloadButton && (
+          <a
+            href={DESKTOP_APP_DOWNLOAD_URL}
+            className="ml-auto inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-primary-container/35 px-2.5 text-caption font-semibold text-primary hover:border-primary/70 hover:bg-primary-container/[0.06]"
+          >
+            <Icon name="download" size={14} />
+            Baixar app
+          </a>
+        )}
+      </aside>
+    );
+  }
+
+  return (
+    <aside className="w-full h-full flex flex-col items-center px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
+      <div className="shrink-0 pb-2 border-b border-line-soft">
+        <RoomTopAction roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} onSyncDiscord={onSyncDiscord} />
+      </div>
+      <nav aria-label="Sala" className="flex flex-col items-center gap-2 pt-3">
+        {flyouts}
       </nav>
     </aside>
   );
@@ -679,6 +735,7 @@ export default function RoomParticipantsSidebar({
 function RailDrawer({
   label,
   rect,
+  bar = false,
   onEnter,
   onLeave,
   onFocus,
@@ -688,25 +745,34 @@ function RailDrawer({
 }: {
   label: string;
   rect: DOMRect;
-  onEnter: () => void;
-  onLeave: () => void;
-  onFocus: () => void;
-  onBlur: () => void;
+  bar?: boolean;
+  onEnter?: () => void;
+  onLeave?: () => void;
+  onFocus?: () => void;
+  onBlur?: (event: React.FocusEvent<HTMLElement>) => void;
   panelRef: RefObject<HTMLDivElement>;
   children: ReactNode;
 }) {
+  // Na faixa o painel desce do botão e fica preso à tela; no trilho ele sai pela lateral.
+  const placement = bar
+    ? barDrawerStyle(rect)
+    : { left: rect.right + 10, top: Math.max(8, Math.min(rect.top - 8, window.innerHeight - 380)) };
   return createPortal(
     <m.div
-      {...slideMotion('left')}
+      {...(bar ? BAR_DRAWER_MOTION : slideMotion('left'))}
       ref={panelRef}
+      // Marca o painel: toque dentro dele não conta como toque fora na faixa.
+      data-rail-panel=""
       onFocus={onFocus}
       onBlur={onBlur}
       role="dialog"
       aria-label={label}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
-      style={{ left: rect.right + 10, top: Math.max(8, Math.min(rect.top - 8, window.innerHeight - 380)) }}
-      className="fixed z-[60] max-h-[70vh] w-64 overflow-y-auto rounded-2xl border border-line bg-surface/95 p-2 shadow-float backdrop-blur-xl"
+      style={bar ? placement : { left: placement.left, top: placement.top }}
+      className={bar
+        ? 'fixed z-[60] overflow-y-auto rounded-2xl border border-line bg-surface/95 p-2 shadow-float backdrop-blur-xl'
+        : 'fixed z-[60] max-h-[70vh] w-64 overflow-y-auto rounded-2xl border border-line bg-surface/95 p-2 shadow-float backdrop-blur-xl'}
     >
       <p className="px-2 pb-1 pt-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">{label}</p>
       {children}
@@ -716,14 +782,16 @@ function RailDrawer({
 }
 
 /**
- * Ícone da barra minimizada com contador. Passar o mouse, focar ou clicar abre um painel ao lado,
- * por cima do palco (portal: o container da barra corta o que sai dele).
+ * Ícone da barra minimizada com contador. No trilho, passar o mouse, focar ou clicar abre um painel ao lado.
+ * Na faixa (`bar`), só toque e teclado: tocar no botão abre, tocar de novo ou fora fecha.
+ * O painel fica num portal (o container da barra corta o que sai dele).
  */
-function RailFlyout({ icon, label, badge, onClosed, children }: {
+function RailFlyout({ icon, label, badge, onClosed, bar = false, children }: {
   icon: string;
   label: string;
   badge: number;
   onClosed?: () => void;
+  bar?: boolean;
   children: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -740,7 +808,14 @@ function RailFlyout({ icon, label, badge, onClosed, children }: {
     inside.current = false;
     onClosedRef.current?.();
   }, [open]);
-  const blur = () => {
+  const blur = (event?: React.FocusEvent<HTMLElement>) => {
+    if (bar) {
+      // Foco indo para dentro do botão ou do painel não fecha.
+      const next = event?.relatedTarget as Node | null | undefined;
+      if (next && (button.current?.contains(next) || panel.current?.contains(next))) return;
+      hide();
+      return;
+    }
     if (!inside.current) hide();
   };
   const show = () => {
@@ -767,6 +842,18 @@ function RailFlyout({ icon, label, badge, onClosed, children }: {
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
   }, [open]);
+  // Faixa: toque fora do botão e do painel fecha. O painel de cada ícone fica marcado com data-rail-panel.
+  useEffect(() => {
+    if (!open || !bar) return undefined;
+    const outside = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && (button.current?.contains(target) || panel.current?.contains(target))) return;
+      if (target instanceof Element && target.closest('[data-rail-panel]')) return;
+      close();
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [open, bar]);
   return (
     <>
       <button
@@ -775,11 +862,16 @@ function RailFlyout({ icon, label, badge, onClosed, children }: {
         aria-label={badge > 0 ? `${label} (${badge})` : label}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onMouseEnter={show}
-        onMouseLeave={hide}
-        onFocus={show}
+        onMouseEnter={bar ? undefined : show}
+        onMouseLeave={bar ? undefined : hide}
+        onFocus={bar ? undefined : show}
         onBlur={blur}
         onClick={(event) => {
+          // Na faixa, o botão alterna: tocar de novo fecha.
+          if (bar && open) {
+            close();
+            return;
+          }
           show();
           // Enter ou Espaço (detail 0): o foco entra no painel, que fica fora da ordem do Tab.
           if (event.detail === 0) requestAnimationFrame(() => panel.current?.querySelector('button')?.focus({ preventScroll: true }));
@@ -799,16 +891,17 @@ function RailFlyout({ icon, label, badge, onClosed, children }: {
             key={label}
             label={label}
             rect={rect}
+            bar={bar}
             panelRef={panel}
-            onEnter={() => {
+            onEnter={bar ? undefined : () => {
               inside.current = true;
               show();
             }}
-            onLeave={() => {
+            onLeave={bar ? undefined : () => {
               inside.current = false;
               hide();
             }}
-            onFocus={show}
+            onFocus={bar ? undefined : show}
             onBlur={blur}
           >
             {children(close)}

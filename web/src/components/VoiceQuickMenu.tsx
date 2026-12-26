@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { loadVoiceSettings, saveVoiceSettings, withCamera, type VoiceSettings } from '../lib/voiceSettings';
+import { currentDeviceSupport } from '../lib/deviceSupport';
 import VolumeSlider from './ui/VolumeSlider';
 import { HoverHint } from './HoverHint';
 import Icon from './ui/Icon';
@@ -24,6 +25,39 @@ interface VoiceSplitButtonProps {
   onOpenVoiceSettings?: () => void;
   /** Room escondida pelo PET: sem atalhos de teclado próprios. */
   hidden?: boolean;
+}
+
+/**
+ * Mantém o painel aberto dentro da tela na horizontal (margem de 8px de cada lado).
+ * Em telas estreitas como 320px o painel sairia pela direita; mede ao abrir e desloca com `left`.
+ */
+export function useClampPopoverX<T extends HTMLElement>(active: boolean) {
+  const ref = useRef<T>(null);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const el = ref.current;
+    if (!el) return;
+    const MARGIN = 8;
+    const adjust = () => {
+      // Zera o deslocamento anterior para medir a posição natural do CSS.
+      el.style.left = '';
+      const parent = el.offsetParent as HTMLElement | null;
+      const parentLeft = parent ? parent.getBoundingClientRect().left + parent.clientLeft : 0;
+      // Usa a geometria de layout (offsetLeft/offsetWidth): getBoundingClientRect incluiria o
+      // scale/translate da animação de entrada e o cálculo sairia alguns pixels curto.
+      const left = parentLeft + el.offsetLeft;
+      const width = el.offsetWidth;
+      let dx = 0;
+      if (left + width > window.innerWidth - MARGIN) dx = window.innerWidth - MARGIN - (left + width);
+      if (left + dx < MARGIN) dx = MARGIN - left;
+      // Soma à posição natural: painéis presos pela direita não partem de zero.
+      if (dx !== 0) el.style.left = `${el.offsetLeft + dx}px`;
+    };
+    adjust();
+    window.addEventListener('resize', adjust);
+    return () => window.removeEventListener('resize', adjust);
+  }, [active]);
+  return ref;
 }
 
 function deviceName(id: string, devices: MediaDeviceInfo[]): string {
@@ -80,7 +114,7 @@ export default function VoiceSplitButton({ kind, tone = 'default', children, onC
           aria-expanded={open}
           aria-controls={open ? popoverId : undefined}
           onClick={() => setOpen((v) => !v)}
-          className="h-8 w-5 rounded-r-lg flex items-center justify-center cursor-pointer active:scale-[0.94] transition-transform duration-quick ease-out"
+          className="h-8 w-5 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-7 rounded-r-lg flex items-center justify-center cursor-pointer active:scale-[0.94] transition-transform duration-quick ease-out"
         >
           <Icon name="expand_more" size={14} className={`transition-transform duration-fast ease-out ${open ? 'rotate-180' : ''}`} />
         </button>
@@ -111,7 +145,10 @@ function QuickPopover({
   const [settings, setSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [view, setView] = useState<'main' | 'devices'>('main');
+  const popoverRef = useClampPopoverX<HTMLDivElement>(true);
   const input = kind === 'input';
+  const [support] = useState(currentDeviceSupport);
+  const canPick = input ? support.mic : support.output;
 
   useEffect(() => {
     let alive = true;
@@ -145,10 +182,11 @@ function QuickPopover({
 
   return (
     <div
+      ref={popoverRef}
       id={id}
       role="dialog"
       aria-label={input ? 'Atalhos do microfone' : 'Atalhos de áudio da sala'}
-      className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[272px] rounded-xl border border-line bg-surface-container-low p-1 shadow-modal animate-pop-in"
+      className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[272px] max-w-[calc(100vw-16px)] rounded-xl border border-line bg-surface-container-low p-1 shadow-modal animate-pop-in"
     >
       {view === 'devices' ? (
         <div role="listbox" aria-label={deviceTitle}>
@@ -183,7 +221,7 @@ function QuickPopover({
         </div>
       ) : (
         <>
-          <button
+          {canPick && <button
             type="button"
             onClick={() => setView('devices')}
             className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left cursor-pointer hover:bg-overlay/[0.06] transition-colors duration-quick ease-out"
@@ -193,7 +231,7 @@ function QuickPopover({
               <span className="block truncate text-caption text-on-surface-variant pt-0.5">{deviceName(deviceId, devices)}</span>
             </span>
             <Icon name="chevron_right" size={16} className="shrink-0 text-on-surface-variant" />
-          </button>
+          </button>}
 
           <div className="px-3 py-2">
             <VolumeSlider
@@ -207,7 +245,7 @@ function QuickPopover({
             />
           </div>
 
-          {input && (
+          {input && (support.keyboard || settings.pttEnabled) && (
             <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg">
               <span id={`${id}-ptt`} className="text-body font-medium text-on-surface">Push-to-Talk</span>
               <button
@@ -254,6 +292,7 @@ export function CameraQuickPanel({
   const [settings, setSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [view, setView] = useState<'main' | 'devices'>('main');
+  const popoverRef = useClampPopoverX<HTMLDivElement>(true);
 
   useEffect(() => {
     let alive = true;
@@ -282,10 +321,11 @@ export function CameraQuickPanel({
   const options = [{ deviceId: 'default', label: 'Padrão do sistema' }, ...devices.filter((d) => d.deviceId !== 'default')];
   return (
     <div
+      ref={popoverRef}
       id={id}
       role="dialog"
       aria-label="Atalhos da webcam"
-      className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[272px] rounded-xl border border-line bg-surface-container-low p-1 shadow-modal animate-pop-in"
+      className="absolute bottom-[calc(100%+8px)] left-0 z-50 w-[272px] max-w-[calc(100vw-16px)] rounded-xl border border-line bg-surface-container-low p-1 shadow-modal animate-pop-in"
     >
       {view === 'devices' ? (
         <div role="listbox" aria-label="Câmera">

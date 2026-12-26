@@ -12,6 +12,8 @@ import AvatarFace from './AvatarFace';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
 import RoomCodeCopyButton from './RoomCodeCopyButton';
+import { useMediaQuery } from '../hooks/useMediaQuery';
+import { WIDE_ROOM_QUERY } from '../lib/roomPanels';
 
 import Icon from './ui/Icon';
 import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
@@ -126,6 +128,8 @@ export default function ChatPanel({
   lockedPlaceholder,
   broadcasterPip,
 }: ChatPanelProps) {
+  // Abaixo de lg a faixa de cima da sala já traz o botão de baixar o app.
+  const wideRoom = useMediaQuery(WIDE_ROOM_QUERY);
   const [draft, setDraft] = useState('');
   const [cooldown, setCooldown] = useState(false);
   const [attachBusy, setAttachBusy] = useState(false);
@@ -300,9 +304,9 @@ export default function ChatPanel({
             {channelLabel ? `Chat · ${channelLabel}` : 'Chat da sala'}
           </span>
         </div>
-        <IconButton icon="close" label="Fechar chat" onClick={onClose} showTitle={false} />
+        <IconButton icon="close" label="Fechar chat" onClick={onClose} showTitle={false} className="[@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10" />
       </div>}
-      {showDesktopCta && (
+      {showDesktopCta && wideRoom && (
         <div className="px-3 py-2 border-b border-line-soft shrink-0">
           <DesktopDownloadCapsule fullWidth showHint={false} />
         </div>
@@ -399,7 +403,7 @@ export default function ChatPanel({
                   key={message.id}
                   className={`group relative -mx-2 flex gap-3 rounded-md px-2 py-px hover:bg-white/[0.03] ${message.failed ? 'opacity-60' : ''}`}
                 >
-                  <span className="w-8 shrink-0 pt-0.5 text-right text-micro font-label-mono text-outline opacity-0 group-hover:opacity-100 transition-opacity">
+                  <span className="w-8 shrink-0 pt-0.5 text-right text-micro font-label-mono text-outline opacity-0 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity">
                     {time}
                   </span>
                   <div className="min-w-0 flex-1">
@@ -486,6 +490,7 @@ export default function ChatPanel({
               icon="attach_file"
               label="Enviar arquivo"
               size="sm"
+              className="[@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 [@media(pointer:coarse)]:-m-1.5"
               disabled={chatLocked || attachBusy || cooldown}
               onClick={() => fileInputRef.current?.click()}
             />
@@ -506,7 +511,7 @@ export default function ChatPanel({
               onClick={submit}
               disabled={chatLocked || !trimmed || cooldown || attachBusy}
               aria-label="Enviar mensagem"
-              className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center bg-transparent text-primary hover:bg-primary/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer border-0"
+              className="shrink-0 w-7 h-7 [@media(pointer:coarse)]:w-10 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:-m-1.5 rounded-lg flex items-center justify-center bg-transparent text-primary hover:bg-primary/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer border-0"
             >
               <Icon name="send" size={18} />
             </button>
