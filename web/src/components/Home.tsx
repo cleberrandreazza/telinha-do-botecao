@@ -4,6 +4,7 @@ import { loadProfile, saveProfile } from '../lib/profile';
 import { useDiscordProfile } from '../hooks/useDiscordProfile';
 import { codeFromPastedText } from '../lib/roomLink';
 import { DesktopDownloadModal } from './DesktopAppPrompt';
+import { currentDeviceCanRunDesktopApp } from '../lib/devicePlatform';
 import AvatarFace from './AvatarFace';
 import DiscordAccountSection from './DiscordAccountSection';
 import type { DiscordSyncResult } from '../lib/discordFollow';
@@ -84,6 +85,8 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
   const [joinPasswordTried, setJoinPasswordTried] = useState(false);
   const [code, setCode] = useState(initialCode);
   const [fieldError, setFieldError] = useState<FieldError>(null);
+  /** Erro da tentativa anterior some quando o usuário muda algo (código, modo de criar) e volta a valer no próximo envio. */
+  const [errorHidden, setErrorHidden] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<'create' | 'join' | null>(null);
@@ -147,6 +150,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
     const nick = takeNickname();
     if (!nick) return;
     setFieldError(null);
+    setErrorHidden(false);
     setEditingNickname(false);
     setPendingAction('create');
     onCreateRoom(nick, (createWithPassword && createPassword) || undefined);
@@ -163,6 +167,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
       return;
     }
     setFieldError(null);
+    setErrorHidden(false);
     setEditingNickname(false);
     setPendingAction('join');
     setJoinPasswordTried(Boolean(joinPassword));
@@ -172,6 +177,8 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
 
   // No app desktop: uma coluna só (marca + ação). Motivos e download só fazem sentido no site.
   const desktopApp = isTauriDesktop();
+  /** O convite do .exe só aparece em Windows de PC (fora do app). */
+  const canDownloadApp = !desktopApp && currentDeviceCanRunDesktopApp();
   const twoColumns = !desktopApp;
 
   return (
@@ -292,7 +299,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
           )}
 
           {/* Erro geral (senha já tem o seu aviso, junto do campo) */}
-          {error && !needsPassword && (
+          {error && !needsPassword && !errorHidden && (
             <FeedbackBanner tone="error" message={error} />
           )}
 
@@ -301,7 +308,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
             <label htmlFor="join-code" className={LABEL}>
               Entrar numa sala
             </label>
-            <div className="flex gap-3">
+            <div className="flex gap-3 max-sm:flex-col">
               <input
                 id="join-code"
                 ref={codeInputRef}
@@ -310,12 +317,13 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
                 autoComplete="off"
                 spellCheck={false}
                 value={formatCode(code)}
-                onChange={(e) => { setCode(codeFromTyping(e.target.value)); if (fieldError?.field === 'code') setFieldError(null); }}
+                onChange={(e) => { setCode(codeFromTyping(e.target.value)); setErrorHidden(true); if (fieldError?.field === 'code') setFieldError(null); }}
                 onPaste={(e) => {
                   const pasted = codeFromPastedText(e.clipboardData.getData('text'));
                   if (!pasted) return;
                   e.preventDefault();
                   setCode(pasted);
+                  setErrorHidden(true);
                   if (fieldError?.field === 'code') setFieldError(null);
                 }}
                 placeholder="Código ou link da sala"
@@ -323,7 +331,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
                 autoFocus={Boolean(discordProfile) || !editingNickname}
                 aria-describedby={fieldError?.field === 'code' ? 'join-code-error' : 'join-code-hint'}
                 aria-invalid={fieldError?.field === 'code' ? true : undefined}
-                className={`${INPUT} flex-1 min-w-0 ${fieldError?.field === 'code' ? 'border-red-400 focus:border-red-400 focus:ring-red-500/20' : 'border-overlay/10 focus:border-amber-400 focus:ring-amber-400/20'} text-amber-400 font-mono font-bold tracking-wider uppercase placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:tracking-normal`}
+                className={`${INPUT} flex-1 min-w-0 max-sm:flex-none ${fieldError?.field === 'code' ? 'border-red-400 focus:border-red-400 focus:ring-red-500/20' : 'border-overlay/10 focus:border-amber-400 focus:ring-amber-400/20'} text-amber-400 font-mono font-bold tracking-wider uppercase placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:tracking-normal`}
               />
               <Button type="submit" variant="primary" size="lg" disabled={connecting} className="shrink-0">
                 {connecting && pendingAction === 'join' ? 'Entrando...' : 'Entrar'}
@@ -401,6 +409,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
               onClick={() => {
                 setCreateWithPassword((v) => !v);
                 setCreatePassword('');
+                setErrorHidden(true);
               }}
             >
               {createWithPassword ? 'Criar sem senha' : 'Criar com senha'}
@@ -427,7 +436,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
                 </li>
               ))}
             </ul>
-            {!desktopApp && (
+            {canDownloadApp && (
               <div className="flex flex-col items-center lg:items-start gap-2">
                 <button
                   type="button"

@@ -54,7 +54,7 @@ export default function LiveLobby({ lives, onWatch, onBack, watchingIds = [] }: 
       <PartyHeader embeddedInRoom backTo="Home" onBack={onBack} trail={['Home']} title="Lives" />
 
       {featured && (
-        <section className="relative mt-5 flex aspect-video max-h-[62vh] w-full flex-col justify-end overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/60 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
+        <section className="relative mt-5 flex aspect-video max-h-[62vh] max-md:aspect-auto max-md:max-h-none max-md:min-h-[50vw] max-md:p-6 [@media(max-height:499.98px)]:aspect-auto [@media(max-height:499.98px)]:max-h-none [@media(max-height:499.98px)]:p-6 w-full shrink-0 flex-col justify-end overflow-hidden rounded-3xl bg-gradient-to-br from-primary-container/60 via-surface-container-high to-surface-container-lowest p-8 md:p-10">
           <LivePreviewCover key={`${featured.peer.id}:hero`} src={featured.preview?.dataUrl} />
           <div className="absolute inset-0 bg-gradient-to-r from-background/90 via-background/60 to-background/10" />
           <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-background/80 to-transparent" />

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { browserFullscreenMode, toggleFullscreen as toggleFullscreenFor } from '../lib/fullscreen';
 import { expectedPosition, formatClock, SEEK_THRESHOLD_S } from '../lib/party/partyClock';
 import { loadVimeoStoryboard, vimeoFrameAt, type VimeoThumbPreview } from '../lib/party/vimeoStoryboard';
 import type { StoryboardCrop } from '../lib/party/youtubeStoryboard';
@@ -225,6 +226,9 @@ interface PartyVimeoPlayerProps {
   /** Passa para o próximo da fila. Só existe quando há item e a pessoa pode conduzir a fila. */
   onNext?: () => void;
 }
+
+/** Este navegador tem tela cheia para o player (div no desktop; no iPhone, sem <video> próprio, o botão some). */
+const canFullscreen = browserFullscreenMode(false) !== 'none';
 
 /** Player do Vimeo. Cada cliente carrega o vídeo direto; a sala só sincroniza play, pausa e seek. */
 export default function PartyVimeoPlayer({
@@ -992,13 +996,10 @@ export default function PartyVimeoPlayer({
           }}
           afterPlay={onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
           trailing={<PartyQueueButton />}
-          fullscreen={{
+          fullscreen={canFullscreen ? {
             active: fullscreen,
-            onToggle: () => {
-              if (document.fullscreenElement) void document.exitFullscreen();
-              else void wrapRef.current?.requestFullscreen();
-            },
-          }}
+            onToggle: () => toggleFullscreenFor(wrapRef.current, null),
+          } : undefined}
           extras={(
             <PartyBarExtras
               menu={menu}

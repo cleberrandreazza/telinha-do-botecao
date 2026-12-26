@@ -7,6 +7,9 @@ import type { DockBadges } from '../lib/dockBadges';
 
 const AVATAR_PX = 40;
 const CARD_WIDTH_PX = 232;
+/** Em ponteiro grosso os botões crescem para caber no toque; o cartão acompanha. */
+const CARD_WIDTH_COARSE_PX = 280;
+const COARSE_QUERY = '(pointer: coarse)';
 /** Altura do cartão sem a miniatura da transmissão; vale até a primeira medição. */
 const CARD_HEIGHT_PX = 146;
 const BORDER_PX = 2;
@@ -53,9 +56,23 @@ export default function DockShell({
   // O cartão só recorta o conteúdo enquanto cresce ou encolhe: parado, os menus das setinhas saem dele.
   const [settled, setSettled] = useState(false);
   const [contentHeight, setContentHeight] = useState(CARD_HEIGHT_PX - BORDER_PX);
+  const [coarse, setCoarse] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(COARSE_QUERY).matches,
+  );
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const avatarRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia(COARSE_QUERY);
+    const update = () => setCoarse(media.matches);
+    update();
+    media.addEventListener?.('change', update);
+    return () => media.removeEventListener?.('change', update);
+  }, []);
+
+  const cardWidth = coarse ? CARD_WIDTH_COARSE_PX : CARD_WIDTH_PX;
 
   const toggle = (next: boolean) => {
     setSettled(false);
@@ -131,11 +148,17 @@ export default function DockShell({
   };
 
   return (
-    <div ref={rootRef} className="absolute bottom-3 left-3 z-40" role="region" aria-label="Controles da sala">
+    <div
+      ref={rootRef}
+      className="absolute left-3 z-40"
+      style={{ bottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }}
+      role="region"
+      aria-label="Controles da sala"
+    >
       <m.div
         initial={false}
         animate={{
-          width: open ? CARD_WIDTH_PX : AVATAR_PX,
+          width: open ? cardWidth : AVATAR_PX,
           height: open ? contentHeight + BORDER_PX : AVATAR_PX,
           borderRadius: open ? 16 : AVATAR_PX / 2,
         }}
@@ -143,7 +166,7 @@ export default function DockShell({
         onAnimationComplete={() => setSettled(true)}
         className={`absolute bottom-0 left-0 border border-line bg-surface shadow-float ${open && settled ? '' : 'overflow-hidden'}`}
       >
-        <div ref={panelRef} tabIndex={-1} className="absolute bottom-0 left-0 w-[230px] outline-none">
+        <div ref={panelRef} tabIndex={-1} className="absolute bottom-0 left-0 w-[230px] [@media(pointer:coarse)]:w-[278px] outline-none">
           <m.div {...rowMotion(0)} className="flex items-center gap-2 pl-3 pr-2 pt-2">
             <div className="min-w-0 flex-1 cursor-pointer" onClick={() => toggle(false)}>{status}</div>
             {statusAction}

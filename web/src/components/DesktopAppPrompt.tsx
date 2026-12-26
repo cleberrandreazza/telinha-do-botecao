@@ -124,7 +124,7 @@ export function DesktopViewerHint({ onDismiss }: { onDismiss: () => void }) {
         type="button"
         onClick={onDismiss}
         aria-label="Fechar aviso do app desktop"
-        className="shrink-0 text-outline hover:text-on-surface cursor-pointer"
+        className="shrink-0 text-outline hover:text-on-surface cursor-pointer [@media(pointer:coarse)]:-my-2 [@media(pointer:coarse)]:-mr-2 [@media(pointer:coarse)]:grid [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 [@media(pointer:coarse)]:place-items-center"
       >
         <Icon name="close" size={16} />
       </button>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { browserFullscreenMode, toggleFullscreen as toggleFullscreenFor } from '../lib/fullscreen';
 import { expectedPosition, formatClock, SEEK_THRESHOLD_S } from '../lib/party/partyClock';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
@@ -244,6 +245,9 @@ function YouTubeSettingsRow({ label, value, onClick }: { label: string; value: s
     </button>
   );
 }
+
+/** Este navegador tem tela cheia para o player (div no desktop; no iPhone, sem <video> próprio, o botão some). */
+const canFullscreen = browserFullscreenMode(false) !== 'none';
 
 /** Adaptador do IFrame Player API. O vídeo é carregado diretamente pelo YouTube em cada cliente. */
 export default function PartyYouTubePlayer({
@@ -1130,13 +1134,10 @@ export default function PartyYouTubePlayer({
           }}
           afterPlay={onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
           trailing={<PartyQueueButton />}
-          fullscreen={{
+          fullscreen={canFullscreen ? {
             active: fullscreen,
-            onToggle: () => {
-              if (document.fullscreenElement) void document.exitFullscreen();
-              else void wrapRef.current?.requestFullscreen();
-            },
-          }}
+            onToggle: () => toggleFullscreenFor(wrapRef.current, null),
+          } : undefined}
           extras={(
             <>
               {live && !liveSynced && canSteer && (party.playing || canStart) && (

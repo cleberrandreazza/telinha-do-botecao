@@ -35,7 +35,7 @@ test('celular sem getDisplayMedia e tratado como plataforma sem suporte', () => 
   });
   assert.equal(support.supported, false);
   assert.equal(support.reason, 'unsupported-platform');
-  assert.ok(/navegadores de computador/i.test(support.message));
+  assert.ok(/Transmita pelo computador/i.test(support.message));
 });
 
 test('computador em http sem HTTPS e tratado como contexto inseguro', () => {

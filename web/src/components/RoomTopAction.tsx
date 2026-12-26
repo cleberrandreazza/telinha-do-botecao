@@ -20,17 +20,24 @@ const LABELS: Record<TopMode, string> = {
   offer: 'Você está em um canal do Discord. Ir para a sala dele',
 };
 
+/** rail: coluna à esquerda (desktop). bar: faixa no topo (celular e janela estreita). */
+type TopLayout = 'rail' | 'bar';
+
 interface TopButtonProps {
   mode: TopMode;
   roomCode: string;
   onSyncDiscord?: () => Promise<DiscordSyncResult>;
+  layout?: TopLayout;
 }
 
+/** Largura do aviso na faixa: cabe na tela com 8 px de margem. */
+const BAR_BUBBLE_MAX_WIDTH = 320;
+
 /** Um botão do topo do menu lateral, com o próprio aviso e estado. */
-function TopButton({ mode, roomCode, onSyncDiscord }: TopButtonProps) {
+function TopButton({ mode, roomCode, onSyncDiscord, layout = 'rail' }: TopButtonProps) {
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const [hinted, setHinted] = useState(false);
-  const [place, setPlace] = useState({ left: 0, top: 0 });
+  const [place, setPlace] = useState<{ left: number; top: number; width?: number }>({ left: 0, top: 0 });
   const button = useRef<HTMLButtonElement>(null);
   const reset = useRef(0);
   const alive = useRef(true);
@@ -44,7 +51,15 @@ function TopButton({ mode, roomCode, onSyncDiscord }: TopButtonProps) {
 
   const measure = () => {
     const rect = button.current?.getBoundingClientRect();
-    if (rect) setPlace({ left: rect.right + 10, top: rect.top + rect.height / 2 });
+    if (!rect) return;
+    if (layout === 'bar') {
+      // Faixa do topo: o aviso desce abaixo do botão e não sai da tela.
+      const width = Math.min(BAR_BUBBLE_MAX_WIDTH, window.innerWidth - 16);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - 8 - width));
+      setPlace({ left, top: rect.bottom + 8, width });
+      return;
+    }
+    setPlace({ left: rect.right + 10, top: rect.top + rect.height / 2 });
   };
   const settle = (ok: boolean, text: string) => {
     if (!alive.current) return;
@@ -111,8 +126,12 @@ function TopButton({ mode, roomCode, onSyncDiscord }: TopButtonProps) {
       {(hinted || status.kind !== 'idle') && createPortal(
         <div
           aria-hidden
-          style={place}
-          className="pointer-events-none fixed z-[60] -translate-y-1/2 whitespace-nowrap rounded-lg border border-line bg-surface-container-low px-3 py-2 text-caption text-on-surface shadow-float"
+          // Faixa: largura só até o limite (o texto curto não ocupa a faixa toda).
+          style={layout === 'bar' ? { left: place.left, top: place.top, maxWidth: place.width } : place}
+          className={layout === 'bar'
+            // Faixa: o aviso desce do botão, quebra linha e cabe na largura da tela.
+            ? 'pointer-events-none fixed z-[60] rounded-lg border border-line bg-surface-container-low px-3 py-2 text-caption text-on-surface shadow-float'
+            : 'pointer-events-none fixed z-[60] -translate-y-1/2 whitespace-nowrap rounded-lg border border-line bg-surface-container-low px-3 py-2 text-caption text-on-surface shadow-float'}
         >
           {text}
         </div>,
@@ -128,18 +147,19 @@ interface RoomTopActionProps {
   /** Canal do Discord disponível numa sala temporária: mostra o botão de sincronizar acima do de copiar. */
   discordOffer?: boolean;
   onSyncDiscord?: () => Promise<DiscordSyncResult>;
+  layout?: TopLayout;
 }
 
 /**
  * Topo do menu lateral. Sala do Discord: só sincroniza. Sala temporária: copia o código e, com
  * canal disponível, mostra também a oferta de sincronizar logo acima.
  */
-export default function RoomTopAction({ roomCode, discordMode, discordOffer = false, onSyncDiscord }: RoomTopActionProps) {
+export default function RoomTopAction({ roomCode, discordMode, discordOffer = false, onSyncDiscord, layout = 'rail' }: RoomTopActionProps) {
   const showOffer = !discordMode && discordOffer;
   return (
-    <div className="flex flex-col items-center gap-2">
-      {showOffer && <TopButton mode="offer" roomCode={roomCode} onSyncDiscord={onSyncDiscord} />}
-      <TopButton mode={discordMode ? 'sync' : 'copy'} roomCode={roomCode} onSyncDiscord={onSyncDiscord} />
+    <div className={layout === 'bar' ? 'flex items-center gap-1' : 'flex flex-col items-center gap-2'}>
+      {showOffer && <TopButton mode="offer" roomCode={roomCode} onSyncDiscord={onSyncDiscord} layout={layout} />}
+      <TopButton mode={discordMode ? 'sync' : 'copy'} roomCode={roomCode} onSyncDiscord={onSyncDiscord} layout={layout} />
     </div>
   );
 }
