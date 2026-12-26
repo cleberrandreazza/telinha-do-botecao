@@ -595,7 +595,7 @@ export default function RoomParticipantsSidebar({
     ) : null;
 
   const onStage = watchingPeerIds.length > 0;
-  const personRow = (peer: PeerInfo) => {
+  const personRow = (peer: PeerInfo, close: () => void) => {
     const live = peerLiveForHover(peer);
     const self = peer.id === myPeerId;
     const watching = !self && live && isWatching(peer.id);
@@ -625,11 +625,11 @@ export default function RoomParticipantsSidebar({
         onMouseLeave={bar ? undefined : scheduleClose}
         className={`flex ${bar ? 'h-10' : 'h-9'} items-center rounded-lg text-label text-on-surface ${watching ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.06]'}`}
       >
-        {/* O painel continua aberto: dá para montar o palco clicando em várias pessoas. */}
+        {/* No trilho o painel continua aberto, para montar o palco com várias pessoas. Na faixa ele cobriria a live: fecha. */}
         <button
           type="button"
           aria-label={action}
-          onClick={() => onWatch(peer.id)}
+          onClick={() => { onWatch(peer.id); if (bar) close(); }}
           className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 text-left"
         >
           {content}
@@ -666,9 +666,9 @@ export default function RoomParticipantsSidebar({
             setAnchorRect(null);
           }}
         >
-          {() => (
+          {(close) => (
             <>
-              {participants.map((peer) => personRow(peer))}
+              {participants.map((peer) => personRow(peer, close))}
               {/* Filho do painel: o mouse em cima do cartão não fecha o painel. */}
               {hoverPopover}
             </>
