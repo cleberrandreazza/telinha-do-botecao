@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { browserFullscreenMode, toggleFullscreen as toggleFullscreenFor } from '../lib/fullscreen';
 import 'video.js/dist/video-js.css';
 import { SEEK_THRESHOLD_S, expectedPosition, formatClock, guardCorrectionSeek, planBufferedPlayback, spansFromBuffered } from '../lib/party/partyClock';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
@@ -1349,13 +1350,10 @@ function PartyVideoJsPlayer({
           }}
           afterPlay={onNext && <PlayerButton icon="skip_next" label="Próximo da fila" variant="ghost" onClick={onNext} />}
           trailing={<PartyQueueButton />}
-          fullscreen={{
+          fullscreen={canFullscreen ? {
             active: fullscreen,
-            onToggle: () => {
-              if (document.fullscreenElement) void document.exitFullscreen();
-              else void wrapRef.current?.requestFullscreen();
-            },
-          }}
+            onToggle: () => toggleFullscreenFor(wrapRef.current, videoRef.current),
+          } : undefined}
           extras={(
             <PartyBarExtras
               menu={menu}
@@ -1412,6 +1410,9 @@ function listedAudio(lang: string, name: string): FileAudioTrack {
 function trackLang(lang: string): string {
   return /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(lang) ? lang : 'und';
 }
+
+/** Este navegador tem tela cheia para o player (div no desktop, <video> no iPhone). */
+const canFullscreen = browserFullscreenMode(true) !== 'none';
 
 /**
  * Torrents/streams da Watch Party usam o gateway local do cliente. No Windows desktop,
