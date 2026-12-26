@@ -1,9 +1,9 @@
 //! Áudio da captura.
 //!
 //! Janela: loopback WASAPI só da árvore do processo (`ActivateAudioInterfaceAsync`
-//! + `AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS`, modo incluir). Tela inteira: o mesmo
-//! cliente, no modo excluir, com o PID deste executável, para o som do próprio
-//! app e do WebView2 não voltar para a sala. Build anterior à 20348, ou falha
+//! + `AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS`, modo incluir). Tela inteira: `screen_audio`
+//! exclui a árvore deste executável (WebView2 incluso) e, com o Discord aberto, soma um cliente
+//! de incluir por programa com som, para o áudio do Discord não voltar para a sala. Build anterior à 20348, ou falha
 //! nessa ativação, cai no loopback do dispositivo. Os dois saem em f32
 //! intercalado, 48 kHz, 2 canais.
 
@@ -37,6 +37,18 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+use crate::screen_audio;
+use crate::screen_mix::Proc;
+use windows::Win32::Media::Audio::{
+    eRender, AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
+    MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 const TARGET_RATE: u32 = 48_000;
 const TARGET_CHANNELS: u16 = 2;
@@ -110,7 +122,7 @@ enum PumpKind {
     },
 }
 
-enum PcmSink {
+pub(crate) enum PcmSink {
     Timed(SyncSender<TimedPcm>),
 }
 
@@ -167,18 +179,14 @@ pub fn start_timed(
     stop: Arc<AtomicBool>,
 ) -> Result<AudioPump, String> {
     if let Some(choice) = process_capture(kind, windows_build()) {
-        let pid = match choice {
-            ProcessCapture::ExcludeOwnTree => Ok(std::process::id()),
-            ProcessCapture::IncludeWindow => process_id(window_id),
-        };
-        let started = match pid {
-            Ok(pid) => spawn_process_loopback(
-                pid,
-                loopback_mode(choice),
-                PcmSink::Timed(tx.clone()),
-                Arc::clone(&stop),
-            ),
-            Err(err) => Err(err),
+        let started = match choice {
+            // Tela inteira: `screen_audio` escolhe os alvos e troca de modo ao vivo.
+            ProcessCapture::ExcludeOwnTree => {
+                screen_audio::start(tx.clone(), Arc::clone(&stop)).map(PumpKind::Process)
+            }
+            ProcessCapture::IncludeWindow => process_id(window_id).and_then(|pid| {
+                spawn_process_loopback(pid, loopback_mode(choice), PcmSink::Timed(tx.clone()), Arc::clone(&stop))
+            }),
         };
         match started {
             Ok(pump) => return Ok(AudioPump { kind: pump }),
@@ -259,7 +267,7 @@ fn spawn_process_loopback(
     }
 }
 
-fn run_process_loopback(
+pub(crate) fn run_process_loopback(
     pid: u32,
     mode: PROCESS_LOOPBACK_MODE,
     tx: PcmSink,
@@ -296,7 +304,7 @@ struct ProcessClient {
     format: MixFormat,
 }
 
-fn enter_mta() -> Result<MtaGuard, String> {
+pub(crate) fn enter_mta() -> Result<MtaGuard, String> {
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     if hr == RPC_E_CHANGED_MODE {
         return Ok(MtaGuard { uninit: false });
@@ -318,7 +326,7 @@ impl Drop for EventGuard {
     }
 }
 
-struct MtaGuard {
+pub(crate) struct MtaGuard {
     uninit: bool,
 }
 
@@ -800,6 +808,81 @@ fn stereo_at(input: &[f32], channels: usize, index: usize) -> (f32, f32) {
         left
     };
     (left, right)
+}
+
+/// QPC agora em 100 ns: a mesma escala do `pu64QPCPosition` do WASAPI.
+pub(crate) fn qpc_now() -> i64 {
+    let (mut count, mut freq) = (0i64, 0i64);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut freq);
+    }
+    if freq <= 0 {
+        return 0;
+    }
+    (count as i128 * 10_000_000 / freq as i128) as i64
+}
+
+/// PIDs com sessão de áudio nos endpoints de saída. PID 0 e sessões expiradas ficam de fora.
+pub(crate) fn audio_sessions() -> Result<Vec<u32>, String> {
+    let err = |e: windows::core::Error| e.to_string();
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(err)?;
+        let devices = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).map_err(err)?;
+        let mut pids = Vec::new();
+        for i in 0..devices.GetCount().map_err(err)? {
+            // Dispositivo ou sessão que some no meio da leitura não esconde os outros.
+            let Ok(device) = devices.Item(i) else { continue };
+            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+            let Ok(sessions) = manager.GetSessionEnumerator() else { continue };
+            for j in 0..sessions.GetCount().unwrap_or(0) {
+                let Ok(control) = sessions.GetSession(j) else { continue };
+                if control.GetState().is_ok_and(|state| state == AudioSessionStateExpired) {
+                    continue;
+                }
+                let Ok(control) = control.cast::<IAudioSessionControl2>() else { continue };
+                let pid = control.GetProcessId().unwrap_or(0);
+                if pid != 0 {
+                    pids.push(pid);
+                }
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        Ok(pids)
+    }
+}
+
+/// Todos os processos: PID, pai e nome do executável. Os nomes nunca vão para o log.
+pub(crate) fn processes() -> Result<Vec<Proc>, String> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(|e| e.to_string())?;
+        let out = read_snapshot(snap);
+        let _ = CloseHandle(snap);
+        out
+    }
+}
+
+/// Lê o snapshot já aberto; o chamador fecha o handle.
+unsafe fn read_snapshot(snap: HANDLE) -> Result<Vec<Proc>, String> {
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..std::mem::zeroed()
+    };
+    Process32FirstW(snap, &mut entry).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    loop {
+        let name = &entry.szExeFile;
+        let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        out.push(Proc {
+            pid: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+            name: String::from_utf16_lossy(&name[..len]),
+        });
+        if Process32NextW(snap, &mut entry).is_err() {
+            return Ok(out);
+        }
+    }
 }
 
 #[cfg(test)]

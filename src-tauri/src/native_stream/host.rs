@@ -281,12 +281,19 @@ pub fn set_native_resolution(target_height: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn switch_native_capture(source_id: String, kind: String) -> Result<(), String> {
+pub async fn switch_native_capture(
+    source_id: String,
+    kind: String,
+    capture_audio: Option<bool>,
+) -> Result<(), String> {
     let source_id = source_id
         .trim()
         .parse::<u32>()
         .map_err(|_| "Fonte de captura inválida.".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || session::request_source_switch(kind, source_id))
+    let capture_audio = capture_audio.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        session::request_source_switch(kind, source_id, capture_audio)
+    })
         .await
         .map_err(|err| err.to_string())?
 }

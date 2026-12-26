@@ -77,6 +77,8 @@ pub(crate) struct Session {
     pub(crate) target_fps: Arc<AtomicU32>,
     /// Teto de altura do vídeo (720 ou 1080); o app troca ao vivo.
     target_height: AtomicU32,
+    /// Canal para trocar a fonte de áudio. Preenchido por `run_session`; `None` no sintético.
+    pub(crate) audio_switch: Mutex<Option<mpsc::Sender<super::audio_switch::Command>>>,
 }
 
 pub(crate) static ROOM_SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
@@ -93,8 +95,24 @@ pub(crate) fn request_target_height(height: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Troca a janela ou tela capturada enquanto a transmissão nativa está ativa.
-pub(crate) fn request_source_switch(kind: String, source_id: u32) -> Result<(), String> {
+/// Espera máxima da troca de áudio. Passado disso a troca de vídeo não acontece.
+const AUDIO_SWITCH_WAIT: Duration = Duration::from_secs(8);
+
+/// Fonte de áudio para a janela ou tela escolhida. Sem captura de áudio, fica `Muted`:
+/// o áudio segue negociado em silêncio e uma troca depois pode trazer som.
+pub(crate) fn audio_source_for(kind: &str, source_id: u32, capture_audio: bool) -> AudioSource {
+    if !capture_audio {
+        AudioSource::Muted
+    } else if kind == "window" {
+        AudioSource::Window(source_id)
+    } else {
+        AudioSource::Monitor
+    }
+}
+
+/// Troca a janela ou tela capturada enquanto a transmissão nativa está ativa. O áudio troca
+/// primeiro: se falhar, o vídeo fica como está e o erro volta.
+pub(crate) fn request_source_switch(kind: String, source_id: u32, capture_audio: bool) -> Result<(), String> {
     let session = ROOM_SESSION
         .lock()
         .expect("room")
@@ -102,6 +120,18 @@ pub(crate) fn request_source_switch(kind: String, source_id: u32) -> Result<(), 
         .ok_or_else(|| "Nenhuma transmissão nativa ativa.".to_string())?;
     if !source_still_open(&kind, source_id) {
         return Err("A fonte escolhida não está mais disponível.".into());
+    }
+    // O lock só segura o clone do canal: a espera da thread de áudio não trava a sessão.
+    let audio = session.audio_switch.lock().expect("audio_switch").clone();
+    if let Some(commands) = audio {
+        let (reply, answer) = mpsc::channel();
+        let source = audio_source_for(&kind, source_id, capture_audio);
+        commands
+            .send(super::audio_switch::Command::Switch { source, reply })
+            .map_err(|_| "A captura de áudio não está mais ativa.".to_string())?;
+        answer
+            .recv_timeout(AUDIO_SWITCH_WAIT)
+            .map_err(|_| "A captura de áudio não respondeu a tempo.".to_string())??;
     }
     *session.pending_source.lock().expect("pending") = Some((kind, source_id));
     Ok(())
@@ -235,13 +265,7 @@ fn room_config_from_share(share: &RoomShare) -> Result<RunConfig, String> {
     config.seconds_explicit = false;
     config.encoder = VideoEncoderKind::Auto;
     config.capture_mode = CaptureMode::Plain;
-    config.audio = if !share.capture_audio {
-        None
-    } else if share.kind == "window" {
-        Some(AudioSource::Window(share.source_id))
-    } else {
-        Some(AudioSource::Monitor)
-    };
+    config.audio = Some(audio_source_for(&share.kind, share.source_id, share.capture_audio));
     config.room_code = Some(code);
     config.nickname = share.nickname.clone();
     config.client_id = share.client_id.clone();
@@ -262,6 +286,10 @@ pub(crate) fn run_synthetic_in_room(share: RoomShare) -> Result<(), String> {
     let config = {
         let mut cfg = room_config_from_share(&share)?;
         cfg.fps_mode = super::fps_controller::FpsMode::Fixed30;
+        // O sintético sem áudio pedido não negocia o Opus, como antes.
+        if !share.capture_audio {
+            cfg.audio = None;
+        }
         cfg
     };
     eprintln!(
@@ -309,6 +337,7 @@ fn launch_synthetic_only(config: RunConfig, source: (String, u32)) -> Result<(),
         pending_source: Mutex::new(None),
         target_fps,
         target_height: AtomicU32::new(config.target_height),
+        audio_switch: Mutex::new(None),
     });
     *ROOM_SESSION.lock().expect("room") = Some(Arc::clone(&session));
     let (wake_tx, wake_rx) =
@@ -349,6 +378,7 @@ fn launch(
         pending_source: Mutex::new(None),
         target_fps,
         target_height: AtomicU32::new(config.target_height),
+        audio_switch: Mutex::new(None),
     });
     let encode_session = Arc::clone(&session);
     let encode_thread = thread::spawn(move || {
@@ -1188,10 +1218,32 @@ pub(crate) fn test_session_arc() -> Arc<Session> {
         pending_source: Mutex::new(None),
         target_fps: Arc::new(AtomicU32::new(30)),
         target_height: AtomicU32::new(TARGET_HEIGHT),
+        audio_switch: Mutex::new(None),
     })
 }
 
 unsafe extern "system" fn ctrl_handler(_ctrl: u32) -> windows::core::BOOL {
     STOP.store(true, Ordering::SeqCst);
     true.into()
+}
+
+#[cfg(test)]
+mod audio_source_tests {
+    use super::*;
+
+    #[test]
+    fn sem_captura_de_audio_a_fonte_fica_muda() {
+        assert_eq!(audio_source_for("window", 7, false), AudioSource::Muted);
+        assert_eq!(audio_source_for("monitor", 7, false), AudioSource::Muted);
+    }
+
+    #[test]
+    fn janela_com_audio_captura_so_o_processo_dela() {
+        assert_eq!(audio_source_for("window", 7, true), AudioSource::Window(7));
+    }
+
+    #[test]
+    fn tela_com_audio_usa_o_monitor() {
+        assert_eq!(audio_source_for("monitor", 7, true), AudioSource::Monitor);
+    }
 }

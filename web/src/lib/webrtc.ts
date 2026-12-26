@@ -71,6 +71,7 @@ import {
   streamPreviewCaptureNeeded,
   type StreamPreviewControls,
 } from './streamPreview';
+import { audioSendersOf, reserveAudioSender } from './audioSenders';
 import { describeSwitchError, errorNameOf, replaceTrackOnSenders, type DisplaySource, type TrackSenderLike } from './sourceSwitch';
 import { nativeHostIsBroadcasting } from './nativeSharePath';
 import { resolutionScaleDownBy, scalesWithCanvas, SurfaceFramePump } from './windowUpscale';
@@ -888,10 +889,9 @@ export class WebRTCManager {
       const parsed = parseLinkKey(key);
       if (!parsed || parsed.role !== 'sender') continue;
       for (const sender of pc.getSenders()) {
-        const kind = sender.track?.kind;
-        if (kind === 'video') videoSenders.push(sender);
-        else if (kind === 'audio') audioSenders.push(sender);
+        if (sender.track?.kind === 'video') videoSenders.push(sender);
       }
+      audioSenders.push(...audioSendersOf(pc));
     }
 
     const previousStream = this.localStream;
@@ -919,6 +919,7 @@ export class WebRTCManager {
 
     const newAudioTrack = stream.getAudioTracks()[0] ?? null;
     await replaceTrackOnSenders(audioSenders, newAudioTrack);
+    this.refreshAudioSenderLinks();
 
     // Descarta o que sobrou (clone antigo e faixa antiga) e só o que não está
     // mais em uso por nenhum sender.
@@ -999,10 +1000,9 @@ export class WebRTCManager {
       const parsed = parseLinkKey(key);
       if (!parsed || parsed.role !== 'sender') continue;
       for (const sender of pc.getSenders()) {
-        const kind = sender.track?.kind;
-        if (kind === 'video') videoSenders.push(sender);
-        else if (kind === 'audio') audioSenders.push(sender);
+        if (sender.track?.kind === 'video') videoSenders.push(sender);
       }
+      audioSenders.push(...audioSendersOf(pc));
     }
 
     const previousStream = this.localStream;
@@ -1023,6 +1023,7 @@ export class WebRTCManager {
     }
 
     await replaceTrackOnSenders(audioSenders, prepared.getAudioTracks()[0] ?? null);
+    this.refreshAudioSenderLinks();
 
     const inUse = new Set<MediaStreamTrack>();
     for (const [key, pc] of [...this.connections.entries()]) {
@@ -1667,6 +1668,7 @@ export class WebRTCManager {
         console.warn(`[WebRTC] addTrack de ${track.kind} falhou:`, err);
       }
     }
+    reserveAudioSender(pc, this.localStream);
     const attached = pc.getSenders().some((sender) => sender.track?.kind === 'audio');
     this.audioLink.set(key, { senderAttached: attached, negotiated: null, direction: null });
     if (audioSenders > 0 && attached) {
@@ -3331,6 +3333,15 @@ export class WebRTCManager {
     for (const monitor of this.monitors.values()) {
       if (monitor.role !== 'sender' || monitor.isStopped) continue;
       monitor.recordEvent({ category: 'ÁUDIO', severity, message, data });
+    }
+  }
+
+  /** Depois da troca de fonte, o diagnóstico precisa saber se o canal tem faixa. */
+  private refreshAudioSenderLinks() {
+    for (const [key, pc] of this.connections) {
+      const link = this.audioLink.get(key);
+      if (!link || parseLinkKey(key)?.role !== 'sender') continue;
+      this.audioLink.set(key, { ...link, senderAttached: audioSendersOf(pc).some((sender) => sender.track !== null) });
     }
   }
 

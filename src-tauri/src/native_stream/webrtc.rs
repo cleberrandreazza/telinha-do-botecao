@@ -4512,6 +4512,8 @@ fn run_session(
         }
         None => None,
     };
+    *session.audio_switch.lock().expect("audio_switch") =
+        audio_handle.as_ref().and_then(|handle| handle.switch_commands());
     let audio_link = match &audio_handle {
         Some(handle) => AudioLink {
             enabled: true,
@@ -4652,6 +4654,8 @@ fn run_session(
     let joined = rtc_thread
         .join()
         .map_err(|_| "a thread do str0m parou de forma inesperada".to_string());
+    // Sem troca de áudio depois do fim da live.
+    *session.audio_switch.lock().expect("audio_switch") = None;
     // Depois do join: a thread do str0m é quem ainda lê a fila de áudio.
     let audio_totals = audio_handle.map(|handle| {
         let counters = Arc::clone(&handle.counters);
