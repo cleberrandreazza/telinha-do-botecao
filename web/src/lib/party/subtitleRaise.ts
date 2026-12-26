@@ -4,9 +4,12 @@ export function subtitleRaise(barHeight: number, videoHeight: number): number {
   return Math.min(40, Math.round((barHeight / videoHeight) * 1000) / 10);
 }
 
-/** Mesmo tempo e curva dos painéis (`--dur-medium` e `--ease-out` no index.css). */
-export const RAISE_MS = 320;
-const [X1, Y1, X2, Y2] = [0.2, 0.8, 0.2, 1];
+/**
+ * Com o filme rodando, o mpv só redesenha a legenda a cada quadro do filme (24 por segundo). A
+ * curva dos painéis faria quase metade do caminho no 1º quadro; esta sai e chega devagar.
+ */
+export const RAISE_MS = 450;
+const [X1, Y1, X2, Y2] = [0.4, 0, 0.2, 1];
 const bezier = (a: number, b: number, t: number) => 3 * a * t * (1 - t) ** 2 + 3 * b * t ** 2 * (1 - t) + t ** 3;
 
 /** Altura da legenda `elapsed` ms depois de começar a ir de `from` para `to`. */

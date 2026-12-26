@@ -36,7 +36,8 @@ export function useSubtitleAboveControls(
       frame = window.requestAnimationFrame(() => void step());
     };
 
-    slide(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    // Anima mesmo com as animações do Windows desligadas, como o resto do app (main.tsx).
+    slide(false);
     const onResize = () => slide(true);
     window.addEventListener('resize', onResize);
     return () => {
