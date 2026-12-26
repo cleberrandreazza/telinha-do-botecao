@@ -26,6 +26,8 @@ export interface YouTubeMpvResolved {
   /** O vídeo tem som. */
   audio: boolean;
   captions: YouTubeCaption[];
+  /** Alturas disponíveis, do maior para o menor. Vazio na live. */
+  heights: number[];
 }
 
 /** Só no Windows desktop, e só sem a chave em `off`. */

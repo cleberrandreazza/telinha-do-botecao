@@ -3,6 +3,7 @@
 
 pub(crate) mod captions;
 pub(crate) mod link;
+mod heights;
 mod probe;
 mod process;
 mod tool;
@@ -27,6 +28,9 @@ pub(super) fn tool_args(id: &str, max_height: u32) -> Vec<String> {
         format,
         "--print".to_string(),
         "%(.{is_live,live_status,duration,url,height,fps,vcodec,acodec,filesize,requested_formats,subtitles,automatic_captions})j".to_string(),
+        // Segunda linha do stdout: alturas disponíveis (ver `heights`).
+        "--print".to_string(),
+        "%(formats.:.{height,vcodec})j".to_string(),
         "--".to_string(),
         format!("https://www.youtube.com/watch?v={id}"),
     ]
@@ -41,6 +45,8 @@ pub struct YoutubeResolved {
     /// O vídeo tem som: sem faixa de áudio no mpv, algo falhou.
     pub audio: bool,
     pub captions: Vec<captions::Caption>,
+    /// Alturas que o YouTube oferece (do maior para o menor). Vazio na live.
+    pub heights: Vec<u32>,
 }
 
 struct Stored {
@@ -67,7 +73,7 @@ pub(crate) fn take(id: &str) -> Option<link::Resolved> {
 }
 
 /// Endereços que tocam até o fim. Recusados pelo YouTube, pede outros (ver `probe`).
-async fn resolve(exe: &std::path::Path, args: &[String]) -> Result<(link::Resolved, Vec<captions::Caption>), String> {
+async fn resolve(exe: &std::path::Path, args: &[String]) -> Result<(link::Resolved, Vec<captions::Caption>, Vec<u32>), String> {
     for _ in 0..probe::ATTEMPTS {
         let (exe, args) = (exe.to_path_buf(), args.to_vec());
         let out = tauri::async_runtime::spawn_blocking(move || process::run_tool(&exe, &args, Duration::from_secs(10)))
@@ -76,9 +82,12 @@ async fn resolve(exe: &std::path::Path, args: &[String]) -> Result<(link::Resolv
         if !out.ok {
             return Err(link::error_code(&out.stderr).to_string());
         }
-        let resolved = link::parse_resolved(out.stdout.trim())?;
+        // Primeira linha: dados do vídeo. Segunda: alturas.
+        let text = out.stdout.trim();
+        let first = text.lines().next().unwrap_or("");
+        let resolved = link::parse_resolved(first)?;
         if resolved.live || probe::playable(&resolved).await {
-            return Ok((resolved, captions::parse(out.stdout.trim())));
+            return Ok((resolved, captions::parse(first), heights::parse_heights(text.lines().nth(1).unwrap_or(""))));
         }
     }
     Err("recusado".to_string())
@@ -94,7 +103,7 @@ pub async fn youtube_mpv_resolve(
         return Err("indisponivel".to_string());
     }
     let exe = tool::wait_ready(&app).await?;
-    let (resolved, found) = match resolve(&exe, &tool_args(&video_id, max_height)).await {
+    let (resolved, found, heights) = match resolve(&exe, &tool_args(&video_id, max_height)).await {
         Ok(ok) => ok,
         Err(error) => {
             if error == "falha" {
@@ -111,7 +120,7 @@ pub async fn youtube_mpv_resolve(
         if guard.as_ref().is_some_and(|s| s.id == video_id) {
             *guard = None;
         }
-        return Ok(YoutubeResolved { live: true, height: None, fps: None, codec: String::new(), audio: false, captions: Vec::new() });
+        return Ok(YoutubeResolved { live: true, height: None, fps: None, codec: String::new(), audio: false, captions: Vec::new(), heights: Vec::new() });
     }
     captions::keep(&video_id, found.clone());
     store(Stored { id: video_id.clone(), resolved: resolved.clone(), at: Instant::now() });
@@ -122,6 +131,7 @@ pub async fn youtube_mpv_resolve(
         codec: resolved.codec,
         audio: resolved.has_audio,
         captions: found,
+        heights,
     })
 }
 
@@ -137,6 +147,8 @@ mod tests {
         assert!(args.contains(&"--no-js-runtimes".to_string()));
         assert!(args.contains(&"bv*[height<=720][vcodec!^=av01]+ba/bv*[height<=720]+ba/b".to_string()));
         assert_eq!(args.last().unwrap(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        // Segundo --print: alturas disponíveis, em linha própria.
+        assert!(args.windows(2).any(|pair| pair[0] == "--print" && pair[1] == "%(formats.:.{height,vcodec})j"));
         // Altura fora da faixa vira 1080.
         let args = tool_args("dQw4w9WgXcQ", 100);
         assert!(args.contains(&"bv*[height<=1080][vcodec!^=av01]+ba/bv*[height<=1080]+ba/b".to_string()));
@@ -172,7 +184,8 @@ mod tests {
     fn youtube_de_verdade() {
         let exe = PathBuf::from(std::env::var("TELINHA_YTDLP").expect("TELINHA_YTDLP"));
         let id = "dQw4w9WgXcQ";
-        let (resolved, found) = tauri::async_runtime::block_on(resolve(&exe, &tool_args(id, 1080))).unwrap();
+        let (resolved, found, heights) = tauri::async_runtime::block_on(resolve(&exe, &tool_args(id, 1080))).unwrap();
+        assert!(!heights.is_empty());
         assert!(resolved.has_audio && resolved.audio.is_some() && resolved.audio_size.is_some());
         assert!(tauri::async_runtime::block_on(probe::playable(&resolved)));
         assert!(found.iter().any(|item| item.key == "pt-BR"));

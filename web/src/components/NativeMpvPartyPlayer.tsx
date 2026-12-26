@@ -43,7 +43,9 @@ import { parseTimedText, toSrt, type TimedText } from '../lib/party/subtitleTran
 import type { RoomTiming } from '../lib/party/subtitlePick';
 import { nextVideoFitIndex, videoFitAt } from '../lib/videoFit';
 import { CAPTION_LANG_KEY, captionPreference, parseCaption, wantedCaption, youtubeCaptionOf, youtubeSubtitles } from '../lib/party/youtubeCaptions';
-import { YOUTUBE_MPV_OPEN_LIMIT_MS, youtubeMpvFailureCode, youtubeMpvMaxHeight, youtubeMpvVideoId, type YouTubeMpvResolved } from '../lib/party/youtubeMpv';
+import { YOUTUBE_MPV_OPEN_LIMIT_MS, youtubeMpvFailureCode, youtubeMpvVideoId, type YouTubeMpvResolved } from '../lib/party/youtubeMpv';
+import { readYouTubeMpvQuality, writeYouTubeMpvQuality, youtubeMpvQualityChange, youtubeMpvQualityMenu, youtubeMpvRequestHeight } from '../lib/party/youtubeMpvQuality';
+import { useYouTubeSeekPreview } from '../hooks/useYouTubeSeekPreview';
 
 const VOLUME_KEY = 'botecao-party-volume';
 
@@ -155,6 +157,14 @@ export default function NativeMpvPartyPlayer({
   const [tracks, setTracks] = useState<NativeMpvTrack[]>([]);
   const [audioOpen, setAudioOpen] = useState(false);
   const [subtitlesOpen, setSubtitlesOpen] = useState(false);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  /** Alturas do YouTube deste vídeo (resposta do resolve). `src` evita sobra de outro vídeo. */
+  const [youtubeQuality, setYoutubeQuality] = useState<{ src: string; heights: number[]; height: number | null } | null>(null);
+  /** Preferência de qualidade: a ref vale na hora (cliques seguidos), o estado só redesenha o menu. */
+  const qualityChoiceRef = useRef(readYouTubeMpvQuality());
+  const [qualityChoice, setQualityChoice] = useState(qualityChoiceRef.current);
+  /** Altura pedida ao yt-dlp na abertura atual: se a escolha muda, reabre. */
+  const youtubeOpenedHeightRef = useRef(0);
   /** Sincronia local da legenda (s), vira o `sub-delay` do mpv. Positivo = aparece depois. */
   const [subtitleOffset, setSubtitleOffset] = useState(0);
   /** Escala de framerate (1 = normal), vira o `sub-speed` do mpv. Só a sincronia automática muda. */
@@ -202,16 +212,36 @@ export default function NativeMpvPartyPlayer({
   /** Última posição em que o vídeo tocou de verdade (o mpv pula para o fim quando a fonte falha). */
   const lastPlayedRef = useRef<number | null>(null);
   // Controles somem com o mouse parado, como nos outros players e nas lives (usePlayerChrome).
-  const menu: PartyMenu | null = speedOpen ? 'speed' : audioOpen ? 'audio' : subtitlesOpen ? 'subtitles' : null;
+  const menu: PartyMenu | null = speedOpen ? 'speed' : audioOpen ? 'audio' : subtitlesOpen ? 'subtitles' : qualityOpen ? 'quality' : null;
   const setMenu = (next: PartyMenu | null) => {
     setSpeedOpen(next === 'speed');
     setAudioOpen(next === 'audio');
     setSubtitlesOpen(next === 'subtitles');
+    setQualityOpen(next === 'quality');
   };
   const togglePlayRef = useRef<() => void>(() => undefined);
   usePartyPlayerKeys({ hidden, onToggle: () => togglePlayRef.current(), menu, setMenu });
   const ui = usePartySessionUi();
-  const chrome = usePlayerChrome(speedOpen || audioOpen || subtitlesOpen || seeking !== null || Boolean(ui?.pinned));
+  const chrome = usePlayerChrome(speedOpen || audioOpen || subtitlesOpen || qualityOpen || seeking !== null || Boolean(ui?.pinned));
+  // Qualidade (só YouTube com alturas): o menu sai do resolve; escolher reabre só se a altura pedida muda.
+  const qualityMenu = youtubeId && youtubeQuality?.src === src && youtubeQuality.heights.length > 0
+    ? youtubeMpvQualityMenu(youtubeQuality.heights, qualityChoice, youtubeQuality.height)
+    : null;
+  const pickQuality = (next: string) => {
+    if (!youtubeQuality) return;
+    // Lê a ref (não o menu renderizado): com cliques seguidos, vale o último.
+    const current = youtubeMpvQualityMenu(youtubeQuality.heights, qualityChoiceRef.current, youtubeQuality.height).current;
+    const change = youtubeMpvQualityChange(current, next, youtubeOpenedHeightRef.current, window.screen.height * window.devicePixelRatio);
+    if (!change) return;
+    qualityChoiceRef.current = change.choice;
+    setQualityChoice(change.choice);
+    writeYouTubeMpvQuality(change.choice);
+    if (change.reopen) {
+      // Mesmo caminho da reabertura automática: recomeça no ponto da sala, sem contar como falha.
+      setRevealedSrc(null);
+      reopenPlayer(0);
+    }
+  };
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
   const endedRef = useRef(false);
@@ -289,10 +319,9 @@ export default function NativeMpvPartyPlayer({
       if (youtubeId) {
         let resolved: YouTubeMpvResolved;
         try {
-          resolved = await invoke<YouTubeMpvResolved>('youtube_mpv_resolve', {
-            videoId: youtubeId,
-            maxHeight: youtubeMpvMaxHeight(window.screen.height * window.devicePixelRatio),
-          });
+          const maxHeight = youtubeMpvRequestHeight(qualityChoiceRef.current, window.screen.height * window.devicePixelRatio);
+          youtubeOpenedHeightRef.current = maxHeight;
+          resolved = await invoke<YouTubeMpvResolved>('youtube_mpv_resolve', { videoId: youtubeId, maxHeight });
         } catch (reason) {
           if (!cancelled) fallBack(youtubeMpvFailureCode(reason));
           return;
@@ -303,6 +332,7 @@ export default function NativeMpvPartyPlayer({
           return;
         }
         youtubeAudioRef.current = resolved.audio;
+        setYoutubeQuality({ src, heights: resolved.heights, height: resolved.height });
         const captions = youtubeSubtitles(youtubeId, resolved.captions);
         setBundled({ src, items: captions });
         const wanted = wantedCaption(localStorage.getItem(CAPTION_LANG_KEY) ?? '', captions);
@@ -1119,6 +1149,8 @@ export default function NativeMpvPartyPlayer({
 
   const current = status?.time_pos ?? 0;
   const duration = status?.duration ?? 0;
+  // Miniatura só no YouTube; o tempo ao passar o mouse vale para qualquer vídeo, mas filme não recebe o hover.
+  const seekPreview = useYouTubeSeekPreview({ videoId: youtubeId, enabled: true, duration });
   const waitingForPeers = !partyEveryoneReady(party);
   const waitingLabel = partyReadyWaitLabel(party);
   const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
@@ -1259,6 +1291,7 @@ export default function NativeMpvPartyPlayer({
               label: 'Posição do vídeo',
               onPreview: setSeeking,
               onCommit: commitSeek,
+              ...(youtubeId ? { onHover: seekPreview.onHover, onHoverEnd: seekPreview.onHoverEnd, hover: seekPreview.hover } : {}),
             }}
             volume={{
               muted: muted || forceMuted,
@@ -1285,6 +1318,7 @@ export default function NativeMpvPartyPlayer({
                 subtitles={{ on: subtitleMenu.selected >= 0, available: subtitleMenu.options.length > 0 }}
                 onOpenEpisodes={onOpenEpisodes}
                 onOpenSources={onOpenSources}
+                quality={qualityMenu ? { options: qualityMenu.options, current: qualityMenu.current, hd: qualityMenu.hd, onPick: pickQuality } : undefined}
                 fit={{ mode: fitMode, onCycle: () => setFitIndex((index) => nextVideoFitIndex(index)) }}
               />
             )}
