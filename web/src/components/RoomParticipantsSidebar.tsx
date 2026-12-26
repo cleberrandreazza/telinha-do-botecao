@@ -11,11 +11,7 @@ import Icon from './ui/Icon';
 import type { KickScope, KickTargets } from './KickMenu';
 import RoomTopAction from './RoomTopAction';
 import type { DiscordSyncResult } from '../lib/discordFollow';
-
-export interface PeerStreamMeta {
-  resolution?: string | null;
-  fps?: number | null;
-}
+import { useStreamMetaLine, type SubscribeStats } from '../hooks/useStreamMetaLine';
 
 /** Ordem estável: apelido (pt-BR) e depois id. */
 export function comparePeersByNameAndId(a: PeerInfo, b: PeerInfo): number {
@@ -33,7 +29,8 @@ interface RoomParticipantsSidebarProps {
   myIsSharing?: boolean;
   peers: PeerInfo[];
   watchingPeerIds: string[];
-  peerStreamMeta?: Record<string, PeerStreamMeta>;
+  /** Assinada só para a live que está sob o mouse. */
+  subscribeStats?: SubscribeStats;
   streamPreviews?: Record<string, StreamPreviewSnapshot>;
   resolveHoverStreamPreview?: (peerId: string) => StreamPreviewSnapshot | null;
   onWatch: (peerId: string) => void;
@@ -190,13 +187,6 @@ function PeerVoiceStatus({ peer }: { peer: PeerInfo }) {
       )}
     </span>
   );
-}
-
-function metaLine(meta?: PeerStreamMeta): string | null {
-  const parts: string[] = [];
-  if (meta?.resolution) parts.push(meta.resolution);
-  if (meta?.fps != null && Number.isFinite(meta.fps)) parts.push(`${Math.round(meta.fps)} fps`);
-  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 function PopoverSideArrow({ top }: { top: number }) {
@@ -430,7 +420,7 @@ export default function RoomParticipantsSidebar({
   myIsSharing = false,
   peers,
   watchingPeerIds,
-  peerStreamMeta = {},
+  subscribeStats,
   streamPreviews = {},
   onWatch,
   onStopWatching,
@@ -534,6 +524,7 @@ export default function RoomParticipantsSidebar({
 
   const hoveredPeer = hoverPeerId ? participants.find((p) => p.id === hoverPeerId) : null;
   const hoveredIsSelf = hoveredPeer?.id === myPeerId && selfSharing;
+  const hoverMeta = useStreamMetaLine(hoverPeerId && isWatching(hoverPeerId) ? hoverPeerId : null, subscribeStats);
 
   const hoverPreview = useMemo(() => {
     if (!hoverPeerId) return null;
@@ -550,7 +541,7 @@ export default function RoomParticipantsSidebar({
         <SelfLiveHoverPopover
           peer={hoveredPeer}
           anchorRect={anchorRect}
-          meta={metaLine(peerStreamMeta[hoveredPeer.id])}
+          meta={hoverMeta}
           preview={hoverPreview}
           onSwitchCapture={onSwitchCapture}
           onStopSharing={onStopSharing}
@@ -562,7 +553,7 @@ export default function RoomParticipantsSidebar({
           peer={hoveredPeer}
           anchorRect={anchorRect}
           selected={isWatching(hoveredPeer.id)}
-          meta={metaLine(peerStreamMeta[hoveredPeer.id])}
+          meta={hoverMeta}
           preview={hoverPreview}
           onWatch={onWatch}
           onStopWatching={onStopWatching}
