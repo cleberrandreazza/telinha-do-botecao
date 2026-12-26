@@ -1672,14 +1672,14 @@ export default function Room({
             </ScreenTransition>
 
             {showLiveHeader && (
-              <div className="relative z-30 shrink-0 px-6 md:px-10">
+              <div className="relative z-30 shrink-0 bg-background px-6 md:px-10">
                 <PartyHeader embeddedInRoom backTo="Lives" onBack={backToLives} trail={liveStageTrail} title={liveStageTitle}>
                   <Button variant="primary" icon="grid_view" onClick={() => setAddLiveOpen(true)}>Organizar palco</Button>
                 </PartyHeader>
               </div>
             )}
 
-            {/* Com a live no mpv a página fica transparente: a faixa do dock precisa de fundo próprio. */}
+            {/* Com a live no mpv a página fica transparente: o cabeçalho e a faixa do dock precisam de fundo próprio. */}
             {liveShown && !liveMini && <div aria-hidden className="absolute inset-x-0 bottom-0 h-20 bg-background" />}
 
             {/* Fora da troca de telas: o mesmo nó de vídeo vai para o palco ou para a janela PiP. */}
