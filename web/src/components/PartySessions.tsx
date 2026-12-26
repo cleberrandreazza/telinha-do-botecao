@@ -3,6 +3,7 @@ import { partyEventTitle } from '../lib/party/partyPoster';
 import { DESKTOP_ONLY_PARTY_MESSAGE, partyBlockedHere } from '../lib/party/browserSupport';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
 import { isTauriDesktop } from '../lib/utils';
+import { currentDeviceCanRunDesktopApp, WINDOWS_ONLY_SESSION_MESSAGE } from '../lib/devicePlatform';
 import { youtubeThumbSources } from '../lib/party/youtube';
 import type { PartyState } from '../lib/party/partyTypes';
 import PartyHeader from './PartyHeader';
@@ -120,6 +121,9 @@ interface PartySessionsProps {
 
 /** Sessões abertas na sala: entrar numa ou criar outra. */
 export default function PartySessions({ parties, onBack, onCreate, onJoin, canEnd, onEnd, myPeerId, desktop = isTauriDesktop(), embeddedInRoom = false }: PartySessionsProps) {
+  /** Só Windows de PC tem o app para baixar; fora disso a sessão de torrent não abre e o botão some. */
+  const canDownloadApp = !desktop && currentDeviceCanRunDesktopApp();
+  const blockedMessage = canDownloadApp ? DESKTOP_ONLY_PARTY_MESSAGE : WINDOWS_ONLY_SESSION_MESSAGE;
   // A mais assistida vai para o destaque e não se repete na lista de baixo.
   const [featured, ...others] = [...parties].sort((x, y) => y.participants.length - x.participants.length);
   const [endingId, setEndingId] = useState<string | null>(null);
@@ -164,11 +168,13 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, canEn
                 <div className="mt-6">
                   <p className="flex items-center gap-2 text-label font-semibold text-on-surface">
                     <Icon name="lock" size={16} />
-                    {DESKTOP_ONLY_PARTY_MESSAGE}
+                    {blockedMessage}
                   </p>
-                  <Button variant="primary" size="lg" icon="download" className="mt-3 rounded-full px-8" onClick={() => window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener')}>
-                    Baixar o app desktop
-                  </Button>
+                  {canDownloadApp && (
+                    <Button variant="primary" size="lg" icon="download" className="mt-3 rounded-full px-8" onClick={() => window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener')}>
+                      Baixar o app desktop
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <Button variant="primary" size="lg" icon="play_arrow" className="mt-6 rounded-full px-8" onClick={() => onJoin(featured.partyId)}>
@@ -211,7 +217,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, canEn
                 type="button"
                 aria-disabled={blocked || undefined}
                 onClick={() => { if (!blocked) onJoin(party.partyId); }}
-                aria-label={blocked ? `${partyEventTitle(party)} — ${DESKTOP_ONLY_PARTY_MESSAGE}` : partyEventTitle(party)}
+                aria-label={blocked ? `${partyEventTitle(party)} — ${blockedMessage}` : partyEventTitle(party)}
                 className={`relative block aspect-video w-full overflow-hidden rounded-xl border border-line bg-gradient-to-br from-surface-container-highest to-surface-container-lowest text-left transition-[transform,box-shadow] duration-300 ease-out ${blocked ? 'cursor-not-allowed' : 'hover:-translate-y-1 hover:shadow-float focus-visible:-translate-y-1'}`}
               >
                 <PartyThumb
@@ -222,7 +228,7 @@ export default function PartySessions({ parties, onBack, onCreate, onJoin, canEn
                 {blocked && (
                   <span className="absolute left-2 top-2 z-10 flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-caption font-semibold text-white">
                     <Icon name="lock" size={12} />
-                    Só no app desktop
+                    {canDownloadApp ? 'Só no app desktop' : 'Só no app para Windows'}
                   </span>
                 )}
                 <span className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 to-transparent p-2 pt-6">

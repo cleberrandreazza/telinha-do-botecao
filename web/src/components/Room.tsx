@@ -12,7 +12,7 @@ import FloatingChat from './FloatingChat';
 import { PARTY_PANEL_WIDTH } from './PartySessionUi';
 import type { StreamResolution } from './ResolutionControl';
 import type { StreamFrameRate } from './StreamSettings';
-import { DesktopDownloadCapsule, DesktopViewerHint } from './DesktopAppPrompt';
+import { DesktopViewerHint } from './DesktopAppPrompt';
 import { FeedbackBanner } from './ui/FeedbackBanner';
 import { SHARE_SLOTS_FULL_NOTICE, areShareSlotsFull } from '../lib/grid';
 import type { AudioPlaybackReport, DiagnosticsSnapshot, PlaybackSample } from '../lib/diagnostics/index';
@@ -33,6 +33,7 @@ import { titleNeedsYouTubeLookup, youtubeDisplayTitle, youtubeIdFromTitle, YOUTU
 import { useYouTubeTitleResolver } from '../lib/party/youtubeTitles';
 import { collectStreamViewers, viewerCanWatchStream } from '../lib/streamAudience';
 import { DESKTOP_APP_DOWNLOAD_URL } from '../lib/desktopPrompt';
+import { WINDOWS_ONLY_SESSION_MESSAGE } from '../lib/devicePlatform';
 import { loadPetSettings, savePetSettings } from '../lib/petSettings';
 import StreamPreviewStage from './StreamPreviewStage';
 import LiveLobby from './LiveLobby';
@@ -74,6 +75,9 @@ import {
 } from '../lib/livePip';
 import LivePipFrame from './LivePipFrame';
 import { openVideoPip, videoPipAvailable } from '../lib/videoPip';
+/** Celular deitado (altura abaixo de 500 px). */
+const SHORT_ROOM_QUERY = '(max-height: 499.98px)';
+
 /** Área útil do palco: deixa o dock flutuante (`bottom-4`) livre embaixo. */
 /** Profundidade de cada tela do palco: ir mais fundo entra pela direita, voltar entra pela esquerda. */
 const STAGE_DEPTH = { home: 0, party: 1, lobby: 1, empty: 1, preview: 2, watch: 2 } as const;
@@ -580,6 +584,8 @@ export default function Room({
 
   const wideRoom = useMediaQuery(WIDE_ROOM_QUERY);
   const phoneRoom = useMediaQuery(PHONE_ROOM_QUERY);
+  /** Celular deitado: com live ou sessão no palco, a faixa de cima some para o vídeo usar a altura toda. */
+  const shortRoom = useMediaQuery(SHORT_ROOM_QUERY);
 
   const myVoiceChannelId = peers.find((peer) => peer.id === myPeerId)?.voiceChannelId ?? null;
   const myVoiceChannel = voiceChannels.find((channel) => channel.id === myVoiceChannelId) ?? null;
@@ -1498,11 +1504,17 @@ export default function Room({
         />
       )}
       {/* No celular o chat aberto cobre também o dock (z-40). */}
-      <div className={`relative flex-1 flex min-h-0 w-full ${chatOpen && phoneRoom ? 'z-[45]' : 'z-10'}`}>
+      <div className={`relative flex-1 flex min-h-0 w-full flex-col lg:flex-row ${chatOpen && phoneRoom ? 'z-[45]' : 'z-10'}`}>
+        {/* Uma instância só: trilho à esquerda a partir de lg; faixa no topo abaixo disso. */}
+        {(wideRoom || !(shortRoom && (liveShown || stageScreen === 'party'))) && (
         <div
-          className="hidden lg:flex h-full w-16 min-h-0 shrink-0 overflow-hidden bg-background"
+          className={wideRoom
+            ? 'flex h-full w-16 min-h-0 shrink-0 overflow-hidden bg-background'
+            : 'relative z-30 w-full shrink-0 bg-background'}
         >
           <RoomParticipantsSidebar
+            layout={wideRoom ? 'rail' : 'bar'}
+            showDownloadButton={!wideRoom && showDesktopCta}
             myPeerId={myPeerId}
             myIsSharing={isSharing}
             peers={peers}
@@ -1537,8 +1549,9 @@ export default function Room({
             onKick={handleKick}
           />
         </div>
+        )}
 
-        <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden relative">
+        <main className="flex-1 min-h-0 min-w-0 lg:h-full flex flex-col overflow-hidden relative">
           {isSharing && audioNotice && (
             <FeedbackBanner tone="warning" message={audioNotice} className="mb-2 shrink-0" />
           )}
@@ -1547,13 +1560,9 @@ export default function Room({
             <FeedbackBanner tone="warning" message={streamLimitNotice} className="mb-2 shrink-0" />
           )}
 
-          {showDesktopCta && (
-            <div className="shrink-0 mb-2 lg:hidden">
-              <DesktopDownloadCapsule />
-            </div>
-          )}
-          {showDesktopStabilityHint && !desktopHintDismissed && (
-            <div className="shrink-0 mb-2 lg:hidden">
+          {/* O convite de baixar o app abaixo de lg fica no botão da faixa; aqui só a dica, com 12 px de margem. */}
+          {showDesktopStabilityHint && !desktopHintDismissed && showDesktopCta && (
+            <div className="shrink-0 mb-2 mx-3 lg:hidden">
               <DesktopViewerHint onDismiss={() => setDesktopHintDismissed(true)} />
             </div>
           )}
@@ -1742,11 +1751,11 @@ export default function Room({
                 icon="theaters"
                 media={partyInvite.art.length ? <PartyThumb sources={partyInvite.art} className="absolute inset-0 h-full w-full object-cover" /> : undefined}
                 title={partyInvite.title}
-                message={partyInvite.blocked ? DESKTOP_ONLY_PARTY_MESSAGE : 'Quer se juntar a esta sessão?'}
-                actionLabel={partyInvite.blocked ? 'Baixar o app' : 'Entrar'}
+                message={partyInvite.blocked ? (showDesktopCta ? DESKTOP_ONLY_PARTY_MESSAGE : WINDOWS_ONLY_SESSION_MESSAGE) : 'Quer se juntar a esta sessão?'}
+                actionLabel={partyInvite.blocked ? (showDesktopCta ? 'Baixar o app' : 'Entendi') : 'Entrar'}
                 onAction={() => {
                   if (partyInvite.blocked) {
-                    window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener');
+                    if (showDesktopCta) window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener');
                     setDismissedInviteKey(partyInvite.key);
                     return;
                   }
@@ -1832,7 +1841,7 @@ export default function Room({
                   onStartSharing,
                   onStopSharing,
                   showDesktopCta,
-                  showDesktopStabilityHint: showDesktopStabilityHint && !desktopHintDismissed,
+                  showDesktopStabilityHint: showDesktopStabilityHint && !desktopHintDismissed && showDesktopCta,
                   onDismissDesktopHint: () => setDesktopHintDismissed(true),
                 } : {})}
               />
@@ -1945,17 +1954,21 @@ export default function Room({
               <h2 id="web-limit-modal-title" className="text-callout font-bold text-white">
                 A live está cheia para navegador
               </h2>
-              <p className="text-body leading-relaxed text-violet-100/90">{webLimitNotice.message}</p>
+              <p className="text-body leading-relaxed text-violet-100/90">
+                {showDesktopCta ? webLimitNotice.message : 'Aguarde: quando abrir uma vaga, você entra sozinho, na ordem de chegada.'}
+              </p>
             </div>
             <div className="flex w-full flex-col gap-3 pt-1 sm:flex-row">
-              <a
-                href={DESKTOP_APP_DOWNLOAD_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-violet-500 px-4 py-3 text-body font-bold text-white shadow-float shadow-violet-500/25 transition-colors hover:bg-violet-400"
-              >
-                Baixar o app
-              </a>
+              {showDesktopCta && (
+                <a
+                  href={DESKTOP_APP_DOWNLOAD_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-violet-500 px-4 py-3 text-body font-bold text-white shadow-float shadow-violet-500/25 transition-colors hover:bg-violet-400"
+                >
+                  Baixar o app
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => onDismissWebLimitNotice?.()}
@@ -1967,7 +1980,7 @@ export default function Room({
             <button
               type="button"
               onClick={() => onLeaveWebQueue?.(webLimitNotice.sharerId)}
-              className="cursor-pointer text-body font-medium text-overlay/60 underline-offset-4 transition-colors hover:text-overlay hover:underline"
+              className="cursor-pointer text-body font-medium text-overlay/60 underline-offset-4 transition-colors hover:text-overlay hover:underline [@media(pointer:coarse)]:inline-flex [@media(pointer:coarse)]:min-h-10 [@media(pointer:coarse)]:items-center"
             >
               Sair da fila
             </button>
