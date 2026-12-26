@@ -93,6 +93,9 @@ pub enum AudioSource {
     Monitor,
     /// Janela: só o processo dono da janela escolhida no seletor.
     Window(u32),
+    /// Sem captura: o Opus e a linha do tempo seguem mandando silêncio, para o áudio
+    /// continuar negociado e uma troca de fonte depois entrar no mesmo fluxo.
+    Muted,
 }
 
 impl AudioSource {
@@ -108,6 +111,7 @@ impl AudioSource {
             Self::System => "sistema",
             Self::Monitor => "tela",
             Self::Window(_) => "janela",
+            Self::Muted => "mudo",
         }
     }
 }

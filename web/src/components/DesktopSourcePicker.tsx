@@ -18,11 +18,13 @@ interface DesktopSourcePickerProps {
   onCancel: () => void;
   skipEntrance?: boolean;
   externalTransition?: boolean;
+  /** Áudio marcado ao abrir (na troca de fonte, a escolha da live). */
+  initialCaptureAudio?: boolean;
   /** A janela ou tela vai para a transmissão nativa (Rust + encoder H.264 de hardware). */
   onNativeStart: (request: NativeShareRequest) => Promise<void>;
 }
 
-export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntrance = false, externalTransition = false }: DesktopSourcePickerProps) {
+export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntrance = false, externalTransition = false, initialCaptureAudio = true }: DesktopSourcePickerProps) {
   const [tab, setTab] = useState<'window' | 'monitor'>('window');
   const [sources, setSources] = useState<CaptureSource[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -32,7 +34,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
   const [error, setError] = useState<string | null>(null);
   const [fpsMode, setFpsMode] = useState<NativeFpsMode>('auto');
   const [quality, setQuality] = useState(() => captureQualityFromSettings(loadSettings().resolution));
-  const [captureAudio, setCaptureAudio] = useState(true);
+  const [captureAudio, setCaptureAudio] = useState(initialCaptureAudio);
   const [showAll, setShowAll] = useState(false);
   const requestClose = () => {
     if (externalTransition) onCancel();

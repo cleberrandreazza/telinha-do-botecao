@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use crate::native_stream::clock::{frames_to_span, qpc_now_100ns, span_to_frames, ticks_at, MediaClock, AUDIO_RATE};
 use crate::native_stream::loopback::{self, LoopbackStream, PcmChunk, PCM_QUEUE};
+use super::audio_switch::{self, Capture, Command, SwitchThread};
 use crate::native_stream::schedule::AudioSource;
 use crate::native_stream::opus::{OpusEncoder, CHANNELS, FRAME_SAMPLES};
 
@@ -627,8 +628,8 @@ pub struct AudioUnit {
 pub struct AudioHandle {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    pump: Option<LoopbackStream>,
-    process: Option<ProcessPump>,
+    /// Dona da captura: troca a fonte e finaliza a captura atual. `None` no sintético.
+    switch: Option<SwitchThread>,
     pub counters: Arc<AudioCounters>,
     /// Ligado pela thread do str0m enquanto há espectador conectado. Desligado, a
     /// captura roda mas nada é codificado nem enviado.
@@ -639,20 +640,50 @@ pub struct AudioHandle {
 impl AudioHandle {
     pub fn finish(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Soltar o stream encerra os callbacks; a thread sai pelo canal fechado ou pela flag.
-        drop(self.pump.take());
-        if let Some(process) = self.process.take() {
-            process.finish();
+        // A thread de captura finaliza a fonte atual; a `run` sai pela flag.
+        if let Some(switch) = self.switch.take() {
+            switch.finish();
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+
+    /// Canal para trocar a fonte enquanto a transmissão roda. `None` no áudio sintético.
+    pub fn switch_commands(&self) -> Option<Sender<Command>> {
+        self.switch.as_ref().map(|switch| switch.commands.clone())
     }
 }
 
 impl Drop for AudioHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Sem `finish`, a thread de captura ainda precisa sair (o `Stop` não bloqueia).
+        if let Some(switch) = &self.switch {
+            let _ = switch.commands.send(Command::Stop);
+        }
+    }
+}
+
+/// Uma captura aberta pelo `open_capture`: loopback do sistema ou do processo.
+struct AudioCapture {
+    /// Loopback do dispositivo (sistema ou tela). Soltar o stream encerra os callbacks.
+    pump: Option<LoopbackStream>,
+    /// Loopback por processo (janela), com a sua thread.
+    process: Option<ProcessPump>,
+    description: String,
+}
+
+impl Capture for AudioCapture {
+    fn description(&self) -> String {
+        self.description.clone()
+    }
+
+    fn finish(mut self) {
+        drop(self.pump.take());
+        if let Some(process) = self.process.take() {
+            process.finish();
+        }
     }
 }
 
@@ -787,14 +818,51 @@ pub fn start_synthetic_silence(
     Ok(AudioHandle {
         stop,
         thread: Some(thread),
-        pump: None,
-        process: None,
+        switch: None,
         counters,
         active,
         description,
     })
 }
 
+/// Abre uma captura da fonte no canal dado. Roda na thread de `audio_switch`, que é dona dela.
+fn open_capture(
+    source: AudioSource,
+    tx: mpsc::SyncSender<PcmChunk>,
+    stop: Arc<AtomicBool>,
+    counters: Arc<AudioCounters>,
+) -> Result<AudioCapture, String> {
+    match source {
+        AudioSource::System => {
+            let pump = loopback::start(tx, Arc::clone(&stop), Arc::clone(&counters))?;
+            Ok(AudioCapture {
+                pump: Some(pump),
+                process: None,
+                description: "dispositivo de saída".into(),
+            })
+        }
+        AudioSource::Monitor => {
+            let process = start_process("monitor", 0, tx, stop, counters)?;
+            Ok(AudioCapture {
+                pump: None,
+                process: Some(process),
+                description: "tela, sem o som deste app".into(),
+            })
+        }
+        AudioSource::Window(window_id) => {
+            let process = start_process("window", window_id, tx, stop, counters)?;
+            Ok(AudioCapture {
+                pump: None,
+                process: Some(process),
+                description: format!("janela {window_id}"),
+            })
+        }
+        AudioSource::Muted => Err("a fonte muda não abre captura".into()),
+    }
+}
+
+/// Liga o Opus, a thread de linha do tempo e a captura inicial da fonte. A troca depois
+/// usa `switch_commands`. Falha ao abrir a captura inicial volta como erro.
 pub fn start_source(
     clock: MediaClock,
     units: Sender<AudioUnit>,
@@ -806,20 +874,15 @@ pub fn start_source(
     let active = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel::<PcmChunk>(PCM_QUEUE);
-    let (pump, process, captured) = match source {
-        AudioSource::System => {
-            let pump = loopback::start(tx, Arc::clone(&stop), Arc::clone(&counters))?;
-            (Some(pump), None, "dispositivo de saída".to_string())
-        }
-        AudioSource::Monitor => {
-            let process = start_process("monitor", 0, tx, Arc::clone(&stop), Arc::clone(&counters))?;
-            (None, Some(process), "tela, sem o som deste app".to_string())
-        }
-        AudioSource::Window(window_id) => {
-            let process = start_process("window", window_id, tx, Arc::clone(&stop), Arc::clone(&counters))?;
-            (None, Some(process), format!("janela {window_id}"))
-        }
-    };
+    let open_counters = Arc::clone(&counters);
+    let (switch, captured) = audio_switch::spawn(
+        source,
+        move |source, pcm_tx, capture_stop| {
+            open_capture(source, pcm_tx, capture_stop, Arc::clone(&open_counters))
+        },
+        tx,
+        Arc::clone(&counters),
+    )?;
     let description = format!("{captured} | {}", OpusEncoder::describe(bitrate_bps));
 
     let thread = {
@@ -829,13 +892,19 @@ pub fn start_source(
         thread::Builder::new()
             .name("encode-poc-audio".into())
             .spawn(move || run(clock, encoder, bitrate_bps, rx, units, counters, active, stop))
-            .map_err(|err| format!("thread de áudio: {err}"))?
+            .map_err(|err| format!("thread de áudio: {err}"))
+    };
+    let thread = match thread {
+        Ok(thread) => thread,
+        Err(err) => {
+            switch.finish();
+            return Err(err);
+        }
     };
     Ok(AudioHandle {
         stop,
         thread: Some(thread),
-        pump,
-        process,
+        switch: Some(switch),
         counters,
         active,
         description,

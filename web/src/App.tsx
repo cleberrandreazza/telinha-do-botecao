@@ -1188,6 +1188,8 @@ export default function App() {
   const petRequestStreamRef = useRef<(peerId: string) => void>(() => {});
   const roomSecretRef = useRef('');
   const nativeActiveRef = useRef(false);
+  /** Última escolha válida de áudio da live (start ou troca bem-sucedidos). */
+  const nativeCaptureAudioRef = useRef(true);
   /**
    * Geração da sala em que a transmissão nativa atual nasceu. O listener de
    * `native-share-ended` é global e sobrevive à troca de sala; ler a geração
@@ -2826,7 +2828,9 @@ export default function App() {
       await invoke('switch_native_capture', {
         sourceId: request.sourceId,
         kind: request.kind,
+        captureAudio: request.captureAudio,
       });
+      nativeCaptureAudioRef.current = request.captureAudio;
       await invoke('set_native_resolution', { targetHeight: nativeTargetHeight(request.quality) });
       const resolution = streamConfigForShare(request).resolution;
       streamResolutionRef.current = resolution;
@@ -2905,6 +2909,7 @@ export default function App() {
     setShareReason(null);
     setShowDesktopPicker(false);
     nativeActiveRef.current = true;
+    nativeCaptureAudioRef.current = request.captureAudio;
     rtcRef.current?.setNativeHost(true);
     setIsSharing(true);
     const nativeFps: StreamFrameRate = request.fpsMode === '30' ? 30 : 60;
@@ -5134,6 +5139,7 @@ export default function App() {
         <DesktopSourcePicker
           skipEntrance={petActionRestored || Boolean(petLockedAction)}
           externalTransition={Boolean(petLockedAction)}
+          initialCaptureAudio={desktopPickerMode === 'switch' && nativeActiveRef.current ? nativeCaptureAudioRef.current : true}
           onNativeStart={async (request) => {
             if (desktopPickerMode === 'switch' && nativeActiveRef.current) {
               await handleNativeSwitch(request);

@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 mod audio;
+mod audio_switch;
 mod clock;
 mod convert;
 mod d3d11_device;
