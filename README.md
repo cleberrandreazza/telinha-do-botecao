@@ -1,196 +1,132 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cleberrandreazza/telinha-do-botecao/main/web/public/favicon.svg" width="80" alt="Telinha do Botecão" />
+  <img src="web/public/favicon.svg" width="80" alt="" />
 </p>
 
 <h1 align="center">Telinha do Botecão</h1>
 
 <p align="center">
-  <strong>Compartilhador de tela P2P gratuito, sem travamentos e sem cadastro.</strong>
+  <strong>Compartilhe a tela e assista a filmes com os amigos. Grátis, de código aberto e sem cadastro.</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/WebRTC-P2P-10b981?style=flat-square&logo=webrtc&logoColor=white" />
-  <img src="https://img.shields.io/badge/React_18-61DAFB?style=flat-square&logo=react&logoColor=black" />
-  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" />
-  <img src="https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
-  <img src="https://img.shields.io/badge/Vite_6-646CFF?style=flat-square&logo=vite&logoColor=white" />
-  <img src="https://img.shields.io/badge/100%25_Gratuito-10b981?style=flat-square" />
-  <img src="https://img.shields.io/badge/Google_AI-Gemini-4285F4?style=flat-square&logo=google&logoColor=white" alt="Desenvolvido com Google AI" />
+  <a href="https://telinha-do-botecao.vercel.app"><strong>Abrir no navegador</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha.do.Botecao.exe"><strong>Baixar para Windows</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/cleberrandreazza/telinha-do-botecao/releases">Novidades</a>
 </p>
 
----
+<p align="center">
+  <img src="docs/imagens/sala.png" width="900" alt="Tela de lives de uma sala do Telinha, com três transmissões de demonstração" />
+</p>
 
-## Arquitetura entregue (dez/2025)
+Crie uma sala, mande o código de 6 caracteres e pronto. O vídeo das lives vai direto entre as pessoas (P2P), sem passar por um servidor nosso.
 
-- **Transmissão nativa (Rust, beta no desktop)** — captura **WGC**, conversão na **GPU**, encode **NVENC direto** ou **Media Foundation** (sem FFmpeg no caminho padrão), WebRTC com **`str0m`**, áudio WASAPI (`pu64QPCPosition`), **TURN** RFC 5766 com fallback limpo, política de bitrate com **`JOIN_GRACE`** para entradas suaves de espectadores.
-- **Chat de voz na sala** — WebRTC P2P isolado (`room-comms`): microfone, **Push-to-Talk** (ícone estilo Discord), perfis de isolamento/estúdio, ducking, **volume da voz e da live de 0% a 200%** (com amplificação no player).
-- **Webcam** — faixa P2P separada da live de tela; tiles só quando a câmera está ligada.
-- **Repasse entre apps (desktop)** — quem assiste pelo app ajuda a repassar a live, até 3 cópias por pessoa conforme a internet e o PC. Ligado por padrão a partir da 0.1.36; dá para desligar em **Configurações → Ajudar a repassar as lives**.
+## O que dá para fazer
 
-<span title="Desenvolvido com Google AI">✦ **Desenvolvido com Google AI**</span> — planejamento, implementação e revisão do roadmap de desempenho e das features acima com assistência de IA (Google).
+- **Lives:** várias telas na mesma sala, zoom de até 200% e troca de qualidade sem derrubar a transmissão.
+- **Watch party:** filmes, séries, animes, YouTube e Vimeo com play, pausa e posição sincronizados, além de fila compartilhada.
+- **Voz e câmera:** chat de voz com Push-to-Talk, webcam e volume da voz e da live de 0% a 200%.
+- **Chat:** texto, imagens, GIFs e arquivos de até 50 MB.
+- **Discord:** o app acompanha o canal de voz em que você está.
+- **Pet:** um mascote na área de trabalho com atalhos para a sala, as lives e o chat.
 
-O roadmap detalhado está em [`ROADMAP.md`](ROADMAP.md) e [`docs/roadmap-desempenho.md`](docs/roadmap-desempenho.md).
+A sala pode ter senha. Ela fica só na memória do servidor e some depois que todos saem.
 
-## Sobre
+## Navegador ou app?
 
-**Telinha do Botecão** nasceu pra resolver um problema simples: assistir a tela de alguém sem precisar instalar nada, sem criar conta e sem pagar. Ideal pra assistir jogos, acompanhar apresentações ou qualquer situação onde você quer compartilhar a tela com amigos — como se fosse a TV do boteco.
+| | Navegador | App para Windows |
+|---|---|---|
+| Assistir a lives, voz e chat | Sim | Sim |
+| Transmitir a tela | Até 1080p a 30 FPS, só no computador | Até a resolução original a 60 FPS, com codificação na placa de vídeo |
+| Watch party por link, YouTube e Vimeo | Sim | Sim |
+| Watch party por torrent | Não | Sim |
+| Legendas traduzidas para português | Não | Sim |
+| Seguir o Discord e Pet | Não | Sim |
+| Ajudar a repassar lives | Não | Sim |
 
-A comunicação é **peer-to-peer (P2P)** via WebRTC, ou seja, o vídeo vai direto de quem compartilha pra quem assiste. O servidor só faz a conexão inicial (sinalização) — nenhum vídeo passa por ele.
+### Repasse das lives
 
-## Novidades
+O repasse vem **ligado por padrão** no app, desde a versão 0.1.36. Em lives com mais gente, quem assiste pelo app envia o vídeo a até 3 pessoas, conforme a internet e o PC. Assim, o peso não fica todo em quem transmite. Se o repasse falhar, quem assiste volta a receber direto.
 
-O que entrou na branch `feature/room-experience`:
+- Quem transmite e quem repassa precisam usar o app. Quem está no navegador pode receber, mas não repassa.
+- Cada live atende 2 navegadores direto, e o repasse abre mais vagas. Sem vaga, o navegador espera na fila.
+- O repasse usa parte do seu upload. Para desligar, use a opção **Ajudar a repassar as lives** nas **Configurações**.
 
-1. **Chat por sala** — painel lateral com o histórico da sala; as mensagens são sanitizadas no
-   servidor, com rate limit de 500 ms e no máximo 500 caracteres por mensagem.
-2. **Trocar resolução durante a live** — quem transmite muda entre 4K / Full HD / HD / SD sem
-   derrubar o compartilhamento; se a troca falhar, a transmissão continua como estava.
-3. **Zoom in/out na live assistida** — de 100% a 200% em passos de 25%, com atalhos `+` / `-` / `0`.
-4. **Grade de até 4 transmissões** — 2 a 4 streams lado a lado, com foco em tela cheia por stream e
-   áudio/volume independentes em cada tile.
-5. **Sala só com código sorteado** — cada sala nova nasce com um código aleatório de 6
-   caracteres; o código é o convite e a sala morre quando esvazia. Detalhes em
-   [`docs/rooms.md`](docs/rooms.md).
-6. **Reconexão após recarregar a página** — a sessão da sala é salva por 12 h e o app reentra
-   sozinho; o histórico do chat sobrevive ao F5.
-7. **Login lado a lado** — "Criar sala" e "Entrar na sala" na mesma tela.
-8. **Identidade do chat após o F5** — um identificador estável no navegador (`sessionStorage`)
-   acompanha as mensagens: depois de recarregar, as mensagens suas continuam do lado direito
-   do chat.
+### Instalação
+
+O app é um único `.exe`, sem instalador, e avisa quando há versão nova. Se o Windows alertar na primeira abertura, clique em **Mais informações** e depois em **Executar assim mesmo**.
+
+## Coloque o bot no seu servidor do Discord
+
+Com o bot no servidor, o app de Windows acompanha a sua call: você entra em um canal de voz e o Telinha abre a sala daquele canal. Quem estiver no mesmo canal cai na mesma sala, sem precisar de código.
+
+**Quem administra o servidor faz uma vez:**
+
+1. Abra o **[convite do bot](https://discord.com/oauth2/authorize?client_id=1576204543526703144&permissions=0&scope=bot%20applications.commands)** com uma conta que tenha a permissão **Gerenciar servidor**.
+2. Escolha o servidor e clique em **Autorizar**.
+3. Se o canal de voz for privado, dê ao bot a permissão **Ver canal** nele.
+
+**Cada pessoa faz no app:**
+
+1. Em **Configurações → Integrações**, clique em **Conectar** e autorize a conta do Discord no navegador.
+2. Na mesma tela, ligue **Seguir o Discord**.
+3. Entre em um canal de voz. O Telinha entra, troca e sai da sala junto com você. Se você já estiver em outra sala, ele não troca sozinho.
+
+Não entrou? Confira se o bot está no servidor e enxerga o canal. Na tela inicial, **Sincronizar com o Discord** tenta de novo.
+
+O bot não pede permissões extras e só acompanha em que canal de voz cada pessoa está; ele não entra na call nem ouve a conversa. Para usar salas por código, lives e watch party, ele não é necessário.
 
 ## Como funciona
 
-```
-┌──────────┐    WebSocket     ┌──────────────┐    WebSocket     ┌──────────┐
-│  Quem    │◄────────────────►│  Servidor de │◄────────────────►│  Quem    │
-│ compartilha│   (sinalização)  │  Sinalização │   (sinalização)  │  assiste │
-└──────────┘                  └──────────────┘                  └──────────┘
-      │                                                              ▲
-      │                     WebRTC (P2P direto)                      │
-      └──────────────────────────────────────────────────────────────┘
-                           vídeo + áudio
+```mermaid
+flowchart LR
+  A["Quem transmite"] <-->|sinalização| S["Servidor"]
+  S <-->|sinalização| B["Quem assiste"]
+  A ==>|"vídeo e áudio (WebRTC)"| B
 ```
 
-1. Alguém cria uma sala e recebe um código
-2. Outros entram com o código
-3. Quem quiser compartilha a tela
-4. Todos assistem em tempo real, direto pelo navegador
+O servidor só apresenta as pessoas da sala umas às outras. Depois disso, vídeo e áudio vão direto por WebRTC. Se a rede bloquear a conexão direta, um servidor TURN pode intermediar o tráfego. No app, quem assiste também pode repassar a live, sem recodificar.
 
-O painel de estatísticas do player mede, em cada navegador, onde o FPS cai: captura, codificação, rede, recepção, decodificação ou reprodução. O JSON guarda até 10 minutos de amostras e uma linha do tempo da sessão: início da transmissão, entrada de cada espectador, conexão e primeira amostra são horários separados. No espectador, FPS recebido, FPS decodificado, callbacks do compositor e quadros descartados pelo `<video>` são números separados. Callback do compositor não significa quadro pintado, e `totalVideoFrames` inclui descartes. Aba oculta não entra como congelamento. A resolução pedida (por exemplo 1080p), o tamanho real da track, o que o WebRTC entrega ao encoder, o frame codificado e o frame recebido são números diferentes; o JSON de diagnóstico guarda cada um, e um valor ausente fica vazio em vez de copiar outro. O detalhe está em [`docs/diagnostics.md`](docs/diagnostics.md). O áudio tem três modos: desligado, áudio da aba ou janela (padrão: só o som da guia ou do programa compartilhado, quando o navegador isola) e áudio de todo o Windows (tela inteira ou janela, escolhido de propósito). No modo padrão, compartilhar uma janela nunca transmite o áudio global: se o navegador não isolar o som da janela, o vídeo sai sem áudio. O JSON separa sample rate da captura, clock rate do Opus, bitrate RTP, energia, perda e amostras ocultadas. Nenhum desses números, sozinho, prova que o espectador ouve com nitidez. A negociação Opus declara a capacidade provável de canais da origem e um limite de recepção de até 320 kbps; a taxa efetiva depende do encoder e é medida no RTP. O roteiro está em [`docs/audio.md`](docs/audio.md).
-
-## Stack
-
-| Camada | Tecnologia |
-|--------|-----------|
-| Frontend | React 18 + TypeScript + Vite 6 |
-| Estilo | Tailwind CSS 3 + Material Design 3 tokens |
-| Comunicação | WebRTC (`getDisplayMedia` + `RTCPeerConnection`) |
-| Sinalização | Node.js + WebSocket (`ws`) |
-| Deploy | Vercel (frontend) + Render (servidor) |
-| App desktop | Tauri v2 + Rust (Windows, portátil) |
-
-## App Desktop Windows (Tauri v2 + Rust)
-
-O executável portátil não tem instalador. Ele abre a mesma interface da web e acrescenta captura e áudio nativos, além de uma árvore P2P para salas grandes.
-
-- **`windows-capture`** — captura da janela ou da tela pelo Windows Graphics Capture, em BGRA.
-- **WASAPI Process Loopback** — áudio isolado do programa compartilhado, sem mixar o som do Windows inteiro.
-- **Auto-update portátil** — o app confere a última release no GitHub e troca o próprio `.exe`.
-- **Repasse P2P da live** — o app recebe o vídeo e o entrega a outras pessoas sem recodificar. Se o caminho por outra pessoa falhar, quem assiste volta a receber direto de quem transmite. A voz continua em conexões diretas.
-
-Baixe o `.exe` em [Releases](https://github.com/cleberrandreazza/telinha-do-botecao/releases):
-
-[Telinha do Botecão.exe](https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha%20do%20Botec%C3%A3o.exe)
-
-Na primeira abertura, se o Windows alertar, clique em **Mais informações** e depois em **Executar assim mesmo**.
+| Parte | Tecnologia |
+|---|---|
+| Interface (`web/`) | React 18, TypeScript, Vite 6, Tailwind CSS 3 |
+| Sinalização (`server/`) | Node.js e WebSocket |
+| App (`src-tauri/`) | Tauri 2 e Rust |
+| Tradutor de legendas (`translator/`) | Executável à parte, em Rust |
 
 ## Rodando localmente
 
-**Pré-requisitos:** Node.js 18+
+Você precisa do **Node.js 22.6 ou mais novo**.
 
 ```bash
-# Clone o repositório
 git clone https://github.com/cleberrandreazza/telinha-do-botecao.git
 cd telinha-do-botecao
-
-# Instale as dependências
+npm install
 npm run install:all
-
-# Rode tudo (servidor + frontend)
 npm run dev
 ```
 
-O frontend abre em `http://localhost:3000` e o servidor de sinalização roda na porta `4000`.
+Abra `http://localhost:3000`. O servidor de sinalização roda na porta `4000`. Para ver uma sala de demonstração, use `http://localhost:3000/?mock`.
 
 ```bash
-# Testes do diagnóstico (na pasta web) e build de produção
-npm test
-npm run build
+npm test                  # testes da interface
+npm test --prefix server  # testes do servidor
+npm run build             # build de produção da interface
 ```
 
-> **Dica:** Adicione `?mock` na URL para testar com streams fake sem precisar de outra pessoa.
-
-### Assistir pelo celular (mesma rede Wi-Fi)
-
-O dev server já sobe em `0.0.0.0`, então o celular na mesma rede abre `http://<ip-do-pc>:3000`.
-O endereço do servidor de sinalização é derivado do hostname da página (`<ip-do-pc>:4000`), então
-não há nada a configurar — só não defina `VITE_SIGNAL_HOST` com `localhost`, que o celular
-resolveria como ele mesmo e a conexão cairia.
-
-Duas limitações do navegador valem para o celular:
-
-- **Celular não compartilha a tela.** A API de captura (`getDisplayMedia`) só existe em
-  navegadores de computador. No celular o botão aparece desabilitado com o aviso explicando o
-  motivo — quem compartilha é o PC, o celular assiste.
-- **Captura de tela exige contexto seguro.** Abrir pelo IP (`http://192.168.x.x:3000`) não é
-  contexto seguro, então o PC não consegue capturar por esse endereço. Compartilhe abrindo
-  `http://localhost:3000` no próprio PC; o celular só assiste.
-
-## Estrutura do projeto
-
-```
-telinha-do-botecao/
-├── server/                # Servidor de sinalização WebSocket
-│   └── index.mjs          # Gerencia salas, peers e sinalização WebRTC
-├── web/                   # Frontend React
-│   └── src/
-│       ├── components/    # Componentes da UI
-│       │   ├── Home.tsx           # Tela inicial (criar/entrar sala)
-│       │   ├── Room.tsx           # Sala com sidebar + viewer + grade
-│       │   ├── StreamViewer.tsx   # Player de stream com controles e zoom
-│       │   ├── StreamTile.tsx     # Tile da grade (áudio e zoom próprios)
-│       │   ├── ChatPanel.tsx      # Chat da sala
-│       │   ├── ResolutionControl.tsx # Troca de resolução durante a live
-│       │   ├── StatsPanel.tsx     # Painel de diagnóstico do player
-│       │   ├── CrtEmptyState.tsx  # TV retrô quando ninguém transmite
-│       │   ├── SettingsModal.tsx  # Config de qualidade/fps
-│       │   └── StreamSettings.tsx # Seleção de tela pra compartilhar
-│       ├── lib/           # Lógica de negócio
-│       │   ├── signaling.ts       # Cliente WebSocket
-│       │   ├── webrtc.ts          # Conexões WebRTC, ABR e monitor
-│       │   ├── constants.ts       # Limite de transmissões simultâneas
-│       │   ├── diagnostics/       # Cálculo, histórico, diagnóstico e exportação
-│       │   ├── mock.ts            # Dados fake pra testes
-│       │   └── types.ts           # Tipos TypeScript
-│       └── App.tsx        # Estado global da aplicação
-├── docs/
-│   ├── diagnostics.md     # Métricas, painel, exportação e testes
-│   ├── audio.md           # Captura, reprodução e diagnóstico de áudio
-│   ├── rooms.md           # Salas, chat, grade e reconexão
-│   └── media-engine.md    # Watch party: gateway, HLS VOD e limites da fase 2A
-├── render.yaml            # Config de deploy no Render
-└── package.json           # Scripts de dev e build
-```
+Para compilar o app de Windows, siga [docs/desktop.md](docs/desktop.md). Para testar pelo celular, veja [docs/celular.md](docs/celular.md).
 
 ## Deploy
 
-O projeto já está configurado para deploy gratuito:
+- **Interface:** publique a pasta `web/` na Vercel e defina `VITE_SIGNAL_HOST` com o host do servidor, sem `https://` e sem porta.
+- **Servidor:** use o [render.yaml](render.yaml) no Render.
+- **Discord (opcional):** as variáveis estão em [docs/discord.md](docs/discord.md).
 
-- **Frontend (Vercel):** Faça deploy da pasta `web/` como projeto Vite
-- **Servidor (Render):** Use o `render.yaml` incluído — ele configura o serviço automaticamente
+## Documentação
 
-Lembre de setar a variável de ambiente `VITE_SIGNAL_HOST` no Vercel apontando para o host do servidor no Render (só o host, sem `https://` e sem porta: `telinha-do-botecao.onrender.com`). Sem ela, o app cai no fallback `${hostname}:4000`.
+[Missão do projeto](docs/missao.md) · [Salas](docs/rooms.md) · [Watch party](docs/media-engine.md) · [Legendas](docs/legendas.md) · [Áudio](docs/audio.md) · [Diagnóstico](docs/diagnostics.md) · [Desempenho](docs/roadmap-desempenho.md)
 
 ## Licença
 
-[MIT](LICENSE) — use, modifique e distribua como quiser, mantendo o aviso de copyright e a licença.
+[MIT](LICENSE). Desenvolvido com assistência do Google AI.

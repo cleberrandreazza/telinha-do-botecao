@@ -448,6 +448,8 @@ Tarefas:
 
 ## Fase 0b: desligar o relay e corrigir o README (1 dia)
 
+> **Atualização:** esta fase desligou o relay antigo. O repasse nativo da fase 3b vem ligado na release desde a 0.1.36 (`VITE_RELAY_TREE=1`); `RELAY_TREE=off` no servidor o desliga.
+
 O relay atual só acrescenta upload, IPC e PLI no host, justamente durante o jogo.
 
 - [x] Não iniciar o `startRelayLoop` (`webrtc.ts:2001`) nem o `openRelayChannel` (`webrtc.ts:875`) no desktop. Deixar atrás de uma flag desligada, sem apagar o código.

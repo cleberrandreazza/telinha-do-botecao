@@ -3,7 +3,7 @@
 # modo "isolado": host + 4 espectadores no mesmo runner, sinalização local.
 # modo "maquinas-separadas": um runner por app (host + 3 espectadores: o relay só começa no
 # terceiro, porque o host alimenta dois nós direto), sinalização de produção e exe compilado com
-# VITE_RELAY_TREE=1 (o release não define essa chave). Sem "sala", um runner transmite vídeo
+# VITE_RELAY_TREE=1 (a mesma chave do release). Sem "sala", um runner transmite vídeo
 # sintético; com "sala", quem transmite é o seu PC, usando o exe do artefato telinha-relay-teste.
 # O repositório é público: use sala descartável e sem senha. Com "sala" não há screenshots.
 
