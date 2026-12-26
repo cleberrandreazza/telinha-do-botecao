@@ -308,7 +308,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
             <label htmlFor="join-code" className={LABEL}>
               Entrar numa sala
             </label>
-            <div className="flex gap-3">
+            <div className="flex gap-3 max-sm:flex-col">
               <input
                 id="join-code"
                 ref={codeInputRef}
@@ -331,7 +331,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
                 autoFocus={Boolean(discordProfile) || !editingNickname}
                 aria-describedby={fieldError?.field === 'code' ? 'join-code-error' : 'join-code-hint'}
                 aria-invalid={fieldError?.field === 'code' ? true : undefined}
-                className={`${INPUT} flex-1 min-w-0 ${fieldError?.field === 'code' ? 'border-red-400 focus:border-red-400 focus:ring-red-500/20' : 'border-overlay/10 focus:border-amber-400 focus:ring-amber-400/20'} text-amber-400 font-mono font-bold tracking-wider uppercase placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:tracking-normal`}
+                className={`${INPUT} flex-1 min-w-0 max-sm:flex-none ${fieldError?.field === 'code' ? 'border-red-400 focus:border-red-400 focus:ring-red-500/20' : 'border-overlay/10 focus:border-amber-400 focus:ring-amber-400/20'} text-amber-400 font-mono font-bold tracking-wider uppercase placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:tracking-normal`}
               />
               <Button type="submit" variant="primary" size="lg" disabled={connecting} className="shrink-0">
                 {connecting && pendingAction === 'join' ? 'Entrando...' : 'Entrar'}
