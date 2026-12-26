@@ -129,4 +129,4 @@ Para compilar o app de Windows, siga [docs/desktop.md](docs/desktop.md). Para te
 
 ## Licença
 
-[MIT](LICENSE). Desenvolvido com assistência do Google AI.
+[MIT](LICENSE).
