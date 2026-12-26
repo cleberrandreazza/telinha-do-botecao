@@ -25,7 +25,6 @@ import type { DiscordSyncResult } from '../lib/discordFollow';
 import { PHONE_ROOM_QUERY, WIDE_ROOM_QUERY } from '../lib/roomPanels';
 import RoomParticipantsSidebar, {
   comparePeersByNameAndId,
-  type PeerStreamMeta,
 } from './RoomParticipantsSidebar';
 import RoomMeetDock from './RoomMeetDock';
 import { canSeeParty } from '../lib/party/partyAudience';
@@ -481,7 +480,6 @@ export default function Room({
   const [pipFullscreen, setPipFullscreen] = useState(false);
   const [previewPeerId, setPreviewPeerId] = useState<string | null>(null);
   const initialStagePreviewConsumedRef = useRef(false);
-  const [peerStreamMeta, setPeerStreamMeta] = useState<Record<string, PeerStreamMeta>>({});
   const [noticeVisible, setNoticeVisible] = useState(false);
   const [selfPipOpen, setSelfPipOpen] = useState(() => petLockedAction === 'live-preview');
   const [selfPipExpanded, setSelfPipExpanded] = useState(false);
@@ -938,25 +936,6 @@ export default function Room({
       return next ?? prev;
     });
   }, [watchedPeerIds]);
-
-  useEffect(() => {
-    if (!subscribeStats) return;
-    const unsubs = watchedPeerIds.map((peerId) =>
-      subscribeStats(peerId, (snapshot) => {
-        const inbound = snapshot.sample.inbound;
-        const resolution =
-          inbound?.frameWidth && inbound?.frameHeight
-            ? `${inbound.frameWidth}×${inbound.frameHeight}`
-            : null;
-        const fps = inbound?.decodedFps ?? null;
-        setPeerStreamMeta((prev) => ({
-          ...prev,
-          [peerId]: { resolution, fps },
-        }));
-      }),
-    );
-    return () => unsubs.forEach((unsub) => unsub());
-  }, [watchedPeerIds, subscribeStats]);
 
   const setPeerVolume = useCallback((peerId: string, level: number) => {
     setVolumeByPeer((prev) => ({ ...prev, [peerId]: level }));
@@ -1528,7 +1507,7 @@ export default function Room({
             myIsSharing={isSharing}
             peers={peers}
             watchingPeerIds={watchedPeerIds}
-            peerStreamMeta={peerStreamMeta}
+            subscribeStats={subscribeStats}
             // Já assistindo alguma live: a nova se junta às que estão no palco.
             onWatch={(peerId) => {
               if (peerId !== myPeerId && watchedPeerIds.length > 0 && !watchedPeerIds.includes(peerId)) {
