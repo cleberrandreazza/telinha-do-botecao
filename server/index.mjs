@@ -82,7 +82,7 @@ import { encoderFor, readEncoder, relaySpeaker, signalDestination, staleSelves, 
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { createDiscordGateway, createVoiceStateTracker } from './discord-gateway.mjs';
-import { ensureVoiceRoom, restoreVoiceRoom, normalizeWebOrigin } from './discord-rooms.mjs';
+import { ensureVoiceRoom, restoreVoiceRoom, normalizeWebOrigin, cancelRoomHold, holdEmptyRoom } from './discord-rooms.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { handleYouTubeStoryboardRequest } from './youtube-storyboard.mjs';
@@ -173,6 +173,8 @@ const ROOM_EMPTY_GRACE_MS = parseInt(process.env.ROOM_EMPTY_GRACE_MS || '30000',
 /** Evento de watch party sobrevive 5 min depois que o último sai da sala. */
 const PARTY_ROOM_HOLD_MS = 5 * 60 * 1000;
 const DISCORD_VOICE_GRACE_MS = 10_000;
+/** O código do canal fica no banco: a sala apagada volta igual quando alguém entra. */
+const DISCORD_ROOM_HOLD_MS = 5 * 60 * 1000;
 /** De quanto em quanto tempo a fila de navegadores confere se abriu vaga. */
 const WEB_QUEUE_INTERVAL_MS = 1_000;
 /** Navegadores atendidos direto por quem transmite. A árvore soma as vagas dela; o app não conta. */
@@ -467,22 +469,9 @@ function roomPrivateFlag(room) {
   return Boolean(room.password || room.discordPrivate || room.discordRestricted);
 }
 
-/** Sala apontada pelo IPC fica reservada para o primeiro app que entrar. */
+/** Sala do Discord sem ninguém: some sozinha se ninguém entrar. */
 function holdEmptyDiscordRoom(room) {
-  if (!room || room.discordHoldTimer || room.peers.size > 0) return;
-  room.discordHoldTimer = setTimeout(() => {
-    room.discordHoldTimer = null;
-    if (room.peers.size > 0) return;
-    rooms.delete(room.code);
-    console.log('[discord] sala da call liberada');
-  }, 2 * 60 * 60 * 1000);
-  if (typeof room.discordHoldTimer.unref === 'function') room.discordHoldTimer.unref();
-}
-
-function cancelDiscordHold(room) {
-  if (!room?.discordHoldTimer) return;
-  clearTimeout(room.discordHoldTimer);
-  room.discordHoldTimer = null;
+  holdEmptyRoom(rooms, room, DISCORD_ROOM_HOLD_MS, () => console.log(`[discord] sala da call liberada: ${room.code}`));
 }
 
 /**
@@ -490,7 +479,7 @@ function cancelDiscordHold(room) {
  * ROOM_EMPTY_GRACE_MS para o F5. Com watch party, espera 5 min.
  */
 function scheduleRoomCleanup(room) {
-  cancelDiscordHold(room);
+  cancelRoomHold(room);
   if (room.cleanupTimer) return;
   room.emptySince = Date.now();
   const wait = room.parties?.size ? PARTY_ROOM_HOLD_MS : ROOM_EMPTY_GRACE_MS;
@@ -514,7 +503,7 @@ function scheduleRoomCleanup(room) {
 
 /** A sala voltou a ter gente: cancela a remoção pendente. */
 function cancelRoomCleanup(room) {
-  cancelDiscordHold(room);
+  cancelRoomHold(room);
   if (!room.cleanupTimer) return;
   clearTimeout(room.cleanupTimer);
   room.cleanupTimer = null;
@@ -1032,6 +1021,8 @@ wss.on('connection', (ws) => {
         if (!room && discordStore) {
           const mapping = await discordStore.getVoiceRoomByCode(code).catch(() => null);
           if (mapping) room = restoreVoiceRoom(rooms, code, mapping.voiceChannelId, mapping.guildId);
+          // A entrada ainda pode ser recusada: sem prazo, a sala ficaria vazia para sempre.
+          holdEmptyDiscordRoom(room);
         }
         if (!room) {
           send(ws, { type: 'error', message: 'Sala não encontrada.' });
@@ -2089,7 +2080,10 @@ async function ensureDiscordVoiceRoom(guildId, channelId) {
   const storedCode = await discordStore.getVoiceRoom(guildId, channelId);
   if (storedCode) {
     const restored = restoreVoiceRoom(rooms, storedCode, channelId, guildId);
-    if (restored) return restored;
+    if (restored) {
+      holdEmptyDiscordRoom(restored);
+      return restored;
+    }
   }
   const alreadyPresent = [...rooms.values()].find((room) => room.guildId === guildId && room.voiceChannelId === channelId);
   if (alreadyPresent) return alreadyPresent;

@@ -72,3 +72,23 @@ export function restoreVoiceRoom(rooms, code, voiceChannelId, guildId) {
   return room;
 }
 
+/**
+ * Dá um prazo à sala vazia. Não mexe em sala com gente, já com prazo ou já em limpeza. Só apaga a
+ * própria sala: outra pode ter nascido com o mesmo código, que é fixo por canal.
+ */
+export function holdEmptyRoom(rooms, room, ms, onReleased = () => {}) {
+  if (!room || room.discordHoldTimer || room.cleanupTimer || room.peers.size > 0) return;
+  room.discordHoldTimer = setTimeout(() => {
+    room.discordHoldTimer = null;
+    if (room.peers.size > 0 || rooms.get(room.code) !== room) return;
+    rooms.delete(room.code);
+    onReleased();
+  }, ms);
+  room.discordHoldTimer.unref?.();
+}
+
+export function cancelRoomHold(room) {
+  if (!room?.discordHoldTimer) return;
+  clearTimeout(room.discordHoldTimer);
+  room.discordHoldTimer = null;
+}
