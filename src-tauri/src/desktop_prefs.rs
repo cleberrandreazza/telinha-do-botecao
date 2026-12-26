@@ -26,6 +26,8 @@ const TRAY_ID: &str = "main-tray";
 
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
+/// O último clique na bandeja foi duplo: o próximo soltar do botão já foi atendido.
+static TRAY_DOUBLE_CLICKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -165,18 +167,28 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                // Fora de uma sala o Pet nunca aparece: o clique traz a janela principal.
-                if crate::pet_overlay::room_active() {
-                    crate::pet_overlay::show_pet(tray.app_handle());
-                } else {
-                    show_main(tray.app_handle());
+            let app = tray.app_handle();
+            match event {
+                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                    TRAY_DOUBLE_CLICKED.store(true, Ordering::SeqCst);
+                    show_main(app);
                 }
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    // O soltar do clique duplo chega depois dele e daria o foco ao Pet.
+                    if TRAY_DOUBLE_CLICKED.swap(false, Ordering::SeqCst) {
+                        return;
+                    }
+                    // Sem Pet na tela (fora de sala ou desligado), o clique traz a janela principal.
+                    crate::pet_overlay::show_pet(app);
+                    if !crate::pet_overlay::pet_visible() {
+                        show_main(app);
+                    }
+                }
+                _ => {}
             }
         });
     if let Some(icon) = app.default_window_icon() {

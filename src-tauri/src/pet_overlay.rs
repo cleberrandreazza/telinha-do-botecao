@@ -150,9 +150,9 @@ fn read_visibility() -> PetVisibility {
     *visibility_slot().lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Há uma sala aberta (o Pet só existe dentro dela).
-pub fn room_active() -> bool {
-    read_visibility().room_active
+/// O Pet pode aparecer agora: há sala, está ligado e não foi escondido.
+pub fn pet_visible() -> bool {
+    read_visibility().effective_visible()
 }
 
 fn update_visibility(change: impl FnOnce(&mut PetVisibility)) -> PetVisibility {
