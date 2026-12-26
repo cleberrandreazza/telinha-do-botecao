@@ -54,7 +54,6 @@ import Icon from './ui/Icon';
 import Select from './ui/Select';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
-import { AppTitlebar } from './ui/AppWindowControls';
 import InviteNotice from './InviteNotice';
 import { PartyThumb, sessionArt } from './PartySessions';
 import PartyHeader from './PartyHeader';
@@ -221,12 +220,6 @@ function StageLivesDialog({
 interface RoomProps {
   /** Room escondida pela transição do PET: sem foco e sem ações de teclado próprias. */
   hidden?: boolean;
-  /**
-   * A moldura nativa está confirmada na janela. Com ela, a barra própria some
-   * para não duplicar controles; sem confirmação (ou sem moldura), ela fica como
-   * reserva para nunca deixar a pessoa sem controles de janela.
-   */
-  nativeTitlebar?: boolean;
   code: string;
   hideRoomCode?: boolean;
   discordMode?: boolean;
@@ -331,7 +324,6 @@ interface RoomProps {
 
 export default function Room({
   hidden = false,
-  nativeTitlebar = false,
   code,
   hideRoomCode = false,
   discordMode = false,
@@ -1516,13 +1508,6 @@ export default function Room({
 
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
-      {/* Sem moldura do Windows, a própria sala precisa da faixa de arrasto e dos controles.
-          Com a moldura nativa confirmada os controles já existem nela: a barra some
-          para não duplicar, e volta sozinha se a moldura não se confirmar.
-          Em tela cheia a barra some; z-20 fica acima do conteúdo (z-10) e abaixo dos modais (z-50). */}
-      {isTauriDesktop() && !isRoomFullscreen && !nativeTitlebar && (
-        <AppTitlebar className="relative z-20 h-9 shrink-0 border-b border-line-soft bg-background px-2" />
-      )}
       {roomComms && (
         <WebcamStrip
           myPeerId={myPeerId}

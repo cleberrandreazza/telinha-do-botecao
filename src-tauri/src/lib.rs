@@ -22,7 +22,7 @@ mod party_storage;
 mod pet_overlay;
 mod subtitle_translator;
 mod system_idle;
-mod title_bar;
+mod window_border;
 mod updater;
 mod youtube_storyboard;
 
@@ -183,7 +183,6 @@ pub fn run() {
             pet_overlay::hide_main_window,
             pet_overlay::open_pet_tool_window,
             pet_overlay::set_main_window_mode,
-            pet_overlay::set_main_window_decorations,
             pet_overlay::show_pet_window,
             pet_overlay::get_pet_visible,
             pet_overlay::hide_pet_window,
@@ -197,7 +196,7 @@ pub fn run() {
             pet_overlay::remove_pet_sprite,
             pet_overlay::exit_application,
             desktop_mock_mode,
-            title_bar::set_title_bar_theme,
+            window_border::set_window_border_color,
         ])
         .setup(move |app| {
             use tauri::Manager;

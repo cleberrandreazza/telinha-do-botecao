@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, type FormEvent } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo, type FormEvent } from 'react';
 import { SignalingClient } from './lib/signaling';
 import { viewerCanWatchStream } from './lib/streamAudience';
 import { ensureIceServers } from './lib/icePolicy';
@@ -66,7 +66,8 @@ import DesktopUpdateNotice from './components/DesktopUpdateNotice';
 import Icon from './components/ui/Icon';
 import { useVersionCheck } from './hooks/useVersionCheck';
 import { useDesktopUpdate } from './hooks/useDesktopUpdate';
-import { useTitleBarTheme } from './hooks/useTitleBarTheme';
+import { useWindowBorderTheme } from './hooks/useWindowBorderTheme';
+import { HoverTitlebar } from './components/ui/HoverTitlebar';
 import Room from './components/Room';
 import Reconnecting from './components/Reconnecting';
 import StreamSettings from './components/StreamSettings';
@@ -103,7 +104,6 @@ import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomC
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
 import { petExitIsCurrent, startsPetExit } from './lib/petWatchLifecycle';
 import { petClosingOverlayCount, petContentState } from './lib/petWindowTransition';
-import { createMainWindowChrome, type MainWindowChromeController } from './lib/mainWindowChrome';
 import { initialPetRoomActivation, petRoomActivationCommand, reducePetRoomActivation, type PetRoomActivation, type PetRoomActivationEvent } from './lib/petRoomActivation';
 import { capturePetRoomGeneration, petSadPayload, type PetRoomGenerationSource, type PetRoomGenerationTicket } from './lib/petRoomGeneration';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
@@ -4806,32 +4806,8 @@ export default function App() {
     isTauriDesktop() && Boolean(petLockedAction),
     !petLockedAction || petTransitionReady,
   );
-  // ── Moldura da janela principal ──
-  // A janela nasce sem moldura; o controlador liga a barra nativa e tenta de novo se falhar.
-  const mainWindowChromeRef = useRef<MainWindowChromeController | null>(null);
-  if (!mainWindowChromeRef.current) {
-    mainWindowChromeRef.current = createMainWindowChrome({
-      apply: (decorated) => invoke('set_main_window_decorations', { decorated }),
-    });
-  }
-  /** Moldura nativa confirmada; null enquanto o pedido está pendente ou falhou. */
-  const [mainWindowDecorated, setMainWindowDecorated] = useState<boolean | null>(null);
-  useTitleBarTheme(mainWindowDecorated === true);
-  // Assina antes do primeiro pedido e ressincroniza o estado confirmado: numa
-  // remontagem (StrictMode) o controlador pode já ter aplicado a moldura.
-  useLayoutEffect(() => {
-    const chrome = mainWindowChromeRef.current;
-    if (!chrome) return;
-    const unsubscribe = chrome.subscribe(setMainWindowDecorated);
-    setMainWindowDecorated(chrome.applied());
-    return unsubscribe;
-  }, []);
-  // A barra nativa fica sempre ligada. Tirar e devolver a moldura a cada tela sobreposta
-  // mudava a altura do conteúdo e fazia o app inteiro pular ao abrir e ao fechar.
-  useLayoutEffect(() => {
-    if (!isTauriDesktop()) return;
-    mainWindowChromeRef.current?.request(true);
-  }, []);
+  // Contorno da janela do Windows na cor do tema (só no desktop).
+  useWindowBorderTheme();
 
   return (
     <>
@@ -4945,7 +4921,6 @@ export default function App() {
           initialCode={linkedCode ?? undefined}
           passwordCode={passwordCode ?? undefined}
           onlineNow={onlineNow}
-          nativeTitlebar={mainWindowDecorated === true}
         />
       )}
 
@@ -4962,7 +4937,6 @@ export default function App() {
       {screen === 'room' && (
         <Room
           hidden={petRoomContent.hidden}
-          nativeTitlebar={mainWindowDecorated === true}
           code={roomCode}
           hideRoomCode={discordEntry}
           discordMode={discordEntry}
@@ -5083,9 +5057,11 @@ export default function App() {
           message={reconnectError}
           onRetry={reconnectCanRetry ? handleRetryReconnect : undefined}
           onCancel={handleCancelReconnect}
-          titlebar={isTauriDesktop() && mainWindowDecorated !== true}
         />
       )}
+
+      {/* Faixa de janela: some no topo. A sala e a reconexão não têm barra própria. */}
+      {isTauriDesktop() && (screen === 'room' || reconnectState !== 'idle') && <HoverTitlebar />}
 
       {showDesktopPrompt && (
         <DesktopSharePrompt onContinue={handleContinueInBrowser} />

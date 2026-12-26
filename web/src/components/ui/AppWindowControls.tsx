@@ -68,7 +68,7 @@ export function AppWindowControls({
       : 'grid h-8 w-[46px] place-items-center text-on-surface transition-colors hover:bg-[#c42b1c] hover:text-white';
 
   return (
-    <div data-no-drag className="flex shrink-0 items-center">
+    <div data-no-drag data-window-controls className="flex shrink-0 items-center">
       {showMinimize && (
         <button
           type="button"

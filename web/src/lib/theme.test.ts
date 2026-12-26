@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   DEFAULT_THEME_PREFERENCE, THEMES, THEME_KEY, contrast, effectiveThemeId, loadThemePreference,
-  normalizeThemePreference, parseTriplet, resolveTokens, saveThemePreference, titleBarColors,
+  normalizeThemePreference, parseTriplet, resolveTokens, saveThemePreference, windowBorderColor,
 } from './theme.ts';
 
 test('todo tema fecha os mesmos tokens do padrão e só usa triplas R G B válidas', () => {
@@ -61,29 +61,8 @@ test('seguir o sistema escolhe Claro ou Escuro, senão vale o tema escolhido', (
   assert.equal(effectiveThemeId({ followSystem: false, id: 'ocean' }, true), 'ocean');
 });
 
-test('barra de título nativa: claro, escuro e doomed', () => {
-  const dark = titleBarColors('dark');
-  assert.deepEqual(dark, { background: [12, 14, 19], text: [226, 226, 233], dark: true });
-
-  const light = titleBarColors('light');
-  assert.deepEqual(light, {
-    background: parseTriplet(resolveTokens('light')['background']),
-    text: parseTriplet(resolveTokens('light')['on-surface']),
-    dark: false,
-  });
-
-  const doomed = titleBarColors('doomed');
-  assert.deepEqual(doomed, {
-    background: [124, 2, 69],
-    text: parseTriplet(resolveTokens('doomed')['on-surface']),
-    dark: true,
-  });
-});
-
-test('barra de título nativa: texto legível (>= 4.5) em todos os temas', () => {
-  for (const theme of THEMES) {
-    const { background, text } = titleBarColors(theme.id);
-    const ratio = contrast(text.join(' '), background.join(' '));
-    assert.ok(ratio >= 4.5, `${theme.id}: contraste da barra = ${ratio.toFixed(2)}`);
-  }
+test('contorno da janela: fundo do tema, doomed no topo do degradê', () => {
+  assert.deepEqual(windowBorderColor('dark'), [12, 14, 19]);
+  assert.deepEqual(windowBorderColor('light'), parseTriplet(resolveTokens('light')['background']));
+  assert.deepEqual(windowBorderColor('doomed'), [124, 2, 69]);
 });

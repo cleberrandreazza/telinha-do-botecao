@@ -21,6 +21,7 @@ Sempre que um componente ou modal existente precisar ser aberto como janela solt
 - Use `<AppTitlebar>` de `web/src/components/ui/AppWindowControls.tsx` como barra superior em toda tela ou janela desktop. Ele aplica `data-tauri-drag-region` e chama `startDragging()` ao clicar na área livre; botões, campos e elementos com `[data-no-drag]` continuam interativos.
 - Use `<AppWindowControls>` do mesmo arquivo para Minimizar, Maximizar/Restaurar e Fechar. Não crie botões `X` ou de maximizar personalizados. Passe `onClose` quando o fechamento precisar de ação específica; sem ela, o controle oculta a `main` ou fecha a janela secundária atual.
 - `tone="theme"` sobre superfícies do tema e `tone="overlay"` sobre vídeo ou fundos escuros. Controles Windows de `46px × 32px`, ícones de `10px`.
+- A `main` também usa `decorations: false` (sem moldura do Windows). A sala não tem barra fixa: o `HoverTitlebar` (`web/src/components/ui/HoverTitlebar.tsx`) desce por cima do conteúdo ao encostar no topo. Só o contorno da janela segue a cor do tema (`useWindowBorderTheme`).
 
 ### Permissões (`src-tauri/capabilities/default.json`)
 

@@ -304,23 +304,10 @@ export function swatchBackground(id: string): string {
   return `linear-gradient(135deg, ${rgb('surface-container-high')} 0%, ${rgb('primary-container')} 100%)`;
 }
 
-/** Cores da barra de título nativa (janela principal do Windows). */
-export function titleBarColors(id: string): {
-  background: [number, number, number];
-  text: [number, number, number];
-  dark: boolean;
-} {
+/** Cor do contorno da janela principal do Windows: o fundo do tema (doomed acompanha o topo do degradê). */
+export function windowBorderColor(id: string): [number, number, number] {
   const tokens = resolveTokens(id);
-  const theme = getTheme(id);
-  // Doomed: acompanha o topo do degradê do index.css.
-  const background: [number, number, number] = theme.id === 'doomed'
-    ? [124, 2, 69]
-    : parseTriplet(tokens['background']);
-  return {
-    background,
-    text: parseTriplet(tokens['on-surface']),
-    dark: theme.scheme !== 'light',
-  };
+  return getTheme(id).id === 'doomed' ? [124, 2, 69] : parseTriplet(tokens['background']);
 }
 
 // ── Preferência salva ────────────────────────────────────────────
