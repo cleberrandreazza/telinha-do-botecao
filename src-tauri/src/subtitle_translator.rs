@@ -99,7 +99,7 @@ fn allowed_host(host: &str) -> bool {
     host == "huggingface.co" || host.ends_with(".huggingface.co") || host == "hf.co" || host.ends_with(".hf.co") || crate::updater::github_host(host)
 }
 
-fn client() -> Result<reqwest::Client, String> {
+pub(crate) fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("telinha-do-botecao")
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -113,7 +113,7 @@ fn client() -> Result<reqwest::Client, String> {
 }
 
 /// Baixa para `part`, continuando de onde parou. `note` recebe quanto do arquivo já chegou.
-async fn fetch(client: &reqwest::Client, url: &str, part: &Path, limit: u64, mut note: impl FnMut(u64)) -> Result<(), String> {
+pub(crate) async fn fetch(client: &reqwest::Client, url: &str, part: &Path, limit: u64, mut note: impl FnMut(u64)) -> Result<(), String> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
     let mut have = part.metadata().map_or(0, |meta| meta.len());
@@ -148,7 +148,7 @@ async fn fetch(client: &reqwest::Client, url: &str, part: &Path, limit: u64, mut
     file.flush().await.map_err(|e| e.to_string())
 }
 
-async fn verified(path: PathBuf, expected: String) -> Result<bool, String> {
+pub(crate) async fn verified(path: PathBuf, expected: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || sha256(&path).map(|digest| digest == expected)).await.map_err(|e| e.to_string())?
 }
 

@@ -11,7 +11,7 @@ export const YOUTUBE_MPV_KEY = 'telinha-youtube-mpv';
 /** Sem imagem neste tempo (desde a abertura), o player oficial assume. */
 export const YOUTUBE_MPV_OPEN_LIMIT_MS = 12_000;
 
-/** Depois de bloqueio do YouTube ('robo' ou 'limite'), nenhum vídeo tenta o mpv por este tempo. */
+/** Depois de bloqueio ('robo', 'limite' ou 'sem-ferramenta'), nenhum vídeo tenta o mpv por este tempo. */
 const BLOCK_MS = 10 * 60_000;
 
 const HEIGHT_STEPS = [720, 1080, 1440, 2160] as const;
@@ -77,18 +77,17 @@ export interface YouTubeMpvGate {
 /** Decide quando tentar o mpv. Fica num único objeto por execução do app. */
 export function createYouTubeMpvGate(now: () => number): YouTubeMpvGate {
   let blockedUntil = 0;
-  let disabled = false;
   const fellBack = new Set<string>();
   return {
     wantsMpv(source) {
-      if (disabled || source.live === true) return false;
+      if (source.live === true) return false;
       if (fellBack.has(source.videoId)) return false;
       return now() >= blockedUntil;
     },
     failed(videoId, reason) {
       fellBack.add(videoId);
-      if (reason === 'sem-ferramenta') disabled = true;
-      else if (reason === 'robo' || reason === 'limite') blockedUntil = now() + BLOCK_MS;
+      // 'baixando' só marca este vídeo; os outros seguem sem bloqueio.
+      if (reason === 'sem-ferramenta' || reason === 'robo' || reason === 'limite') blockedUntil = now() + BLOCK_MS;
     },
   };
 }

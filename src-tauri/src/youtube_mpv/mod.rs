@@ -5,26 +5,12 @@ pub(crate) mod captions;
 pub(crate) mod link;
 mod probe;
 mod process;
+mod tool;
 
 use std::{
-    path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant},
 };
-
-use tauri::Manager;
-
-/// `yt-dlp.exe` ao lado do executável; senão `<app_local_data_dir>/yt-dlp/yt-dlp.exe`.
-pub fn tool_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let beside = exe.parent()?.join("yt-dlp.exe");
-    if beside.is_file() {
-        return Some(beside);
-    }
-    let dir = app.path().app_local_data_dir().ok()?;
-    let path = dir.join("yt-dlp").join("yt-dlp.exe");
-    path.is_file().then_some(path)
-}
 
 /// Argumentos do yt-dlp (pura). Altura fora de 144..=2160 vira 1080.
 pub(super) fn tool_args(id: &str, max_height: u32) -> Vec<String> {
@@ -107,8 +93,18 @@ pub async fn youtube_mpv_resolve(
     if !link::valid_video_id(&video_id) {
         return Err("indisponivel".to_string());
     }
-    let exe = tool_path(&app).ok_or("sem-ferramenta")?;
-    let (resolved, found) = resolve(&exe, &tool_args(&video_id, max_height)).await?;
+    let exe = tool::wait_ready(&app).await?;
+    let (resolved, found) = match resolve(&exe, &tool_args(&video_id, max_height)).await {
+        Ok(ok) => ok,
+        Err(error) => {
+            if error == "falha" {
+                // O YouTube pode ter mudado: a versão nova do yt-dlp já pode ter o conserto.
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { let _ = tool::ensure(&app, true).await; });
+            }
+            return Err(error);
+        }
+    };
     if resolved.live {
         // Live não fica guardado; limpa o guardado do mesmo id.
         let mut guard = STORED.lock().unwrap_or_else(|e| e.into_inner());
@@ -132,6 +128,7 @@ pub async fn youtube_mpv_resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn args_pura() {

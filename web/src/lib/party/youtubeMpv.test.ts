@@ -99,10 +99,20 @@ test('robo ou limite bloqueiam todos os videos por 10 min', () => {
   assert.equal(limited.wantsMpv({ videoId: OTHER }), false);
 });
 
-test('sem-ferramenta desliga o mpv para o resto da execucao', () => {
+test('sem-ferramenta bloqueia todos os videos por 10 min, como robo e limite', () => {
   let clock = 0;
   const gate = createYouTubeMpvGate(() => clock);
   gate.failed(ID, 'sem-ferramenta');
-  clock += 60 * 60_000;
   assert.equal(gate.wantsMpv({ videoId: OTHER }), false);
+  clock += 9 * 60_000 + 59_999;
+  assert.equal(gate.wantsMpv({ videoId: OTHER }), false);
+  clock += 1;
+  assert.equal(gate.wantsMpv({ videoId: OTHER }), true);
+});
+
+test('baixando so marca o video que pediu; os outros seguem sem bloqueio', () => {
+  const gate = createYouTubeMpvGate(() => 0);
+  gate.failed(ID, 'baixando');
+  assert.equal(gate.wantsMpv({ videoId: ID }), false);
+  assert.equal(gate.wantsMpv({ videoId: OTHER }), true);
 });
