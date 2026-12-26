@@ -5,6 +5,8 @@ export const GITHUB_URL = 'https://github.com/cleberrandreazza/telinha-do-boteca
 export const X_URL = 'https://x.com/mynameiscleber';
 
 interface HomeTopLinksProps {
+  /** Null enquanto o servidor não confirmou a contagem. */
+  onlineNow: { total: number; web: number; desktop: number } | null;
   onDiscordJump: (e: MouseEvent<HTMLAnchorElement>) => void;
 }
 
@@ -36,10 +38,18 @@ export function BrandLinks({ className = '' }: { className?: string }) {
   );
 }
 
-/** Barra do topo do site: atalho do Discord, GitHub e X, alinhados à direita. */
-export default function HomeTopLinks({ onDiscordJump }: HomeTopLinksProps) {
+/** Barra do topo do site: quem está online à esquerda; atalho do Discord, GitHub e X à direita. */
+export default function HomeTopLinks({ onlineNow, onDiscordJump }: HomeTopLinksProps) {
   return (
-    <div className="mx-auto flex w-full max-w-[1240px] items-center justify-end gap-1 px-5 pl-8 pt-4 text-on-surface-variant max-[760px]:px-2 max-[760px]:pt-2 max-[760px]:pl-2">
+    <div className="mx-auto flex w-full max-w-[1240px] items-center gap-1 px-5 pl-8 pt-4 text-on-surface-variant max-[760px]:px-2 max-[760px]:pt-2 max-[760px]:pl-4">
+      <p className="mr-auto flex items-center gap-2 whitespace-nowrap text-[15px] font-medium max-[760px]:text-sm">
+        {onlineNow ? (
+          <>
+            <span aria-hidden="true" className="h-2 w-2 rounded-full bg-primary" />
+            <span>{onlineNow.total} online<span className="max-[760px]:hidden"> agora</span></span>
+          </>
+        ) : 'Conectando...'}
+      </p>
       <a
         href="#discord"
         onClick={onDiscordJump}
@@ -47,7 +57,7 @@ export default function HomeTopLinks({ onDiscordJump }: HomeTopLinksProps) {
         className="flex h-11 items-center gap-2.5 rounded-xl px-3.5 text-[15px] font-semibold hover:bg-overlay/10 hover:text-on-surface"
       >
         <DiscordIcon className="h-5 w-5" />
-        <span>Usar com o Discord</span>
+        <span><span className="max-[760px]:hidden">Usar com o </span>Discord</span>
       </a>
       <BrandLinks />
     </div>

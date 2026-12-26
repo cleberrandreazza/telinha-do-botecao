@@ -306,7 +306,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
   return (
     <>
       <div className="flex min-h-screen flex-col overflow-x-clip bg-background bg-[radial-gradient(820px_460px_at_50%_-60px,rgb(var(--c-primary-container)/0.19),transparent_72%)] bg-no-repeat font-body text-on-surface antialiased">
-        <HomeTopLinks onDiscordJump={jumpToDiscord} />
+        <HomeTopLinks onlineNow={onlineNow} onDiscordJump={jumpToDiscord} />
         <main className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col px-4 pb-8 pt-2 min-[761px]:grid min-[761px]:grid-cols-[500px_minmax(0,1fr)] min-[761px]:items-center min-[761px]:gap-10 min-[761px]:px-8 min-[761px]:pb-0 min-[761px]:pt-0 min-[761px]:max-[1080px]:grid-cols-[420px_minmax(0,1fr)] min-[761px]:max-[1080px]:gap-5">
           <div className="flex flex-col justify-center max-[760px]:contents min-[761px]:min-h-[500px] min-[761px]:self-center min-[761px]:pb-6">
             <Title />
@@ -353,7 +353,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
           <HomeScene mode={mode} />
         </main>
 
-        <HomeCounter onlineNow={onlineNow} />
+        <HomeCounter />
       </div>
 
       <HomeFeatures />

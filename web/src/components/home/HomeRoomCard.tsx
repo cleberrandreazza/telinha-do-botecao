@@ -54,6 +54,8 @@ const TEXT_BTN = 'inline-flex min-h-11 items-center gap-2 text-sm text-subtle ho
 
 /** Cartão do site: identidade, criar sala e convite. */
 export default function HomeRoomCard(p: HomeRoomCardProps) {
+  /** No celular o cartão fica abaixo dos personagens: focar ao abrir rolaria a tela e esconderia o topo. */
+  const focusOnOpen = window.matchMedia('(min-width: 761px)').matches;
   const hasCode = p.code.trim().length > 0;
   const nickError = p.fieldError?.field === 'nickname' ? p.fieldError.message : null;
   const codeError = p.fieldError?.field === 'code' ? p.fieldError.message : null;
@@ -92,7 +94,7 @@ export default function HomeRoomCard(p: HomeRoomCardProps) {
               placeholder="Ex: João do Boteco"
               maxLength={30}
               required
-              autoFocus
+              autoFocus={focusOnOpen || Boolean(p.savedNickname)}
               aria-describedby={nickError ? 'home-nickname-error' : undefined}
               aria-invalid={nickError ? true : undefined}
               className={`${INPUT} ${nickError ? INPUT_ERROR : ''}`}
@@ -182,7 +184,7 @@ export default function HomeRoomCard(p: HomeRoomCardProps) {
             placeholder="Código ou link"
             aria-label="Código ou link da sala"
             required
-            autoFocus={Boolean(p.discordProfile) || !p.editingNickname}
+            autoFocus={focusOnOpen && (Boolean(p.discordProfile) || !p.editingNickname)}
             aria-describedby={codeError ? 'join-code-error' : undefined}
             aria-invalid={codeError ? true : undefined}
             className={`${INPUT} flex-1 ${codeError ? INPUT_ERROR : ''}`}
