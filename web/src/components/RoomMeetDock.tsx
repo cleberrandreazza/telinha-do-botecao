@@ -5,7 +5,7 @@ import DockShell from './DockShell';
 import { HoverHint } from './HoverHint';
 import Icon from './ui/Icon';
 import PingMeter, { type PeerPingRow } from './PingMeter';
-import VoiceSplitButton, { CameraQuickPanel } from './VoiceQuickMenu';
+import VoiceSplitButton, { CameraQuickPanel, useClampPopoverX } from './VoiceQuickMenu';
 import type { SectionId } from '../lib/settingsIndex';
 import { dockBadges } from '../lib/dockBadges';
 
@@ -84,7 +84,7 @@ const PANEL_VARIANT: Record<PanelVariant, string> = {
 };
 
 export const PANEL_BUTTON_CLASS =
-  'relative w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ' +
+  'relative w-8 h-8 [@media(pointer:coarse)]:w-10 [@media(pointer:coarse)]:h-10 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ' +
   'transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.94] ' +
   'disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100';
 
@@ -136,7 +136,7 @@ const WIDE_VARIANT: Record<PanelVariant, string> = {
 };
 
 const WIDE_BUTTON_CLASS =
-  'flex-1 h-8 rounded-lg flex items-center justify-center cursor-pointer ' +
+  'flex-1 h-8 [@media(pointer:coarse)]:h-10 rounded-lg flex items-center justify-center cursor-pointer ' +
   'transition-[background-color,color,transform] duration-quick ease-out active:scale-[0.96] ' +
   'disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100';
 
@@ -200,6 +200,7 @@ function ShareSplitButton({
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const menuRef = useClampPopoverX<HTMLDivElement>(open && !panel);
 
   useEffect(() => {
     if (!open) return;
@@ -222,7 +223,7 @@ function ShareSplitButton({
   }, [items.length, panel]);
 
   return (
-    <div ref={wrapRef} className={`relative flex flex-1 min-w-0 h-8 rounded-lg transition-colors duration-quick ease-out ${WIDE_VARIANT[variant]}`}>
+    <div ref={wrapRef} className={`relative flex flex-1 min-w-0 h-8 [@media(pointer:coarse)]:h-10 rounded-lg transition-colors duration-quick ease-out ${WIDE_VARIANT[variant]}`}>
       {children}
       {(panel || items.length > 0) && (
         <>
@@ -234,7 +235,7 @@ function ShareSplitButton({
               aria-label={label}
               aria-haspopup="menu"
               aria-expanded={open}
-              className="flex h-8 w-5 items-center justify-center rounded-r-lg cursor-pointer"
+              className="flex h-8 w-5 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-7 items-center justify-center rounded-r-lg cursor-pointer"
             >
               <Icon name="expand_more" size={14} className={`transition-transform duration-quick ${open ? 'rotate-180' : ''}`} />
             </button>
@@ -244,8 +245,9 @@ function ShareSplitButton({
       {open && panel && panel(() => setOpen(false))}
       {open && !panel && (
         <div
+          ref={menuRef}
           role="menu"
-          className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-56 rounded-xl border border-line bg-surface-container-low p-1 shadow-modal animate-pop-in"
+          className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-56 max-w-[calc(100vw-16px)] rounded-xl border border-line bg-surface-container-low p-1 shadow-modal animate-pop-in"
         >
           {items.map((item) => (
             <button
@@ -256,7 +258,7 @@ function ShareSplitButton({
                 item.onClick();
                 setOpen(false);
               }}
-              className={`w-full flex items-center gap-2 h-9 px-3 rounded-lg text-body text-left cursor-pointer transition-colors duration-quick ease-out ${
+              className={`w-full flex items-center gap-2 h-9 [@media(pointer:coarse)]:min-h-10 px-3 rounded-lg text-body text-left cursor-pointer transition-colors duration-quick ease-out ${
                 item.active ? 'text-primary bg-primary-container/10' : 'text-on-surface hover:bg-overlay/[0.06]'
               }`}
             >
@@ -357,42 +359,50 @@ export default function RoomMeetDock({
 
   // Câmera e tela só dentro de um canal. A transmissão em curso continua parável.
   const mediaRow = (
-      <div className="flex items-center gap-2 p-2">
-        {onToggleCam && (
-          <ShareSplitButton
-            items={[]}
-            variant={camOn ? 'danger' : 'default'}
-            label="Opções da câmera"
-            panel={(close) => (
-              <CameraQuickPanel
-                onChanged={onVoiceSettingsChanged}
-                onOpenVideoSettings={onOpenSettings ? () => { close(); onOpenSettings('video'); } : undefined}
+      <div className="p-2">
+        <div className="flex items-center gap-2">
+          {onToggleCam && (
+            <ShareSplitButton
+              items={[]}
+              variant={camOn ? 'danger' : 'default'}
+              label="Opções da câmera"
+              panel={(close) => (
+                <CameraQuickPanel
+                  onChanged={onVoiceSettingsChanged}
+                  onOpenVideoSettings={onOpenSettings ? () => { close(); onOpenSettings('video'); } : undefined}
+                />
+              )}
+            >
+              <WideButton
+                icon={camOn ? 'videocam' : 'videocam_off'}
+                label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
+                onClick={onToggleCam}
+                variant="plain"
+              />
+            </ShareSplitButton>
+          )}
+          <ShareSplitButton items={moreItems} variant={isSharing ? 'off' : 'default'}>
+            {isSharing ? (
+              <WideButton icon="stop_screen_share" label="Parar minha transmissão" onClick={onStopSharing} variant="plain" />
+            ) : (
+              <WideButton
+                icon="screen_share"
+                label="Compartilhar tela"
+                onClick={() => onStartSharing()}
+                disabled={!canShare}
+                hint={!canShare ? shareTitle : undefined}
+                variant="plain"
               />
             )}
-          >
-            <WideButton
-              icon={camOn ? 'videocam' : 'videocam_off'}
-              label={camOn ? 'Desligar câmera' : 'Ligar câmera'}
-              onClick={onToggleCam}
-              variant="plain"
-            />
           </ShareSplitButton>
+        </div>
+        {!isSharing && !canShare && shareTitle && (
+          <>
+            <span className="sr-only [@media(pointer:coarse)]:hidden">{shareTitle}</span>
+            {/* No toque não há hover: o motivo de não poder compartilhar fica visível abaixo dos botões. */}
+            <p className="hidden [@media(pointer:coarse)]:block pt-1.5 text-caption leading-snug text-on-surface-variant">{shareTitle}</p>
+          </>
         )}
-        <ShareSplitButton items={moreItems} variant={isSharing ? 'off' : 'default'}>
-          {isSharing ? (
-            <WideButton icon="stop_screen_share" label="Parar minha transmissão" onClick={onStopSharing} variant="plain" />
-          ) : (
-            <WideButton
-              icon="screen_share"
-              label="Compartilhar tela"
-              onClick={() => onStartSharing()}
-              disabled={!canShare}
-              hint={!canShare ? shareTitle : undefined}
-              variant="plain"
-            />
-          )}
-        </ShareSplitButton>
-        {!isSharing && !canShare && shareTitle && <span className="sr-only">{shareTitle}</span>}
       </div>
   );
 

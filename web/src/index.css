@@ -117,6 +117,11 @@ body {
   color: rgb(var(--c-on-surface));
   font-family: 'Geist', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   min-height: 100vh;
+  min-height: 100dvh;
+  /* Área segura do celular (entalhe/Ilha): zero em aparelhos sem entalhe. */
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
   overscroll-behavior: none;
 }
 
@@ -162,8 +167,29 @@ html.pet-overlay-window #root {
 
 #root {
   min-height: 100vh;
+  /* O body já reserva o topo do entalhe: sem descontar, a página passaria da tela. */
+  min-height: calc(100dvh - env(safe-area-inset-top, 0px));
   display: flex;
   flex-direction: column;
+}
+
+/* No celular, campos com menos de 16px fazem o iPhone dar zoom ao focar. */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* Altura da tela dinâmica (barra do navegador móvel) onde houver suporte. */
+@supports (height: 100dvh) {
+  .h-screen {
+    height: calc(100dvh - env(safe-area-inset-top, 0px));
+  }
+  .min-h-screen {
+    min-height: calc(100dvh - env(safe-area-inset-top, 0px));
+  }
 }
 
 /* Desktop, janela sem foco ou minimizada: animações contínuas param.
