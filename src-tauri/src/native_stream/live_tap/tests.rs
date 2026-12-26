@@ -187,3 +187,19 @@ fn segundo_open_recusado_e_aceito_depois_de_close_active() {
     close_active();
     drop(again);
 }
+
+#[test]
+fn taxa_medida_segue_a_cadencia_real_e_nao_60() {
+    let queue = LiveQueue::new();
+    let mut buf = [0u8; 256];
+    // ~24 quadros por segundo durante a janela inteira.
+    for i in 0..60u32 {
+        queue.push(&[0, 0, 0, 1, 0x65, 1], i == 0, false, i * 3750);
+        while queue.queued() > 0 { queue.read(&mut buf); }
+        std::thread::sleep(std::time::Duration::from_millis(41));
+    }
+    let fps = queue.delivered_fps();
+    assert!((18.0..27.0).contains(&fps), "medido {fps}");
+    std::thread::sleep(std::time::Duration::from_millis(2_100));
+    assert_eq!(queue.delivered_fps(), 0.0);
+}

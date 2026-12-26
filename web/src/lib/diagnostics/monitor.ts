@@ -235,8 +235,11 @@ export class ConnectionMonitor {
     return () => this.anyListeners.delete(listener);
   }
 
-  pushPlayback(sample: PlaybackSample): boolean {
+  pushPlayback(raw: PlaybackSample): boolean {
     if (this.stopped) return false;
+    const latest = this.live[this.live.length - 1];
+    // Mesmo ajuste do tick: sem ele, a leitura do `<video>` apagaria os números do mpv.
+    const sample = (latest && this.adjustSample?.({ ...latest, playback: raw }).playback) ?? raw;
     this.lastPlayback = sample;
     this.livePlayback.push(sample);
     if (this.livePlayback.length > LIVE_WINDOW) this.livePlayback.shift();
@@ -244,7 +247,6 @@ export class ConnectionMonitor {
       this.playbackHistory.push(sample);
       if (this.playbackHistory.length > HISTORY_LIMIT) this.playbackHistory.shift();
     }
-    const latest = this.live[this.live.length - 1];
     if (latest && Math.abs(latest.timestamp - sample.timestamp) <= 2000) {
       latest.playback = sample;
       this.reclassify();

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { applyLiveMpvStats, LIVE_MPV_STATS_MAX_AGE_MS, noteLiveMpvStatus } from './liveMpvStats.ts';
+import { ConnectionMonitor } from './diagnostics/monitor.ts';
 import type { LiveMpvStatus } from './liveMpv.ts';
-import type { MetricSample } from './diagnostics/types.ts';
+import type { MetricSample, PlaybackSample } from './diagnostics/types.ts';
 
 const mpv = (width: number, height: number, fps = 30, dropped = 4): LiveMpvStatus => ({
   sharerId: 'p1', width, height, fps, dropped, queued: 0, hwdec: 'd3d11va',
@@ -83,4 +84,27 @@ test('elo local (null) usa o status mais novo do mpv', () => {
   noteLiveMpvStatus('nova', null, 50_700);
   const s = sample();
   assert.equal(applyLiveMpvStats(null, s, 50_800), s);
+});
+
+test('leitura do <video> depois da amostra não apaga o fps do mpv', async () => {
+  const id = 'p-monitor';
+  noteLiveMpvStatus(id, mpv(1920, 810, 60), 1_000);
+  const monitor = new ConnectionMonitor({
+    pc: {
+      connectionState: 'connected',
+      iceConnectionState: 'connected',
+      getStats: async () => new Map([['in', { id: 'in', type: 'inbound-rtp', kind: 'video', timestamp: 1_000, framesPerSecond: 15 }]]),
+    },
+    role: 'receiver',
+    sessionId: 's',
+    now: () => 1_000,
+    getContext: () => ({ viewerCount: null, configuredFps: null, streamConfig: null, adaptiveState: null }),
+    adjustSample: (sample) => applyLiveMpvStats(id, sample, 1_000),
+  });
+  await monitor.tick();
+  monitor.pushPlayback({ timestamp: 1_000, api: 'rvfc', presentedFps: 12, droppedFps: 4 } as PlaybackSample);
+  const playback = monitor.getSnapshot()?.sample.playback;
+  assert.equal(playback?.presentedFps, 60);
+  assert.equal(playback?.droppedFps, null);
+  monitor.stop();
 });

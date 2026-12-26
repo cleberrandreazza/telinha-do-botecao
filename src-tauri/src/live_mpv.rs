@@ -273,10 +273,7 @@ pub async fn live_mpv_status(state: State<'_, LiveMpvState>) -> Result<Option<Li
             } else {
                 shown_hits.store(0, Ordering::Release);
             }
-            let fps = stream::property(api, handle, "estimated-vf-fps")
-                .and_then(|v| v.trim().parse::<f64>().ok())
-                .filter(|v| v.is_finite())
-                .unwrap_or(0.0);
+            let fps = queue.delivered_fps();
             let dropped = ["frame-drop-count", "decoder-frame-drop-count"]
                 .iter()
                 .filter_map(|name| stream::property(api, handle, name))

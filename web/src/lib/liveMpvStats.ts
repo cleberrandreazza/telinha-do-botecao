@@ -54,6 +54,6 @@ export function applyLiveMpvStats(peerId: string | null, sample: MetricSample, n
       // Bitrate do elo local não representa a live: null em vez de um número falso.
       bitrate: null,
     },
-    playback: playback && playback.api !== 'none' ? { ...playback, presentedFps: fps } : playback,
+    playback: playback && playback.api !== 'none' ? { ...playback, presentedFps: fps, droppedFps: null } : playback,
   };
 }

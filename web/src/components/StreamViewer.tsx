@@ -646,7 +646,8 @@ export default function StreamViewer({
     const reportAudio = () => {
       const current = video.srcObject instanceof MediaStream ? video.srcObject : stream;
       const report: AudioPlaybackReport = {
-        muted: video.muted,
+        // Com o grafo de volume o som sai por ele e o `<video>` fica sempre mudo: vale o que a pessoa escolheu.
+        muted: volumeGraphRef.current ? forceMutedRef.current || volumeRef.current === 0 : video.muted,
         volume: video.volume,
         paused: video.paused,
         blocked: blockedRef.current,
