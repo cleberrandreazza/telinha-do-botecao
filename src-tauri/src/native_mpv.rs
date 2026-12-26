@@ -9,6 +9,7 @@ use std::{
 use tauri::State;
 
 mod film;
+pub mod stable_volume;
 
 #[cfg(windows)]
 use windows::{
@@ -1031,12 +1032,12 @@ pub async fn native_mpv_level_tap(state: State<'_, NativeMpvState>, enabled: boo
         let filter_text = if enabled { level_tap_filter(&path) } else { format!("@{LEVEL_TAP_LABEL}") };
         with_instance(&state, move |instance| {
         let command = CString::new("af").unwrap();
-        let action = CString::new(if enabled { "add" } else { "remove" }).unwrap();
+        let action = CString::new(if enabled { "pre" } else { "remove" }).unwrap();
         let filter = CString::new(filter_text).map_err(|e| e.to_string())?;
         let argv = [command.as_ptr(), action.as_ptr(), filter.as_ptr(), std::ptr::null()];
         let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
         // Remover um filtro que já saiu não é erro para quem chama.
-        if code < 0 && enabled { return Err(mpv_error("af add", code)); }
+        if code < 0 && enabled { return Err(mpv_error("af pre", code)); }
         Ok(())
         })
         .await

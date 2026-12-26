@@ -132,6 +132,7 @@ pub fn run() {
             native_mpv::native_mpv_seek,
             #[cfg(windows)]
             native_mpv::native_mpv_set_speed,
+            native_mpv::stable_volume::native_mpv_set_stable_volume,
             native_mpv::native_mpv_set_sub_delay,
             native_mpv::native_mpv_set_sub_margin,
             native_mpv::native_mpv_set_sub_raise,

@@ -1,6 +1,7 @@
 import { audioTrackLines, type FileAudioTrack } from '../lib/party/audioTracks';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
+import { switchKnobClass, switchTrackClass } from './ui/switchStyles';
 
 interface PartyAudioMenuProps {
   tracks: FileAudioTrack[];
@@ -8,9 +9,10 @@ interface PartyAudioMenuProps {
   onSelect: (index: number) => void;
   onClose: () => void;
   emptyText?: string;
+  stableVolume?: { on: boolean; onToggle: () => void };
 }
 
-export default function PartyAudioMenu({ tracks, selectedIndex, onSelect, onClose, emptyText = 'Este vídeo tem um áudio só.' }: PartyAudioMenuProps) {
+export default function PartyAudioMenu({ tracks, selectedIndex, onSelect, onClose, emptyText = 'Este vídeo tem um áudio só.', stableVolume }: PartyAudioMenuProps) {
   return (
     <div className="flex min-h-0 flex-col">
       <div className="flex items-center justify-between gap-3 pb-3">
@@ -45,6 +47,24 @@ export default function PartyAudioMenu({ tracks, selectedIndex, onSelect, onClos
           );
         })}
       </div>
+      {stableVolume && (
+        <div className="-mx-4 -mb-4 mt-3 flex items-center gap-3 border-t border-line-soft bg-surface-container-low px-4 py-3">
+          <div className="grid min-w-0 flex-1 gap-0.5">
+            <span className="text-body font-semibold text-on-surface">Volume estável</span>
+            <span className="text-caption text-on-surface-variant">Falas mais altas, sons fortes mais baixos. Só para você.</span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={stableVolume.on}
+            aria-label="Volume estável"
+            onClick={stableVolume.onToggle}
+            className={switchTrackClass(stableVolume.on, 'sm')}
+          >
+            <span className={switchKnobClass(stableVolume.on, 'sm')} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

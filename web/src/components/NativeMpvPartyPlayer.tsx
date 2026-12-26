@@ -32,6 +32,7 @@ import { SUBTITLE_OFFSET_FINE, nextSubtitleOffset } from '../lib/party/subtitleO
 import { loadSubtitleAutoSyncPref, saveSubtitleAutoSyncPref } from '../lib/party/subtitleAutoSync';
 import { openTimeline } from '../lib/party/openTimeline';
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
+import { useStableVolume } from '../hooks/useStableVolume';
 import { useSubtitleAboveControls } from '../hooks/useSubtitleAboveControls';
 import { alignToFile, useTranslatedSubtitle } from '../hooks/useTranslatedSubtitle';
 import { partyLocalStatus, partyLocalSubtitle, partyTorrentSubtitles } from '../lib/party/partyLocal';
@@ -143,6 +144,7 @@ export default function NativeMpvPartyPlayer({
     if (!fallenRef.current) onControlProp(playing, position, playbackRate);
   };
   const [starting, setStarting] = useState(true);
+  const stableVolume = useStableVolume(Boolean(youtubeId) && !starting && !error);
   /** Download do libmpv na primeira vez (app portátil sem a DLL). */
   const [runtimeProgress, setRuntimeProgress] = useState<{ received: number; total: number | null } | null>(null);
   const [volume, setVolume] = useState(loadNativeVolume);
@@ -1226,7 +1228,7 @@ export default function NativeMpvPartyPlayer({
       )}
       {audioOpen && !error && revealed && (
         <PartyPlayerSheet kind="audio" onClose={() => setAudioOpen(false)}>
-            <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={(index) => chooseAudio(index)} onClose={() => setAudioOpen(false)} />
+            <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={(index) => chooseAudio(index)} onClose={() => setAudioOpen(false)} stableVolume={youtubeId ? { on: stableVolume.on, onToggle: stableVolume.toggle } : undefined} />
         </PartyPlayerSheet>
       )}
       {(heavyNotice || subtitleNotice) && !error && revealed && (
