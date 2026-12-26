@@ -1,6 +1,7 @@
 //! Encaixe do mpv com YouTube: resolve o vídeo com yt-dlp (process.rs),
 //! guarda o resultado por até 5 min e entrega ao player (native_mpv.rs).
 
+pub(crate) mod captions;
 pub(crate) mod link;
 mod process;
 
@@ -38,7 +39,7 @@ pub(super) fn tool_args(id: &str, max_height: u32) -> Vec<String> {
         "-f".to_string(),
         format,
         "--print".to_string(),
-        "%(.{is_live,live_status,duration,url,height,fps,vcodec,requested_formats})j".to_string(),
+        "%(.{is_live,live_status,duration,url,height,fps,vcodec,acodec,requested_formats,subtitles,automatic_captions})j".to_string(),
         "--".to_string(),
         format!("https://www.youtube.com/watch?v={id}"),
     ]
@@ -50,6 +51,9 @@ pub struct YoutubeResolved {
     pub height: Option<u32>,
     pub fps: Option<f64>,
     pub codec: String,
+    /// O vídeo tem som: sem faixa de áudio no mpv, algo falhou.
+    pub audio: bool,
+    pub captions: Vec<captions::Caption>,
 }
 
 struct Stored {
@@ -102,14 +106,18 @@ pub async fn youtube_mpv_resolve(
         if guard.as_ref().is_some_and(|s| s.id == video_id) {
             *guard = None;
         }
-        return Ok(YoutubeResolved { live: true, height: None, fps: None, codec: String::new() });
+        return Ok(YoutubeResolved { live: true, height: None, fps: None, codec: String::new(), audio: false, captions: Vec::new() });
     }
+    let found = captions::parse(out.stdout.trim());
+    captions::keep(&video_id, found.clone());
     store(Stored { id: video_id.clone(), resolved: resolved.clone(), at: Instant::now() });
     Ok(YoutubeResolved {
         live: false,
         height: resolved.height,
         fps: resolved.fps,
         codec: resolved.codec,
+        audio: resolved.has_audio,
+        captions: found,
     })
 }
 
@@ -139,6 +147,7 @@ mod tests {
             height: None,
             fps: None,
             codec: "vp9".to_string(),
+            has_audio: true,
         };
         // Retira uma vez só.
         store(Stored { id: "take1test01".to_string(), resolved: resolved.clone(), at: Instant::now() });
@@ -148,5 +157,25 @@ mod tests {
         store(Stored { id: "take2test01".to_string(), resolved, at: Instant::now() });
         assert!(take("outraCoisa1").is_none());
         assert!(take("take2test01").is_some());
+    }
+
+    /// Manual (usa a internet): `TELINHA_YTDLP=<yt-dlp.exe> cargo test --lib -- --ignored youtube_de_verdade`.
+    #[test]
+    #[ignore = "precisa do yt-dlp e da internet"]
+    fn youtube_de_verdade() {
+        let exe = PathBuf::from(std::env::var("TELINHA_YTDLP").expect("TELINHA_YTDLP"));
+        let id = "dQw4w9WgXcQ";
+        let out = process::run_tool(&exe, &tool_args(id, 1080), Duration::from_secs(20)).expect("yt-dlp");
+        assert!(out.ok, "{}", link::error_code(&out.stderr));
+        let resolved = link::parse_resolved(out.stdout.trim()).unwrap();
+        assert!(resolved.has_audio && resolved.audio.is_some());
+        let found = captions::parse(out.stdout.trim());
+        assert!(found.iter().any(|item| item.key == "pt-BR"));
+        captions::keep(id, found);
+        for key in ["en", "pt-BR"] {
+            let text = tauri::async_runtime::block_on(captions::youtube_mpv_caption(id.into(), key.into())).unwrap();
+            println!("{key}: {} bytes, json {}", text.len(), text.starts_with('{'));
+            assert!(text.len() > 500);
+        }
     }
 }

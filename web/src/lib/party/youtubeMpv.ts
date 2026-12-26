@@ -3,6 +3,8 @@
  * Quando não dá (live, bloqueio, demora), a sala troca para o player oficial sem tela de erro.
  */
 
+import type { YouTubeCaption } from './youtubeCaptions.ts';
+
 /** Chave do localStorage. Ligado por padrão; só o valor `off` desliga. */
 export const YOUTUBE_MPV_KEY = 'telinha-youtube-mpv';
 
@@ -21,6 +23,9 @@ export interface YouTubeMpvResolved {
   height: number | null;
   fps: number | null;
   codec: string;
+  /** O vídeo tem som. */
+  audio: boolean;
+  captions: YouTubeCaption[];
 }
 
 /** Só no Windows desktop, e só sem a chave em `off`. */

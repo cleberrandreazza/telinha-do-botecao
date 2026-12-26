@@ -444,23 +444,24 @@ pub async fn embedded_subtitles_read(source: String, track: u64, from: f64, to: 
     on_plain_thread(move || opened(&source)?.lock().map_err(|e| e.to_string())?.read(track, from, to, position)).await
 }
 
-/// Grava a legenda traduzida e devolve o caminho, para o mpv abrir como arquivo.
-pub fn write_generated(app: &tauri::AppHandle, text: &str) -> Result<PathBuf, String> {
+/// Grava a legenda e devolve o caminho, para o mpv abrir como arquivo. `from_site`: a do próprio
+/// YouTube, num arquivo só dela, para a tradução nunca gravar por cima.
+pub fn write_generated(app: &tauri::AppHandle, text: &str, from_site: bool) -> Result<PathBuf, String> {
     if text.len() > MAX_SRT {
         return Err("legenda grande demais".into());
     }
     let dir = data_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Um arquivo por processo: dois Telinhas abertos (perfil de QA) não se atropelam.
-    let path = generated_path(&dir);
+    let path = generated_path(&dir, from_site);
     let part = path.with_extension("srt.part");
     std::fs::write(&part, text).map_err(|e| e.to_string())?;
     std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
-fn generated_path(dir: &Path) -> PathBuf {
-    dir.join(format!("legenda-{}.srt", std::process::id()))
+fn generated_path(dir: &Path, from_site: bool) -> PathBuf {
+    dir.join(format!("legenda-{}{}.srt", std::process::id(), if from_site { ".site" } else { "" }))
 }
 
 /// Apaga a legenda traduzida deste app, que está fechando. Sair da sessão não apaga.
@@ -471,9 +472,10 @@ pub fn remove_generated(app: &tauri::AppHandle) {
 }
 
 fn remove_own(dir: &Path) {
-    let path = generated_path(dir);
-    let _ = std::fs::remove_file(path.with_extension("srt.part"));
-    let _ = std::fs::remove_file(path);
+    for path in [generated_path(dir, false), generated_path(dir, true)] {
+        let _ = std::fs::remove_file(path.with_extension("srt.part"));
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Apaga o que ficou de outras vezes: legendas de Telinhas já fechados e tradutores de outras versões.
@@ -539,9 +541,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let other = dir.join("legenda-1.srt");
         std::fs::write(&other, b"x").unwrap();
-        std::fs::write(generated_path(&dir), b"x").unwrap();
+        let own = [generated_path(&dir, false), generated_path(&dir, true)];
+        assert_ne!(own[0], own[1]);
+        own.iter().for_each(|path| std::fs::write(path, b"x").unwrap());
         remove_own(&dir);
-        assert!(!generated_path(&dir).exists());
+        assert!(own.iter().all(|path| !path.exists()));
         assert!(other.exists());
         // Nada para apagar: não falha.
         remove_own(&dir);
@@ -557,7 +561,7 @@ mod tests {
             names
         };
         std::fs::create_dir_all(dir.join("opus-mt-tc-big-en-pt")).unwrap();
-        for name in ["legenda-10.srt", "legenda-20.srt", "legenda-20.srt.part", "telinha-tradutor-aaa.exe", "telinha-tradutor-bbb.exe", "telinha-tradutor-aaa.gz.part"] {
+        for name in ["legenda-10.srt", "legenda-20.srt", "legenda-20.srt.part", "legenda-20.site.srt", "telinha-tradutor-aaa.exe", "telinha-tradutor-bbb.exe", "telinha-tradutor-aaa.gz.part"] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
         sweep_dir(&dir, None, |pid| pid == 10);

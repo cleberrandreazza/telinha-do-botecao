@@ -61,6 +61,7 @@ pub(crate) struct Resolved {
     pub height: Option<u32>,
     pub fps: Option<f64>,
     pub codec: String,
+    pub has_audio: bool,
 }
 
 // Debug sem os endereços: contêm o IP da pessoa.
@@ -108,6 +109,7 @@ pub(crate) fn parse_resolved(json: &str) -> Result<Resolved, &'static str> {
             height: None,
             fps: None,
             codec: String::new(),
+            has_audio: false,
         });
     }
 
@@ -118,7 +120,8 @@ pub(crate) fn parse_resolved(json: &str) -> Result<Resolved, &'static str> {
             let mut audio: Option<&serde_json::Value> = None;
             for item in items {
                 let vcodec = item.get("vcodec").and_then(|x| x.as_str()).unwrap_or("none");
-                let acodec = item.get("acodec").and_then(|x| x.as_str()).unwrap_or("none");
+                // Só `"none"` quer dizer sem som: nas faixas HLS o yt-dlp manda `null` (desconhecido).
+                let acodec = item.get("acodec").and_then(|x| x.as_str()).unwrap_or("?");
                 if vcodec != "none" && video.is_none() {
                     video = Some(item);
                 } else if vcodec == "none" && acodec != "none" && audio.is_none() {
@@ -126,6 +129,9 @@ pub(crate) fn parse_resolved(json: &str) -> Result<Resolved, &'static str> {
                 }
             }
             let video = video.ok_or("resposta")?;
+            if items.len() > 1 && audio.is_none() {
+                return Err("sem-som");
+            }
             let url = video.get("url").and_then(|x| x.as_str()).ok_or("resposta")?;
             (
                 url.to_string(),
@@ -163,8 +169,10 @@ pub(crate) fn parse_resolved(json: &str) -> Result<Resolved, &'static str> {
         }
     }
 
+    let muxed = formats.is_none() && obj.get("acodec").and_then(|x| x.as_str()) != Some("none");
     Ok(Resolved {
         live: false,
+        has_audio: audio_url.is_some() || muxed,
         video: video_url,
         audio: audio_url,
         duration,
@@ -240,6 +248,17 @@ mod tests {
         assert_eq!(r.fps, Some(30.0));
         assert_eq!(r.codec, "vp9");
         assert_eq!(r.duration, Some(180.0));
+    }
+
+    #[test]
+    fn som_hls_sem_nome_do_codec_nao_se_perde() {
+        let pair = |acodec: &str| format!(r#"{{"requested_formats":[
+            {{"url":"https://rr1.googlevideo.com/v","vcodec":"vp9","acodec":"none"}},
+            {{"url":"https://manifest.googlevideo.com/a","vcodec":"none","acodec":{acodec}}}]}}"#);
+        let r = parse_resolved(&pair("null")).unwrap();
+        assert_eq!(r.audio.as_deref(), Some("https://manifest.googlevideo.com/a"));
+        assert!(r.has_audio);
+        assert_eq!(parse_resolved(&pair("\"none\"")).unwrap_err(), "sem-som");
     }
 
     #[test]

@@ -38,9 +38,10 @@ import { partyLocalStatus, partyLocalSubtitle, partyTorrentSubtitles } from '../
 import { isTorrentSubtitle } from '../lib/party/torrentSubtitles';
 import { NativeFillMeter, nativeLeadSeconds } from '../lib/party/nativeLead';
 import { StarvationMeter, averageMbps, heavySourceNotice, mibpsToMbps } from '../lib/party/sourceStarvation';
-import { parseTimedText, type TimedText } from '../lib/party/subtitleTranslation';
+import { parseTimedText, toSrt, type TimedText } from '../lib/party/subtitleTranslation';
 import type { RoomTiming } from '../lib/party/subtitlePick';
 import { nextVideoFitIndex, videoFitAt } from '../lib/videoFit';
+import { CAPTION_LANG_KEY, captionPreference, parseCaption, wantedCaption, youtubeCaptionOf, youtubeSubtitles } from '../lib/party/youtubeCaptions';
 import { YOUTUBE_MPV_OPEN_LIMIT_MS, youtubeMpvFailureCode, youtubeMpvMaxHeight, youtubeMpvVideoId, type YouTubeMpvResolved } from '../lib/party/youtubeMpv';
 
 const VOLUME_KEY = 'botecao-party-volume';
@@ -128,6 +129,8 @@ export default function NativeMpvPartyPlayer({
   const [error, setError] = useState<string | null>(null);
   /** `youtube:<id>` toca no mpv. Qualquer falha dele vira troca para o player oficial. */
   const youtubeId = youtubeMpvVideoId(src);
+  /** O YouTube disse que este vídeo tem som. */
+  const youtubeAudioRef = useRef(false);
   /** Depois da troca, este componente não manda mais nada para a sala (nem o null da desmontagem). */
   const fallenRef = useRef(false);
   const fallBack = (reason: string) => {
@@ -297,6 +300,12 @@ export default function NativeMpvPartyPlayer({
           fallBack('live');
           return;
         }
+        youtubeAudioRef.current = resolved.audio;
+        const captions = youtubeSubtitles(youtubeId, resolved.captions);
+        setBundled({ src, items: captions });
+        const wanted = wantedCaption(localStorage.getItem(CAPTION_LANG_KEY) ?? '', captions);
+        if (reopenTurn === 0) setSubtitleChoice(wanted === 'auto' ? null : wanted);
+        partyLog('youtube: legendas do vídeo', { quantas: captions.length, som: resolved.audio });
         openTimer = window.setTimeout(() => {
           // Duração conhecida não basta: preso carregando também troca.
           if (!cancelled && (!readyReportedRef.current || statusRef.current?.buffering)) fallBack('demorou');
@@ -683,6 +692,18 @@ export default function NativeMpvPartyPlayer({
     if (fileOpen && !starting && !error) refreshTracks();
   }, [fileOpen, starting, error, src]);
 
+  // YouTube aberto sem a faixa de som: o player oficial assume, em vez de tocar mudo.
+  useEffect(() => {
+    if (!youtubeId || !fileOpen || starting || error) return;
+    const timer = window.setTimeout(() => {
+      if (!youtubeAudioRef.current) return;
+      void invoke<NativeMpvTrack[]>('native_mpv_tracks').then((found) => {
+        if (!found.some((track) => track.kind === 'audio')) fallBack('sem-som');
+      }).catch(() => undefined);
+    }, 4_000);
+    return () => window.clearTimeout(timer);
+  }, [youtubeId, fileOpen, starting, error, src]);
+
   useEffect(() => {
     if (!subtitleNotice) return;
     const timer = window.setTimeout(() => setSubtitleNotice(null), 5_000);
@@ -727,7 +748,7 @@ export default function NativeMpvPartyPlayer({
   const [bundled, setBundled] = useState<{ src: string; items: PartySubtitle[] } | null>(null);
   useEffect(() => {
     let stopped = false;
-    // Sem legendas do gateway no YouTube: sem lista, a tradução também fica parada.
+    // No YouTube a lista chega junto com o vídeo, na abertura.
     if (youtubeId) return;
     void partyTorrentSubtitles(src).then((items) => {
       if (!stopped) setBundled({ src, items });
@@ -784,7 +805,7 @@ export default function NativeMpvPartyPlayer({
   translatedPathRef.current = translation.path;
   const subtitleAliases = new Map([...downloadsRef.current].map(([url, local]) => [local.url, url] as const));
   if (translation.path) subtitleAliases.set(translation.path, TRANSLATED_SUBTITLE_URL);
-  const subtitleMenu = nativeSubtitleMenu(tracks, [...translated, ...listedSubtitles([...(bundledItems ?? []).filter((item) => item.lang !== 'other'), ...(media.subtitles ?? [])])], subtitleAliases);
+  const subtitleMenu = nativeSubtitleMenu(tracks, [...translated, ...(youtubeId ? bundledItems ?? [] : []), ...listedSubtitles([...(youtubeId ? [] : bundledItems ?? []).filter((item) => item.lang !== 'other'), ...(media.subtitles ?? [])])], subtitleAliases);
   // A tradução leva alguns segundos: já aparece marcada enquanto prepara.
   if (translated.length > 0 && translationWanted) subtitleMenu.selected = subtitleMenu.options.findIndex((option) => option.url === TRANSLATED_SUBTITLE_URL);
   const chosenDownload = subtitleChoice !== null && typeof subtitleChoice === 'object' ? subtitleChoice : null;
@@ -874,7 +895,8 @@ export default function NativeMpvPartyPlayer({
   }, [measured, party.partyId]);
 
   // O play espera a legenda certa, com limite. Com o vídeo já iniciado na sala, ninguém espera.
-  const subtitlePending = !party.playing && !party.started && !translation.settled
+  const nothingToWait = youtubeId !== null && !bundledItems?.some((item) => item.lang === 'pob' || item.lang === 'en');
+  const subtitlePending = !party.playing && !party.started && !translation.settled && !nothingToWait
     && !(tracksKnown && (ownBrazilian || subtitleChoice !== null || !translationWanted));
   useEffect(() => {
     if (!fileOpen || starting || error || subtitleReady) return;
@@ -938,6 +960,7 @@ export default function NativeMpvPartyPlayer({
       setTranslationLocked(null);
     }
     const option = index >= 0 ? subtitleMenu.options[index] : undefined;
+    if (youtubeId) localStorage.setItem(CAPTION_LANG_KEY, captionPreference(option?.url, option?.url === TRANSLATED_SUBTITLE_URL));
     if (!option) {
       setSubtitleChoice('off');
       void selectSubtitle(null).catch(() => undefined);
@@ -970,6 +993,20 @@ export default function NativeMpvPartyPlayer({
     setDownload(null);
     const load = async () => {
       if (stopped) return;
+      const caption = youtubeCaptionOf(chosen.url);
+      if (caption) {
+        const cues = parseCaption(await invoke<string>('youtube_mpv_caption', caption));
+        if (stopped) return;
+        if (cues.length === 0) throw new Error('legenda vazia');
+        // As do YouTube dividem um arquivo: grava sempre, para nunca mostrar a anterior.
+        const url = await invoke<string>('native_mpv_set_generated_subtitle', { text: toSrt(cues), title: chosen.label, lang: chosen.lang, fromSite: true });
+        downloadsRef.current.clear();
+        downloadsRef.current.set(chosen.url, { url, cues });
+        refreshTracks();
+        if (stopped) await restoreSubtitleChoice();
+        else setDownload({ url: chosen.url, cues, aligned: true });
+        return;
+      }
       let local = downloadsRef.current.get(chosen.url);
       // Segunda tentativa: o app recusa duas baixadas ao mesmo tempo (o tradutor também baixa).
       // A do torrent espera o pedaço chegar: repetir só prenderia a próxima escolha.

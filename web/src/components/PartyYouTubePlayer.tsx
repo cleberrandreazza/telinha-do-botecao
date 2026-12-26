@@ -42,6 +42,7 @@ import {
 } from '../lib/party/youtubeControls';
 import { useEmbedFit } from '../hooks/useEmbedFit';
 import PartyAudioMenu from './PartyAudioMenu';
+import { CAPTION_LANG_KEY } from '../lib/party/youtubeCaptions';
 import PartySubtitleMenu from './PartySubtitleMenu';
 import { PartyBarExtras, PartyEmbedCover, PartyPlayerSheet, PartyPlayerSpinner, PlayerChoices, usePartyPlayerKeys, type PartyMenu } from './PartyPlayerMenus';
 import { partyEventTitle } from '../lib/party/partyPoster';
@@ -135,7 +136,6 @@ let apiPromise: Promise<YouTubeNamespace> | null = null;
 
 const VOLUME_KEY = 'botecao-party-volume';
 const CAPTION_SIZE_KEY = 'botecao-party-caption-size';
-const CAPTION_LANG_KEY = 'botecao-party-caption-lang';
 const QUALITY_KEY = 'botecao-party-youtube-quality';
 /** Recarregar para trocar a qualidade demora mais que um salto: nada disso vira comando da sala. */
 const QUALITY_RELOAD_QUIET_MS = 6_000;

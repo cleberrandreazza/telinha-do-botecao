@@ -37,7 +37,8 @@ pub(super) struct ToolOutput {
     pub stderr: String,
 }
 
-const STDOUT_CAP: usize = 256 * 1024;
+/// A lista de legendas sozinha passa de 500 KB.
+const STDOUT_CAP: usize = 4 * 1024 * 1024;
 const STDERR_CAP: usize = 16 * 1024;
 
 /// Job Object: fecha o handle sempre (Drop), matando a árvore de processos.

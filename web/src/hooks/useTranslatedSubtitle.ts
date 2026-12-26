@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { partyLocalSubtitle } from '../lib/party/partyLocal';
 import { partyErrorText, partyLog } from '../lib/party/partyLog';
 import type { PartySubtitle } from '../lib/party/partyTypes';
+import { readSubtitle } from '../lib/party/readSubtitle';
 import { createSpeechTimeline, SPEECH_BIN_SECONDS } from '../lib/party/subtitleAutoSync';
 import { followsRoom, pickSubtitleByAudio, PROBE_EVERY_SECONDS, PROBE_FIRST_SECONDS, PROBE_WINDOW_SECONDS, probeWindows, retimeCues, type RoomTiming } from '../lib/party/subtitlePick';
 import { alignSubtitleCues } from '../lib/party/subtitleReference';
 import { subtitleLanguageKey } from '../lib/party/subtitleLabels';
 import {
-  addSpan, coveredUntil, cueVisible, firstHole, looksEnglish, nextChunk, parseTimedText, pickEnglishTrack, pickReferenceTrack,
+  addSpan, coveredUntil, cueVisible, firstHole, looksEnglish, nextChunk, pickEnglishTrack, pickReferenceTrack,
   placeUnit, planUnits, shouldPublish, toSrt, unlabelledTracks, type EmbeddedSubtitleTrack, type TimedText,
 } from '../lib/party/subtitleTranslation';
 import { createTranslationMemory, translationDone } from '../lib/party/translationMemory';
@@ -128,11 +128,6 @@ export async function alignToFile(src: string, cues: TimedText[]): Promise<{ off
 }
 
 interface Candidate { url: string; cues: TimedText[] }
-
-async function readSubtitle(item: PartySubtitle): Promise<TimedText[]> {
-  const response = await fetch((await partyLocalSubtitle(item)).url);
-  return response.ok ? parseTimedText(await response.text()) : [];
-}
 
 async function loadCandidate(item: PartySubtitle): Promise<Candidate | null> {
   try {

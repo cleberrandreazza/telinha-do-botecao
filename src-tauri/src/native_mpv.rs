@@ -565,18 +565,21 @@ pub async fn native_mpv_tracks(state: State<'_, NativeMpvState>) -> Result<Vec<N
             }
             let Some(id) = field("id")?.and_then(|v| v.parse::<i64>().ok()) else { continue };
             let text = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+            let external = field("external")?.as_deref() == Some("yes");
+            // Som separado do YouTube: o nome é o endereço, que tem o IP da pessoa.
+            let hidden = external && kind == "audio";
             tracks.push(NativeMpvTrack {
                 id,
                 kind,
                 lang: text(field("lang")?),
-                title: text(field("title")?),
+                title: if hidden { None } else { text(field("title")?) },
                 codec: text(field("codec")?),
                 channels: field("demux-channel-count")?.and_then(|v| v.parse().ok()),
                 selected: field("selected")?.as_deref() == Some("yes"),
                 original: field("original")?.as_deref() == Some("yes"),
                 forced: field("forced")?.as_deref() == Some("yes"),
-                external: field("external")?.as_deref() == Some("yes"),
-                external_filename: text(field("external-filename")?),
+                external,
+                external_filename: if hidden { None } else { text(field("external-filename")?) },
             });
         }
         Ok(tracks)
@@ -643,10 +646,10 @@ pub async fn native_mpv_add_subtitle(state: State<'_, NativeMpvState>, url: Stri
 /// Põe (ou atualiza) a legenda traduzida pelo app, em SRT, e a seleciona. Devolve o caminho
 /// do arquivo, que é como a faixa aparece na lista do mpv.
 #[tauri::command]
-pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: State<'_, NativeMpvState>, text: String, title: String, lang: String) -> Result<String, String> {
+pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: State<'_, NativeMpvState>, text: String, title: String, lang: String, from_site: Option<bool>) -> Result<String, String> {
     #[cfg(not(windows))]
     {
-        let _ = (app, state, text, title, lang);
+        let _ = (app, state, text, title, lang, from_site);
         return Err("O player libmpv está disponível somente no Windows".into());
     }
     #[cfg(windows)]
@@ -655,7 +658,7 @@ pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: Sta
             return Err("Legenda inválida".into());
         }
         with_instance(&state, move |instance| {
-            let path = crate::subtitle_translator::write_generated(&app, &text)?.to_string_lossy().into_owned();
+            let path = crate::subtitle_translator::write_generated(&app, &text, from_site == Some(true))?.to_string_lossy().into_owned();
             let count = read_property(instance, "track-list/count")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
             let mut loaded = None;
             for index in 0..count {
