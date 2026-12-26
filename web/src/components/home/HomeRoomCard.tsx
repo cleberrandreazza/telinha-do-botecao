@@ -2,8 +2,8 @@ import type { ClipboardEvent, FormEvent, KeyboardEvent, RefObject } from 'react'
 import type { DiscordProfile } from '../../lib/discordAccount';
 import { codeFromPastedText } from '../../lib/roomLink';
 import { formatCode } from '../../lib/utils';
-import AvatarFace from '../AvatarFace';
 import { FeedbackBanner } from '../ui/FeedbackBanner';
+import DiscordIdentity from './DiscordIdentity';
 import { DiscordIcon } from './BrandIcons';
 
 /** Erro de campo: aparece colado ao input que o causou. */
@@ -77,15 +77,7 @@ export default function HomeRoomCard(p: HomeRoomCardProps) {
       {/* Identidade: conta do Discord, campo de apelido ou apelido salvo */}
       <div className="mb-5 flex flex-col gap-3">
         {p.discordProfile ? (
-          <div className="flex items-center gap-3 text-subtle">
-            <AvatarFace nickname={p.discordProfile.username} avatarUrl={p.discordProfile.avatarUrl ?? undefined} className="h-9 w-9 shrink-0 rounded-full" />
-            <p className="min-w-0 flex-1 truncate">
-              Entrando como <b className="font-semibold text-on-surface">{p.discordProfile.username}</b>
-            </p>
-            <button type="button" onClick={p.onDiscordDisconnect} disabled={p.discordBusy} className={`${TEXT_BTN} shrink-0`}>
-              Desconectar
-            </button>
-          </div>
+          <DiscordIdentity profile={p.discordProfile} busy={p.discordBusy} onDisconnect={p.onDiscordDisconnect} />
         ) : p.editingNickname ? (
           <div>
             <label htmlFor="home-nickname" className="mb-2 block font-semibold text-on-surface">

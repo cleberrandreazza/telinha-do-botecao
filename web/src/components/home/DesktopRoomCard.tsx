@@ -1,9 +1,9 @@
 import { codeFromPastedText } from '../../lib/roomLink';
 import { formatCode } from '../../lib/utils';
 import type { DiscordSyncResult } from '../../lib/discordFollow';
-import AvatarFace from '../AvatarFace';
 import Button from '../ui/Button';
 import { FeedbackBanner } from '../ui/FeedbackBanner';
+import DiscordIdentity from './DiscordIdentity';
 import HomeDiscordSync from './HomeDiscordSync';
 import type { HomeRoomCardProps } from './HomeRoomCard';
 
@@ -27,16 +27,8 @@ export default function DesktopRoomCard(p: DesktopRoomCardProps) {
   return (
     <section className="w-full max-w-[560px] mx-auto bg-surface-card/90 backdrop-blur-md border border-surface-border rounded-2xl p-6 sm:p-7 shadow-card-glow flex flex-col gap-5">
       {/* Apelido: chip quando já está salvo, campo na primeira visita ou ao trocar */}
-      {discordProfile ? (
-        <div className="flex items-center gap-3 min-w-0">
-          <AvatarFace nickname={discordProfile.username} avatarUrl={discordProfile.avatarUrl ?? undefined} className="w-8 h-8 rounded-full shrink-0" />
-          <p className="text-body text-subtle truncate">
-            Entrando como <strong className="text-white font-semibold">{discordProfile.username}</strong> (Discord)
-          </p>
-          <Button variant="ghost" size="sm" className="ml-auto shrink-0" disabled={p.discordBusy} onClick={p.onDiscordDisconnect}>
-            Desconectar
-          </Button>
-        </div>
+      {p.discordProfile ? (
+        <DiscordIdentity profile={p.discordProfile} busy={p.discordBusy} onDisconnect={p.onDiscordDisconnect} />
       ) : editingNickname ? (
         <div className="space-y-2">
           <label htmlFor="home-nickname" className={LABEL}>

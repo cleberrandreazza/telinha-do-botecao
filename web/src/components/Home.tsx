@@ -288,7 +288,7 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
   // App desktop: layout próprio, uma coluna. Os controles da janela ficam no HoverTitlebar (App.tsx).
   if (desktopApp) {
     return (
-      <div className="relative min-h-screen flex flex-col justify-between px-4 pb-5 pt-9 antialiased selection:bg-primary-container/30 selection:text-primary">
+      <div className="relative min-h-screen flex flex-col justify-between px-4 pb-3 pt-9 antialiased selection:bg-primary-container/30 selection:text-primary">
         <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
           <div className="absolute -top-[15%] left-1/2 -translate-x-1/2 w-[700px] h-[350px] bg-primary-container/10 rounded-full blur-[110px]" />
         </div>
