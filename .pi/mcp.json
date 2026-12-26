@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "code-graph": {
-      "command": "code-graph",
-      "args": ["serve"],
-      "description": "AST-based code graph with semantic search, call graph traversal, and HTTP route tracing"
-    }
-  }
-}

@@ -15,6 +15,10 @@ src-tauri/gen
 
 # Artefatos das ferramentas do workspace (skills instaladas) — não são do projeto
 .agents/
+.codex/
+.cursor/
+.pi/
+.claude/
 skills-lock.json
 
 # Dumps locais de teste de encode/captura
@@ -32,3 +36,9 @@ saida.*
 
 # Testes locais de estresse e E2E (logs, exes, scripts soltos)
 /.stress/
+
+# Patches e dumps soltos de trabalho local
+/*.patch
+/*.diff
+/*.tmp.*
+*.har

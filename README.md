@@ -14,6 +14,8 @@
   <a href="https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha.do.Botecao.exe"><strong>Baixar para Windows</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/cleberrandreazza/telinha-do-botecao/releases">Novidades</a>
+  &nbsp;·&nbsp;
+  <a href="https://telinha-do-botecao.vercel.app/sobre/">Perguntas frequentes</a>
 </p>
 
 <p align="center">
@@ -126,6 +128,10 @@ Para compilar o app de Windows, siga [docs/desktop.md](docs/desktop.md). Para te
 ## Documentação
 
 [Missão do projeto](docs/missao.md) · [Salas](docs/rooms.md) · [Watch party](docs/media-engine.md) · [Legendas](docs/legendas.md) · [Áudio](docs/audio.md) · [Diagnóstico](docs/diagnostics.md) · [Desempenho](docs/roadmap-desempenho.md)
+
+## In English
+
+Telinha do Botecão is a free, open-source, no-signup **screen sharing** and **watch party** app. It runs in the browser and as a portable Windows app built with Tauri and Rust. Live video goes peer-to-peer over WebRTC, and desktop viewers can relay it to others. The interface is in Brazilian Portuguese.
 
 ## Licença
 
