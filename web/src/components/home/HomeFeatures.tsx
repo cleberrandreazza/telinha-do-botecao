@@ -4,9 +4,9 @@ import astroSprite from '../../assets/pet/slot3/idle.png';
 import henSprite from '../../assets/pet/slot4/idle.png';
 
 const LIVE = 'absolute left-3 top-3 rounded-[7px] bg-[#e11d48] px-2.5 py-1 text-[13px] font-bold leading-[18px] text-white max-[760px]:left-2 max-[760px]:top-2 max-[760px]:px-[7px] max-[760px]:py-0.5 max-[760px]:text-[11px]';
-const SCREEN = 'absolute overflow-hidden rounded-[14px] border-[3px] border-[#a8562f] bg-[#0c0e13]';
-const H2 = 'font-sans text-[36px] font-extrabold leading-[1.12] tracking-[-0.03em] text-balance text-white max-[760px]:text-[28px]';
-const DESC = 'mb-[22px] mt-3.5 max-w-[44ch] text-[17px] leading-[26px] text-[#a3b1c2] max-[760px]:text-base max-[760px]:leading-6';
+const SCREEN = 'absolute overflow-hidden rounded-[14px] border-[3px] border-[#a8562f] bg-background';
+const H2 = 'font-sans text-[36px] font-extrabold leading-[1.12] tracking-[-0.03em] text-balance text-on-surface max-[760px]:text-[28px]';
+const DESC = 'mb-[22px] mt-3.5 max-w-[44ch] text-[17px] leading-[26px] text-subtle max-[760px]:text-base max-[760px]:leading-6';
 
 const PLATFORMS: [string, string, string][] = [['18', '58', '32'], ['66', '42', '40'], ['120', '60', '28']];
 const COINS: [string, string][] = [['28', '46'], ['38', '46'], ['78', '30'], ['88', '30'], ['131', '48']];
@@ -62,7 +62,7 @@ function FeatureText({ title, desc, items }: { title: string; desc: string; item
       <p className={DESC}>{desc}</p>
       <ul className="grid gap-3">
         {items.map((item) => (
-          <li key={item} className="flex gap-3 text-[#e2e2e9]">
+          <li key={item} className="flex gap-3 text-on-surface">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#ffb95f" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="mt-0.5 flex-none">
               <path d="m5 12 5 5 9-10" />
             </svg>
@@ -87,7 +87,7 @@ function FeatureRow({ flip = false, picture, children }: { flip?: boolean; pictu
 /** Lives, watch party e o bloco com Voz, Chat e Pet. Só no site. */
 export default function HomeFeatures() {
   return (
-    <section className="border-b border-[#2a1a12] bg-[#12100f]">
+    <section className="border-b border-[#a8562f]/20 bg-[color-mix(in_srgb,rgb(var(--c-background))_94%,#a8562f)]">
       <div className="mx-auto grid max-w-[1240px] gap-24 px-8 pb-20 pt-[88px] max-[760px]:gap-14 max-[760px]:px-4 max-[760px]:py-12">
         <FeatureRow
           picture={
@@ -141,18 +141,18 @@ export default function HomeFeatures() {
           />
         </FeatureRow>
 
-        <div className="grid grid-cols-1 gap-12 border-t border-[#2a1a12] pt-12 min-[761px]:grid-cols-3 min-[761px]:gap-12 max-[760px]:gap-6 max-[760px]:pt-9">
+        <div className="grid grid-cols-1 gap-12 border-t border-[#a8562f]/20 pt-12 min-[761px]:grid-cols-3 min-[761px]:gap-12 max-[760px]:gap-6 max-[760px]:pt-9">
           <div>
-            <b className="mb-1 block text-lg text-white">Voz e câmera</b>
-            <p className="max-w-[36ch] text-[#a3b1c2]">Converse na própria sala e ajuste o volume da voz e da live.</p>
+            <b className="mb-1 block text-lg text-on-surface">Voz e câmera</b>
+            <p className="max-w-[36ch] text-subtle">Converse na própria sala e ajuste o volume da voz e da live.</p>
           </div>
           <div>
-            <b className="mb-1 block text-lg text-white">Chat</b>
-            <p className="max-w-[36ch] text-[#a3b1c2]">Mensagens, imagens, GIFs e arquivos de até 50 MB.</p>
+            <b className="mb-1 block text-lg text-on-surface">Chat</b>
+            <p className="max-w-[36ch] text-subtle">Mensagens, imagens, GIFs e arquivos de até 50 MB.</p>
           </div>
           <div>
-            <b className="mb-1 block text-lg text-white">Pet</b>
-            <p className="max-w-[36ch] text-[#a3b1c2]">Um mascote na área de trabalho, com atalhos para a sala. Só no app.</p>
+            <b className="mb-1 block text-lg text-on-surface">Pet</b>
+            <p className="max-w-[36ch] text-subtle">Um mascote na área de trabalho, com atalhos para a sala. Só no app.</p>
           </div>
         </div>
       </div>

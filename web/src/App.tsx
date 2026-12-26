@@ -5066,8 +5066,8 @@ export default function App() {
         />
       )}
 
-      {/* Faixa de janela: some no topo. A sala e a reconexão não têm barra própria. */}
-      {isTauriDesktop() && (screen === 'room' || reconnectState !== 'idle') && <HoverTitlebar />}
+      {/* Faixa de janela: some no topo. A Home, a sala e a reconexão não têm barra própria. */}
+      {isTauriDesktop() && (screen === 'room' || reconnectState !== 'idle' || (screen === 'home' && !petLockedAction && !petWindowClosing)) && <HoverTitlebar />}
 
       {showDesktopPrompt && (
         <DesktopSharePrompt onContinue={handleContinueInBrowser} />

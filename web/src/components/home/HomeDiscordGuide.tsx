@@ -30,10 +30,10 @@ export default function HomeDiscordGuide() {
   return (
     <section id="discord" className="mx-auto grid w-full max-w-[1240px] scroll-mt-0 items-center gap-10 px-4 pb-14 pt-12 min-[761px]:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] min-[761px]:gap-[88px] min-[761px]:px-8 min-[761px]:pb-24 min-[761px]:pt-[88px]">
       <div>
-        <h2 className="font-sans text-[36px] font-extrabold leading-[1.12] tracking-[-0.03em] text-balance text-white max-[760px]:text-[28px]">
+        <h2 className="font-sans text-[36px] font-extrabold leading-[1.12] tracking-[-0.03em] text-balance text-on-surface max-[760px]:text-[28px]">
           Entre na call e a sala abre sozinha
         </h2>
-        <p className="mb-7 mt-4 max-w-[46ch] text-[17px] leading-[26px] text-[#a3b1c2] max-[760px]:text-base max-[760px]:leading-6">
+        <p className="mb-7 mt-4 max-w-[46ch] text-[17px] leading-[26px] text-subtle max-[760px]:text-base max-[760px]:leading-6">
           Com o bot no servidor, o app acompanha seu canal de voz no Discord. Quem está na mesma call cai na mesma sala, sem código.
         </p>
         <a
@@ -45,7 +45,7 @@ export default function HomeDiscordGuide() {
           <DiscordIcon className="h-[22px] w-[22px]" />
           Adicionar o bot ao servidor
         </a>
-        <p className="mt-4 max-w-[50ch] text-sm leading-[21px] text-[#a3b1c2]">
+        <p className="mt-4 max-w-[50ch] text-sm leading-[21px] text-subtle">
           O bot só vê em que canal de voz cada um está. Ele não entra na call nem ouve a conversa. Para usar salas por código, ele não é necessário.
         </p>
       </div>
@@ -59,8 +59,8 @@ export default function HomeDiscordGuide() {
             {index < STEPS.length - 1 && (
               <span aria-hidden="true" className="absolute bottom-2 left-[19px] top-12 w-0.5 bg-[#3c1e12]" />
             )}
-            <b className="block text-lg leading-[26px] text-white">{step.title}</b>
-            <p className="mt-1 max-w-[50ch] text-[#a3b1c2]">{step.body}</p>
+            <b className="block text-lg leading-[26px] text-on-surface">{step.title}</b>
+            <p className="mt-1 max-w-[50ch] text-subtle">{step.body}</p>
           </li>
         ))}
       </ol>

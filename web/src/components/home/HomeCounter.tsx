@@ -10,7 +10,7 @@ export default function HomeCounter({ onlineNow }: HomeCounterProps) {
       <div className="mx-auto flex max-w-[1240px] items-center justify-between px-8 py-4 max-[760px]:px-4 max-[760px]:py-3">
         {onlineNow ? (
           <p className="flex items-center gap-[9px] text-[15px] font-medium">
-            <span aria-hidden="true" className="h-[9px] w-[9px] rounded-full bg-[#4edea3]" />
+            <span aria-hidden="true" className="h-[9px] w-[9px] rounded-full bg-primary" />
             {onlineNow.total} online agora
           </p>
         ) : (

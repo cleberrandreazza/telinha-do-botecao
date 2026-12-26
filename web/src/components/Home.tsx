@@ -16,10 +16,11 @@ import {
   type HomeEntry,
 } from '../lib/homeEntry';
 import type { DiscordSyncResult } from '../lib/discordFollow';
-import { AppTitlebar } from './ui/AppWindowControls';
-import HomeRoomCard, { type FieldError } from './home/HomeRoomCard';
+import DesktopRoomCard from './home/DesktopRoomCard';
+import HomeRoomCard, { type FieldError, type HomeRoomCardProps } from './home/HomeRoomCard';
 import HomeScene from './home/HomeScene';
-import HomeTopLinks from './home/HomeTopLinks';
+import DesktopHomeHeader from './home/DesktopHomeHeader';
+import HomeTopLinks, { BrandLinks } from './home/HomeTopLinks';
 import HomeCounter from './home/HomeCounter';
 import HomeFeatures from './home/HomeFeatures';
 import HomeDiscordGuide from './home/HomeDiscordGuide';
@@ -50,21 +51,11 @@ function codeFromTyping(raw: string): string {
   return cleanCode(raw.replace(/[^A-Za-z0-9-\s]/g, ''));
 }
 
-function Title({ centered }: { centered: boolean }) {
+function Title() {
   return (
-    <h1
-      className={`font-sans font-extrabold tracking-[-0.035em] text-white ${
-        centered
-          ? 'text-center text-[40px] leading-[1.08]'
-          : 'text-[56px] leading-[1.04] min-[761px]:max-[1080px]:text-[46px] max-[760px]:text-center max-[760px]:text-[38px]'
-      }`}
-    >
+    <h1 className="font-sans font-extrabold tracking-[-0.035em] text-on-surface text-[56px] leading-[1.04] min-[761px]:max-[1080px]:text-[46px] max-[760px]:text-center max-[760px]:text-[38px]">
       Telinha{' '}
-      <span
-        className={`block w-max bg-[linear-gradient(90deg,#4edea3,#4fdbc8,#ffb95f)] bg-clip-text pb-[0.12em] text-transparent ${
-          centered ? 'mx-auto' : 'max-[760px]:mx-auto'
-        }`}
-      >
+      <span className="block w-max bg-gradient-to-r from-primary via-secondary to-tertiary bg-clip-text pb-[0.12em] text-transparent max-[760px]:mx-auto">
         do Botecão
       </span>
     </h1>
@@ -103,6 +94,8 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
   const [pendingAction, setPendingAction] = useState<'create' | 'join' | null>(null);
   const [discordBusy, setDiscordBusy] = useState(false);
   const [discordError, setDiscordError] = useState<string | null>(null);
+  /** App: o navegador abriu para autorizar e a conta ainda não chegou. */
+  const [discordWaiting, setDiscordWaiting] = useState(false);
   const codeInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
@@ -151,12 +144,17 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
     setMode('app');
   };
 
-  // ── Discord no cartão do site (no app o bloco completo cuida disso) ──
+  // ── Discord no cartão ──
+  useEffect(() => {
+    if (discordProfile) setDiscordWaiting(false);
+  }, [discordProfile]);
+
   const connectDiscord = async () => {
     setDiscordBusy(true);
     setDiscordError(null);
     try {
       await startDiscordLogin();
+      if (desktopApp) setDiscordWaiting(true);
     } catch {
       setDiscordError('Não consegui abrir o navegador para entrar no Discord.');
     } finally {
@@ -244,78 +242,75 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
     if (fieldError?.field === 'code') setFieldError(null);
   };
 
-  const card = (
-    <HomeRoomCard
-      desktopApp={desktopApp}
-      discordProfile={discordProfile}
-      discordBusy={discordBusy}
-      discordError={discordError}
-      onDiscordConnect={() => void connectDiscord()}
-      onDiscordDisconnect={() => void disconnect()}
-      onSyncDiscord={onSyncDiscord}
-      nickname={nickname}
-      savedNickname={savedNickname}
-      editingNickname={editingNickname}
-      avatarUrl={avatarUrl}
-      fieldError={fieldError}
-      onNicknameChange={(value) => {
-        setNickname(value);
-        if (fieldError?.field === 'nickname') setFieldError(null);
-      }}
-      onNicknameConfirm={confirmNickname}
-      onEditNickname={() => setEditingNickname(true)}
-      createWithPassword={createWithPassword}
-      createPassword={createPassword}
-      onToggleCreatePassword={() => {
-        setCreateWithPassword((v) => !v);
-        setCreatePassword('');
-        setErrorHidden(true);
-      }}
-      onCreatePasswordChange={setCreatePassword}
-      onCreate={handleCreate}
-      onJoin={handleJoin}
-      connecting={connecting}
-      pendingAction={pendingAction}
-      code={code}
-      onCodeChange={changeCode}
-      onCodePaste={pasteCode}
-      codeInputRef={codeInputRef}
-      joinPassword={joinPassword}
-      onJoinPasswordChange={setJoinPassword}
-      joinPasswordTried={joinPasswordTried}
-      needsPassword={needsPassword}
-      passwordInputRef={passwordInputRef}
-      bannerError={error && !needsPassword && !errorHidden ? error : null}
-    />
-  );
+  const cardProps: HomeRoomCardProps = {
+    discordProfile,
+    discordBusy,
+    discordError,
+    onDiscordConnect: () => void connectDiscord(),
+    onDiscordDisconnect: () => void disconnect(),
+    nickname,
+    savedNickname,
+    editingNickname,
+    avatarUrl,
+    fieldError,
+    onNicknameChange: (value) => {
+      setNickname(value);
+      if (fieldError?.field === 'nickname') setFieldError(null);
+    },
+    onNicknameConfirm: confirmNickname,
+    onEditNickname: () => setEditingNickname(true),
+    createWithPassword,
+    createPassword,
+    onToggleCreatePassword: () => {
+      setCreateWithPassword((v) => !v);
+      setCreatePassword('');
+      setErrorHidden(true);
+    },
+    onCreatePasswordChange: setCreatePassword,
+    onCreate: handleCreate,
+    onJoin: handleJoin,
+    connecting,
+    pendingAction,
+    code,
+    onCodeChange: changeCode,
+    onCodePaste: pasteCode,
+    codeInputRef,
+    joinPassword,
+    onJoinPasswordChange: setJoinPassword,
+    joinPasswordTried,
+    needsPassword,
+    passwordInputRef,
+    bannerError: error && !needsPassword && !errorHidden ? error : null,
+  };
 
   const downloadModal = downloadModalOpen ? <DesktopDownloadModal onClose={() => setDownloadModalOpen(false)} /> : null;
 
+  // App desktop: layout próprio, uma coluna. Os controles da janela ficam no HoverTitlebar (App.tsx).
   if (desktopApp) {
     return (
-      <>
-        <div className="flex min-h-screen flex-col bg-[#0c0e13] font-body text-[#e2e2e9] antialiased">
-          <AppTitlebar className="relative z-20 h-9 shrink-0 px-3" />
-          <HomeTopLinks showDiscordJump={false} />
-          <main className="mx-auto flex w-full max-w-[560px] flex-1 flex-col justify-center gap-6 px-4 pb-8">
-            <Title centered />
-            {card}
-          </main>
-          <HomeCounter onlineNow={onlineNow} />
+      <div className="relative min-h-screen flex flex-col justify-between px-4 pb-5 pt-9 antialiased selection:bg-primary-container/30 selection:text-primary">
+        <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+          <div className="absolute -top-[15%] left-1/2 -translate-x-1/2 w-[700px] h-[350px] bg-primary-container/10 rounded-full blur-[110px]" />
         </div>
-        {downloadModal}
-      </>
+        <main className="relative z-10 w-full mx-auto my-auto grid gap-6 items-center max-w-[560px] justify-items-center">
+          <DesktopHomeHeader onlineNow={onlineNow} />
+          <DesktopRoomCard {...cardProps} discordWaiting={discordWaiting} onSyncDiscord={onSyncDiscord} />
+        </main>
+        <footer className="relative z-10 pt-1 text-subtle">
+          <BrandLinks className="justify-center" />
+        </footer>
+      </div>
     );
   }
 
   return (
     <>
-      <div className="flex min-h-screen flex-col overflow-x-clip bg-[#0c0e13] bg-[radial-gradient(820px_460px_at_50%_-60px,#10b98130,transparent_72%)] bg-no-repeat font-body text-[#e2e2e9] antialiased">
-        <HomeTopLinks showDiscordJump onDiscordJump={jumpToDiscord} />
+      <div className="flex min-h-screen flex-col overflow-x-clip bg-background bg-[radial-gradient(820px_460px_at_50%_-60px,rgb(var(--c-primary-container)/0.19),transparent_72%)] bg-no-repeat font-body text-on-surface antialiased">
+        <HomeTopLinks onDiscordJump={jumpToDiscord} />
         <main className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col px-4 pb-8 pt-2 min-[761px]:grid min-[761px]:grid-cols-[500px_minmax(0,1fr)] min-[761px]:items-center min-[761px]:gap-10 min-[761px]:px-8 min-[761px]:pb-0 min-[761px]:pt-0 min-[761px]:max-[1080px]:grid-cols-[420px_minmax(0,1fr)] min-[761px]:max-[1080px]:gap-5">
           <div className="flex flex-col justify-center max-[760px]:contents min-[761px]:min-h-[500px] min-[761px]:self-center min-[761px]:pb-6">
-            <Title centered={false} />
-            <p className={`${mode === 'web' ? 'min-[761px]:hidden' : ''} mb-[30px] mt-3 max-w-[40ch] text-lg leading-[27px] text-[#a3b1c2] text-balance max-[760px]:order-1 max-[760px]:mx-auto max-[760px]:mb-0 max-[760px]:mt-2 max-[760px]:text-center max-[760px]:text-base max-[760px]:leading-[23px]`}>
+            <Title />
+            <p className={`${mode === 'web' ? 'min-[761px]:hidden' : ''} mb-[30px] mt-3 max-w-[40ch] text-lg leading-[27px] text-subtle text-balance max-[760px]:order-1 max-[760px]:mx-auto max-[760px]:mb-0 max-[760px]:mt-2 max-[760px]:text-center max-[760px]:text-base max-[760px]:leading-[23px]`}>
               Faça lives, assista a filmes e converse com os amigos na mesma sala.
             </p>
 
@@ -324,18 +319,18 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
                 <button
                   type="button"
                   onClick={() => setDownloadModalOpen(true)}
-                  className="flex h-[72px] w-full max-w-[400px] items-center justify-center gap-2.5 rounded-[18px] bg-[#10b981] px-8 text-[21px] font-bold text-[#00281a] shadow-[0_5px_0_#07724f] hover:bg-[#34d399] active:translate-y-1 active:shadow-[0_1px_0_#07724f]"
+                  className="flex h-[72px] w-full max-w-[400px] items-center justify-center gap-2.5 rounded-[18px] bg-primary-container px-8 text-[21px] font-bold text-on-primary shadow-[0_5px_0_#07724f] hover:bg-primary-container-hover active:translate-y-1 active:shadow-[0_1px_0_#07724f]"
                 >
                   <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M12 3v12m-5-5 5 5 5-5M4 20h16" />
                   </svg>
                   Baixar para Windows
                 </button>
-                <p className="mt-4 text-sm text-[#a3b1c2]">Grátis, sem cadastro e sem instalador.</p>
+                <p className="mt-4 text-sm text-subtle">Grátis, sem cadastro e sem instalador.</p>
                 <button
                   type="button"
                   onClick={chooseWeb}
-                  className="-ml-2.5 mt-[22px] min-h-11 p-2.5 font-medium text-[#e2e2e9] underline decoration-[#5a6175] underline-offset-[5px] hover:decoration-[#4edea3]"
+                  className="-ml-2.5 mt-[22px] min-h-11 p-2.5 font-medium text-on-surface underline decoration-line-strong underline-offset-[5px] hover:decoration-primary"
                 >
                   Agora não, usar no navegador
                 </button>
@@ -343,14 +338,14 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
             ) : (
               <div className="flex w-full flex-col items-start max-[760px]:order-[3]">
                 {canRunApp && (
-                  <button type="button" onClick={chooseApp} className="-ml-0.5 flex min-h-11 items-center gap-2 pr-2 text-sm text-[#a3b1c2] hover:text-white">
+                  <button type="button" onClick={chooseApp} className="-ml-0.5 flex min-h-11 items-center gap-2 pr-2 text-sm text-subtle hover:text-on-surface">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="m14 6-6 6 6 6" />
                     </svg>
                     Voltar para o app
                   </button>
                 )}
-                {card}
+                <HomeRoomCard {...cardProps} />
               </div>
             )}
           </div>
