@@ -209,7 +209,7 @@ fn configure_and_load(
         ("background-color", "#000000"),
         ("scale", "spline36"),
         ("cscale", "spline36"),
-        ("dscale", "mitchell"),
+        ("dscale", "spline36"),
         ("correct-downscaling", "yes"),
         ("deband", "no"),
     ];
