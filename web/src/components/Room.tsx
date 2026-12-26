@@ -54,7 +54,6 @@ import Icon from './ui/Icon';
 import Select from './ui/Select';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
-import { AppTitlebar } from './ui/AppWindowControls';
 import InviteNotice from './InviteNotice';
 import { PartyThumb, sessionArt } from './PartySessions';
 import PartyHeader from './PartyHeader';
@@ -221,15 +220,11 @@ function StageLivesDialog({
 interface RoomProps {
   /** Room escondida pela transição do PET: sem foco e sem ações de teclado próprias. */
   hidden?: boolean;
-  /**
-   * A moldura nativa está confirmada na janela. Com ela, a barra própria some
-   * para não duplicar controles; sem confirmação (ou sem moldura), ela fica como
-   * reserva para nunca deixar a pessoa sem controles de janela.
-   */
-  nativeTitlebar?: boolean;
   code: string;
   hideRoomCode?: boolean;
   discordMode?: boolean;
+  /** Canal do Discord disponível numa sala temporária: o topo mostra o botão de sincronizar. */
+  discordOffer?: boolean;
   /** Pede ao servidor o canal de voz atual do Discord e entra na sala dele. */
   onSyncDiscord?: () => Promise<DiscordSyncResult>;
   myPeerId: string;
@@ -329,10 +324,10 @@ interface RoomProps {
 
 export default function Room({
   hidden = false,
-  nativeTitlebar = false,
   code,
   hideRoomCode = false,
   discordMode = false,
+  discordOffer = false,
   onSyncDiscord,
   myPeerId,
   nickname,
@@ -1513,13 +1508,6 @@ export default function Room({
 
   return (
     <div ref={stageRef} className="w-full h-screen overflow-hidden relative flex flex-col bg-background">
-      {/* Sem moldura do Windows, a própria sala precisa da faixa de arrasto e dos controles.
-          Com a moldura nativa confirmada os controles já existem nela: a barra some
-          para não duplicar, e volta sozinha se a moldura não se confirmar.
-          Em tela cheia a barra some; z-20 fica acima do conteúdo (z-10) e abaixo dos modais (z-50). */}
-      {isTauriDesktop() && !isRoomFullscreen && !nativeTitlebar && (
-        <AppTitlebar className="relative z-20 h-9 shrink-0 border-b border-line-soft bg-background px-2" />
-      )}
       {roomComms && (
         <WebcamStrip
           myPeerId={myPeerId}
@@ -1559,6 +1547,7 @@ export default function Room({
             onStopSharing={onStopSharing}
             roomCode={code}
             discordMode={discordMode}
+            discordOffer={discordOffer}
             onSyncDiscord={onSyncDiscord}
             peerVoiceVolumes={roomComms?.peerVoiceVolumes}
             onPeerVoiceVolumeChange={onPeerVoiceVolumeChange}
@@ -1672,12 +1661,15 @@ export default function Room({
             </ScreenTransition>
 
             {showLiveHeader && (
-              <div className="relative z-30 shrink-0 px-6 md:px-10">
+              <div className="relative z-30 shrink-0 bg-background px-6 md:px-10">
                 <PartyHeader embeddedInRoom backTo="Lives" onBack={backToLives} trail={liveStageTrail} title={liveStageTitle}>
                   <Button variant="primary" icon="grid_view" onClick={() => setAddLiveOpen(true)}>Organizar palco</Button>
                 </PartyHeader>
               </div>
             )}
+
+            {/* Com a live no mpv a página fica transparente: o cabeçalho e a faixa do dock precisam de fundo próprio. */}
+            {liveShown && !liveMini && <div aria-hidden className="absolute inset-x-0 bottom-0 h-20 bg-background" />}
 
             {/* Fora da troca de telas: o mesmo nó de vídeo vai para o palco ou para a janela PiP. */}
             {liveShown && (
@@ -1754,6 +1746,7 @@ export default function Room({
                         }
                         compact={liveMini}
                         showNickname={stageSlotCount > 1}
+                        liveSlots={stageSlotCount}
                         onPip={minimizeLives}
                       />
                     </div>

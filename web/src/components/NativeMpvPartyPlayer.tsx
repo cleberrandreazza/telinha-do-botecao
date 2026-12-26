@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { followElementRect } from '../lib/followRect';
 import { expectedPosition } from '../lib/party/partyClock';
 import { NATIVE_CUT_MAX_RETRIES, NATIVE_CUT_RETRY_MS, nativeEndOf, nativeStartPosition, noteNativeSeekLanded, planNativeMpvSync } from '../lib/party/nativeMpvSync';
 import { partyErrorText, partyLog } from '../lib/party/partyLog';
@@ -31,14 +32,20 @@ import { SUBTITLE_OFFSET_FINE, nextSubtitleOffset } from '../lib/party/subtitleO
 import { loadSubtitleAutoSyncPref, saveSubtitleAutoSyncPref } from '../lib/party/subtitleAutoSync';
 import { openTimeline } from '../lib/party/openTimeline';
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
+import { useStableVolume } from '../hooks/useStableVolume';
+import { useSubtitleAboveControls } from '../hooks/useSubtitleAboveControls';
 import { alignToFile, useTranslatedSubtitle } from '../hooks/useTranslatedSubtitle';
 import { partyLocalStatus, partyLocalSubtitle, partyTorrentSubtitles } from '../lib/party/partyLocal';
 import { isTorrentSubtitle } from '../lib/party/torrentSubtitles';
 import { NativeFillMeter, nativeLeadSeconds } from '../lib/party/nativeLead';
 import { StarvationMeter, averageMbps, heavySourceNotice, mibpsToMbps } from '../lib/party/sourceStarvation';
-import { parseTimedText, type TimedText } from '../lib/party/subtitleTranslation';
+import { parseTimedText, toSrt, type TimedText } from '../lib/party/subtitleTranslation';
 import type { RoomTiming } from '../lib/party/subtitlePick';
 import { nextVideoFitIndex, videoFitAt } from '../lib/videoFit';
+import { CAPTION_LANG_KEY, captionPreference, parseCaption, wantedCaption, youtubeCaptionOf, youtubeSubtitles } from '../lib/party/youtubeCaptions';
+import { YOUTUBE_MPV_OPEN_LIMIT_MS, youtubeMpvFailureCode, youtubeMpvVideoId, type YouTubeMpvResolved } from '../lib/party/youtubeMpv';
+import { readYouTubeMpvQuality, writeYouTubeMpvQuality, youtubeMpvQualityChange, youtubeMpvQualityMenu, youtubeMpvRequestHeight } from '../lib/party/youtubeMpvQuality';
+import { useYouTubeSeekPreview } from '../hooks/useYouTubeSeekPreview';
 
 const VOLUME_KEY = 'botecao-party-volume';
 
@@ -110,19 +117,36 @@ interface NativeMpvPartyPlayerProps {
   topActions?: ReactNode;
   cinema?: { background?: string; logo?: string; description?: string };
   hidden?: boolean;
-  onFallback: () => void;
+  /** Só o YouTube no mpv chama com motivo: a sala troca para o player oficial. */
+  onFallback: (reason?: string) => void;
 }
 
 type SubtitleChoice = 'translated' | 'off' | number | PartySubtitle | null;
 
 export default function NativeMpvPartyPlayer({
-  party, src, media, myPeerId, serverNow, onControl, onReadyChange, onSubtitleTiming, onQueueEnded,
+  party, src, media, myPeerId, serverNow, onControl: onControlProp, onReadyChange, onSubtitleTiming, onQueueEnded,
   onLeave, onNext, onOpenEpisodes, onOpenSources, canEnd = false, canSteer = true, canStart = true,
   forceMuted = false, topActions, cinema, hidden = false, onFallback,
 }: NativeMpvPartyPlayerProps) {
   const [status, setStatus] = useState<NativeMpvStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** `youtube:<id>` toca no mpv. Qualquer falha dele vira troca para o player oficial. */
+  const youtubeId = youtubeMpvVideoId(src);
+  /** O YouTube disse que este vídeo tem som. */
+  const youtubeAudioRef = useRef(false);
+  /** Depois da troca, este componente não manda mais nada para a sala (nem o null da desmontagem). */
+  const fallenRef = useRef(false);
+  const fallBack = (reason: string) => {
+    if (fallenRef.current) return;
+    fallenRef.current = true;
+    partyLog('mpv: YouTube trocado pelo player oficial', { reason }, 'warn');
+    onFallback(reason);
+  };
+  const onControl: NativeMpvPartyPlayerProps['onControl'] = (playing, position, playbackRate) => {
+    if (!fallenRef.current) onControlProp(playing, position, playbackRate);
+  };
   const [starting, setStarting] = useState(true);
+  const stableVolume = useStableVolume(Boolean(youtubeId) && !starting && !error);
   /** Download do libmpv na primeira vez (app portátil sem a DLL). */
   const [runtimeProgress, setRuntimeProgress] = useState<{ received: number; total: number | null } | null>(null);
   const [volume, setVolume] = useState(loadNativeVolume);
@@ -133,6 +157,14 @@ export default function NativeMpvPartyPlayer({
   const [tracks, setTracks] = useState<NativeMpvTrack[]>([]);
   const [audioOpen, setAudioOpen] = useState(false);
   const [subtitlesOpen, setSubtitlesOpen] = useState(false);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  /** Alturas do YouTube deste vídeo (resposta do resolve). `src` evita sobra de outro vídeo. */
+  const [youtubeQuality, setYoutubeQuality] = useState<{ src: string; heights: number[]; height: number | null } | null>(null);
+  /** Preferência de qualidade: a ref vale na hora (cliques seguidos), o estado só redesenha o menu. */
+  const qualityChoiceRef = useRef(readYouTubeMpvQuality());
+  const [qualityChoice, setQualityChoice] = useState(qualityChoiceRef.current);
+  /** Altura pedida ao yt-dlp na abertura atual: se a escolha muda, reabre. */
+  const youtubeOpenedHeightRef = useRef(0);
   /** Sincronia local da legenda (s), vira o `sub-delay` do mpv. Positivo = aparece depois. */
   const [subtitleOffset, setSubtitleOffset] = useState(0);
   /** Escala de framerate (1 = normal), vira o `sub-speed` do mpv. Só a sincronia automática muda. */
@@ -180,24 +212,44 @@ export default function NativeMpvPartyPlayer({
   /** Última posição em que o vídeo tocou de verdade (o mpv pula para o fim quando a fonte falha). */
   const lastPlayedRef = useRef<number | null>(null);
   // Controles somem com o mouse parado, como nos outros players e nas lives (usePlayerChrome).
-  const menu: PartyMenu | null = speedOpen ? 'speed' : audioOpen ? 'audio' : subtitlesOpen ? 'subtitles' : null;
+  const menu: PartyMenu | null = speedOpen ? 'speed' : audioOpen ? 'audio' : subtitlesOpen ? 'subtitles' : qualityOpen ? 'quality' : null;
   const setMenu = (next: PartyMenu | null) => {
     setSpeedOpen(next === 'speed');
     setAudioOpen(next === 'audio');
     setSubtitlesOpen(next === 'subtitles');
+    setQualityOpen(next === 'quality');
   };
   const togglePlayRef = useRef<() => void>(() => undefined);
   usePartyPlayerKeys({ hidden, onToggle: () => togglePlayRef.current(), menu, setMenu });
   const ui = usePartySessionUi();
-  const chrome = usePlayerChrome(speedOpen || audioOpen || subtitlesOpen || seeking !== null || Boolean(ui?.pinned));
+  const chrome = usePlayerChrome(speedOpen || audioOpen || subtitlesOpen || qualityOpen || seeking !== null || Boolean(ui?.pinned));
+  // Qualidade (só YouTube com alturas): o menu sai do resolve; escolher reabre só se a altura pedida muda.
+  const qualityMenu = youtubeId && youtubeQuality?.src === src && youtubeQuality.heights.length > 0
+    ? youtubeMpvQualityMenu(youtubeQuality.heights, qualityChoice, youtubeQuality.height)
+    : null;
+  const pickQuality = (next: string) => {
+    if (!youtubeQuality) return;
+    // Lê a ref (não o menu renderizado): com cliques seguidos, vale o último.
+    const current = youtubeMpvQualityMenu(youtubeQuality.heights, qualityChoiceRef.current, youtubeQuality.height).current;
+    const change = youtubeMpvQualityChange(current, next, youtubeOpenedHeightRef.current, window.screen.height * window.devicePixelRatio);
+    if (!change) return;
+    qualityChoiceRef.current = change.choice;
+    setQualityChoice(change.choice);
+    writeYouTubeMpvQuality(change.choice);
+    if (change.reopen) {
+      // Mesmo caminho da reabertura automática: recomeça no ponto da sala, sem contar como falha.
+      setRevealedSrc(null);
+      reopenPlayer(0);
+    }
+  };
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
   const endedRef = useRef(false);
   const readyReportedRef = useRef(false);
   const onReadyRef = useRef(onReadyChange);
   const onQueueEndedRef = useRef(onQueueEnded);
-  onReadyRef.current = onReadyChange;
-  onQueueEndedRef.current = onQueueEnded;
+  onReadyRef.current = onReadyChange && ((partyId, ready) => { if (!fallenRef.current) onReadyChange(partyId, ready); });
+  onQueueEndedRef.current = (expectedSeq, position) => { if (!fallenRef.current) onQueueEnded(expectedSeq, position); };
   useEffect(() => { endedRef.current = false; }, [party.seq]);
   /** Último seek pedido ao mpv (pela sincronia ou pelo usuário) e quanto os seeks levam. */
   const lastSeekRef = useRef<{ at: number; target: number; lead: number | null } | null>(null);
@@ -233,6 +285,8 @@ export default function NativeMpvPartyPlayer({
     let cancelled = false;
     let started = false;
     let retryTimer = 0;
+    let openTimer = 0;
+    fallenRef.current = false;
     setStarting(true);
     setError(null);
     setStatus(null);
@@ -261,6 +315,34 @@ export default function NativeMpvPartyPlayer({
         stopProgress();
         setRuntimeProgress(null);
       }
+      // YouTube: endereços novos a cada abertura. A posição da sala sai só depois da resposta.
+      if (youtubeId) {
+        let resolved: YouTubeMpvResolved;
+        try {
+          const maxHeight = youtubeMpvRequestHeight(qualityChoiceRef.current, window.screen.height * window.devicePixelRatio);
+          youtubeOpenedHeightRef.current = maxHeight;
+          resolved = await invoke<YouTubeMpvResolved>('youtube_mpv_resolve', { videoId: youtubeId, maxHeight });
+        } catch (reason) {
+          if (!cancelled) fallBack(youtubeMpvFailureCode(reason));
+          return;
+        }
+        if (cancelled) return;
+        if (resolved.live) {
+          fallBack('live');
+          return;
+        }
+        youtubeAudioRef.current = resolved.audio;
+        setYoutubeQuality({ src, heights: resolved.heights, height: resolved.height });
+        const captions = youtubeSubtitles(youtubeId, resolved.captions);
+        setBundled({ src, items: captions });
+        const wanted = wantedCaption(localStorage.getItem(CAPTION_LANG_KEY) ?? '', captions);
+        if (reopenTurn === 0) setSubtitleChoice(wanted === 'auto' ? null : wanted);
+        partyLog('youtube: legendas do vídeo', { quantas: captions.length, som: resolved.audio });
+        openTimer = window.setTimeout(() => {
+          // Duração conhecida não basta: preso carregando também troca.
+          if (!cancelled && (!readyReportedRef.current || statusRef.current?.buffering)) fallBack('demorou');
+        }, YOUTUBE_MPV_OPEN_LIMIT_MS);
+      }
       if (cancelled) return;
       // Abre já no ponto da sala: do começo, o seek só saía depois de baixar um trecho que ninguém vai ver.
       const room = partyRef.current;
@@ -288,6 +370,10 @@ export default function NativeMpvPartyPlayer({
         retryTimer = window.setTimeout(() => reopenPlayer(reopenCount + 1), 1_500);
         return;
       }
+      if (youtubeId) {
+        fallBack(youtubeMpvFailureCode(reason));
+        return;
+      }
       setStarting(false);
       setError(partyErrorText(reason));
       onReadyRef.current?.(party.partyId, null);
@@ -295,6 +381,7 @@ export default function NativeMpvPartyPlayer({
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer);
+      window.clearTimeout(openTimer);
       onReadyRef.current?.(party.partyId, null);
       if (started) {
         void serializeMpvLifecycle(() => invoke('native_mpv_stop').then(() => undefined));
@@ -332,31 +419,15 @@ export default function NativeMpvPartyPlayer({
     if (starting || error) return;
     const element = wrapperRef.current;
     if (!element) return;
-    let frame = 0;
-    const resize = () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        const rect = element.getBoundingClientRect();
-        const scale = window.devicePixelRatio || 1;
-        void invoke('native_mpv_resize', {
-          x: rect.left * scale,
-          y: rect.top * scale,
-          width: rect.width * scale,
-          height: rect.height * scale,
-        }).catch((reason) => logMpvFailure('posicionar a tela', reason));
-      });
-    };
-    resize();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
-    observer?.observe(element);
-    window.addEventListener('resize', resize);
-    window.addEventListener('scroll', resize, true);
-    return () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      observer?.disconnect();
-      window.removeEventListener('resize', resize);
-      window.removeEventListener('scroll', resize, true);
-    };
+    return followElementRect(element, (rect) => {
+      const scale = window.devicePixelRatio || 1;
+      void invoke('native_mpv_resize', {
+        x: rect.left * scale,
+        y: rect.top * scale,
+        width: rect.width * scale,
+        height: rect.height * scale,
+      }).catch((reason) => logMpvFailure('posicionar a tela', reason));
+    });
   }, [starting, error]);
 
   useEffect(() => {
@@ -374,6 +445,8 @@ export default function NativeMpvPartyPlayer({
       if (again) {
         setRevealedSrc(null);
         reopenPlayer(used + 1);
+      } else if (youtubeId) {
+        fallBack(reason);
       } else {
         setError(reason);
       }
@@ -472,7 +545,8 @@ export default function NativeMpvPartyPlayer({
   // Arquivo pesado demais para esta internet: avisa e registra os números.
   useEffect(() => {
     setHeavyNotice(null);
-    if (starting || error) return;
+    // Arquivo de torrent/gateway só: o YouTube não tem download local para medir.
+    if (starting || error || youtubeId) return;
     const meter = new StarvationMeter();
     let cancelled = false;
     let loggedAt = 0;
@@ -650,6 +724,18 @@ export default function NativeMpvPartyPlayer({
     if (fileOpen && !starting && !error) refreshTracks();
   }, [fileOpen, starting, error, src]);
 
+  // YouTube aberto sem a faixa de som: o player oficial assume, em vez de tocar mudo.
+  useEffect(() => {
+    if (!youtubeId || !fileOpen || starting || error) return;
+    const timer = window.setTimeout(() => {
+      if (!youtubeAudioRef.current) return;
+      void invoke<NativeMpvTrack[]>('native_mpv_tracks').then((found) => {
+        if (!found.some((track) => track.kind === 'audio')) fallBack('sem-som');
+      }).catch(() => undefined);
+    }, 4_000);
+    return () => window.clearTimeout(timer);
+  }, [youtubeId, fileOpen, starting, error, src]);
+
   useEffect(() => {
     if (!subtitleNotice) return;
     const timer = window.setTimeout(() => setSubtitleNotice(null), 5_000);
@@ -694,6 +780,8 @@ export default function NativeMpvPartyPlayer({
   const [bundled, setBundled] = useState<{ src: string; items: PartySubtitle[] } | null>(null);
   useEffect(() => {
     let stopped = false;
+    // No YouTube a lista chega junto com o vídeo, na abertura.
+    if (youtubeId) return;
     void partyTorrentSubtitles(src).then((items) => {
       if (!stopped) setBundled({ src, items });
     });
@@ -749,7 +837,7 @@ export default function NativeMpvPartyPlayer({
   translatedPathRef.current = translation.path;
   const subtitleAliases = new Map([...downloadsRef.current].map(([url, local]) => [local.url, url] as const));
   if (translation.path) subtitleAliases.set(translation.path, TRANSLATED_SUBTITLE_URL);
-  const subtitleMenu = nativeSubtitleMenu(tracks, [...translated, ...listedSubtitles([...(bundledItems ?? []).filter((item) => item.lang !== 'other'), ...(media.subtitles ?? [])])], subtitleAliases);
+  const subtitleMenu = nativeSubtitleMenu(tracks, [...translated, ...(youtubeId ? bundledItems ?? [] : []), ...listedSubtitles([...(youtubeId ? [] : bundledItems ?? []).filter((item) => item.lang !== 'other'), ...(media.subtitles ?? [])])], subtitleAliases);
   // A tradução leva alguns segundos: já aparece marcada enquanto prepara.
   if (translated.length > 0 && translationWanted) subtitleMenu.selected = subtitleMenu.options.findIndex((option) => option.url === TRANSLATED_SUBTITLE_URL);
   const chosenDownload = subtitleChoice !== null && typeof subtitleChoice === 'object' ? subtitleChoice : null;
@@ -839,7 +927,8 @@ export default function NativeMpvPartyPlayer({
   }, [measured, party.partyId]);
 
   // O play espera a legenda certa, com limite. Com o vídeo já iniciado na sala, ninguém espera.
-  const subtitlePending = !party.playing && !party.started && !translation.settled
+  const nothingToWait = youtubeId !== null && !bundledItems?.some((item) => item.lang === 'pob' || item.lang === 'en');
+  const subtitlePending = !party.playing && !party.started && !translation.settled && !nothingToWait
     && !(tracksKnown && (ownBrazilian || subtitleChoice !== null || !translationWanted));
   useEffect(() => {
     if (!fileOpen || starting || error || subtitleReady) return;
@@ -903,6 +992,7 @@ export default function NativeMpvPartyPlayer({
       setTranslationLocked(null);
     }
     const option = index >= 0 ? subtitleMenu.options[index] : undefined;
+    if (youtubeId) localStorage.setItem(CAPTION_LANG_KEY, captionPreference(option?.url, option?.url === TRANSLATED_SUBTITLE_URL));
     if (!option) {
       setSubtitleChoice('off');
       void selectSubtitle(null).catch(() => undefined);
@@ -935,6 +1025,20 @@ export default function NativeMpvPartyPlayer({
     setDownload(null);
     const load = async () => {
       if (stopped) return;
+      const caption = youtubeCaptionOf(chosen.url);
+      if (caption) {
+        const cues = parseCaption(await invoke<string>('youtube_mpv_caption', caption));
+        if (stopped) return;
+        if (cues.length === 0) throw new Error('legenda vazia');
+        // As do YouTube dividem um arquivo: grava sempre, para nunca mostrar a anterior.
+        const url = await invoke<string>('native_mpv_set_generated_subtitle', { text: toSrt(cues), title: chosen.label, lang: chosen.lang, fromSite: true });
+        downloadsRef.current.clear();
+        downloadsRef.current.set(chosen.url, { url, cues });
+        refreshTracks();
+        if (stopped) await restoreSubtitleChoice();
+        else setDownload({ url: chosen.url, cues, aligned: true });
+        return;
+      }
       let local = downloadsRef.current.get(chosen.url);
       // Segunda tentativa: o app recusa duas baixadas ao mesmo tempo (o tradutor também baixa).
       // A do torrent espera o pedaço chegar: repetir só prenderia a próxima escolha.
@@ -1045,6 +1149,8 @@ export default function NativeMpvPartyPlayer({
 
   const current = status?.time_pos ?? 0;
   const duration = status?.duration ?? 0;
+  // Miniatura só no YouTube; o tempo ao passar o mouse vale para qualquer vídeo, mas filme não recebe o hover.
+  const seekPreview = useYouTubeSeekPreview({ videoId: youtubeId, enabled: true, duration });
   const waitingForPeers = !partyEveryoneReady(party);
   const waitingLabel = partyReadyWaitLabel(party);
   const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
@@ -1097,6 +1203,8 @@ export default function NativeMpvPartyPlayer({
     window.addEventListener('resize', apply);
     return () => window.removeEventListener('resize', apply);
   }, [panelOpen, starting, error, src]);
+  const barRef = useRef<HTMLDivElement>(null);
+  useSubtitleAboveControls(barRef, wrapperRef, !error && revealed && chrome.visible, `${src}|${reopenTurn}|${starting}`);
   const loadingPart = status?.buffering === true && !party.ended;
   const loadingDetail = runtimeProgress
     ? `Baixando o player de vídeo (só na primeira vez)…${runtimeProgress.total ? ` ${Math.min(100, Math.round((runtimeProgress.received / runtimeProgress.total) * 100))}%` : ''}`
@@ -1152,7 +1260,7 @@ export default function NativeMpvPartyPlayer({
       )}
       {audioOpen && !error && revealed && (
         <PartyPlayerSheet kind="audio" onClose={() => setAudioOpen(false)}>
-            <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={(index) => chooseAudio(index)} onClose={() => setAudioOpen(false)} />
+            <PartyAudioMenu tracks={audioMenu.tracks} selectedIndex={audioMenu.selected} onSelect={(index) => chooseAudio(index)} onClose={() => setAudioOpen(false)} stableVolume={youtubeId ? { on: stableVolume.on, onToggle: stableVolume.toggle } : undefined} />
         </PartyPlayerSheet>
       )}
       {(heavyNotice || subtitleNotice) && !error && revealed && (
@@ -1166,7 +1274,7 @@ export default function NativeMpvPartyPlayer({
         </PartyPlayerSheet>
       )}
       {!error && revealed && (
-        <div {...chrome.bar} className={`party-ctl player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${chrome.visible ? 'is-open opacity-100' : 'pointer-events-none opacity-0'}`}>
+        <div ref={barRef} {...chrome.bar} className={`party-ctl player-chrome player-scrim absolute inset-x-0 bottom-0 z-30 transition-opacity duration-medium ${chrome.visible ? 'is-open opacity-100' : 'pointer-events-none opacity-0'}`}>
           <PlayerControlsBar
             playing={party.playing}
             onTogglePlay={togglePlay}
@@ -1183,6 +1291,7 @@ export default function NativeMpvPartyPlayer({
               label: 'Posição do vídeo',
               onPreview: setSeeking,
               onCommit: commitSeek,
+              ...(youtubeId ? { onHover: seekPreview.onHover, onHoverEnd: seekPreview.onHoverEnd, hover: seekPreview.hover } : {}),
             }}
             volume={{
               muted: muted || forceMuted,
@@ -1209,6 +1318,7 @@ export default function NativeMpvPartyPlayer({
                 subtitles={{ on: subtitleMenu.selected >= 0, available: subtitleMenu.options.length > 0 }}
                 onOpenEpisodes={onOpenEpisodes}
                 onOpenSources={onOpenSources}
+                quality={qualityMenu ? { options: qualityMenu.options, current: qualityMenu.current, hd: qualityMenu.hd, onPick: pickQuality } : undefined}
                 fit={{ mode: fitMode, onCycle: () => setFitIndex((index) => nextVideoFitIndex(index)) }}
               />
             )}

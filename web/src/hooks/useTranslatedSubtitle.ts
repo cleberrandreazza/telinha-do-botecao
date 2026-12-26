@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { partyLocalSubtitle } from '../lib/party/partyLocal';
 import { partyErrorText, partyLog } from '../lib/party/partyLog';
 import type { PartySubtitle } from '../lib/party/partyTypes';
+import { readSubtitle } from '../lib/party/readSubtitle';
 import { createSpeechTimeline, SPEECH_BIN_SECONDS } from '../lib/party/subtitleAutoSync';
 import { followsRoom, pickSubtitleByAudio, PROBE_EVERY_SECONDS, PROBE_FIRST_SECONDS, PROBE_WINDOW_SECONDS, probeWindows, retimeCues, type RoomTiming } from '../lib/party/subtitlePick';
 import { alignSubtitleCues } from '../lib/party/subtitleReference';
 import { subtitleLanguageKey } from '../lib/party/subtitleLabels';
 import {
-  addSpan, coveredUntil, cueVisible, firstHole, looksEnglish, nextChunk, parseTimedText, pickEnglishTrack, pickReferenceTrack,
+  addSpan, coveredUntil, cueVisible, firstHole, looksEnglish, nextChunk, pickEnglishTrack, pickReferenceTrack,
   placeUnit, planUnits, shouldPublish, toSrt, unlabelledTracks, type EmbeddedSubtitleTrack, type TimedText,
 } from '../lib/party/subtitleTranslation';
+import { createTranslationMemory, translationDone } from '../lib/party/translationMemory';
 import { timelineFor } from './useSubtitleAutoSync';
 
 /** De onde vem o inglês. */
@@ -62,12 +63,12 @@ interface Job {
   source: TranslationSource | null;
   spans: Array<[number, number]>;
   cues: TimedText[];
-  memory: Map<string, string>;
 }
 
+const memory = createTranslationMemory();
 let currentJob: Job | null = null;
 function jobFor(src: string): Job {
-  if (currentJob?.src !== src) currentJob = { src, tracks: null, source: null, spans: [], cues: [], memory: new Map() };
+  if (currentJob?.src !== src) currentJob = { src, tracks: null, source: null, spans: [], cues: [] };
   return currentJob;
 }
 
@@ -127,11 +128,6 @@ export async function alignToFile(src: string, cues: TimedText[]): Promise<{ off
 }
 
 interface Candidate { url: string; cues: TimedText[] }
-
-async function readSubtitle(item: PartySubtitle): Promise<TimedText[]> {
-  const response = await fetch((await partyLocalSubtitle(item)).url);
-  return response.ok ? parseTimedText(await response.text()) : [];
-}
 
 async function loadCandidate(item: PartySubtitle): Promise<Candidate | null> {
   try {
@@ -298,14 +294,14 @@ async function readBundledEnglish(bundled: PartySubtitle[], cancelled: () => boo
   return null;
 }
 
-async function translateSentences(job: Job, sentences: string[]): Promise<void> {
+async function translateSentences(sentences: string[]): Promise<void> {
   // Frase absurda fica no original: recusada, ela travaria a tradução do filme inteiro.
-  for (const sentence of sentences) if (sentence.length > MAX_SENTENCE_CHARS) job.memory.set(sentence, '');
-  const missing = [...new Set(sentences)].filter((sentence) => !job.memory.has(sentence));
+  for (const sentence of sentences) if (sentence.length > MAX_SENTENCE_CHARS) memory.set(sentence, '');
+  const missing = [...new Set(sentences)].filter((sentence) => !memory.has(sentence));
   for (let at = 0; at < missing.length; at += TRANSLATE_BATCH) {
     const lines = missing.slice(at, at + TRANSLATE_BATCH);
     const translated = await invoke<string[]>('subtitle_translate', { lines });
-    lines.forEach((line, index) => job.memory.set(line, translated[index] ?? ''));
+    lines.forEach((line, index) => memory.set(line, translated[index] ?? ''));
   }
 }
 
@@ -446,6 +442,7 @@ export function useTranslatedSubtitle(options: Options) {
     let announced = false;
     /** Logo antes de onde a pessoa pulou: não foi baixado, e só faz falta se ela voltar. */
     let skipped: [number, number] | null = null;
+    let released = false;
 
     const install = async () => {
       setState('installing');
@@ -470,7 +467,14 @@ export function useTranslatedSubtitle(options: Options) {
       const done = skipped ? addSpan(job.spans, skipped[0], skipped[1]) : job.spans;
       const chunk = nextChunk(done, now.position, ready, now.duration)
         ?? (source.kind === 'download' ? firstHole(job.spans, now.duration) : null);
+      // Terminou: fecha só o tradutor e devolve a memória. Se faltar algo depois, ele abre de novo.
+      if (translationDone(chunk, ready, now.duration) && !released) {
+        released = true;
+        void invoke('subtitle_translator_stop', { source: '' }).catch(() => undefined);
+        partyLog('legenda: tradução completa');
+      }
       if (chunk) {
+        released = false;
         const found = source.kind === 'embedded'
           ? await readEmbedded(job, source.track, chunk[0], chunk[1], now.position)
           : { from: chunk[0], to: chunk[1], lines: source.cues.filter((cue) => cue.start >= chunk[0] && cue.start < chunk[1]) };
@@ -487,8 +491,8 @@ export function useTranslatedSubtitle(options: Options) {
           plan.units.pop();
           to = last.cues[0]!.start;
         }
-        await translateSentences(job, plan.units.flatMap((unit) => unit.sentences));
-        const placed = plan.units.flatMap((unit) => placeUnit(unit, unit.sentences.map((sentence) => job.memory.get(sentence) ?? '')));
+        await translateSentences(plan.units.flatMap((unit) => unit.sentences));
+        const placed = plan.units.flatMap((unit) => placeUnit(unit, unit.sentences.map((sentence) => memory.get(sentence))));
         job.cues = [...job.cues.filter((cue) => cue.start < from || cue.start >= to), ...placed].sort((a, b) => a.start - b.start);
         job.spans = addSpan(job.spans, from, to);
       }

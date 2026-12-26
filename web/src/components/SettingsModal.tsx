@@ -9,6 +9,7 @@ import { useDiscordProfile } from '../hooks/useDiscordProfile';
 import AvatarFace from './AvatarFace';
 import DiscordAccountSection from './DiscordAccountSection';
 import PartyPluginsSection from './PartyPluginsSection';
+import VideoMpvSettings from './VideoMpvSettings';
 import { SECTIONS, SETTING_ITEMS, forPlatform, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
 import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
@@ -717,6 +718,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
 
                 {section === 'voice' && <VoiceSettingsTab part="voice" settings={voiceSettings} onChange={setVoiceSettings} />}
                 {section === 'video' && <VoiceSettingsTab part="video" settings={voiceSettings} onChange={setVoiceSettings} />}
+                {section === 'video' && desktop && <VideoMpvSettings />}
 
                 {section === 'sounds' && (
                   <>

@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, type FormEvent } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo, type FormEvent } from 'react';
 import { SignalingClient } from './lib/signaling';
 import { viewerCanWatchStream } from './lib/streamAudience';
 import { ensureIceServers } from './lib/icePolicy';
@@ -48,7 +48,7 @@ import { loadPetSettings } from './lib/petSettings';
 import { readStoredTheme } from './lib/theme';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, DISCORD_PROFILE_EVENT, fetchDiscordProfile, peekDiscordProfile, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
-import { discordFollowMessage, discordSyncBlocker, shouldFollowJoin, type DiscordSyncResult } from './lib/discordFollow';
+import { discordFollowMessage, discordOffer, discordSyncBlocker, shouldFollowJoin, type DiscordSyncResult } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setDiscordFollowPreference, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
 import PetWindowTransition from './components/ui/PetWindowTransition';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
@@ -66,6 +66,8 @@ import DesktopUpdateNotice from './components/DesktopUpdateNotice';
 import Icon from './components/ui/Icon';
 import { useVersionCheck } from './hooks/useVersionCheck';
 import { useDesktopUpdate } from './hooks/useDesktopUpdate';
+import { useWindowBorderTheme } from './hooks/useWindowBorderTheme';
+import { HoverTitlebar } from './components/ui/HoverTitlebar';
 import Room from './components/Room';
 import Reconnecting from './components/Reconnecting';
 import StreamSettings from './components/StreamSettings';
@@ -98,11 +100,10 @@ import type { StreamConfig } from './lib/webrtc';
 import { resolveIdentity } from './lib/discordProfile';
 import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } from './lib/profile';
 import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
-import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
+import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl, shareEndsOnRoomChange } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
 import { petExitIsCurrent, startsPetExit } from './lib/petWatchLifecycle';
 import { petClosingOverlayCount, petContentState } from './lib/petWindowTransition';
-import { createMainWindowChrome, type MainWindowChromeController } from './lib/mainWindowChrome';
 import { initialPetRoomActivation, petRoomActivationCommand, reducePetRoomActivation, type PetRoomActivation, type PetRoomActivationEvent } from './lib/petRoomActivation';
 import { capturePetRoomGeneration, petSadPayload, type PetRoomGenerationSource, type PetRoomGenerationTicket } from './lib/petRoomGeneration';
 import { DesktopSharePrompt } from './components/DesktopAppPrompt';
@@ -649,6 +650,7 @@ export default function App() {
   /** Dono da sala: expulsa (com ou sem prazo). */
   const [roomOwner, setRoomOwner] = useState(false);
   const roomKickedRef = useRef<(message: string) => void>(() => {});
+  const endShareOnRoomChangeRef = useRef<(nextCode: string) => void>(() => {});
   const [linkedCode, setLinkedCode] = useState<string | null>(null);
   /** Sala que pediu senha numa entrada por link: o Home mostra o campo de senha. */
   const [passwordCode, setPasswordCode] = useState<string | null>(null);
@@ -1175,6 +1177,8 @@ export default function App() {
   const followSuppressedRef = useRef<string | null>(null);
   /** Última sala que o "Seguir o Discord" indicou (a do canal de voz atual). */
   const followTargetRef = useRef<string | null>(null);
+  /** Mesmo valor de followTargetRef, na tela (oferta do botão do Discord). */
+  const [followTarget, setFollowTarget] = useState<string | null>(null);
   /** "Sincronizar com o Discord" esperando a resposta do servidor. */
   const discordSyncRef = useRef<((result: DiscordSyncResult) => void) | null>(null);
   const roomCodeRef = useRef('');
@@ -1378,6 +1382,8 @@ export default function App() {
   // `roomGeneration` pertence à conexão que entregou a mensagem: uma conexão
   // antiga mantém a geração antiga mesmo se outra sala já foi confirmada.
   const handleSignalMessage = useCallback((msg: ServerMessage, roomGeneration: PetRoomGenerationSource = petRoomGenerationRef) => {
+    // Antes do repasse abaixo: o codificador da sala antiga não pode oferecer a tela a quem está na nova.
+    if (msg.type === 'room-created' || msg.type === 'room-joined') endShareOnRoomChangeRef.current(msg.code);
     // Host nativo: repassa offer/answer/ICE, peers e pedidos de stream ao Rust (app_bridge).
     if (nativeActiveRef.current && isNativeHostSignal(msg)) {
       void invoke('push_native_signal', { message: JSON.stringify(msg) });
@@ -1886,13 +1892,28 @@ export default function App() {
           manualDisconnectedRef.current = false;
         }
         if (followSuppressedRef.current && followSuppressedRef.current !== msg.code) followSuppressedRef.current = null;
+        // "Sincronizar" pendente: a resposta é um pedido explícito da pessoa (zera o ref ao responder).
+        const requested = discordSyncRef.current !== null;
+        const previousTarget = followTargetRef.current;
         followTargetRef.current = msg.code ?? null;
+        setFollowTarget(followTargetRef.current);
         discordSyncRef.current?.(msg.code ? 'ok' : 'no-call');
         void emitTo('pet', 'telinha-discord-call-state', { active: Boolean(msg.code) }).catch(() => {});
+        // Em sala temporária a oferta é um botão; o som toca só na primeira vez que esse canal aparece.
+        const offer = discordOffer({
+          enabled: discordFollowRef.current,
+          code: msg.code ?? null,
+          inRoom: screenRef.current === 'room',
+          temporaryRoom: !discordEntryRef.current,
+          currentCode: roomCodeRef.current,
+        });
+        if (offer && !requested && offer !== previousTarget && offer !== followSuppressedRef.current) playSound('discord-offer');
         if (shouldFollowJoin({
           enabled: discordFollowRef.current,
           code: msg.code,
           inRoom: screenRef.current === 'room',
+          temporaryRoom: !discordEntryRef.current,
+          requested,
           currentCode: roomCodeRef.current,
           suppressedCode: followSuppressedRef.current,
         }) && msg.code) {
@@ -2461,6 +2482,26 @@ export default function App() {
     if (roomCode) {
       saveRoomSession({ code: roomCode, nickname, wasSharing: false, savedAt: Date.now() });
     }
+  };
+
+  // Entrou em outra sala sem passar pela saída (Discord, convite, link): sem isto a captura
+  // seguia ligada na sala antiga e o app mostrava "ao vivo" na nova.
+  endShareOnRoomChangeRef.current = (nextCode: string) => {
+    if (!shareEndsOnRoomChange(isSharingRef.current, roomCodeRef.current, nextCode)) return;
+    if (nativeActiveRef.current) {
+      void trackDiagnosticArchiveTask(archiveNativeDiagnostics('troca-de-sala'));
+      nativeActiveRef.current = false;
+      rtcRef.current?.setNativeHost(false);
+      void invoke('stop_native_transmission').catch(() => {});
+    }
+    setShareNotice(null);
+    setShareReason(null);
+    rtcRef.current?.stopScreenShare();
+    setLocalStream(null);
+    setIsSharing(false);
+    isSharingRef.current = false;
+    setAudioNotice(null);
+    setRestoredNotice('Você mudou de sala e a transmissão foi encerrada.');
   };
 
   const handleLeaveRoom = async () => {
@@ -4765,31 +4806,8 @@ export default function App() {
     isTauriDesktop() && Boolean(petLockedAction),
     !petLockedAction || petTransitionReady,
   );
-  // ── Moldura da janela principal ──
-  // A janela nasce sem moldura; o controlador liga a barra nativa e tenta de novo se falhar.
-  const mainWindowChromeRef = useRef<MainWindowChromeController | null>(null);
-  if (!mainWindowChromeRef.current) {
-    mainWindowChromeRef.current = createMainWindowChrome({
-      apply: (decorated) => invoke('set_main_window_decorations', { decorated }),
-    });
-  }
-  /** Moldura nativa confirmada; null enquanto o pedido está pendente ou falhou. */
-  const [mainWindowDecorated, setMainWindowDecorated] = useState<boolean | null>(null);
-  // Assina antes do primeiro pedido e ressincroniza o estado confirmado: numa
-  // remontagem (StrictMode) o controlador pode já ter aplicado a moldura.
-  useLayoutEffect(() => {
-    const chrome = mainWindowChromeRef.current;
-    if (!chrome) return;
-    const unsubscribe = chrome.subscribe(setMainWindowDecorated);
-    setMainWindowDecorated(chrome.applied());
-    return unsubscribe;
-  }, []);
-  // A barra nativa fica sempre ligada. Tirar e devolver a moldura a cada tela sobreposta
-  // mudava a altura do conteúdo e fazia o app inteiro pular ao abrir e ao fechar.
-  useLayoutEffect(() => {
-    if (!isTauriDesktop()) return;
-    mainWindowChromeRef.current?.request(true);
-  }, []);
+  // Contorno da janela do Windows na cor do tema (só no desktop).
+  useWindowBorderTheme();
 
   return (
     <>
@@ -4903,7 +4921,6 @@ export default function App() {
           initialCode={linkedCode ?? undefined}
           passwordCode={passwordCode ?? undefined}
           onlineNow={onlineNow}
-          nativeTitlebar={mainWindowDecorated === true}
         />
       )}
 
@@ -4920,10 +4937,10 @@ export default function App() {
       {screen === 'room' && (
         <Room
           hidden={petRoomContent.hidden}
-          nativeTitlebar={mainWindowDecorated === true}
           code={roomCode}
           hideRoomCode={discordEntry}
           discordMode={discordEntry}
+          discordOffer={discordOffer({ enabled: discordFollow, code: followTarget, inRoom: true, temporaryRoom: !discordEntry, currentCode: roomCode }) !== null}
           onSyncDiscord={handleSyncDiscord}
           myPeerId={myPeerId}
           nickname={nickname}
@@ -5040,9 +5057,11 @@ export default function App() {
           message={reconnectError}
           onRetry={reconnectCanRetry ? handleRetryReconnect : undefined}
           onCancel={handleCancelReconnect}
-          titlebar={isTauriDesktop() && mainWindowDecorated !== true}
         />
       )}
+
+      {/* Faixa de janela: some no topo. A sala e a reconexão não têm barra própria. */}
+      {isTauriDesktop() && (screen === 'room' || reconnectState !== 'idle') && <HoverTitlebar />}
 
       {showDesktopPrompt && (
         <DesktopSharePrompt onContinue={handleContinueInBrowser} />

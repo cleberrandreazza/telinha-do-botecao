@@ -304,6 +304,12 @@ export function swatchBackground(id: string): string {
   return `linear-gradient(135deg, ${rgb('surface-container-high')} 0%, ${rgb('primary-container')} 100%)`;
 }
 
+/** Cor do contorno da janela principal do Windows: o fundo do tema (doomed acompanha o topo do degradê). */
+export function windowBorderColor(id: string): [number, number, number] {
+  const tokens = resolveTokens(id);
+  return getTheme(id).id === 'doomed' ? [124, 2, 69] : parseTriplet(tokens['background']);
+}
+
 // ── Preferência salva ────────────────────────────────────────────
 
 export interface ThemePreference {
@@ -387,7 +393,11 @@ export function applyTheme(id: ThemeId, options: { animate?: boolean } = {}): vo
   document.body?.style.setProperty('background-color', `rgb(${bg})`);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', `rgb(${bg})`);
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(THEME_APPLIED_EVENT));
 }
+
+/** Avisa a cada aplicação de tema (a barra nativa escuta). */
+export const THEME_APPLIED_EVENT = 'telinha-theme-applied';
 
 /** Aplica a preferência salva (chame antes de montar o React, para não piscar). */
 export function applyStoredTheme(): ThemePreference {

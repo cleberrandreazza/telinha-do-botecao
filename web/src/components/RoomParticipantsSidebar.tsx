@@ -43,6 +43,8 @@ interface RoomParticipantsSidebarProps {
   roomCode?: string;
   /** Sala de um canal de voz do Discord: o topo sincroniza em vez de copiar o código. */
   discordMode?: boolean;
+  /** Canal do Discord disponível numa sala temporária: aparece o botão de sincronizar acima do de copiar. */
+  discordOffer?: boolean;
   onSyncDiscord?: () => Promise<DiscordSyncResult>;
   peerVoiceVolumes?: Record<string, number>;
   onPeerVoiceVolumeChange?: (peerId: string, percent: number) => void;
@@ -436,6 +438,7 @@ export default function RoomParticipantsSidebar({
   onStopSharing,
   roomCode = '',
   discordMode = false,
+  discordOffer = false,
   onSyncDiscord,
   peerVoiceVolumes = {},
   onPeerVoiceVolumeChange,
@@ -633,7 +636,7 @@ export default function RoomParticipantsSidebar({
   return (
     <aside className="w-full h-full flex flex-col items-center px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
       <div className="shrink-0 pb-2 border-b border-line-soft">
-        <RoomTopAction roomCode={roomCode} discordMode={discordMode} onSyncDiscord={onSyncDiscord} />
+        <RoomTopAction roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} onSyncDiscord={onSyncDiscord} />
       </div>
       <nav aria-label="Sala" className="flex flex-col items-center gap-2 pt-3">
         <RailFlyout

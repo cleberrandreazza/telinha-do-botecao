@@ -691,8 +691,25 @@ pub fn license_is_gpl(license: &str) -> bool {
     license.trim().starts_with("GPL")
 }
 
-/// Mesma caixa do `output_size` em `src-tauri/src/capture.rs`.
-/// 2560×1080 com altura 1080 vira 1920×810, sem esticar.
+/// Blocos de 16×16 por quadro no H.264 nível 4.2, a 60 fps (`42e02a`, exigido pelos navegadores).
+const LEVEL_42_BLOCKS: u32 = 8_704;
+
+/// Ultrawide em 1080p: o maior quadro, na proporção da fonte, que ainda cabe no nível 4.2.
+/// 2560×1080 vira 2274×960, 40% mais pontos que os 1920×810 da caixa 16:9.
+fn ultrawide_size(src_w: u32, src_h: u32) -> Option<(u32, u32)> {
+    let mut height = src_h.min(1080);
+    while height >= 2 {
+        let width = even_dim((u64::from(src_w) * u64::from(height) / u64::from(src_h)) as u32);
+        if width.div_ceil(16) * height.div_ceil(16) <= LEVEL_42_BLOCKS {
+            return (width >= 2).then_some((width, height));
+        }
+        height -= 2;
+    }
+    None
+}
+
+/// Caixa 16:9 de `target_height`, sem esticar: 2560×1080 em 720p vira 1280×540.
+/// Em 1080p, tela mais larga que 16:9 usa o limite do nível 4.2 (`ultrawide_size`).
 pub fn output_size(src_width: u32, src_height: u32, target_height: u32) -> (u32, u32) {
     let src_w = even_dim(src_width).max(2);
     let src_h = even_dim(src_height).max(2);
@@ -703,6 +720,11 @@ pub fn output_size(src_width: u32, src_height: u32, target_height: u32) -> (u32,
     let max_w = even_dim(max_h.saturating_mul(16) / 9).max(2);
     if src_w <= max_w && src_h <= max_h {
         return (src_w, src_h);
+    }
+    if max_h == 1080 && src_w * 9 > src_h * 16 {
+        if let Some(size) = ultrawide_size(src_w, src_h) {
+            return size;
+        }
     }
     let width_bound = u64::from(max_w) * u64::from(src_h);
     let height_bound = u64::from(max_h) * u64::from(src_w);
@@ -1015,7 +1037,7 @@ mod tests {
         assert_eq!(config.fixed_bitrate_bps, Some(6_000_000));
         assert!(run(&["--etapa", "completo", "--bitrate-fixo", "6"]).is_err());
         assert!(run(&["--bitrate-fixo", "6"]).is_err());
-        for bad in ["1", "15", "0", "x"] {
+        for bad in ["1", "25", "0", "x"] {
             assert!(
                 run(&["--etapa", "webrtc", "--bitrate-fixo", bad]).is_err(),
                 "{bad}"
@@ -1157,11 +1179,11 @@ mod tests {
         assert_eq!(packed.as_ptr(), address);
         assert_eq!(packed.capacity(), capacity);
 
-        // Reduz 2560x1080 para a caixa 1920x810, como o app.
+        // Reduz 2560x1080 para a tamanho do nível 4.2.
         let wide = vec![7u8; 2560 * 1080 * 4];
         let size = pack_like_app(&wide, 2560, 1080, 2560 * 4, 1080, &mut packed).unwrap();
-        assert_eq!(size, (1920, 810));
-        assert_eq!(packed.len(), APP_HEADER_LEN + 1920 * 810 * 4);
+        assert_eq!(size, (2274, 960));
+        assert_eq!(packed.len(), APP_HEADER_LEN + 2274 * 960 * 4);
         assert!(pack_like_app(&src[..10], 4, 4, 20, 0, &mut packed).is_err());
     }
 
@@ -1257,7 +1279,7 @@ mod tests {
 
     #[test]
     fn output_fits_inside_the_16_by_9_box() {
-        assert_eq!(output_size(2560, 1080, 1080), (1920, 810));
+        assert_eq!(output_size(2560, 1080, 1080), (2274, 960));
         assert_eq!(output_size(2560, 1080, 720), (1280, 540));
         assert_eq!(output_size(1920, 1080, target_height_from_choice(Some(720))), (1280, 720));
         assert_eq!(output_size(1920, 1080, target_height_from_choice(Some(1080))), (1920, 1080));
@@ -1265,7 +1287,20 @@ mod tests {
         assert_eq!(target_height_from_choice(Some(0)), TARGET_HEIGHT);
         assert_eq!(output_size(1920, 1080, 1080), (1920, 1080));
         assert_eq!(output_size(1280, 720, 0), (1280, 720));
-        assert_eq!(output_size(3440, 1440, 1080), (1920, 802));
+        assert_eq!(output_size(3440, 1440, 1080), (2292, 960));
+        assert_eq!(output_size(2560, 1440, 1080), (1920, 1080));
+        assert_eq!(output_size(3840, 2160, 1080), (1920, 1080));
+    }
+
+    #[test]
+    fn ultrawide_cabe_no_nivel_42_e_mantem_a_proporcao() {
+        for (w, h) in [(2560, 1080), (3440, 1440), (3840, 1600), (3840, 1080), (5120, 1440), (2560, 1400)] {
+            let (dw, dh) = output_size(w, h, 1080);
+            assert!(dw.div_ceil(16) * dh.div_ceil(16) <= 8_704, "{w}x{h} -> {dw}x{dh}");
+            assert!(dw % 2 == 0 && dh % 2 == 0 && dw <= w && dh <= h);
+            let error = (f64::from(dw) / f64::from(dh)) / (f64::from(w) / f64::from(h)) - 1.0;
+            assert!(error.abs() < 0.002, "{w}x{h} -> {dw}x{dh}");
+        }
     }
 
     #[test]

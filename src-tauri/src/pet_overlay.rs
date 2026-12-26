@@ -1122,22 +1122,6 @@ pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
     window.hide().map_err(|error| error.to_string())
 }
 
-/// Liga/desliga a moldura nativa da janela principal.
-///
-/// A Home usa a barra nativa do Windows; a Room e as telas do PET desenham a
-/// própria barra e precisam da janela sem moldura. Fica separado de
-/// `set_main_window_mode` para tamanho e moldura nunca se contradizerem: só o
-/// estado atual da tela decide a moldura.
-#[tauri::command]
-pub async fn set_main_window_decorations(app: AppHandle, decorated: bool) -> Result<(), String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or("Janela principal indisponível.")?;
-    window
-        .set_decorations(decorated)
-        .map_err(|error| error.to_string())
-}
-
 /// Desfaz o esconde manual da sala atual (como o "Mostrar Pet" da bandeja).
 /// Sala ativa e preferência salva continuam valendo na decisão final.
 #[tauri::command]

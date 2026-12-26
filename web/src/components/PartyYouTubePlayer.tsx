@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { expectedPosition, formatClock, SEEK_THRESHOLD_S } from '../lib/party/partyClock';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
@@ -14,13 +14,7 @@ import {
   youtubeLiveMayReseek,
   youtubeAudioLevel,
 } from '../lib/party/youtube';
-import {
-  loadYouTubeStoryboard,
-  parseStoryboardSpec,
-  storyboardFrameAt,
-  type StoryboardCrop,
-  type StoryboardSpec,
-} from '../lib/party/youtubeStoryboard';
+import { useYouTubeSeekPreview } from '../hooks/useYouTubeSeekPreview';
 import { isTauriDesktop } from '../lib/utils';
 import { outputMasterGain } from '../lib/streamVolumeGraph';
 import { VOICE_SETTINGS_EVENT } from '../lib/voiceSettings';
@@ -42,6 +36,7 @@ import {
 } from '../lib/party/youtubeControls';
 import { useEmbedFit } from '../hooks/useEmbedFit';
 import PartyAudioMenu from './PartyAudioMenu';
+import { CAPTION_LANG_KEY } from '../lib/party/youtubeCaptions';
 import PartySubtitleMenu from './PartySubtitleMenu';
 import { PartyBarExtras, PartyEmbedCover, PartyPlayerSheet, PartyPlayerSpinner, PlayerChoices, usePartyPlayerKeys, type PartyMenu } from './PartyPlayerMenus';
 import { partyEventTitle } from '../lib/party/partyPoster';
@@ -135,7 +130,6 @@ let apiPromise: Promise<YouTubeNamespace> | null = null;
 
 const VOLUME_KEY = 'botecao-party-volume';
 const CAPTION_SIZE_KEY = 'botecao-party-caption-size';
-const CAPTION_LANG_KEY = 'botecao-party-caption-lang';
 const QUALITY_KEY = 'botecao-party-youtube-quality';
 /** Recarregar para trocar a qualidade demora mais que um salto: nada disso vira comando da sala. */
 const QUALITY_RELOAD_QUIET_MS = 6_000;
@@ -211,7 +205,7 @@ function youtubeError(code: number): string {
   return 'Não foi possível tocar este vídeo.';
 }
 
-interface PartyYouTubePlayerProps {
+export interface PartyYouTubePlayerProps {
   party: PartyState;
   serverNow: () => number;
   forceMuted?: boolean;
@@ -298,9 +292,6 @@ export default function PartyYouTubePlayer({
   const [buffering, setBuffering] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [live, setLive] = useState(false);
-  const [storyboard, setStoryboard] = useState<StoryboardSpec | null>(null);
-  const [seekHover, setSeekHover] = useState<{ time: number; left: number; crop: StoryboardCrop | null } | null>(null);
-  const [brokenSheets, setBrokenSheets] = useState<ReadonlySet<string>>(() => new Set());
   const youtubeId = party.source.kind === 'youtube' ? party.source.videoId : '';
   const seekPreviewLive = live || (party.source.kind === 'youtube' && party.source.live === true);
   const [volume, setVolume] = useState(() => readStoredNumber(VOLUME_KEY, 1, 0, 1));
@@ -833,36 +824,6 @@ export default function PartyYouTubePlayer({
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
-  useEffect(() => {
-    if (seekPreviewLive || !youtubeId) {
-      setStoryboard(null);
-      return;
-    }
-    let cancelled = false;
-    void loadYouTubeStoryboard(youtubeId).then((spec) => {
-      if (cancelled) return;
-      setStoryboard(spec ? parseStoryboardSpec(spec) : null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [youtubeId, seekPreviewLive]);
-
-  const hoverSheet = seekHover?.crop?.sheetUrl ?? '';
-  useEffect(() => {
-    if (!hoverSheet || brokenSheets.has(hoverSheet)) return;
-    const image = new Image();
-    image.onerror = () => {
-      setBrokenSheets((current) => {
-        if (current.has(hoverSheet)) return current;
-        const next = new Set(current);
-        next.add(hoverSheet);
-        return next;
-      });
-    };
-    image.src = hoverSheet;
-  }, [hoverSheet, brokenSheets]);
-
   const gate = usePartyToggleGate(canSteer);
   const waitingLabel = partyReadyWaitLabel(party);
   const waitingForPeers = waitingLabel !== null;
@@ -935,22 +896,7 @@ export default function PartyYouTubePlayer({
   const liveSynced = live && !isSeeking && !scrubbing && youtubeAtLiveEdge(shown, liveEdge);
   const barMax = (live ? liveEdge : duration) || 0;
   const barValue = live && liveSynced ? barMax : Math.min(shown, barMax);
-  const hoverCrop = seekHover?.crop && !brokenSheets.has(seekHover.crop.sheetUrl) ? seekHover.crop : null;
-  const onSeekHover = (event: MouseEvent<HTMLDivElement>) => {
-    if (barMax <= 0) {
-      setSeekHover(null);
-      return;
-    }
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    const time = ratio * barMax;
-    const crop = seekPreviewLive || !storyboard ? null : storyboardFrameAt(storyboard, time, barMax);
-    const visible = crop && !brokenSheets.has(crop.sheetUrl) ? crop : null;
-    const half = (visible?.width ?? 56) / 2;
-    const left = Math.min(rect.width - half, Math.max(half, event.clientX - rect.left));
-    setSeekHover({ time, left, crop: visible });
-  };
+  const seekPreview = useYouTubeSeekPreview({ videoId: youtubeId, enabled: !seekPreviewLive, duration: barMax });
   const playbackRate = party.playbackRate ?? 1;
   /** Este vídeo ainda não chegou no ponto da sala. */
   const entering = !entered && !error && !needsGesture;
@@ -1164,30 +1110,9 @@ export default function PartyYouTubePlayer({
             label: live ? 'Posição da live' : 'Posição do vídeo',
             onPreview: previewSeek,
             onCommit: commitSeek,
-            onHover: onSeekHover,
-            onHoverEnd: () => setSeekHover(null),
-            hover: seekHover ? (
-              <div
-                aria-hidden
-                className="pointer-events-none absolute bottom-full z-30 mb-2 flex -translate-x-1/2 flex-col items-center"
-                style={{ left: seekHover.left }}
-              >
-                {hoverCrop && (
-                  <div
-                    className="overflow-hidden rounded-md border border-white/20 bg-black shadow-modal"
-                    style={{
-                      width: hoverCrop.width,
-                      height: hoverCrop.height,
-                      backgroundImage: `url("${hoverCrop.sheetUrl}")`,
-                      backgroundPosition: hoverCrop.backgroundPosition,
-                      backgroundSize: hoverCrop.backgroundSize,
-                      backgroundRepeat: 'no-repeat',
-                    }}
-                  />
-                )}
-                <span className="mt-1 rounded bg-black/80 px-2 py-0.5 text-label tabular-nums text-white">{formatClock(seekHover.time)}</span>
-              </div>
-            ) : null,
+            onHover: seekPreview.onHover,
+            onHoverEnd: seekPreview.onHoverEnd,
+            hover: seekPreview.hover,
           }}
           volume={{
             muted: effectiveMuted,

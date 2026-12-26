@@ -26,8 +26,6 @@ interface HomeProps {
   initialCode?: string;
   /** Null enquanto o servidor não confirmou a contagem. */
   onlineNow?: { total: number; web: number; desktop: number } | null;
-  /** A janela principal já tem a barra nativa: não desenhar a barra própria. */
-  nativeTitlebar?: boolean;
 }
 
 function OnlineNow({ stats }: { stats: { total: number; web: number; desktop: number } | null }) {
@@ -72,7 +70,7 @@ function codeFromTyping(raw: string): string {
   return cleanCode(raw.replace(/[^A-Za-z0-9-\s]/g, ''));
 }
 
-export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, passwordCode, error, connecting, initialCode = '', onlineNow = null, nativeTitlebar = false }: HomeProps) {
+export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, passwordCode, error, connecting, initialCode = '', onlineNow = null }: HomeProps) {
   /** Conta conectada: o nome e a foto dela valem no lugar do apelido local. */
   const discordProfile = useDiscordProfile();
   const [nickname, setNickname] = useState('');
@@ -183,9 +181,8 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
         <div className="absolute -top-[15%] left-1/2 -translate-x-1/2 w-[700px] h-[350px] bg-primary-container/10 rounded-full blur-[110px]" />
       </div>
 
-      {/* A Home usa a barra nativa do Windows. A barra própria só fica como
-          reserva enquanto a moldura nativa não foi confirmada (ou se falhou). */}
-      {desktopApp && !nativeTitlebar && <AppTitlebar className="relative z-20 h-9 shrink-0 px-3" />}
+      {/* No desktop a Home traz a própria barra: arrastar e controles de janela. */}
+      {desktopApp && <AppTitlebar className="relative z-20 h-9 shrink-0 px-3" />}
 
       {/* Main Content: marca e motivos à esquerda, ação à direita. No celular: marca, ação, motivos. */}
       <main

@@ -18,6 +18,7 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 
 use crate::ai_router::MAX_RELAY_CHILDREN;
+use crate::native_stream::live_heartbeat::{heartbeat_frame, heartbeat_step, HeartbeatAction, HeartbeatState};
 use crate::native_stream::signal::{self, APP_SIGNAL_EVENT};
 use crate::native_stream::viewers::IDR_INTERVAL;
 use crate::native_stream::stun;
@@ -202,6 +203,8 @@ struct RelaySession {
     /// Falta um quadro-chave do pai; o pedido se repete até ele chegar.
     key_wanted: bool,
     last_key_request: Option<Instant>,
+    /// Modo de vida do espectador local enquanto o mpv mostra a imagem.
+    heartbeat: HeartbeatState,
     /// Último vídeo recebido do pai (ou o início da espera por ele).
     last_video: Instant,
     silent_reported: Option<Instant>,
@@ -422,6 +425,7 @@ impl RelaySession {
             leaving: HashMap::new(),
             key_wanted: false,
             last_key_request: None,
+            heartbeat: HeartbeatState::default(),
             last_video: now,
             silent_reported: None,
             loss,
@@ -747,6 +751,7 @@ fn add_remote_ice(session: &mut RelaySession, peer: &str, candidate: &str) -> Re
 
 fn pump(session: &mut RelaySession, now: Instant) {
     let pending_media = poll_parents(session, now);
+    feed_live_tap(session, &pending_media);
     let mut unused = Vec::new();
     for child in session.children.values_mut().filter(|child| !child.gone) {
         poll_link(child, &session.socket, now, &mut unused);
@@ -822,19 +827,68 @@ fn poll_parents(session: &mut RelaySession, now: Instant) -> Vec<MediaUnit> {
     units
 }
 
+/// Entrega o vídeo do pai ao mpv da live, quando há tap ativo. Roda antes de `distribute`:
+/// o `key_wanted` pedido pelo tap passa por `key_wanted_after`, que o atende ou o mantém.
+fn feed_live_tap(session: &mut RelaySession, units: &[MediaUnit]) {
+    let Some(queue) = crate::native_stream::live_tap::active(&session.sharer_id) else {
+        return;
+    };
+    for unit in units.iter().filter(|unit| !unit.audio) {
+        queue.push(&unit.data, is_keyframe(&unit.data), unit.gap, unit.rtp_ticks);
+    }
+    if queue.take_wants_key() {
+        session.key_wanted = true;
+    }
+}
+
 /// Um filho que falha é marcado e largado; os outros e a tela local seguem.
 fn distribute(session: &mut RelaySession, units: &[MediaUnit], now: Instant) {
+    let tap = crate::native_stream::live_tap::active(&session.sharer_id);
+    let showing = tap.is_some_and(|queue| queue.is_shown());
+    let has_video = units.iter().any(|unit| !unit.audio);
+    let (action, heartbeat) = heartbeat_step(session.heartbeat, showing, has_video, now);
+    session.heartbeat = heartbeat;
     let video: Vec<(bool, bool)> = units
         .iter()
         .filter(|unit| !unit.audio)
         .map(|unit| (is_keyframe(&unit.data), unit.gap))
         .collect();
     let mut child_asked = false;
-    for child in session.children.values_mut() {
+    for (peer, child) in session.children.iter_mut() {
+        if peer == LOCAL_VIEWER_PEER_ID && showing {
+            // Modo de vida: o pedido do vídeo local não vai ao pai; o mpv pede o dele.
+            child.wants_key = false;
+            continue;
+        }
         child_asked |= std::mem::take(&mut child.wants_key);
     }
+    if action == HeartbeatAction::Resume {
+        session.key_wanted = true;
+        if let Some(child) = session.children.get_mut(LOCAL_VIEWER_PEER_ID) {
+            child.awaiting_key = true;
+        }
+    }
     session.key_wanted = key_wanted_after(session.key_wanted, &video, child_asked);
-    for child in session.children.values_mut() {
+    for (peer, child) in session.children.iter_mut() {
+        if peer == LOCAL_VIEWER_PEER_ID && action.is_heartbeat() {
+            for unit in units.iter().filter(|unit| unit.audio) {
+                forward_unit(child, unit, now, &session.socket);
+            }
+            if let HeartbeatAction::Send(use_b) = action {
+                if let Some(video_unit) = units.iter().find(|unit| !unit.audio) {
+                    let beat = MediaUnit {
+                        pt: video_unit.pt,
+                        wallclock: video_unit.wallclock,
+                        rtp_ticks: video_unit.rtp_ticks,
+                        data: heartbeat_frame(use_b),
+                        audio: false,
+                        gap: false,
+                    };
+                    forward_unit(child, &beat, now, &session.socket);
+                }
+            }
+            continue;
+        }
         for unit in units {
             // Os filhos recebem numeração nova e não percebem o buraco: sem esta
             // espera decodificavam quadros sem referência e a imagem parava.

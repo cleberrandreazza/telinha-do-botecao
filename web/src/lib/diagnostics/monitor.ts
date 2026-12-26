@@ -58,6 +58,8 @@ export interface MonitorOptions {
   onConnected?: (connectionId: string) => void;
   sessionTimeline?: () => SessionTimelineView;
   getContext: () => MonitorContext;
+  /** Ajuste da amostra exibida (ex.: live no mpv). Os contadores brutos não passam por aqui. */
+  adjustSample?: (sample: MetricSample) => MetricSample;
 }
 
 function newId(): string {
@@ -110,6 +112,7 @@ export class ConnectionMonitor {
   private firstConnectedAt: number | null = null;
   private firstSampleAt: number | null = null;
   private readonly onFirstSample?: (connectionId: string) => void;
+  private readonly adjustSample?: (sample: MetricSample) => MetricSample;
   private readonly onConnected?: (connectionId: string) => void;
   private readonly sessionTimeline?: () => SessionTimelineView;
   private streamConfig: StreamConfigSnapshot | null = null;
@@ -131,6 +134,7 @@ export class ConnectionMonitor {
     this.constructedAt = this.now();
     this.connectionCreatedAt = options.connectionCreatedAt ?? null;
     this.onFirstSample = options.onFirstSample;
+    this.adjustSample = options.adjustSample;
     this.onConnected = options.onConnected;
     this.sessionTimeline = options.sessionTimeline;
   }
@@ -231,8 +235,11 @@ export class ConnectionMonitor {
     return () => this.anyListeners.delete(listener);
   }
 
-  pushPlayback(sample: PlaybackSample): boolean {
+  pushPlayback(raw: PlaybackSample): boolean {
     if (this.stopped) return false;
+    const latest = this.live[this.live.length - 1];
+    // Mesmo ajuste do tick: sem ele, a leitura do `<video>` apagaria os números do mpv.
+    const sample = (latest && this.adjustSample?.({ ...latest, playback: raw }).playback) ?? raw;
     this.lastPlayback = sample;
     this.livePlayback.push(sample);
     if (this.livePlayback.length > LIVE_WINDOW) this.livePlayback.shift();
@@ -240,7 +247,6 @@ export class ConnectionMonitor {
       this.playbackHistory.push(sample);
       if (this.playbackHistory.length > HISTORY_LIMIT) this.playbackHistory.shift();
     }
-    const latest = this.live[this.live.length - 1];
     if (latest && Math.abs(latest.timestamp - sample.timestamp) <= 2000) {
       latest.playback = sample;
       this.reclassify();
@@ -406,6 +412,8 @@ export class ConnectionMonitor {
         playback: this.lastPlayback,
       });
       if (this.stopped || generation !== this.generation) return;
+      // Único ponto de ajuste: painel, sala, eventos e classificação leem a amostra daqui.
+      if (this.adjustSample) built.sample = this.adjustSample(built.sample);
       const previousAudio = this.live[this.live.length - 1]?.audio ?? null;
       built.sample.audio = attachAudio({
         role: this.role,

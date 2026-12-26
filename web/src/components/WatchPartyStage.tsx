@@ -25,7 +25,7 @@ import PartyNewSession from './PartyNewSession';
 import PartyPlaybackSheets from './PartyPlaybackSheets';
 import PartyPlayer from './PartyPlayer';
 import PartyVimeoPlayer from './PartyVimeoPlayer';
-import PartyYouTubePlayer from './PartyYouTubePlayer';
+import PartyYouTubeStage from './PartyYouTubeStage';
 import PartyQueuePanel from './PartyQueuePanel';
 import PartySessions from './PartySessions';
 import type { PendingSessionStart } from './PartySessionSetup';
@@ -142,6 +142,8 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
     return () => onSidePanelChange?.(null);
   }, [sidePanelOpen, onSidePanelChange]);
   const [menuOpen, setMenuOpen] = useState(false);
+  /** YouTube tocando no libmpv: o palco fica transparente só enquanto isso durar. */
+  const [youtubeOnMpv, setYoutubeOnMpv] = useState(false);
   const [endOpen, setEndOpen] = useState(false);
   const people = party ? sessionPeople(party, roomPeers, myPeerId) : [];
   const canEnd = (session: NonNullable<typeof party>) => canEndParty(session, myPeerId, roomPeers.map((peer) => peer.id));
@@ -365,7 +367,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
   // uma sessão (ou pelo convite). Criar outro evento abre por cima; o catálogo da fila fica no player.
   if (joined && party && (queueBrowseOpen || (view.name !== 'list' && view.name !== 'new'))) {
     const streamVisual = party.source.kind === 'stream';
-    const nativeMpvVisual = streamVisual && isTauriDesktop() && /Windows/i.test(navigator.userAgent) && Boolean(media.src?.startsWith('http://127.0.0.1:'));
+    const nativeMpvVisual = youtubeOnMpv || (streamVisual && isTauriDesktop() && /Windows/i.test(navigator.userAgent) && Boolean(media.src?.startsWith('http://127.0.0.1:')));
     const embedVisual = party.source.kind === 'youtube' || party.source.kind === 'vimeo';
     const failed = media.status === 'error';
     if (!failed && !streamVisual && (media.status !== 'ready' || (!embedVisual && !media.src))) {
@@ -555,8 +557,10 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 {ui.overlay}
               </div>
             ) : party.source.kind === 'youtube' ? (
-              <PartyYouTubePlayer
+              <PartyYouTubeStage
                 key={party.source.videoId}
+                myPeerId={myPeerId}
+                onMpvChange={setYoutubeOnMpv}
                 party={party}
                 serverNow={actions.serverNow}
                 forceMuted={forceMuted}

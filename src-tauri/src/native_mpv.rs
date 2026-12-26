@@ -8,6 +8,9 @@ use std::{
 };
 use tauri::State;
 
+mod film;
+pub mod stable_volume;
+
 #[cfg(windows)]
 use windows::{
     core::w,
@@ -20,26 +23,26 @@ use windows::{
     },
 };
 
-type MpvCreate = unsafe extern "C" fn() -> *mut c_void;
-type MpvSetOptionString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
-type MpvInitialize = unsafe extern "C" fn(*mut c_void) -> c_int;
-type MpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
-type MpvGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
-type MpvSetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
-type MpvFree = unsafe extern "C" fn(*mut c_void);
-type MpvTerminateDestroy = unsafe extern "C" fn(*mut c_void);
+pub(crate) type MpvCreate = unsafe extern "C" fn() -> *mut c_void;
+pub(crate) type MpvSetOptionString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+pub(crate) type MpvInitialize = unsafe extern "C" fn(*mut c_void) -> c_int;
+pub(crate) type MpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
+pub(crate) type MpvGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
+pub(crate) type MpvSetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+pub(crate) type MpvFree = unsafe extern "C" fn(*mut c_void);
+pub(crate) type MpvTerminateDestroy = unsafe extern "C" fn(*mut c_void);
 
 #[cfg(windows)]
 #[derive(Clone, Copy)]
-struct MpvApi {
-    create: MpvCreate,
-    set_option_string: MpvSetOptionString,
-    initialize: MpvInitialize,
-    command: MpvCommand,
-    get_property_string: MpvGetPropertyString,
-    set_property_string: MpvSetPropertyString,
-    free: MpvFree,
-    terminate_destroy: MpvTerminateDestroy,
+pub(crate) struct MpvApi {
+    pub(crate) create: MpvCreate,
+    pub(crate) set_option_string: MpvSetOptionString,
+    pub(crate) initialize: MpvInitialize,
+    pub(crate) command: MpvCommand,
+    pub(crate) get_property_string: MpvGetPropertyString,
+    pub(crate) set_property_string: MpvSetPropertyString,
+    pub(crate) free: MpvFree,
+    pub(crate) terminate_destroy: MpvTerminateDestroy,
 }
 
 #[cfg(windows)]
@@ -48,6 +51,7 @@ struct MpvInstance {
     api: MpvApi,
     handle: *mut c_void,
     child_hwnd: isize,
+    quality: Mutex<film::QualityGuard>,
 }
 
 #[cfg(windows)]
@@ -76,8 +80,26 @@ async fn with_instance<T: Send + 'static>(
     .map_err(|e| format!("chamada ao mpv interrompida: {e}"))?
 }
 
-fn mpv_error(operation: &str, code: c_int) -> String {
+pub(crate) fn mpv_error(operation: &str, code: c_int) -> String {
     format!("libmpv: {operation} falhou (código {code})")
+}
+
+/// Há um filme aberto no player principal? A live só restaura o fundo do WebView se não houver.
+pub(crate) fn is_active(state: &NativeMpvState) -> bool {
+    #[cfg(windows)]
+    {
+        // Roda na thread da janela: nunca espera. Trava ocupada significa filme em uso.
+        match state.instance.try_lock() {
+            Ok(instance) => instance.is_some(),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        false
+    }
 }
 
 /// SHA-256 do `libmpv-2.dll` (mpv 0.42.0, x86_64, LGPL). O workflow de release confere o mesmo valor.
@@ -99,7 +121,7 @@ fn runtime_dll(app: &tauri::AppHandle) -> Option<PathBuf> {
 
 /// `TELINHA_LIBMPV_PATH`, depois a pasta do exe (dev), depois a DLL baixada pelo app.
 #[cfg(windows)]
-fn dll_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn dll_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     match dll_beside_exe() {
         Ok(path) => Ok(path),
         Err(error) if std::env::var_os("TELINHA_LIBMPV_PATH").is_some() => Err(error),
@@ -127,7 +149,7 @@ fn dll_beside_exe() -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-unsafe fn load_symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Result<T, String> {
+pub(crate) unsafe fn load_symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Result<T, String> {
     library.get::<T>(name).map(|symbol| *symbol).map_err(|e| {
         format!("Símbolo {} ausente na libmpv: {e}", String::from_utf8_lossy(&name[..name.len() - 1]))
     })
@@ -178,7 +200,7 @@ pub fn is_gateway_media(source: &str) -> bool {
 }
 
 #[cfg(windows)]
-unsafe fn load_api(library: &libloading::Library) -> Result<MpvApi, String> {
+pub(crate) unsafe fn load_api(library: &libloading::Library) -> Result<MpvApi, String> {
     Ok(MpvApi {
         create: load_symbol(library, b"mpv_create\0")?,
         set_option_string: load_symbol(library, b"mpv_set_option_string\0")?,
@@ -192,7 +214,7 @@ unsafe fn load_api(library: &libloading::Library) -> Result<MpvApi, String> {
 }
 
 #[cfg(windows)]
-fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
+pub(crate) fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
     use windows_core::Interface;
 
@@ -231,7 +253,7 @@ fn create_child(window: &tauri::WebviewWindow) -> Result<isize, String> {
 }
 
 #[cfg(windows)]
-fn restore_webview_background(window: &tauri::WebviewWindow) {
+pub(crate) fn restore_webview_background(window: &tauri::WebviewWindow) {
     let _ = window.with_webview(|webview| unsafe {
         use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
         use windows_core::Interface;
@@ -264,7 +286,15 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
         if source.trim().is_empty() || source.len() > 4096 || source.contains('\0') {
             return Err("A fonte de reprodução é inválida".into());
         }
-        let media_value = validated_media_source(&source)?;
+        // YouTube: o endereço já foi validado em youtube_mpv::link; não passa por
+        // validated_media_source. O áudio (separado) entra na opção audio-files.
+        let (media_value, audio_url) = match source.strip_prefix("youtube:") {
+            Some(id) => {
+                let resolved = crate::youtube_mpv::take(id).ok_or("endereco expirou".to_string())?;
+                (resolved.video, resolved.audio)
+            }
+            None => (validated_media_source(&source)?, None),
+        };
         let media = CString::new(media_value.as_bytes())
             .map_err(|_| "A fonte contém caractere NUL".to_string())?;
         let child_hwnd = create_child(&window)?;
@@ -291,8 +321,8 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 // GPU decodifica: menos CPU e menos quadros na RAM.
                 ("hwdec", c"auto-safe"),
                 // O gateway é 127.0.0.1 (conta como rede). Medido com um 2160p HEVC parado:
-                // 256 MiB são ~96 s num 4K comum e só 12 s num remaster de 176 Mbps. Usa até 2 GiB
-                // conforme a RAM livre, no máximo 10 min. É o trecho "carregado" que a barra mostra.
+                // 256 MiB são ~96 s num 4K comum e só 12 s num remaster de 176 Mbps. Usa de 128 MiB
+                // a 512 MiB conforme a RAM livre (~3 min no teto). É o trecho "carregado" da barra.
                 ("demuxer-max-bytes", forward.as_c_str()),
                 ("demuxer-max-back-bytes", c"64MiB"),
                 ("cache-secs", c"600"),
@@ -308,6 +338,26 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                     return Err(mpv_error("mpv_set_option_string", code));
                 }
             }
+            if source.starts_with("youtube:") {
+                // O YouTube recusa (403) quem pede o arquivo inteiro de uma vez. E sem o script do
+                // mpv, que chamaria outro yt-dlp por conta própria quando um endereço falha.
+                for (name, value) in [(c"curl-max-request-size", c"10MiB"), (c"ytdl", c"no")] {
+                    let code = unsafe { (api.set_option_string)(handle, name.as_ptr(), value.as_ptr()) };
+                    if code < 0 {
+                        eprintln!("[telinha] opção do YouTube recusada pelo mpv: código {code}");
+                    }
+                }
+            }
+            // Áudio separado do YouTube: opção audio-files (lista separada por ';').
+            if let Some(audio) = &audio_url {
+                // link.rs já recusou NUL; vazio só abriria o vídeo sem som.
+                let value = CString::new(crate::youtube_mpv::link::option_list_item(audio)).unwrap_or_default();
+                let code = unsafe { (api.set_option_string)(handle, c"audio-files".as_ptr(), value.as_ptr()) };
+                if code < 0 {
+                    unsafe { (api.terminate_destroy)(handle) };
+                    return Err(mpv_error("mpv_set_option_string", code));
+                }
+            }
             // Quem entra no meio abre direto no ponto da sala. Abrindo do começo, o mpv só atende o
             // seek depois de terminar a leitura do início, que num torrent pode demorar muito.
             if let Some(start) = &start {
@@ -317,10 +367,16 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                     return Err(mpv_error("opção start", code));
                 }
             }
+            // Imagem do filme (quadros originais, sem interpolação). Recusa só avisa.
+            film::apply_options(|name, value| {
+                let (Ok(name), Ok(value)) = (CString::new(name), CString::new(value)) else { return -1 };
+                unsafe { (api.set_option_string)(handle, name.as_ptr(), value.as_ptr()) }
+            });
             // Diagnóstico só no build de dev: log do mpv (demux, rede, decoder) em
             // `%TEMP%\telinha-mpv-debug.log`. O app usa `terminal=no`, então sem isto
-            // não há como ver em que passo a abertura parou.
-            if cfg!(debug_assertions) {
+            // não há como ver em que passo a abertura parou. No YouTube o log é
+            // desligado: registraria os endereços (têm o IP da pessoa).
+            if cfg!(debug_assertions) && !source.starts_with("youtube:") {
                 let log_path = std::env::temp_dir().join("telinha-mpv-debug.log");
                 if let Ok(log_path) = CString::new(log_path.to_string_lossy().as_bytes()) {
                     for (name, value) in [(c"log-file", log_path.as_c_str()), (c"msg-level", c"all=v")] {
@@ -340,7 +396,7 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
                 unsafe { (api.terminate_destroy)(handle) };
                 return Err(mpv_error("loadfile", loaded));
             }
-            Ok(MpvInstance { _library: library, api, handle, child_hwnd })
+            Ok(MpvInstance { _library: library, api, handle, child_hwnd, quality: Mutex::new(film::QualityGuard::new()) })
         })();
         match setup {
             Ok(instance) => { *slot = Some(instance); Ok(()) }
@@ -399,6 +455,9 @@ pub async fn native_mpv_get_status(state: State<'_, NativeMpvState>) -> Result<N
             || read_property(instance, "seeking")?.as_deref() == Some("yes");
         let idle = read_property(instance, "idle-active")?.as_deref() == Some("yes");
         let cache_end = read_property(instance, "demuxer-cache-time")?.and_then(|v| v.parse().ok());
+        // Qualidade é melhor esforço: nunca faz o status falhar.
+        let playing = !paused && !buffering && !eof_reached && !idle;
+        film::tick_quality(instance, playing, time_pos);
         Ok(NativeMpvStatus { paused, time_pos, duration, eof_reached, buffering, cache_end, idle })
         })
         .await
@@ -517,18 +576,21 @@ pub async fn native_mpv_tracks(state: State<'_, NativeMpvState>) -> Result<Vec<N
             }
             let Some(id) = field("id")?.and_then(|v| v.parse::<i64>().ok()) else { continue };
             let text = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+            let external = field("external")?.as_deref() == Some("yes");
+            // Som separado do YouTube: o nome é o endereço, que tem o IP da pessoa.
+            let hidden = external && kind == "audio";
             tracks.push(NativeMpvTrack {
                 id,
                 kind,
                 lang: text(field("lang")?),
-                title: text(field("title")?),
+                title: if hidden { None } else { text(field("title")?) },
                 codec: text(field("codec")?),
                 channels: field("demux-channel-count")?.and_then(|v| v.parse().ok()),
                 selected: field("selected")?.as_deref() == Some("yes"),
                 original: field("original")?.as_deref() == Some("yes"),
                 forced: field("forced")?.as_deref() == Some("yes"),
-                external: field("external")?.as_deref() == Some("yes"),
-                external_filename: text(field("external-filename")?),
+                external,
+                external_filename: if hidden { None } else { text(field("external-filename")?) },
             });
         }
         Ok(tracks)
@@ -595,10 +657,10 @@ pub async fn native_mpv_add_subtitle(state: State<'_, NativeMpvState>, url: Stri
 /// Põe (ou atualiza) a legenda traduzida pelo app, em SRT, e a seleciona. Devolve o caminho
 /// do arquivo, que é como a faixa aparece na lista do mpv.
 #[tauri::command]
-pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: State<'_, NativeMpvState>, text: String, title: String, lang: String) -> Result<String, String> {
+pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: State<'_, NativeMpvState>, text: String, title: String, lang: String, from_site: Option<bool>) -> Result<String, String> {
     #[cfg(not(windows))]
     {
-        let _ = (app, state, text, title, lang);
+        let _ = (app, state, text, title, lang, from_site);
         return Err("O player libmpv está disponível somente no Windows".into());
     }
     #[cfg(windows)]
@@ -607,7 +669,7 @@ pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: Sta
             return Err("Legenda inválida".into());
         }
         with_instance(&state, move |instance| {
-            let path = crate::subtitle_translator::write_generated(&app, &text)?.to_string_lossy().into_owned();
+            let path = crate::subtitle_translator::write_generated(&app, &text, from_site == Some(true))?.to_string_lossy().into_owned();
             let count = read_property(instance, "track-list/count")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
             let mut loaded = None;
             for index in 0..count {
@@ -630,9 +692,10 @@ pub async fn native_mpv_set_generated_subtitle(app: tauri::AppHandle, state: Sta
     }
 }
 
-/// Buffer do filme à frente: um oitavo da RAM livre, entre 256 MiB e 2 GiB.
+/// Buffer do filme à frente: um oitavo da RAM livre, entre 128 MiB e 512 MiB.
+/// 256 MiB são ~96 s de um 4K comum; 512 MiB, ~3 min. `cache-secs` segue como teto de tempo.
 fn forward_buffer_mib(available_mib: u64) -> u64 {
-    (available_mib / 8).clamp(256, 2048)
+    (available_mib / 8).clamp(128, 512)
 }
 
 #[cfg(windows)]
@@ -752,6 +815,36 @@ pub async fn native_mpv_set_sub_margin(state: State<'_, NativeMpvState>, margin:
         let value = CString::new(value).unwrap();
         let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
         if code < 0 { return Err(mpv_error("set sub-margin-x", code)); }
+        Ok(())
+        })
+        .await
+    }
+}
+
+/// `sub-pos` para subir a legenda `percent` da altura do vídeo (0 a 40); 100 é o lugar normal.
+fn sub_raise_value(percent: f64) -> Result<String, String> {
+    if !percent.is_finite() {
+        return Err("Altura da legenda inválida".into());
+    }
+    Ok((100.0 - percent.clamp(0.0, 40.0)).to_string())
+}
+
+/// Sobe a legenda enquanto os controles estão na tela.
+#[tauri::command]
+pub async fn native_mpv_set_sub_raise(state: State<'_, NativeMpvState>, percent: f64) -> Result<(), String> {
+    let value = sub_raise_value(percent)?;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, value);
+        return Err("O player libmpv está disponível somente no Windows".into());
+    }
+    #[cfg(windows)]
+    {
+        with_instance(&state, move |instance| {
+        let name = CString::new("sub-pos").unwrap();
+        let value = CString::new(value).unwrap();
+        let code = unsafe { (instance.api.set_property_string)(instance.handle, name.as_ptr(), value.as_ptr()) };
+        if code < 0 { return Err(mpv_error("set sub-pos", code)); }
         Ok(())
         })
         .await
@@ -939,12 +1032,12 @@ pub async fn native_mpv_level_tap(state: State<'_, NativeMpvState>, enabled: boo
         let filter_text = if enabled { level_tap_filter(&path) } else { format!("@{LEVEL_TAP_LABEL}") };
         with_instance(&state, move |instance| {
         let command = CString::new("af").unwrap();
-        let action = CString::new(if enabled { "add" } else { "remove" }).unwrap();
+        let action = CString::new(if enabled { "pre" } else { "remove" }).unwrap();
         let filter = CString::new(filter_text).map_err(|e| e.to_string())?;
         let argv = [command.as_ptr(), action.as_ptr(), filter.as_ptr(), std::ptr::null()];
         let code = unsafe { (instance.api.command)(instance.handle, argv.as_ptr()) };
         // Remover um filtro que já saiu não é erro para quem chama.
-        if code < 0 && enabled { return Err(mpv_error("af add", code)); }
+        if code < 0 && enabled { return Err(mpv_error("af pre", code)); }
         Ok(())
         })
         .await
@@ -1010,7 +1103,7 @@ fn run_scan(library_path: PathBuf, media: String, from: f64, max_seconds: f64, m
     if handle.is_null() {
         return Err("mpv_create retornou nulo".into());
     }
-    let instance = MpvInstance { _library: library, api, handle, child_hwnd: 0 };
+    let instance = MpvInstance { _library: library, api, handle, child_hwnd: 0, quality: Mutex::new(film::QualityGuard::new()) };
     let start = format!("{from:.3}");
     let filter = level_tap_filter(&path);
     let options: [(&str, &str); 12] = [
@@ -1443,6 +1536,14 @@ mod fit_tests {
     use super::fit_properties;
 
     #[test]
+    fn subtitle_raise_stays_within_limits() {
+        assert_eq!(super::sub_raise_value(0.0).unwrap(), "100");
+        assert_eq!(super::sub_raise_value(7.5).unwrap(), "92.5");
+        assert_eq!(super::sub_raise_value(90.0).unwrap(), "60");
+        assert!(super::sub_raise_value(f64::NAN).is_err());
+    }
+
+    #[test]
     fn enquadramento_vira_propriedades_do_mpv() {
         assert_eq!(fit_properties("contain"), Some([("keepaspect", "yes"), ("panscan", "0")]));
         assert_eq!(fit_properties("cover"), Some([("keepaspect", "yes"), ("panscan", "1")]));
@@ -1647,9 +1748,10 @@ mod buffer_tests {
 
     #[test]
     fn buffer_do_filme_acompanha_a_ram_livre() {
-        assert_eq!(forward_buffer_mib(0), 256);
-        assert_eq!(forward_buffer_mib(8 * 1024), 1024);
-        assert_eq!(forward_buffer_mib(64 * 1024), 2048);
+        assert_eq!(forward_buffer_mib(0), 128);
+        assert_eq!(forward_buffer_mib(2 * 1024), 256);
+        assert_eq!(forward_buffer_mib(8 * 1024), 512);
+        assert_eq!(forward_buffer_mib(64 * 1024), 512);
         #[cfg(windows)]
         assert!(available_memory_mib() > 0);
     }

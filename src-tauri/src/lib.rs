@@ -4,6 +4,9 @@ mod capture;
 mod native_stream;
 mod native_player_poc;
 mod native_mpv;
+mod webview_memory;
+mod live_mpv;
+mod youtube_mpv;
 mod deep_link;
 mod desktop_prefs;
 mod discord_rpc;
@@ -19,6 +22,7 @@ mod party_storage;
 mod pet_overlay;
 mod subtitle_translator;
 mod system_idle;
+mod window_border;
 mod updater;
 mod youtube_storyboard;
 
@@ -51,6 +55,7 @@ pub fn run() {
     builder
         .on_window_event(|window, event| {
             pet_overlay::on_window_event(window, event);
+            webview_memory::on_window_event(window, event);
         })
         .manage(ai_router::RouterState::default())
         .manage(chat_file::SavedChatFiles::default())
@@ -59,6 +64,7 @@ pub fn run() {
         .manage(party_local::PartyGateway::default())
         .manage(native_player_poc::NativePlayerPocState::default())
         .manage(native_mpv::NativeMpvState::default())
+        .manage(live_mpv::LiveMpvState::default())
         .invoke_handler(tauri::generate_handler![
             system_idle::system_idle_ms,
             updater::check_for_update,
@@ -127,8 +133,10 @@ pub fn run() {
             native_mpv::native_mpv_seek,
             #[cfg(windows)]
             native_mpv::native_mpv_set_speed,
+            native_mpv::stable_volume::native_mpv_set_stable_volume,
             native_mpv::native_mpv_set_sub_delay,
             native_mpv::native_mpv_set_sub_margin,
+            native_mpv::native_mpv_set_sub_raise,
             native_mpv::native_mpv_set_sub_visible,
             native_mpv::native_mpv_set_sub_style,
             native_mpv::native_mpv_set_sub_speed,
@@ -150,6 +158,17 @@ pub fn run() {
             native_mpv::native_mpv_add_subtitle,
             #[cfg(windows)]
             native_mpv::native_mpv_set_generated_subtitle,
+            #[cfg(windows)]
+            live_mpv::live_mpv_start,
+            #[cfg(windows)]
+            live_mpv::live_mpv_resize,
+            #[cfg(windows)]
+            live_mpv::live_mpv_stop,
+            #[cfg(windows)]
+            live_mpv::live_mpv_status,
+            #[cfg(windows)]
+            youtube_mpv::youtube_mpv_resolve,
+            youtube_mpv::captions::youtube_mpv_caption,
             subtitle_translator::subtitle_translator_ensure,
             subtitle_translator::subtitle_translate,
             subtitle_translator::subtitle_translator_stop,
@@ -164,7 +183,6 @@ pub fn run() {
             pet_overlay::hide_main_window,
             pet_overlay::open_pet_tool_window,
             pet_overlay::set_main_window_mode,
-            pet_overlay::set_main_window_decorations,
             pet_overlay::show_pet_window,
             pet_overlay::get_pet_visible,
             pet_overlay::hide_pet_window,
@@ -178,6 +196,7 @@ pub fn run() {
             pet_overlay::remove_pet_sprite,
             pet_overlay::exit_application,
             desktop_mock_mode,
+            window_border::set_window_border_color,
         ])
         .setup(move |app| {
             use tauri::Manager;

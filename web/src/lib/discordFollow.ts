@@ -16,15 +16,39 @@ export function discordFollowMessage(enabled: boolean, sessionToken: string): Ex
   return discordSession ? { type: 'discord-voice-state', discordSession, follow: true } : null;
 }
 
+const DISCORD_ROOM_CODE = /^[A-HJ-NP-Z2-9]{6}$/;
+
 /**
  * O servidor diz em que sala o canal de voz está. Entra se ainda não está nela e se a pessoa não
- * saiu dela de propósito (saída manual vale até o canal de voz mudar).
+ * saiu dela de propósito (saída manual vale até o canal de voz mudar). Numa sala temporária não
+ * troca sozinho: só com pedido explícito ("Sincronizar").
  */
-export function shouldFollowJoin(input: { enabled: boolean; code: string | null; inRoom: boolean; currentCode: string; suppressedCode: string | null }): boolean {
+export function shouldFollowJoin(input: {
+  enabled: boolean;
+  code: string | null;
+  inRoom: boolean;
+  /** A sala atual não é a do Discord. */
+  temporaryRoom: boolean;
+  /** A pessoa clicou em "Sincronizar com o Discord". */
+  requested: boolean;
+  currentCode: string;
+  suppressedCode: string | null;
+}): boolean {
   const { code } = input;
-  if (!input.enabled || !code || !/^[A-HJ-NP-Z2-9]{6}$/.test(code)) return false;
+  if (!input.enabled || !code || !DISCORD_ROOM_CODE.test(code)) return false;
+  if (input.inRoom && input.temporaryRoom && !input.requested) return false;
   if (input.inRoom && input.currentCode === code) return false;
   return input.suppressedCode !== code;
+}
+
+/**
+ * Código do canal de voz a oferecer como botão numa sala temporária. Null quando não há oferta:
+ * modo desligado, fora de sala, sala já é a do canal, código inválido ou sala do Discord.
+ */
+export function discordOffer(input: { enabled: boolean; code: string | null; inRoom: boolean; temporaryRoom: boolean; currentCode: string }): string | null {
+  const { code } = input;
+  if (!input.enabled || !input.inRoom || !input.temporaryRoom || !code || !DISCORD_ROOM_CODE.test(code)) return null;
+  return code === input.currentCode ? null : code;
 }
 
 /** Resultado de "Sincronizar com o Discord". */

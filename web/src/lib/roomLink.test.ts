@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { browserRoomUrl, codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './roomLink.ts';
+import { browserRoomUrl, codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl, shareEndsOnRoomChange } from './roomLink.ts';
+
+test('trocar de sala encerra a transmissão; reconectar na mesma não', () => {
+  assert.equal(shareEndsOnRoomChange(true, 'AB234C', 'ZZ234C'), true);
+  assert.equal(shareEndsOnRoomChange(true, 'AB234C', 'AB234C'), false);
+  assert.equal(shareEndsOnRoomChange(true, '', 'AB234C'), false);
+  assert.equal(shareEndsOnRoomChange(false, 'AB234C', 'ZZ234C'), false);
+});
 
 test('código da URL ignora traço e recusa letra ambígua', () => {
   assert.equal(normalizeRoomCode('ab2-34c'), 'AB234C');

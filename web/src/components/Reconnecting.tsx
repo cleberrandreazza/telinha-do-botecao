@@ -3,7 +3,6 @@ import { formatCode } from '../lib/utils';
 
 import Icon from './ui/Icon';
 import Button from './ui/Button';
-import { AppTitlebar } from './ui/AppWindowControls';
 
 interface ReconnectingProps {
   /** Código da sala que estamos tentando restaurar. */
@@ -16,8 +15,6 @@ interface ReconnectingProps {
   onRetry?: () => void;
   /** Volta para o início e limpa a sessão salva. */
   onCancel: () => void;
-  /** Desktop sem moldura do Windows: a tela cobre a barra da sala, então traz a própria. */
-  titlebar?: boolean;
 }
 
 /**
@@ -32,7 +29,6 @@ export default function Reconnecting({
   message,
   onRetry,
   onCancel,
-  titlebar = false,
 }: ReconnectingProps) {
   const failed = status === 'failed';
 
@@ -42,8 +38,6 @@ export default function Reconnecting({
       aria-live="polite"
       className="fixed inset-0 z-[70] flex items-center justify-center px-6 bg-black/75 backdrop-blur-sm animate-fade-in"
     >
-      {titlebar && <AppTitlebar className="absolute inset-x-0 top-0 h-9 px-3" />}
-
       <div className="relative z-10 w-full max-w-sm text-center flex flex-col items-center">
         {failed ? (
           /* ── Estado de falha ── */

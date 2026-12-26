@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { m, type Transition } from 'motion/react';
+import { usePlayerChromeShown } from '../hooks/usePlayerChrome';
 import { CHAT_ICON_PX, floatingChatLayout } from '../lib/floatingChat';
 import { isLivePipElement } from '../lib/livePip';
 import { HoverHint } from './HoverHint';
@@ -21,7 +22,7 @@ interface FloatingChatProps {
   unread: number;
   /** Tem vídeo com a barra do player na borda de baixo: o chat fica acima dela e some junto. */
   overPlayer: boolean;
-  /** Mouse parado: os controles do player sumiram. */
+  /** Mouse parado. Só vale sem player na tela: com player, o ícone segue os controles dele. */
   idle: boolean;
   /** Painel Fila/Pessoas aberto à direita do player. */
   sidePanel: { width: number; close: () => void } | null;
@@ -153,7 +154,8 @@ export default function FloatingChat({ open, onOpenChange, unread, overPlayer, i
     };
   }, [open, hidden, close]);
 
-  const iconShown = layout.iconFits && (!overPlayer || !idle || held || ping);
+  const playerShown = usePlayerChromeShown() ?? !idle;
+  const iconShown = layout.iconFits && (!overPlayer || playerShown || held || ping);
   const shown = open || iconShown;
   const full = open && layout.full;
   const count = unread > 99 ? '99+' : String(unread);

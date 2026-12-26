@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   DEFAULT_THEME_PREFERENCE, THEMES, THEME_KEY, contrast, effectiveThemeId, loadThemePreference,
-  normalizeThemePreference, resolveTokens, saveThemePreference,
+  normalizeThemePreference, parseTriplet, resolveTokens, saveThemePreference, windowBorderColor,
 } from './theme.ts';
 
 test('todo tema fecha os mesmos tokens do padrão e só usa triplas R G B válidas', () => {
@@ -59,4 +59,10 @@ test('seguir o sistema escolhe Claro ou Escuro, senão vale o tema escolhido', (
   assert.equal(effectiveThemeId({ followSystem: true, id: 'ocean' }, true), 'light');
   assert.equal(effectiveThemeId({ followSystem: true, id: 'ocean' }, false), 'dark');
   assert.equal(effectiveThemeId({ followSystem: false, id: 'ocean' }, true), 'ocean');
+});
+
+test('contorno da janela: fundo do tema, doomed no topo do degradê', () => {
+  assert.deepEqual(windowBorderColor('dark'), [12, 14, 19]);
+  assert.deepEqual(windowBorderColor('light'), parseTriplet(resolveTokens('light')['background']));
+  assert.deepEqual(windowBorderColor('doomed'), [124, 2, 69]);
 });
