@@ -230,6 +230,8 @@ interface RoomProps {
   code: string;
   hideRoomCode?: boolean;
   discordMode?: boolean;
+  /** Canal do Discord disponível numa sala temporária: o topo mostra o botão de sincronizar. */
+  discordOffer?: boolean;
   /** Pede ao servidor o canal de voz atual do Discord e entra na sala dele. */
   onSyncDiscord?: () => Promise<DiscordSyncResult>;
   myPeerId: string;
@@ -333,6 +335,7 @@ export default function Room({
   code,
   hideRoomCode = false,
   discordMode = false,
+  discordOffer = false,
   onSyncDiscord,
   myPeerId,
   nickname,
@@ -1559,6 +1562,7 @@ export default function Room({
             onStopSharing={onStopSharing}
             roomCode={code}
             discordMode={discordMode}
+            discordOffer={discordOffer}
             onSyncDiscord={onSyncDiscord}
             peerVoiceVolumes={roomComms?.peerVoiceVolumes}
             onPeerVoiceVolumeChange={onPeerVoiceVolumeChange}

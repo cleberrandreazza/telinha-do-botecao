@@ -17,16 +17,17 @@
  * motor não muda.
  */
 
-export type SoundKind = 'message' | 'peer-joined' | 'peer-left' | 'stream-started' | 'pet-tap' | 'pet-copy' | 'pet-sad';
+export type SoundKind = 'message' | 'peer-joined' | 'peer-left' | 'stream-started' | 'discord-offer' | 'pet-tap' | 'pet-copy' | 'pet-sad';
 
 /** Ordem e nome de cada som na tela de Configurações. */
-export const SOUND_KINDS: SoundKind[] = ['peer-joined', 'peer-left', 'stream-started', 'message'];
+export const SOUND_KINDS: SoundKind[] = ['peer-joined', 'peer-left', 'stream-started', 'message', 'discord-offer'];
 
 export const SOUND_LABELS: Record<SoundKind, string> = {
   'peer-joined': 'Entrou no canal',
   'peer-left': 'Saiu do canal',
   'stream-started': 'Começou a transmitir',
   message: 'Mensagem',
+  'discord-offer': 'Canal do Discord disponível',
   'pet-tap': 'Toque do Pet',
   'pet-copy': 'Confirmação do Pet',
   'pet-sad': 'Pet triste',
@@ -40,6 +41,7 @@ export const DEFAULT_SOUND_VOLUMES: SoundVolumes = {
   'peer-left': 100,
   'stream-started': 100,
   message: 100,
+  'discord-offer': 100,
   'pet-tap': 100,
   'pet-copy': 100,
   'pet-sad': 100,
@@ -119,6 +121,7 @@ const SOUND_VOLUME: Record<SoundKind, number> = {
   'peer-joined': 0.22,
   'peer-left': 0.18,
   'stream-started': 0.24,
+  'discord-offer': 0.2,
   'pet-tap': 0.08,
   'pet-copy': 0.12,
   'pet-sad': 0.1,
@@ -137,6 +140,12 @@ const SOUND_TONES: Record<SoundKind, Tone[]> = {
   'stream-started': [
     { freq: 659.25, duration: 0.08, delay: 0, type: 'sine' },
     { freq: 987.77, duration: 0.12, delay: 0.07, type: 'sine' },
+  ],
+  // Três notas curtas e agudas: distingue o convite do Discord dos sons de entrada e saída.
+  'discord-offer': [
+    { freq: 587.33, duration: 0.08, delay: 0, type: 'sine' },
+    { freq: 880, duration: 0.08, delay: 0.08, type: 'sine' },
+    { freq: 1174.66, duration: 0.14, delay: 0.16, type: 'sine' },
   ],
   'pet-tap': [{ freq: 740, duration: 0.045, delay: 0, type: 'sine' }],
   'pet-copy': [

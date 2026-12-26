@@ -48,7 +48,7 @@ import { loadPetSettings } from './lib/petSettings';
 import { readStoredTheme } from './lib/theme';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, DISCORD_PROFILE_EVENT, fetchDiscordProfile, peekDiscordProfile, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
-import { discordFollowMessage, discordSyncBlocker, shouldFollowJoin, type DiscordSyncResult } from './lib/discordFollow';
+import { discordFollowMessage, discordOffer, discordSyncBlocker, shouldFollowJoin, type DiscordSyncResult } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setDiscordFollowPreference, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
 import PetWindowTransition from './components/ui/PetWindowTransition';
 import { gridModeForSharers, loadGridMode, saveGridMode } from './lib/grid';
@@ -1175,6 +1175,8 @@ export default function App() {
   const followSuppressedRef = useRef<string | null>(null);
   /** Última sala que o "Seguir o Discord" indicou (a do canal de voz atual). */
   const followTargetRef = useRef<string | null>(null);
+  /** Mesmo valor de followTargetRef, na tela (oferta do botão do Discord). */
+  const [followTarget, setFollowTarget] = useState<string | null>(null);
   /** "Sincronizar com o Discord" esperando a resposta do servidor. */
   const discordSyncRef = useRef<((result: DiscordSyncResult) => void) | null>(null);
   const roomCodeRef = useRef('');
@@ -1886,13 +1888,28 @@ export default function App() {
           manualDisconnectedRef.current = false;
         }
         if (followSuppressedRef.current && followSuppressedRef.current !== msg.code) followSuppressedRef.current = null;
+        // "Sincronizar" pendente: a resposta é um pedido explícito da pessoa (zera o ref ao responder).
+        const requested = discordSyncRef.current !== null;
+        const previousTarget = followTargetRef.current;
         followTargetRef.current = msg.code ?? null;
+        setFollowTarget(followTargetRef.current);
         discordSyncRef.current?.(msg.code ? 'ok' : 'no-call');
         void emitTo('pet', 'telinha-discord-call-state', { active: Boolean(msg.code) }).catch(() => {});
+        // Em sala temporária a oferta é um botão; o som toca só na primeira vez que esse canal aparece.
+        const offer = discordOffer({
+          enabled: discordFollowRef.current,
+          code: msg.code ?? null,
+          inRoom: screenRef.current === 'room',
+          temporaryRoom: !discordEntryRef.current,
+          currentCode: roomCodeRef.current,
+        });
+        if (offer && !requested && offer !== previousTarget && offer !== followSuppressedRef.current) playSound('discord-offer');
         if (shouldFollowJoin({
           enabled: discordFollowRef.current,
           code: msg.code,
           inRoom: screenRef.current === 'room',
+          temporaryRoom: !discordEntryRef.current,
+          requested,
           currentCode: roomCodeRef.current,
           suppressedCode: followSuppressedRef.current,
         }) && msg.code) {
@@ -4924,6 +4941,7 @@ export default function App() {
           code={roomCode}
           hideRoomCode={discordEntry}
           discordMode={discordEntry}
+          discordOffer={discordOffer({ enabled: discordFollow, code: followTarget, inRoom: true, temporaryRoom: !discordEntry, currentCode: roomCode }) !== null}
           onSyncDiscord={handleSyncDiscord}
           myPeerId={myPeerId}
           nickname={nickname}

@@ -11,14 +11,23 @@ interface Status {
   text?: string;
 }
 
-interface RoomTopActionProps {
+/** copy: copia o código da sala; sync: sincroniza na sala do canal (sala do Discord); offer: canal disponível numa sala temporária. */
+type TopMode = 'copy' | 'sync' | 'offer';
+
+const LABELS: Record<TopMode, string> = {
+  copy: 'Copiar código da sala',
+  sync: 'Sincronizar com o Discord',
+  offer: 'Você está em um canal do Discord. Ir para a sala dele',
+};
+
+interface TopButtonProps {
+  mode: TopMode;
   roomCode: string;
-  discordMode: boolean;
   onSyncDiscord?: () => Promise<DiscordSyncResult>;
 }
 
-/** Topo do menu lateral: copia o código da sala temporária ou sincroniza a sala do Discord. */
-export default function RoomTopAction({ roomCode, discordMode, onSyncDiscord }: RoomTopActionProps) {
+/** Um botão do topo do menu lateral, com o próprio aviso e estado. */
+function TopButton({ mode, roomCode, onSyncDiscord }: TopButtonProps) {
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const [hinted, setHinted] = useState(false);
   const [place, setPlace] = useState({ left: 0, top: 0 });
@@ -47,7 +56,7 @@ export default function RoomTopAction({ roomCode, discordMode, onSyncDiscord }: 
   const run = async () => {
     if (status.kind === 'busy') return;
     window.clearTimeout(reset.current);
-    if (!discordMode) {
+    if (mode === 'copy') {
       try {
         await navigator.clipboard.writeText(roomCode);
         settle(true, 'Código copiado');
@@ -62,9 +71,14 @@ export default function RoomTopAction({ roomCode, discordMode, onSyncDiscord }: 
     settle(result === 'ok', DISCORD_SYNC_MESSAGES[result]);
   };
 
-  const label = discordMode ? 'Sincronizar com o Discord' : 'Copiar código da sala';
+  const label = LABELS[mode];
   const text = status.kind === 'busy' ? 'Sincronizando com o Discord…' : status.kind === 'idle' ? label : status.text;
-  const tone = status.kind === 'ok' ? 'text-primary' : status.kind === 'failed' ? 'text-red-300' : 'text-on-surface-variant hover:text-on-surface';
+  // A oferta fica destacada de forma discreta e parada, sem animação.
+  const highlight = mode === 'offer' && status.kind === 'idle';
+  const tone = status.kind === 'ok' ? 'text-primary'
+    : status.kind === 'failed' ? 'text-red-300'
+      : highlight ? 'bg-overlay/[0.06] text-on-surface'
+        : 'text-on-surface-variant hover:text-on-surface';
 
   return (
     <>
@@ -83,7 +97,7 @@ export default function RoomTopAction({ roomCode, discordMode, onSyncDiscord }: 
         {status.kind === 'ok' ? <Icon name="check" size={20} />
           : status.kind === 'failed' ? <Icon name="close" size={20} />
             : status.kind === 'busy' ? <Icon name="sync" size={20} className="animate-spin" />
-              : !discordMode ? <Icon name="content_copy" size={20} />
+              : mode === 'copy' ? <Icon name="content_copy" size={20} />
                 : (
                   <>
                     <svg width={20} height={20} viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d={DISCORD_PATH} /></svg>
@@ -105,5 +119,27 @@ export default function RoomTopAction({ roomCode, discordMode, onSyncDiscord }: 
         document.body,
       )}
     </>
+  );
+}
+
+interface RoomTopActionProps {
+  roomCode: string;
+  discordMode: boolean;
+  /** Canal do Discord disponível numa sala temporária: mostra o botão de sincronizar acima do de copiar. */
+  discordOffer?: boolean;
+  onSyncDiscord?: () => Promise<DiscordSyncResult>;
+}
+
+/**
+ * Topo do menu lateral. Sala do Discord: só sincroniza. Sala temporária: copia o código e, com
+ * canal disponível, mostra também a oferta de sincronizar logo acima.
+ */
+export default function RoomTopAction({ roomCode, discordMode, discordOffer = false, onSyncDiscord }: RoomTopActionProps) {
+  const showOffer = !discordMode && discordOffer;
+  return (
+    <div className="flex flex-col items-center gap-2">
+      {showOffer && <TopButton mode="offer" roomCode={roomCode} onSyncDiscord={onSyncDiscord} />}
+      <TopButton mode={discordMode ? 'sync' : 'copy'} roomCode={roomCode} onSyncDiscord={onSyncDiscord} />
+    </div>
   );
 }
