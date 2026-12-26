@@ -49,6 +49,7 @@ import { loadPetSettings } from './lib/petSettings';
 import { readStoredTheme } from './lib/theme';
 import type { SectionId } from './lib/settingsIndex';
 import { completeDiscordLogin, DISCORD_ACCOUNT_EVENT, DISCORD_ACCOUNT_ROOM, DISCORD_PROFILE_EVENT, fetchDiscordProfile, peekDiscordProfile, readDiscordSessionToken, startDiscordLogin } from './lib/discordAccount';
+import { parseDiscordGuild, type DiscordGuild } from './lib/discordGuild';
 import { discordFollowMessage, discordOffer, discordSyncBlocker, shouldFollowJoin, type DiscordSyncResult } from './lib/discordFollow';
 import SettingsModal, { loadSettings, setDiscordFollowPreference, setHideDiscordActivity, type BotecaoSettings } from './components/SettingsModal';
 import PetWindowTransition from './components/ui/PetWindowTransition';
@@ -641,6 +642,12 @@ export default function App() {
   const [roomCode, setRoomCode] = useState('');
   const [roomPrivate, setRoomPrivate] = useState(false);
   const [discordEntry, setDiscordEntry] = useState(false);
+  /** Servidor do Discord por código de sala: a atual e a oferecida podem ser diferentes. */
+  const [discordGuilds, setDiscordGuilds] = useState<Record<string, DiscordGuild>>({});
+  const rememberDiscordGuild = (code: string | null | undefined, value: unknown) => {
+    const guild = parseDiscordGuild(value);
+    if (code && guild) setDiscordGuilds((prev) => ({ ...prev, [code]: guild }));
+  };
   const discordEntryRef = useRef(discordEntry);
   const [discordFollow, setDiscordFollow] = useState(() => loadSettings().discordFollow);
   const discordFollowRef = useRef(discordFollow);
@@ -1484,6 +1491,7 @@ export default function App() {
         setRoomCode(msg.code);
         setRoomPrivate(Boolean(msg.isPrivate || pendingSecretRef.current));
         setDiscordEntry(msg.discordRoom === true);
+        rememberDiscordGuild(msg.code, msg.discordGuild);
         setMyPeerId(msg.peerId);
         setPeers(peersWithSelf);
         // A fila de vagas era da conexão que caiu: pede de novo as lives que ainda estão no ar.
@@ -1900,6 +1908,7 @@ export default function App() {
         const previousTarget = followTargetRef.current;
         followTargetRef.current = msg.code ?? null;
         setFollowTarget(followTargetRef.current);
+        rememberDiscordGuild(msg.code, msg.discordGuild);
         discordSyncRef.current?.(msg.code ? 'ok' : 'no-call');
         void emitTo('pet', 'telinha-discord-call-state', { active: Boolean(msg.code) }).catch(() => {});
         // Em sala temporária a oferta é um botão; o som toca só na primeira vez que esse canal aparece.
@@ -3732,6 +3741,7 @@ export default function App() {
     setPartySnapshot(mock.party);
     setRoomOwner(true);
     setDiscordEntry(isMockDiscord());
+    if (isMockDiscord()) setDiscordGuilds({ [mock.roomCode]: { name: 'Botecão', iconUrl: '/favicon-1024.png' } });
     setScreen('room');
 
     // ?mock&share — simula que você está transmitindo (preview local)
@@ -4947,6 +4957,7 @@ export default function App() {
           hideRoomCode={discordEntry}
           discordMode={discordEntry}
           discordOffer={discordOffer({ enabled: discordFollow, code: followTarget, inRoom: true, temporaryRoom: !discordEntry, currentCode: roomCode }) !== null}
+          discordGuild={discordGuilds[(discordEntry ? roomCode : followTarget) ?? ''] ?? null}
           onSyncDiscord={handleSyncDiscord}
           myPeerId={myPeerId}
           nickname={nickname}
@@ -5066,8 +5077,8 @@ export default function App() {
         />
       )}
 
-      {/* Faixa de janela: some no topo. A sala e a reconexão não têm barra própria. */}
-      {isTauriDesktop() && (screen === 'room' || reconnectState !== 'idle') && <HoverTitlebar />}
+      {/* Faixa de janela: some no topo. A Home, a sala e a reconexão não têm barra própria. */}
+      {isTauriDesktop() && (screen === 'room' || reconnectState !== 'idle' || (screen === 'home' && !petLockedAction && !petWindowClosing)) && <HoverTitlebar />}
 
       {showDesktopPrompt && (
         <DesktopSharePrompt onContinue={handleContinueInBrowser} />

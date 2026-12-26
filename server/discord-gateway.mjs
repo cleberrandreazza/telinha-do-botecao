@@ -10,6 +10,15 @@ export const GATEWAY_INTENTS = (1 << 0) | (1 << 7);
 /** Token inválido, shard/intents inválidos ou não autorizados: reconectar não resolve. */
 const FATAL_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
 
+/** Nome e foto do servidor, como vão para o cliente. Sem foto válida, só o nome. */
+function publicGuild({ id, name, icon }) {
+  const guild = { name: String(name || '').slice(0, 100) };
+  if (/^\d{17,22}$/.test(String(id)) && /^(?:a_)?[a-f0-9]{2,64}$/i.test(String(icon || ''))) {
+    guild.iconUrl = `https://cdn.discordapp.com/icons/${id}/${icon}.png?size=96`;
+  }
+  return guild;
+}
+
 /**
  * Canal de voz atual de cada usuário, montado a partir dos eventos do gateway. `onChange` só dispara
  * quando o canal muda (mutar/ensurdecer gera VOICE_STATE_UPDATE sem troca de canal).
@@ -17,6 +26,8 @@ const FATAL_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
 export function createVoiceStateTracker({ onChange = () => {} } = {}) {
   /** @type {Map<string, { guildId: string, channelId: string }>} */
   const byUser = new Map();
+  /** @type {Map<string, { name: string, iconUrl?: string }>} */
+  const guilds = new Map();
   let ready = false;
 
   function set(userId, guildId, channelId) {
@@ -42,6 +53,8 @@ export function createVoiceStateTracker({ onChange = () => {} } = {}) {
   return {
     get ready() { return ready; },
     get(userId) { return byUser.get(userId) || null; },
+    /** Nome e foto do servidor do Discord, ou null se o bot não está nele. */
+    guild(guildId) { return guilds.get(guildId) || null; },
     /** O gateway caiu: o estado deixa de ser confiável até o próximo READY. */
     reset() {
       ready = false;
@@ -58,6 +71,8 @@ export function createVoiceStateTracker({ onChange = () => {} } = {}) {
         case 'GUILD_CREATE': {
           if (data.unavailable) return;
           const guildId = data.id;
+          // Antes dos estados de voz: o aviso de call já sai com a foto.
+          if (data.name) guilds.set(guildId, publicGuild(data));
           const present = new Set();
           for (const state of data.voice_states || []) {
             present.add(state.user_id);
@@ -68,7 +83,11 @@ export function createVoiceStateTracker({ onChange = () => {} } = {}) {
           }
           break;
         }
+        case 'GUILD_UPDATE':
+          if (data.name) guilds.set(data.id, publicGuild(data));
+          break;
         case 'GUILD_DELETE':
+          guilds.delete(data.id);
           dropGuild(data.id);
           break;
         case 'VOICE_STATE_UPDATE':

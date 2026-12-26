@@ -1100,6 +1100,7 @@ wss.on('connection', (ws) => {
           peers: peerList,
           isPrivate: roomPrivateFlag(room),
           discordRoom: room.discordRestricted === true,
+          ...discordGuildField(room.discordRestricted ? room.guildId : null),
           voiceChannelId: peer.voiceChannelId || null,
           roomOwner: peerOwnsRoom(room, peer),
           relayTree: relayTreeAllowed(),
@@ -2014,6 +2015,12 @@ httpServer.listen(PORT, () => {
   console.log(`  ➜ Health check: http://localhost:${PORT}/health\n`);
 });
 
+/** Campo com nome e foto do servidor do Discord; some quando o bot não o conhece. */
+function discordGuildField(guildId) {
+  const guild = guildId ? discordVoiceTracker.guild(guildId) : null;
+  return guild ? { discordGuild: guild } : {};
+}
+
 /**
  * Aplica a call atual do Discord a um peer: dentro de um canal, manda a sala do canal; fora, avisa e,
  * numa sala Discord, tira o peer depois de DISCORD_VOICE_GRACE_MS.
@@ -2044,7 +2051,7 @@ async function applyDiscordVoiceState(peer, guildId, channelId) {
     const room = await ensureDiscordVoiceRoom(guildId, channelId);
     // Outra mudança de canal pode ter chegado enquanto a sala era criada.
     if (peer.discordVoiceChannelId !== channelId) return;
-    send(ws, { type: 'discord-follow-room', code: room.code });
+    send(ws, { type: 'discord-follow-room', code: room.code, ...discordGuildField(guildId) });
   } catch (error) {
     send(ws, { type: 'error', message: error?.message || 'Não foi possível vincular a sala Discord.' });
   }
