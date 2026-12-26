@@ -1,5 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { followElementRect } from '../lib/followRect';
 import { liveMpvHasPicture, liveMpvSurface, type LiveMpvStatus } from '../lib/liveMpv';
 import { noteLiveMpvStatus } from '../lib/liveMpvStats';
 
@@ -97,30 +98,11 @@ export function useLiveMpv({ sharerId, containerRef, wanted }: UseLiveMpvOptions
   useEffect(() => {
     const element = containerRef.current;
     if (!opened || !element) return;
-    let frame = 0;
-    const resize = () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        const rect = element.getBoundingClientRect();
-        const scale = window.devicePixelRatio || 1;
-        void invoke('live_mpv_resize', liveMpvSurface(rect, scale)).catch((reason) =>
-          console.warn('live no mpv: posicionar falhou', reason),
-        );
-      });
-    };
-    resize();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
-    observer?.observe(element);
-    window.addEventListener('resize', resize);
-    window.addEventListener('scroll', resize, true);
-    document.addEventListener('fullscreenchange', resize);
-    return () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      observer?.disconnect();
-      window.removeEventListener('resize', resize);
-      window.removeEventListener('scroll', resize, true);
-      document.removeEventListener('fullscreenchange', resize);
-    };
+    return followElementRect(element, (rect) => {
+      void invoke('live_mpv_resize', liveMpvSurface(rect, window.devicePixelRatio || 1)).catch((reason) =>
+        console.warn('live no mpv: posicionar falhou', reason),
+      );
+    });
   }, [opened, containerRef]);
 
   // Deixa a página transparente enquanto o mpv aparece por trás.

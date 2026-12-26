@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { followElementRect } from '../lib/followRect';
 import { expectedPosition } from '../lib/party/partyClock';
 import { NATIVE_CUT_MAX_RETRIES, NATIVE_CUT_RETRY_MS, nativeEndOf, nativeStartPosition, noteNativeSeekLanded, planNativeMpvSync } from '../lib/party/nativeMpvSync';
 import { partyErrorText, partyLog } from '../lib/party/partyLog';
@@ -376,31 +377,15 @@ export default function NativeMpvPartyPlayer({
     if (starting || error) return;
     const element = wrapperRef.current;
     if (!element) return;
-    let frame = 0;
-    const resize = () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        const rect = element.getBoundingClientRect();
-        const scale = window.devicePixelRatio || 1;
-        void invoke('native_mpv_resize', {
-          x: rect.left * scale,
-          y: rect.top * scale,
-          width: rect.width * scale,
-          height: rect.height * scale,
-        }).catch((reason) => logMpvFailure('posicionar a tela', reason));
-      });
-    };
-    resize();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
-    observer?.observe(element);
-    window.addEventListener('resize', resize);
-    window.addEventListener('scroll', resize, true);
-    return () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      observer?.disconnect();
-      window.removeEventListener('resize', resize);
-      window.removeEventListener('scroll', resize, true);
-    };
+    return followElementRect(element, (rect) => {
+      const scale = window.devicePixelRatio || 1;
+      void invoke('native_mpv_resize', {
+        x: rect.left * scale,
+        y: rect.top * scale,
+        width: rect.width * scale,
+        height: rect.height * scale,
+      }).catch((reason) => logMpvFailure('posicionar a tela', reason));
+    });
   }, [starting, error]);
 
   useEffect(() => {
