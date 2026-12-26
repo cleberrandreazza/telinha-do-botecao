@@ -21,6 +21,8 @@ mod party_local;
 mod party_storage;
 mod pet_overlay;
 mod subtitle_translator;
+mod screen_audio;
+mod screen_mix;
 mod system_idle;
 mod window_border;
 mod updater;
