@@ -98,7 +98,7 @@ import type { StreamConfig } from './lib/webrtc';
 import { resolveIdentity } from './lib/discordProfile';
 import { clientAvatarForSignaling, loadProfile, peerAvatarSrc, saveProfile } from './lib/profile';
 import { buildPresence, discordAdminRestartVisible, discordHideSwitchVisible, pushDiscordPresence, readDiscordRpcStatus, type DiscordRpcStatus } from './lib/discordPresence';
-import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl } from './lib/roomLink';
+import { codeFromPastedText, desktopRoomUrl, DISCORD_SESSION_KEY, normalizeRoomCode, readStoredDiscordSession, roomCodeFromLocation, roomTargetFromDesktopUrl, shareEndsOnRoomChange } from './lib/roomLink';
 import { clampWebPreset, webShareNeedsDesktopPrompt, webViewerShouldSuggestDesktop } from './lib/desktopPrompt';
 import { petExitIsCurrent, startsPetExit } from './lib/petWatchLifecycle';
 import { petClosingOverlayCount, petContentState } from './lib/petWindowTransition';
@@ -649,6 +649,7 @@ export default function App() {
   /** Dono da sala: expulsa (com ou sem prazo). */
   const [roomOwner, setRoomOwner] = useState(false);
   const roomKickedRef = useRef<(message: string) => void>(() => {});
+  const endShareOnRoomChangeRef = useRef<(nextCode: string) => void>(() => {});
   const [linkedCode, setLinkedCode] = useState<string | null>(null);
   /** Sala que pediu senha numa entrada por link: o Home mostra o campo de senha. */
   const [passwordCode, setPasswordCode] = useState<string | null>(null);
@@ -1380,6 +1381,8 @@ export default function App() {
   // `roomGeneration` pertence à conexão que entregou a mensagem: uma conexão
   // antiga mantém a geração antiga mesmo se outra sala já foi confirmada.
   const handleSignalMessage = useCallback((msg: ServerMessage, roomGeneration: PetRoomGenerationSource = petRoomGenerationRef) => {
+    // Antes do repasse abaixo: o codificador da sala antiga não pode oferecer a tela a quem está na nova.
+    if (msg.type === 'room-created' || msg.type === 'room-joined') endShareOnRoomChangeRef.current(msg.code);
     // Host nativo: repassa offer/answer/ICE, peers e pedidos de stream ao Rust (app_bridge).
     if (nativeActiveRef.current && isNativeHostSignal(msg)) {
       void invoke('push_native_signal', { message: JSON.stringify(msg) });
@@ -2478,6 +2481,26 @@ export default function App() {
     if (roomCode) {
       saveRoomSession({ code: roomCode, nickname, wasSharing: false, savedAt: Date.now() });
     }
+  };
+
+  // Entrou em outra sala sem passar pela saída (Discord, convite, link): sem isto a captura
+  // seguia ligada na sala antiga e o app mostrava "ao vivo" na nova.
+  endShareOnRoomChangeRef.current = (nextCode: string) => {
+    if (!shareEndsOnRoomChange(isSharingRef.current, roomCodeRef.current, nextCode)) return;
+    if (nativeActiveRef.current) {
+      void trackDiagnosticArchiveTask(archiveNativeDiagnostics('troca-de-sala'));
+      nativeActiveRef.current = false;
+      rtcRef.current?.setNativeHost(false);
+      void invoke('stop_native_transmission').catch(() => {});
+    }
+    setShareNotice(null);
+    setShareReason(null);
+    rtcRef.current?.stopScreenShare();
+    setLocalStream(null);
+    setIsSharing(false);
+    isSharingRef.current = false;
+    setAudioNotice(null);
+    setRestoredNotice('Você mudou de sala e a transmissão foi encerrada.');
   };
 
   const handleLeaveRoom = async () => {

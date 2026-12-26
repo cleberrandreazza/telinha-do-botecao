@@ -115,6 +115,14 @@ export function browserRoomUrl(origin: string, code: string): string {
 }
 
 /**
+ * A transmissão pertence à sala em que começou: confirmada a entrada em outra, ela termina.
+ * Voltar para a mesma sala (reconexão) não conta como troca.
+ */
+export function shareEndsOnRoomChange(sharing: boolean, fromCode: string, toCode: string): boolean {
+  return sharing && fromCode !== '' && fromCode !== toCode;
+}
+
+/**
  * Texto colado no campo de código: link do site, `telinha://` ou o código solto.
  * Acha o link mesmo no meio de uma mensagem ("Entra aí: https://…").
  */
