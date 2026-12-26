@@ -32,3 +32,9 @@ saida.*
 
 # Testes locais de estresse e E2E (logs, exes, scripts soltos)
 /.stress/
+
+# Patches e dumps soltos de trabalho local
+/*.patch
+/*.diff
+/*.tmp.*
+*.har
