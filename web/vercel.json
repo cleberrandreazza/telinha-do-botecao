@@ -4,6 +4,6 @@
   "installCommand": "npm install",
   "framework": "vite",
   "rewrites": [
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/((?!\\.well-known(?:/|$))(?!.*\\.[A-Za-z0-9]+$).*)", "destination": "/index.html" }
   ]
 }
