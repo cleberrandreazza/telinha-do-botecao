@@ -1,0 +1,56 @@
+name: Branch de release
+
+# Fluxo: as branches prontas entram em `release/vX.Y.Z`; o PR dela para a `main` é o pedido de lançamento.
+# Ao juntar esse PR, a tag é criada e o "Release desktop" compila, publica e abre a próxima branch.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+jobs:
+  conferir:
+    name: Versão e nota prontas
+    if: >-
+      github.event.action != 'closed'
+      && startsWith(github.head_ref, 'release/v')
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir versão e nota
+        shell: bash
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: node scripts/release-version.mjs check "${HEAD_REF#release/v}"
+
+  lancar:
+    name: Criar a tag e lançar
+    if: >-
+      github.event.action == 'closed'
+      && github.event.pull_request.merged
+      && startsWith(github.head_ref, 'release/v')
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - name: Criar a tag e chamar o Release desktop
+        shell: bash
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${HEAD_REF#release/v}"
+          node scripts/release-version.mjs check "$VERSION"
+          git tag "v$VERSION"
+          git push origin "refs/tags/v$VERSION"
+          # Tag criada pelo token do Actions não dispara outro workflow; por isso a chamada direta.
+          gh workflow run release-desktop.yml --ref "v$VERSION"

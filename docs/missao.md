@@ -14,8 +14,7 @@ Projeto **open source e totalmente gratuito**, que funciona como **laboratório*
 
 ## Release desktop
 
-Só quando o usuário pedir explicitamente para "publicar uma nova release desktop" ou "lançar versão do app":
+Cada versão tem uma branch `release/vX.Y.Z`, criada sozinha quando a anterior é publicada, já com a versão nos manifestos e a nota em branco. O passo a passo está em [`desktop.md`](desktop.md#lançar-uma-versão).
 
-1. Incremente a versão semântica (patch, ou o nível pedido) sincronizada em `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` e `package.json`.
-2. Valide com `npm --prefix web test` e `cargo check --manifest-path src-tauri/Cargo.toml`.
-3. Crie o commit `chore(desktop): release vX.Y.Z`, a tag `vX.Y.Z` e rode `git push origin main --tags`. O GitHub Actions compila e publica o `telinha-do-botecao.exe` nessa tag.
+- As branches que vão para produção entram nela por PR.
+- Juntar o PR dela na `main` **lança a versão** para todo mundo. Só com pedido explícito do usuário para lançar.

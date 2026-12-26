@@ -49,17 +49,20 @@ A versão do aplicativo está em três lugares, e os três precisam ser o mesmo 
 - `src-tauri/tauri.conf.json` (`version`)
 - `package.json` (`version`)
 
-## Lançar uma versão automática
+## Lançar uma versão
 
-Um `git push` na `main` atualiza o site na Vercel. Ele não cria tag e não publica o desktop. A Release do `.exe` só nasce quando uma tag `v*` chega ao GitHub: o workflow `.github/workflows/release-desktop.yml` compila no Windows e anexa `telinha-do-botecao.exe` à Release dessa tag. Dá para disparar o mesmo workflow à mão em Actions, mas o anexo só entra se a ref for uma tag `v*`.
+Um `git push` comum na `main` atualiza o site na Vercel e não publica o desktop. Para lançar o app:
 
-1. Atualize a `version` nos três arquivos acima, por exemplo `0.1.1`.
-2. Grave o commit na `main`, crie a tag e envie os dois:
+1. A branch `release/vX.Y.Z` da próxima versão já existe: ela é aberta sozinha quando a anterior é publicada, com a versão gravada nos arquivos acima.
+2. Abra os PRs das branches prontas **com base na branch de release**.
+3. Escreva a nota em `docs/release-notes/X.Y.Z.md`. Em branco, o lançamento é recusado.
+4. Abra o PR da branch de release para a `main`. **Juntar esse PR lança a versão.**
 
-```bash
-git tag v0.1.1
-git push origin main --tags
-```
+Daí em diante é automático: `.github/workflows/release-branch.yml` cria a tag `vX.Y.Z` e chama o `release-desktop.yml`, que compila no Windows, publica a Release, posta a nota no Discord, abre a branch da versão seguinte e apaga a que foi lançada. Se a branch tiver commit que não entrou na `main`, ela fica guardada.
+
+O site e o servidor atualizam assim que o PR entra na `main`; o exe sai quando a compilação termina. Correção urgente do site pode ir direto para a `main`; depois, junte a `main` na branch de release.
+
+Para mudar o número da versão (por exemplo, `0.2.0`), crie `release/v0.2.0` a partir da branch atual e rode `node scripts/release-version.mjs prepare 0.2.0`. Se a compilação falhar, repita o workflow em Actions, na mesma tag.
 
 A tag leva o `v`. O aplicativo tira esse prefixo e compara com a versão compilada. O atualizador ignora nomes com `setup`, `installer` ou `uninstall` e usa o `.exe` portátil.
 
