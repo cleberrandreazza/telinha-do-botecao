@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { isTauriDesktop } from '../../lib/utils';
+import { handleWindowDrag } from '../../lib/windowDrag';
 
 export interface AppWindowControlsProps {
   onClose?: () => void;
@@ -125,12 +126,7 @@ export function AppTitlebar({ children, className = '', showControls = true, ...
   const desktop = isTauriDesktop();
   return (
     <div
-      data-tauri-drag-region={desktop ? true : undefined}
-      onMouseDown={desktop ? (event) => {
-        if (event.button === 0 && !(event.target as HTMLElement).closest('button, input, select, a, [data-no-drag]')) {
-          void getCurrentWebviewWindow().startDragging().catch(() => {});
-        }
-      } : undefined}
+      onMouseDown={desktop ? (event) => handleWindowDrag(event, controlsProps.showMaximize ?? true) : undefined}
       className={`flex min-w-0 w-full items-center select-none ${className}`}
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">{children}</div>

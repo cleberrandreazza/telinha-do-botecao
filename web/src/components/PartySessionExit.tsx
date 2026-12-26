@@ -1,6 +1,6 @@
 import { useEffect, useRef, type HTMLAttributes, type ReactNode } from 'react';
 import { m } from 'motion/react';
-import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { handleWindowDrag } from '../lib/windowDrag';
 import AvatarFace from './AvatarFace';
 import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import { PartyQueueButton, usePartySessionUi } from './PartySessionUi';
@@ -57,12 +57,7 @@ export function SessionPlayerHeader({
     <header
       data-session-player-header
       {...hold}
-      {...(desktop ? { 'data-tauri-drag-region': true } : {})}
-      onMouseDown={desktop ? (event) => {
-        if (event.button === 0 && !(event.target as HTMLElement).closest('button, input, select, a, [data-no-drag]')) {
-          void getCurrentWebviewWindow().startDragging();
-        }
-      } : undefined}
+      onMouseDown={desktop ? (event) => handleWindowDrag(event) : undefined}
       className={`party-top player-scrim absolute inset-x-0 top-0 z-40 flex items-center gap-3 px-4 pb-10 pt-3 text-white ${visible ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
     >
       <button type="button" aria-label="Sair da sessão" onClick={onBack} className={`${TOP_BUTTON} bg-white/10 pr-3 hover:bg-white/20`}>
