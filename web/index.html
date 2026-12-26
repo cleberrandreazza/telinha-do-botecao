@@ -55,7 +55,11 @@
     <!-- Fonts: Plus Jakarta Sans (headlines) + Geist (body) + JetBrains Mono (code) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <!-- media="print" + onload: a fonte carrega sem segurar o primeiro desenho da tela. -->
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" /></noscript>
+    <!-- No celular, a TV é a maior imagem da primeira tela: começa a baixar antes do React. -->
+    <link rel="preload" as="image" type="image/webp" href="/src/assets/pet/active.webp" media="(max-width: 760px)" fetchpriority="high" />
     <!-- Material Symbols for icons -->
   </head>
   <body>

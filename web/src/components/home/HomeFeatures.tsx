@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import girlSprite from '../../assets/pet/slot2/active.png';
-import astroSprite from '../../assets/pet/slot3/idle.png';
-import henSprite from '../../assets/pet/slot4/idle.png';
+import girlSprite from '../../assets/pet/slot2/active.webp';
+import astroSprite from '../../assets/pet/slot3/idle.webp';
+import henSprite from '../../assets/pet/slot4/idle.webp';
 
 const LIVE = 'absolute left-3 top-3 rounded-[7px] bg-[#e11d48] px-2.5 py-1 text-[13px] font-bold leading-[18px] text-white max-[760px]:left-2 max-[760px]:top-2 max-[760px]:px-[7px] max-[760px]:py-0.5 max-[760px]:text-[11px]';
 const SCREEN = 'absolute overflow-hidden rounded-[14px] border-[3px] border-[#a8562f] bg-background';
