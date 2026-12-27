@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Como compartilhar a tela e ver filmes juntos | Telinha do Botecão</title>
+    <meta name="description" content="Como compartilhar a tela com som e ver filmes em sincronia com os amigos, de graça e sem cadastro. Navegador ou app para Windows, Discord, celular e privacidade." />
+    <link rel="canonical" href="https://telinha-do-botecao.vercel.app/sobre/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Telinha do Botecão" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:url" content="https://telinha-do-botecao.vercel.app/sobre/" />
+    <meta property="og:title" content="Como compartilhar a tela e ver filmes juntos" />
+    <meta property="og:description" content="Como compartilhar a tela com som e ver filmes em sincronia com os amigos, de graça e sem cadastro. Navegador ou app para Windows, Discord, celular e privacidade." />
+    <meta property="og:image" content="https://telinha-do-botecao.vercel.app/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "inLanguage": "pt-BR",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "O Telinha do Botecão é grátis?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Sim. O site e o app são gratuitos, sem plano pago e sem cadastro. O código é aberto, com licença MIT."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Como compartilho a tela com som?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Crie uma sala, clique em Compartilhar tela e escolha a janela ou a tela. No navegador, marque a opção de compartilhar o áudio; se ela não aparecer, compartilhe uma aba. No app para Windows, o som da janela ou da tela vai junto."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Preciso instalar alguma coisa?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Não. Quem assiste pode usar só o navegador, e no computador também dá para transmitir por ele. O app para Windows é opcional, um único arquivo sem instalador, e transmite com mais qualidade."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Dá para assistir a filmes junto com os amigos?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Sim. Na watch party, play, pausa e posição ficam sincronizados para todos. Ela aceita links de vídeo, YouTube e Vimeo no navegador e no app. Torrent funciona só no app."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Funciona no celular?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Para assistir, sim, pelo navegador. Transmitir a tela só dá no computador."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Quantas pessoas podem assistir a uma live?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Cada live atende 2 navegadores direto. Quem assiste pelo app pode repassar o vídeo a até 3 pessoas, e isso abre mais vagas. Sem vaga, o navegador espera na fila."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "O vídeo passa por um servidor?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Em geral, não. O vídeo e o áudio vão direto entre as pessoas, por WebRTC. Se a rede bloquear a conexão direta, um servidor TURN pode intermediar o tráfego. A sala fica só na memória do servidor e some depois que todos saem."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Como funciona com o Discord?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Com o bot no servidor e a conta conectada no app, você entra em um canal de voz e o Telinha abre a sala daquele canal. O bot só vê em que canal cada pessoa está: não entra na call nem ouve a conversa."
+      }
+    }
+  ]
+}
+    </script>
+    <style>
+      * { box-sizing: border-box }
+      body { margin: 0; background: #0c0e12; color: #e3e5ea; font: 17px/1.6 Geist, system-ui, sans-serif }
+      header, main, footer { max-width: 760px; margin: 0 auto; padding: 0 20px }
+      header { display: flex; align-items: center; gap: 12px; padding-top: 24px }
+      header a { display: inline-flex; align-items: center; gap: 12px; color: inherit; font-weight: 700; text-decoration: none }
+      h1 { margin: 48px 0 16px; font-size: clamp(32px, 6vw, 46px); line-height: 1.1; letter-spacing: -.03em; text-wrap: balance }
+      h2 { margin: 52px 0 12px; font-size: 26px; line-height: 1.2; letter-spacing: -.02em }
+      h3 { margin: 28px 0 4px; font-size: 18px }
+      p, li, td { color: #a9b3c1 }
+      a { color: #4edea3 }
+      a:focus-visible { outline: 2px solid #4edea3; outline-offset: 3px; border-radius: 4px }
+      .acoes { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 }
+      .acoes a { padding: 13px 22px; border-radius: 14px; border: 1px solid #38404c; color: #e3e5ea; font-weight: 600; text-decoration: none }
+      .acoes a:first-child { background: #10b981; border-color: #10b981; color: #00311f }
+      .tabela { overflow-x: auto }
+      table { width: 100%; border-collapse: collapse; font-size: 15px }
+      th, td { padding: 11px 12px 11px 0; border-bottom: 1px solid #252b34; text-align: left; vertical-align: top }
+      footer { margin-top: 64px; padding-bottom: 40px; font-size: 15px }
+      footer a { margin-right: 18px }
+    </style>
+  </head>
+  <body>
+    <header><a href="/"><img src="/favicon.svg" width="36" height="36" alt="" />Telinha do Botecão</a></header>
+    <main>
+      <h1>Compartilhe a tela e veja filmes com os amigos</h1>
+      <p>O Telinha do Botecão junta lives, watch party, voz e chat na mesma sala. É grátis, de código aberto e não pede cadastro. Funciona no navegador e em um app para Windows.</p>
+      <div class="acoes"><a href="/">Abrir o Telinha</a><a href="https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest/download/Telinha.do.Botecao.exe">Baixar para Windows</a></div>
+
+      <h2>Como usar</h2>
+      <ol>
+        <li>Abra o Telinha, escolha um apelido e crie uma sala. Ela pode ter senha.</li>
+        <li>Mande o código de 6 caracteres ou o link para os amigos.</li>
+        <li>Transmita sua tela ou abra uma watch party.</li>
+      </ol>
+
+      <h2>Navegador ou app para Windows?</h2>
+      <div class="tabela"><table>
+        <thead><tr><th scope="col">Recurso</th><th scope="col">Navegador</th><th scope="col">App</th></tr></thead>
+        <tbody>
+          <tr><td>Assistir a lives, voz e chat</td><td>Sim</td><td>Sim</td></tr>
+          <tr><td>Transmitir a tela</td><td>Até 1080p a 30 FPS, no computador</td><td>Até a resolução original a 60 FPS</td></tr>
+          <tr><td>Watch party por link, YouTube e Vimeo</td><td>Sim</td><td>Sim</td></tr>
+          <tr><td>Watch party por torrent</td><td>Não</td><td>Sim</td></tr>
+          <tr><td>Legendas traduzidas para português</td><td>Não</td><td>Sim</td></tr>
+          <tr><td>Seguir o canal de voz do Discord</td><td>Não</td><td>Sim</td></tr>
+        </tbody>
+      </table></div>
+
+      <h2>Perguntas frequentes</h2>
+      <h3>O Telinha do Botecão é grátis?</h3>
+      <p>Sim. O site e o app são gratuitos, sem plano pago e sem cadastro. O código é aberto, com licença MIT.</p>
+      <h3>Como compartilho a tela com som?</h3>
+      <p>Crie uma sala, clique em Compartilhar tela e escolha a janela ou a tela. No navegador, marque a opção de compartilhar o áudio; se ela não aparecer, compartilhe uma aba. No app para Windows, o som da janela ou da tela vai junto.</p>
+      <h3>Preciso instalar alguma coisa?</h3>
+      <p>Não. Quem assiste pode usar só o navegador, e no computador também dá para transmitir por ele. O app para Windows é opcional, um único arquivo sem instalador, e transmite com mais qualidade.</p>
+      <h3>Dá para assistir a filmes junto com os amigos?</h3>
+      <p>Sim. Na watch party, play, pausa e posição ficam sincronizados para todos. Ela aceita links de vídeo, YouTube e Vimeo no navegador e no app. Torrent funciona só no app.</p>
+      <h3>Funciona no celular?</h3>
+      <p>Para assistir, sim, pelo navegador. Transmitir a tela só dá no computador.</p>
+      <h3>Quantas pessoas podem assistir a uma live?</h3>
+      <p>Cada live atende 2 navegadores direto. Quem assiste pelo app pode repassar o vídeo a até 3 pessoas, e isso abre mais vagas. Sem vaga, o navegador espera na fila.</p>
+      <h3>O vídeo passa por um servidor?</h3>
+      <p>Em geral, não. O vídeo e o áudio vão direto entre as pessoas, por WebRTC. Se a rede bloquear a conexão direta, um servidor TURN pode intermediar o tráfego. A sala fica só na memória do servidor e some depois que todos saem.</p>
+      <h3>Como funciona com o Discord?</h3>
+      <p>Com o bot no servidor e a conta conectada no app, você entra em um canal de voz e o Telinha abre a sala daquele canal. O bot só vê em que canal cada pessoa está: não entra na call nem ouve a conversa.</p>
+    </main>
+    <footer><a href="/">Abrir o Telinha</a><a href="https://github.com/cleberrandreazza/telinha-do-botecao">GitHub</a><a href="https://github.com/cleberrandreazza/telinha-do-botecao/releases">Novidades</a></footer>
+  </body>
+</html>

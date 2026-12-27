@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import type { HomeEntry } from '../../lib/homeEntry';
-import tvHover from '../../assets/pet/hover.png';
-import tvActive from '../../assets/pet/active.png';
-import girlSprite from '../../assets/pet/slot2/active.png';
-import astroSprite from '../../assets/pet/slot3/idle.png';
-import henSprite from '../../assets/pet/slot4/idle.png';
+import tvHover from '../../assets/pet/hover.webp';
+import tvActive from '../../assets/pet/active.webp';
+import girlSprite from '../../assets/pet/slot2/active.webp';
+import astroSprite from '../../assets/pet/slot3/idle.webp';
+import henSprite from '../../assets/pet/slot4/idle.webp';
 
 /** A TV muda a cara conforme o modo; a fala acompanha. */
 const TV_SPRITE: Record<HomeEntry, string> = { app: tvHover, web: tvActive };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ensureVoiceRoom, roomForVoice } from './discord-rooms.mjs';
+import { cancelRoomHold, ensureVoiceRoom, holdEmptyRoom, restoreVoiceRoom, roomForVoice } from './discord-rooms.mjs';
 
 const VOICE = '123456789012345678';
 const GUILD = '987654321098765432';
@@ -43,3 +43,36 @@ test('sala removida não reaproveita o código antigo', () => {
   assert.notEqual(next.room.code, first.room.code);
 });
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('sala recuperada do banco some se ninguém entrar', async () => {
+  const rooms = new Map();
+  let released = 0;
+  const room = restoreVoiceRoom(rooms, 'ABC234', VOICE, GUILD);
+  holdEmptyRoom(rooms, room, 10, () => { released += 1; });
+  holdEmptyRoom(rooms, room, 10, () => { released += 1; });
+  await wait(40);
+  assert.equal(rooms.size, 0);
+  assert.equal(released, 1);
+});
+
+test('sala com gente ou com o prazo cancelado continua de pé', async () => {
+  const rooms = new Map();
+  const busy = restoreVoiceRoom(rooms, 'ABC234', VOICE, GUILD);
+  holdEmptyRoom(rooms, busy, 10);
+  busy.peers.set('p1', {});
+  const back = restoreVoiceRoom(rooms, 'DEF567', VOICE, GUILD);
+  holdEmptyRoom(rooms, back, 10);
+  cancelRoomHold(back);
+  await wait(40);
+  assert.equal(rooms.size, 2);
+});
+
+test('prazo antigo não apaga a sala nova com o mesmo código', async () => {
+  const rooms = new Map();
+  holdEmptyRoom(rooms, restoreVoiceRoom(rooms, 'ABC234', VOICE, GUILD), 10);
+  rooms.delete('ABC234');
+  const next = restoreVoiceRoom(rooms, 'ABC234', VOICE, GUILD);
+  await wait(40);
+  assert.equal(rooms.get('ABC234'), next);
+});

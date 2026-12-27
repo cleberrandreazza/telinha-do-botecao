@@ -1158,15 +1158,15 @@ test('o relatório nativo vazio não completa fila nem bitrate com outro campo',
   equal(rows.find((row) => row.label === 'srflx')?.value, 'n/d');
   const exposed = {
     ...report,
-    srflx: '189.68.204.83:53300',
-    srflxError: 'mapeou 189.68.204.83:53300',
-    turnError: 'relay 189.68.204.83:9',
+    srflx: '203.0.113.83:53300',
+    srflxError: 'mapeou 203.0.113.83:53300',
+    turnError: 'relay 203.0.113.83:9',
   } as unknown as NativeStreamReport;
   const exposedRows = nativeStreamRows(exposed);
   equal(exposedRows.find((row) => row.label === 'srflx')?.value, 'disponível');
-  ok(!exposedRows.some((row) => row.value.includes('189.68.204.83')));
+  ok(!exposedRows.some((row) => row.value.includes('203.0.113.83')));
   const dumpedNative = JSON.stringify(sanitize(exposed));
-  ok(!dumpedNative.includes('189.68.204.83'));
+  ok(!dumpedNative.includes('203.0.113.83'));
   ok(!dumpedNative.includes('53300'));
   const envelope = buildHostEnvelope({
     sessionId: 'sess',

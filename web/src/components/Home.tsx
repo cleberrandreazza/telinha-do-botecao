@@ -358,6 +358,11 @@ export default function Home({ onCreateRoom, onJoinRoom, onSyncDiscord, password
 
       <HomeFeatures />
       <HomeDiscordGuide />
+      <footer className="border-t border-line-soft px-4 py-6 text-center text-sm text-subtle">
+        <a href="/sobre/" className="inline-flex min-h-11 items-center underline decoration-line-strong underline-offset-4 hover:text-on-surface">
+          Como funciona e perguntas frequentes
+        </a>
+      </footer>
       {downloadModal}
     </>
   );

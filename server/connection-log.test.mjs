@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+import { createConnectionLog } from './connection-log.mjs';
+
+// Relógio e timers falsos: a janela de 20 s passa com advance(), sem esperar de verdade.
+function clock(extra = {}) {
+  let t = 1_000;
+  const timers = new Set();
+  const lines = [];
+  const log = createConnectionLog({
+    write: (line) => lines.push(line),
+    now: () => t,
+    setTimer: (fn, ms) => {
+      const timer = { fn, at: t + ms, unref() { return this; } };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimer: (timer) => timers.delete(timer),
+    ...extra,
+  });
+  return {
+    log,
+    lines,
+    timers,
+    advance(ms) {
+      t += ms;
+      for (const timer of [...timers]) if (timer.at <= t && timers.delete(timer)) timer.fn();
+    },
+  };
+}
+
+const app = (id, version = '0.1.42') => ({ id, kind: 'app', version });
+const site = (id) => ({ id, kind: 'site', version: null });
+
+test('sem offer, a linha diz sem-offer e fecha quando a janela acaba', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.advance(20_000);
+  assert.deepEqual(c.lines, [
+    '[conexao] espectador=p7(site) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- tempo=20000ms',
+  ]);
+  assert.equal(c.timers.size, 0);
+});
+
+test('offer do transmissor e answer do espectador dão sinais-completos', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: app('p7', null), sharer: app('p3') });
+  c.advance(120);
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', sdp: 'v=0' });
+  c.advance(10);
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', sdp: 'v=0' });
+  c.advance(20);
+  c.log.signal({ type: 'answer', linkId: 'L1', fromId: 'p7', sdp: 'v=0' });
+  c.log.ended('p7', 'p3');
+  assert.equal(c.lines.length, 1);
+  assert.match(c.lines[0], / etapa=sinais-completos /);
+  assert.match(c.lines[0], / offer=\+120ms answer=\+150ms /);
+  assert.match(c.lines[0], / encerrou=espectador$/);
+});
+
+test('offer sem answer fica como sem-answer', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', sdp: 'v=0' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / etapa=sem-answer pedidos=1 offer=\+0ms answer=- /);
+});
+
+test('answer só do espectador conta e offer vinda do espectador é ignorada', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p7', sdp: 'v=0' });
+  c.log.signal({ type: 'answer', linkId: 'L1', fromId: 'p3', sdp: 'v=0' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / etapa=sem-offer pedidos=1 offer=- answer=- /);
+});
+
+test('rotas vêm dos candidates e só das linhas a=candidate do SDP', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({
+    type: 'offer',
+    linkId: 'L1',
+    fromId: 'p3',
+    sdp: 'o=- typ host\r\na=ice-ufrag:typ host\r\na=candidate:1 1 udp 2 9.9.9.9 9 typ srflx raddr 0.0.0.0\r\n',
+    candidate: { candidate: 'candidate:2 1 udp 3 8.8.8.8 8 typ relay raddr 0.0.0.0' },
+  });
+  c.log.signal({
+    type: 'answer',
+    linkId: 'L1',
+    fromId: 'p7',
+    sdp: { sdp: 'a=candidate:4 1 udp 5 10.0.0.2 5 typ host' },
+    candidate: 'candidate:6 1 udp 7 7.7.7.7 7 typ prflx',
+  });
+  c.advance(20_000);
+  assert.match(c.lines[0], / rotas-transmissor=srflx,relay rotas-espectador=host,prflx tempo=/);
+});
+
+test('pedido repetido não reinicia o timer nem zera as etapas', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.advance(100);
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', sdp: 'v=0' });
+  c.advance(9_900);
+  c.log.requested({ linkId: 'L2', viewer: site('p7'), sharer: app('p3') });
+  assert.equal(c.lines.length, 0);
+  c.advance(10_000);
+  assert.equal(c.lines.length, 1);
+  assert.match(c.lines[0], / pedidos=2 offer=\+100ms answer=- .* tempo=20000ms$/);
+});
+
+test('pedido repetido associa o novo linkId à mesma tentativa', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.requested({ linkId: 'L2', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L2', fromId: 'p3', sdp: 'v=0' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / pedidos=2 offer=\+0ms /);
+});
+
+test('guarda no máximo 8 linkIds: o mais antigo deixa de valer', () => {
+  const c = clock();
+  for (let i = 0; i < 9; i += 1) {
+    c.log.requested({ linkId: `L${i}`, viewer: site('p7'), sharer: app('p3') });
+  }
+  c.log.signal({ type: 'offer', linkId: 'L0', fromId: 'p3', sdp: 'v=0' });
+  c.log.signal({ type: 'offer', linkId: 'L8', fromId: 'p3', sdp: 'v=0' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / pedidos=9 offer=\+0ms /);
+});
+
+test('ended do espectador conclui só o par pedido', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'A', viewer: site('p7'), sharer: app('p3') });
+  c.log.requested({ linkId: 'B', viewer: site('p7'), sharer: app('p9') });
+  c.log.ended('p7', 'p9');
+  assert.equal(c.lines.length, 1);
+  assert.match(c.lines[0], /transmissor=p9\(app 0\.1\.42\) .* encerrou=espectador$/);
+  c.advance(20_000);
+  assert.equal(c.lines.length, 2);
+  assert.match(c.lines[1], /transmissor=p3\(app 0\.1\.42\) .* tempo=20000ms$/);
+});
+
+test('ended sem sharerId, pelo transmissor, conclui com encerrou=transmissor', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'A', viewer: site('p7'), sharer: app('p3') });
+  c.log.ended('p3');
+  assert.equal(c.lines.length, 1);
+  assert.match(c.lines[0], / encerrou=transmissor$/);
+  assert.equal(c.timers.size, 0);
+});
+
+test('transmissor que para não encerra a tentativa em que ele assiste', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'A', viewer: site('p7'), sharer: app('p3') });
+  c.log.requested({ linkId: 'B', viewer: app('p3'), sharer: app('p9') });
+  c.log.sharerStopped('p3');
+  assert.equal(c.lines.length, 1);
+  assert.match(c.lines[0], /espectador=p7\(site\) transmissor=p3\(app 0\.1\.42\) .* encerrou=transmissor$/);
+  c.log.ended('p3', 'p9');
+  assert.equal(c.lines.length, 2);
+  assert.match(c.lines[1], /espectador=p3\(app 0\.1\.42\) .* encerrou=espectador$/);
+});
+
+test('linkId desconhecido é ignorado em silêncio', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  assert.doesNotThrow(() => c.log.signal({ type: 'offer', linkId: 'nao-existe', fromId: 'p3', sdp: 'v=0' }));
+  c.advance(20_000);
+  assert.match(c.lines[0], / offer=- /);
+});
+
+test('maxOpen ignora as tentativas novas além do limite', () => {
+  const c = clock({ maxOpen: 2 });
+  c.log.requested({ linkId: 'A', viewer: site('p1'), sharer: app('p3') });
+  c.log.requested({ linkId: 'B', viewer: site('p2'), sharer: app('p3') });
+  c.log.requested({ linkId: 'C', viewer: site('p4'), sharer: app('p3') });
+  c.log.requested({ linkId: 'D', viewer: site('p1'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'C', fromId: 'p3', sdp: 'v=0' });
+  c.advance(20_000);
+  assert.equal(c.lines.length, 2);
+  assert.ok(c.lines.every((line) => !line.includes('espectador=p4')));
+  assert.match(c.lines[0], /espectador=p1\(site\) .* pedidos=2 /);
+});
+
+test('entrada malformada nunca lança erro', () => {
+  const c = clock();
+  const ruins = [null, undefined, 'texto', 42, [], {}, { candidate: 42, sdp: [] }];
+  for (const ruim of ruins) {
+    assert.doesNotThrow(() => c.log.requested(ruim));
+    assert.doesNotThrow(() => c.log.signal(ruim));
+    assert.doesNotThrow(() => c.log.ended(ruim));
+    assert.doesNotThrow(() => c.log.sharerStopped(ruim));
+  }
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  assert.doesNotThrow(() => c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: 42, sdp: [] }));
+  c.advance(20_000);
+  assert.equal(c.lines.length, 1);
+});
+
+test('a linha não contém IP, linkId nem SDP, e versão sem v', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'segredo-123', viewer: { id: 'p7', kind: 'app', version: 'v0.1.42' }, sharer: site('p3') });
+  c.log.signal({ type: 'offer', linkId: 'segredo-123', fromId: 'p3', sdp: 'a=candidate:1 1 udp 1 201.2.3.4 5 typ host' });
+  c.advance(20_000);
+  const [line] = c.lines;
+  assert.ok(!line.includes('segredo-123'));
+  assert.ok(!/\d+\.\d+\.\d+\.\d+/.test(line.replace(/ 0\.1\.42/, '')));
+  assert.match(line, /espectador=p7\(app 0\.1\.42\)/);
+  assert.match(line, /transmissor=p3\(site\)/);
+});
+
+test('versão ausente aparece só como (app) ou (site)', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: { id: 'p7', kind: 'app', version: 'x' }, sharer: { id: 'p3', kind: 'site' } });
+  c.advance(20_000);
+  assert.match(c.lines[0], /espectador=p7\(app\) transmissor=p3\(site\) /);
+});
+
+test('nada é escrito duas vezes', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.ended('p7', 'p3');
+  c.log.ended('p7');
+  c.log.sharerStopped('p3');
+  c.advance(20_000);
+  c.log.signal({ type: 'answer', linkId: 'L1', fromId: 'p7', sdp: 'v=0' });
+  assert.equal(c.lines.length, 1);
+  assert.equal(c.timers.size, 0);
+});
+
+// Servidor de verdade: a linha sai no stdout e nunca traz IP nem linkId.
+const PORT = 20_000 + Math.floor(Math.random() * 20_000);
+let server;
+let saida = '';
+
+before(async () => {
+  server = spawn(process.execPath, [fileURLToPath(new URL('./index.mjs', import.meta.url))], {
+    env: { ...process.env, PORT: String(PORT), DATABASE_URL: '', DISCORD_CLIENT_ID: '', DISCORD_BOT_TOKEN: '', RELAY_TREE: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  server.stdout.on('data', (data) => { saida += data.toString(); });
+  server.stderr.on('data', () => {});
+  for (let i = 0; i < 100; i += 1) {
+    const ok = await fetch(`http://127.0.0.1:${PORT}/health`).then((r) => r.ok, () => false);
+    if (ok) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('o servidor não subiu');
+});
+
+after(() => server?.kill());
+
+const SOON = 5_000;
+
+async function connect() {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
+  const inbox = [];
+  const waiting = new Set();
+  ws.on('message', (data) => {
+    inbox.push(JSON.parse(data.toString()));
+    for (const check of [...waiting]) check();
+  });
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  const next = (type) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { waiting.delete(check); reject(new Error(`sem ${type}`)); }, SOON);
+    const check = () => {
+      const index = inbox.findIndex((msg) => msg.type === type);
+      if (index < 0) return;
+      clearTimeout(timer);
+      waiting.delete(check);
+      resolve(inbox.splice(index, 1)[0]);
+    };
+    waiting.add(check);
+    check();
+  });
+  return { ws, next, send: (msg) => ws.send(JSON.stringify(msg)) };
+}
+
+async function linhaNoStdout(trecho) {
+  for (let i = 0; i < 100; i += 1) {
+    const achada = saida.split('\n').find((linha) => linha.includes(trecho));
+    if (achada) return achada;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`sem linha com ${trecho}`);
+}
+
+test('pedido, offer e answer de verdade viram uma linha com sinais-completos', async () => {
+  const host = await connect();
+  const viewer = await connect();
+  try {
+    host.send({ type: 'create-room', nickname: 'host', isDesktop: true, clientType: 'desktop', clientVersion: '99.0.0' });
+    const { code, peerId: hostId } = await host.next('room-created');
+    host.send({ type: 'start-sharing', transmissionId: 't1' });
+    viewer.send({ type: 'join-room', code, nickname: 'web' });
+    const viewerId = (await viewer.next('room-joined')).peerId;
+
+    viewer.send({ type: 'request-stream', sharerId: hostId });
+    const { linkId } = await host.next('stream-requested');
+    host.send({ type: 'offer', to: viewerId, linkId, sdp: 'v=0\r\na=candidate:1 1 udp 2 1.2.3.4 5000 typ host\r\n' });
+    await viewer.next('offer');
+    viewer.send({ type: 'answer', to: hostId, linkId, sdp: 'v=0\r\na=candidate:2 1 udp 2 5.6.7.8 6000 typ host\r\n' });
+    await host.next('answer');
+    viewer.send({ type: 'stop-watching', sharerId: hostId });
+
+    const linha = await linhaNoStdout('[conexao]');
+    assert.match(linha, /^\[conexao\] espectador=\S+\(site\) transmissor=\S+\(app 99\.0\.0\) etapa=sinais-completos pedidos=1 offer=\+\d+ms answer=\+\d+ms rotas-transmissor=host rotas-espectador=host tempo=\d+ms encerrou=espectador$/);
+    assert.ok(!linha.includes(linkId));
+    assert.ok(!linha.includes('1.2.3.4'));
+    assert.ok(!linha.includes('5.6.7.8'));
+  } finally {
+    host.ws.close();
+    viewer.ws.close();
+  }
+});

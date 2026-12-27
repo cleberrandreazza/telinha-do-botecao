@@ -36,6 +36,7 @@ import {
   summarizeTelemetry,
 } from './relay-protocol.mjs';
 import { callWebQueue, claimWebSeat, leaveWebQueue } from './web-queue.mjs';
+import { createConnectionLog } from './connection-log.mjs';
 import {
   canWatchStream,
   channelHistory,
@@ -82,7 +83,8 @@ import { encoderFor, readEncoder, relaySpeaker, signalDestination, staleSelves, 
 import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { createDiscordGateway, createVoiceStateTracker } from './discord-gateway.mjs';
-import { ensureVoiceRoom, restoreVoiceRoom, normalizeWebOrigin } from './discord-rooms.mjs';
+import { ensureVoiceRoom, restoreVoiceRoom, normalizeWebOrigin, cancelRoomHold, holdEmptyRoom } from './discord-rooms.mjs';
+import { createTurnCredentialsHandler } from './turn-credentials.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { handleYouTubeStoryboardRequest } from './youtube-storyboard.mjs';
@@ -149,6 +151,17 @@ function readMinClientVersion() {
   return '0.0.0';
 }
 
+// Diário de tentativas de assistir (uma linha por tentativa). Só o servidor; nenhuma mensagem muda.
+const connectionLog = createConnectionLog();
+function connectionSide(peer) {
+  return { id: peer.id, kind: peer.isDesktop ? 'app' : 'site', version: peer.clientVersion ?? null };
+}
+// Guarda a versão do cliente para o diário; só número de versão válido passa.
+function noteClientVersion(peer, msg) {
+  const version = typeof msg?.clientVersion === 'string' ? msg.clientVersion.trim() : '';
+  peer.clientVersion = /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version) ? version : null;
+}
+
 function rejectIfUpdateRequired(ws, msg) {
   if (!clientNeedsUpdate(msg?.clientVersion, MIN_CLIENT_VERSION, msg?.isDesktop === true)) return false;
   send(ws, {
@@ -173,6 +186,8 @@ const ROOM_EMPTY_GRACE_MS = parseInt(process.env.ROOM_EMPTY_GRACE_MS || '30000',
 /** Evento de watch party sobrevive 5 min depois que o último sai da sala. */
 const PARTY_ROOM_HOLD_MS = 5 * 60 * 1000;
 const DISCORD_VOICE_GRACE_MS = 10_000;
+/** O código do canal fica no banco: a sala apagada volta igual quando alguém entra. */
+const DISCORD_ROOM_HOLD_MS = 5 * 60 * 1000;
 /** De quanto em quanto tempo a fila de navegadores confere se abriu vaga. */
 const WEB_QUEUE_INTERVAL_MS = 1_000;
 /** Navegadores atendidos direto por quem transmite. A árvore soma as vagas dela; o app não conta. */
@@ -467,22 +482,9 @@ function roomPrivateFlag(room) {
   return Boolean(room.password || room.discordPrivate || room.discordRestricted);
 }
 
-/** Sala apontada pelo IPC fica reservada para o primeiro app que entrar. */
+/** Sala do Discord sem ninguém: some sozinha se ninguém entrar. */
 function holdEmptyDiscordRoom(room) {
-  if (!room || room.discordHoldTimer || room.peers.size > 0) return;
-  room.discordHoldTimer = setTimeout(() => {
-    room.discordHoldTimer = null;
-    if (room.peers.size > 0) return;
-    rooms.delete(room.code);
-    console.log('[discord] sala da call liberada');
-  }, 2 * 60 * 60 * 1000);
-  if (typeof room.discordHoldTimer.unref === 'function') room.discordHoldTimer.unref();
-}
-
-function cancelDiscordHold(room) {
-  if (!room?.discordHoldTimer) return;
-  clearTimeout(room.discordHoldTimer);
-  room.discordHoldTimer = null;
+  holdEmptyRoom(rooms, room, DISCORD_ROOM_HOLD_MS, () => console.log(`[discord] sala da call liberada: ${room.code}`));
 }
 
 /**
@@ -490,7 +492,7 @@ function cancelDiscordHold(room) {
  * ROOM_EMPTY_GRACE_MS para o F5. Com watch party, espera 5 min.
  */
 function scheduleRoomCleanup(room) {
-  cancelDiscordHold(room);
+  cancelRoomHold(room);
   if (room.cleanupTimer) return;
   room.emptySince = Date.now();
   const wait = room.parties?.size ? PARTY_ROOM_HOLD_MS : ROOM_EMPTY_GRACE_MS;
@@ -514,7 +516,7 @@ function scheduleRoomCleanup(room) {
 
 /** A sala voltou a ter gente: cancela a remoção pendente. */
 function cancelRoomCleanup(room) {
-  cancelDiscordHold(room);
+  cancelRoomHold(room);
   if (!room.cleanupTimer) return;
   clearTimeout(room.cleanupTimer);
   room.cleanupTimer = null;
@@ -619,6 +621,10 @@ function removeFromRoom(peer, { kicked = false } = {}) {
   const stoppedSharerId = peer.isSharing
     ? peer.id
     : (peer.encoder && peer.encoderHostId ? peer.encoderHostId : null);
+  connectionLog.ended(peer.id);
+  if (stoppedSharerId && (peer.isSharing || room.peers.get(peer.encoderHostId)?.isSharing)) {
+    connectionLog.sharerStopped(stoppedSharerId);
+  }
 
   const roomCode = peer.roomCode;
   const key = peer.presenceKey || peer.id;
@@ -715,6 +721,7 @@ function evictStaleSelf(room, peer) {
 
 // ── HTTP server ─────────────────────────────────────────
 // Erro sem tratamento num pedido (URL torta, banco fora do ar) fecharia o processo com todas as salas.
+const handleTurnCredentials = createTurnCredentialsHandler();
 const httpServer = createServer((req, res) => {
   handleHttp(req, res).catch((error) => {
     console.error('[http] pedido falhou:', error?.message || error);
@@ -725,6 +732,7 @@ const httpServer = createServer((req, res) => {
 
 async function handleHttp(req, res) {
   if (discordOAuth && await discordOAuth.handle(req, res)) return;
+  if ((req.url || '').split('?')[0] === '/api/turn/credentials') return handleTurnCredentials(req, res);
   // health check
   const requestPath = (req.url || '').split('?')[0];
   const inviteMatch = requestPath.match(/^\/api\/invite\/([A-Za-z0-9_-]{32,64})$/);
@@ -858,6 +866,7 @@ wss.on('connection', (ws) => {
     roomCode: null,
     isSharing: false,
     isDesktop: false,
+    clientVersion: null,
     clientType: 'web',
     encoder: false,
     encoderHostId: null,
@@ -910,6 +919,7 @@ wss.on('connection', (ws) => {
     switch (msg.type) {
       case 'hello': {
         applyClientType(ws, peer, msg);
+        noteClientVersion(peer, msg);
         rejectIfUpdateRequired(ws, msg);
         break;
       }
@@ -968,6 +978,7 @@ wss.on('connection', (ws) => {
 
       // ── Criar sala ──
       case 'create-room': {
+        noteClientVersion(peer, msg);
         if (rejectIfUpdateRequired(ws, msg)) return;
         const discordProfile = await discordIdentity(msg);
         if (ws.readyState !== ws.OPEN) return;
@@ -1023,6 +1034,7 @@ wss.on('connection', (ws) => {
 
       // ── Entrar na sala ──
       case 'join-room': {
+        noteClientVersion(peer, msg);
         if (rejectIfUpdateRequired(ws, msg)) return;
         const code = (typeof msg.code === 'string' ? msg.code : '').toUpperCase().trim();
         // Antes de procurar a sala: ela pode sumir durante a espera.
@@ -1032,6 +1044,8 @@ wss.on('connection', (ws) => {
         if (!room && discordStore) {
           const mapping = await discordStore.getVoiceRoomByCode(code).catch(() => null);
           if (mapping) room = restoreVoiceRoom(rooms, code, mapping.voiceChannelId, mapping.guildId);
+          // A entrada ainda pode ser recusada: sem prazo, a sala ficaria vazia para sempre.
+          holdEmptyDiscordRoom(room);
         }
         if (!room) {
           send(ws, { type: 'error', message: 'Sala não encontrada.' });
@@ -1224,6 +1238,7 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         if (!room) break;
         const host = peer.encoder && peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
+        connectionLog.sharerStopped((host ?? peer).id);
         const stoppedTransmissionId = host?.transmissionId ?? peer.transmissionId ?? undefined;
         if (host) host.streamAudience = 'room';
         peer.transmissionId = null;
@@ -1372,6 +1387,7 @@ wss.on('connection', (ws) => {
         const sharerId = relaySharerId(msg.sharerId);
         if (sharerId) relay.sharerId = sharerId;
         send(dest.ws, relay);
+        if (!purpose) connectionLog.signal({ type: msg.type, linkId, fromId: peer.id, sdp: msg.sdp, candidate: msg.candidate });
         break;
       }
 
@@ -1790,6 +1806,7 @@ wss.on('connection', (ws) => {
           transmissionId: sharer.transmissionId ?? dest.transmissionId ?? undefined,
           linkId,
         });
+        connectionLog.requested({ linkId, viewer: connectionSide(peer), sharer: connectionSide(sharer) });
         const voiceChannel = sharer.voiceChannelId ? room.voiceChannels?.get(sharer.voiceChannelId) : null;
         const liveChannel = voiceChannel && voiceChannel.kind !== 'away' ? voiceChannel.id : null;
         if (liveChannel && liveChannel !== (peer.voiceChannelId || null)) {
@@ -1816,6 +1833,7 @@ wss.on('connection', (ws) => {
           forgetWatch(peer, sharer.id);
           broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
         }
+        connectionLog.ended(peer.id, sharer.id);
         const dest = encoderFor(room.peers, sharer.id) || sharer;
         send(dest.ws, { type: 'stop-watching', from: peer.id });
         break;
@@ -2089,7 +2107,10 @@ async function ensureDiscordVoiceRoom(guildId, channelId) {
   const storedCode = await discordStore.getVoiceRoom(guildId, channelId);
   if (storedCode) {
     const restored = restoreVoiceRoom(rooms, storedCode, channelId, guildId);
-    if (restored) return restored;
+    if (restored) {
+      holdEmptyDiscordRoom(restored);
+      return restored;
+    }
   }
   const alreadyPresent = [...rooms.values()].find((room) => room.guildId === guildId && room.voiceChannelId === channelId);
   if (alreadyPresent) return alreadyPresent;

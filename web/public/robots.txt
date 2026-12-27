@@ -1,0 +1,5 @@
+# Buscadores e robôs de IA são bem-vindos.
+User-agent: *
+Allow: /
+
+Sitemap: https://telinha-do-botecao.vercel.app/sitemap.xml

@@ -1,0 +1,28 @@
+# Telinha do Botecão
+
+> Compartilhamento de tela e watch party entre amigos: grátis, de código aberto (MIT) e sem cadastro. Funciona no navegador e em um app para Windows. O vídeo das lives vai direto entre as pessoas (P2P, WebRTC).
+
+English: Telinha do Botecão is a free, open-source, no-signup screen sharing and watch party app. It runs in the browser and as a portable Windows app. Live video goes peer-to-peer over WebRTC. The interface is in Brazilian Portuguese.
+
+Como usar: crie uma sala, mande o código de 6 caracteres e quem receber entra pelo navegador ou pelo app.
+
+- Lives: várias telas na mesma sala, com som. No navegador, até 1080p a 30 FPS; no app, até a resolução original a 60 FPS, com codificação na placa de vídeo.
+- Watch party: filmes, séries, YouTube e Vimeo sincronizados, com fila compartilhada. Torrent e legendas traduzidas para português só no app.
+- Conversa: voz com Push-to-Talk, webcam, chat com imagens, GIFs e arquivos de até 50 MB.
+- Discord: com o bot no servidor, o app abre a sala do canal de voz em que a pessoa está.
+- Limites: transmitir pelo celular não é possível, só assistir. O app existe só para Windows. Cada live atende 2 navegadores direto; o repasse entre apps abre mais vagas.
+- Privacidade: a sala fica só na memória do servidor e some depois que todos saem. Se a rede bloquear a conexão direta, um servidor TURN pode intermediar o tráfego.
+
+## Páginas
+
+- [Abrir o Telinha](https://telinha-do-botecao.vercel.app/): criar ou entrar em uma sala
+- [Como funciona e perguntas frequentes](https://telinha-do-botecao.vercel.app/sobre/)
+- [Baixar para Windows](https://github.com/cleberrandreazza/telinha-do-botecao/releases/latest)
+
+## Código e documentação
+
+- [Repositório e README](https://github.com/cleberrandreazza/telinha-do-botecao)
+- [Salas](https://github.com/cleberrandreazza/telinha-do-botecao/blob/main/docs/rooms.md)
+- [Watch party](https://github.com/cleberrandreazza/telinha-do-botecao/blob/main/docs/media-engine.md)
+- [Bot do Discord](https://github.com/cleberrandreazza/telinha-do-botecao/blob/main/docs/discord.md)
+- [Missão do projeto](https://github.com/cleberrandreazza/telinha-do-botecao/blob/main/docs/missao.md)
