@@ -1,6 +1,6 @@
 import type { SignalingClient } from '../signaling';
 import type { ServerMessage } from '../types';
-import { ensureIceServers, peerRtcConfiguration, uniqueIceCandidates } from '../icePolicy';
+import { directIceServers, peerRtcConfiguration, uniqueIceCandidates } from '../icePolicy';
 import type { PartySource } from './partyTypes';
 import { archiveDiagnosticReport } from '../diagnostics/export';
 import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from '../diagnostics/recording';
@@ -363,7 +363,8 @@ export class PartySwarm {
 
   private async iceConfig(): Promise<RTCConfiguration> {
     if (this.rtcConfig) return this.rtcConfig;
-    this.rtcConfig = peerRtcConfiguration(await ensureIceServers());
+    // Enxame da festa não usa o TURN: a cota é pequena e fica para a tela e o áudio.
+    this.rtcConfig = peerRtcConfiguration(directIceServers());
     return this.rtcConfig;
   }
 

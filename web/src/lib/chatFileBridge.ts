@@ -8,7 +8,7 @@ import {
   type ChatFileAttachmentMeta,
   type ChatFileControlMessage,
 } from './chatFileProtocol.ts';
-import { ensureIceServers, peerRtcConfiguration, uniqueIceCandidates } from './icePolicy.ts';
+import { directIceServers, peerRtcConfiguration, uniqueIceCandidates } from './icePolicy.ts';
 
 type ProgressCb = (pct: number) => void;
 
@@ -23,7 +23,8 @@ export class ChatFileCancelled extends Error {
 }
 
 async function defaultIceConfig(): Promise<RTCConfiguration> {
-  return peerRtcConfiguration(await ensureIceServers());
+  // Arquivo não usa o TURN: a cota é pequena e fica para a tela e o áudio.
+  return peerRtcConfiguration(directIceServers());
 }
 
 interface PendingDownload {
@@ -59,7 +60,6 @@ export class ChatFileBridge {
   private readonly requested = new Map<string, { peerId: string; started: boolean; cancelled: boolean; release: (error: Error) => void }>();
   /** fileId em transferência por peer (lado que baixa). */
   private readonly receivingFileId = new Map<string, string>();
-  private rtcIce: RTCConfiguration | null = null;
   private readonly chatIceEarly = new Map<string, RTCIceCandidateInit[]>();
 
   private readonly loadIceConfig: () => Promise<RTCConfiguration>;
@@ -253,10 +253,7 @@ export class ChatFileBridge {
   }
 
   private async iceConfig(): Promise<RTCConfiguration> {
-    if (this.rtcIce) return this.rtcIce;
-    const ice = await this.loadIceConfig();
-    this.rtcIce = ice;
-    return ice;
+    return this.loadIceConfig();
   }
 
   private async ensureChannel(peerId: string, asInitiator: boolean) {

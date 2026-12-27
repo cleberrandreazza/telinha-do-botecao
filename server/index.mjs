@@ -84,6 +84,7 @@ import { createDiscordStore } from './discord-store.mjs';
 import { createDiscordOAuth } from './discord-oauth.mjs';
 import { createDiscordGateway, createVoiceStateTracker } from './discord-gateway.mjs';
 import { ensureVoiceRoom, restoreVoiceRoom, normalizeWebOrigin, cancelRoomHold, holdEmptyRoom } from './discord-rooms.mjs';
+import { createTurnCredentialsHandler } from './turn-credentials.mjs';
 import { clientNeedsUpdate } from './client-version.mjs';
 import { handleLinkPreviewRequest } from './link-preview.mjs';
 import { handleYouTubeStoryboardRequest } from './youtube-storyboard.mjs';
@@ -720,6 +721,7 @@ function evictStaleSelf(room, peer) {
 
 // ── HTTP server ─────────────────────────────────────────
 // Erro sem tratamento num pedido (URL torta, banco fora do ar) fecharia o processo com todas as salas.
+const handleTurnCredentials = createTurnCredentialsHandler();
 const httpServer = createServer((req, res) => {
   handleHttp(req, res).catch((error) => {
     console.error('[http] pedido falhou:', error?.message || error);
@@ -730,6 +732,7 @@ const httpServer = createServer((req, res) => {
 
 async function handleHttp(req, res) {
   if (discordOAuth && await discordOAuth.handle(req, res)) return;
+  if ((req.url || '').split('?')[0] === '/api/turn/credentials') return handleTurnCredentials(req, res);
   // health check
   const requestPath = (req.url || '').split('?')[0];
   const inviteMatch = requestPath.match(/^\/api\/invite\/([A-Za-z0-9_-]{32,64})$/);

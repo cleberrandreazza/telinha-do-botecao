@@ -102,7 +102,6 @@ export class RoomCommsManager {
   private readonly roomPeerIds = new Set<string>();
   private readonly pcs = new Map<string, PeerRtc>();
   private readonly commsIceEarly = new Map<string, RTCIceCandidateInit[]>();
-  private rtcIce: RTCConfiguration | null = null;
 
   private settings: VoiceSettings = loadVoiceSettings();
   private appAudioMuted = false;
@@ -502,11 +501,9 @@ export class RoomCommsManager {
   }
 
   private async iceConfig(): Promise<RTCConfiguration> {
-    if (this.rtcIce) return this.rtcIce;
+    // Sem cache local: ensureIceServers já guarda o TURN por 6 h e tenta de novo após falha.
     const servers = await ensureIceServers();
-    const ice = peerRtcConfiguration(servers);
-    this.rtcIce = ice;
-    return ice;
+    return peerRtcConfiguration(servers);
   }
 
   private async syncMesh() {
