@@ -245,8 +245,6 @@ interface RoomProps {
   onStartSharing: () => void;
   onStopSharing: () => void;
   onLeaveRoom: () => void;
-  /** Latência (ms) até o servidor da sala; null enquanto não há medida. */
-  latencyMs?: number | null;
   subscribeStats?: (peerId: string, cb: (snapshot: DiagnosticsSnapshot) => void) => () => void;
   pushPlayback?: (peerId: string, sample: PlaybackSample) => boolean;
   pushAudioPlayback?: (peerId: string, report: AudioPlaybackReport) => boolean;
@@ -348,7 +346,6 @@ export default function Room({
   onStartSharing,
   onStopSharing,
   onLeaveRoom,
-  latencyMs = null,
   subscribeStats,
   pushPlayback,
   pushAudioPlayback,
@@ -1916,7 +1913,6 @@ export default function Room({
           avatarUrl={peers.find((p) => p.id === myPeerId)?.avatarUrl}
           nickname={nickname}
           speaking={roomComms?.speaking}
-          latencyMs={latencyMs}
           peerPings={peerPings}
         />
 

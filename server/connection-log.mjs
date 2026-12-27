@@ -72,6 +72,15 @@ export function createConnectionLog({
 
   // Um pedido repetido do mesmo par só soma: não reinicia o timer nem zera as etapas.
   function requested(input) {
+    open(input, 1);
+  }
+
+  // O app oferece a live a quem já está na sala antes de a pessoa pedir: a tentativa começa na offer, com pedidos=0.
+  function offered(input) {
+    open(input, 0);
+  }
+
+  function open(input, asked) {
     const { linkId, viewer, sharer } = input ?? {};
     if (!viewer?.id || !sharer?.id) return;
     const v = side(viewer);
@@ -79,11 +88,11 @@ export function createConnectionLog({
     const key = `${v.id}>${s.id}`;
     let attempt = attempts.get(key);
     if (attempt) {
-      attempt.requests += 1;
+      attempt.requests += asked;
     } else {
       if (attempts.size >= maxOpen) return;
       attempt = {
-        key, viewer: v, sharer: s, startedAt: now(), requests: 1, links: [],
+        key, viewer: v, sharer: s, startedAt: now(), requests: asked, links: [],
         offerAt: null, answerAt: null, routesViewer: new Set(), routesSharer: new Set(), timer: null,
       };
       attempts.set(key, attempt);
@@ -97,11 +106,22 @@ export function createConnectionLog({
     }
   }
 
-  // Sinal de um linkId desconhecido é ignorado em silêncio.
+  // O transmissor nativo pode mandar sinais sem o linkId do pedido: aí vale o par.
+  // Offer sai do transmissor, answer sai do espectador e, no candidato, `linkRole` é o papel de quem recebe.
+  function attemptOf({ type, linkId, fromId, toId, linkRole }) {
+    const known = typeof linkId === 'string' ? attempts.get(byLink.get(linkId)) : undefined;
+    if (known) return known;
+    const asSharer = attempts.get(`${toId}>${fromId}`);
+    const asViewer = attempts.get(`${fromId}>${toId}`);
+    if (type === 'offer' || linkRole === 'receiver') return asSharer;
+    if (type === 'answer' || linkRole === 'sender') return asViewer;
+    return asSharer && asViewer ? undefined : asSharer ?? asViewer;
+  }
+
+  // Sinal que não é de nenhuma tentativa aberta é ignorado em silêncio.
   function signal(input) {
-    const { type, linkId, fromId, sdp, candidate } = input ?? {};
-    const key = typeof linkId === 'string' ? byLink.get(linkId) : undefined;
-    const attempt = key === undefined ? undefined : attempts.get(key);
+    const { type, fromId, sdp, candidate } = input ?? {};
+    const attempt = attemptOf(input ?? {});
     if (!attempt) return;
     const fromViewer = fromId === attempt.viewer.id;
     const at = now();
@@ -130,5 +150,5 @@ export function createConnectionLog({
     }
   }
 
-  return { requested, signal, ended, sharerStopped };
+  return { requested, offered, signal, ended, sharerStopped };
 }

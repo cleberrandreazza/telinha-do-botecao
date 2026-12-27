@@ -66,8 +66,6 @@ interface RoomMeetDockProps {
   hideVoiceControls?: boolean;
   /** Miniatura da própria transmissão, entre o status e os botões (lado esquerdo). */
   selfPreview?: ReactNode;
-  /** Latência (ms) até o servidor da sala, para o medidor de ping. */
-  latencyMs?: number | null;
   /** Ping até cada pessoa conectada (só RTT e nome). */
   peerPings?: PeerPingRow[];
   /** Room escondida pelo PET: sem atalhos de teclado próprios. */
@@ -310,7 +308,6 @@ export default function RoomMeetDock({
   nickname = '',
   speaking = false,
   hideVoiceControls = false,
-  latencyMs = null,
   peerPings = [],
   selfPreview,
   hidden = false,
@@ -341,13 +338,13 @@ export default function RoomMeetDock({
   const status = isSharing ? (
     <DockStreamAudience viewers={streamAudienceViewers ?? []} sharerName={streamSharerNickname} />
   ) : (
-    <PingMeter latencyMs={latencyMs} peerPings={peerPings} />
+    <PingMeter peerPings={peerPings} />
   );
 
   const statusAction = (
     <>
       {/* O medidor continua visível durante a live, só com as barras. */}
-      {isSharing && <PingMeter compact latencyMs={latencyMs} peerPings={peerPings} />}
+      {isSharing && <PingMeter compact peerPings={peerPings} />}
       <PanelButton
         icon="phone_off"
         label="Desconectar"
