@@ -40,23 +40,21 @@ function Bars({ level, tone }: { level: number; tone: keyof typeof TONE_BAR }) {
 }
 
 /**
- * Qualidade da conexão: média do ping até as pessoas conectadas (sem ninguém medido, cai para a latência
- * com o servidor da sala). O hover lista o ping de cada pessoa. Só RTT e nome: nenhum endereço de rede.
+ * Qualidade da conexão: média do ping até as pessoas conectadas. Sem ninguém medido não mostra número nem
+ * barras: a latência do servidor da sala não passa pela live e parecia ping alto.
+ * O hover lista o ping de cada pessoa. Só RTT e nome: nenhum endereço de rede.
  * `compact` mostra só as barras (usado enquanto a live está no ar, ao lado do "Transmitindo").
  */
 export default function PingMeter({
-  latencyMs,
   peerPings = [],
   compact = false,
 }: {
-  latencyMs: number | null;
   peerPings?: PeerPingRow[];
   compact?: boolean;
 }) {
   const { avgMs } = averagePeerPing(Object.fromEntries(peerPings.map((p) => [p.id, p.ms])));
-  const shown = avgMs ?? latencyMs;
-  const quality = classifyPing(shown);
-  const ping = formatPing(shown);
+  const quality = classifyPing(avgMs);
+  const ping = formatPing(avgMs);
   const rows = [...peerPings].sort((a, b) => b.ms - a.ms);
 
   const content = (
@@ -71,12 +69,19 @@ export default function PingMeter({
           ))}
         </ul>
       ) : (
-        <p className="text-caption text-on-surface-variant">
-          {latencyMs == null ? 'Medindo a latência…' : `Servidor da sala: ${formatPing(latencyMs)}`}
-        </p>
+        <p className="text-caption text-on-surface-variant">O ping aparece quando você se conectar com alguém.</p>
       )}
     </div>
   );
+
+  if (avgMs == null) {
+    if (compact) return null;
+    return (
+      <HoverHint align="start" placement="top" className="block min-w-0" content={content}>
+        <p tabIndex={0} className="rounded-md text-label font-semibold whitespace-nowrap text-on-surface">Na sala</p>
+      </HoverHint>
+    );
+  }
 
   return (
     <HoverHint align="start" placement="top" className="block min-w-0" content={content}>
@@ -91,8 +96,7 @@ export default function PingMeter({
             {quality.label}
           </p>
           <p className="text-caption text-subtle truncate">
-            {avgMs != null ? 'Média' : 'Na sala'}
-            {shown != null ? ` · ${ping}` : ''}
+            Média · {ping}
           </p>
         </div>
       )}

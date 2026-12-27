@@ -1174,7 +1174,6 @@ export default function App() {
    */
   const connectPromiseRef = useRef<Promise<SignalingClient> | null>(null);
   const signalEpochRef = useRef(0);
-  const [signalLatency, setSignalLatency] = useState<number | null>(null);
   const homeRetryRef = useRef<number | null>(null);
   const homeMountedRef = useRef(true);
   const connectHomeRef = useRef<() => void>(() => {});
@@ -2029,7 +2028,6 @@ export default function App() {
     const epoch = signalEpochRef.current;
     const pending = (async (): Promise<SignalingClient> => {
       const signal = new SignalingClient(getSignalingUrl());
-      signal.onLatency(setSignalLatency);
       signal.onDrop(() => signalDropRef.current(signal));
 
       // Setup WebRTC manager
@@ -5056,7 +5054,6 @@ export default function App() {
           petChatNavigation={petChatNav}
           onPetLockedActionClose={() => clearPetLockedAction(true)}
           onVoiceSettingsChanged={() => { rtcRef.current?.reloadRoomCommsSettings(); }}
-          latencyMs={signalLatency}
           roomComms={roomCommsSnapshot}
           onToggleCommsMic={() => { rtcRef.current?.toggleRoomMic(); }}
           onToggleCommsCam={() => { rtcRef.current?.toggleRoomCam(); }}
