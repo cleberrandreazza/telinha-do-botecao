@@ -36,6 +36,7 @@ import {
   summarizeTelemetry,
 } from './relay-protocol.mjs';
 import { callWebQueue, claimWebSeat, leaveWebQueue } from './web-queue.mjs';
+import { createConnectionLog } from './connection-log.mjs';
 import {
   canWatchStream,
   channelHistory,
@@ -147,6 +148,17 @@ function readMinClientVersion() {
     if (typeof pkg.version === 'string' && pkg.version.trim()) return pkg.version.trim().replace(/^v/i, '');
   } catch { /* sem package.json ao lado do processo */ }
   return '0.0.0';
+}
+
+// Diário de tentativas de assistir (uma linha por tentativa). Só o servidor; nenhuma mensagem muda.
+const connectionLog = createConnectionLog();
+function connectionSide(peer) {
+  return { id: peer.id, kind: peer.isDesktop ? 'app' : 'site', version: peer.clientVersion ?? null };
+}
+// Guarda a versão do cliente para o diário; só número de versão válido passa.
+function noteClientVersion(peer, msg) {
+  const version = typeof msg?.clientVersion === 'string' ? msg.clientVersion.trim() : '';
+  peer.clientVersion = /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version) ? version : null;
 }
 
 function rejectIfUpdateRequired(ws, msg) {
@@ -608,6 +620,10 @@ function removeFromRoom(peer, { kicked = false } = {}) {
   const stoppedSharerId = peer.isSharing
     ? peer.id
     : (peer.encoder && peer.encoderHostId ? peer.encoderHostId : null);
+  connectionLog.ended(peer.id);
+  if (stoppedSharerId && (peer.isSharing || room.peers.get(peer.encoderHostId)?.isSharing)) {
+    connectionLog.sharerStopped(stoppedSharerId);
+  }
 
   const roomCode = peer.roomCode;
   const key = peer.presenceKey || peer.id;
@@ -847,6 +863,7 @@ wss.on('connection', (ws) => {
     roomCode: null,
     isSharing: false,
     isDesktop: false,
+    clientVersion: null,
     clientType: 'web',
     encoder: false,
     encoderHostId: null,
@@ -899,6 +916,7 @@ wss.on('connection', (ws) => {
     switch (msg.type) {
       case 'hello': {
         applyClientType(ws, peer, msg);
+        noteClientVersion(peer, msg);
         rejectIfUpdateRequired(ws, msg);
         break;
       }
@@ -957,6 +975,7 @@ wss.on('connection', (ws) => {
 
       // ── Criar sala ──
       case 'create-room': {
+        noteClientVersion(peer, msg);
         if (rejectIfUpdateRequired(ws, msg)) return;
         const discordProfile = await discordIdentity(msg);
         if (ws.readyState !== ws.OPEN) return;
@@ -1012,6 +1031,7 @@ wss.on('connection', (ws) => {
 
       // ── Entrar na sala ──
       case 'join-room': {
+        noteClientVersion(peer, msg);
         if (rejectIfUpdateRequired(ws, msg)) return;
         const code = (typeof msg.code === 'string' ? msg.code : '').toUpperCase().trim();
         // Antes de procurar a sala: ela pode sumir durante a espera.
@@ -1215,6 +1235,7 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         if (!room) break;
         const host = peer.encoder && peer.encoderHostId ? room.peers.get(peer.encoderHostId) : null;
+        connectionLog.sharerStopped((host ?? peer).id);
         const stoppedTransmissionId = host?.transmissionId ?? peer.transmissionId ?? undefined;
         if (host) host.streamAudience = 'room';
         peer.transmissionId = null;
@@ -1363,6 +1384,7 @@ wss.on('connection', (ws) => {
         const sharerId = relaySharerId(msg.sharerId);
         if (sharerId) relay.sharerId = sharerId;
         send(dest.ws, relay);
+        if (!purpose) connectionLog.signal({ type: msg.type, linkId, fromId: peer.id, sdp: msg.sdp, candidate: msg.candidate });
         break;
       }
 
@@ -1781,6 +1803,7 @@ wss.on('connection', (ws) => {
           transmissionId: sharer.transmissionId ?? dest.transmissionId ?? undefined,
           linkId,
         });
+        connectionLog.requested({ linkId, viewer: connectionSide(peer), sharer: connectionSide(sharer) });
         const voiceChannel = sharer.voiceChannelId ? room.voiceChannels?.get(sharer.voiceChannelId) : null;
         const liveChannel = voiceChannel && voiceChannel.kind !== 'away' ? voiceChannel.id : null;
         if (liveChannel && liveChannel !== (peer.voiceChannelId || null)) {
@@ -1807,6 +1830,7 @@ wss.on('connection', (ws) => {
           forgetWatch(peer, sharer.id);
           broadcast(room, { type: 'peer-updated', peer: publicPeer(peer) });
         }
+        connectionLog.ended(peer.id, sharer.id);
         const dest = encoderFor(room.peers, sharer.id) || sharer;
         send(dest.ws, { type: 'stop-watching', from: peer.id });
         break;
