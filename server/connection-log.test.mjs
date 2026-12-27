@@ -173,6 +173,32 @@ test('linkId desconhecido é ignorado em silêncio', () => {
   assert.match(c.lines[0], / offer=- /);
 });
 
+test('sinal sem linkId conhecido vale pelo par, mesmo quando um assiste ao outro', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'A', viewer: app('p7'), sharer: app('p3') });
+  c.log.requested({ linkId: 'B', viewer: app('p3'), sharer: app('p7') });
+  c.log.signal({ type: 'offer', fromId: 'p3', toId: 'p7', sdp: 'v=0' });
+  c.log.signal({ type: 'ice-candidate', linkId: 'outro', fromId: 'p3', toId: 'p7', linkRole: 'receiver', candidate: 'candidate:1 1 udp 1 1.1.1.1 1 typ srflx' });
+  c.log.signal({ type: 'ice-candidate', fromId: 'p7', toId: 'p3', linkRole: 'sender', candidate: 'candidate:1 1 udp 1 1.1.1.1 1 typ relay' });
+  c.log.signal({ type: 'ice-candidate', fromId: 'p7', toId: 'p3', candidate: 'candidate:1 1 udp 1 1.1.1.1 1 typ host' });
+  c.log.signal({ type: 'answer', fromId: 'p7', toId: 'p3', sdp: 'v=0' });
+  c.advance(20_000);
+  assert.match(c.lines[0], /espectador=p7\(app 0\.1\.42\) .* etapa=sinais-completos .* rotas-transmissor=srflx rotas-espectador=relay /);
+  assert.match(c.lines[1], /espectador=p3\(app 0\.1\.42\) .* etapa=sem-offer .* rotas-transmissor=- rotas-espectador=- /);
+});
+
+test('offer antes do pedido abre a tentativa e o pedido seguinte entra nela', () => {
+  const c = clock();
+  c.log.offered({ linkId: '', viewer: app('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', fromId: 'p3', toId: 'p7', sdp: 'v=0' });
+  c.advance(130);
+  c.log.signal({ type: 'answer', fromId: 'p7', toId: 'p3', sdp: 'v=0' });
+  c.log.requested({ linkId: 'A', viewer: app('p7'), sharer: app('p3') });
+  c.advance(20_000);
+  assert.equal(c.lines.length, 1);
+  assert.match(c.lines[0], / etapa=sinais-completos pedidos=1 offer=\+0ms answer=\+130ms /);
+});
+
 test('maxOpen ignora as tentativas novas além do limite', () => {
   const c = clock({ maxOpen: 2 });
   c.log.requested({ linkId: 'A', viewer: site('p1'), sharer: app('p3') });

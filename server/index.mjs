@@ -1387,7 +1387,13 @@ wss.on('connection', (ws) => {
         const sharerId = relaySharerId(msg.sharerId);
         if (sharerId) relay.sharerId = sharerId;
         send(dest.ws, relay);
-        if (!purpose) connectionLog.signal({ type: msg.type, linkId, fromId: peer.id, sdp: msg.sdp, candidate: msg.candidate });
+        if (!purpose) {
+          const sharer = room.peers.get(relay.from);
+          if (msg.type === 'offer' && sharer?.isSharing) {
+            connectionLog.offered({ linkId, viewer: connectionSide(target), sharer: connectionSide(sharer) });
+          }
+          connectionLog.signal({ type: msg.type, linkId, fromId: relay.from, toId: target.id, linkRole, sdp: msg.sdp, candidate: msg.candidate });
+        }
         break;
       }
 
