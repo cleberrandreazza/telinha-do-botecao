@@ -427,7 +427,6 @@ export class WebRTCManager {
   private readonly relayPathReadyAnnounced = new Set<string>();
   /** Serializa o IPC do jitter buffer para os quadros saírem na ordem. */
   private relayIpc: Promise<void> = Promise.resolve();
-  private rtcIce: RTCConfiguration | null = null;
   private readonly receiverStallTimers = new Map<string, number>();
   private readonly receiverStallAnnounced = new Set<string>();
   /** Vigia de mídia parada no meio da live (ver `receiverMediaWatchdog`). */
@@ -1579,10 +1578,9 @@ export class WebRTCManager {
    * O bitrate de vídeo continua só no setParameters. O único ajuste de SDP é o Opus estéreo.
    */
   private async readyIceConfig(): Promise<RTCConfiguration> {
-    if (this.rtcIce) return this.rtcIce;
+    // Sem cache local: ensureIceServers já guarda o TURN por 6 h e tenta de novo após falha.
     const servers = await ensureIceServers();
-    this.rtcIce = peerRtcConfiguration(servers);
-    return this.rtcIce;
+    return peerRtcConfiguration(servers);
   }
 
   private async withPeerTurn(
