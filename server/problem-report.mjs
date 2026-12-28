@@ -9,6 +9,28 @@ const MAX_TITLE = 120;
 const MAX_DESCRIPTION = 4000;
 const MAX_CONTEXT_JSON = 50_000;
 const DEFAULT_REPO = 'cleberrandreazza/telinha-do-botecao';
+/** Quadro "Telinha do Botecão" (Projects #1): itens criados pelo relato entram já classificados. */
+const DEFAULT_PROJECT = {
+  id: 'PVT_kwHOAZUP884BxXqI',
+  statusFieldId: 'PVTSSF_lAHOAZUP884BxXqIzhvP_2c',
+  bugOptionId: '2c1ccf9a',
+  ideaOptionId: 'f75ad846',
+};
+const ADD_PROJECT_ITEM = `mutation($projectId: ID!, $contentId: ID!) {
+  addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
+    item { id }
+  }
+}`;
+const SET_PROJECT_STATUS = `mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $projectId,
+    itemId: $itemId,
+    fieldId: $fieldId,
+    value: { singleSelectOptionId: $optionId }
+  }) {
+    projectV2Item { id }
+  }
+}`;
 const SENSITIVE_KEY = /^(ip|address|ipaddress|candidate|password|token|authorization|credential|nickname|peerid|sdp)$/i;
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 const IPV6 = /(?:[0-9a-f]{1,4}:){3,}[0-9a-f]{0,4}|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4}/gi;
@@ -109,8 +131,39 @@ export async function createGithubIssue(report, { token, repo = DEFAULT_REPO, fe
   const data = await response.json().catch(() => null);
   const number = Number(data?.number);
   const url = typeof data?.html_url === 'string' ? data.html_url : '';
-  if (!Number.isFinite(number) || !url) throw new Error('Resposta inválida do GitHub.');
-  return { number, url };
+  const nodeId = typeof data?.node_id === 'string' ? data.node_id : '';
+  if (!Number.isFinite(number) || !url || !nodeId) throw new Error('Resposta inválida do GitHub.');
+  return { number, url, nodeId };
+}
+
+async function githubGraphql(query, variables, { token, fetchImpl }) {
+  const response = await fetchImpl('https://api.github.com/graphql', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (!response?.ok) throw new Error('Falha ao falar com o GitHub.');
+  const payload = await response.json().catch(() => null);
+  if (Array.isArray(payload?.errors) && payload.errors.length > 0) throw new Error('O GitHub recusou a alteração no projeto.');
+  return payload?.data ?? null;
+}
+
+/** Adiciona a issue ao quadro do projeto e define a coluna (Bugs ou Ideias). */
+export async function addIssueToProject(issueNodeId, kind, { token, fetchImpl = fetch, project = DEFAULT_PROJECT } = {}) {
+  const added = await githubGraphql(ADD_PROJECT_ITEM, { projectId: project.id, contentId: issueNodeId }, { token, fetchImpl });
+  const itemId = added?.addProjectV2ItemById?.item?.id;
+  if (typeof itemId !== 'string' || !itemId) throw new Error('Item do projeto inválido.');
+  const optionId = kind === 'manual' ? project.ideaOptionId : project.bugOptionId;
+  await githubGraphql(SET_PROJECT_STATUS, {
+    projectId: project.id,
+    itemId,
+    fieldId: project.statusFieldId,
+    optionId,
+  }, { token, fetchImpl });
+  return { itemId };
 }
 
 function sendJson(res, status, body, headers = {}) {
@@ -221,7 +274,14 @@ export function createProblemReportHandler({ env = process.env, fetchImpl = fetc
     const repo = String(env.GITHUB_REPORT_REPO || '').trim() || DEFAULT_REPO;
     try {
       const issue = await createGithubIssue(report, { token, repo, fetchImpl, now });
-      sendJson(res, 201, { issue }, cors);
+      let projectAdded = false;
+      try {
+        await addIssueToProject(issue.nodeId, report.kind, { token, fetchImpl });
+        projectAdded = true;
+      } catch (error) {
+        console.warn('[report] issue criada, mas não entrou no projeto:', error?.message || error);
+      }
+      sendJson(res, 201, { issue: { number: issue.number, url: issue.url }, projectAdded }, cors);
     } catch {
       sendJson(res, 502, { error: 'Não foi possível criar a issue no GitHub.' }, cors);
     }

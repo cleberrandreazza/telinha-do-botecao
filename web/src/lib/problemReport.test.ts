@@ -106,13 +106,13 @@ test('submitProblemReport envia para a origem certa e devolve a issue', async ()
   const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
     seen.url = String(url);
     seen.init = init;
-    return new Response(JSON.stringify({ issue: { number: 61, url: 'https://github.com/exemplo/repo/issues/61' } }), { status: 201 });
+    return new Response(JSON.stringify({ issue: { number: 61, url: 'https://github.com/exemplo/repo/issues/61' }, projectAdded: true }), { status: 201 });
   }) as typeof fetch;
   const issue = await submitProblemReport(
     { kind: 'manual', title: 'Bug', description: 'Detalhe', context: { platform: 'web' } },
     { fetchImpl, origin: 'https://servidor.exemplo.com/' },
   );
-  assert.deepEqual(issue, { number: 61, url: 'https://github.com/exemplo/repo/issues/61' });
+  assert.deepEqual(issue, { number: 61, url: 'https://github.com/exemplo/repo/issues/61', projectAdded: true });
   assert.equal(seen.url, 'https://servidor.exemplo.com/api/problem-report');
   assert.equal(seen.init?.method, 'POST');
   assert.deepEqual(seen.init?.headers, { 'Content-Type': 'application/json' });

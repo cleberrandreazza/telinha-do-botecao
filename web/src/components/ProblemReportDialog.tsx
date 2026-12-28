@@ -21,7 +21,7 @@ export default function ProblemReportDialog({ mode, onClose }: ProblemReportDial
   const [title, setTitle] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
-  const [issue, setIssue] = useState<{ number: number; url: string } | null>(null);
+  const [issue, setIssue] = useState<{ number: number; url: string; projectAdded: boolean } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -99,6 +99,9 @@ export default function ProblemReportDialog({ mode, onClose }: ProblemReportDial
         {issue ? (
           <div className="mt-5 flex flex-col gap-3">
             <p role="status" className="text-body text-on-surface">Issue #{issue.number} criada</p>
+            {!issue.projectAdded && (
+              <FeedbackBanner tone="warning" message="A issue foi criada, mas não entrou no quadro do projeto. Confira se o token do servidor tem o escopo project." />
+            )}
             <a
               href={issue.url}
               target="_blank"

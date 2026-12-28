@@ -151,7 +151,7 @@ export interface SubmitProblemReportDeps {
 export async function submitProblemReport(
   input: SubmitProblemReportInput,
   deps: SubmitProblemReportDeps = {},
-): Promise<{ number: number; url: string }> {
+): Promise<{ number: number; url: string; projectAdded: boolean }> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const origin = (deps.origin ?? getSignalingHttpOrigin()).replace(/\/+$/, '');
   const response = await fetchImpl(`${origin}/api/problem-report`, {
@@ -160,7 +160,7 @@ export async function submitProblemReport(
     body: JSON.stringify(input),
   });
   const data = await response.json().catch(() => null) as
-    | { issue?: { number?: unknown; url?: unknown }; error?: unknown }
+    | { issue?: { number?: unknown; url?: unknown }; projectAdded?: unknown; error?: unknown }
     | null;
   if (!response.ok) {
     const message = typeof data?.error === 'string' && data.error.trim()
@@ -171,5 +171,5 @@ export async function submitProblemReport(
   const number = Number(data?.issue?.number);
   const url = typeof data?.issue?.url === 'string' ? data.issue.url : '';
   if (!Number.isFinite(number) || !url) throw new Error('Resposta inválida do servidor.');
-  return { number, url };
+  return { number, url, projectAdded: data?.projectAdded === true };
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  addIssueToProject,
   createGithubIssue,
   createProblemReportHandler,
   formatProblemIssueBody,
@@ -47,7 +48,26 @@ async function call(handler, opts) {
 }
 
 function githubOk() {
-  return { ok: true, json: async () => ({ number: 61, html_url: 'https://github.com/exemplo/repo/issues/61' }) };
+  return { ok: true, json: async () => ({ number: 61, html_url: 'https://github.com/exemplo/repo/issues/61', node_id: 'I_kgDOteste' }) };
+}
+
+/** Responde REST de issue e GraphQL do projeto, guardando as chamadas. */
+function githubProjectFetch({ graphqlOk = true } = {}) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const target = String(url);
+    const body = init?.body ? JSON.parse(init.body) : null;
+    calls.push({ url: target, body });
+    if (target === 'https://api.github.com/graphql') {
+      if (!graphqlOk) return { ok: false, status: 403, json: async () => ({ message: 'Resource not accessible' }) };
+      if (body?.query?.includes('addProjectV2ItemById')) {
+        return { ok: true, json: async () => ({ data: { addProjectV2ItemById: { item: { id: 'PVTI_item1' } } } }) };
+      }
+      return { ok: true, json: async () => ({ data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: 'PVTI_item1' } } } }) };
+    }
+    return githubOk();
+  };
+  return { fetchImpl, calls };
 }
 
 test('auto sem titulo usa o fallback com plataforma e versao', () => {
@@ -121,7 +141,7 @@ test('createGithubIssue envia URL, cabecalhos e corpo corretos', async () => {
     { kind: 'manual', title: 'Bug', description: 'Detalhe', context: { x: 1 } },
     { token: 'tok', repo: 'exemplo/repo', fetchImpl, now: () => 0 },
   );
-  assert.deepEqual(issue, { number: 61, url: 'https://github.com/exemplo/repo/issues/61' });
+  assert.deepEqual(issue, { number: 61, url: 'https://github.com/exemplo/repo/issues/61', nodeId: 'I_kgDOteste' });
   assert.equal(seen.url, 'https://api.github.com/repos/exemplo/repo/issues');
   assert.equal(seen.init.method, 'POST');
   assert.equal(seen.init.headers.Authorization, 'Bearer tok');
@@ -135,6 +155,28 @@ test('createGithubIssue envia URL, cabecalhos e corpo corretos', async () => {
 test('createGithubIssue falha quando o GitHub responde erro', async () => {
   const fetchImpl = async () => ({ ok: false, status: 401, json: async () => ({ message: 'bad credentials' }) });
   await assert.rejects(() => createGithubIssue({ kind: 'auto', title: 'x', context: {} }, { token: 'tok', fetchImpl }));
+});
+
+test('addIssueToProject adiciona a issue e define Bugs ou Ideias', async () => {
+  const auto = githubProjectFetch();
+  assert.deepEqual(await addIssueToProject('I_1', 'auto', { token: 'tok', fetchImpl: auto.fetchImpl }), { itemId: 'PVTI_item1' });
+  assert.equal(auto.calls.length, 2);
+  assert.equal(auto.calls[0].url, 'https://api.github.com/graphql');
+  assert.deepEqual(auto.calls[0].body.variables, { projectId: 'PVT_kwHOAZUP884BxXqI', contentId: 'I_1' });
+  assert.equal(auto.calls[1].body.variables.itemId, 'PVTI_item1');
+  assert.equal(auto.calls[1].body.variables.fieldId, 'PVTSSF_lAHOAZUP884BxXqIzhvP_2c');
+  assert.equal(auto.calls[1].body.variables.optionId, '2c1ccf9a');
+
+  const manual = githubProjectFetch();
+  await addIssueToProject('I_2', 'manual', { token: 'tok', fetchImpl: manual.fetchImpl });
+  assert.equal(manual.calls[1].body.variables.optionId, 'f75ad846');
+});
+
+test('addIssueToProject lança erro quando o GraphQL recusa', async () => {
+  const failing = githubProjectFetch({ graphqlOk: false });
+  await assert.rejects(() => addIssueToProject('I_1', 'auto', { token: 'tok', fetchImpl: failing.fetchImpl }));
+  const errors = async () => ({ ok: true, json: async () => ({ errors: [{ message: 'nope' }] }) });
+  await assert.rejects(() => addIssueToProject('I_1', 'auto', { token: 'tok', fetchImpl: errors }));
 });
 
 test('handler: OPTIONS responde 204 com CORS e sem cache', async () => {
@@ -174,16 +216,32 @@ test('handler: corpo invalido 400, manual sem titulo 400 e grande 413', async ()
 });
 
 test('handler: fluxo 201 com fetch falso', async () => {
-  let seen = null;
-  const fetchImpl = async (url, init) => { seen = { url, init }; return githubOk(); };
-  const handler = createProblemReportHandler({ env: ENV, fetchImpl });
+  const github = githubProjectFetch();
+  const handler = createProblemReportHandler({ env: ENV, fetchImpl: github.fetchImpl });
   const res = await call(handler, { body: { kind: 'auto', description: 'travou', context: { platform: 'web', token: 'nao-enviar' } } });
   assert.equal(res.statusCode, 201);
   assert.equal(res.headers['Access-Control-Allow-Origin'], ORIGIN);
-  assert.deepEqual(JSON.parse(res.body), { issue: { number: 61, url: 'https://github.com/exemplo/repo/issues/61' } });
-  assert.ok(seen.url.includes('/repos/exemplo/repo/issues'));
-  assert.equal(JSON.parse(seen.init.body).title, 'Relato de problema — web');
-  assert.equal(seen.init.body.includes('nao-enviar'), false);
+  assert.deepEqual(JSON.parse(res.body), {
+    issue: { number: 61, url: 'https://github.com/exemplo/repo/issues/61' },
+    projectAdded: true,
+  });
+  assert.equal(github.calls.length, 3);
+  assert.equal(github.calls[0].url, 'https://api.github.com/repos/exemplo/repo/issues');
+  assert.equal(github.calls[0].body.title, 'Relato de problema — web');
+  assert.equal(JSON.stringify(github.calls[0].body).includes('nao-enviar'), false);
+  assert.deepEqual(github.calls[1].body.variables, { projectId: 'PVT_kwHOAZUP884BxXqI', contentId: 'I_kgDOteste' });
+  assert.equal(github.calls[2].body.variables.optionId, '2c1ccf9a');
+});
+
+test('handler: falha ao entrar no projeto ainda devolve a issue criada', async () => {
+  const github = githubProjectFetch({ graphqlOk: false });
+  const handler = createProblemReportHandler({ env: ENV, fetchImpl: github.fetchImpl });
+  const res = await call(handler, { body: { kind: 'manual', title: 'Sugestão', description: 'algo' } });
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(JSON.parse(res.body), {
+    issue: { number: 61, url: 'https://github.com/exemplo/repo/issues/61' },
+    projectAdded: false,
+  });
 });
 
 test('handler: falha do GitHub vira 502 sem vazar token', async () => {
