@@ -4,7 +4,12 @@
 // Privacidade: nunca escreve IP, apelido, código da sala, linkId, SDP nem texto de candidato.
 
 const ROUTE_ORDER = ['host', 'srflx', 'prflx', 'relay'];
+const ROUTES = new Set(ROUTE_ORDER);
+const OUTCOMES = new Set(['video', 'sem-video']);
+const ICE_STATES = new Set(['new', 'checking', 'connected', 'completed', 'disconnected', 'failed', 'closed']);
 const MAX_LINKS_PER_ATTEMPT = 8;
+const MAX_REPORT_ELAPSED_MS = 60_000;
+const REPORT_GAP_MS = 10_000; // no máximo um aviso igual por par a cada 10 s
 const VERSION_PATTERN = /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 
 /** Acrescenta a `into` os tipos de rota (` typ host` etc.) que aparecem no texto. */
@@ -39,6 +44,20 @@ function side(info) {
 
 const label = (s) => `${s.id}(${s.kind}${s.version ? ` ${s.version}` : ''})`;
 
+/** Campo de lista fechada: qualquer valor fora dela vira `-`. */
+const pick = (value, allowed) => (typeof value === 'string' && allowed.has(value) ? value : '-');
+
+/** Sufixo do aviso do espectador. Só listas fechadas e números limitados entram no texto. */
+function reportSuffix(report) {
+  const ok = report.outcome === 'video';
+  const elapsed = typeof report.elapsedMs === 'number' && Number.isFinite(report.elapsedMs)
+    ? `${Math.min(MAX_REPORT_ELAPSED_MS, Math.max(0, Math.round(report.elapsedMs)))}ms`
+    : '-';
+  return ` video=${ok ? 'ok' : 'nao'} rota=${pick(report.localRoute, ROUTES)}/${pick(report.remoteRoute, ROUTES)}`
+    + ` ice=${pick(report.ice, ICE_STATES)} ${ok ? 'imagem' : 'esperou'}=${elapsed}`
+    + (report.viaRelayPeer === true ? ' via=repasse' : '');
+}
+
 function formatLine(attempt, tempo, encerrou) {
   const since = (at) => (at == null ? '-' : `+${at - attempt.startedAt}ms`);
   const routes = (set) => ROUTE_ORDER.filter((type) => set.has(type)).join(',') || '-';
@@ -60,14 +79,15 @@ export function createConnectionLog({
 } = {}) {
   const attempts = new Map(); // "espectador>transmissor" -> tentativa aberta
   const byLink = new Map(); // linkId -> chave da tentativa
+  const reportedAt = new Map(); // "espectador>transmissor resultado" -> instante do último aviso escrito
 
   // Escreve a linha uma vez e apaga tudo o que a tentativa deixou nos mapas.
-  function finish(attempt, encerrou) {
+  function finish(attempt, encerrou, suffixo = '') {
     if (attempts.get(attempt.key) !== attempt) return;
     attempts.delete(attempt.key);
     for (const linkId of attempt.links) byLink.delete(linkId);
     clearTimer(attempt.timer);
-    write(formatLine(attempt, now() - attempt.startedAt, encerrou));
+    write(formatLine(attempt, now() - attempt.startedAt, encerrou) + suffixo);
   }
 
   // Um pedido repetido do mesmo par só soma: não reinicia o timer nem zera as etapas.
@@ -150,5 +170,32 @@ export function createConnectionLog({
     }
   }
 
-  return { requested, offered, signal, ended, sharerStopped };
+  // Aviso do espectador: se a tentativa do par ainda está aberta, ela fecha com o aviso; se já fechou, sai uma linha `aviso-tardio`.
+  // Campos de fora da lista fechada não entram; ids e rótulos vêm do servidor, não do cliente.
+  function reported(input) {
+    const { viewer, sharer, outcome } = input ?? {};
+    if (!OUTCOMES.has(outcome) || typeof viewer?.id !== 'string' || typeof sharer?.id !== 'string') return;
+    const v = side(viewer);
+    const s = side(sharer);
+    const key = `${v.id}>${s.id}`;
+    const at = now();
+    // Por resultado: falhar, reconectar e abrir em seguida precisa sair no log.
+    const reportKey = `${key} ${outcome}`;
+    const last = reportedAt.get(reportKey);
+    if (last !== undefined && at - last < REPORT_GAP_MS) return;
+    if (last === undefined && reportedAt.size >= maxOpen) {
+      for (const [k, t] of [...reportedAt]) if (at - t >= REPORT_GAP_MS) reportedAt.delete(k);
+      if (reportedAt.size >= maxOpen) return;
+    }
+    reportedAt.set(reportKey, at);
+    const suffixo = reportSuffix(input);
+    const attempt = attempts.get(key);
+    if (attempt) {
+      finish(attempt, null, suffixo);
+      return;
+    }
+    write(`[conexao] espectador=${label(v)} transmissor=${label(s)} etapa=aviso-tardio${suffixo}`);
+  }
+
+  return { requested, offered, signal, ended, sharerStopped, reported };
 }

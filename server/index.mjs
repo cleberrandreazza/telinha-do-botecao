@@ -1845,6 +1845,25 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      // Aviso do espectador: a imagem chegou ou não. Só vai para o diário; não responde nem repassa nada.
+      case 'watch-result': {
+        if (!peer.roomCode || peer.encoder || typeof msg.sharerId !== 'string') return;
+        const room = rooms.get(peer.roomCode);
+        const sharer = room?.peers.get(msg.sharerId);
+        if (!sharer || sharer.id === peer.id) return;
+        connectionLog.reported({
+          viewer: connectionSide(peer),
+          sharer: connectionSide(sharer),
+          outcome: msg.outcome,
+          elapsedMs: msg.elapsedMs,
+          ice: msg.ice,
+          localRoute: msg.localRoute,
+          remoteRoute: msg.remoteRoute,
+          viaRelayPeer: msg.viaRelayPeer,
+        });
+        break;
+      }
+
       case 'voice-channel-create': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);
