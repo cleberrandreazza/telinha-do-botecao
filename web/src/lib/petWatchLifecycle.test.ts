@@ -20,8 +20,8 @@ test('watch do PET: fechar uma live entre várias mantém o palco aberto', () =>
   assert.equal(watchedStageTransition(3, 2, true), 'keep');
 });
 
-test('watch comum no desktop mantém o comportamento antigo ao fechar a última live', () => {
-  assert.equal(watchedStageTransition(1, 0, false), 'back-to-lives');
+test('watch comum fora do PET leva para a Home ao fechar a última live', () => {
+  assert.equal(watchedStageTransition(1, 0, false), 'back-home');
 });
 
 test('abrir a primeira live entra no palco e a montagem vazia não mexe nele', () => {

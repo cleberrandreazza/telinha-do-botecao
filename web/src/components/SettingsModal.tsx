@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { m } from 'motion/react';
 import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import VoiceSettingsTab from './VoiceSettingsTab';
@@ -18,7 +18,9 @@ import { loadProfile, saveProfile } from '../lib/profile';
 import AvatarPicker from './AvatarPicker';
 import { migrateAudioMode, type AudioMode } from '../lib/diagnostics/audio';
 import { deleteArchivedDiagnosticReports, readArchivedDiagnosticReports } from '../lib/diagnostics/export';
+import { diagnosticsExportWarning } from '../lib/diagnostics/exportWarning';
 import { isDiagnosticsRecording, onDiagnosticsRecordingChange, setDiagnosticsRecording } from '../lib/diagnostics/recording';
+import { readPartyLog } from '../lib/party/partyLog';
 import { nativeStreamEnabled, nativeStreamToStore } from '../lib/nativeStreamSetting';
 import { DEFAULT_SOUND_VOLUMES, normalizeSoundVolumes, resolveEventSounds, setSoundVolumes, setSoundsEnabled, type SoundVolumes } from '../lib/sounds';
 import SoundVolumesBox from './SoundVolumesBox';
@@ -305,7 +307,39 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const [confirmDeleteLogs, setConfirmDeleteLogs] = useState(false);
   const [deletingLogs, setDeletingLogs] = useState(false);
   const [exportLogsFeedback, setExportLogsFeedback] = useState('');
+  /** Registros guardados (arquivo + log da Watch Party); null = carregando ou leitura falhou. */
+  const [savedLogCount, setSavedLogCount] = useState<number | null>(null);
+  const savedLogRequest = useRef(0);
+  const savedLogOpen = useRef(false);
   useEffect(() => onDiagnosticsRecordingChange(setDiagnosticsRecordingState), []);
+  const refreshSavedLogCount = useCallback(async () => {
+    if (!savedLogOpen.current) return;
+    const request = savedLogRequest.current;
+    setSavedLogCount(null);
+    try {
+      const reports = await readArchivedDiagnosticReports();
+      const partyEntries = readPartyLog().length;
+      if (request !== savedLogRequest.current) return;
+      setSavedLogCount(reports.length + partyEntries);
+    } catch {
+      if (request !== savedLogRequest.current) return;
+      setSavedLogCount(null);
+    }
+  }, []);
+  useEffect(() => {
+    if (section !== 'diagnostics') {
+      savedLogOpen.current = false;
+      savedLogRequest.current += 1;
+      return;
+    }
+    savedLogOpen.current = true;
+    savedLogRequest.current += 1;
+    void refreshSavedLogCount();
+    return () => {
+      savedLogOpen.current = false;
+      savedLogRequest.current += 1;
+    };
+  }, [section, diagnosticsRecording, refreshSavedLogCount]);
 
   /** Conta conectada: nome e foto vêm dela e o perfil local fica guardado, sem edição. */
   const discordProfile = useDiscordProfile();
@@ -451,6 +485,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
       setExportLogsFeedback(error instanceof Error ? error.message : 'Não foi possível exportar os registros.');
     } finally {
       setExportingLogs(false);
+      void refreshSavedLogCount();
     }
   };
 
@@ -469,11 +504,13 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
     } finally {
       setDeletingLogs(false);
       setConfirmDeleteLogs(false);
+      void refreshSavedLogCount();
     }
   };
 
   const { closing, requestClose: requestAnimatedClose } = useModalClose(onClose);
   const requestClose = externalTransition ? onClose : requestAnimatedClose;
+  const exportWarning = diagnosticsExportWarning({ recording: diagnosticsRecording, saved: savedLogCount });
 
   const switchClass = (on: boolean) => switchTrackClass(on);
   const switchKnob = (on: boolean) => switchKnobClass(on);
@@ -894,8 +931,21 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                         <span className="font-body-md text-body text-on-surface font-medium">Exportar registros</span>
                         <span className="text-caption text-on-surface-variant">Cria um ZIP com os relatórios armazenados e as conexões ainda abertas. A limpeza só acontece depois que o arquivo é salvo.</span>
                       </div>
+                      {exportWarning && (
+                        <div className="flex flex-col gap-2">
+                          <FeedbackBanner tone="warning" message={exportWarning} />
+                          <div>
+                            <Button variant="secondary" onClick={() => setDiagnosticsRecording(true)}>Ligar coleta</Button>
+                          </div>
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button variant="primary" icon="download" onClick={() => void handleExportLogs()} disabled={exportingLogs || deletingLogs}>
+                        <Button
+                          variant="primary"
+                          icon="download"
+                          onClick={() => void handleExportLogs()}
+                          disabled={exportingLogs || deletingLogs || Boolean(exportWarning)}
+                        >
                           {exportingLogs ? 'Preparando ZIP…' : 'Exportar logs ZIP'}
                         </Button>
                         <Button variant="ghost" icon="delete" data-setting="delete-logs" onClick={() => setConfirmDeleteLogs(true)} disabled={exportingLogs || confirmDeleteLogs}>

@@ -3,7 +3,7 @@ import {
   Cloud, CloudOff, Copy, Crop, Download, Ellipsis, PanelLeftOpen, PanelRightOpen, HeadphoneOff, Headphones, PhoneOff, Signal, Eye, FileUp, File, FileX, Folder, HardDrive, IdCard, Image, ImagePlay, Languages, Info, Layers, LayoutGrid, Link, LoaderCircle, Lock, LogIn, LogOut,
   Maximize, Megaphone, MessageCircle, MessageSquare, MessagesSquare, Mic, MicOff, Minimize, Minus, MonitorCog, Moon,
   PanelLeftClose, PanelRight, PanelRightClose, Paperclip, Pause, Pencil, PictureInPicture2, Play, Plus, Proportions, RefreshCw, RotateCcw, Scaling,
-  ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SkipForward, SlidersHorizontal, TriangleAlert, Users, Video, VideoOff, Volume,
+  ScreenShare, ScreenShareOff, Send, Settings, ShieldCheck, SkipForward, SlidersHorizontal, Spotlight, TriangleAlert, Users, Video, VideoOff, Volume,
   Volume1, Volume2, VolumeX, X, Trash2, UserMinus, PawPrint, Crown, GripVertical, ListVideo, UserPlus, type LucideIcon,
 } from 'lucide-react';
 
@@ -73,6 +73,7 @@ const ICONS: Record<string, LucideIcon> = {
   send: Send,
   settings: Settings,
   skip_next: SkipForward,
+  spotlight: Spotlight,
   stop_circle: CircleStop,
   stop_screen_share: ScreenShareOff,
   sync: RefreshCw,

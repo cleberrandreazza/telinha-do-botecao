@@ -168,6 +168,7 @@ pub fn run() {
             live_mpv::live_mpv_stop,
             #[cfg(windows)]
             live_mpv::live_mpv_status,
+            live_mpv::live_mpv_set_fit,
             #[cfg(windows)]
             youtube_mpv::youtube_mpv_resolve,
             youtube_mpv::captions::youtube_mpv_caption,

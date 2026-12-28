@@ -3,6 +3,8 @@
 use tauri::State;
 
 #[cfg(windows)]
+use std::ffi::CString;
+#[cfg(windows)]
 use std::sync::atomic::Ordering;
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
@@ -292,6 +294,48 @@ pub async fn live_mpv_status(state: State<'_, LiveMpvState>) -> Result<Option<Li
                 queued: queue.queued(),
                 hwdec,
             }))
+        })
+        .await
+        .map_err(|e| format!("chamada ao mpv interrompida: {e}"))?
+    }
+}
+
+#[tauri::command]
+pub async fn live_mpv_set_fit(state: State<'_, LiveMpvState>, mode: String) -> Result<(), String> {
+    let properties = crate::native_mpv::fit_properties(&mode)
+        .ok_or_else(|| "Enquadramento inválido".to_string())?;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, properties);
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        // Pega só o player e solta a trava do estado: o mpv não é chamado com o estado travado.
+        let player = {
+            let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|instance| Arc::clone(&instance.player))
+        };
+        let Some(player) = player else {
+            return Ok(());
+        };
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            let guard = player.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(player) = guard.as_ref() else {
+                return Ok(());
+            };
+            for (name, value) in properties {
+                let name = CString::new(name).map_err(|e| e.to_string())?;
+                let value = CString::new(value).map_err(|e| e.to_string())?;
+                // SAFETY: o handle é do Player segurado pela trava acima; name e value são CString terminadas em NUL.
+                let code = unsafe {
+                    (player.api.set_property_string)(player.handle, name.as_ptr(), value.as_ptr())
+                };
+                if code < 0 {
+                    return Err(format!("Não foi possível aplicar o enquadramento no mpv (código {code})"));
+                }
+            }
+            Ok(())
         })
         .await
         .map_err(|e| format!("chamada ao mpv interrompida: {e}"))?

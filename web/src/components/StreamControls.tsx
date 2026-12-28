@@ -7,6 +7,7 @@ import Icon from './ui/Icon';
 import { PlayerButton } from './ui/PlayerButton';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import VolumeSlider from './ui/VolumeSlider';
+import type { AutoVideoFit, VideoFitId } from '../lib/videoFit';
 
 export { PlayerButton } from './ui/PlayerButton';
 
@@ -34,6 +35,10 @@ interface StreamControlsProps {
   onToggleMute?: () => void;
   /** `<video>` desta live. O enquadramento começa em Ajustar. */
   fitVideo?: HTMLVideoElement | null;
+  /** Enquadramento inicial até a pessoa clicar. */
+  fitAuto?: AutoVideoFit;
+  /** Avisa o modo de enquadramento em vigor. */
+  onFitMode?: (id: VideoFitId) => void;
   /** A imagem está pausada? */
   paused: boolean;
   onTogglePause: () => void;
@@ -48,6 +53,10 @@ interface StreamControlsProps {
   onShowStats?: () => void;
   /** O painel de diagnóstico está aberto? */
   statsActive?: boolean;
+  /** Destaca esta live no palco (só existe com 2+ lives). Sem ele, o botão não aparece. */
+  onToggleSpotlight?: () => void;
+  /** Esta live está destacada no palco? */
+  spotlightActive?: boolean;
   /** Abre/fecha as configurações da transmissão (só no preview). */
   onShowSettings?: () => void;
   /** As configurações estão abertas? */
@@ -85,6 +94,8 @@ export default function StreamControls({
   volumeGainMax = 1,
   onToggleMute,
   fitVideo = null,
+  fitAuto,
+  onFitMode,
   paused,
   onTogglePause,
   zoom = 1,
@@ -93,6 +104,8 @@ export default function StreamControls({
   fullscreen = false,
   onShowStats,
   statsActive,
+  onToggleSpotlight,
+  spotlightActive = false,
   onShowSettings,
   settingsActive,
   settingsNotice,
@@ -146,10 +159,19 @@ export default function StreamControls({
     />
   ) : null;
   const pipControl = onPip ? <PlayerButton icon="picture_in_picture_alt" label="Abrir mini player" onClick={onPip} /> : null;
+  const spotlightControl = onToggleSpotlight ? (
+    <PlayerButton
+      icon="spotlight"
+      label={spotlightActive ? 'Tirar o destaque do palco' : 'Destacar no palco'}
+      ariaLabel={spotlightActive ? `Tirar o destaque da transmissão de ${nickname}` : `Destacar a transmissão de ${nickname} no palco`}
+      variant={spotlightActive ? 'active' : 'ghost'}
+      onClick={onToggleSpotlight}
+    />
+  ) : null;
 
   const [moreOpen, setMoreOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const hasMore = Boolean(zoomControl || statsControl || pipControl || hasVolume);
+  const hasMore = Boolean(zoomControl || statsControl || pipControl || spotlightControl || hasVolume);
   useEffect(() => {
     if (!moreOpen) return undefined;
     const onDown = (event: PointerEvent) => {
@@ -176,6 +198,8 @@ export default function StreamControls({
       playLabel={paused ? `Reproduzir transmissão de ${nickname}` : `Pausar transmissão de ${nickname}`}
       showFit
       fitVideo={fitVideo}
+      fitAuto={fitAuto}
+      onFitMode={onFitMode}
       top={settingsActive && settingsPanel ? (
         <div className="mb-2 mr-2 max-h-[min(40rem,75vh)] min-h-0 self-end overflow-y-auto">
           {settingsPanel}
@@ -202,6 +226,7 @@ export default function StreamControls({
             {zoomControl}
             <div className="live-ctl-menu-volume">
               {statsControl}
+              {spotlightControl}
               {pipControl}
             </div>
           </div>
@@ -248,6 +273,7 @@ export default function StreamControls({
           ) : null}
           {zoomControl && <div className="live-ctl-mid">{zoomControl}</div>}
           {statsControl && <div className="live-ctl-wide">{statsControl}</div>}
+          {spotlightControl && <div className="live-ctl-wide">{spotlightControl}</div>}
           {onShowSettings && (
             <div className="relative">
               <PlayerButton

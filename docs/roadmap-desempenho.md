@@ -2,6 +2,10 @@
 
 > **Missão:** projeto open source e gratuito, laboratório de um algoritmo de transmissão entre várias pessoas **sem infraestrutura paga**, com qualidade de vídeo e áudio para todos que assistem. A capacidade vem dos participantes; o servidor só faz sinalização. Por isso o relay P2P (fase 3b) é o coração do projeto, e SFU em servidor está fora do escopo.
 
+## Situação atual
+
+O app desktop usa o **transmissor nativo** em Rust (`src-tauri/src/native_stream`): captura WGC, encode em hardware (NVENC direto ou Media Foundation), WebRTC no Rust (`str0m`), áudio WASAPI/Opus e relay nativo. O plano vigente e as provas ficam no [`ROADMAP.md`](../ROADMAP.md); este arquivo é histórico e guarda as medições do caminho anterior (captura WGC enviada à página, encoder do Chromium e ABR do navegador no app).
+
 Objetivo: transmitir jogos com qualidade para quem assiste, sem pesar para quem transmite.
 Até o pipeline novo existir, o app desktop fica travado em **30 FPS** e **1080p no máximo**.
 A versão web tem metas próprias e mais modestas para quem transmite (ver "Web e desktop: tratamentos diferentes").
@@ -94,17 +98,17 @@ Resolvido nesta rodada:
 
 Pendente antes do merge:
 
-- [ ] **Ritmo ainda descarta ~10% dos quadros bons:** o WGC entrega a cada ~33 ms, mas o `too_early` exige 31 ms desde o último envio; com a variação normal, um quadro que chega em 30 ms cai e o próximo só vem 33 ms depois. Resultado: 26–27 quadros enviados por segundo em vez de 30. Com espectadores, folgar a checagem (ex.: metade do período), já que o WGC faz o ritmo; manter firme só no modo ocioso de 4 FPS.
+- [substituída] *(ritmo do caminho antigo WGC → página; o nativo tem laço próprio)* **Ritmo ainda descarta ~10% dos quadros bons:** o WGC entrega a cada ~33 ms, mas o `too_early` exige 31 ms desde o último envio; com a variação normal, um quadro que chega em 30 ms cai e o próximo só vem 33 ms depois. Resultado: 26–27 quadros enviados por segundo em vez de 30. Com espectadores, folgar a checagem (ex.: metade do período), já que o WGC faz o ritmo; manter firme só no modo ocioso de 4 FPS.
 - [x] **Interface ociosa atrás do jogo** (`c229cf6`): sem foco ou minimizada, a interface para animações, o `CrtEmptyState` e a prévia local; captura, envio e áudio seguem. Medido: GPU do WebView2 parado de 21,9% para 0,3%; Superposition com o app aberto sem transmitir de 175,6 para **187,1** FPS (referência 186,8), custo zero. Contexto original: o app aberto, sem transmitir, custava ~6% de FPS (teste de isolamento). Parar o que é só visual quando a janela do app não está em foco ou está minimizada (eventos de foco e minimização do Tauri, porque com as flags do WebView2 o `visibilityState` continua `visible`): animações por `requestAnimationFrame` (começando pelo `CrtEmptyState.tsx`), animações CSS contínuas e a prévia local. Captura, envio e áudio não podem desacelerar.
 - [x] `cargo check` no Windows: confirmado pela compilação do GitHub Actions na release v0.1.8.
 
 Ajustar depois do merge:
 
-- [ ] 3 buffers em vez de 2, para o "mais novo vence" valer sempre.
-- [ ] Ultrawide sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.
+- [substituída] *(buffers do caminho antigo; o nativo tem captura própria)* 3 buffers em vez de 2, para o "mais novo vence" valer sempre.
+- [substituída] *(escala na CPU do caminho antigo; o nativo converte na GPU)* Ultrawide sempre passa pelo nearest-neighbor: a troca de escala da fase 1b ficou mais urgente.
 - [ ] Mensagens de commit descritivas (o `48ca598` está como "commit").
 - [ ] Robô espectador sair da sala antes de fechar o navegador: hoje as conexões fecham como `failed` em vez de `leave`.
-- [ ] `encoderImplementation`, `powerEfficientEncoder` e `decoderImplementation` vêm `null` no app: o Chromium só expõe esses campos com câmera ou microfone em uso, e a captura nativa não usa `getUserMedia`. O `null` está certo pela regra do `docs/diagnostics.md`. Para saber se o VP9 roda em software, olhar o gráfico "Video Encode" da GPU no Gerenciador de Tarefas durante a live (~0% = encode na CPU); registrar a leitura no relatório como observação manual.
+- [substituída] *(encoder do Chromium saiu do app; o nativo reporta o encoder Rust)* `encoderImplementation`, `powerEfficientEncoder` e `decoderImplementation` vêm `null` no app: o Chromium só expõe esses campos com câmera ou microfone em uso, e a captura nativa não usa `getUserMedia`. O `null` está certo pela regra do `docs/diagnostics.md`. Para saber se o VP9 roda em software, olhar o gráfico "Video Encode" da GPU no Gerenciador de Tarefas durante a live (~0% = encode na CPU); registrar a leitura no relatório como observação manual.
 
 **Fases 0, 0b, 0c e entrega 3.4 (itens 1–10): concluídas no pente fino de dez/2025** (ver [`ROADMAP.md`](../ROADMAP.md)). Continua em aberto: relatórios automáticos (fase R), bancada T, relay P2P de verdade (3b) e release beta ampla (3.4 item 11).
 
@@ -599,20 +603,20 @@ Hoje o relatório depende de cada pessoa gerar e mandar: muitos se perdem, chega
 
 > Condição medida no Delta Force (30/11): o VP9 roda na CPU ("Video Encode" em 0%), e é ele que derruba o 1% low de quem transmite. Mas cada espectador já recebe só ~3,9 Mbps, e com o **mesmo bitrate** o H.264 do NVENC costuma ter imagem pior que o VP9 por software. A 1a só vale se for **medida dos dois lados**: 1% low e CPU de quem transmite, e resolução, bitrate e QP de quem assiste. O que resolve os dois lados de uma vez é um encode só para todos (fase 3).
 
-- [ ] Preferir **H.264** no desktop (`screenShare.ts:159`, `orderVideoCodecs`). Conferir no painel se `encoderImplementation` é de hardware (MediaFoundation) e não `libvpx`.
-- [ ] `degradationPreference = 'maintain-resolution'` no desktop a 30 FPS (`webrtc.ts:57`): em 30 FPS a prioridade é nitidez.
-- [ ] Bitrate 1080p30 entre 8 e 10 Mbps e 720p30 entre 4 e 5 Mbps (`BITRATE_MAP`, `webrtc.ts:105`). Revisar o piso de 25% (`senderMinBitrate`, `abr.ts:37`).
+- [substituída] *(encoder do navegador no app; o nativo usa H.264 em hardware, NVENC/MF)* Preferir **H.264** no desktop (`screenShare.ts:159`, `orderVideoCodecs`). Conferir no painel se `encoderImplementation` é de hardware (MediaFoundation) e não `libvpx`.
+- [substituída] *(WebRTC do navegador no app; o nativo não usa)* `degradationPreference = 'maintain-resolution'` no desktop a 30 FPS (`webrtc.ts:57`): em 30 FPS a prioridade é nitidez.
+- [substituída] *(bitrate do encoder do navegador no app; o nativo tem política própria no Rust)* Bitrate 1080p30 entre 8 e 10 Mbps e 720p30 entre 4 e 5 Mbps (`BITRATE_MAP`, `webrtc.ts:105`). Revisar o piso de 25% (`senderMinBitrate`, `abr.ts:37`).
 
 **1b. Captura** (`src-tauri/src/capture.rs`):
 
-- [ ] *(parcial na branch `fix/captura-carga`: espera de 1 quadro, mais novo vence, 2 buffers; falta a confirmação com número de sequência e 3 buffers)* Acabar com o "um quadro em voo com espera": 2 ou 3 buffers em rodízio (`:428`, `:622`), ou mandar a confirmação no `onmessage`, antes do upload para a GPU (`nativeCapture.ts:158`).
-- [ ] Trocar `scale_nearest` (`:722`) por filtro box ou bilinear com tabela de `sx`/`sy` pré-calculada, ou não escalar no Rust e usar `scaleResolutionDownBy` no encoder.
-- [ ] Reaproveitar a textura staging: `frame.buffer()` do `windows-capture` cria uma `CreateTexture2D` a cada quadro aceito (achado da prova de conceito, 30/11). Criar uma staging própria, copiar com `CopyResource` e mapear. Vale enquanto a fase 3 não substituir este caminho.
-- [ ] Reaproveitar o buffer de `read_client` em `src-tauri/src/ws_local.rs` (hoje aloca um `Vec` a cada confirmação).
+- [substituída] *(captura WGC → página do caminho antigo; o nativo captura direto no Rust)* *(parcial na branch `fix/captura-carga`: espera de 1 quadro, mais novo vence, 2 buffers; falta a confirmação com número de sequência e 3 buffers)* Acabar com o "um quadro em voo com espera": 2 ou 3 buffers em rodízio (`:428`, `:622`), ou mandar a confirmação no `onmessage`, antes do upload para a GPU (`nativeCapture.ts:158`).
+- [substituída] *(escala na CPU do caminho antigo; o nativo converte na GPU)* Trocar `scale_nearest` (`:722`) por filtro box ou bilinear com tabela de `sx`/`sy` pré-calculada, ou não escalar no Rust e usar `scaleResolutionDownBy` no encoder.
+- [substituída] *(caminho antigo; o nativo usa textura D3D11 na GPU)* Reaproveitar a textura staging: `frame.buffer()` do `windows-capture` cria uma `CreateTexture2D` a cada quadro aceito (achado da prova de conceito, 30/11). Criar uma staging própria, copiar com `CopyResource` e mapear. Vale enquanto a fase 3 não substituir este caminho.
+- [substituída] *(`ws_local.rs` do transporte antigo removido)* Reaproveitar o buffer de `read_client` em `src-tauri/src/ws_local.rs` (hoje aloca um `Vec` a cada confirmação).
 
 Vários espectadores:
 
-- [ ] Medir quantos encodes diretos o PC aguenta a 1080p30 com H.264 em hardware e avisar o host acima disso. Com o relay desligado (fase 0b), não há para onde mandar o excedente até a fase 3b.
+- [substituída] *(o nativo codifica uma vez para todos; sem encode direto por espectador)* Medir quantos encodes diretos o PC aguenta a 1080p30 com H.264 em hardware e avisar o host acima disso. Com o relay desligado (fase 0b), não há para onde mandar o excedente até a fase 3b.
 
 **Critério de saída** (comparado à linha de base da fase 0):
 
@@ -625,8 +629,8 @@ Vários espectadores:
 
 Hoje o diagnóstico só enxerga o WebRTC. O trecho do Rust até o canvas é invisível.
 
-- [ ] *(parcial na branch `fix/captura-carga`: `nativePipeline` com totais acumulados; falta por amostra, tempo de `Map` e de escala)* No Rust, contar por segundo: quadros recebidos do WGC, descartados (motivo: em voo, cedo ou sem buffer), tempo de `Map` e cópia, tempo de escala e tempo entre envio e confirmação.
-- [ ] Expor por um comando (ex.: `get_capture_stats`) e mostrar no `StatsPanel` numa seção "Captura". Sem dado, o campo fica vazio.
+- [substituída] *(telemetria do pipeline antigo WGC → página; o nativo mede pelo `stats.rs`)* *(parcial na branch `fix/captura-carga`: `nativePipeline` com totais acumulados; falta por amostra, tempo de `Map` e de escala)* No Rust, contar por segundo: quadros recebidos do WGC, descartados (motivo: em voo, cedo ou sem buffer), tempo de `Map` e cópia, tempo de escala e tempo entre envio e confirmação.
+- [substituída] *(o nativo expõe `native_stream_stats` no relatório)* Expor por um comando (ex.: `get_capture_stats`) e mostrar no `StatsPanel` numa seção "Captura". Sem dado, o campo fica vazio.
 - [ ] Medir CPU e GPU do próprio processo, não só da máquina (o `sysinfo` já está no projeto).
 
 **Critério de saída:** numa sessão real, dá para dizer qual etapa consome os 33 ms de cada quadro. Essa resposta confirma a fase 3.

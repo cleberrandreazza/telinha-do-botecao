@@ -13,7 +13,10 @@ import { dockBadges } from '../lib/dockBadges';
  * Painel de voz no canto inferior esquerdo, no modelo do Discord.
  * - Linha de voz: status da conexão/transmissão + compartilhar tela, câmera, "mais" e desligar.
  * - Linha do usuário: avatar (o nome vai no tooltip) + microfone, áudio da sala e configurações.
- * Ações secundárias (trocar janela, prévia, diagnóstico, tela cheia da sala) ficam no menu "mais".
+ * Ações secundárias (trocar janela, prévia, diagnóstico, configurações de transmissão) ficam no menu
+ * "mais" (setinha do compartilhar). Com a transmissão no ar, esses mesmos itens viram uma faixa de
+ * ícones logo abaixo de câmera/compartilhar, e a setinha some. Diagnóstico e tela cheia da sala
+ * continuam no menu quando não há transmissão.
  * Com a lista lateral aberta o painel fica encostado no rodapé dela (em telas pequenas, flutua como
  * um cartão). Recolhida, vira só a foto de perfil e o clique abre o cartão (`DockShell`).
  */
@@ -177,7 +180,40 @@ interface MoreItem {
   icon: string;
   label: string;
   onClick: () => void;
+  /** Definido nos itens que alternam (prévia, estatísticas): vira aria-pressed na faixa. */
   active?: boolean;
+  /** Ícone usado só na faixa de transmissão, quando o do menu repetiria outro botão. */
+  stripIcon?: string;
+}
+
+const QUICK_BUTTON_CLASS =
+  'flex flex-1 min-w-0 h-8 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10 items-center justify-center rounded-md cursor-pointer ' +
+  'transition-colors duration-quick ease-out disabled:cursor-not-allowed disabled:opacity-45';
+
+/**
+ * Faixa de ícones com as ações da transmissão (aparece só durante a live). Fundo mais escuro que o
+ * painel; os botões não têm fundo em repouso e ganham o véu no hover.
+ */
+function StreamQuickRow({ items }: { items: MoreItem[] }) {
+  return (
+    <div role="group" aria-label="Ações da transmissão" className="mt-1.5 flex items-center gap-0.5 rounded-lg bg-surface-container-lowest p-1">
+      {items.map((item) => (
+        <HoverHint key={item.label} hint={item.label} className="flex flex-1 min-w-0" placement="top">
+          <button
+            type="button"
+            onClick={item.onClick}
+            aria-label={item.label}
+            aria-pressed={item.active}
+            className={`${QUICK_BUTTON_CLASS} ${
+              item.active ? 'text-primary bg-primary-container/10' : 'text-on-surface-variant hover:bg-overlay/[0.06] hover:text-on-surface'
+            }`}
+          >
+            <Icon name={item.stripIcon ?? item.icon} size={18} />
+          </button>
+        </HoverHint>
+      ))}
+    </div>
+  );
 }
 
 /**
@@ -332,7 +368,7 @@ export default function RoomMeetDock({
   }
 
   if (onOpenSettings) {
-    moreItems.push({ icon: 'settings', label: 'Configurações de transmissão', onClick: () => onOpenSettings('stream') });
+    moreItems.push({ icon: 'settings', stripIcon: 'tune', label: 'Configurações de transmissão', onClick: () => onOpenSettings('stream') });
   }
 
   const status = isSharing ? (
@@ -382,7 +418,7 @@ export default function RoomMeetDock({
               />
             </ShareSplitButton>
           )}
-          {showShare && <ShareSplitButton items={moreItems} variant={isSharing ? 'off' : 'default'}>
+          {showShare && <ShareSplitButton items={isSharing ? [] : moreItems} variant={isSharing ? 'off' : 'default'}>
             {isSharing ? (
               <WideButton icon="stop_screen_share" label="Parar minha transmissão" onClick={onStopSharing} variant="plain" />
             ) : (
@@ -397,6 +433,7 @@ export default function RoomMeetDock({
             )}
           </ShareSplitButton>}
         </div>
+        {isSharing && moreItems.length > 0 && <StreamQuickRow items={moreItems} />}
         {showShare && !isSharing && !canShare && shareTitle && (
           <>
             <span className="sr-only [@media(pointer:coarse)]:hidden">{shareTitle}</span>

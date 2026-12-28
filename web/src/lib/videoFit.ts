@@ -6,7 +6,10 @@ export const VIDEO_FIT_MODES = [
 ] as const;
 
 export type VideoFitMode = (typeof VIDEO_FIT_MODES)[number];
+export type VideoFitId = VideoFitMode['id'];
 export type VideoObjectFit = VideoFitMode['objectFit'];
+/** Modo automático de uma live: Ajustar quando o corte é grande, Preencher quando é pequeno. */
+export type AutoVideoFit = 'contain' | 'cover';
 
 const FIT_CLASS_NAMES = ['object-contain', 'object-cover', 'object-fill'] as const;
 
@@ -18,6 +21,16 @@ export function videoFitAt(index: number): VideoFitMode {
 
 export function nextVideoFitIndex(index: number): number {
   return (index + 1) % VIDEO_FIT_MODES.length;
+}
+
+/**
+ * Índice do modo em vigor. Antes de a pessoa clicar, vale o automático (acompanha mudanças dele);
+ * sem automático, começa em Ajustar. Depois do primeiro clique, vale a escolha dela.
+ */
+export function videoFitIndexInEffect(auto: AutoVideoFit | undefined, chosen: number | null): number {
+  if (chosen !== null) return chosen;
+  if (!auto) return 0;
+  return Math.max(0, VIDEO_FIT_MODES.findIndex((mode) => mode.id === auto));
 }
 
 export function videoFitLabel(mode: VideoFitMode): string {

@@ -133,6 +133,35 @@ async function dismissModals(page) {
   }
 }
 
+// Lê o apelido confirmado na Home ("Entrando como <nome>") em qualquer elemento, não só <p>.
+async function readSavedNickname(page) {
+  return page.evaluate(() => {
+    const match = (document.body?.innerText || '').match(/Entrando como\s+([^\n]+)/i);
+    return match ? match[1].trim() : '';
+  });
+}
+
+async function fillNickname(page, nickname) {
+  const field = page.locator('#home-nickname');
+  const editButton = page.getByRole('button', { name: 'Trocar apelido' });
+  // Perfis guardam o apelido: com um salvo a Home mostra "Entrando como ..." e o campo some.
+  if (!(await field.isVisible().catch(() => false))) {
+    await field.or(editButton).first().waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+    if (!(await field.isVisible().catch(() => false))) {
+      if ((await readSavedNickname(page)) === nickname) return;
+      await editButton.click({ timeout: JOIN_WAIT_MS });
+    }
+  }
+  await field.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+  await field.fill(nickname, { timeout: JOIN_WAIT_MS });
+  await field.press('Enter');
+  // O Enter confirma o apelido e volta a exibir "Entrando como <nome>".
+  await page.waitForFunction((name) => {
+    const match = (document.body?.innerText || '').match(/Entrando como\s+([^\n]+)/i);
+    return match ? match[1].trim() === name : false;
+  }, nickname, { timeout: 5000 });
+}
+
 async function videoIsLive(page) {
   return page.evaluate(() => [...document.querySelectorAll('video')]
     .some((v) => v.readyState >= 2 && v.videoWidth > 0 && !v.ended));
@@ -191,18 +220,21 @@ async function runClient(id, roomCode) {
     await page.reload({ waitUntil: 'networkidle' });
     await dismissModals(page);
 
-    await page.getByLabel('Seu apelido').fill(`stress-${JOB}-${id}`, { timeout: JOIN_WAIT_MS });
-    const codeField = page.getByLabel('Código da sala').or(page.getByPlaceholder('ABC-DEF'));
+    await fillNickname(page, `stress-${JOB}-${id}`);
+    const codeField = page.locator('#join-code');
+    await codeField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
     await codeField.fill(roomCode, { timeout: JOIN_WAIT_MS });
     const joinAt = Date.now();
-    await page.getByRole('button', { name: 'Entrar na Sala' }).click();
-    await page.getByRole('button', { name: 'Sair' }).waitFor({ timeout: JOIN_WAIT_MS });
+    await page.getByRole('button', { name: /^Entrar( na Sala)?$/i }).click();
+    // Entrou: a sala abre no palco de opções ("O que vamos fazer?").
+    await page.getByRole('heading', { name: 'O que vamos fazer?' }).waitFor({ timeout: JOIN_WAIT_MS });
     result.joined = true;
 
     // A sala abre na lista de opções do palco; as lives ficam atrás do cartão "Lives".
     const lives = page.getByRole('button', { name: /^Lives/ });
     if (await lives.isVisible({ timeout: 3000 }).catch(() => false)) await lives.click();
-    const watch = page.getByRole('button', { name: /Assistir( a)? live/ }).first();
+    // O cartão da live agora se chama "Assistir a live de <nome>".
+    const watch = page.getByRole('button', { name: /^Assistir( a)?( live( de .+)?)?$/ }).first();
     await watch.waitFor({ state: 'visible', timeout: 60_000 });
     await watch.click();
     const deadline = Date.now() + LIVE_WAIT_MS;

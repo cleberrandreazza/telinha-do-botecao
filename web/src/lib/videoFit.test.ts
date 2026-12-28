@@ -5,6 +5,7 @@ import {
   applyVideoObjectFit,
   nextVideoFitIndex,
   videoFitAt,
+  videoFitIndexInEffect,
   videoFitLabel,
 } from './videoFit.ts';
 
@@ -15,6 +16,26 @@ test('o enquadramento começa em Ajustar e segue Preencher, Esticar', () => {
   assert.equal(videoFitAt(nextVideoFitIndex(0)).label, 'Preencher');
   assert.equal(videoFitAt(nextVideoFitIndex(1)).label, 'Esticar');
   assert.equal(videoFitAt(nextVideoFitIndex(2)).id, 'contain');
+});
+
+test('sem automático, o modo em vigor começa em Ajustar', () => {
+  assert.equal(videoFitIndexInEffect(undefined, null), 0);
+});
+
+test('o automático vale antes do clique e acompanha mudanças dele', () => {
+  assert.equal(videoFitAt(videoFitIndexInEffect('cover', null)).id, 'cover');
+  assert.equal(videoFitAt(videoFitIndexInEffect('contain', null)).id, 'contain');
+});
+
+test('a escolha da pessoa passa por cima do automático', () => {
+  assert.equal(videoFitAt(videoFitIndexInEffect('cover', 2)).id, 'fill');
+  assert.equal(videoFitAt(videoFitIndexInEffect('contain', 0)).id, 'contain');
+});
+
+test('o primeiro clique avança a partir do modo automático em vigor', () => {
+  const firstClick = nextVideoFitIndex(videoFitIndexInEffect('cover', null));
+  assert.equal(videoFitAt(firstClick).id, 'fill');
+  assert.equal(videoFitAt(nextVideoFitIndex(firstClick)).id, 'contain');
 });
 
 test('applyVideoObjectFit grava object-fit no elemento e tira as classes antigas', () => {
