@@ -484,7 +484,8 @@ export class PartyController {
 
   queueEnded(expectedSeq: number, position: number): void {
     const party = this.snapshot.party;
-    if (!party) return;
+    // Já terminou: o mpv parado no fim avisaria de novo a cada sequência nova, sem parar.
+    if (!party || party.ended) return;
     this.signal.send({ type: 'party-queue-ended', partyId: party.partyId, expectedSeq, position });
   }
 

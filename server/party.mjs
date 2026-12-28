@@ -812,6 +812,8 @@ const PARTY_END_AHEAD_S = 90;
 export function finishPartyPlayback(party, msg, { byId, byName, now }) {
   if (!party || !Number.isInteger(msg.expectedSeq) || msg.expectedSeq !== party.seq) return null;
   if (!party.participants.includes(byId)) return null;
+  // Já terminou: um player parado no fim avisa de novo a cada sequência nova.
+  if (party.ended) return null;
   if (
     PARTY_FILE_KINDS.has(party.source?.kind)
     && clampPosition(msg.position) - partyPositionAt(party, now) > PARTY_END_AHEAD_S

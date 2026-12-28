@@ -989,3 +989,14 @@ test('idioma original acompanha a fonte e só aceita código de idioma', () => {
   assert.equal(sanitizePartySource({ ...raw, originalLang: '<b>' }).originalLang, undefined);
   assert.equal('originalLang' in sanitizePartySource(raw), false);
 });
+
+test('fim repetido não mexe na sala que já terminou', () => {
+  const actor = { byId: 'p1', byName: 'Ana', now: 200_000 };
+  const party = { partyId: 'pt1', seq: 1, playing: true, position: 0, serverTs: 100_000, participants: ['p1'], source: { kind: 'youtube' }, queue: [] };
+  const ended = finishPartyPlayback(party, { expectedSeq: 1, position: 90 }, actor);
+  assert.equal(ended.ended, true);
+  // O player do app continua parado no fim e avisa de novo, já com a sequência nova.
+  assert.equal(finishPartyPlayback(ended, { expectedSeq: ended.seq, position: 90 }, actor), null);
+  // Depois de "Ver de novo", o fim volta a valer.
+  assert.equal(finishPartyPlayback({ ...ended, ended: false, playing: true }, { expectedSeq: ended.seq, position: 90 }, actor).ended, true);
+});
