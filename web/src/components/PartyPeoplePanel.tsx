@@ -19,7 +19,7 @@ const ROLE_COPY: Record<Exclude<SessionRole, null>, { label: string; icon: strin
   admin: { label: 'Administrador', icon: 'security' },
 };
 
-function AccessSwitch({ checked, label, hint, onChange }: { checked: boolean; label: string; hint: string; onChange: (next: boolean) => void }) {
+export function AccessSwitch({ checked, label, hint, onChange }: { checked: boolean; label: string; hint: string; onChange: (next: boolean) => void }) {
   return (
     <button
       type="button"
@@ -63,7 +63,7 @@ interface PartyPeoplePanelProps {
   outside: SessionPerson[];
   roomCode?: string;
   onAdmins: (admins: PartyAdmin[]) => void;
-  onAccess: (patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean }) => void;
+  onAccess: (patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean; queueAutoplay?: boolean }) => void;
   onKick?: (peerId: string, minutes: number) => void;
 }
 

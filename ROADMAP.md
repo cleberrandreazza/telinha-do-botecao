@@ -19,3 +19,14 @@ Concluído neste ciclo:
 - [x] **Limite de navegadores por transmissão** — 2 diretos (`MAX_WEB_VIEWERS_PER_STREAM`) mais as vagas que a árvore de repasse tem livres (`webTreeSlots`, contadas pelo app de quem transmite), com fila por ordem de chegada (`server/web-queue.mjs`).
 
 Próximo marco explícito no documento: **release beta** (3.4 item 11) e testes com quem está fora da rede local.
+
+## Conexão em redes difíceis (dez/2026)
+
+Objetivo: a live abrir mesmo com CGNAT ou roteador restrito, sem servidor pago. Em ordem:
+
+- [x] **TURN de reserva** (v0.1.43) — entra quando a conexão direta não fecha. Prova: live local com o espectador forçado a usar só o TURN, PR #51.
+- [x] **Porta da live mantida aberta** (v0.1.44) — o app renova o STUN a cada 15 s. Prova: roteador simulado (`nat_sim.rs`) e espectador real no 4G, PR #53.
+- [x] **Log de falhas** (v0.1.44) — a linha `[conexao]` do servidor diz se a imagem chegou e por qual tipo de rota, sem IP. Prova: live local com 3 apps e 1 navegador, PR #53.
+- [ ] **Acompanhar o log por alguns dias** — contar quantas lives abrem direto, quantas usam `relay` e quantas ficam em `video=nao`. Este número decide os próximos itens.
+- [ ] **IPv6 no transmissor nativo** — hoje ele só usa IPv4. Evita o CGNAT quando os dois lados têm IPv6. *Só se o log mostrar falhas de rede ou muito uso do TURN.*
+- [ ] **Repasse para quem não conecta direto** — conferir no simulador se o relay atual (fase 3b) já leva a live por uma terceira pessoa da sala; ajustar só se não levar, preferindo quem tem upload sobrando. *Só se o log mostrar necessidade.*

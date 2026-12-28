@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { m } from 'motion/react';
-import { canEditPartyQueue, canManagePartyQueue } from '../lib/party/partySteer';
+import { canEditPartyQueue, canManagePartyQueue, isPartyStaff } from '../lib/party/partySteer';
 import { moveId, watchHeading } from '../lib/party/partySessionView';
 import type { PartyQueueItem, PartySource, PartyState } from '../lib/party/partyTypes';
 import { youtubeDisplayTitle, youtubeThumbSources } from '../lib/party/youtube';
+import { AccessSwitch } from './PartyPeoplePanel';
 import { PartyThumb, sessionArt } from './PartySessions';
 import Button from './ui/Button';
 import { FeedbackBanner } from './ui/FeedbackBanner';
@@ -27,6 +28,7 @@ interface PartyQueuePanelProps {
   onPlayNow: (itemId: string) => void;
   onClearError: () => void;
   onSelectContent: () => void;
+  onAutoplay: (on: boolean) => void;
 }
 
 function sourceLabel(source: PartySource): string {
@@ -57,7 +59,7 @@ function Thumb({ sources }: { sources: string[] }) {
 
 /** Aba "Fila" do painel da sessão. */
 export default function PartyQueuePanel({
-  party, myPeerId, error, added, onDismissAdded, onRemove, onMove, onClear, onUndo, onPlayNow, onClearError, onSelectContent,
+  party, myPeerId, error, added, onDismissAdded, onRemove, onMove, onClear, onUndo, onPlayNow, onClearError, onSelectContent, onAutoplay,
 }: PartyQueuePanelProps) {
   const queue = party.queue ?? [];
   const canRun = canManagePartyQueue(party, myPeerId);
@@ -152,6 +154,16 @@ export default function PartyQueuePanel({
             <p className="truncate text-caption text-subtle">{current.from}</p>
           </div>
         </div>
+        {isPartyStaff(party, myPeerId) && (
+          <div className="mt-2">
+            <AccessSwitch
+              checked={party.queueAutoplay !== false}
+              label="Próximo já começa tocando"
+              hint={party.queueAutoplay !== false ? 'Toca quando carregar para todos' : 'Carrega e espera o play'}
+              onChange={onAutoplay}
+            />
+          </div>
+        )}
         {queue.length === 0 ? (
           <div className="px-6 py-10 text-center">
             <Icon name="queue" size={28} className="mx-auto text-subtle" />

@@ -176,7 +176,7 @@ export type ClientMessage =
   | { type: 'party-leave'; partyId: string }
   | { type: 'party-end'; partyId: string }
   | { type: 'party-admins'; partyId: string; admins: PartyAdmin[] }
-  | { type: 'party-access'; partyId: string; viewersCanPlay?: boolean; viewersCanQueue?: boolean }
+  | { type: 'party-access'; partyId: string; viewersCanPlay?: boolean; viewersCanQueue?: boolean; queueAutoplay?: boolean }
   | { type: 'party-kick'; partyId: string; peerId: string; minutes: number; ban?: boolean }
   | { type: 'room-kick'; peerId: string; minutes: number }
   | { type: 'party-queue-add'; partyId: string; source: PartySource; position?: 'next' | 'end'; art?: PartyQueueArt }
