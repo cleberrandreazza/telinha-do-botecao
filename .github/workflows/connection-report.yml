@@ -1,0 +1,71 @@
+name: Contagem de conexões
+
+# Todo dia lê as linhas [conexao] do log do Render e publica só totais por dia.
+# Repositório e logs do Actions são públicos: o script não imprime linha de log, id, chave nem corpo de resposta.
+# O histórico vem do artefato da última execução bem-sucedida DESTE workflow na main (nunca por nome de artefato
+# no repositório inteiro, para um PR de fork não substituir o histórico).
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: contagem-de-conexoes
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Conferir se o formato do log ainda é o esperado
+        run: node --test scripts/connection-report.test.mjs
+
+      - name: Baixar o histórico da última execução
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HISTORY_DIR: ${{ runner.temp }}/conexao
+        run: |
+          set -u
+          mkdir -p "$HISTORY_DIR"
+          RUN_ID=$(gh run list --workflow connection-report.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$RUN_ID" ]; then
+            echo "Nenhuma execução anterior com sucesso: começando o histórico agora."
+            exit 0
+          fi
+          if gh run download "$RUN_ID" -n conexao-totais -D "$HISTORY_DIR"; then
+            echo "Histórico baixado da execução anterior."
+            exit 0
+          fi
+          # Download falhou com execução anterior existente: só segue se o artefato expirou.
+          EXPIRED=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?name=conexao-totais" --jq '.artifacts[0].expired // empty')
+          if [ "$EXPIRED" = "true" ]; then
+            echo "::warning::O artefato de histórico expirou (passou da retenção de 90 dias). O histórico recomeça a partir de hoje."
+            exit 0
+          fi
+          echo "::error::Não consegui baixar o histórico da execução anterior. Parei para não recomeçar do zero em silêncio."
+          exit 1
+
+      - name: Coletar e somar as conexões do dia
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER }}
+        run: node scripts/connection-report.mjs --history "$RUNNER_TEMP/conexao/historico.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conexao-totais
+          path: ${{ runner.temp }}/conexao/historico.json
+          retention-days: 90
+          if-no-files-found: error
