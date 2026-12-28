@@ -9,6 +9,7 @@ import { useDiscordProfile } from '../hooks/useDiscordProfile';
 import AvatarFace from './AvatarFace';
 import DiscordAccountSection from './DiscordAccountSection';
 import PartyPluginsSection from './PartyPluginsSection';
+import ProblemReportDialog from './ProblemReportDialog';
 import VideoMpvSettings from './VideoMpvSettings';
 import { currentDeviceSupport } from '../lib/deviceSupport';
 import { SECTIONS, SETTING_ITEMS, forPlatform, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
@@ -307,6 +308,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const [confirmDeleteLogs, setConfirmDeleteLogs] = useState(false);
   const [deletingLogs, setDeletingLogs] = useState(false);
   const [exportLogsFeedback, setExportLogsFeedback] = useState('');
+  const [reportMode, setReportMode] = useState<'auto' | 'manual' | null>(null);
   /** Registros guardados (arquivo + log da Watch Party); null = carregando ou leitura falhou. */
   const [savedLogCount, setSavedLogCount] = useState<number | null>(null);
   const savedLogRequest = useRef(0);
@@ -972,6 +974,45 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                   </>
                 )}
 
+                {section === 'report' && (
+                  <div className="flex flex-col gap-3">
+                    <button
+                      type="button"
+                      data-setting="report-problem"
+                      onClick={() => setReportMode('auto')}
+                      className="flex items-center gap-3 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3 text-left cursor-pointer transition-[border-color,background-color,transform] duration-quick ease-out hover:border-primary/50 hover:bg-surface-container active:scale-[0.99]"
+                    >
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary-container/30 bg-primary-container/10 text-primary">
+                        <Icon name="warning" size={18} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-body font-medium text-on-surface">Encontrei um problema</span>
+                        <span className="block pt-0.5 text-caption text-on-surface-variant">O app coleta versão, navegador e os últimos diagnósticos e abre uma issue. Você conta o que aconteceu.</span>
+                      </span>
+                      <Icon name="chevron_right" size={16} className="shrink-0 text-outline" />
+                    </button>
+                    <button
+                      type="button"
+                      data-setting="report-manual"
+                      onClick={() => setReportMode('manual')}
+                      className="flex items-center gap-3 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3 text-left cursor-pointer transition-[border-color,background-color,transform] duration-quick ease-out hover:border-primary/50 hover:bg-surface-container active:scale-[0.99]"
+                    >
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary-container/30 bg-primary-container/10 text-primary">
+                        <Icon name="edit" size={18} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-body font-medium text-on-surface">Criar issue manualmente</span>
+                        <span className="block pt-0.5 text-caption text-on-surface-variant">Para sugerir uma melhoria ou descrever um bug com suas palavras.</span>
+                      </span>
+                      <Icon name="chevron_right" size={16} className="shrink-0 text-outline" />
+                    </button>
+                    <div className="flex items-start gap-3 rounded-xl border border-outline-variant/30 bg-surface-container/60 p-3 text-on-surface-variant">
+                      <Icon name="security" size={20} className="mt-0.5 shrink-0 text-primary" />
+                      <span className="text-label leading-relaxed">O relato não inclui imagem, som, IP nem apelido. Só o texto que você escrever e o contexto técnico aparecem na issue.</span>
+                    </div>
+                  </div>
+                )}
+
                 {section === 'party' && <PartyPluginsSection />}
 
                 {section === 'app' && desktop && <DesktopAppSection />}
@@ -1033,6 +1074,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
           <Button variant="primary" icon="check" onClick={handleSave}>Salvar</Button>
         </div>
       </m.div>
+      {reportMode && <ProblemReportDialog mode={reportMode} onClose={() => setReportMode(null)} />}
     </m.div>
   );
 }

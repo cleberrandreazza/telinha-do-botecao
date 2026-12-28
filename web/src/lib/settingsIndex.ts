@@ -4,7 +4,7 @@ import type { DeviceFeature, DeviceSupport } from './deviceSupport.ts';
  * Índice das Configurações: seções do menu lateral e o que cada opção chama, para a busca.
  * `anchor` é o `data-setting` do elemento que recebe o foco e o destaque.
  */
-export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'pet' | 'integrations' | 'party' | 'app' | 'diagnostics';
+export type SectionId = 'profile' | 'stream' | 'voice' | 'video' | 'sounds' | 'appearance' | 'pet' | 'integrations' | 'party' | 'app' | 'diagnostics' | 'report';
 
 export interface SectionDef {
   id: SectionId;
@@ -30,6 +30,7 @@ export const SECTIONS: SectionDef[] = [
   { id: 'party', label: 'Watch party', icon: 'theaters', description: 'Plugins de catálogo para escolher filmes.' },
   { id: 'app', label: 'Aplicativo', icon: 'settings', description: 'Inicialização com o Windows e bandeja.', desktopOnly: true },
   { id: 'diagnostics', label: 'Diagnóstico', icon: 'activity', description: 'Controlar a coleta local e exportar os diagnósticos.' },
+  { id: 'report', label: 'Reportar problema', icon: 'warning', description: 'Relate um problema ou crie uma issue manualmente.' },
 ];
 
 export interface SettingItem {
@@ -79,6 +80,8 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'diagnostics-recording', section: 'diagnostics', title: 'Coleta de registros', keywords: 'ativar desativar gravar coletar logs diagnóstico automático' },
   { anchor: 'export-logs', section: 'diagnostics', title: 'Exportar logs ZIP', keywords: 'diagnóstico relatório zip json transmissão conexão webrtc fps bitrate áudio rede' },
   { anchor: 'delete-logs', section: 'diagnostics', title: 'Apagar registros', keywords: 'diagnóstico apagar limpar excluir deletar registros logs' },
+  { anchor: 'report-problem', section: 'report', title: 'Reportar um problema', keywords: 'bug erro relatar problema issue github diagnóstico' },
+  { anchor: 'report-manual', section: 'report', title: 'Criar issue manualmente', keywords: 'sugestão melhoria feedback bug issue github manual' },
 ];
 
 /** O que aparece nesta plataforma: na web, sem o que é só do app; com `support`, sem o que o navegador não oferece. */

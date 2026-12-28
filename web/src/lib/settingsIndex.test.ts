@@ -29,3 +29,10 @@ test('voz e audio aparece no menu e na busca, no desktop e na web', () => {
   }
   assert.ok(!forPlatform(SECTIONS, false).some((section) => section.id === 'app'));
 });
+
+test('reportar problema fica logo depois de diagnostico e aparece na busca', () => {
+  const ids = SECTIONS.map((section) => section.id);
+  assert.equal(ids.indexOf('report'), ids.indexOf('diagnostics') + 1);
+  assert.ok(searchSettings('reportar problema').some((item) => item.anchor === 'report-problem' && item.section === 'report'));
+  assert.ok(searchSettings('issue manual').some((item) => item.anchor === 'report-manual' && item.section === 'report'));
+});
