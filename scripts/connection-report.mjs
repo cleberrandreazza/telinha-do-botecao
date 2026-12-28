@@ -21,6 +21,8 @@ const CALL_GAP_MS = 2100; // limite da API: 30 chamadas por minuto
 const RETRIES = 3;
 const RETRY_BASE_MS = 2000;
 const DAYS_BACK = 5;
+// Dia da v0.1.44, a primeira que avisa se a imagem chegou. Antes disso o zero pareceria falta de uso.
+const FIRST_DAY = '2026-12-28';
 const LINE_PREFIX = '[conexao] ';
 const PAIR_PATTERN = /espectador=([^\s()]+)\([^)]*\) transmissor=([^\s()]+)\([^)]*\)/;
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -339,7 +341,8 @@ async function main() {
 
   const now = new Date();
   const hoje = dayKey(now);
-  const covered = Array.from({ length: DAYS_BACK + 1 }, (_, i) => addDays(hoje, i - DAYS_BACK));
+  const covered = Array.from({ length: DAYS_BACK + 1 }, (_, i) => addDays(hoje, i - DAYS_BACK))
+    .filter((day) => day >= FIRST_DAY);
   const saved = await readHistory(historyPath);
   const entries = await fetchEntries({ key, start: startOfDayIso(covered[0]), end: now });
   const history = mergeDays(saved, summarize(entries), covered);
