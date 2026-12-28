@@ -8,6 +8,8 @@ import {
   uniqueIceCandidates,
 } from './icePolicy';
 import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIceStall';
+import { createWatchReporter, probeFromStats, type WatchProbe } from './watchReport';
+import type { StatsReportLike } from './diagnostics/types';
 import { initialMediaWatch, stepMediaWatch, type MediaWatchState } from './receiverMediaWatchdog';
 import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './diagnostics/recording';
 import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
@@ -333,6 +335,14 @@ export class WebRTCManager {
   private abrControllers = new Map<string, AdaptiveBitrateController>();
   /** Monitores de diagnóstico por `papel:peerId`. */
   private monitors = new Map<string, ConnectionMonitor>();
+  // Aviso ao servidor (diário do Render): se a imagem da live chegou, uma vez por tentativa de assistir.
+  private watchReporter = createWatchReporter({
+    send: (msg) => { if (this.signal.connected) this.signal.send(msg); },
+    probe: (sharerId) => this.probeWatch(sharerId),
+    now: () => Date.now(),
+    setTimer: (fn, ms) => window.setTimeout(fn, ms),
+    clearTimer: (timer) => window.clearTimeout(timer as number),
+  });
   /**
    * Relatório final das conexões de envio que fecharam com o diagnóstico aberto.
    * Até 10, da mais antiga à mais nova. Fechar o diagnóstico apaga a lista.
@@ -1148,6 +1158,7 @@ export class WebRTCManager {
       this.awaitingRelayParentOffer.delete(sharerId);
     }
     this.signal.send({ type: 'request-stream', sharerId });
+    this.watchReporter.start(sharerId);
     // Quem transmite só põe na árvore quem já se anunciou: versões antigas não sabem receber de um pai.
     if (!isTauriDesktop()) this.sendLeafTelemetry();
     return true;
@@ -1164,7 +1175,9 @@ export class WebRTCManager {
     this.earlyIce.delete(key);
     this.earlyIce.delete(`any:${sharerId}`);
     this.notifiedPeers.delete(sharerId);
+    this.watchReporter.cancel(sharerId);
     this.signal.send({ type: 'request-stream', sharerId });
+    this.watchReporter.start(sharerId);
     return true;
   }
 
@@ -1204,6 +1217,7 @@ export class WebRTCManager {
    */
   stopReceiving(peerId: string) {
     this.leftLives.add(peerId);
+    this.watchReporter.cancel(peerId);
     this.ownNodeWatched.delete(peerId);
     // Pelo relay, o vídeo vem do pai: largá-lo aqui evita que o próximo plano peça
     // de volta uma live que a pessoa fechou.
@@ -1234,6 +1248,7 @@ export class WebRTCManager {
     this.relayReplanTimer = null;
     for (const sharerId of [...this.relayProbes.keys()]) this.dropRelayProbe(sharerId);
     this.mediaWatch.clear();
+    this.watchReporter.destroy();
     // O nó vive no Rust: sem isto ele seguia repassando depois de a pessoa sair da sala.
     for (const sharerId of [...this.nativeRelaySharers]) void this.dropNativeRelayNode(sharerId);
     this.stopScreenShare();
@@ -1520,6 +1535,7 @@ export class WebRTCManager {
         break;
       case 'sharing-stopped':
         // Aquele peer parou de enviar: fecha só o papel `receiver` dele.
+        this.watchReporter.cancel(msg.peerId);
         this.endRelayOf(msg.peerId);
         this.closeLink('receiver', msg.peerId);
         this.onStreamEnd(msg.peerId);
@@ -1562,6 +1578,7 @@ export class WebRTCManager {
         // O papel `sender` — a minha transmissão para ele — NÃO é derrubado
         // aqui: derrubá-lo derrubaria o meu compartilhamento. A própria
         // conexão morre junto com o peer e se fecha pelo `connectionState`.
+        this.watchReporter.cancel(msg.peerId);
         this.closeLink('receiver', msg.peerId);
         this.onStreamEnd(msg.peerId);
         this.chatFileBridge.closePeer(msg.peerId);
@@ -3144,6 +3161,21 @@ export class WebRTCManager {
       if (parsed) peerIds.add(parsed.peerId);
     }
     return Array.from(peerIds);
+  }
+
+  /**
+   * Sonda do aviso de imagem: lê a conexão que recebe a live de `sharerId`, direta ou pelo pai do repasse.
+   * Sem conexão ainda, devolve null (o relator trata como sem imagem e sem rota).
+   */
+  private async probeWatch(sharerId: string): Promise<WatchProbe | null> {
+    const parent = this.nativeRelaySharers.has(sharerId) ? NATIVE_RELAY_LOCAL_VIEWER : this.relayActiveParent.get(sharerId);
+    const viaRelayPeer = parent !== undefined && parent !== sharerId;
+    const pc = this.connections.get(viaRelayPeer ? linkKey('receiver', parent) : linkKey('receiver', sharerId));
+    if (!pc) return null;
+    const stats = await pc.getStats();
+    const reports: StatsReportLike[] = [];
+    stats.forEach((report) => reports.push(report as unknown as StatsReportLike));
+    return probeFromStats(reports, pc.iceConnectionState, viaRelayPeer);
   }
 
   /**
