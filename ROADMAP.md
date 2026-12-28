@@ -20,6 +20,14 @@ Concluído neste ciclo:
 
 Próximo marco explícito no documento: **release beta** (3.4 item 11) e testes com quem está fora da rede local.
 
+## Palco único de lives (v0.1.46)
+
+- [x] **Palco único, sem listagem** — as lives abrem direto no palco, em grade automática que ocupa a área toda; com mais de 4, rola mantendo o tamanho da célula. Prova: `?mock` e exe de teste aprovado pelo mantenedor (PR #65).
+- [x] **Ordenação do palco** — "Caber na tela" ou "Linha", escolha salva no `localStorage` e mantida ao reabrir o app; arraste para reordenar (mouse, alça no toque, Alt+setas). Prova: `stageLayout.test.ts` (1034 testes web), `?mock` com reload e exe de teste.
+- [x] **Spotlight e enquadramento** — destaque pelo botão na barra da live (clique simples na imagem não destaca), duplo clique em tela cheia, Ajustar/Preencher no `<video>` e no mpv nativo. Prova: `stageInteraction.test.ts`, `videoFit.test.ts`, `?mock` e exe de teste.
+- [x] **Acesso rápido e Home** — faixa de acesso rápido durante a transmissão, botão Lives da Home direto ao palco ou à primeira live, fechar a última live volta à Home sem piscar a listagem, aviso de diagnóstico vazio. Prova: `?mock` e exe de teste.
+- [ ] **Robô do relay com live completa** — assistir e adicionar a segunda live com bot real (criar/entrar já foi provado).
+
 ## Conexão em redes difíceis (dez/2026)
 
 Objetivo: a live abrir mesmo com CGNAT ou roteador restrito, sem servidor pago. Em ordem:

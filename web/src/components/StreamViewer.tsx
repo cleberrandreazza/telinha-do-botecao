@@ -32,6 +32,7 @@ import { isTauriDesktop } from '../lib/utils';
 import { liveMpvCanShow, liveMpvEnabled } from '../lib/liveMpv';
 import { useLiveMpv } from '../hooks/useLiveMpv';
 import { usePlayerChrome } from '../hooks/usePlayerChrome';
+import { applyVideoObjectFit, type AutoVideoFit, type VideoFitId } from '../lib/videoFit';
 import Icon from './ui/Icon';
 
 interface StreamViewerProps {
@@ -57,8 +58,16 @@ interface StreamViewerProps {
   showNickname?: boolean;
   /** Leva a grade inteira para o mini player. Um controle só, na barra de baixo. */
   onPip?: () => void;
+  /** Destaca esta live no palco (botão na barra). Sem ele, o botão não aparece. */
+  onToggleSpotlight?: () => void;
+  /** Esta live está destacada no palco? */
+  spotlightActive?: boolean;
   /** Quantas lives o palco mostra. O mpv atrás do WebView2 só entra com uma. */
   liveSlots?: number;
+  /** Enquadramento inicial da live até a pessoa trocar pelo botão. Sem ele, começa em Ajustar. */
+  autoFit?: AutoVideoFit;
+  /** Recebe a proporção (largura / altura) do vídeo, em loadedmetadata e ao mudar de tamanho. */
+  onAspect?: (aspect: number) => void;
 }
 
 /** Este navegador tem tela cheia para o player (div no desktop, <video> no iPhone). Sem ela, o botão some. */
@@ -83,7 +92,11 @@ export default function StreamViewer({
   compact = false,
   showNickname = true,
   onPip,
+  onToggleSpotlight,
+  spotlightActive,
   liveSlots = 1,
+  autoFit,
+  onAspect,
 }: StreamViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [fitVideo, setFitVideo] = useState<HTMLVideoElement | null>(null);
@@ -94,6 +107,11 @@ export default function StreamViewer({
   const forceMutedRef = useRef(forceMuted);
   forceMutedRef.current = forceMuted;
   const containerRef = useRef<HTMLDivElement>(null);
+  // onAspect lido por ref: trocar o callback não pode refazer o attach do stream.
+  const onAspectRef = useRef(onAspect);
+  onAspectRef.current = onAspect;
+  const lastAspectRef = useRef<number | null>(null);
+  const [fitMode, setFitMode] = useState<VideoFitId>('contain');
   const [isPaused, setIsPaused] = useState(false);
   const isPausedRef = useRef(false);
   isPausedRef.current = isPaused;
@@ -181,6 +199,14 @@ export default function StreamViewer({
         }
       };
 
+      // Proporção do vídeo: só avisa quando muda. Com dimensão zero (ainda sem quadro), não avisa.
+      const reportAspect = () => {
+        if (!(video.videoWidth > 0 && video.videoHeight > 0)) return;
+        const aspect = video.videoWidth / video.videoHeight;
+        if (aspect === lastAspectRef.current) return;
+        lastAspectRef.current = aspect;
+        onAspectRef.current?.(aspect);
+      };
       const onPlaying = () => {
         snapVideoToLiveEdge();
         streamReady.current = true;
@@ -195,6 +221,7 @@ export default function StreamViewer({
         }
       };
       const onLoadedMetadata = () => {
+        reportAspect();
         onPlaying();
         markReady();
       };
@@ -202,6 +229,7 @@ export default function StreamViewer({
       // Listen BEFORE setting srcObject to catch early events (canvas streams fire instantly)
       video.addEventListener('playing', onPlaying);
       video.addEventListener('loadedmetadata', onLoadedMetadata);
+      video.addEventListener('resize', reportAspect);
 
       const liveVideoTrack = () => stream.getVideoTracks().find((track) => track.readyState === 'live') ?? null;
       const streamOnElement = () => {
@@ -333,6 +361,7 @@ export default function StreamViewer({
         volumeGraphRef.current = null;
         video.removeEventListener('playing', onPlaying);
         video.removeEventListener('loadedmetadata', onLoadedMetadata);
+        video.removeEventListener('resize', reportAspect);
         stream.removeEventListener('addtrack', onTrackChange);
         stream.removeEventListener('removetrack', onTrackChange);
         for (const track of stream.getVideoTracks()) {
@@ -477,7 +506,18 @@ export default function StreamViewer({
     paused: isPaused,
     slots: liveSlots,
   });
-  const { showing: liveMpvShowing } = useLiveMpv({ sharerId: stagePeerId, containerRef, wanted: liveMpvWanted });
+  // Sem controles montados (compact) o enquadramento fica em Ajustar, como antes.
+  const { showing: liveMpvShowing } = useLiveMpv({
+    sharerId: stagePeerId,
+    containerRef,
+    wanted: liveMpvWanted,
+    fit: compact ? 'contain' : fitMode,
+  });
+
+  // Mini player: o vídeo volta a Ajustar mesmo que o palco estivesse em Preencher. Ao voltar ao palco, o botão reaplica o enquadramento.
+  useEffect(() => {
+    if (compact && fitVideo) applyVideoObjectFit(fitVideo, 'contain');
+  }, [compact, fitVideo]);
 
   // Volume 0 silencia. Desmutar fica no gesto (botão ou slider), não neste efeito.
   const applyStreamVolume = useCallback((gain: number) => {
@@ -696,6 +736,8 @@ export default function StreamViewer({
       onVolumeChange={commitVolume}
       onToggleMute={() => commitVolume(volume === 0 ? 0.7 : 0)}
       fitVideo={fitVideo}
+      fitAuto={autoFit}
+      onFitMode={setFitMode}
       paused={isPaused}
       onTogglePause={togglePause}
       zoom={zoom}
@@ -707,6 +749,8 @@ export default function StreamViewer({
       onToggleTheater={onToggleTheater}
       theater={theater}
       onPip={onPip}
+      onToggleSpotlight={onToggleSpotlight}
+      spotlightActive={spotlightActive}
     />
   );
 
@@ -720,6 +764,7 @@ export default function StreamViewer({
       onDoubleClick={compact ? undefined : onStageDoubleClick}
       aria-label="Player da live assistida"
       data-native-mpv-viewport={liveMpvShowing ? '' : undefined}
+      data-zoomed={zoom > 1 ? '' : undefined}
       className={`relative w-full h-full flex items-center justify-center ${liveMpvShowing ? 'bg-transparent' : 'bg-black'} rounded-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60 transition-opacity duration-fast ease-out ${
  crtState === 'turning-on' ? 'animate-fade-in' : ''
  } ${crtState === 'turning-off' ? 'opacity-0' : 'opacity-100'}`}
@@ -808,7 +853,7 @@ export default function StreamViewer({
       {!compact && (
         <div
           {...chrome.bar}
-          className={`player-chrome absolute top-3 right-3 z-40 flex items-center gap-1 transition-opacity duration-medium ${
+          className={`player-chrome absolute top-3 right-3 z-40 flex items-center gap-1 transition-opacity lg:group-data-[short]/slot:right-20 duration-medium ${
             showChrome ? 'is-open opacity-100' : 'pointer-events-none opacity-0'
           }`}
         >

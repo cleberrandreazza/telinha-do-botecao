@@ -5,6 +5,7 @@ import { nextSeekHold, seekPercent } from '../../lib/playerSeek';
 import VolumeSlider from './VolumeSlider';
 import { PlayerButton } from './PlayerButton';
 import { VideoFitButton } from './VideoFitButton';
+import type { AutoVideoFit, VideoFitId } from '../../lib/videoFit';
 
 export interface PlayerSeekControl {
   /** Tempo mostrado quando ninguém está arrastando. */
@@ -65,6 +66,10 @@ export interface PlayerControlsBarProps {
   /** `<video>` que recebe o enquadramento. Sem isto, o botão não aparece (iframe). */
   fitVideo?: HTMLVideoElement | null;
   showFit?: boolean;
+  /** Enquadramento inicial até a pessoa clicar (ex.: `cover` para corte pequeno). */
+  fitAuto?: AutoVideoFit;
+  /** Avisa o modo em vigor do enquadramento. */
+  onFitMode?: (id: VideoFitId) => void;
   volume?: PlayerVolumeControl;
   fullscreen?: { active: boolean; onToggle: () => void };
   /** Painel aberto acima da barra (configurações da transmissão). */
@@ -139,6 +144,8 @@ export function PlayerControlsBar({
   trailing,
   fitVideo = null,
   showFit = false,
+  fitAuto,
+  onFitMode,
   volume,
   fullscreen,
   top,
@@ -290,7 +297,7 @@ export function PlayerControlsBar({
 
         <div className="flex min-w-0 items-center justify-end gap-3">
           {extras}
-          {showFit && <span data-bar-fit className="flex"><VideoFitButton video={fitVideo} /></span>}
+          {showFit && <span data-bar-fit className="flex"><VideoFitButton video={fitVideo} auto={fitAuto} onMode={onFitMode} /></span>}
           {trailing && (
             <>
               <span aria-hidden className="h-5 w-px shrink-0 bg-white/25" />

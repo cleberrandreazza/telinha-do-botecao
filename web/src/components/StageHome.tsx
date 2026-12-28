@@ -4,6 +4,8 @@ import Icon from './ui/Icon';
 
 interface StageHomeProps {
   liveCount: number;
+  /** Já há live aberta no palco: o cartão volta direto para ela. Sem nenhuma, abre a primeira da lista. */
+  hasOpenLive: boolean;
   parties: PartyState[];
   /** A pessoa já está numa sessão. O cartão abre a lista mesmo assim. */
   inParty: boolean;
@@ -14,6 +16,7 @@ interface StageHomeProps {
 /** Ao entrar na sala o palco lista o que dá para fazer. Cada cartão abre um modo. */
 export default function StageHome({
   liveCount,
+  hasOpenLive,
   parties,
   inParty,
   onOpen,
@@ -28,8 +31,9 @@ export default function StageHome({
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
         <button
           type="button"
-          onClick={() => onOpen('lives')}
-          className="flex gap-4 rounded-2xl border border-line bg-surface-container p-5 text-left transition-colors duration-quick hover:border-line-strong hover:bg-surface-container-high"
+          disabled={!hasOpenLive && liveCount === 0}
+          onClick={() => onOpen(hasOpenLive ? 'watch' : 'lives')}
+          className="flex gap-4 rounded-2xl border border-line bg-surface-container p-5 text-left transition-colors duration-quick hover:border-line-strong hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-line disabled:hover:bg-surface-container"
         >
           <span className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-surface-container-highest">
             <Icon name="screen_share" size={26} />

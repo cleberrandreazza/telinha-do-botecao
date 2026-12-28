@@ -4,7 +4,7 @@ export interface PetWatchRequest {
   peerId: string;
 }
 
-export type WatchedStageTransition = 'open' | 'keep' | 'close-pet' | 'back-to-lives';
+export type WatchedStageTransition = 'open' | 'keep' | 'close-pet' | 'back-home';
 
 /**
  * O que a mudança na quantidade de lives abertas faz com o palco.
@@ -12,7 +12,7 @@ export type WatchedStageTransition = 'open' | 'keep' | 'close-pet' | 'back-to-li
  * - Fechar uma live entre várias mantém o palco.
  * - Fechar a última live de um watch iniciado pelo PET devolve o controle ao
  *   PET (a janela fecha pela transição existente), sem trocar para as Lives.
- * - Fechar a última live fora do PET mantém o comportamento antigo: volta às Lives.
+ * - Fechar a última live fora do PET leva para a Home (só se o palco estava aberto).
  */
 export function watchedStageTransition(
   previousCount: number,
@@ -21,7 +21,7 @@ export function watchedStageTransition(
 ): WatchedStageTransition {
   if (nextCount > previousCount) return 'open';
   if (nextCount !== 0 || previousCount === 0) return 'keep';
-  return petWatchActive ? 'close-pet' : 'back-to-lives';
+  return petWatchActive ? 'close-pet' : 'back-home';
 }
 
 /** O pedido de watch ainda é o atual? Sequência e peer precisam bater. */
