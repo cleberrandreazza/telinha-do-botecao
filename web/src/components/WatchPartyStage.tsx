@@ -63,7 +63,7 @@ export interface WatchPartyActions {
   /** O anfitrião escolhe os administradores. */
   setAdmins: (admins: PartyAdmin[]) => void;
   /** Anfitrião e administradores mudam o que os viewers podem fazer. */
-  setAccess: (patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean }) => void;
+  setAccess: (patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean; queueAutoplay?: boolean }) => void;
   dismissError: () => void;
   /** Reabre a fonte atual depois de um erro (torrent sem peers, rede caiu). */
   retryMedia?: () => void;
@@ -504,6 +504,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                   onPlayNow={actions.playQueueItem}
                   onClearError={actions.clearQueueError}
                   onSelectContent={selectContent}
+                  onAutoplay={(on) => actions.setAccess({ queueAutoplay: on })}
                 />
               ) : (
                 <PartyPeoplePanel

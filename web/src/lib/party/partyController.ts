@@ -440,7 +440,7 @@ export class PartyController {
   }
 
   /** Anfitrião e administradores ligam ou desligam o que os viewers podem fazer. */
-  setAccess(patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean }): void {
+  setAccess(patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean; queueAutoplay?: boolean }): void {
     const party = this.snapshot.party;
     if (!party || !isPartyStaff(party, this.getMyPeerId())) return;
     this.signal.send({ type: 'party-access', partyId: party.partyId, ...patch });

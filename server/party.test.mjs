@@ -500,7 +500,8 @@ test('avanço da fila troca a fonte uma vez e rejeita eventos repetidos', () => 
   });
   assert.equal(next.source.kind, 'youtube');
   assert.equal(next.source.videoId, 'dQw4w9WgXcQ');
-  assert.equal(next.playing, true);
+  assert.equal(next.playing, false);
+  assert.equal(next.queueStart.at, next.serverTs);
   assert.equal(next.position, 0);
   assert.equal(next.seq, 2);
   assert.equal(next.queue.length, 0);
@@ -650,7 +651,8 @@ test('tocar agora escolhe o item, remove da fila e preserva os demais', () => {
   });
   assert.equal(next.source.kind, 'stream');
   assert.equal(next.source.title, 'segundo');
-  assert.equal(next.playing, true);
+  assert.equal(next.playing, false);
+  assert.equal(next.queueStart.at, next.serverTs);
   assert.equal(next.position, 0);
   assert.deepEqual(next.queue.map((item) => item.id), ['q1']);
   assert.equal(next.seq, 2);

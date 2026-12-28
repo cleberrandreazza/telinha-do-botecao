@@ -4,6 +4,8 @@
  * sala, link direto cada um baixa da própria fonte).
  */
 
+import { heardFromPlayer, queueAutoplays, queueStartFields } from './party-queue-start.mjs';
+
 export const PARTY_MAX_TITLE = 120;
 export const PARTY_MAX_URL = 2048;
 export const PARTY_MAX_POSTER = 120_000;
@@ -341,6 +343,7 @@ export function applyControl(party, msg, { byId, byName, now }) {
     seq: party.seq + 1,
     playing: msg.playing,
     started: party.started === true || msg.playing,
+    ...(msg.playing && party.queueStart ? { queueStart: null } : {}),
     ended: false,
     playbackRate: clampPlaybackRate(msg.playbackRate ?? party.playbackRate ?? 1),
     position: clampPosition(msg.position),
@@ -392,6 +395,7 @@ export function withParticipant(party, peerId, present) {
 export function setPartyReady(party, peerId, ready) {
   if (!party || !peerId || !Array.isArray(party.participants) || !party.participants.includes(peerId)) return party;
   if (ready !== true && ready !== false && ready !== null) return party;
+  party = heardFromPlayer(party, peerId, ready);
   const without = (ids) => (Array.isArray(ids) ? ids.filter((id) => id !== peerId) : []);
   // Com o vídeo já iniciado, quem carrega entra sozinho no ponto da sala: os outros não esperam.
   const list = ready === null ? null : ready ? 'readyPeerIds' : party.started === true ? 'readyLateIds' : 'readyPendingIds';
@@ -502,7 +506,7 @@ export function canKickPartyViewer(party, peerId) {
   return Boolean(partyAdmin(party, peerId));
 }
 
-/** Anfitrião ou administrador podem mudar as duas flags dos viewers. */
+/** Anfitrião ou administrador podem mudar as flags dos viewers e o começo do próximo da fila. */
 export function canEditPartyAccess(party, peer) {
   if (!party || !peer) return false;
   if (peerOwnsParty(party, peer)) return true;
@@ -513,8 +517,13 @@ export function applyPartyAccess(party, patch) {
   if (!party || !patch || typeof patch !== 'object') return null;
   const viewersCanPlay = typeof patch.viewersCanPlay === 'boolean' ? patch.viewersCanPlay : party.viewersCanPlay === true;
   const viewersCanQueue = typeof patch.viewersCanQueue === 'boolean' ? patch.viewersCanQueue : party.viewersCanQueue === true;
-  if (viewersCanPlay === (party.viewersCanPlay === true) && viewersCanQueue === (party.viewersCanQueue === true)) return party;
-  return { ...party, viewersCanPlay, viewersCanQueue };
+  const queueAutoplay = typeof patch.queueAutoplay === 'boolean' ? patch.queueAutoplay : queueAutoplays(party);
+  if (
+    viewersCanPlay === (party.viewersCanPlay === true)
+    && viewersCanQueue === (party.viewersCanQueue === true)
+    && queueAutoplay === queueAutoplays(party)
+  ) return party;
+  return { ...party, viewersCanPlay, viewersCanQueue, queueAutoplay };
 }
 
 /**
@@ -639,7 +648,7 @@ export function publicParties(parties, livePeerIds) {
   if (!parties) return [];
   const now = Date.now();
   return [...parties.values()].map((party) => {
-    const { createdByClientId, kicks, admins, subtitleTiming: _subtitleTiming, ...rest } = party;
+    const { createdByClientId, kicks, admins, subtitleTiming: _subtitleTiming, queueStart: _queueStart, ...rest } = party;
     const subtitleTiming = currentSubtitleTiming(party);
     const visible = visibleKicks(kicks, now);
     const publicAdmins = Array.isArray(admins)
@@ -840,7 +849,6 @@ export function advancePartyQueue(party, msg, { byId, byName, now }) {
     ...(next ? withQueueItemArt(party, next) : party),
     seq: party.seq + 1,
     source: next ? next.source : party.source,
-    playing: Boolean(next),
     ended: false,
     playbackRate: 1,
     position: next ? 0 : clampPosition(msg.position),
@@ -853,7 +861,9 @@ export function advancePartyQueue(party, msg, { byId, byName, now }) {
     readyPeerIds: [],
     readyPendingIds: [],
     readyLateIds: [],
-    started: Boolean(next),
+    ...(next
+      ? queueStartFields(party, next.source, { now, autoplay: queueAutoplays(party), waits: partyWaitsForReadiness(next) })
+      : { playing: false, started: false, queueStart: null }),
   };
 }
 
@@ -878,6 +888,7 @@ export function replacePartySource(party, source, { byId, byName, now, overview 
     readyPendingIds: [],
     readyLateIds: [],
     started: false,
+    queueStart: null,
   };
 }
 
@@ -893,7 +904,6 @@ export function playPartyQueueItem(party, msg, { byId, byName, now }) {
     ...withQueueItemArt(party, item),
     seq: party.seq + 1,
     source: item.source,
-    playing: true,
     ended: false,
     playbackRate: 1,
     position: 0,
@@ -906,6 +916,7 @@ export function playPartyQueueItem(party, msg, { byId, byName, now }) {
     readyPeerIds: [],
     readyPendingIds: [],
     readyLateIds: [],
-    started: true,
+    // "Tocar agora" é um play: toca mesmo com o começo automático desligado.
+    ...queueStartFields(party, item.source, { now, autoplay: true, waits: partyWaitsForReadiness(item) }),
   };
 }

@@ -1145,6 +1145,7 @@ export default function App() {
             ...session,
             ...(typeof patch.viewersCanPlay === 'boolean' ? { viewersCanPlay: patch.viewersCanPlay } : {}),
             ...(typeof patch.viewersCanQueue === 'boolean' ? { viewersCanQueue: patch.viewersCanQueue } : {}),
+            ...(typeof patch.queueAutoplay === 'boolean' ? { queueAutoplay: patch.queueAutoplay } : {}),
           };
           return {
             ...current,
