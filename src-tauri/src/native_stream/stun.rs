@@ -105,7 +105,7 @@ pub fn discover(socket: &UdpSocket) -> Result<SocketAddr, String> {
     discover_on_host(socket, STUN_HOST, WAIT)
 }
 
-fn discover_on_host(socket: &UdpSocket, host: &str, wait: Duration) -> Result<SocketAddr, String> {
+pub(crate) fn discover_on_host(socket: &UdpSocket, host: &str, wait: Duration) -> Result<SocketAddr, String> {
     let server = host
         .to_socket_addrs()
         .map_err(|err| format!("STUN {host}: {err}"))?

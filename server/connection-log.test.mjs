@@ -212,6 +212,109 @@ test('maxOpen ignora as tentativas novas além do limite', () => {
   assert.match(c.lines[0], /espectador=p1\(site\) .* pedidos=2 /);
 });
 
+test('aviso ok com tentativa aberta fecha a linha com o sufixo de imagem', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: app('p7', null), sharer: app('p3') });
+  c.log.reported({ viewer: app('p7', null), sharer: app('p3'), outcome: 'video', elapsedMs: 2300, ice: 'connected', localRoute: 'host', remoteRoute: 'srflx', viaRelayPeer: false });
+  assert.deepEqual(c.lines, [
+    '[conexao] espectador=p7(app) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- tempo=0ms video=ok rota=host/srflx ice=connected imagem=2300ms',
+  ]);
+  assert.equal(c.timers.size, 0);
+});
+
+test('aviso sem vídeo com repasse fecha a tentativa com esperou e via=repasse', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.advance(15_000);
+  c.log.reported({ viewer: site('p7'), sharer: app('p3'), outcome: 'sem-video', elapsedMs: 15000, ice: 'checking', localRoute: null, remoteRoute: null, viaRelayPeer: true });
+  assert.equal(c.lines.length, 1);
+  assert.equal(
+    c.lines[0],
+    '[conexao] espectador=p7(site) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- tempo=15000ms video=nao rota=-/- ice=checking esperou=15000ms via=repasse',
+  );
+});
+
+test('aviso que chega depois de a tentativa fechar vira linha aviso-tardio', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.advance(20_000);
+  c.log.reported({ viewer: site('p7'), sharer: app('p3'), outcome: 'sem-video', elapsedMs: 15000, ice: 'failed', localRoute: 'relay', remoteRoute: 'relay', viaRelayPeer: true });
+  assert.equal(c.lines.length, 2);
+  assert.equal(
+    c.lines[1],
+    '[conexao] espectador=p7(site) transmissor=p3(app 0.1.42) etapa=aviso-tardio video=nao rota=relay/relay ice=failed esperou=15000ms via=repasse',
+  );
+});
+
+test('falhar, reconectar e abrir antes de 10 s registra os dois avisos', () => {
+  const c = clock();
+  const par = { viewer: app('p7'), sharer: app('p3') };
+  c.log.requested({ linkId: 'L1', ...par });
+  c.log.reported({ ...par, outcome: 'sem-video', elapsedMs: 15_000, ice: 'checking' });
+  c.log.requested({ linkId: 'L2', ...par });
+  c.advance(2_000);
+  c.log.reported({ ...par, outcome: 'video', elapsedMs: 2_000, ice: 'connected', localRoute: 'relay', remoteRoute: 'srflx' });
+  assert.equal(c.lines.length, 2);
+  assert.match(c.lines[0], /video=nao/);
+  assert.match(c.lines[1], /video=ok rota=relay\/srflx/);
+});
+
+test('no máximo um aviso por par a cada 10 s', () => {
+  const c = clock();
+  const aviso = { viewer: site('p7'), sharer: app('p3'), outcome: 'video', elapsedMs: 100 };
+  c.log.reported(aviso);
+  c.advance(5_000);
+  c.log.reported(aviso);
+  assert.equal(c.lines.length, 1);
+  c.advance(5_000);
+  c.log.reported(aviso);
+  assert.equal(c.lines.length, 2);
+});
+
+test('o controle de avisos respeita o teto e limpa os vencidos', () => {
+  const c = clock({ maxOpen: 2 });
+  c.log.reported({ viewer: site('p1'), sharer: app('p3'), outcome: 'video', elapsedMs: 1 });
+  c.log.reported({ viewer: site('p2'), sharer: app('p3'), outcome: 'video', elapsedMs: 1 });
+  c.log.reported({ viewer: site('p4'), sharer: app('p3'), outcome: 'video', elapsedMs: 1 });
+  assert.equal(c.lines.length, 2);
+  assert.ok(c.lines.every((line) => !line.includes('espectador=p4')));
+  c.advance(10_000);
+  c.log.reported({ viewer: site('p5'), sharer: app('p3'), outcome: 'video', elapsedMs: 1 });
+  assert.equal(c.lines.length, 3);
+  assert.match(c.lines[2], /espectador=p5\(site\) .* etapa=aviso-tardio /);
+});
+
+test('valores inválidos ou maliciosos viram - e nunca chegam ao log', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: app('p7', null), sharer: app('p3') });
+  c.log.reported({
+    viewer: app('p7', null),
+    sharer: app('p3'),
+    outcome: 'video',
+    elapsedMs: 'x',
+    ice: 'connected\nIP 10.0.0.1 porta 5000',
+    localRoute: { ip: '10.0.0.1' },
+    remoteRoute: 'srflx typ host 203.0.113.9',
+    viaRelayPeer: 'true',
+  });
+  assert.equal(c.lines.length, 1);
+  assert.equal(
+    c.lines[0],
+    '[conexao] espectador=p7(app) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- tempo=0ms video=ok rota=-/- ice=- imagem=-',
+  );
+  assert.ok(!c.lines[0].includes('10.0.0.1') && !c.lines[0].includes('203.0.113.9') && !c.lines[0].includes('via='));
+});
+
+test('outcome fora da lista, id que não é texto e elapsed fora do limite', () => {
+  const c = clock();
+  c.log.reported({ viewer: site('p7'), sharer: app('p3'), outcome: 'ok', elapsedMs: 1 });
+  c.log.reported({ viewer: { id: { x: 1 } }, sharer: app('p3'), outcome: 'video', elapsedMs: 1 });
+  assert.equal(c.lines.length, 0);
+  c.log.reported({ viewer: site('p8'), sharer: app('p3'), outcome: 'sem-video', elapsedMs: 999_999 });
+  assert.match(c.lines[0], / esperou=60000ms$/);
+  assert.equal(c.lines.length, 1);
+});
+
 test('entrada malformada nunca lança erro', () => {
   const c = clock();
   const ruins = [null, undefined, 'texto', 42, [], {}, { candidate: 42, sdp: [] }];

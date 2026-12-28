@@ -2,7 +2,7 @@
 
 O monitoramento mede a transmissão **na extremidade em que o navegador está**. Quem assiste não recebe as estatísticas outbound de quem compartilha, e o contrário também não. Os dois relatórios JSON é que permitem comparar os lados.
 
-Não há banco, serviço externo nem tráfego novo no servidor de sinalização. Nada é gravado em disco, só o arquivo que a pessoa exporta. O histórico do diagnóstico só existe **enquanto algum painel de diagnóstico está aberto**: abrir o painel começa um histórico novo e fechar o último painel apaga tudo da memória (amostras, reprodução, eventos, diagnósticos, linha do tempo, série da captura nativa e conexões fechadas). O arquivo exportado continua onde foi salvo.
+Não há banco nem serviço externo, e as métricas não vão para o servidor de sinalização. Ele só recebe um aviso curto por tentativa de assistir (`watch-result`): se a imagem chegou, em quanto tempo e o tipo de rota, sem IP. Nada é gravado em disco, só o arquivo que a pessoa exporta. O histórico do diagnóstico só existe **enquanto algum painel de diagnóstico está aberto**: abrir o painel começa um histórico novo e fechar o último painel apaga tudo da memória (amostras, reprodução, eventos, diagnósticos, linha do tempo, série da captura nativa e conexões fechadas). O arquivo exportado continua onde foi salvo.
 
 ## Arquitetura
 
