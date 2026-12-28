@@ -446,10 +446,11 @@ export class PartyController {
     this.signal.send({ type: 'party-access', partyId: party.partyId, ...patch });
   }
 
-  nextQueue(position = 0): void {
+  /** Com `endedSeq`, só pula se a sala ainda estiver naquele fim: dois avanços juntos não pulam dois vídeos. */
+  nextQueue(endedSeq?: number): void {
     const party = this.snapshot.party;
     if (!party) return;
-    this.signal.send({ type: 'party-queue-next', partyId: party.partyId, expectedSeq: party.seq, position });
+    this.signal.send({ type: 'party-queue-next', partyId: party.partyId, expectedSeq: endedSeq ?? party.seq, position: 0 });
   }
 
   replacePlayback(source: PluginSource, title: string, overview?: string): void {

@@ -29,6 +29,9 @@ export interface PartySessionUiValue {
   askEnd: () => void;
   canEditQueue: boolean;
   selectContent: () => void;
+  /** Sequência da sala no fim do vídeo, confirmada pelo servidor. Nulo: nada de contagem. */
+  endedSeq: number | null;
+  playNextAfter: (endedSeq: number) => void;
   /** Menu ou confirmação aberta: os controles não somem. */
   pinned: boolean;
   /** Painel, avisos e confirmação. */

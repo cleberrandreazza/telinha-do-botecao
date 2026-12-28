@@ -1113,7 +1113,7 @@ export default function App() {
     moveQueueItem: (itemId, toIndex) => partyRef.current?.moveQueueItem(itemId, toIndex),
     clearQueue: () => partyRef.current?.clearQueue(),
     undoQueueRemoval: () => partyRef.current?.undoQueueRemoval(),
-    nextQueue: () => partyRef.current?.nextQueue(),
+    nextQueue: (endedSeq) => partyRef.current?.nextQueue(endedSeq),
     playQueueItem: (itemId) => partyRef.current?.playQueueItem(itemId),
     queueEnded: (expectedSeq, position) => partyRef.current?.queueEnded(expectedSeq, position),
     clearQueueError: () => partyRef.current?.clearQueueError(),

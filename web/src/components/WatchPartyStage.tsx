@@ -56,7 +56,7 @@ export interface WatchPartyActions {
   clearQueue: () => void;
   /** Devolve o que esta pessoa acabou de tirar da fila. */
   undoQueueRemoval: () => void;
-  nextQueue: () => void;
+  nextQueue: (endedSeq?: number) => void;
   playQueueItem: (itemId: string) => void;
   queueEnded: (expectedSeq: number, position: number) => void;
   clearQueueError: () => void;
@@ -462,6 +462,9 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
       askEnd: () => setEndOpen(true),
       canEditQueue: canEditPartyQueue(party, myPeerId),
       selectContent,
+      // Escolhendo outra coisa: a contagem do próximo espera.
+      endedSeq: party.ended && !librarySheet && !queueBrowseOpen ? party.seq : null,
+      playNextAfter: actions.nextQueue,
       pinned: Boolean(panel) || menuOpen || endOpen,
       overlay: (
         <PartyOverlay
@@ -573,7 +576,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 canStart={canStartPartyPlayback(party, myPeerId)}
                 hidden={hidden}
                 topActions={windowControls}
-                onNext={canManage && (party.queue?.length ?? 0) > 0 ? actions.nextQueue : undefined}
+                onNext={canManage && (party.queue?.length ?? 0) > 0 ? () => actions.nextQueue() : undefined}
               />
             ) : party.source.kind === 'vimeo' ? (
               <PartyVimeoPlayer
@@ -590,7 +593,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 canStart={canStartPartyPlayback(party, myPeerId)}
                 hidden={hidden}
                 topActions={windowControls}
-                onNext={canManage && (party.queue?.length ?? 0) > 0 ? actions.nextQueue : undefined}
+                onNext={canManage && (party.queue?.length ?? 0) > 0 ? () => actions.nextQueue() : undefined}
               />
             ) : (
               <PartyPlayer
@@ -614,7 +617,7 @@ export default function WatchPartyStage({ embeddedInRoom = false, snapshot, acti
                 openingLabel={streamVisual && !media.src ? 'Buscando os dados do vídeo…' : null}
                 onOpenEpisodes={hasEpisodes && canManage ? () => openLibrary('episodes') : undefined}
                 onOpenSources={openSources}
-                onNext={canManage && (party.queue?.length ?? 0) > 0 ? actions.nextQueue : undefined}
+                onNext={canManage && (party.queue?.length ?? 0) > 0 ? () => actions.nextQueue() : undefined}
               />
             )}
             {streamVisual && media.status === 'downloading' && openSources && (
