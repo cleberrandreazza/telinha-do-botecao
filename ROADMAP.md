@@ -28,6 +28,12 @@ Próximo marco explícito no documento: **release beta** (3.4 item 11) e testes 
 - [x] **Acesso rápido e Home** — faixa de acesso rápido durante a transmissão, botão Lives da Home direto ao palco ou à primeira live, fechar a última live volta à Home sem piscar a listagem, aviso de diagnóstico vazio. Prova: `?mock` e exe de teste.
 - [ ] **Robô do relay com live completa** — assistir e adicionar a segunda live com bot real (criar/entrar já foi provado).
 
+## Relato de problemas e fim do Watch Party (v0.1.47)
+
+- [x] **Fim do vídeo no último segundo** — ao buscar para o fim, o player segura o `ENDED`, reenvia o aviso com o `seq` novo e a sala encerra em "Fim do vídeo", sem reiniciar do começo; "Ver de novo" e seek pausado no fim continuam funcionando. Prova: `playbackEnd.test.ts` (8 casos), `npm test --prefix web` (1053 testes), `npm run build --prefix web` e PR #68.
+- [x] **Relato de problema pelo app** — seção "Reportar problema" abaixo de Diagnóstico, com escolha entre relato automático (diagnóstico resumido e sanitizado) e issue manual; o servidor cria a issue com `GITHUB_REPORT_TOKEN`, respeitando CORS, limite de 128 KB e rate limit de 5 relatos/10 min. Prova: `problemReport.test.ts` (10 testes), `problem-report.test.mjs` (18 testes), teste local do mantenedor e PR #68.
+- [x] **Issue no quadro do projeto** — a issue criada entra no Projects "Telinha do Botecão" e já recebe a coluna **Bugs** (relato automático) ou **Ideias** (issue manual). Prova: teste com token clássico (`repo` + `project`), aviso quando o token não tem escopo de projeto e PR #68.
+
 ## Conexão em redes difíceis (dez/2026)
 
 Objetivo: a live abrir mesmo com CGNAT ou roteador restrito, sem servidor pago. Em ordem:
