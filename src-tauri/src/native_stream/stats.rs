@@ -202,6 +202,13 @@ pub fn set_path(
     };
 }
 
+/// O endereço público foi renovado: o srflx existe de novo, sem tocar nos campos TURN.
+pub fn set_srflx_ready() {
+    let mut path = PATH.lock().expect("path");
+    path.srflx = Some(true);
+    path.srflx_error = None;
+}
+
 /// Tira IPv4, IPv6 e porta de um texto que pode ir para a tela ou para o JSON.
 fn redact_addresses(text: &str) -> Option<String> {
     let bytes = text.as_bytes();

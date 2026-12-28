@@ -34,6 +34,7 @@ use crate::native_stream::convert::Gpu;
 use crate::native_stream::encode::{FrameAction, LiveEncode};
 use crate::native_stream::fps_controller::{self, FpsController, FpsMetrics, FpsMode};
 use crate::native_stream::rate;
+use crate::native_stream::srflx_keeper::{Reply as SrflxReply, SrflxKeeper};
 use crate::native_stream::schedule::{RunConfig, Stage, VideoEncoderKind};
 use crate::native_stream::signal::{self, FromRtc, ToRtc};
 use crate::native_stream::usage::{CpuMeter, LoopPulse};
@@ -1218,6 +1219,8 @@ struct RtcLoop {
     hosts: Vec<SocketAddr>,
     /// Endereço público descoberto por STUN neste mesmo socket. Só a etapa sala.
     srflx: Option<SocketAddr>,
+    /// Renova o srflx enquanto a live espera espectador. `None` nos testes (sem internet).
+    srflx_keeper: Option<SrflxKeeper>,
     /// Alocação TURN no mesmo socket. O candidato relay cobre quem bloqueia UDP.
     turn: Option<super::turn::Allocation>,
     /// Offer e candidatos locais, para o WebSocket da sala.
@@ -1295,6 +1298,7 @@ impl RtcLoop {
             local,
             hosts,
             srflx,
+            srflx_keeper: None,
             turn: None,
             trickle,
             buf: vec![0; 2000],
@@ -1761,10 +1765,7 @@ impl RtcLoop {
         }
         if let Some(addr) = self.srflx {
             if usable_srflx(addr, &self.hosts) {
-                let candidate = Candidate::server_reflexive(addr, self.local, "udp")
-                    .map_err(|err| format!("candidato srflx: {err}"))?;
-                if let Some(line) = viewer.rtc.add_local_candidate(candidate).map(Candidate::to_sdp_string)
-                {
+                if let Some(line) = self.srflx_candidate_line(viewer, addr)? {
                     lines.push(line);
                 }
             } else {
@@ -1786,6 +1787,52 @@ impl RtcLoop {
             }
         }
         Ok(order_ice(lines))
+    }
+
+    /// Candidato srflx com a base local de `local_candidate_lines`.
+    fn srflx_candidate_line(&self, viewer: &mut Viewer, addr: SocketAddr) -> Result<Option<String>, String> {
+        let candidate = Candidate::server_reflexive(addr, self.local, "udp")
+            .map_err(|err| format!("candidato srflx: {err}"))?;
+        Ok(viewer.rtc.add_local_candidate(candidate).map(Candidate::to_sdp_string))
+    }
+
+    /// O keeper achou outro endereço público: quem ainda não conectou recebe o candidato
+    /// novo pela trickle, com o mid da offer. Quem já conectou segue como está.
+    fn renew_srflx(&mut self, viewers: &mut [Viewer], addr: SocketAddr, now: Instant) {
+        if !usable_srflx(addr, &self.hosts) {
+            return;
+        }
+        self.srflx = Some(addr);
+        crate::native_stream::stats::set_srflx_ready();
+        eprintln!("[encode-poc] endereço público renovado");
+        for viewer in viewers.iter_mut() {
+            if viewer.connected_at.is_some() || viewer.gone.is_some() || viewer.local_preview {
+                continue;
+            }
+            let (Some(peer), Some(mid)) = (viewer.key.clone(), viewer.mid) else {
+                continue;
+            };
+            let line = match self.srflx_candidate_line(viewer, addr) {
+                Ok(Some(line)) => line,
+                Ok(None) => continue,
+                Err(err) => {
+                    eprintln!("[encode-poc] {err}");
+                    continue;
+                }
+            };
+            if let Some(trickle) = &self.trickle {
+                let _ = trickle.send(FromRtc::Ice {
+                    peer,
+                    mid: mid.to_string(),
+                    candidate: line,
+                    link_id: viewer.link_id.clone(),
+                });
+            }
+            match self.drain(viewer, now) {
+                Ok(at) => viewer.timeout = at,
+                Err(err) => viewer.gone = Some(err),
+            }
+        }
     }
 
     fn accept_remote_answer(&mut self, viewers: &mut [Viewer], peer: &str, sdp: &str, sinal: u64) {
@@ -2547,6 +2594,19 @@ impl RtcLoop {
     /// Entrega um datagrama ao espectador que o aceita. Pacote vindo do TURN
     /// vira a mídia do par, com destino no endereço alocado.
     fn ingest(&mut self, viewers: &mut [Viewer], now: Instant, source: SocketAddr, bytes: &[u8]) {
+        // Resposta do STUN de renovação vem antes do TURN e do caminho de mídia.
+        let reply = match self.srflx_keeper.as_mut() {
+            Some(keeper) => keeper.on_datagram(source, bytes, now),
+            None => SrflxReply::NotMine,
+        };
+        match reply {
+            SrflxReply::Same => return,
+            SrflxReply::Changed(addr) => {
+                self.renew_srflx(viewers, addr, now);
+                return;
+            }
+            SrflxReply::NotMine => {}
+        }
         let turn_server = self.turn.as_ref().map(super::turn::Allocation::server);
         if turn_server == Some(source) {
             let relayed = self
@@ -2625,6 +2685,9 @@ impl RtcLoop {
         self.wakes += 1;
         self.flush_pending_udp(viewers);
         self.maintain_turn();
+        if let Some(keeper) = self.srflx_keeper.as_mut() {
+            keeper.poll(&self.socket, Instant::now());
+        }
         let now = Instant::now();
         for viewer in viewers.iter_mut() {
             self.retry_connect_idr(viewer, now);
@@ -4368,6 +4431,9 @@ fn run_synthetic_session(
     )?;
     session.target_fps.store(30, Ordering::SeqCst);
     state.turn = turn;
+    if state.trickle.is_some() {
+        state.srflx_keeper = Some(SrflxKeeper::start(Instant::now(), state.srflx));
+    }
     eprintln!(
         "[encode-poc] candidato UDP na porta {} (endereço omitido); vídeo sintético 1280x720 @ 30 fps (SMPTE)",
         state.local.port()
@@ -4620,6 +4686,9 @@ fn run_session(
         session.target_fps.store(fps_controller::FPS_STEPS[3], Ordering::SeqCst);
     }
     state.turn = turn;
+    if state.trickle.is_some() {
+        state.srflx_keeper = Some(SrflxKeeper::start(Instant::now(), state.srflx));
+    }
     match config.fixed_bitrate_bps {
         Some(fixed) => eprintln!(
             "[encode-poc] candidato UDP na porta {} (endereço omitido); até {MAX_VIEWERS} espectadores com um encode de vídeo e um de áudio; bitrate fixo {} Mbps (adaptação desligada)",
@@ -5415,6 +5484,10 @@ fn opus_format() -> FormatParams {
 #[cfg(test)]
 #[path = "tree_sim.rs"]
 mod tree_sim;
+
+#[cfg(test)]
+#[path = "nat_sim.rs"]
+mod nat_sim;
 
 #[cfg(test)]
 mod tests {
@@ -7222,6 +7295,55 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
             firewall_add_result(false, "The requested operation requires elevation."),
             FirewallAdd::Refused
         ));
+    }
+
+    #[test]
+    fn srflx_renovado_vai_so_para_quem_nao_conectou() {
+        let velho = SocketAddr::from(([203, 0, 113, 7], 40000));
+        let novo = SocketAddr::from(([203, 0, 113, 7], 40001));
+        let (tx, rx) = mpsc::channel();
+        let mut state = test_loop();
+        state.srflx = Some(velho);
+        state.trickle = Some(tx);
+        let mut viewers = Vec::new();
+        let agora = Instant::now();
+        state.originate(&mut viewers, "p4", agora).expect("offer");
+        let sinais: Vec<FromRtc> = rx.try_iter().collect();
+        let sdp = sinais
+            .iter()
+            .find_map(|sinal| match sinal {
+                FromRtc::Offer { sdp, .. } => Some(sdp.clone()),
+                _ => None,
+            })
+            .expect("offer no canal");
+        let mid_offer = video_mline_mid(&sdp).expect("mid da offer");
+        let velho_linha = format!("{} {} typ srflx", velho.ip(), velho.port());
+        let novo_linha = format!("{} {} typ srflx", novo.ip(), novo.port());
+
+        state.renew_srflx(&mut viewers, novo, agora);
+        let novos: Vec<(String, String)> = rx
+            .try_iter()
+            .filter_map(|sinal| match sinal {
+                FromRtc::Ice { mid, candidate, .. } => Some((mid, candidate)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(novos.len(), 1, "um candidato novo: {novos:?}");
+        assert_eq!(novos[0].0, mid_offer, "mesmo mid da offer");
+        assert!(novos[0].1.contains(&novo_linha), "{}", novos[0].1);
+
+        // Offer nova: anuncia o endereço novo e não o velho.
+        state.originate(&mut viewers, "p4", agora).expect("segunda offer");
+        let sinais: Vec<FromRtc> = rx.try_iter().collect();
+        let candidatos: Vec<String> = sinais
+            .iter()
+            .filter_map(|sinal| match sinal {
+                FromRtc::Ice { candidate, .. } => Some(candidate.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(candidatos.iter().any(|linha| linha.contains(&novo_linha)), "{candidatos:?}");
+        assert!(!candidatos.iter().any(|linha| linha.contains(&velho_linha)), "{candidatos:?}");
     }
 
     #[test]
