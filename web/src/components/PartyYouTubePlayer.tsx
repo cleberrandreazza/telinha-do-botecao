@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { browserFullscreenMode, toggleFullscreen as toggleFullscreenFor } from '../lib/fullscreen';
 import { expectedPosition, formatClock, SEEK_THRESHOLD_S } from '../lib/party/partyClock';
+import { decidePlaybackEnd, endedReportSeq } from '../lib/party/playbackEnd';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
 import type { PartyState } from '../lib/party/partyTypes';
@@ -511,6 +512,22 @@ export default function PartyYouTubePlayer({
     if (playbackEnd.replayingRef.current) return;
     if (!room.playing && (room.ended || playbackEnd.localRef.current)) {
       const state = player.getPlayerState();
+      const length = player.getDuration();
+      // Seek para o último segundo com a sala pausada: o ENDED local chega antes
+      // do eco do seek e o aviso antigo é recusado. No eco, reenvia o fim uma vez.
+      const endDecision = decidePlaybackEnd({
+        playerEnded: state === api.PlayerState.ENDED || playbackEnd.localRef.current,
+        roomPlaying: false,
+        roomEnded: room.ended === true,
+        roomSeq: room.seq,
+        lastEndedSeq: endedSeqRef.current,
+        roomPosition: expectedPosition(room, serverNow(), length),
+        duration: length,
+      });
+      if (endDecision.reportSeq !== null) {
+        endedSeqRef.current = endDecision.reportSeq;
+        onQueueEnded(endDecision.reportSeq, length || player.getCurrentTime() || 0);
+      }
       if (state !== api.PlayerState.ENDED && state !== api.PlayerState.PAUSED && state !== api.PlayerState.CUED) {
         player.pauseVideo();
       }
@@ -519,6 +536,23 @@ export default function PartyYouTubePlayer({
     if (alignLive(player)) return;
     const length = player.getDuration();
     const expected = expectedPosition(partyRef.current, serverNow(), length);
+    const playerState = player.getPlayerState();
+    const endDecision = decidePlaybackEnd({
+      playerEnded: playerState === api.PlayerState.ENDED,
+      roomPlaying: partyRef.current.playing,
+      roomEnded: partyRef.current.ended === true,
+      roomSeq: partyRef.current.seq,
+      lastEndedSeq: endedSeqRef.current,
+      roomPosition: expected,
+      duration: length,
+    });
+    // O fim chegou antes de a sala alcançar o seek/controle: não reinicia o vídeo.
+    // Quando o eco do novo seq chega (e a sala está no fim), reenvia o fim uma vez.
+    if (endDecision.reportSeq !== null) {
+      endedSeqRef.current = endDecision.reportSeq;
+      onQueueEnded(endDecision.reportSeq, length || player.getCurrentTime() || 0);
+    }
+    if (endDecision.holdPlayer) return;
     const currentTime = player.getCurrentTime();
     seekLockRef.current.observe(currentTime, expected);
     const targetRate = partyRef.current.playbackRate ?? 1;
@@ -535,7 +569,7 @@ export default function PartyYouTubePlayer({
     } else if (!partyRef.current.playing && state !== api.PlayerState.PAUSED) {
       player.pauseVideo();
     }
-  }, [alignLive, playbackEnd.localRef, ready, serverNow, startResync, syncSeek]);
+  }, [alignLive, onQueueEnded, playbackEnd.localRef, ready, serverNow, startResync, syncSeek]);
 
   useEffect(() => {
     let cancelled = false;
@@ -585,9 +619,10 @@ export default function PartyYouTubePlayer({
               if (event.data === api.PlayerState.ENDED) {
                 playbackEnd.mark();
                 setShowingVideo(false);
-                if (!currentParty.ended && endedSeqRef.current !== currentParty.seq) {
-                  endedSeqRef.current = currentParty.seq;
-                  onQueueEnded(currentParty.seq, player.getDuration() || position);
+                const reportSeq = endedReportSeq({ roomSeq: currentParty.seq, roomEnded: currentParty.ended === true, lastEndedSeq: endedSeqRef.current });
+                if (reportSeq !== null) {
+                  endedSeqRef.current = reportSeq;
+                  onQueueEnded(reportSeq, player.getDuration() || position);
                 }
                 return;
               }
