@@ -440,16 +440,17 @@ export class PartyController {
   }
 
   /** Anfitrião e administradores ligam ou desligam o que os viewers podem fazer. */
-  setAccess(patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean }): void {
+  setAccess(patch: { viewersCanPlay?: boolean; viewersCanQueue?: boolean; queueAutoplay?: boolean }): void {
     const party = this.snapshot.party;
     if (!party || !isPartyStaff(party, this.getMyPeerId())) return;
     this.signal.send({ type: 'party-access', partyId: party.partyId, ...patch });
   }
 
-  nextQueue(position = 0): void {
+  /** Com `endedSeq`, só pula se a sala ainda estiver naquele fim: dois avanços juntos não pulam dois vídeos. */
+  nextQueue(endedSeq?: number): void {
     const party = this.snapshot.party;
     if (!party) return;
-    this.signal.send({ type: 'party-queue-next', partyId: party.partyId, expectedSeq: party.seq, position });
+    this.signal.send({ type: 'party-queue-next', partyId: party.partyId, expectedSeq: endedSeq ?? party.seq, position: 0 });
   }
 
   replacePlayback(source: PluginSource, title: string, overview?: string): void {
@@ -483,7 +484,8 @@ export class PartyController {
 
   queueEnded(expectedSeq: number, position: number): void {
     const party = this.snapshot.party;
-    if (!party) return;
+    // Já terminou: o mpv parado no fim avisaria de novo a cada sequência nova, sem parar.
+    if (!party || party.ended) return;
     this.signal.send({ type: 'party-queue-ended', partyId: party.partyId, expectedSeq, position });
   }
 

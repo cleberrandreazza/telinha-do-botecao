@@ -1113,7 +1113,7 @@ export default function App() {
     moveQueueItem: (itemId, toIndex) => partyRef.current?.moveQueueItem(itemId, toIndex),
     clearQueue: () => partyRef.current?.clearQueue(),
     undoQueueRemoval: () => partyRef.current?.undoQueueRemoval(),
-    nextQueue: () => partyRef.current?.nextQueue(),
+    nextQueue: (endedSeq) => partyRef.current?.nextQueue(endedSeq),
     playQueueItem: (itemId) => partyRef.current?.playQueueItem(itemId),
     queueEnded: (expectedSeq, position) => partyRef.current?.queueEnded(expectedSeq, position),
     clearQueueError: () => partyRef.current?.clearQueueError(),
@@ -1145,6 +1145,7 @@ export default function App() {
             ...session,
             ...(typeof patch.viewersCanPlay === 'boolean' ? { viewersCanPlay: patch.viewersCanPlay } : {}),
             ...(typeof patch.viewersCanQueue === 'boolean' ? { viewersCanQueue: patch.viewersCanQueue } : {}),
+            ...(typeof patch.queueAutoplay === 'boolean' ? { queueAutoplay: patch.queueAutoplay } : {}),
           };
           return {
             ...current,

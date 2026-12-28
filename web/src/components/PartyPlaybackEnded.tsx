@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { NEXT_IN_QUEUE_MS, nextCountdownKey, secondsUntilNext } from '../lib/party/nextCountdown';
 import { watchHeading } from '../lib/party/partySessionView';
 import { usePartySessionUi } from './PartySessionUi';
 import Button from './ui/Button';
@@ -38,6 +39,29 @@ export function usePlaybackFinished(party: { seq: number; playing: boolean; posi
   };
 }
 
+/** Segundos até o próximo da fila começar sozinho, ou nulo quando não há contagem. */
+function useNextCountdown(key: string | null, onDone: () => void): number | null {
+  const [left, setLeft] = useState<{ key: string; seconds: number } | null>(null);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+  useEffect(() => {
+    if (!key) return;
+    const deadline = Date.now() + NEXT_IN_QUEUE_MS;
+    // Pela hora, e não contando voltas: janela em segundo plano atrasa os timers.
+    const tick = () => {
+      const seconds = secondsUntilNext(deadline, Date.now());
+      setLeft({ key, seconds });
+      // Em zero, repete a cada volta até a tela trocar: o servidor só aceita o primeiro.
+      if (seconds === 0) onDoneRef.current();
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [key]);
+  if (!key) return null;
+  return left?.key === key ? left.seconds : secondsUntilNext(NEXT_IN_QUEUE_MS, 0);
+}
+
 /** Fim do vídeo: o próximo da fila em destaque, ou a escolha do que ver agora. */
 export default function PartyPlaybackEnded({
   canReplay,
@@ -53,6 +77,16 @@ export default function PartyPlaybackEnded({
   const ui = usePartySessionUi();
   const next = ui?.queue[0];
   const heading = next ? watchHeading(next.source.title) : null;
+  const endedSeq = ui?.endedSeq ?? null;
+  // No clique e na contagem vai a sequência deste fim: se outra pessoa já avançou, o servidor recusa.
+  const playNext = () => {
+    if (ui && endedSeq !== null) ui.playNextAfter(endedSeq);
+    else onNext?.();
+  };
+  const seconds = useNextCountdown(
+    nextCountdownKey({ canNext: canNext && Boolean(onNext), endedSeq, nextId: next?.id }),
+    playNext,
+  );
   const canSelect = Boolean(ui?.canEditQueue && !next);
   const acts = canReplay || (canNext && Boolean(onNext)) || canSelect;
   return (
@@ -68,12 +102,17 @@ export default function PartyPlaybackEnded({
       )}
       {acts ? (
         <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-          {canNext && onNext && <Button variant="primary" icon="play_arrow" onClick={onNext}>Tocar o próximo</Button>}
+          {canNext && onNext && (
+            <Button variant="primary" icon="play_arrow" aria-label="Tocar o próximo" onClick={playNext}>
+              Tocar o próximo
+              {seconds !== null && <span className="min-w-4 text-center tabular-nums">{seconds}</span>}
+            </Button>
+          )}
           {canSelect && <Button variant="primary" icon="add" onClick={ui?.selectContent}>Selecionar conteúdo</Button>}
           {canReplay && <Button variant="secondary" icon="replay" onClick={onReplay}>Ver de novo</Button>}
         </div>
       ) : (
-        <p className="mt-3 text-label text-white/75">Esperando quem conduz a sessão escolher.</p>
+        <p className="mt-3 text-label text-white/75">{next ? 'Esperando o próximo começar.' : 'Esperando quem conduz a sessão escolher.'}</p>
       )}
     </div>
   );

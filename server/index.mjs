@@ -135,6 +135,7 @@ import {
   setPartyReady,
   withParticipant,
 } from './party.mjs';
+import { QUEUE_START_CHECK_MS, queueStartDue, startQueued } from './party-queue-start.mjs';
 
 // ── Config ──────────────────────────────────────────────
 const PORT = parseInt(process.env.PORT || '4000', 10);
@@ -449,6 +450,27 @@ function sendPartyState(room, only = null) {
   };
   if (only) send(only.ws, payload);
   else broadcast(room, payload);
+}
+
+/** O vídeo da fila toca quando carregou para quem está no player. Confere até tocar ou a espera acabar. */
+function watchQueueStart(room, partyId) {
+  const started = room.parties.get(partyId)?.queueStart?.at;
+  if (started === undefined) return;
+  const timer = setInterval(() => {
+    const party = rooms.get(room.code) === room ? room.parties?.get(partyId) : null;
+    // Encerrada, tocou, ou a fila andou de novo (essa troca tem a própria espera).
+    if (party?.queueStart?.at !== started) {
+      clearInterval(timer);
+      return;
+    }
+    const now = Date.now();
+    if (!queueStartDue(party, now)) return;
+    clearInterval(timer);
+    room.parties.set(partyId, startQueued(party, now));
+    console.log(`[party] ${room.code}/${partyId}: próximo da fila tocando após ${now - started} ms`);
+    sendPartyState(room);
+  }, QUEUE_START_CHECK_MS);
+  timer.unref?.();
 }
 
 const PARTY_EMPTY_END_MS = 5 * 60 * 1000;
@@ -1702,6 +1724,7 @@ wss.on('connection', (ws) => {
         peer.lastPartyAt = now;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
+        watchQueueStart(room, party.partyId);
         retitlePartyAfterQueue(room, next);
         break;
       }
@@ -1729,7 +1752,10 @@ wss.on('connection', (ws) => {
         if (msg.type === 'party-queue-next') peer.lastPartyAt = now;
         room.parties.set(party.partyId, next);
         sendPartyState(room);
-        if (next.source !== party.source) retitlePartyAfterQueue(room, next);
+        if (next.source !== party.source) {
+          watchQueueStart(room, party.partyId);
+          retitlePartyAfterQueue(room, next);
+        }
         break;
       }
 

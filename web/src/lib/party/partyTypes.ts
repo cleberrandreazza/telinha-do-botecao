@@ -146,6 +146,8 @@ export interface PartyState {
   viewersCanPlay?: boolean;
   /** Viewers da sessão podem adicionar, tirar e reordenar a fila. Ausente vale como desligado. */
   viewersCanQueue?: boolean;
+  /** Desligado, o próximo da fila carrega e espera o play. Ausente vale como ligado. */
+  queueAutoplay?: boolean;
   /** Expulsões e banimentos desta sessão. */
   kicks?: PartyKick[];
   /** O vídeo atual já tocou alguma vez. Servidor antigo não manda. */
