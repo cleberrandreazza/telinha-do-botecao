@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { followElementRect } from '../lib/followRect';
 import { liveMpvHasPicture, liveMpvSurface, type LiveMpvStatus } from '../lib/liveMpv';
 import { noteLiveMpvStatus } from '../lib/liveMpvStats';
+import type { VideoFitId } from '../lib/videoFit';
 
 /** Intervalo da consulta ao estado do mpv. */
 const POLL_MS = 500;
@@ -22,10 +23,12 @@ export interface UseLiveMpvOptions {
   sharerId: string | undefined;
   containerRef: RefObject<HTMLElement>;
   wanted: boolean;
+  /** Enquadramento da imagem dentro da janela do mpv. */
+  fit: VideoFitId;
 }
 
 /** Mostra a live numa janela do mpv atrás do WebView2 enquanto `wanted` for verdadeiro. */
-export function useLiveMpv({ sharerId, containerRef, wanted }: UseLiveMpvOptions): { showing: boolean } {
+export function useLiveMpv({ sharerId, containerRef, wanted, fit }: UseLiveMpvOptions): { showing: boolean } {
   const [showing, setShowing] = useState(false);
   const [opened, setOpened] = useState(false);
   const active = wanted && !!sharerId;
@@ -93,6 +96,14 @@ export function useLiveMpv({ sharerId, containerRef, wanted }: UseLiveMpvOptions
       void serializeLiveMpv(() => invoke('live_mpv_stop')).catch(() => undefined);
     };
   }, [active, sharerId]);
+
+  // Leva o enquadramento ao mpv depois de aberto, ao abrir e a cada troca. Falha não derruba a live.
+  useEffect(() => {
+    if (!opened) return;
+    void invoke('live_mpv_set_fit', { mode: fit }).catch((reason) =>
+      console.warn('live no mpv: enquadramento falhou', reason),
+    );
+  }, [opened, fit]);
 
   // Mantém a janela do mpv sobre o retângulo do container.
   useEffect(() => {

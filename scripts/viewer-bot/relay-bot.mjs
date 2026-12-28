@@ -434,36 +434,40 @@ async function dismissStartupModals(page) {
   await dismissPrompts(page);
 }
 
-// Na primeira visita a Home pergunta "Como te chamam?"; com apelido salvo o rótulo é "Seu apelido".
-const NICKNAME_LABEL = /Seu apelido|Como te chamam/;
+// Lê o apelido confirmado na Home ("Entrando como <nome>") em qualquer elemento, não só <p>.
+async function readSavedNickname(page) {
+  return page.evaluate(() => {
+    const match = (document.body?.innerText || '').match(/Entrando como\s+([^\n]+)/i);
+    return match ? match[1].trim() : '';
+  });
+}
 
 async function fillNickname(page, nickname) {
   await dismissStartupModals(page);
 
+  const field = page.locator('#home-nickname');
+  const editButton = page.getByRole('button', { name: 'Trocar apelido' });
+
   // Perfis TELINHA_PROFILE preservam localStorage entre execuções. Quando já há
   // apelido salvo, Home mostra "Entrando como ..." e esconde o input. Reutiliza
   // o valor correto; só abre "Trocar apelido" quando o perfil tem outro nome.
-  const savedNickname = page.locator('p').filter({ hasText: /^Entrando como\s+/ }).first();
-  const savedNicknameVisible = await savedNickname.isVisible().catch(() => false);
-
-  if (savedNicknameVisible) {
-    const currentText = (await savedNickname.innerText()).replace(/^Entrando como\s*/i, '').trim();
-    if (currentText === nickname) return;
-
-    await page.getByRole('button', { name: 'Trocar apelido' }).click();
+  if (!(await field.isVisible().catch(() => false))) {
+    await field.or(editButton).first().waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
+    if (!(await field.isVisible().catch(() => false))) {
+      if ((await readSavedNickname(page)) === nickname) return;
+      await editButton.click();
+    }
   }
 
-  const field = page.getByLabel(NICKNAME_LABEL);
   await field.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   await field.fill(nickname);
   await field.press('Enter');
 
   // O Enter chama confirmNickname(), salva o perfil e volta a exibir o chip.
-  await savedNickname.waitFor({ state: 'visible', timeout: 5000 });
-  const confirmedText = (await savedNickname.innerText()).replace(/^Entrando como\s*/i, '').trim();
-  if (confirmedText !== nickname) {
-    throw new Error(`Apelido do perfil não foi confirmado: esperado "${nickname}", recebido "${confirmedText}".`);
-  }
+  await page.waitForFunction((name) => {
+    const match = (document.body?.innerText || '').match(/Entrando como\s+([^\n]+)/i);
+    return match ? match[1].trim() === name : false;
+  }, nickname, { timeout: 5000 });
 }
 
 async function waitForRoomReady(page, profileId) {
@@ -478,7 +482,8 @@ async function waitForRoomReady(page, profileId) {
 
 async function createRoom(page) {
   await fillNickname(page, 'qa-host');
-  await page.getByRole('button', { name: /Criar Sala (Agora|Nova)/i }).click();
+  // Aceita "Criar sala" (site), "Criar sala nova" (app) e os textos antigos.
+  await page.getByRole('button', { name: /^Criar sala( agora| nova)?$/i }).click();
   await waitForRoomReady(page, 'host');
 }
 
@@ -530,7 +535,7 @@ async function joinExistingRoom(page, nickname, roomCode) {
   // Reutiliza ou atualiza o apelido salvo; o input não existe quando o perfil
   // já está confirmado na Home ("Entrando como ...").
   await fillNickname(page, nickname);
-  const codeField = page.getByLabel('Código da sala').or(page.getByLabel('Entrar numa sala')).or(page.getByPlaceholder('ABC-DEF'));
+  const codeField = page.locator('#join-code');
   await codeField.waitFor({ state: 'visible', timeout: JOIN_WAIT_MS });
   const normalized = roomCode.replace(/[-\s]/g, '').toUpperCase();
   await codeField.fill(normalized);
@@ -571,7 +576,8 @@ async function watchActiveLive(page) {
   await dismissPrompts(page);
   console.log('[relay-bot] espectador: abrindo painel de lives');
   await openLivesStage(page);
-  const watch = page.getByRole('button', { name: /^Assistir$/ }).first();
+  // O cartão da live agora se chama "Assistir a live de <nome>" (aceita o antigo "Assistir").
+  const watch = page.getByRole('button', { name: /^Assistir( a)?( live( de .+)?)?$/ }).first();
   await watch.waitFor({ state: 'visible', timeout: 60_000 });
   await watch.click();
   console.log('[relay-bot] espectador: solicitou assistir à live');
@@ -1018,8 +1024,20 @@ async function runIsolated() {
 
 /** Põe no palco a live que ainda não está nele. */
 async function addOtherLive(page, id) {
-  await page.getByRole('button', { name: 'Organizar palco' }).click({ timeout: 30_000 });
-  await page.getByRole('region', { name: 'Ao vivo agora' }).getByRole('button').first().click({ timeout: 30_000 });
+  // A aba some com o mouse parado: mexe o mouse sobre o palco para reexibir os controles.
+  const { width, height } = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  await page.mouse.move(width / 2, height / 2);
+  const tab = page.getByRole('button', { name: /^Abrir outras lives/ });
+  await tab.waitFor({ state: 'visible', timeout: 30_000 });
+  // Enquanto os controles estão ocultos, a aba fica com pointer-events: none.
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll('button')]
+      .find((el) => el.getAttribute('aria-label')?.startsWith('Abrir outras lives'));
+    return Boolean(button) && getComputedStyle(button).pointerEvents !== 'none';
+  }, null, { timeout: 30_000 });
+  await tab.click({ timeout: 30_000 });
+  const region = page.getByRole('region', { name: 'Menu do palco' });
+  await region.getByRole('button', { name: /^Assistir( a)? live( de .+)?$/ }).first().click({ timeout: 30_000 });
   await page.keyboard.press('Escape');
   console.log(`[relay-bot] ${id}: pôs a segunda live no palco`);
 }

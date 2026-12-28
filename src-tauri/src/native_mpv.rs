@@ -710,7 +710,7 @@ fn available_memory_mib() -> u64 {
 
 /// Enquadramento igual ao do player do navegador: Ajustar (`contain`),
 /// Preencher (`cover`) e Esticar (`fill`), em propriedades do mpv.
-fn fit_properties(fit: &str) -> Option<[(&'static str, &'static str); 2]> {
+pub(crate) fn fit_properties(fit: &str) -> Option<[(&'static str, &'static str); 2]> {
     match fit {
         "contain" => Some([("keepaspect", "yes"), ("panscan", "0")]),
         "cover" => Some([("keepaspect", "yes"), ("panscan", "1")]),
