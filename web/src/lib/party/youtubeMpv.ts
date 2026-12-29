@@ -11,6 +11,15 @@ export const YOUTUBE_MPV_KEY = 'telinha-youtube-mpv';
 /** Sem imagem neste tempo (desde a abertura), o player oficial assume. */
 export const YOUTUBE_MPV_OPEN_LIMIT_MS = 12_000;
 
+/**
+ * Primeira vez no YouTube: o `yt-dlp` é baixado em segundo plano e a primeira espera
+ * pode passar de 20 s. O player nativo espera até este prazo antes de cair no oficial.
+ */
+export const YOUTUBE_MPV_PREPARE_LIMIT_MS = 90_000;
+
+/** Intervalo entre as tentativas enquanto o `yt-dlp` baixa ou demora para responder. */
+export const YOUTUBE_MPV_PREPARE_RETRY_MS = 1_000;
+
 /** Depois de bloqueio ('robo', 'limite' ou 'sem-ferramenta'), nenhum vídeo tenta o mpv por este tempo. */
 const BLOCK_MS = 10 * 60_000;
 
@@ -67,6 +76,14 @@ export function youtubeMpvMaxHeight(screenHeightPx: number): number {
 /** Código de rejeição do Rust. Qualquer coisa fora da lista vira `falha`. */
 export function youtubeMpvFailureCode(reason: unknown): string {
   return typeof reason === 'string' && reason.length > 0 && reason.length <= 20 ? reason : 'falha';
+}
+
+/**
+ * Falha passageira: ainda vale esperar e pedir de novo em vez de trocar para o player oficial.
+ * `baixando` = o `yt-dlp` continua baixando em segundo plano; `tempo` = ele estourou o prazo desta vez.
+ */
+export function youtubeMpvRetryable(code: string): boolean {
+  return code === 'baixando' || code === 'tempo';
 }
 
 export interface YouTubeMpvGate {

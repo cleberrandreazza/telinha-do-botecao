@@ -43,7 +43,7 @@ import { parseTimedText, toSrt, type TimedText } from '../lib/party/subtitleTran
 import type { RoomTiming } from '../lib/party/subtitlePick';
 import { nextVideoFitIndex, videoFitAt } from '../lib/videoFit';
 import { CAPTION_LANG_KEY, captionPreference, parseCaption, wantedCaption, youtubeCaptionOf, youtubeSubtitles } from '../lib/party/youtubeCaptions';
-import { YOUTUBE_MPV_OPEN_LIMIT_MS, youtubeMpvFailureCode, youtubeMpvVideoId, type YouTubeMpvResolved } from '../lib/party/youtubeMpv';
+import { YOUTUBE_MPV_OPEN_LIMIT_MS, YOUTUBE_MPV_PREPARE_LIMIT_MS, YOUTUBE_MPV_PREPARE_RETRY_MS, youtubeMpvFailureCode, youtubeMpvRetryable, youtubeMpvVideoId, type YouTubeMpvResolved } from '../lib/party/youtubeMpv';
 import { readYouTubeMpvQuality, writeYouTubeMpvQuality, youtubeMpvQualityChange, youtubeMpvQualityMenu, youtubeMpvRequestHeight } from '../lib/party/youtubeMpvQuality';
 import { useYouTubeSeekPreview } from '../hooks/useYouTubeSeekPreview';
 
@@ -149,6 +149,8 @@ export default function NativeMpvPartyPlayer({
   const stableVolume = useStableVolume(Boolean(youtubeId) && !starting && !error);
   /** Download do libmpv na primeira vez (app portátil sem a DLL). */
   const [runtimeProgress, setRuntimeProgress] = useState<{ received: number; total: number | null } | null>(null);
+  /** Primeira vez no YouTube: esperando o yt-dlp terminar de baixar/resolver. */
+  const [preparingYouTube, setPreparingYouTube] = useState(false);
   const [volume, setVolume] = useState(loadNativeVolume);
   const [muted, setMuted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -291,6 +293,7 @@ export default function NativeMpvPartyPlayer({
     setStarting(true);
     setError(null);
     setStatus(null);
+    setPreparingYouTube(false);
     onReadyRef.current?.(party.partyId, false);
     statusRef.current = null;
     endedRef.current = false;
@@ -319,14 +322,30 @@ export default function NativeMpvPartyPlayer({
       // YouTube: endereços novos a cada abertura. A posição da sala sai só depois da resposta.
       if (youtubeId) {
         let resolved: YouTubeMpvResolved;
-        try {
-          const maxHeight = youtubeMpvRequestHeight(qualityChoiceRef.current, window.screen.height * window.devicePixelRatio);
-          youtubeOpenedHeightRef.current = maxHeight;
-          resolved = await invoke<YouTubeMpvResolved>('youtube_mpv_resolve', { videoId: youtubeId, maxHeight });
-        } catch (reason) {
-          if (!cancelled) fallBack(youtubeMpvFailureCode(reason));
-          return;
+        const maxHeight = youtubeMpvRequestHeight(qualityChoiceRef.current, window.screen.height * window.devicePixelRatio);
+        youtubeOpenedHeightRef.current = maxHeight;
+        // Primeira vez: o yt-dlp continua baixando em segundo plano depois da primeira espera.
+        // Insistir aqui evita jogar a pessoa no player oficial (sem áudio/legendas completos)
+        // só porque o download passou de 20 s.
+        const deadline = Date.now() + YOUTUBE_MPV_PREPARE_LIMIT_MS;
+        for (;;) {
+          try {
+            resolved = await invoke<YouTubeMpvResolved>('youtube_mpv_resolve', { videoId: youtubeId, maxHeight });
+            break;
+          } catch (reason) {
+            if (cancelled) return;
+            const code = youtubeMpvFailureCode(reason);
+            if (!youtubeMpvRetryable(code) || Date.now() >= deadline) {
+              setPreparingYouTube(false);
+              fallBack(code);
+              return;
+            }
+            setPreparingYouTube(true);
+            await new Promise((resolve) => { window.setTimeout(resolve, YOUTUBE_MPV_PREPARE_RETRY_MS); });
+            if (cancelled) return;
+          }
         }
+        setPreparingYouTube(false);
         if (cancelled) return;
         if (resolved.live) {
           fallBack('live');
@@ -381,6 +400,7 @@ export default function NativeMpvPartyPlayer({
     });
     return () => {
       cancelled = true;
+      setPreparingYouTube(false);
       window.clearTimeout(retryTimer);
       window.clearTimeout(openTimer);
       onReadyRef.current?.(party.partyId, null);
@@ -1217,7 +1237,9 @@ export default function NativeMpvPartyPlayer({
   const loadingPart = status?.buffering === true && !party.ended;
   const loadingDetail = runtimeProgress
     ? `Baixando o player de vídeo (só na primeira vez)…${runtimeProgress.total ? ` ${Math.min(100, Math.round((runtimeProgress.received / runtimeProgress.total) * 100))}%` : ''}`
-    : status?.buffering ? 'Recebendo o vídeo…' : videoOpen && !subtitleReady ? 'Acertando a legenda…' : waitingLabel ?? 'Abrindo vídeo…';
+    : preparingYouTube
+      ? 'Preparando o player do YouTube (só na primeira vez)…'
+      : status?.buffering ? 'Recebendo o vídeo…' : videoOpen && !subtitleReady ? 'Acertando a legenda…' : waitingLabel ?? 'Abrindo vídeo…';
   togglePlayRef.current = togglePlay;
   return (
     <div ref={wrapperRef} {...chrome.area} data-native-mpv-viewport className={`${partyPlayerClass(ui)} relative h-full w-full overflow-hidden ${videoOpen ? 'bg-transparent' : 'bg-black'} ${chrome.visible ? '' : 'cursor-none'}`}>
@@ -1231,7 +1253,7 @@ export default function NativeMpvPartyPlayer({
         queueButton={!revealed || Boolean(error)}
       />
       {!revealed && !error && (
-        <PartyOpeningScene party={party} serverNow={serverNow} cinema={cinema} detail={loadingDetail}>
+        <PartyOpeningScene party={party} serverNow={serverNow} cinema={cinema} detail={loadingDetail} urgent={preparingYouTube}>
           {videoOpen && <PartyWaitingPeople className="mt-8" />}
         </PartyOpeningScene>
       )}
