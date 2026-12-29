@@ -245,6 +245,7 @@ export default function NativeMpvPartyPlayer({
   const partyRef = useRef(party);
   const statusRef = useRef<NativeMpvStatus | null>(null);
   const endedRef = useRef(false);
+  const sentEndSeqRef = useRef<number | null>(null);
   const readyReportedRef = useRef(false);
   const onReadyRef = useRef(onReadyChange);
   const onQueueEndedRef = useRef(onQueueEnded);
@@ -519,9 +520,17 @@ export default function NativeMpvPartyPlayer({
           reopenOrFail('O vídeo não abriu. A fonte parou de responder.');
           return;
         }
-        if (next.eof_reached && !endedRef.current) {
-          endedRef.current = true;
-          onQueueEndedRef.current(partyRef.current.seq, next.duration ?? next.time_pos ?? 0);
+        // Um aviso por sequência: se o servidor recusar (eco de comando atrasado), reenvia no seq novo.
+        if (next.eof_reached) {
+          const current = partyRef.current;
+          // Sem um seek em andamento: num "Ver de novo", a leitura antiga de EOF não encerra o replay.
+          if (!current.ended && !pendingSeekRef.current && sentEndSeqRef.current !== current.seq) {
+            sentEndSeqRef.current = current.seq;
+            endedRef.current = true;
+            onQueueEndedRef.current(current.seq, next.duration ?? next.time_pos ?? 0);
+          }
+        } else if (endedRef.current) {
+          endedRef.current = false;
         }
       } catch (reason) {
         if (cancelled) return;
@@ -598,7 +607,7 @@ export default function NativeMpvPartyPlayer({
       setRejoinS(ahead > 1 ? Math.ceil(ahead / baseRate) : null);
       const plan = planNativeMpvSync({
         playing: state.playing,
-        ended: Boolean(state.ended),
+        ended: Boolean(state.ended) || Boolean(actual.eof_reached),
         timePos: actual.time_pos,
         duration: actual.duration,
         buffering: actual.buffering,

@@ -20,7 +20,7 @@ Como o orquestrador divide o trabalho entre os subagentes. O guia técnico do pr
 | Haiku | `claudeAgent` | `claude-haiku-5-5` | `effort: low` |
 | DeepSeek (OpenCode) | `opencode` | `opencode/deepseek-v4.1-flash-free` | nenhuma |
 | DeepSeek (`pi`) | `pi` | `orcarouter/deepseek/deepseek-v4.1-flash-1214-free` | nenhuma |
-| Qwen local | `pi` | `atomic/qwen4-35b-a3b-poly-local` | `thinking: low` |
+| Qwen local | `pi` | `overspan/qwen4-35b-iq2` | `thinking: low` |
 
 - Modelos gratuitos mudam e têm cota. Se um acabar, passar para outro, sem repetir a chamada em laço. Modelo pago novo, só com autorização do usuário.
 - **Prazo na nuvem:** sem começar em 90 s, ou mais de 5 min em tarefa curta, cancelar e trocar. Só o modelo local tem folga.

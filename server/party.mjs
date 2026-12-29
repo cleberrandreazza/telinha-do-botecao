@@ -839,6 +839,19 @@ export function finishPartyPlayback(party, msg, { byId, byName, now }) {
   };
 }
 
+/**
+ * Quem pode mandar `party-queue-next`: anfitrião/administrador a qualquer hora; quem só assiste
+ * apenas no avanço automático, depois que a sala confirmou o fim e ainda há próximo na fila.
+ */
+export function canAdvancePartyQueue(party, peerId, expectedSeq) {
+  if (!party || !party.participants?.includes(peerId)) return false;
+  if (canManagePartyQueue(party, peerId)) return true;
+  return party.ended === true
+    && expectedSeq === party.seq
+    && Array.isArray(party.queue)
+    && party.queue.length > 0;
+}
+
 /** Avança uma única vez por sequência; vários clientes podem reportar o mesmo fim. */
 export function advancePartyQueue(party, msg, { byId, byName, now }) {
   if (!party || !Number.isInteger(msg.expectedSeq) || msg.expectedSeq !== party.seq) return null;

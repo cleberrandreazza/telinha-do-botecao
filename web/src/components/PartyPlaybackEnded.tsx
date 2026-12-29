@@ -83,12 +83,15 @@ export default function PartyPlaybackEnded({
     if (ui && endedSeq !== null) ui.playNextAfter(endedSeq);
     else onNext?.();
   };
+  // Quem só assiste também vê a contagem: o avanço automático no zero pode partir de qualquer um.
   const seconds = useNextCountdown(
-    nextCountdownKey({ canNext: canNext && Boolean(onNext), endedSeq, nextId: next?.id }),
+    nextCountdownKey({ hasNext: Boolean(next), endedSeq, nextId: next?.id }),
     playNext,
   );
   const canSelect = Boolean(ui?.canEditQueue && !next);
   const acts = canReplay || (canNext && Boolean(onNext)) || canSelect;
+  const showTimer = Boolean(next) && seconds !== null;
+  const timerInButton = Boolean(next) && seconds !== null && canNext && Boolean(onNext);
   return (
     <div className="party-center absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/75 px-6 text-center text-white">
       <p className="text-hero font-bold">Fim do vídeo</p>
@@ -100,13 +103,18 @@ export default function PartyPlaybackEnded({
       ) : (
         <p className="mt-3 text-body text-white/75">{canSelect ? 'A fila está vazia. Escolha o que a sala vai ver agora.' : 'A fila está vazia.'}</p>
       )}
-      {acts ? (
+      {acts || showTimer ? (
         <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
           {canNext && onNext && (
             <Button variant="primary" icon="play_arrow" aria-label="Tocar o próximo" onClick={playNext}>
               Tocar o próximo
-              {seconds !== null && <span className="min-w-4 text-center tabular-nums">{seconds}</span>}
+              {timerInButton && <span className="min-w-4 text-center tabular-nums">{seconds}</span>}
             </Button>
+          )}
+          {showTimer && !timerInButton && (
+            <p role="timer" className="flex h-10 items-center gap-1.5 rounded-lg bg-surface/85 px-4 text-label font-semibold text-on-surface">
+              Próximo em <span className="min-w-4 text-center tabular-nums">{seconds}</span> s
+            </p>
           )}
           {canSelect && <Button variant="primary" icon="add" onClick={ui?.selectContent}>Selecionar conteúdo</Button>}
           {canReplay && <Button variant="secondary" icon="replay" onClick={onReplay}>Ver de novo</Button>}

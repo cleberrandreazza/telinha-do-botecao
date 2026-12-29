@@ -96,6 +96,7 @@ import {
   addPartyQueueItem,
   addPartySourceSubtitles,
   advancePartyQueue,
+  canAdvancePartyQueue,
   finishPartyPlayback,
   applyControl,
   applyPartyKick,
@@ -1741,7 +1742,7 @@ wss.on('connection', (ws) => {
         const room = rooms.get(peer.roomCode);
         const party = room?.parties?.get(msg.partyId);
         if (!room || !party || !party.participants.includes(peer.id)) return;
-        if (msg.type === 'party-queue-next' && !canManagePartyQueue(party, peer.id)) return;
+        if (msg.type === 'party-queue-next' && !canAdvancePartyQueue(party, peer.id, msg.expectedSeq)) return;
         const now = Date.now();
         // O avanço automático é protegido por expectedSeq; vários clientes podem
         // reportar o mesmo fim e somente o primeiro comando será aplicado.
