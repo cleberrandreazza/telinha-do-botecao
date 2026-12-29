@@ -3,10 +3,13 @@ import { test } from 'node:test';
 import {
   YOUTUBE_MPV_KEY,
   YOUTUBE_MPV_OPEN_LIMIT_MS,
+  YOUTUBE_MPV_PREPARE_LIMIT_MS,
+  YOUTUBE_MPV_PREPARE_RETRY_MS,
   createYouTubeMpvGate,
   youtubeMpvEnabled,
   youtubeMpvFailureCode,
   youtubeMpvMaxHeight,
+  youtubeMpvRetryable,
   youtubeMpvSource,
   youtubeMpvVideoId,
 } from './youtubeMpv.ts';
@@ -69,6 +72,16 @@ test('o codigo de rejeicao do Rust passa como esta; o resto vira falha', () => {
 
 test('a abertura tem 12 s antes de trocar para o player oficial', () => {
   assert.equal(YOUTUBE_MPV_OPEN_LIMIT_MS, 12_000);
+});
+
+test('primeira vez: espera o yt-dlp baixar antes de trocar para o player oficial', () => {
+  assert.equal(YOUTUBE_MPV_PREPARE_LIMIT_MS, 90_000);
+  assert.equal(YOUTUBE_MPV_PREPARE_RETRY_MS, 1_000);
+  assert.equal(youtubeMpvRetryable('baixando'), true);
+  assert.equal(youtubeMpvRetryable('tempo'), true);
+  for (const code of ['robo', 'limite', 'sem-ferramenta', 'live', 'falha', 'recusado', '']) {
+    assert.equal(youtubeMpvRetryable(code), false, code);
+  }
 });
 
 test('live nunca tenta o mpv', () => {
