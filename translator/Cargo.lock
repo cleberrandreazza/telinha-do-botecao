@@ -445,6 +445,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "ct2rs",
+ "sentencepiece",
  "serde",
  "serde_json",
 ]
