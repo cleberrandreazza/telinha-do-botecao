@@ -4,6 +4,7 @@ import {
   addPartyQueueItem,
   addPartySourceSubtitles,
   advancePartyQueue,
+  canAdvancePartyQueue,
   finishPartyPlayback,
   applyControl,
   assignPartyAdmins,
@@ -508,6 +509,35 @@ test('avanço da fila troca a fonte uma vez e rejeita eventos repetidos', () => 
   assert.equal(advancePartyQueue(party, { expectedSeq: 2, position: 98 }, {
     byId: 'p2', byName: 'Bia', now: 3000,
   }), null);
+});
+
+test('quem só assiste avança sozinho só no fim confirmado e com próximo na fila', () => {
+  let party = createParty({
+    partyId: 'pt1',
+    source: { kind: 'youtube', title: 'atual', videoId: 'dQw4w9WgXcQ' },
+    byId: 'p1',
+    byName: 'Ana',
+    now: 1000,
+  });
+  party = withParticipant(party, 'p2', true);
+  assert.equal(canAdvancePartyQueue(party, 'p1', party.seq), true, 'anfitrião pula a qualquer hora');
+  assert.equal(canAdvancePartyQueue(party, 'p2', party.seq), false, 'viewer não pula o vídeo tocando');
+  const withNext = addPartyQueueItem(party, {
+    id: 'q1',
+    source: { kind: 'vimeo', title: 'próximo', videoId: '76979871' },
+    addedById: 'p1',
+    addedByName: 'Ana',
+    addedAt: 2000,
+  });
+  const ended = finishPartyPlayback(withNext, { expectedSeq: withNext.seq, position: 90 }, {
+    byId: 'p2', byName: 'Bia', now: 3000,
+  });
+  assert.equal(canAdvancePartyQueue(ended, 'p2', ended.seq), true, 'viewer avança no avanço automático');
+  assert.equal(canAdvancePartyQueue(ended, 'p2', ended.seq - 1), false, 'seq antigo não vale');
+  assert.equal(canAdvancePartyQueue({ ...ended, queue: [] }, 'p2', ended.seq), false, 'sem próximo não avança');
+  assert.equal(canAdvancePartyQueue(ended, 'p3', ended.seq), false, 'quem não está na sessão não avança');
+  assert.equal(canAdvancePartyQueue(ended, 'p2', ended.seq), true, 'admin também pode');
+  assert.equal(canAdvancePartyQueue({ ...ended, admins: [{ peerId: 'p2' }] }, 'p2', ended.seq), true);
 });
 
 test('fim sem próximo item pausa a sessão e transfere host quando ele sai', () => {

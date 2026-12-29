@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { browserFullscreenMode, toggleFullscreen as toggleFullscreenFor } from '../lib/fullscreen';
 import { expectedPosition, formatClock, SEEK_THRESHOLD_S } from '../lib/party/partyClock';
+import { decidePlaybackEnd, endedReportSeq } from '../lib/party/playbackEnd';
 import { loadVimeoStoryboard, vimeoFrameAt, type VimeoThumbPreview } from '../lib/party/vimeoStoryboard';
 import type { StoryboardCrop } from '../lib/party/youtubeStoryboard';
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
@@ -426,7 +427,21 @@ export default function PartyVimeoPlayer({
     const expected = expectedPosition(room, serverNow(), length);
     if (seekLockRef.current.observe(currentTime, expected)) setCurrent(currentTime);
     if (playbackEnd.replayingRef.current) return;
-    if (!room.playing && (room.ended || playbackEnd.localRef.current)) {
+    // Fim visto aqui antes do eco de um comando: segura no fim e reenvia quando a sala alcançar o seq.
+    const endDecision = decidePlaybackEnd({
+      playerEnded: playbackEnd.localRef.current,
+      roomPlaying: room.playing,
+      roomEnded: room.ended === true,
+      roomSeq: room.seq,
+      lastEndedSeq: endedSeqRef.current,
+      roomPosition: expected,
+      duration: length,
+    });
+    if (endDecision.reportSeq !== null) {
+      endedSeqRef.current = endDecision.reportSeq;
+      onQueueEnded(endDecision.reportSeq, length || currentTime || 0);
+    }
+    if (endDecision.holdPlayer || (!room.playing && (room.ended || playbackEnd.localRef.current))) {
       if (!paused) await player.pause().catch(() => undefined);
       return;
     }
@@ -460,7 +475,7 @@ export default function PartyVimeoPlayer({
     } else if (!room.playing && !paused) {
       await player.pause().catch(() => undefined);
     }
-  }, [applyRate, playbackEnd.localRef, playbackEnd.replayingRef, serverNow, startResync, syncSeek]);
+  }, [applyRate, onQueueEnded, playbackEnd.localRef, playbackEnd.replayingRef, serverNow, startResync, syncSeek]);
 
   useEffect(() => {
     let cancelled = false;
@@ -521,10 +536,15 @@ export default function PartyVimeoPlayer({
           playbackEnd.mark();
           setShowingVideo(false);
           const currentParty = partyRef.current;
-          if (currentParty.ended || endedSeqRef.current === currentParty.seq) return;
-          endedSeqRef.current = currentParty.seq;
           const position = typeof data.duration === 'number' ? data.duration : (typeof data.seconds === 'number' ? data.seconds : 0);
-          onQueueEnded(currentParty.seq, position);
+          const reportSeq = endedReportSeq({
+            roomSeq: currentParty.seq,
+            roomEnded: currentParty.ended === true,
+            lastEndedSeq: endedSeqRef.current,
+          });
+          if (reportSeq === null) return;
+          endedSeqRef.current = reportSeq;
+          onQueueEnded(reportSeq, position);
         });
         player.on('seeked', (data) => {
           if (cancelled) return;
@@ -670,7 +690,7 @@ export default function PartyVimeoPlayer({
               return;
             }
             if (drift > SEEK_THRESHOLD_S) startResync();
-          } else if (room.playing && paused) {
+          } else if (room.playing && paused && !playbackEnd.localRef.current) {
             try {
               await playVimeo(player);
             } catch {
