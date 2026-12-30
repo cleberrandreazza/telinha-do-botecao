@@ -712,7 +712,7 @@ export default function RoomParticipantsSidebar({
         <div className="shrink-0 pb-2 border-b border-line-soft">
           <RoomTopAction layout="bar" roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} discordGuild={discordGuild} onSyncDiscord={onSyncDiscord} />
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1 pt-3">
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1 pt-3 pb-40">
           <span className="px-2 py-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">Pessoas na sala</span>
           <ul className="flex flex-col gap-0.5">{participants.map((peer) => personRow(peer, () => {}))}</ul>
           <span className="mt-3 px-2 py-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">Eventos</span>

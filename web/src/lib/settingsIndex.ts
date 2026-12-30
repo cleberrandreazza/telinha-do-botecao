@@ -66,6 +66,7 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'theme', section: 'appearance', title: 'Tema', keywords: 'claro escuro preto cores gradiente paleta' },
   { anchor: 'theme', section: 'appearance', title: 'Seguir o sistema', keywords: 'automático claro escuro windows' },
   { anchor: 'sidebar-expanded', section: 'appearance', title: 'Barra lateral expandida', keywords: 'lateral sidebar pessoas eventos antiga expandir menu recolher' },
+  { anchor: 'dock-expanded', section: 'appearance', title: 'Menu da sala expandido', keywords: 'dock menu inferior controles sala expandido recolhido avatar microfone camera tela' },
   { anchor: 'titlebar', section: 'appearance', title: 'Barra da janela', keywords: 'barra de tarefas titulo janela nativa windows controles minimizar fechar', desktopOnly: true },
   { anchor: 'pet-visible', section: 'pet', title: 'Exibir Pet na tela', keywords: 'mascote pet janela flutuante bandeja' },
   { anchor: 'pet-skin', section: 'pet', title: 'Estilo do Pet', keywords: 'skin pixel art retro minimalista svg' },

@@ -21,6 +21,8 @@ import { dockBadges } from '../lib/dockBadges';
  * um cartão). Recolhida, vira só a foto de perfil e o clique abre o cartão (`DockShell`).
  */
 interface RoomMeetDockProps {
+  /** Mostra o cartão de controles sempre aberto, como na versão antiga. */
+  expanded?: boolean;
   isSharing: boolean;
   /** O navegador consegue compartilhar a tela. Sem isso (celular), o botão nem aparece. */
   shareSupported?: boolean;
@@ -347,6 +349,7 @@ export default function RoomMeetDock({
   peerPings = [],
   selfPreview,
   hidden = false,
+  expanded = true,
 }: RoomMeetDockProps) {
   const micLabel = pttEnabled
     ? pttActive
@@ -480,6 +483,7 @@ export default function RoomMeetDock({
 
   return (
     <DockShell
+      alwaysOpen={expanded}
       nickname={nickname}
       avatarUrl={avatarUrl}
       speaking={speaking && !micMuted}

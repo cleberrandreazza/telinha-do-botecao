@@ -666,6 +666,7 @@ export default function App() {
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
   const [sidebarExpanded, setSidebarExpanded] = useState(() => loadSettings().sidebarExpanded);
+  const [dockExpanded, setDockExpanded] = useState(() => loadSettings().dockExpanded);
   const [nativeTitlebar, setNativeTitlebar] = useState(() => isTauriDesktop() && loadSettings().titlebar === 'native');
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({ connected: false, adminRequired: false, isElevated: false });
   /** Dono da sala: expulsa (com ou sem prazo). */
@@ -2287,6 +2288,7 @@ export default function App() {
     setNickname(nick);
     setDiscordFollow(settings.discordFollow);
     setSidebarExpanded(settings.sidebarExpanded);
+    setDockExpanded(settings.dockExpanded);
     if (isTauriDesktop()) {
       setNativeTitlebar(settings.titlebar === 'native');
       void invoke('set_native_titlebar', { native: settings.titlebar === 'native' }).catch(() => {});
@@ -4994,6 +4996,7 @@ export default function App() {
         <Room
           hidden={petRoomContent.hidden}
           sidebarExpanded={sidebarExpanded}
+          dockExpanded={dockExpanded}
           code={roomCode}
           hideRoomCode={discordEntry}
           discordMode={discordEntry}

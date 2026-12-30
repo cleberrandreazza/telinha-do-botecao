@@ -94,6 +94,8 @@ interface RoomProps {
   hidden?: boolean;
   /** Barra lateral aberta em coluna (preferência de Aparência). */
   sidebarExpanded?: boolean;
+  /** Menu de controles da sala sempre aberto (preferência de Aparência). */
+  dockExpanded?: boolean;
   code: string;
   hideRoomCode?: boolean;
   discordMode?: boolean;
@@ -199,6 +201,7 @@ interface RoomProps {
 export default function Room({
   hidden = false,
   sidebarExpanded = false,
+  dockExpanded = true,
   code,
   hideRoomCode = false,
   discordMode = false,
@@ -1695,6 +1698,7 @@ export default function Room({
 
       {/* Dock de transmissão e prévia do Pet */}
         <RoomMeetDock
+          expanded={dockExpanded}
           hidden={hidden}
           isSharing={isSharing}
           shareSupported={deviceSupport.screen}

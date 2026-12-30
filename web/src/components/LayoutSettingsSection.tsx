@@ -4,16 +4,20 @@ interface LayoutSettingsSectionProps {
   desktop: boolean;
   titlebar: 'app' | 'native';
   sidebarExpanded: boolean;
+  dockExpanded: boolean;
   onTitlebarChange: (value: 'app' | 'native') => void;
   onSidebarExpandedChange: (value: boolean) => void;
+  onDockExpandedChange: (value: boolean) => void;
 }
 
 export default function LayoutSettingsSection({
   desktop,
   titlebar,
   sidebarExpanded,
+  dockExpanded,
   onTitlebarChange,
   onSidebarExpandedChange,
+  onDockExpandedChange,
 }: LayoutSettingsSectionProps) {
   return (
     <div className="flex flex-col gap-4">
@@ -31,6 +35,23 @@ export default function LayoutSettingsSection({
           className={switchTrackClass(sidebarExpanded)}
         >
           <span className={switchKnobClass(sidebarExpanded)} />
+        </button>
+      </div>
+
+      <div data-setting="dock-expanded" className="rounded-xl bg-surface-container/60 border border-outline-variant/30 p-3 flex items-center justify-between gap-3">
+        <div className="flex flex-col gap-0.5 pr-3">
+          <span id="layout-dock-expanded-label" className="font-body-md text-body text-on-surface font-medium leading-none">Menu da sala expandido</span>
+          <span className="text-caption pt-0.5 text-on-surface-variant">Mostra os controles da sala (câmera, tela, microfone e áudio) sempre abertos no canto, como na versão antiga. Desligado fica só a foto de perfil.</span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-labelledby="layout-dock-expanded-label"
+          aria-checked={dockExpanded}
+          onClick={() => onDockExpandedChange(!dockExpanded)}
+          className={switchTrackClass(dockExpanded)}
+        >
+          <span className={switchKnobClass(dockExpanded)} />
         </button>
       </div>
 

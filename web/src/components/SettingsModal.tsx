@@ -69,6 +69,8 @@ export interface BotecaoSettings {
   titlebar: 'app' | 'native';
   /** Barra lateral expandida (pessoas e eventos em coluna aberta, versão antiga). */
   sidebarExpanded: boolean;
+  /** Controles da sala sempre abertos no canto (como na versão antiga). */
+  dockExpanded: boolean;
 }
 
 const DEFAULT_SETTINGS: BotecaoSettings = {
@@ -84,6 +86,7 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   nativeStream: false,
   titlebar: 'app',
   sidebarExpanded: false,
+  dockExpanded: true,
 };
 
 const DESKTOP_AUDIO_MODES: { key: AudioMode; label: string; desc: string }[] = [
@@ -153,6 +156,7 @@ export function loadSettings(): BotecaoSettings {
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
         titlebar: parsed.titlebar === 'native' ? 'native' : 'app',
         sidebarExpanded: parsed.sidebarExpanded === true,
+        dockExpanded: parsed.dockExpanded !== false,
       };
       return normalizeSettingsForSave(loaded, desktop);
     }
@@ -922,6 +926,8 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                       sidebarExpanded={settings.sidebarExpanded}
                       onTitlebarChange={(titlebar) => update('titlebar', titlebar)}
                       onSidebarExpandedChange={(sidebarExpanded) => update('sidebarExpanded', sidebarExpanded)}
+                      dockExpanded={settings.dockExpanded}
+                      onDockExpandedChange={(dockExpanded) => update('dockExpanded', dockExpanded)}
                     />
                   </>
                 )}
