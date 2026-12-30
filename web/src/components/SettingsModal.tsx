@@ -3,6 +3,7 @@ import { m } from 'motion/react';
 import { MODAL_TRANSITION, modalBackdrop, modalPanel } from './motionSurfaces';
 import VoiceSettingsTab from './VoiceSettingsTab';
 import ThemeSettingsTab from './ThemeSettingsTab';
+import LayoutSettingsSection from './LayoutSettingsSection';
 import DesktopAppSection from './DesktopAppSection';
 import DiscordAdminNotice from './DiscordAdminNotice';
 import { useDiscordProfile } from '../hooks/useDiscordProfile';
@@ -64,6 +65,10 @@ export interface BotecaoSettings {
   discordFollow: boolean;
   /** Captura e encode nativos. Só o app desktop lê isto como ligado. */
   nativeStream: boolean;
+  /** Barra da janela: 'app' (desenhada pelo app) ou 'native' (barra do Windows). */
+  titlebar: 'app' | 'native';
+  /** Barra lateral expandida (pessoas e eventos em coluna aberta, versão antiga). */
+  sidebarExpanded: boolean;
 }
 
 const DEFAULT_SETTINGS: BotecaoSettings = {
@@ -77,6 +82,8 @@ const DEFAULT_SETTINGS: BotecaoSettings = {
   hideDiscordActivity: false,
   discordFollow: false,
   nativeStream: false,
+  titlebar: 'app',
+  sidebarExpanded: false,
 };
 
 const DESKTOP_AUDIO_MODES: { key: AudioMode; label: string; desc: string }[] = [
@@ -144,6 +151,8 @@ export function loadSettings(): BotecaoSettings {
         hideDiscordActivity: parsed.hideDiscordActivity === true,
         discordFollow: parsed.discordFollow === true,
         nativeStream: nativeStreamEnabled(parsed.nativeStream, desktop),
+        titlebar: parsed.titlebar === 'native' ? 'native' : 'app',
+        sidebarExpanded: parsed.sidebarExpanded === true,
       };
       return normalizeSettingsForSave(loaded, desktop);
     }
@@ -903,9 +912,18 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                   </div>
                 </div>}
                 {section === 'appearance' && (
-                  <div data-setting="theme" className="rounded-xl">
-                    <ThemeSettingsTab preference={themePref} onChange={changeTheme} />
-                  </div>
+                  <>
+                    <div data-setting="theme" className="rounded-xl">
+                      <ThemeSettingsTab preference={themePref} onChange={changeTheme} />
+                    </div>
+                    <LayoutSettingsSection
+                      desktop={desktop}
+                      titlebar={settings.titlebar}
+                      sidebarExpanded={settings.sidebarExpanded}
+                      onTitlebarChange={(titlebar) => update('titlebar', titlebar)}
+                      onSidebarExpandedChange={(sidebarExpanded) => update('sidebarExpanded', sidebarExpanded)}
+                    />
+                  </>
                 )}
 
                 {section === 'diagnostics' && (

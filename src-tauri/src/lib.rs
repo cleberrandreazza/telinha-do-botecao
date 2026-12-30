@@ -200,6 +200,7 @@ pub fn run() {
             pet_overlay::exit_application,
             desktop_mock_mode,
             window_border::set_window_border_color,
+            window_border::set_native_titlebar,
         ])
         .setup(move |app| {
             use tauri::Manager;
@@ -222,6 +223,8 @@ pub fn run() {
                     None => format!("Telinha do Botecão v{}", env!("CARGO_PKG_VERSION")),
                 };
                 let _ = window.set_title(&title);
+                // Barra escolhida nas Configurações: padrão é a do app (sem decorações do Windows).
+                let _ = window.set_decorations(desktop_prefs::native_titlebar(app.handle()));
                 if !start_hidden {
                     let _ = window.show();
                 }

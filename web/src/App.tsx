@@ -665,6 +665,8 @@ export default function App() {
   discordFollowRef.current = discordFollow;
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
+  const [sidebarExpanded, setSidebarExpanded] = useState(() => loadSettings().sidebarExpanded);
+  const [nativeTitlebar, setNativeTitlebar] = useState(() => isTauriDesktop() && loadSettings().titlebar === 'native');
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({ connected: false, adminRequired: false, isElevated: false });
   /** Dono da sala: expulsa (com ou sem prazo). */
   const [roomOwner, setRoomOwner] = useState(false);
@@ -2284,6 +2286,11 @@ export default function App() {
     nickRef.current = nick;
     setNickname(nick);
     setDiscordFollow(settings.discordFollow);
+    setSidebarExpanded(settings.sidebarExpanded);
+    if (isTauriDesktop()) {
+      setNativeTitlebar(settings.titlebar === 'native');
+      void invoke('set_native_titlebar', { native: settings.titlebar === 'native' }).catch(() => {});
+    }
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -4986,6 +4993,7 @@ export default function App() {
       {screen === 'room' && (
         <Room
           hidden={petRoomContent.hidden}
+          sidebarExpanded={sidebarExpanded}
           code={roomCode}
           hideRoomCode={discordEntry}
           discordMode={discordEntry}
@@ -5109,8 +5117,8 @@ export default function App() {
         />
       )}
 
-      {/* Faixa de janela: some no topo. A Home, a sala e a reconexão não têm barra própria. */}
-      {isTauriDesktop() && (screen === 'room' || reconnectState !== 'idle' || (screen === 'home' && !petLockedAction && !petWindowClosing)) && <HoverTitlebar />}
+      {/* Faixa de janela: some no topo. A Home, a sala e a reconexão não têm barra própria; some com titlebar nativa. */}
+      {isTauriDesktop() && !nativeTitlebar && (screen === 'room' || reconnectState !== 'idle' || (screen === 'home' && !petLockedAction && !petWindowClosing)) && <HoverTitlebar />}
 
       {showDesktopPrompt && (
         <DesktopSharePrompt onContinue={handleContinueInBrowser} />

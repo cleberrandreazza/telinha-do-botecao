@@ -92,6 +92,8 @@ function stageViewportClass(fullscreen: boolean) {
 interface RoomProps {
   /** Room escondida pela transição do PET: sem foco e sem ações de teclado próprias. */
   hidden?: boolean;
+  /** Barra lateral aberta em coluna (preferência de Aparência). */
+  sidebarExpanded?: boolean;
   code: string;
   hideRoomCode?: boolean;
   discordMode?: boolean;
@@ -196,6 +198,7 @@ interface RoomProps {
 
 export default function Room({
   hidden = false,
+  sidebarExpanded = false,
   code,
   hideRoomCode = false,
   discordMode = false,
@@ -1353,11 +1356,11 @@ export default function Room({
         {(wideRoom || !(shortRoom && (liveShown || stageScreen === 'party'))) && (
         <div
           className={wideRoom
-            ? 'flex h-full w-16 min-h-0 shrink-0 overflow-hidden bg-background'
+            ? `flex h-full ${sidebarExpanded ? 'w-60' : 'w-16'} min-h-0 shrink-0 overflow-hidden bg-background transition-[width] duration-medium ease-out`
             : 'relative z-30 w-full shrink-0 bg-background'}
         >
           <RoomParticipantsSidebar
-            layout={wideRoom ? 'rail' : 'bar'}
+            layout={wideRoom ? (sidebarExpanded ? 'expanded' : 'rail') : 'bar'}
             showDownloadButton={!wideRoom && showDesktopCta}
             myPeerId={myPeerId}
             myIsSharing={isSharing}
