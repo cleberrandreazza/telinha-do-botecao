@@ -31,11 +31,32 @@ fn synthetic_qa_share(share: RoomShare) -> RoomShare {
 static BOOTED: AtomicBool = AtomicBool::new(false);
 /// A pessoa (ou o app) pediu para parar: o fim não é falha.
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Em que etapa o boot está. Vai na mensagem de timeout para não perder a causa real.
+static BOOT_STAGE: Mutex<&'static str> = Mutex::new("iniciando");
+
+pub(crate) fn set_boot_stage(stage: &'static str) {
+    *BOOT_STAGE.lock().unwrap_or_else(|e| e.into_inner()) = stage;
+}
+
+fn boot_stage() -> &'static str {
+    *BOOT_STAGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "pânico desconhecido".into()
+    }
+}
 
 pub fn start(share: RoomShare) -> Result<(), String> {
     stop();
     BOOTED.store(false, Ordering::SeqCst);
     STOP_REQUESTED.store(false, Ordering::SeqCst);
+    set_boot_stage("iniciando");
     super::preview::reset_audience();
     super::preview::mark_stream_started();
     super::stats::clear_pipeline_error();
@@ -51,13 +72,24 @@ pub fn start(share: RoomShare) -> Result<(), String> {
     let handle = thread::Builder::new()
         .name("native-stream".into())
         .spawn(move || {
-            let result = if synthetic_qa {
-                session::run_synthetic_in_room(share)
-            } else {
-                session::run_in_room(share)
-            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if synthetic_qa {
+                    session::run_synthetic_in_room(share)
+                } else {
+                    session::run_in_room(share)
+                }
+            }))
+            .unwrap_or_else(|payload| {
+                Err(format!(
+                    "A transmissão nativa travou de forma inesperada: {}",
+                    panic_text(payload.as_ref())
+                ))
+            });
             if let Err(err) = result {
                 eprintln!("[encode-poc] transmissão nativa: {err}");
+                // Qualquer saída antes do encoder abrir precisa acordar o boot com o erro
+                // real, senão o host espera os 25 s e mostra só o timeout genérico.
+                webrtc::report_boot(Err(err.clone()));
                 // Caiu sozinha, no meio da live (o boot já tinha dado certo e ninguém pediu
                 // para parar): o app precisa sair do "ao vivo".
                 if BOOTED.load(Ordering::SeqCst) && !STOP_REQUESTED.load(Ordering::SeqCst) {
@@ -80,11 +112,14 @@ pub fn start(share: RoomShare) -> Result<(), String> {
             Err(err)
         }
         Err(_) => {
-            let err = "A transmissão nativa não entrou na sala a tempo.";
-            super::stats::set_pipeline_error(err);
-            super::signal::emit_stream_error(err);
+            let err = format!(
+                "A transmissão nativa não entrou na sala a tempo (etapa: {}).",
+                boot_stage()
+            );
+            super::stats::set_pipeline_error(&err);
+            super::signal::emit_stream_error(&err);
             stop();
-            Err(err.into())
+            Err(err)
         }
     }
 }

@@ -51,9 +51,13 @@ interface StreamSettingsProps {
   externalTransition?: boolean;
   /** Sem relay desktop: o preset não passa de 720p / 30 fps. */
   qualityLimited?: boolean;
+  /** A transmissão nativa falhou neste PC e o app está usando a captura do navegador. */
+  nativeFallback?: boolean;
+  nativeFallbackReason?: string | null;
+  onRetryNative?: () => void;
 }
 
-export default function StreamSettings({ onStart, onCancel, qualityLimited = false, skipEntrance = false, externalTransition = false }: StreamSettingsProps) {
+export default function StreamSettings({ onStart, onCancel, qualityLimited = false, skipEntrance = false, externalTransition = false, nativeFallback = false, nativeFallbackReason = null, onRetryNative }: StreamSettingsProps) {
   const [closing, setClosing] = useState(false);
   const desktop = isTauriDesktop();
   const saved = loadSettings();
@@ -115,6 +119,28 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
             <p className="text-outline font-body text-label">Ajuste antes de compartilhar sua tela</p>
           </div>
         </AppTitlebar>
+
+        {nativeFallback && (
+          <div className="mb-4 rounded-xl border border-amber-400/30 bg-amber-400/10 p-3">
+            <p className="text-caption leading-snug text-on-surface">
+              A transmissão nativa está desativada neste PC porque o encoder de hardware da placa falhou. O app está usando a captura do navegador, igual ao site.
+            </p>
+            {nativeFallbackReason && (
+              <p className="mt-1 break-words text-micro leading-snug text-outline">
+                {nativeFallbackReason}
+              </p>
+            )}
+            {onRetryNative && (
+              <button
+                type="button"
+                onClick={onRetryNative}
+                className="mt-2 text-caption font-body font-semibold text-primary underline underline-offset-2 cursor-pointer"
+              >
+                Tentar transmissão nativa de novo
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Resolution */}
         <div className="mb-4">
