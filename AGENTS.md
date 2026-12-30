@@ -8,6 +8,7 @@ Guidance for AI assistants working on **Telinha do Botecão** — a free, open-s
 - If you were started as a subagent, do the task yourself: no further delegation, no commit or push unless the task says so.
 - Whoever wrote the code does not review it. At most 3 attempts per task. Clean up everything the task created.
 - Merging to `main` and releasing require the user's approval. Reply to the user in Portuguese.
+- **Never open a PR against a release that is being published:** before opening a PR or changing its base, confirm that the target `release/vX.Y.Z` branch is the next open release — not one already merged into `main` or with the `Release desktop` workflow running / tag `vX.Y.Z` already created. If the release is already being published, wait for the next `release/vX.Y.(Z+1)` branch to be created automatically (or create it from updated `main`) and use that as the base.
 
 ## Project Overview
 

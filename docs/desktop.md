@@ -54,7 +54,7 @@ A versão do aplicativo está em três lugares, e os três precisam ser o mesmo 
 Um `git push` comum na `main` atualiza o site na Vercel e não publica o desktop. Para lançar o app:
 
 1. A branch `release/vX.Y.Z` da próxima versão já existe: ela é aberta sozinha quando a anterior é publicada, com a versão gravada nos arquivos acima.
-2. Abra os PRs das branches prontas **com base na branch de release**.
+2. Abra os PRs das branches prontas **com base na branch de release** — nunca na `release/vX.Y.Z` que já foi mergeada na `main` ou está sendo publicada (`Release desktop` rodando ou tag `vX.Y.Z` criada); nesse caso, espere a `release/vX.Y.(Z+1)` ser aberta sozinha ou crie-a a partir da `main` atualizada.
 3. Escreva a nota em `docs/release-notes/X.Y.Z.md`. Em branco, o lançamento é recusado.
 4. Abra o PR da branch de release para a `main`. **Juntar esse PR lança a versão.**
 
