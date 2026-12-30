@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { frameRateForNative, isCompatibleFallback, isNativeHostSignal, nativeHostIsBroadcasting, peerIdsToOffer, shareErrorText } from './nativeSharePath.ts';
+import { clearNativeFallback, compatibleFallbackText, frameRateForNative, isCompatibleFallback, isNativeHostSignal, nativeHostIsBroadcasting, NATIVE_FALLBACK_STORAGE_KEY, peerIdsToOffer, readNativeFallback, rememberNativeFallback, shareErrorText } from './nativeSharePath.ts';
 
 test('fps na transmissão nativa respeita modo fixo ou mostra 60 no automático', () => {
   assert.equal(frameRateForNative(true, 'auto'), 60);
@@ -54,4 +54,40 @@ test('o texto do erro sai da mensagem, não de outro campo', () => {
   assert.equal(shareErrorText(new Error('modo-compativel: mf')), 'modo-compativel: mf');
   assert.equal(shareErrorText('Sala não encontrada.'), 'Sala não encontrada.');
   assert.equal(shareErrorText({ message: 'modo-compativel: nvenc' }), 'modo-compativel: nvenc');
+});
+
+test('o aviso de fallback explica o que fazer sem repetir o prefixo técnico', () => {
+  const text = compatibleFallbackText('modo-compativel: ProcessOutput: Falha catastrófica (0x8000FFFF).');
+  assert.equal(text.includes('modo-compativel'), false);
+  assert.equal(text.includes('ProcessOutput: Falha catastrófica (0x8000FFFF)..'), false);
+  assert.equal(text.includes('captura do navegador'), true);
+  assert.equal(text.includes('OBS, Discord'), true);
+});
+
+test('memória do fallback grava, lê e apaga o motivo no storage', () => {
+  const data = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value); },
+    removeItem: (key: string) => { data.delete(key); },
+  };
+  assert.equal(readNativeFallback(storage), null);
+  rememberNativeFallback('encoder de hardware falhou', storage);
+  assert.equal(readNativeFallback(storage), 'encoder de hardware falhou');
+  assert.equal(data.has(NATIVE_FALLBACK_STORAGE_KEY), true);
+  clearNativeFallback(storage);
+  assert.equal(readNativeFallback(storage), null);
+});
+
+test('memória do fallback ignora conteúdo inválido e storage indisponível', () => {
+  const bad = {
+    getItem: () => '{quebrado',
+    setItem: () => { throw new Error('cheio'); },
+    removeItem: () => { throw new Error('off'); },
+  };
+  assert.equal(readNativeFallback(bad), null);
+  let threw = false;
+  try { rememberNativeFallback('x', bad); clearNativeFallback(bad); } catch { threw = true; }
+  assert.equal(threw, false);
+  assert.equal(readNativeFallback(null), null);
 });

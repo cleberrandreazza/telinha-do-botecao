@@ -4274,7 +4274,7 @@ pub(crate) fn arm_boot(tx: Sender<Result<(), String>>) {
     *BOOT.lock().expect("boot") = Some(tx);
 }
 
-fn report_boot(result: Result<(), String>) {
+pub(crate) fn report_boot(result: Result<(), String>) {
     if let Some(tx) = BOOT.lock().expect("boot").take() {
         let _ = tx.send(result);
     }
@@ -4591,6 +4591,7 @@ fn run_session(
     };
     let audio_rx = audio_handle.as_ref().map(|_| audio_rx);
 
+    crate::native_stream::host::set_boot_stage("descobrindo a rota de rede (STUN/TURN)");
     let socket = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
         .map_err(|err| format!("UDP: {err}"))?;
     allow_inbound_udp();
@@ -4627,6 +4628,7 @@ fn run_session(
             turn.is_some(),
             turn_error,
         );
+        crate::native_stream::host::set_boot_stage("preparando a sinalização");
         if config.app_bridge {
             signal::serve_app(signal_tx, trickle_rx)?;
         } else if let Some(code) = config.room_code.as_deref() {
@@ -4659,6 +4661,7 @@ fn run_session(
     counters.target_bps.store(start_bps, Ordering::SeqCst);
     let video_units = Arc::new(VideoUnitQueue::default());
     let done = Arc::new(AtomicBool::new(false));
+    crate::native_stream::host::set_boot_stage("escolhendo o encoder");
     let (encoder_kind, encoder_reason) = chosen_encoder(config.encoder, gpu.device())?;
     eprintln!(
         "[encode-poc] encoder escolhido={} motivo={encoder_reason}",
@@ -4954,6 +4957,7 @@ fn encode_frames(
             pending_key = Some(IdrReason::Connection);
         }
         if encoder.is_none() {
+            crate::native_stream::host::set_boot_stage("abrindo o encoder de vídeo");
             let opened = match open_hardware_encoder(
                 open_kind,
                 gpu,
@@ -4998,6 +5002,7 @@ fn encode_frames(
             can_sharpen = true;
             if !encoder_ready {
                 encoder_ready = true;
+                crate::native_stream::host::set_boot_stage("pronto");
                 report_boot(Ok(()));
             }
         }
