@@ -94,8 +94,6 @@ interface RoomProps {
   hidden?: boolean;
   /** Barra lateral aberta em coluna (preferência de Aparência). */
   sidebarExpanded?: boolean;
-  /** Menu de controles da sala sempre aberto (preferência de Aparência). */
-  dockExpanded?: boolean;
   code: string;
   hideRoomCode?: boolean;
   discordMode?: boolean;
@@ -201,7 +199,6 @@ interface RoomProps {
 export default function Room({
   hidden = false,
   sidebarExpanded = false,
-  dockExpanded = true,
   code,
   hideRoomCode = false,
   discordMode = false,
@@ -1364,6 +1361,7 @@ export default function Room({
         >
           <RoomParticipantsSidebar
             layout={wideRoom ? (sidebarExpanded ? 'expanded' : 'rail') : 'bar'}
+            dockTall={dockPreviewOpen}
             showDownloadButton={!wideRoom && showDesktopCta}
             myPeerId={myPeerId}
             myIsSharing={isSharing}
@@ -1698,9 +1696,8 @@ export default function Room({
 
       {/* Dock de transmissão e prévia do Pet */}
         <RoomMeetDock
-          expanded={dockExpanded}
-          attached={wideRoom && sidebarExpanded && dockExpanded}
-          leftOffset={wideRoom ? (sidebarExpanded ? 240 + 12 : 64 + 12) : 12}
+          attached={wideRoom && sidebarExpanded}
+          leftOffset={wideRoom && !sidebarExpanded ? 64 + 12 : 12}
           hidden={hidden}
           isSharing={isSharing}
           shareSupported={deviceSupport.screen}
@@ -1753,9 +1750,6 @@ export default function Room({
           onToggleDiagnostics={() => setShowSenderStats((open) => !open)}
           streamAudienceViewers={isSharing ? myStreamAudience : undefined}
           streamSharerNickname={nickname}
-          avatarUrl={peers.find((p) => p.id === myPeerId)?.avatarUrl}
-          nickname={nickname}
-          speaking={roomComms?.speaking}
           peerPings={peerPings}
         />
 

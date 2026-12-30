@@ -7,7 +7,6 @@ import Icon from './ui/Icon';
 import PingMeter, { type PeerPingRow } from './PingMeter';
 import VoiceSplitButton, { CameraQuickPanel, useClampPopoverX } from './VoiceQuickMenu';
 import type { SectionId } from '../lib/settingsIndex';
-import { dockBadges } from '../lib/dockBadges';
 
 /**
  * Painel de voz no canto inferior esquerdo, no modelo do Discord.
@@ -17,12 +16,9 @@ import { dockBadges } from '../lib/dockBadges';
  * "mais" (setinha do compartilhar). Com a transmissão no ar, esses mesmos itens viram uma faixa de
  * ícones logo abaixo de câmera/compartilhar, e a setinha some. Diagnóstico e tela cheia da sala
  * continuam no menu quando não há transmissão.
- * Com a lista lateral aberta o painel fica encostado no rodapé dela (em telas pequenas, flutua como
- * um cartão). Recolhida, vira só a foto de perfil e o clique abre o cartão (`DockShell`).
+ * Sempre aberto, como na versão antiga: flutua ao lado do trilho ou fica colado no rodapé da barra lateral expandida.
  */
 interface RoomMeetDockProps {
-  /** Mostra o cartão de controles sempre aberto, como na versão antiga. */
-  expanded?: boolean;
   /** Cola o cartão no rodapé da barra lateral expandida, ocupando a largura dela. */
   attached?: boolean;
   /** Distância da borda esquerda da janela quando o cartão flutua (px). */
@@ -67,11 +63,6 @@ interface RoomMeetDockProps {
   /** Espectadores da transmissão local (contagem + lista no hover). */
   streamAudienceViewers?: PeerInfo[];
   streamSharerNickname?: string;
-  /** Foto e nome do usuário: são o menu fechado quando a lista está recolhida. */
-  avatarUrl?: string;
-  nickname?: string;
-  /** O usuário está falando agora (anel verde na foto). */
-  speaking?: boolean;
   hideVoiceControls?: boolean;
   /** Miniatura da própria transmissão, entre o status e os botões (lado esquerdo). */
   selfPreview?: ReactNode;
@@ -346,14 +337,10 @@ export default function RoomMeetDock({
   diagnosticsLabel = 'Diagnóstico',
   streamAudienceViewers,
   streamSharerNickname = 'você',
-  avatarUrl,
-  nickname = '',
-  speaking = false,
   hideVoiceControls = false,
   peerPings = [],
   selfPreview,
   hidden = false,
-  expanded = true,
   attached = false,
   leftOffset = 12,
 }: RoomMeetDockProps) {
@@ -489,20 +476,8 @@ export default function RoomMeetDock({
 
   return (
     <DockShell
-      alwaysOpen={expanded}
       attached={attached}
       leftOffset={leftOffset}
-      nickname={nickname}
-      avatarUrl={avatarUrl}
-      speaking={speaking && !micMuted}
-      badges={dockBadges({
-        isSharing,
-        camOn,
-        micMuted: micMuted && !hideVoiceControls && Boolean(onToggleMic),
-        audioMuted: appAudioMuted,
-      })}
-      pinned={Boolean(selfPreview)}
-      hidden={hidden}
       status={status}
       statusAction={statusAction}
       rows={[<>{preview}{mediaRow}</>, userRow]}
