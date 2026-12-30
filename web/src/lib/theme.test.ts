@@ -6,7 +6,7 @@ import {
 } from './theme.ts';
 
 test('todo tema fecha os mesmos tokens do padrão e só usa triplas R G B válidas', () => {
-  const base = Object.keys(resolveTokens('dark')).sort();
+  const base = Object.keys(resolveTokens('black')).sort();
   for (const theme of THEMES) {
     const tokens = resolveTokens(theme.id);
     assert.deepEqual(Object.keys(tokens).sort(), base, theme.id);
@@ -39,9 +39,11 @@ test('contraste legível em todos os temas (WCAG)', () => {
   }
 });
 
-test('o tema Escuro é o padrão e não sobrescreve nada', () => {
-  assert.deepEqual(THEMES.find((t) => t.id === 'dark')?.tokens, {});
-  assert.equal(DEFAULT_THEME_PREFERENCE.id, 'dark');
+test('o tema padrão é Preto e os temas Escuro/Mais escuro não existem mais', () => {
+  assert.equal(DEFAULT_THEME_PREFERENCE.id, 'black');
+  assert.ok(!THEMES.some((t) => (t.id as string) === 'dark' || (t.id as string) === 'darker'));
+  assert.deepEqual(normalizeThemePreference({ id: 'dark' }), DEFAULT_THEME_PREFERENCE);
+  assert.deepEqual(normalizeThemePreference({ id: 'darker' }), DEFAULT_THEME_PREFERENCE);
 });
 
 test('preferência: salva, restaura e ignora lixo', () => {
@@ -55,14 +57,14 @@ test('preferência: salva, restaura e ignora lixo', () => {
   assert.deepEqual(normalizeThemePreference({ id: 'inexistente', followSystem: 'sim' }), DEFAULT_THEME_PREFERENCE);
 });
 
-test('seguir o sistema escolhe Claro ou Escuro, senão vale o tema escolhido', () => {
+test('seguir o sistema escolhe Claro ou Preto, senão vale o tema escolhido', () => {
   assert.equal(effectiveThemeId({ followSystem: true, id: 'ocean' }, true), 'light');
-  assert.equal(effectiveThemeId({ followSystem: true, id: 'ocean' }, false), 'dark');
+  assert.equal(effectiveThemeId({ followSystem: true, id: 'ocean' }, false), 'black');
   assert.equal(effectiveThemeId({ followSystem: false, id: 'ocean' }, true), 'ocean');
 });
 
 test('contorno da janela: fundo do tema, doomed no topo do degradê', () => {
-  assert.deepEqual(windowBorderColor('dark'), [12, 14, 19]);
+  assert.deepEqual(windowBorderColor('black'), [0, 0, 0]);
   assert.deepEqual(windowBorderColor('light'), parseTriplet(resolveTokens('light')['background']));
   assert.deepEqual(windowBorderColor('doomed'), [124, 2, 69]);
 });
