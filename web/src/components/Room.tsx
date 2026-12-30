@@ -1697,7 +1697,6 @@ export default function Room({
       {/* Dock de transmissão e prévia do Pet */}
         <RoomMeetDock
           attached={wideRoom && sidebarExpanded}
-          leftOffset={12}
           hidden={hidden}
           isSharing={isSharing}
           shareSupported={deviceSupport.screen}
@@ -1750,6 +1749,9 @@ export default function Room({
           onToggleDiagnostics={() => setShowSenderStats((open) => !open)}
           streamAudienceViewers={isSharing ? myStreamAudience : undefined}
           streamSharerNickname={nickname}
+          avatarUrl={peers.find((p) => p.id === myPeerId)?.avatarUrl}
+          nickname={nickname}
+          speaking={roomComms?.speaking}
           peerPings={peerPings}
         />
 
