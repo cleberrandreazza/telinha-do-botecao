@@ -78,10 +78,14 @@ import { captureQualityFromSettings, nativeTargetHeight, streamConfigForShare, t
 import { clearNativePipelineError, noteNativePipelineError, readNativePipelineError } from './lib/nativePipeline';
 import {
   BROWSER_SHARE_LABEL,
+  clearNativeFallback,
+  compatibleFallbackText,
   isCompatibleFallback,
   isNativeHostSignal,
   NATIVE_SHARE_LABEL,
   peerIdsToOffer,
+  readNativeFallback,
+  rememberNativeFallback,
   shareErrorText,
 } from './lib/nativeSharePath';
 import {
@@ -386,6 +390,13 @@ export default function App() {
   const desktopUpdate = useDesktopUpdate();
   const requireDesktopUpdateRef = useRef(desktopUpdate.require);
   requireDesktopUpdateRef.current = desktopUpdate.require;
+  // Um reload/erro do WebView não roda o cleanup dos players: as janelas nativas
+  // (mpv da Watch Party e da live) ficariam órfãs por cima das próximas telas.
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    void invoke('native_mpv_stop').catch(() => {});
+    void invoke('live_mpv_stop').catch(() => {});
+  }, []);
   // ── Estado da aplicação ──
   const [screen, setScreen] = useState<AppScreen>('home');
   const [petLockedAction, setPetLockedAction] = useState<PetLockedAction | null>(readPersistedPetAction);
@@ -654,6 +665,8 @@ export default function App() {
   discordFollowRef.current = discordFollow;
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
+  const [sidebarExpanded, setSidebarExpanded] = useState(() => loadSettings().sidebarExpanded);
+  const [nativeTitlebar, setNativeTitlebar] = useState(() => isTauriDesktop() && loadSettings().titlebar === 'native');
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({ connected: false, adminRequired: false, isElevated: false });
   /** Dono da sala: expulsa (com ou sem prazo). */
   const [roomOwner, setRoomOwner] = useState(false);
@@ -1205,7 +1218,19 @@ export default function App() {
    */
   const nativeShareGenerationRef = useRef<PetRoomGenerationTicket | null>(null);
   /** O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador. */
-  const nativeUnavailableRef = useRef(false);
+  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => readNativeFallback());
+  const nativeUnavailableRef = useRef(nativeFallbackReason !== null);
+  const markNativeFallback = useCallback((message: string) => {
+    const reason = message.replace(/^modo-compativel:\s*/i, '').trim();
+    nativeUnavailableRef.current = true;
+    rememberNativeFallback(reason);
+    setNativeFallbackReason(reason);
+  }, []);
+  const clearNativeFallbackFlag = useCallback(() => {
+    nativeUnavailableRef.current = false;
+    clearNativeFallback();
+    setNativeFallbackReason(null);
+  }, []);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [shareReason, setShareReason] = useState<string | null>(null);
   const [nativeStats, setNativeStats] = useState<NativeStreamReport | null>(null);
@@ -2216,6 +2241,13 @@ export default function App() {
     await handleJoinRoom(code, nick, petJoinRoomPassword.trim() || undefined);
   };
 
+  const handleRetryNative = useCallback(() => {
+    clearNativeFallbackFlag();
+    setShowSettings(false);
+    setDesktopPickerMode('start');
+    setShowDesktopPicker(true);
+  }, [clearNativeFallbackFlag]);
+
   const handleOpenSettings = () => {
     if (isTauriDesktop() && !nativeUnavailableRef.current) {
       setError(null);
@@ -2254,6 +2286,11 @@ export default function App() {
     nickRef.current = nick;
     setNickname(nick);
     setDiscordFollow(settings.discordFollow);
+    setSidebarExpanded(settings.sidebarExpanded);
+    if (isTauriDesktop()) {
+      setNativeTitlebar(settings.titlebar === 'native');
+      void invoke('set_native_titlebar', { native: settings.titlebar === 'native' }).catch(() => {});
+    }
     rtcRef.current?.updateRoomProfile({ nickname: nick, avatarUrl });
     const patch = { nickname: nick, avatarUrl: avatarUrl ?? undefined };
     peersRef.current = peersRef.current.map((p) =>
@@ -2892,27 +2929,28 @@ export default function App() {
         // invoke indisponível fora do app
       }
       noteNativePipelineError(message);
-      const notice = `Transmissão nativa falhou: ${message.replace(/^modo-compativel:\s*/i, '')}`;
-      if (!isCompatibleFallback(message)) {
+      const compatible = isCompatibleFallback(message);
+      if (!compatible) {
         nativeActiveRef.current = false;
         rtcRef.current?.setNativeHost(false);
-        setStreamerNotice(notice);
+        setStreamerNotice(`Transmissão nativa falhou: ${message.replace(/^modo-compativel:\s*/i, '')}`);
         throw cause;
       }
       // Sem encoder H.264 de hardware: a sessão segue pela captura do navegador (getDisplayMedia),
       // o mesmo caminho da versão web. Se o navegador recusar por falta de clique recente,
       // o próximo clique em Compartilhar já vem direto para cá.
       nativeActiveRef.current = false;
-      nativeUnavailableRef.current = true;
+      markNativeFallback(message);
       rtcRef.current?.setNativeHost(false);
       setShareNotice(BROWSER_SHARE_LABEL);
       setShareReason(message.replace(/^modo-compativel:\s*/i, ''));
-      setStreamerNotice(`${notice} Usando a captura do navegador.`);
+      setStreamerNotice(compatibleFallbackText(message));
       setShowDesktopPicker(false);
       await handleStartSharing(streamConfigForShare(request));
       return;
     }
     // Ok do Rust: fecha o seletor na hora, mesmo com banner antigo de list_capture_sources.
+    clearNativeFallbackFlag();
     clearNativePipelineError();
     setStreamerNotice(null);
     setShareReason(null);
@@ -4308,10 +4346,11 @@ export default function App() {
         if (!message) return;
         noteNativePipelineError(message);
         const detail = message.replace(/^modo-compativel:\s*/i, '');
-        if (isCompatibleFallback(message)) nativeUnavailableRef.current = true;
+        const compatible = isCompatibleFallback(message);
+        if (compatible) markNativeFallback(message);
         setStreamerNotice(
-          isCompatibleFallback(message)
-            ? `Transmissão nativa falhou: ${detail}. Compartilhe de novo para usar a captura do navegador.`
+          compatible
+            ? compatibleFallbackText(message)
             : `Transmissão nativa: ${detail}`,
         );
       }));
@@ -4343,11 +4382,13 @@ export default function App() {
           saveRoomSession({ code, nickname: nickRef.current, wasSharing: false, savedAt: Date.now() });
         }
         const compatible = Boolean(failure) && isCompatibleFallback(failure);
-        if (compatible) nativeUnavailableRef.current = true;
+        if (compatible) markNativeFallback(failure);
         setStreamerNotice(
-          failure
-            ? `Sua live caiu: ${failure.replace(/^modo-compativel:\s*/i, '')}. ${compatible ? 'Compartilhe de novo para usar a captura do navegador.' : 'Compartilhe de novo para voltar.'}`
-            : 'A janela compartilhada fechou e a transmissão parou.',
+          compatible
+            ? `Sua live caiu: ${compatibleFallbackText(failure)}`
+            : failure
+              ? `Sua live caiu: ${failure.replace(/^modo-compativel:\s*/i, '')}. Compartilhe de novo para voltar.`
+              : 'A janela compartilhada fechou e a transmissão parou.',
         );
       }));
       if (cancelled) {
@@ -4952,6 +4993,7 @@ export default function App() {
       {screen === 'room' && (
         <Room
           hidden={petRoomContent.hidden}
+          sidebarExpanded={sidebarExpanded}
           code={roomCode}
           hideRoomCode={discordEntry}
           discordMode={discordEntry}
@@ -5075,8 +5117,8 @@ export default function App() {
         />
       )}
 
-      {/* Faixa de janela: some no topo. A Home, a sala e a reconexão não têm barra própria. */}
-      {isTauriDesktop() && (screen === 'room' || reconnectState !== 'idle' || (screen === 'home' && !petLockedAction && !petWindowClosing)) && <HoverTitlebar />}
+      {/* Faixa de janela: some no topo. A Home, a sala e a reconexão não têm barra própria; some com titlebar nativa. */}
+      {isTauriDesktop() && !nativeTitlebar && (screen === 'room' || reconnectState !== 'idle' || (screen === 'home' && !petLockedAction && !petWindowClosing)) && <HoverTitlebar />}
 
       {showDesktopPrompt && (
         <DesktopSharePrompt onContinue={handleContinueInBrowser} />
@@ -5103,6 +5145,9 @@ export default function App() {
             setShowSettings(false);
           }}
           qualityLimited={webQualityLimited}
+          nativeFallback={isTauriDesktop() && nativeFallbackReason !== null}
+          nativeFallbackReason={nativeFallbackReason}
+          onRetryNative={handleRetryNative}
         />
       )}
       </PetWindowTransition>

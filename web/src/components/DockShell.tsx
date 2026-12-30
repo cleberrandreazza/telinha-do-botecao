@@ -34,6 +34,8 @@ interface DockShellProps {
   status: ReactNode;
   statusAction: ReactNode;
   rows: ReactNode[];
+  /** Colado no rodapé da barra lateral expandida (largura 240, sem cantos). */
+  attached?: boolean;
 }
 
 /**
@@ -41,7 +43,7 @@ interface DockShellProps {
  * barra; o clique faz a foto crescer até virar o cartão de controles. Fecha com clique fora, Esc
  * ou clique no status.
  */
-export default function DockShell({
+function FloatingDockShell({
   nickname,
   avatarUrl,
   speaking,
@@ -215,6 +217,33 @@ export default function DockShell({
       </m.div>
     </div>
   );
+}
+
+/**
+ * Versão colada no rodapé da barra lateral expandida: sempre aberta, sem foto
+ * recolhida e com a largura da coluna.
+ */
+function AttachedDock({ status, statusAction, rows }: Pick<DockShellProps, 'status' | 'statusAction' | 'rows'>) {
+  return (
+    <div className="absolute bottom-0 left-0 z-40 w-60" role="region" aria-label="Controles da sala">
+      <div className="w-full border-t border-r border-line bg-surface-container-low">
+        <div className="flex items-center gap-2 pl-3 pr-2 pt-2">
+          <div className="min-w-0 flex-1">{status}</div>
+          {statusAction}
+        </div>
+        {rows.map((row, index) => <div key={index}>{row}</div>)}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Menu inferior: no modo padrão é só a foto de perfil que abre o cartão (como na main);
+ * com a barra lateral expandida (`attached`), fica sempre aberto no rodapé dela.
+ */
+export default function DockShell({ attached = false, ...props }: DockShellProps) {
+  if (attached) return <AttachedDock status={props.status} statusAction={props.statusAction} rows={props.rows} />;
+  return <FloatingDockShell {...props} />;
 }
 
 function Badge({ icon, className }: { icon: string; className: string }) {

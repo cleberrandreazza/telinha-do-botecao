@@ -302,8 +302,10 @@ pub(crate) fn run_synthetic_in_room(share: RoomShare) -> Result<(), String> {
 
 /// Transmissão da sala que o app já abriu, na janela ou tela escolhida no seletor.
 pub(crate) fn run_in_room(share: RoomShare) -> Result<(), String> {
+    super::host::set_boot_stage("resolvendo a tela escolhida");
     let target = resolve_source(&share.kind, share.source_id)?;
     let config = room_config_from_share(&share)?;
+    super::host::set_boot_stage("abrindo a captura");
     eprintln!(
         "[encode-poc] sala={} {} audio={} fps_mode={} resolucao={}p",
         config.room_code.as_deref().unwrap_or("-"),
@@ -391,6 +393,7 @@ fn launch(
         result
     });
 
+    super::host::set_boot_stage("abrindo a captura");
     let capture = match start_capture(Arc::clone(&session), target) {
         Ok(control) => control,
         Err(err) => {
@@ -411,6 +414,8 @@ fn launch(
             return Err(detail);
         }
     };
+
+    super::host::set_boot_stage("abrindo o encoder e negociando a sala");
 
     if source.is_some() {
         // A tela cheia fecha o item WGC com a janela ainda viva. Esta thread
@@ -1066,6 +1071,7 @@ fn encode_loop(
         return super::webrtc::run_synthetic_host(session, &config, sender, receiver);
     }
     let gpu = wait_gpu(&session)?;
+    super::host::set_boot_stage("abrindo o encoder e negociando a sala");
     if config.stage.media() {
         let gpu = gpu.ok_or_else(|| "o encode precisa do Gpu, que não foi criado".to_string())?;
         let (sender, receiver) =

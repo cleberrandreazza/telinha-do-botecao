@@ -35,6 +35,15 @@ pub fn set_window_border_color(window: tauri::WebviewWindow, background: [u8; 3]
     }
 }
 
+#[tauri::command]
+pub fn set_native_titlebar(app: tauri::AppHandle, window: tauri::WebviewWindow, native: bool) -> Result<(), String> {
+    if !window.label().starts_with("main") {
+        return Ok(());
+    }
+    window.set_decorations(native).map_err(|e| e.to_string())?;
+    crate::desktop_prefs::set_native_titlebar(&app, native)
+}
+
 #[cfg(test)]
 mod tests {
     use super::colorref;

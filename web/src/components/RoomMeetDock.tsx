@@ -73,6 +73,8 @@ interface RoomMeetDockProps {
   peerPings?: PeerPingRow[];
   /** Room escondida pelo PET: sem atalhos de teclado próprios. */
   hidden?: boolean;
+  /** Cola o cartão no rodapé da barra lateral expandida, ocupando a largura dela. */
+  attached?: boolean;
 }
 
 type PanelVariant = 'default' | 'active' | 'off' | 'danger' | 'plain';
@@ -347,6 +349,7 @@ export default function RoomMeetDock({
   peerPings = [],
   selfPreview,
   hidden = false,
+  attached = false,
 }: RoomMeetDockProps) {
   const micLabel = pttEnabled
     ? pttActive
@@ -480,6 +483,7 @@ export default function RoomMeetDock({
 
   return (
     <DockShell
+      attached={attached}
       nickname={nickname}
       avatarUrl={avatarUrl}
       speaking={speaking && !micMuted}
