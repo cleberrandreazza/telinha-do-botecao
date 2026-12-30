@@ -17,8 +17,8 @@ use windows::{
     Win32::{
         Foundation::{HWND, RECT},
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, HWND_BOTTOM,
-            SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, ShowWindow,
+            HWND_BOTTOM, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE,
         },
     },
 };
@@ -82,6 +82,37 @@ async fn with_instance<T: Send + 'static>(
 
 pub(crate) fn mpv_error(operation: &str, code: c_int) -> String {
     format!("libmpv: {operation} falhou (código {code})")
+}
+
+/// Encerra a instância e destrói a janela filha. Esconde antes de esperar o mpv
+/// terminar: se o `terminate_destroy` demorar, o último quadro já saiu da tela.
+#[cfg(windows)]
+fn teardown(instance: MpvInstance) {
+    unsafe {
+        let child = HWND(instance.child_hwnd as *mut _);
+        let _ = ShowWindow(child, SW_HIDE);
+        (instance.api.terminate_destroy)(instance.handle);
+        let _ = DestroyWindow(child);
+    }
+}
+
+/// Tira qualquer instância ativa do player de filmes (inclusive uma janela
+/// órfã de um reload/erro) para outra superfície nativa ocupar o lugar.
+#[cfg(windows)]
+pub(crate) fn stop_instance(state: &NativeMpvState) -> bool {
+    let taken = state.instance.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match taken {
+        Some(instance) => {
+            teardown(instance);
+            true
+        }
+        None => false,
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn stop_instance(_state: &NativeMpvState) -> bool {
+    false
 }
 
 /// Há um filme aberto no player principal? A live só restaura o fundo do WebView se não houver.
@@ -270,19 +301,21 @@ fn start_option(start: Option<f64>) -> Option<CString> {
 }
 
 #[tauri::command]
-pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>, source: String, start: Option<f64>) -> Result<(), String> {
+pub fn native_mpv_start(
+    window: tauri::WebviewWindow,
+    state: State<'_, NativeMpvState>,
+    live: State<'_, crate::live_mpv::LiveMpvState>,
+    source: String,
+    start: Option<f64>,
+) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        let _ = (window, state, source, start);
+        let _ = (window, state, live, source, start);
         return Err("O player libmpv está disponível somente no Windows".into());
     }
     #[cfg(windows)]
     {
         let start = start_option(start);
-        let mut slot = state.instance.lock().map_err(|e| e.to_string())?;
-        if slot.is_some() {
-            return Err("Já existe uma instância libmpv ativa; encerre-a antes de abrir outro arquivo".into());
-        }
         if source.trim().is_empty() || source.len() > 4096 || source.contains('\0') {
             return Err("A fonte de reprodução é inválida".into());
         }
@@ -297,6 +330,12 @@ pub fn native_mpv_start(window: tauri::WebviewWindow, state: State<'_, NativeMpv
         };
         let media = CString::new(media_value.as_bytes())
             .map_err(|_| "A fonte contém caractere NUL".to_string())?;
+        // Uma superfície nativa por vez: a live e o filme são janelas filhas do
+        // mesmo WebView. Se as duas ficarem vivas, a de baixo (ou a órfã de um
+        // reload) aparece no lugar da outra.
+        crate::live_mpv::stop_active(&window, &live, &state);
+        stop_instance(&state);
+        let mut slot = state.instance.lock().map_err(|e| e.to_string())?;
         let child_hwnd = create_child(&window)?;
         let setup = (|| -> Result<MpvInstance, String> {
             let library_path = { use tauri::Manager; dll_path(window.app_handle())? };
@@ -1359,22 +1398,23 @@ pub fn native_mpv_resize(
 }
 
 #[tauri::command]
-pub fn native_mpv_stop(window: tauri::WebviewWindow, state: State<'_, NativeMpvState>) -> Result<(), String> {
+pub fn native_mpv_stop(
+    window: tauri::WebviewWindow,
+    state: State<'_, NativeMpvState>,
+    live: State<'_, crate::live_mpv::LiveMpvState>,
+) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        let _ = (window, state);
+        let _ = (window, state, live);
         return Ok(());
     }
     #[cfg(windows)]
     {
-        let instance = state.instance.lock().map_err(|e| e.to_string())?.take();
-        if let Some(instance) = instance {
-            unsafe {
-                (instance.api.terminate_destroy)(instance.handle);
-                let _ = DestroyWindow(HWND(instance.child_hwnd as *mut _));
-            }
+        stop_instance(&state);
+        // Se a live já está no ar, o fundo opaco do WebView cobriria o vídeo dela.
+        if !crate::live_mpv::is_active(&live) {
+            restore_webview_background(&window);
         }
-        restore_webview_background(&window);
         Ok(())
     }
 }
