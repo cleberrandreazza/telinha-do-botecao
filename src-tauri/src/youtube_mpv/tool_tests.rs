@@ -97,6 +97,25 @@ fn sha256_of(path: &Path) -> String {
     }
 }
 
+#[test]
+fn trusted_confere_o_nome_com_o_hash_do_conteudo() {
+    let dir = temp_dir("trusted");
+    let path = dir.join("yt-dlp-000000000000.exe");
+    std::fs::write(&path, b"conteudo conhecido").unwrap();
+    // Renomeia para os 12 primeiros hex do SHA-256 real do conteudo.
+    let digest = sha256_of(&path);
+    let renamed = dir.join(format!("yt-dlp-{}.exe", &digest[..12]));
+    std::fs::rename(&path, &renamed).unwrap();
+    assert!(trusted(&renamed));
+    // Nome com hash errado devolve false.
+    let wrong = dir.join("yt-dlp-ffffffffffff.exe");
+    std::fs::write(&wrong, b"conteudo conhecido").unwrap();
+    assert!(!trusted(&wrong));
+    // Arquivo inexistente devolve false.
+    assert!(!trusted(&dir.join("yt-dlp-123456789abc.exe")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Manual (usa a internet): `cargo test --lib -- --ignored --nocapture baixa_de_verdade`.
 #[test]
 #[ignore = "usa a internet"]
