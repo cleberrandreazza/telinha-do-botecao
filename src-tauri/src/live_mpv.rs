@@ -60,6 +60,9 @@ pub fn live_mpv_start(
         if sharer_id.is_empty() {
             return Err("sharer_id é obrigatório".into());
         }
+        // Uma superfície nativa por vez: uma janela órfã do player de filmes
+        // (ex.: depois de um reload do WebView) ficaria por cima da live.
+        crate::native_mpv::stop_instance(&native);
         let mut slot = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
             return Err("Já existe uma live ativa no libmpv".into());
@@ -173,6 +176,81 @@ pub fn live_mpv_resize(
     }
 }
 
+/// Há uma live ativa no libmpv? O filme só restaura o fundo do WebView se não houver.
+pub(crate) fn is_active(state: &LiveMpvState) -> bool {
+    #[cfg(windows)]
+    {
+        match state.inner.try_lock() {
+            Ok(inner) => inner.is_some(),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        false
+    }
+}
+
+/// Fecha a janela da live, se houver. Esconde antes de esperar o mpv terminar.
+#[cfg(windows)]
+pub(crate) fn stop_active(
+    window: &tauri::WebviewWindow,
+    state: &LiveMpvState,
+    native: &crate::native_mpv::NativeMpvState,
+) -> bool {
+    let instance = state.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+    crate::native_stream::live_tap::close_active();
+    let stopped = instance.is_some();
+    if let Some(instance) = instance {
+        instance.queue.close();
+        let child_hwnd = instance.child_hwnd;
+        if let Some(hwnd) = child_hwnd {
+            // SAFETY: janela filha desta live, escondida na thread da janela.
+            unsafe { let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE); }
+        }
+        // A thread antiga só toca no player e na janela dela; o start seguinte cria outros.
+        let player = Arc::clone(&instance.player);
+        let stop_window = window.clone();
+        let worker = std::thread::Builder::new()
+            .name("live-mpv-stop".into())
+            .spawn(move || {
+                let taken = player.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(player) = taken {
+                    player.terminate();
+                }
+                let _ = stop_window.run_on_main_thread(move || {
+                    if let Some(hwnd) = child_hwnd {
+                        // SAFETY: o mpv já terminou; só a janela filha resta.
+                        unsafe { let _ = DestroyWindow(HWND(hwnd as *mut _)); }
+                    }
+                });
+            });
+        match worker {
+            Ok(_) => {} // destacada: a janela não espera o mpv
+            Err(err) => {
+                eprintln!("[live-mpv] thread de parada não abriu: {err}");
+                // Vaza de propósito: terminar o mpv aqui travaria a thread da janela.
+                std::mem::forget(instance);
+            }
+        }
+    }
+    if !crate::native_mpv::is_active(native) {
+        crate::native_mpv::restore_webview_background(window);
+    }
+    stopped
+}
+
+#[cfg(not(windows))]
+pub(crate) fn stop_active(
+    _window: &tauri::WebviewWindow,
+    _state: &LiveMpvState,
+    _native: &crate::native_mpv::NativeMpvState,
+) -> bool {
+    false
+}
+
 #[tauri::command]
 pub fn live_mpv_stop(
     window: tauri::WebviewWindow,
@@ -186,44 +264,7 @@ pub fn live_mpv_stop(
     }
     #[cfg(windows)]
     {
-        let instance = state.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
-        crate::native_stream::live_tap::close_active();
-        if let Some(instance) = instance {
-            instance.queue.close();
-            let child_hwnd = instance.child_hwnd;
-            if let Some(hwnd) = child_hwnd {
-                // SAFETY: janela filha desta live, escondida na thread da janela.
-                unsafe { let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE); }
-            }
-            // A thread antiga só toca no player e na janela dela; o start seguinte cria outros.
-            let player = Arc::clone(&instance.player);
-            let stop_window = window.clone();
-            let worker = std::thread::Builder::new()
-                .name("live-mpv-stop".into())
-                .spawn(move || {
-                    let taken = player.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    if let Some(player) = taken {
-                        player.terminate();
-                    }
-                    let _ = stop_window.run_on_main_thread(move || {
-                        if let Some(hwnd) = child_hwnd {
-                            // SAFETY: o mpv já terminou; só a janela filha resta.
-                            unsafe { let _ = DestroyWindow(HWND(hwnd as *mut _)); }
-                        }
-                    });
-                });
-            match worker {
-                Ok(_) => {} // destacada: a janela não espera o mpv
-                Err(err) => {
-                    eprintln!("[live-mpv] thread de parada não abriu: {err}");
-                    // Vaza de propósito: terminar o mpv aqui travaria a thread da janela.
-                    std::mem::forget(instance);
-                }
-            }
-        }
-        if !crate::native_mpv::is_active(&native) {
-            crate::native_mpv::restore_webview_background(&window);
-        }
+        stop_active(&window, &state, &native);
         Ok(())
     }
 }

@@ -386,6 +386,13 @@ export default function App() {
   const desktopUpdate = useDesktopUpdate();
   const requireDesktopUpdateRef = useRef(desktopUpdate.require);
   requireDesktopUpdateRef.current = desktopUpdate.require;
+  // Um reload/erro do WebView não roda o cleanup dos players: as janelas nativas
+  // (mpv da Watch Party e da live) ficariam órfãs por cima das próximas telas.
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    void invoke('native_mpv_stop').catch(() => {});
+    void invoke('live_mpv_stop').catch(() => {});
+  }, []);
   // ── Estado da aplicação ──
   const [screen, setScreen] = useState<AppScreen>('home');
   const [petLockedAction, setPetLockedAction] = useState<PetLockedAction | null>(readPersistedPetAction);
