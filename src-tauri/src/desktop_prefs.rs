@@ -36,6 +36,7 @@ struct StoredPrefs {
     /// A escolha de "Iniciar com o Windows" já foi feita (padrão aplicado na primeira execução
     /// ou alterada pela pessoa). Depois disso o app nunca religa sozinho.
     autostart_decided: bool,
+    native_titlebar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -89,6 +90,19 @@ fn save_stored(app: &AppHandle, prefs: &StoredPrefs) -> Result<(), String> {
     }
     let raw = serde_json::to_string(prefs).map_err(|error| error.to_string())?;
     std::fs::write(path, raw).map_err(|error| error.to_string())
+}
+
+pub fn native_titlebar(app: &AppHandle) -> bool {
+    load_stored(app).native_titlebar
+}
+
+pub fn set_native_titlebar(app: &AppHandle, native: bool) -> Result<(), String> {
+    let mut stored = load_stored(app);
+    if stored.native_titlebar == native {
+        return Ok(());
+    }
+    stored.native_titlebar = native;
+    save_stored(app, &stored)
 }
 
 #[cfg(windows)]
@@ -330,9 +344,15 @@ mod tests {
     fn preferencias_salvas_toleram_arquivo_vazio_ou_quebrado() {
         assert_eq!(
             parse_stored("{\"closeToTray\":true}"),
-            StoredPrefs { close_to_tray: true, autostart_decided: false }
+            StoredPrefs { close_to_tray: true, autostart_decided: false, native_titlebar: false }
         );
         assert_eq!(parse_stored("{}"), StoredPrefs::default());
         assert_eq!(parse_stored("lixo"), StoredPrefs::default());
+    }
+
+    #[test]
+    fn barra_nativa_fica_guardada_no_arquivo() {
+        assert!(parse_stored("{\"nativeTitlebar\":true}").native_titlebar);
+        assert!(!parse_stored("{}").native_titlebar);
     }
 }

@@ -54,10 +54,12 @@ interface RoomParticipantsSidebarProps {
   currentEventId?: string | null;
   /** Entra no evento e abre o player. */
   onOpenEvent?: (partyId: string) => void;
-  /** rail: coluna fina à esquerda (desktop, a partir de lg). bar: faixa no topo (celular e janela estreita). */
-  layout?: 'rail' | 'bar';
+  /** rail: coluna fina à esquerda (desktop, a partir de lg). bar: faixa no topo (celular e janela estreita). expanded: coluna aberta de 60 (preferência de Aparência). */
+  layout?: 'rail' | 'bar' | 'expanded';
   /** Só na faixa: botão "Baixar app" no fim. Quem chama decide se o aparelho pode rodar o .exe. */
   showDownloadButton?: boolean;
+  /** Prévia da transmissão aberta no dock: reserva mais espaço no rodapé da coluna expandida. */
+  dockTall?: boolean;
 }
 
 /** Painel da faixa: 16 rem, mas nunca mais largo que a tela menos 8 px de cada lado. */
@@ -467,8 +469,10 @@ export default function RoomParticipantsSidebar({
   onKick,
   layout = 'rail',
   showDownloadButton = false,
+  dockTall = false,
 }: RoomParticipantsSidebarProps) {
   const bar = layout === 'bar';
+  const expanded = layout === 'expanded';
   const watchingSet = useMemo(() => new Set(watchingPeerIds), [watchingPeerIds]);
   const isWatching = useCallback((peerId: string) => watchingSet.has(peerId), [watchingSet]);
   const [hoverPeerId, setHoverPeerId] = useState<string | null>(null);
@@ -656,6 +660,26 @@ export default function RoomParticipantsSidebar({
     );
   };
 
+  const eventRow = (event: { partyId: string; title: string }, close: () => void) => {
+    const here = event.partyId === currentEventId;
+    return (
+      <button
+        key={event.partyId}
+        type="button"
+        aria-current={here ? 'true' : undefined}
+        onClick={() => {
+          onOpenEvent?.(event.partyId);
+          close();
+        }}
+        className={`flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-label text-on-surface ${here ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.06]'}`}
+      >
+        <Icon name="theaters" size={16} className="shrink-0 text-on-surface-variant" />
+        <span className="min-w-0 flex-1 truncate">{event.title}</span>
+        {here && <span className="shrink-0 text-micro font-bold text-primary">Você está aqui</span>}
+      </button>
+    );
+  };
+
   const flyouts = (
     <>
         <RailFlyout
@@ -680,28 +704,29 @@ export default function RoomParticipantsSidebar({
         <RailFlyout bar={bar} icon="theaters" label="Eventos" badge={events.length}>
           {(close) => (events.length === 0
             ? <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum evento aberto.</p>
-            : events.map((event) => {
-              const here = event.partyId === currentEventId;
-              return (
-                <button
-                  key={event.partyId}
-                  type="button"
-                  aria-current={here ? 'true' : undefined}
-                  onClick={() => {
-                    onOpenEvent?.(event.partyId);
-                    close();
-                  }}
-                  className={`flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-label text-on-surface ${here ? 'bg-primary-container/10' : 'hover:bg-overlay/[0.06]'}`}
-                >
-                  <Icon name="theaters" size={16} className="shrink-0 text-on-surface-variant" />
-                  <span className="min-w-0 flex-1 truncate">{event.title}</span>
-                  {here && <span className="shrink-0 text-micro font-bold text-primary">Você está aqui</span>}
-                </button>
-              );
-            }))}
+            : events.map((event) => eventRow(event, close)))}
         </RailFlyout>
     </>
   );
+
+  if (expanded) {
+    return (
+      <aside className="w-full h-full flex flex-col px-3 pt-3 border-r border-line bg-surface/95 backdrop-blur-xl min-h-0 animate-fade-in">
+        <div className="shrink-0 pb-2 border-b border-line-soft">
+          <RoomTopAction layout="bar" roomCode={roomCode} discordMode={discordMode} discordOffer={discordOffer} discordGuild={discordGuild} onSyncDiscord={onSyncDiscord} />
+        </div>
+        <div className={`flex-1 min-h-0 overflow-y-auto flex flex-col gap-1 pt-3 ${dockTall ? 'pb-72' : 'pb-40'}`}>
+          <span className="px-2 py-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">Pessoas na sala</span>
+          <ul className="flex flex-col gap-0.5">{participants.map((peer) => personRow(peer, () => {}))}</ul>
+          <span className="mt-3 px-2 py-1 text-caption font-semibold uppercase tracking-wider text-on-surface-variant">Eventos</span>
+          {events.length === 0
+            ? <p className="px-2 py-2 text-label text-on-surface-variant">Nenhum evento aberto.</p>
+            : <ul className="flex flex-col gap-0.5">{events.map((event) => eventRow(event, () => {}))}</ul>}
+        </div>
+        {hoverPopover}
+      </aside>
+    );
+  }
 
   if (bar) {
     return (

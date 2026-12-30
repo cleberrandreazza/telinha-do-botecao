@@ -1,22 +1,19 @@
 /**
  * Temas do Telinha. Cada tema é um conjunto de variáveis CSS `--c-<token>` ("R G B") que o
- * tailwind.config.js lê como `rgb(var(--c-<token>) / <alpha-value>)`. O tema "Escuro" é o
- * padrão do index.css e não escreve nada; os outros só sobrescrevem o que muda.
+ * tailwind.config.js lê como `rgb(var(--c-<token>) / <alpha-value>)`. Os tokens padrão do
+ * index.css são a base e cada tema sobrescreve o que muda.
  */
 
 export type ThemeId =
-  | 'light' | 'dark' | 'darker' | 'black'
+  | 'light' | 'black'
   | 'ember' | 'amber' | 'ocean' | 'grape' | 'forest' | 'dusk'
   | 'aleq' | 'doomed';
-
-export type ThemeGroup = 'base' | 'color';
 
 export interface ThemeDef {
   id: ThemeId;
   label: string;
-  group: ThemeGroup;
   scheme: 'dark' | 'light';
-  /** Valores "R G B" por token. Vazio = usa o padrão do index.css. */
+  /** Sobrescritas dos tokens do index.css. */
   tokens: Record<string, string>;
 }
 
@@ -220,7 +217,6 @@ function lightTokens(): Record<string, string> {
 }
 
 const LEVELS = {
-  darker: [2, 3, 5, 7, 9, 12, 16, 19],
   black: [0, 0, 2, 4, 6, 10, 14, 17],
   tint: [4.5, 6, 8, 10.5, 12.5, 16, 20, 23],
   graphite: [3, 5, 8, 11, 14, 18, 22, 26],
@@ -230,26 +226,23 @@ const LEVELS = {
 } satisfies Record<string, DarkSpec['levels']>;
 
 export const THEMES: ThemeDef[] = [
-  { id: 'light', label: 'Claro', group: 'base', scheme: 'light', tokens: lightTokens() },
-  { id: 'dark', label: 'Escuro', group: 'base', scheme: 'dark', tokens: {} },
-  { id: 'darker', label: 'Mais escuro', group: 'base', scheme: 'dark',
-    tokens: darkTokens({ h: 224, s: 22, levels: LEVELS.darker, accentH: 160, accentS: 78 }) },
-  { id: 'black', label: 'Preto', group: 'base', scheme: 'dark',
+  { id: 'light', label: 'Claro', scheme: 'light', tokens: lightTokens() },
+  { id: 'black', label: 'Preto', scheme: 'dark',
     tokens: darkTokens({ h: 0, s: 0, levels: LEVELS.black, accentH: 160, accentS: 78 }) },
-  { id: 'ember', label: 'Brasa', group: 'color', scheme: 'dark',
+  { id: 'ember', label: 'Brasa', scheme: 'dark',
     tokens: darkTokens({ h: 352, s: 26, levels: LEVELS.tint, accentH: 352, accentS: 78 }) },
-  { id: 'amber', label: 'Âmbar', group: 'color', scheme: 'dark',
+  { id: 'amber', label: 'Âmbar', scheme: 'dark',
     tokens: darkTokens({ h: 28, s: 26, levels: LEVELS.tint, accentH: 38, accentS: 90 }) },
-  { id: 'ocean', label: 'Oceano', group: 'color', scheme: 'dark',
+  { id: 'ocean', label: 'Oceano', scheme: 'dark',
     tokens: darkTokens({ h: 208, s: 34, levels: LEVELS.tint, accentH: 198, accentS: 82 }) },
-  { id: 'grape', label: 'Uva', group: 'color', scheme: 'dark',
+  { id: 'grape', label: 'Uva', scheme: 'dark',
     tokens: darkTokens({ h: 268, s: 28, levels: LEVELS.tint, accentH: 270, accentS: 80 }) },
-  { id: 'forest', label: 'Floresta', group: 'color', scheme: 'dark',
+  { id: 'forest', label: 'Floresta', scheme: 'dark',
     tokens: darkTokens({ h: 150, s: 26, levels: LEVELS.tint, accentH: 142, accentS: 62 }) },
-  { id: 'dusk', label: 'Crepúsculo', group: 'color', scheme: 'dark',
+  { id: 'dusk', label: 'Crepúsculo', scheme: 'dark',
     tokens: darkTokens({ h: 285, s: 30, levels: LEVELS.tint, accentH: 22, accentS: 88 }) },
   // Aleq: preto e cinza neutros, laranja como destaque.
-  { id: 'aleq', label: 'Aleq', group: 'color', scheme: 'dark',
+  { id: 'aleq', label: 'Aleq', scheme: 'dark',
     tokens: darkTokens({
       h: 0, s: 0, levels: LEVELS.graphite, accentH: 24, accentS: 96,
       extra: {
@@ -261,7 +254,7 @@ export const THEMES: ThemeDef[] = [
     }) },
   // Doomed: escuro e saturado, vinho-magenta descendo para roxo (o degradê fica no index.css),
   // texto branco-rosado e rosa vivo de destaque. Cards e campos puxam para o roxo quase preto.
-  { id: 'doomed', label: 'Doomed', group: 'color', scheme: 'dark',
+  { id: 'doomed', label: 'Doomed', scheme: 'dark',
     tokens: darkTokens({
       h: 322, s: 82, levels: LEVELS.wine, accentH: 335, accentS: 92,
       extra: {
@@ -287,6 +280,7 @@ export const THEMES: ThemeDef[] = [
 ];
 
 export function getTheme(id: string): ThemeDef {
+  // THEMES[1] é black; ids desconhecidos (incluindo os antigos dark/darker) caem no Preto.
   return THEMES.find((t) => t.id === id) ?? THEMES[1];
 }
 
@@ -300,7 +294,7 @@ export function swatchBackground(id: string): string {
   const tokens = resolveTokens(id);
   const rgb = (name: string) => `rgb(${tokens[name].split(' ').join(',')})`;
   const theme = getTheme(id);
-  if (theme.group === 'base') return rgb('surface-container');
+  if (theme.id === 'light' || theme.id === 'black') return rgb('surface-container');
   return `linear-gradient(135deg, ${rgb('surface-container-high')} 0%, ${rgb('primary-container')} 100%)`;
 }
 
@@ -320,7 +314,7 @@ export interface ThemePreference {
 }
 
 export const THEME_KEY = 'botecao-theme';
-export const DEFAULT_THEME_PREFERENCE: ThemePreference = { followSystem: false, id: 'dark' };
+export const DEFAULT_THEME_PREFERENCE: ThemePreference = { followSystem: false, id: 'black' };
 
 export function normalizeThemePreference(raw: unknown): ThemePreference {
   const source = raw && typeof raw === 'object' ? (raw as Partial<ThemePreference>) : {};
@@ -356,9 +350,9 @@ function safeStorage(): Storage | null {
   }
 }
 
-/** Tema que de fato vale: o do sistema (Claro/Escuro) ou o escolhido. */
+/** Tema que de fato vale: o do sistema (Claro ou Preto) ou o escolhido. */
 export function effectiveThemeId(pref: ThemePreference, systemPrefersLight: boolean): ThemeId {
-  return pref.followSystem ? (systemPrefersLight ? 'light' : 'dark') : pref.id;
+  return pref.followSystem ? (systemPrefersLight ? 'light' : 'black') : pref.id;
 }
 
 // ── Aplicação no documento ───────────────────────────────────────
