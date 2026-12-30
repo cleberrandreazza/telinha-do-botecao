@@ -9,6 +9,8 @@ const AVATAR_PX = 40;
 const CARD_WIDTH_PX = 232;
 /** Em ponteiro grosso os botões crescem para caber no toque; o cartão acompanha. */
 const CARD_WIDTH_COARSE_PX = 280;
+/** Colado no rodapé da barra lateral expandida: mesma largura dela (w-60). */
+const ATTACHED_WIDTH_PX = 240;
 const COARSE_QUERY = '(pointer: coarse)';
 /** Altura do cartão sem a miniatura da transmissão; vale até a primeira medição. */
 const CARD_HEIGHT_PX = 146;
@@ -36,6 +38,10 @@ interface DockShellProps {
   rows: ReactNode[];
   /** Cartão sempre aberto, sem foto recolhida nem fechar por clique fora/Esc. */
   alwaysOpen?: boolean;
+  /** Colado no rodapé da barra lateral expandida (largura 240, sem cantos). */
+  attached?: boolean;
+  /** Distância da borda esquerda da janela quando flutua (px). */
+  leftOffset?: number;
 }
 
 /**
@@ -54,12 +60,16 @@ export default function DockShell({
   statusAction,
   rows,
   alwaysOpen = false,
+  attached = false,
+  leftOffset = 12,
 }: DockShellProps) {
   const [open, setOpen] = useState(false);
-  const isOpen = alwaysOpen || open;
+  const isOpen = alwaysOpen || attached || open;
+  const fixedOpen = alwaysOpen || attached;
+  const attachedOpen = attached && isOpen;
   // O cartão só recorta o conteúdo enquanto cresce ou encolhe: parado, os menus das setinhas saem dele.
   // No modo sempre aberto já nasce parado (sem animação de montagem, `onAnimationComplete` não vem).
-  const [settled, setSettled] = useState(alwaysOpen);
+  const [settled, setSettled] = useState(alwaysOpen || attached);
   const [contentHeight, setContentHeight] = useState(CARD_HEIGHT_PX - BORDER_PX);
   const [coarse, setCoarse] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(COARSE_QUERY).matches,
@@ -110,7 +120,7 @@ export default function DockShell({
   }, []);
 
   useEffect(() => {
-    if (!isOpen || alwaysOpen) return;
+    if (!isOpen || fixedOpen) return;
     const onDown = (event: PointerEvent) => {
       const target = event.target as Element | null;
       // Os tooltips do dock vivem no body, mas fazem parte dele.
@@ -137,7 +147,7 @@ export default function DockShell({
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('blur', onBlur);
     };
-  }, [isOpen, pinned, hidden, alwaysOpen]);
+  }, [isOpen, fixedOpen, pinned, hidden]);
 
   /** As linhas sobem em sequência, de baixo para cima; ao fechar somem juntas, antes do cartão. */
   const total = rows.length + 1;
@@ -155,25 +165,33 @@ export default function DockShell({
   return (
     <div
       ref={rootRef}
-      className="absolute left-3 z-40"
-      style={{ bottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }}
+      className="absolute z-40"
+      style={attachedOpen
+        ? { bottom: 0, left: 0, width: ATTACHED_WIDTH_PX }
+        : { left: leftOffset, bottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }}
       role="region"
       aria-label="Controles da sala"
     >
       <m.div
         initial={false}
         animate={{
-          width: isOpen ? cardWidth : AVATAR_PX,
+          width: attachedOpen ? ATTACHED_WIDTH_PX : isOpen ? cardWidth : AVATAR_PX,
           height: isOpen ? contentHeight + BORDER_PX : AVATAR_PX,
-          borderRadius: isOpen ? 16 : AVATAR_PX / 2,
+          borderRadius: attachedOpen ? 0 : isOpen ? 16 : AVATAR_PX / 2,
         }}
         transition={isOpen ? OPEN_SHELL : CLOSE_SHELL}
         onAnimationComplete={() => setSettled(true)}
-        className={`absolute bottom-0 left-0 border border-line bg-surface shadow-float ${isOpen && settled ? '' : 'overflow-hidden'}`}
+        className={`absolute bottom-0 left-0 ${attachedOpen
+          ? 'border-t border-r border-line bg-surface-container-low'
+          : 'border border-line bg-surface shadow-float'} ${isOpen && settled ? '' : 'overflow-hidden'}`}
       >
-        <div ref={panelRef} tabIndex={-1} className="absolute bottom-0 left-0 w-[230px] [@media(pointer:coarse)]:w-[278px] outline-none">
+        <div
+          ref={panelRef}
+          tabIndex={-1}
+          className={`absolute bottom-0 left-0 outline-none ${attachedOpen ? 'w-[239px]' : 'w-[230px] [@media(pointer:coarse)]:w-[278px]'}`}
+        >
           <m.div {...rowMotion(0)} className="flex items-center gap-2 pl-3 pr-2 pt-2">
-            <div className={`min-w-0 flex-1${alwaysOpen ? '' : ' cursor-pointer'}`} onClick={alwaysOpen ? undefined : () => toggle(false)}>{status}</div>
+            <div className={`min-w-0 flex-1${fixedOpen ? '' : ' cursor-pointer'}`} onClick={fixedOpen ? undefined : () => toggle(false)}>{status}</div>
             {statusAction}
           </m.div>
           {rows.map((row, index) => (
@@ -182,7 +200,7 @@ export default function DockShell({
         </div>
       </m.div>
 
-      {!alwaysOpen && (
+      {!fixedOpen && (
       <m.div
         initial={false}
         animate={open ? { opacity: 0, scale: 1.5 } : { opacity: 1, scale: 1 }}

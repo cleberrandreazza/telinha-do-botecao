@@ -23,6 +23,10 @@ import { dockBadges } from '../lib/dockBadges';
 interface RoomMeetDockProps {
   /** Mostra o cartão de controles sempre aberto, como na versão antiga. */
   expanded?: boolean;
+  /** Cola o cartão no rodapé da barra lateral expandida, ocupando a largura dela. */
+  attached?: boolean;
+  /** Distância da borda esquerda da janela quando o cartão flutua (px). */
+  leftOffset?: number;
   isSharing: boolean;
   /** O navegador consegue compartilhar a tela. Sem isso (celular), o botão nem aparece. */
   shareSupported?: boolean;
@@ -350,6 +354,8 @@ export default function RoomMeetDock({
   selfPreview,
   hidden = false,
   expanded = true,
+  attached = false,
+  leftOffset = 12,
 }: RoomMeetDockProps) {
   const micLabel = pttEnabled
     ? pttActive
@@ -484,6 +490,8 @@ export default function RoomMeetDock({
   return (
     <DockShell
       alwaysOpen={expanded}
+      attached={attached}
+      leftOffset={leftOffset}
       nickname={nickname}
       avatarUrl={avatarUrl}
       speaking={speaking && !micMuted}
