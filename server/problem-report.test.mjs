@@ -115,10 +115,24 @@ test('remove chaves sensiveis e redige IP em qualquer nivel', () => {
   assert.deepEqual(report.context.nested.list[1], { auth: 'x' });
 });
 
-test('contexto gigante e truncado em 50 mil caracteres', () => {
+test('contexto gigante vira objeto reduzido valido com truncated e preview', () => {
   const report = sanitizeProblemReport({ kind: 'auto', context: { blob: 'x'.repeat(60_000) } });
   assert.ok(JSON.stringify(report.context).length <= 50_000);
-  assert.equal(typeof report.context.truncated, 'string');
+  assert.equal(report.context.truncated, true);
+  assert.equal(typeof report.context.preview, 'string');
+});
+
+test('formatProblemIssueBody com contexto perto do limite e muitos IPv4 gera bloco json parseavel', () => {
+  const context = { ip: '203.0.113.7', ip2: '198.51.100.9', pad: 'x'.repeat(50_000) };
+  const body = formatProblemIssueBody({ kind: 'auto', context });
+  const match = body.match(/~~~json\n([\s\S]*?)\n~~~/);
+  assert.ok(match, 'bloco ~~~json presente');
+  assert.ok(match[1].length <= 50_000);
+  const parsed = JSON.parse(match[1]);
+  assert.equal(parsed.truncated, true);
+  assert.equal(typeof parsed.preview, 'string');
+  assert.equal(match[1].includes('203.0.113.7'), false);
+  assert.equal(match[1].includes('198.51.100.9'), false);
 });
 
 test('formatProblemIssueBody monta o markdown com metadados e bloco json', () => {

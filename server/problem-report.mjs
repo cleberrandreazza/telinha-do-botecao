@@ -59,12 +59,35 @@ function sanitizeValue(value) {
   return value;
 }
 
+/** Objeto reduzido válido que caiba em MAX_CONTEXT_JSON depois de serializar. */
+function truncatedContext(json) {
+  const out = { truncated: true, preview: json };
+  while (JSON.stringify(out).length > MAX_CONTEXT_JSON && out.preview.length > 0) {
+    out.preview = out.preview.slice(0, Math.floor(out.preview.length / 2));
+  }
+  return out;
+}
+
 function sanitizeContext(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const clean = sanitizeValue(raw);
   const json = JSON.stringify(clean);
   if (json.length <= MAX_CONTEXT_JSON) return clean;
-  return { truncated: json.slice(0, MAX_CONTEXT_JSON - 64) };
+  return truncatedContext(json);
+}
+
+/** JSON válido e <= MAX_CONTEXT_JSON para o bloco da issue, sem fatiar serialização. */
+function contextJsonForBody(context) {
+  let json = JSON.stringify(context, null, 2);
+  if (json.length > MAX_CONTEXT_JSON) json = JSON.stringify(context);
+  if (json.length > MAX_CONTEXT_JSON) json = JSON.stringify(truncatedContext(json));
+  const escaped = json.replace(/~~~/g, '~ ~ ~');
+  if (escaped.length <= MAX_CONTEXT_JSON) return escaped;
+  let reduced = truncatedContext(json);
+  while (JSON.stringify(reduced).replace(/~~~/g, '~ ~ ~').length > MAX_CONTEXT_JSON && reduced.preview.length > 0) {
+    reduced = { truncated: true, preview: reduced.preview.slice(0, Math.floor(reduced.preview.length / 2)) };
+  }
+  return JSON.stringify(reduced).replace(/~~~/g, '~ ~ ~');
 }
 
 /**
@@ -91,7 +114,7 @@ export function sanitizeProblemReport(input) {
 /** Corpo markdown da issue, com o contexto sanitizado em bloco de código. */
 export function formatProblemIssueBody(report, now = Date.now()) {
   const context = sanitizeContext(report?.context);
-  const json = JSON.stringify(context, null, 2).slice(0, MAX_CONTEXT_JSON).replace(/~~~/g, '~ ~ ~');
+  const json = contextJsonForBody(context);
   const description = typeof report?.description === 'string' && report.description.trim()
     ? report.description.trim()
     : '_Sem descrição._';
