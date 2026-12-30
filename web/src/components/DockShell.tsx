@@ -13,8 +13,8 @@ interface DockShellProps {
 
 /**
  * Menu de controles da sala, sempre aberto como na versão antiga.
- * Flutua no canto inferior esquerdo (ao lado do trilho da sala) ou, com a barra
- * lateral expandida, fica colado no rodapé dela ocupando a largura da coluna.
+ * Flutua no canto inferior esquerdo; com a barra lateral expandida, fica colado
+ * no rodapé dela ocupando a largura da coluna.
  */
 export default function DockShell({
   attached = false,

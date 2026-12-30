@@ -1697,7 +1697,7 @@ export default function Room({
       {/* Dock de transmissão e prévia do Pet */}
         <RoomMeetDock
           attached={wideRoom && sidebarExpanded}
-          leftOffset={wideRoom && !sidebarExpanded ? 64 + 12 : 12}
+          leftOffset={12}
           hidden={hidden}
           isSharing={isSharing}
           shareSupported={deviceSupport.screen}

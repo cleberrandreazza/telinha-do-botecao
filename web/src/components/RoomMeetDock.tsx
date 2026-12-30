@@ -16,7 +16,7 @@ import type { SectionId } from '../lib/settingsIndex';
  * "mais" (setinha do compartilhar). Com a transmissão no ar, esses mesmos itens viram uma faixa de
  * ícones logo abaixo de câmera/compartilhar, e a setinha some. Diagnóstico e tela cheia da sala
  * continuam no menu quando não há transmissão.
- * Sempre aberto, como na versão antiga: flutua ao lado do trilho ou fica colado no rodapé da barra lateral expandida.
+ * Sempre aberto, como na versão antiga: flutua no canto inferior esquerdo ou fica colado no rodapé da barra lateral expandida.
  */
 interface RoomMeetDockProps {
   /** Cola o cartão no rodapé da barra lateral expandida, ocupando a largura dela. */
