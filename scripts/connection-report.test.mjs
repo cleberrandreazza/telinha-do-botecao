@@ -42,7 +42,7 @@ test('parseLine lê ids, etapa, vídeo, rota, ice e repasse sem os rótulos', ()
   const parsed = parseLine(linha({ sufixo: ok('host/relay', ' via=repasse') }));
   assert.deepEqual(parsed, {
     viewer: 'v1', sharer: 's1', etapa: 'sinais-completos', video: 'ok',
-    rota: 'host/relay', ice: 'connected', repasse: true, ipv6Espectador: null, transmissorApp: true,
+    rota: 'host/relay', ice: 'connected', repasse: true, ipv6Espectador: null, transmissorApp: true, rotaDepois: null,
   });
 });
 
@@ -267,8 +267,8 @@ test('histórico antigo sem os campos de IPv6 é aceito e aparece como n/d', () 
   const novo = md.split('\n').find((l) => l.startsWith('| 2026-12-28 |'));
   assert.match(antigo, / \| n\/d \| n\/d \|$/);
   // 2026-12-28 é dia coberto pela coleta: nasce com zeros, não com n/d.
-  assert.match(novo, / \| 1 \| 0 \| 0 \| 0 \| 0 \|$/);
-  assert.match(md.split('\n').find((l) => l.startsWith('| **Total** |')), / \| 1 \| 0 \| 0 \| 0 \| 0 \|$/);
+  assert.match(novo, / \| 1 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \|$/);
+  assert.match(md.split('\n').find((l) => l.startsWith('| **Total** |')), / \| 1 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \|$/);
 
   const soAntigo = renderMarkdown({ '2026-12-20': totais(5, { turn: 2 }) }, '2026-12-29');
   assert.match(soAntigo.split('\n').find((l) => l.startsWith('| **Total** |')), / \| n\/d \| n\/d \|$/);
@@ -372,8 +372,8 @@ test('histórico só com os campos de TURN IPv6 continua válido e mostra n/d na
   const md = renderMarkdown(merged.days, '2026-12-29');
   const linhaDia = md.split('\n').find((l) => l.startsWith('| 2026-12-20 |'));
   const linhaTotal = md.split('\n').find((l) => l.startsWith('| **Total** |'));
-  assert.match(linhaDia, / \| 2 \| 1 \| n\/d \| n\/d \| n\/d \|$/);
-  assert.match(linhaTotal, / \| 2 \| 1 \| n\/d \| n\/d \| n\/d \|$/);
+  assert.match(linhaDia, / \| 2 \| 1 \| n\/d \| n\/d \| n\/d \| n\/d \| n\/d \|$/);
+  assert.match(linhaTotal, / \| 2 \| 1 \| n\/d \| n\/d \| n\/d \| n\/d \| n\/d \|$/);
 });
 
 test('valor negativo ou não inteiro de falha de rede é recusado', () => {
@@ -546,7 +546,9 @@ test('falha de rede não vaza a mensagem do erro original nem a chave', async ()
 
 // Dia novo da coleta traz os campos opcionais (IPv6 e falha de rede) zerados.
 const comIpv6 = (t, sim = 0, nao = 0) => ({
-  ...t, turnIpv6Sim: sim, turnIpv6Nao: nao, algumaFalhaRede: 0, falhaRedeIpv6Sim: 0, falhaRedeIpv6Nao: 0,
+  ...t,
+  turnIpv6Sim: sim, turnIpv6Nao: nao, algumaFalhaRede: 0, falhaRedeIpv6Sim: 0, falhaRedeIpv6Nao: 0,
+  turnVirouDireto: 0, turnFicou: 0,
 });
 
 // Totais coerentes: sem `direto` explícito, direto recebe o que sobra dos outros resultados.
@@ -607,4 +609,129 @@ test('renderMarkdown sem divisão por zero quando nada tem informação', () => 
 
 test('renderMarkdown sem nenhum dia avisa e não quebra', () => {
   assert.match(renderMarkdown({}, '2026-12-28'), /Ainda não há dados/);
+});
+
+// ---------- rota medida de novo 15 s depois da imagem ----------
+
+const rotaDepois = (rota, { v = 'a', via = '' } = {}) => `[conexao] espectador=${v}(site 1.0.0) transmissor=s1(app 0.1.27)`
+  + ` etapa=rota-depois rota-depois=${rota}${via}`;
+
+test('parseLine lê rota-depois e via, e linha comum fica com null', () => {
+  assert.equal(parseLine(rotaDepois('host/relay')).rotaDepois, 'host/relay');
+  assert.equal(parseLine(rotaDepois('host/host', { via: ' via=repasse' })).repasse, true);
+  assert.equal(parseLine(linhaIpv6({ ipv6: 'sim' })).rotaDepois, null);
+});
+
+test('linha rota-depois não muda o resultado do par', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a' }) + ok('host/relay')),
+    entrada(rotaDepois('host/host')),
+  ]);
+  assert.equal(day.pares, 1);
+  assert.equal(day.turn, 1);
+  assert.equal(sum(day), day.pares);
+});
+
+test('grupo só com rota-depois não vira par', () => {
+  assert.deepEqual(summarize([entrada(rotaDepois('host/relay'))]), {});
+});
+
+test('TURN que virou direto conta em turnVirouDireto', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a' }) + ok('host/relay')),
+    entrada(rotaDepois('host/host')),
+  ]);
+  assert.equal(day.turnVirouDireto, 1);
+  assert.equal(day.turnFicou, 0);
+});
+
+test('TURN que continua em relay conta em turnFicou', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a' }) + ok('host/relay')),
+    entrada(rotaDepois('host/relay')),
+  ]);
+  assert.equal(day.turnVirouDireto, 0);
+  assert.equal(day.turnFicou, 1);
+});
+
+test('TURN sem medição de novo fica fora das duas colunas', () => {
+  const day = diaUnico([entrada(linhaIpv6({ v: 'a' }) + ok('host/relay'))]);
+  assert.equal(day.turn, 1);
+  assert.equal(day.turnVirouDireto, 0);
+  assert.equal(day.turnFicou, 0);
+});
+
+test('via=repasse ou parte - na medição não conta nas duas colunas', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a' }) + ok('host/relay')),
+    entrada(rotaDepois('host/host', { via: ' via=repasse' })),
+    entrada(rotaDepois('-/relay')),
+  ]);
+  assert.equal(day.turnVirouDireto, 0);
+  assert.equal(day.turnFicou, 0);
+});
+
+test('par que já era direto não entra nas colunas de TURN', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a' }) + ok('host/host')),
+    entrada(rotaDepois('host/relay')),
+  ]);
+  assert.equal(day.direto, 1);
+  assert.equal(day.turnFicou, 0);
+});
+
+test('vale a última medição de rota-depois do grupo', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a' }) + ok('host/relay')),
+    entrada(rotaDepois('host/relay')),
+    entrada(rotaDepois('host/host')),
+  ]);
+  assert.equal(day.turnVirouDireto, 1);
+  assert.equal(day.turnFicou, 0);
+});
+
+test('histórico antigo sem as colunas de rota aparece como n/d', () => {
+  const md = renderMarkdown({ '2026-12-20': totais(5, { turn: 2 }) }, '2026-12-29');
+  const linhaDia = md.split('\n').find((l) => l.startsWith('| 2026-12-20 |'));
+  assert.match(linhaDia, / \| n\/d \| n\/d \| n\/d \| n\/d \| n\/d \| n\/d \| n\/d \|$/);
+  assert.match(md, /\| TURN virou direto \| TURN ficou \|/);
+});
+
+test('valor negativo nas colunas de rota é recusado', () => {
+  assert.throws(() => mergeDays({ version: 1, days: { '2026-12-28': { ...totais(1), turnVirouDireto: -1 } } }, {}, []), /inválido/);
+});
+
+test('frase e legenda das colunas de rota depois de 15 s', () => {
+  const md = renderMarkdown({
+    '2026-12-27': { ...totais(4, { turn: 4 }), turnVirouDireto: 1, turnFicou: 3 },
+  }, '2026-12-28');
+  assert.match(md, /Dos 4 pares no TURN medidos de novo após 15 s, 25\.0% passaram para rota direta\./);
+  assert.match(md, /\*\*TURN virou direto\*\* e \*\*TURN ficou\*\*/);
+});
+
+test('ponta a ponta: createConnectionLog e rota-depois viram as colunas certas', () => {
+  const linhas = [];
+  let agora = Date.parse(DIA);
+  const log = createConnectionLog({
+    write: (message) => linhas.push(message),
+    now: () => agora,
+    setTimer: () => null,
+    clearTimer: () => {},
+  });
+  const sharer = { id: 's1', kind: 'app', version: '0.1.27' };
+  const viewerA = { id: 'va', kind: 'site', version: '1.0.0' };
+  const viewerB = { id: 'vb', kind: 'site', version: '1.0.0' };
+  log.requested({ linkId: 'LA', viewer: viewerA, sharer });
+  log.reported({ viewer: viewerA, sharer, outcome: 'video', localRoute: 'host', remoteRoute: 'relay', ice: 'connected', elapsedMs: 800 });
+  agora += 15_000;
+  log.routeLater({ viewer: viewerA, sharer, localRoute: 'host', remoteRoute: 'host', viaRelayPeer: false });
+  log.requested({ linkId: 'LB', viewer: viewerB, sharer });
+  log.reported({ viewer: viewerB, sharer, outcome: 'video', localRoute: 'host', remoteRoute: 'relay', ice: 'connected', elapsedMs: 800 });
+  log.routeLater({ viewer: viewerB, sharer, localRoute: 'host', remoteRoute: 'relay', viaRelayPeer: false });
+
+  const day = diaUnico(linhas.map((message, i) => entrada(message, { id: i + 1 })));
+  assert.equal(day.pares, 2);
+  assert.equal(day.turn, 2);
+  assert.equal(day.turnVirouDireto, 1);
+  assert.equal(day.turnFicou, 1);
 });

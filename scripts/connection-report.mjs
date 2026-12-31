@@ -30,7 +30,9 @@ const TOTAL_FIELDS = [
   'pares', 'direto', 'turn', 'repasse', 'rede', 'semImagem', 'semResposta', 'semInformacao', 'abriuDepoisDeFalhar',
 ];
 // Acrescentados depois (issues #94 e falha de rede): históricos antigos não têm; ausente = n/d, não zero.
-const OPTIONAL_FIELDS = ['turnIpv6Sim', 'turnIpv6Nao', 'algumaFalhaRede', 'falhaRedeIpv6Sim', 'falhaRedeIpv6Nao'];
+const OPTIONAL_FIELDS = [
+  'turnIpv6Sim', 'turnIpv6Nao', 'algumaFalhaRede', 'falhaRedeIpv6Sim', 'falhaRedeIpv6Nao', 'turnVirouDireto', 'turnFicou',
+];
 // Estados ICE que contam como falha de rede (usado também pelo resultado 'rede').
 const REDE_ICE = ['checking', 'failed', 'disconnected', 'closed'];
 
@@ -81,6 +83,7 @@ export function parseLine(message) {
     repasse: field('via') === 'repasse',
     ipv6Espectador: ipv6 === 'sim' || ipv6 === 'nao' ? ipv6 : null,
     transmissorApp: transmissor ? /^app\b/.test(transmissor[1]) : false,
+    rotaDepois: field('rota-depois'),
   };
 }
 
@@ -146,6 +149,8 @@ export function summarize(entries) {
   const days = {};
   for (const group of groups.values()) {
     group.sort((a, b) => a.time - b.time || a.seq - b.seq);
+    // Grupo só com rota-depois (sem tentativa de vídeo) não é par.
+    if (group.every((line) => line.etapa === 'rota-depois')) continue;
     const day = group[0].day;
     days[day] ??= zeroDayOpcional();
     days[day].pares += 1;
@@ -159,6 +164,14 @@ export function summarize(entries) {
     if (group.some(falhaDeRede)) {
       days[day].algumaFalhaRede += 1;
       if (ipv6) days[day][`falhaRedeIpv6${ipv6}`] += 1;
+    }
+    // Rota medida 15 s depois da imagem: vale a última medição; via=repasse ou '-' não conta.
+    const medida = [...group].reverse().find((line) => line.rotaDepois !== null);
+    if (result === 'turn' && medida) {
+      const partes = medida.rotaDepois.split('/');
+      const valida = partes.length === 2 && !partes.includes('-') && !medida.repasse;
+      if (valida && partes.includes('relay')) days[day].turnFicou += 1;
+      else if (valida) days[day].turnVirouDireto += 1;
     }
   }
   return days;
@@ -299,7 +312,7 @@ export function mergeDays(saved, fresh, coveredDays) {
 const COLUMNS = [
   'Dia', 'Pares', 'Direto', 'TURN', 'Repasse', 'Falha de rede', 'Conectou sem imagem',
   'Sem resposta', 'Sem informação', 'Abriu após falhar', 'TURN com IPv6', 'TURN sem IPv6',
-  'Alguma falha de rede', 'Falha com IPv6', 'Falha sem IPv6',
+  'Alguma falha de rede', 'Falha com IPv6', 'Falha sem IPv6', 'TURN virou direto', 'TURN ficou',
 ];
 
 const percent = (part, base) => (base > 0 ? `${((part / base) * 100).toFixed(1)}%` : 'n/d');
@@ -348,6 +361,10 @@ export function renderMarkdown(days, hoje) {
   out.push('');
   out.push(`Dos ${falhaSim + falhaNao} pares do app com falha de rede e IPv6 conhecido, `
     + `${percent(falhaSim, falhaSim + falhaNao)} têm espectador com IPv6.`);
+  const virou = optionalTotal.turnVirouDireto ?? 0;
+  const ficou = optionalTotal.turnFicou ?? 0;
+  out.push('');
+  out.push(`Dos ${virou + ficou} pares no TURN medidos de novo após 15 s, ${percent(virou, virou + ficou)} passaram para rota direta.`);
   out.push('');
   out.push('Legenda: **Direto** = vídeo chegou pela rota direta. **TURN** = um dos lados usou relay. '
     + '**Repasse** = chegou por outro espectador. **Falha de rede** = conexão parou em checking/failed/disconnected/closed. '
@@ -355,6 +372,7 @@ export function renderMarkdown(days, hoje) {
     + '**Sem informação** = versão antiga ou a pessoa saiu antes do aviso. '
     + '**Abriu após falhar** = o par falhou antes e depois deu certo (já conta em Direto, TURN ou Repasse). '
     + '**TURN com IPv6** e **TURN sem IPv6** = só contam transmissões do app em TURN: com = algum espectador tem IPv6 global; sem = só IPv4. '
+    + '**TURN virou direto** e **TURN ficou** = pares em TURN medidos de novo 15 s depois da imagem; sem medida, ficam fora. '
     + '**Alguma falha de rede** conta também quem abriu depois ou terminou com outro resultado, por isso não entra na soma.');
   return `${out.join('\n')}\n`;
 }

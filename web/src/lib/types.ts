@@ -154,6 +154,8 @@ export type ClientMessage =
   | { type: 'stop-watching'; sharerId: string }
   /** Diário do servidor: a imagem da live chegou (`video`) ou não (`sem-video`). Nunca leva IP, porta, apelido, SDP nem candidato. */
   | { type: 'watch-result'; sharerId: string; outcome: 'video' | 'sem-video'; elapsedMs: number; ice: string | null; localRoute: string | null; remoteRoute: string | null; viaRelayPeer: boolean }
+  /** Diário do servidor: a rota medida de novo 15 s depois da imagem. Mesma privacidade do `watch-result`. */
+  | { type: 'watch-route'; sharerId: string; localRoute: string | null; remoteRoute: string | null; viaRelayPeer: boolean }
   | { type: 'stream-preview'; dataUrl: string; width: number; height: number; fps?: number | null }
   | { type: 'offer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string; transmissionId?: string }
   | { type: 'answer'; to: string; sdp: RTCSessionDescriptionInit; purpose?: 'relay-fanout' | 'chat-file' | 'room-comms' | 'native-relay' | 'party-swarm'; sharerId?: string; linkId?: string; transmissionId?: string }
