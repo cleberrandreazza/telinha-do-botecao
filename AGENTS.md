@@ -8,6 +8,7 @@ Guidance for AI assistants working on **Telinha do Botecão** — a free, open-s
 - If you were started as a subagent, do the task yourself: no further delegation, no commit or push unless the task says so.
 - Whoever wrote the code does not review it. At most 3 attempts per task. Clean up everything the task created.
 - Merging to `main` and releasing require the user's approval. Reply to the user in Portuguese.
+- **Keep the GitHub Projects card updated:** every issue worked on must be in Project 1 (`cleberrandreazza/projects/1`). Move the card to `Fazendo` when work starts, to `Em testes` when the PR is opened/ready for the user to test, to `Aguardando publicação` when merged and waiting for release, to `Publicado` after release, and to `Não vou fazer` if dropped. Add the issue to the project first if it is missing. Never end a task leaving the card in the old column; if `gh` lacks permission, say so explicitly in the delivery. See `docs/agentes.md`.
 - **Never open a PR against a release that is being published:** before opening a PR or changing its base, confirm that the target `release/vX.Y.Z` branch is the next open release — not one already merged into `main` or with the `Release desktop` workflow running / tag `vX.Y.Z` already created. If the release is already being published, wait for the next `release/vX.Y.(Z+1)` branch to be created automatically (or create it from updated `main`) and use that as the base.
 
 ## Project Overview
