@@ -2,6 +2,8 @@
 // O servidor só vê a sinalização (offer, answer, candidatos). Não vê o vídeo P2P.
 // Por isso `sinais-completos` quer dizer que offer e answer passaram por aqui, NÃO que o vídeo chegou.
 // Privacidade: nunca escreve IP, apelido, código da sala, linkId, SDP nem texto de candidato.
+// O IPv6 entra só como `sim|nao|-` por lado; o endereço é lido e descartado na hora.
+import { isIPv4, isIPv6 } from 'node:net';
 
 const ROUTE_ORDER = ['host', 'srflx', 'prflx', 'relay'];
 const ROUTES = new Set(ROUTE_ORDER);
@@ -19,16 +21,50 @@ function routeTypesIn(text, into) {
   return into;
 }
 
-function candidateRoutes(candidate, into) {
-  return routeTypesIn(typeof candidate === 'string' ? candidate : candidate?.candidate, into);
+/** IPv6 global (2000::/3) sem Teredo (2001:0::/32) nem 6to4 (2002::/16). */
+function isGlobalIpv6(address) {
+  if (!isIPv6(address)) return false;
+  const groups = address.toLowerCase().split(':');
+  const first = parseInt(groups[0] || '0', 16);
+  if (first < 0x2000 || first > 0x3fff || first === 0x2002) return false;
+  return !(first === 0x2001 && parseInt(groups[1] || '0', 16) === 0);
+}
+
+/**
+ * Marca no lado: `sim` se há candidato host/srflx/prflx com IPv6 global; `nao` se há srflx com IPv4.
+ * Relay e raddr não contam. Só os booleanos ficam; o endereço não é guardado.
+ */
+function addressProbe(text, probe) {
+  if (typeof text !== 'string') return;
+  const tokens = text.replace(/^a=/, '').trim().split(/\s+/);
+  if (!tokens[0]?.startsWith('candidate:')) return;
+  const typ = tokens.indexOf('typ');
+  const type = typ >= 0 ? tokens[typ + 1] : undefined;
+  if (type !== 'host' && type !== 'srflx' && type !== 'prflx') return;
+  const address = tokens[4];
+  if (isGlobalIpv6(address)) probe.sim = true;
+  else if (type === 'srflx' && isIPv4(address)) probe.nao = true;
+}
+
+const newProbe = () => ({ sim: false, nao: false });
+const ipv6Value = (probe) => (probe.sim ? 'sim' : probe.nao ? 'nao' : '-');
+
+function candidateRoutes(candidate, into, probe) {
+  const text = typeof candidate === 'string' ? candidate : candidate?.candidate;
+  routeTypesIn(text, into);
+  addressProbe(text, probe);
+  return into;
 }
 
 /** Só as linhas `a=candidate:` do SDP contam; o resto do texto é ignorado. */
-function sdpRoutes(sdp, into) {
+function sdpRoutes(sdp, into, probe) {
   const text = typeof sdp === 'string' ? sdp : sdp?.sdp;
   if (typeof text !== 'string') return into;
   for (const line of text.split(/\r?\n/)) {
-    if (line.startsWith('a=candidate:')) routeTypesIn(line, into);
+    if (line.startsWith('a=candidate:')) {
+      routeTypesIn(line, into);
+      addressProbe(line, probe);
+    }
   }
   return into;
 }
@@ -66,6 +102,7 @@ function formatLine(attempt, tempo, encerrou) {
   return `[conexao] espectador=${label(attempt.viewer)} transmissor=${label(attempt.sharer)} etapa=${etapa}`
     + ` pedidos=${attempt.requests} offer=${since(attempt.offerAt)} answer=${since(attempt.answerAt)}`
     + ` rotas-transmissor=${routes(attempt.routesSharer)} rotas-espectador=${routes(attempt.routesViewer)}`
+    + ` ipv6-transmissor=${ipv6Value(attempt.v6Sharer)} ipv6-espectador=${ipv6Value(attempt.v6Viewer)}`
     + ` tempo=${tempo}ms${fim}`;
 }
 
@@ -114,6 +151,7 @@ export function createConnectionLog({
       attempt = {
         key, viewer: v, sharer: s, startedAt: now(), requests: asked, links: [],
         offerAt: null, answerAt: null, routesViewer: new Set(), routesSharer: new Set(), timer: null,
+        v6Viewer: newProbe(), v6Sharer: newProbe(),
       };
       attempts.set(key, attempt);
       attempt.timer = setTimer(() => finish(attempt, null), windowMs);
@@ -148,8 +186,9 @@ export function createConnectionLog({
     if (type === 'offer' && !fromViewer && attempt.offerAt == null) attempt.offerAt = at;
     if (type === 'answer' && fromViewer && attempt.answerAt == null) attempt.answerAt = at;
     const routes = fromViewer ? attempt.routesViewer : attempt.routesSharer;
-    candidateRoutes(candidate, routes);
-    sdpRoutes(sdp, routes);
+    const probe = fromViewer ? attempt.v6Viewer : attempt.v6Sharer;
+    candidateRoutes(candidate, routes, probe);
+    sdpRoutes(sdp, routes, probe);
   }
 
   // Quem para de assistir conclui a tentativa dele; quem para de transmitir conclui as que transmitia.
