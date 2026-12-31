@@ -22,15 +22,15 @@ const ENGINE_ASSET: &str = "telinha-tradutor.exe.gz";
 /// SHA-256 do executável, posto pelo workflow de release. Sem ele (dev), só vale o compilado aqui.
 const ENGINE_SHA256: Option<&str> = option_env!("TELINHA_TRADUTOR_SHA256");
 
-/// Opus-MT tc-big en→pt (Helsinki-NLP, base Apache-2.0/CC-BY 4.0) com LoRA PT-BR (v5), convertido para CTranslate2 int8. Commit fixo.
-const MODEL_URL: &str = "https://huggingface.co/cleberandreazza/opus-mt-tc-big-en-pt-subtitulos-ptbr-ct2/resolve/0b24c08e07cb69416eae9223fea3a11fcfb859a1";
+/// Opus-MT tc-big en→pt (Helsinki-NLP, base Apache-2.0/CC-BY 4.0) com LoRA PT-BR (v6), convertido para CTranslate2 int8. Commit fixo.
+const MODEL_URL: &str = "https://huggingface.co/cleberandreazza/opus-mt-tc-big-en-pt-subtitulos-ptbr-ct2/resolve/54cacbb9e7f3c7b223255adcf74c96a139c03221";
 /// Mesmo endereço (o modelo ajustado fica só nessa conta).
 const MODEL_MIRROR: &str = MODEL_URL;
 const MODEL_FILES: [(&str, u64, &str); 4] = [
     ("source.spm", 802_741, "7a7fcf812cf03a5785daa35d4932bbbe69e7e605c0fe56fce5a3f731d6c355aa"),
     ("target.spm", 824_855, "b3cf20ccd4e48a89882cfdba157c05fa1cd71a6b69517dfc80e3a34d387ea91f"),
     ("shared_vocabulary.json", 1_063_207, "c27223d6d29d670bfab4f6b7e073694ba1479ca9a3a9e723a5d0996989a84ff0"),
-    ("model.bin", 238_225_291, "f286d4767ee64f0d119f4ca11829c505b6dcbdee1e132f33bc791b5b36dfbc9a"),
+    ("model.bin", 238_225_291, "7ecb26080dfa4caf598308cb7c9758431e643fc10ea3eb4426643b7f9984389d"),
 ];
 const MODEL_CONFIG: &str = r#"{"add_source_bos":false,"add_source_eos":false,"bos_token":"<s>","decoder_start_token":"</s>","eos_token":"</s>","layer_norm_epsilon":null,"multi_query_attention":false,"unk_token":"<unk>"}"#;
 

@@ -67,6 +67,7 @@ Como o orquestrador divide o trabalho entre os subagentes. O guia técnico do pr
 ## Entrega
 
 - Trabalho em branch própria e PR, com base na branch `release/vX.Y.Z` aberta. Só correção urgente do site ou do servidor vai direto para a `main`. Listar os arquivos no commit, sem `git add .`.
+- Nunca abrir PR com base numa release em publicação: antes de abrir ou trocar a base de um PR, conferir se a `release/vX.Y.Z` é a próxima versão ainda aberta — não a que já foi mergeada na `main`, nem a que está com o workflow `Release desktop` rodando ou a tag `vX.Y.Z` já criada. Se a release já entrou em publicação, aguardar a `release/vX.Y.(Z+1)` criada sozinha ao fim dela (ou criá-la a partir da `main` atualizada) e usar essa como base.
 - Juntar na `main` e lançar versão só depois de o usuário testar e aprovar. `push --force`, reescrever histórico enviado e apagar branches exigem pedido dele.
 - Mudança no app: gerar um exe de teste com as mesmas variáveis do `release-desktop.yml` (`VITE_RELAY_TREE=1` e `TELINHA_TRADUTOR_SHA256`). Sem o hash, a legenda traduzida não funciona.
 - Testes contra o servidor oficial exigem autorização. Usar o servidor local ou o `?mock`.

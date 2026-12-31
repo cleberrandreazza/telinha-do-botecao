@@ -96,9 +96,39 @@ test('buildReportContext mantem o contexto abaixo de 50 mil chars com relatorios
   assert.equal(first.appVersion, '0.1.47');
   assert.deepEqual(first.browser, { name: 'Chrome', version: '1' });
   assert.equal(first.truncated, true);
-  assert.equal('history' in first, false);
+  assert.ok(Array.isArray(first.history) && (first.history as unknown[]).length > 0, 'history mantem o final util');
+  const firstHistory = first.history as Array<Record<string, unknown>>;
+  assert.equal(firstHistory[firstHistory.length - 1].t, 3999);
   assert.equal(context.platform, 'desktop');
   assert.equal(context.appVersion, '0.1.47');
+});
+
+test('buildReportContext mantem o diagnostico mais recente com resumo no formato do card 73', async () => {
+  const audio = () => ({ samples: 'a'.repeat(2000), level: 0.5, peak: 0.9, note: 'objeto de audio grande' });
+  const makeSample = (i: number) => ({ t: i, rtt: i * 2, fps: 60, audio: audio() });
+  const recent = Array.from({ length: 15 }, (_, i) => makeSample(i));
+  const older = Array.from({ length: 6 }, (_, i) => makeSample(i));
+  const records = [
+    { id: 'old', recordedAt: 1, report: { schemaVersion: 3, platform: 'desktop', appVersion: '0.1.46', browser: { name: 'Chrome', version: '1' }, index: 1, history: older } },
+    { id: 'new', recordedAt: 2, report: { schemaVersion: 3, platform: 'desktop', appVersion: '0.1.47', browser: { name: 'Chrome', version: '1' }, index: 99, ip: '203.0.113.9', history: recent } },
+  ];
+  const context = await buildReportContext({
+    platform: () => 'desktop',
+    appVersion: () => '0.1.47',
+    browser: () => ({ name: 'Chrome', version: '1' }),
+    recording: () => true,
+    archived: async () => records,
+    now: () => new Date('2026-01-02T03:04:05.000Z'),
+  });
+  assert.ok(JSON.stringify(context).length <= 50_000);
+  const first = context.archivedDiagnostics[0] as Record<string, unknown>;
+  assert.equal(first.index, 99, 'o relato mais recente tem prioridade');
+  assert.equal(first.platform, 'desktop');
+  assert.equal(first.appVersion, '0.1.47');
+  assert.ok(Array.isArray(first.history) && (first.history as unknown[]).length > 0);
+  const firstHistory = first.history as Array<Record<string, unknown>>;
+  assert.equal(firstHistory[firstHistory.length - 1].t, 14, 'history termina na ultima amostra');
+  assert.equal(JSON.stringify(context).includes('203.0.113.9'), false);
 });
 
 test('submitProblemReport envia para a origem certa e devolve a issue', async () => {
