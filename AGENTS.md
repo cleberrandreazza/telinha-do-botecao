@@ -78,6 +78,8 @@ telinha-do-botecao/
 
 **Rust** (run in `src-tauri/`): `cargo test --lib --locked` · release validation `cargo check --manifest-path src-tauri/Cargo.toml`. CI runs `-- --skip three_viewers_drain` then the drain test alone with `-- --test-threads=1` (it measures 12 Mbps × 3 viewers in real time).
 
+**Rust cache**: after a session with direct `cargo test`/`check`/`build`, run `npm run limpa:rust` once. It deletes builds of our own crates older than 2 days (cargo never does); libraries stay. `tauri:dev` and `tauri:build` already run it.
+
 **Desktop dev**: `npm run dev:server` in one terminal + `npm run tauri:dev` in another (`tauri dev` does NOT start the signaling server; Vite must be running).
 
 **Mock mode** (no real transmission needed): `http://localhost:3000/?mock` (fake room: 3 broadcasters, 4 viewers, voice channels, watch-party snapshot) · `?mock&share` (simulates you streaming) · `?mock&discord` (Discord voice-channel room) · `?mock&cancel` (share-selector cancellation notice).
