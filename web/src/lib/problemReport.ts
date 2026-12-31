@@ -52,14 +52,27 @@ function compactArchivedReport(record: unknown, budget: number): unknown {
     return { truncated: true, preview: text.slice(0, Math.max(0, budget - 64)) };
   }
   const out: Record<string, unknown> = { ...(record as Record<string, unknown>), truncated: true };
-  for (const key of HEAVY_REPORT_KEYS) delete out[key];
+  for (const key of HEAVY_REPORT_KEYS) {
+    const value = out[key];
+    if (Array.isArray(value)) {
+      const tail = key === 'events' || key === 'timeline' ? 5 : 3;
+      out[key] = value.slice(Math.max(0, value.length - tail));
+    } else {
+      delete out[key];
+    }
+  }
   const keep = new Set(['platform', 'appVersion', 'browser']);
   while (JSON.stringify(out).length > budget) {
     const droppable = Object.entries(out)
-      .filter(([key]) => !keep.has(key))
+      .filter(([key, value]) => !keep.has(key) && !(key === 'history' && Array.isArray(value) && value.length <= 1))
       .sort((a, b) => (JSON.stringify(b[1]) ?? '').length - (JSON.stringify(a[1]) ?? '').length);
     if (!droppable.length) break;
-    delete out[droppable[0][0]];
+    const [key, value] = droppable[0];
+    if (Array.isArray(value) && value.length > 1) {
+      out[key] = value.slice(Math.ceil(value.length / 2));
+    } else {
+      delete out[key];
+    }
   }
   if (JSON.stringify(out).length > budget) {
     return { truncated: true, platform: out.platform ?? null, appVersion: out.appVersion ?? null, browser: out.browser ?? null };
