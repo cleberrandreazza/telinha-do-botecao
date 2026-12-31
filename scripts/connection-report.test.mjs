@@ -266,8 +266,9 @@ test('histórico antigo sem os campos de IPv6 é aceito e aparece como n/d', () 
   const antigo = md.split('\n').find((l) => l.startsWith('| 2026-12-20 |'));
   const novo = md.split('\n').find((l) => l.startsWith('| 2026-12-28 |'));
   assert.match(antigo, / \| n\/d \| n\/d \|$/);
-  assert.match(novo, / \| 1 \| 0 \|$/);
-  assert.match(md.split('\n').find((l) => l.startsWith('| **Total** |')), / \| 1 \| 0 \|$/);
+  // 2026-12-28 é dia coberto pela coleta: nasce com zeros, não com n/d.
+  assert.match(novo, / \| 1 \| 0 \| 0 \| 0 \| 0 \|$/);
+  assert.match(md.split('\n').find((l) => l.startsWith('| **Total** |')), / \| 1 \| 0 \| 0 \| 0 \| 0 \|$/);
 
   const soAntigo = renderMarkdown({ '2026-12-20': totais(5, { turn: 2 }) }, '2026-12-29');
   assert.match(soAntigo.split('\n').find((l) => l.startsWith('| **Total** |')), / \| n\/d \| n\/d \|$/);
@@ -287,6 +288,106 @@ test('colunas de IPv6 ficam no fim e a frase usa N e X', () => {
   assert.match(md, /só contam transmissões do app/);
   const vazio = renderMarkdown({ '2026-12-27': totais(3, { semInformacao: 3 }) }, '2026-12-28');
   assert.match(vazio, /Dos 0 pares do app no TURN com IPv6 conhecido, n\/d têm espectador com IPv6\./);
+});
+
+// ---------- falha de rede mesmo com outro resultado final ----------
+
+const tardio = (v, sufixo) => `[conexao] espectador=${v}(site 1.0.0) transmissor=s1(app 0.1.27) etapa=aviso-tardio${sufixo}`;
+
+test('checking e depois ice=- vira semResposta e conta falha de rede', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a', sufixo: nao('checking') })),
+    entrada(tardio('a', nao('-'))),
+  ]);
+  assert.equal(day.semResposta, 1);
+  assert.equal(day.rede, 0);
+  assert.equal(day.algumaFalhaRede, 1);
+});
+
+test('falha de rede e depois video=ok vira direto e conta falha de rede', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a', sufixo: nao('checking') })),
+    entrada(tardio('a', ok('srflx/srflx'))),
+  ]);
+  assert.equal(day.direto, 1);
+  assert.equal(day.algumaFalhaRede, 1);
+});
+
+test('só ice=- não conta como falha de rede', () => {
+  const day = diaUnico([entrada(linhaIpv6({ v: 'a', sufixo: nao('-') }))]);
+  assert.equal(day.semResposta, 1);
+  assert.equal(day.algumaFalhaRede, 0);
+});
+
+test('duas falhas de rede do mesmo par contam uma vez', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a', sufixo: nao('checking') })),
+    entrada(tardio('a', nao('failed'))),
+  ]);
+  assert.equal(day.pares, 1);
+  assert.equal(day.rede, 1);
+  assert.equal(day.algumaFalhaRede, 1);
+});
+
+test('falha de rede com IPv6 sim, nao e desconhecido', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a', ipv6: 'sim', sufixo: nao('checking') })),
+    entrada(linhaIpv6({ v: 'b', ipv6: 'nao', sufixo: nao('checking') })),
+    entrada(linhaIpv6({ v: 'c', ipv6: null, sufixo: nao('checking') })),
+  ]);
+  assert.equal(day.algumaFalhaRede, 3);
+  assert.equal(day.falhaRedeIpv6Sim, 1);
+  assert.equal(day.falhaRedeIpv6Nao, 1);
+});
+
+test('transmissor pelo site conta em algumaFalhaRede mas não nas colunas de IPv6', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a', rotaTransmissor: 'site', ipv6: 'sim', sufixo: nao('checking') })),
+  ]);
+  assert.equal(day.algumaFalhaRede, 1);
+  assert.equal(day.falhaRedeIpv6Sim, 0);
+  assert.equal(day.falhaRedeIpv6Nao, 0);
+});
+
+test('sequência real: checking com IPv6, depois ice=-, depois video=ok continua contando a falha', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a', ipv6: 'sim', sufixo: nao('checking') })),
+    entrada(tardio('a', ' video=nao rota=-/- ice=- esperou=20000ms')),
+    entrada(tardio('a', ok('srflx/srflx'))),
+  ]);
+  assert.equal(day.pares, 1);
+  assert.equal(day.direto, 1);
+  assert.equal(sum(day), day.pares);
+  assert.equal(day.algumaFalhaRede, 1);
+  assert.equal(day.falhaRedeIpv6Sim, 1);
+  assert.equal(day.falhaRedeIpv6Nao, 0);
+});
+
+test('histórico só com os campos de TURN IPv6 continua válido e mostra n/d nas colunas novas', () => {
+  const merged = mergeDays({
+    version: 1,
+    days: { '2026-12-20': { ...totais(5), turnIpv6Sim: 2, turnIpv6Nao: 1 } },
+  }, {}, []);
+  assert.equal(merged.version, 1);
+  const md = renderMarkdown(merged.days, '2026-12-29');
+  const linhaDia = md.split('\n').find((l) => l.startsWith('| 2026-12-20 |'));
+  const linhaTotal = md.split('\n').find((l) => l.startsWith('| **Total** |'));
+  assert.match(linhaDia, / \| 2 \| 1 \| n\/d \| n\/d \| n\/d \|$/);
+  assert.match(linhaTotal, / \| 2 \| 1 \| n\/d \| n\/d \| n\/d \|$/);
+});
+
+test('valor negativo ou não inteiro de falha de rede é recusado', () => {
+  assert.throws(() => mergeDays({ version: 1, days: { '2026-12-28': { ...totais(1), algumaFalhaRede: -1 } } }, {}, []), /inválido/);
+  assert.throws(() => mergeDays({ version: 1, days: { '2026-12-28': { ...totais(1), falhaRedeIpv6Sim: 1.5 } } }, {}, []), /inválido/);
+});
+
+test('colunas de falha, frase e legenda da falha de rede', () => {
+  const md = renderMarkdown({
+    '2026-12-27': { ...totais(4), algumaFalhaRede: 3, falhaRedeIpv6Sim: 1, falhaRedeIpv6Nao: 2 },
+  }, '2026-12-28');
+  assert.match(md, /\| TURN sem IPv6 \| Alguma falha de rede \| Falha com IPv6 \| Falha sem IPv6 \|/);
+  assert.match(md, /Dos 3 pares do app com falha de rede e IPv6 conhecido, 33\.3% têm espectador com IPv6\./);
+  assert.match(md, /conta também quem abriu depois ou terminou com outro resultado, por isso não entra na soma/);
 });
 
 // ---------- fetchEntries ----------
@@ -443,8 +544,10 @@ test('falha de rede não vaza a mensagem do erro original nem a chave', async ()
 
 // ---------- mergeDays ----------
 
-// Dia novo da coleta traz os dois campos de IPv6 zerados.
-const comIpv6 = (t, sim = 0, nao = 0) => ({ ...t, turnIpv6Sim: sim, turnIpv6Nao: nao });
+// Dia novo da coleta traz os campos opcionais (IPv6 e falha de rede) zerados.
+const comIpv6 = (t, sim = 0, nao = 0) => ({
+  ...t, turnIpv6Sim: sim, turnIpv6Nao: nao, algumaFalhaRede: 0, falhaRedeIpv6Sim: 0, falhaRedeIpv6Nao: 0,
+});
 
 // Totais coerentes: sem `direto` explícito, direto recebe o que sobra dos outros resultados.
 const totais = (pares, extra = {}) => {
