@@ -42,7 +42,7 @@ test('parseLine lê ids, etapa, vídeo, rota, ice e repasse sem os rótulos', ()
   const parsed = parseLine(linha({ sufixo: ok('host/relay', ' via=repasse') }));
   assert.deepEqual(parsed, {
     viewer: 'v1', sharer: 's1', etapa: 'sinais-completos', video: 'ok',
-    rota: 'host/relay', ice: 'connected', repasse: true,
+    rota: 'host/relay', ice: 'connected', repasse: true, ipv6Espectador: null, transmissorApp: true,
   });
 });
 
@@ -171,6 +171,122 @@ test('linha gerada por createConnectionLog entra no resumo com o formato atual',
   assert.equal(day.pares, 2);
   assert.equal(day.turn, 1);
   assert.equal(day.rede, 1);
+});
+
+// ---------- IPv6 no TURN (issue #94) ----------
+
+/** Linha do diário com os campos de IPv6; `rotaTransmissor` = 'app 0.1.27' ou 'site'. */
+function linhaIpv6({ v = 'v1', s = 's1', rotaTransmissor = 'app 0.1.27', ipv6 = null, sufixo = '' } = {}) {
+  const campo = ipv6 === null ? '' : ` ipv6-transmissor=- ipv6-espectador=${ipv6}`;
+  return `[conexao] espectador=${v}(site 1.0.0) transmissor=${s}(${rotaTransmissor}) etapa=sinais-completos`
+    + ` pedidos=1 offer=+1ms answer=+2ms rotas-transmissor=host rotas-espectador=host${campo} tempo=900ms${sufixo}`;
+}
+
+const avisoTurn = (v = 'v1', s = 's1') => `[conexao] espectador=${v}(site 1.0.0) transmissor=${s}(app 0.1.27)`
+  + ' etapa=aviso-tardio video=ok rota=host/relay ice=connected imagem=800ms';
+
+test('parseLine lê ipv6-espectador e se o transmissor é app', () => {
+  assert.equal(parseLine(linhaIpv6({ ipv6: 'sim' })).ipv6Espectador, 'sim');
+  assert.equal(parseLine(linhaIpv6({ ipv6: 'nao' })).ipv6Espectador, 'nao');
+  assert.equal(parseLine(linhaIpv6({ ipv6: 'talvez' })).ipv6Espectador, null);
+  assert.equal(parseLine(linhaIpv6({ ipv6: null })).ipv6Espectador, null);
+  assert.equal(parseLine(linhaIpv6({ rotaTransmissor: 'site' })).transmissorApp, false);
+  assert.equal(parseLine(linhaIpv6({ rotaTransmissor: 'app' })).transmissorApp, true);
+});
+
+test('TURN de transmissor app separa IPv6 sim, nao e sem informação', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a', ipv6: 'sim' }) + ok('host/relay')),
+    entrada(linhaIpv6({ v: 'b', ipv6: 'nao' }) + ok('host/relay')),
+    entrada(linhaIpv6({ v: 'c', ipv6: null }) + ok('host/relay')),
+  ]);
+  assert.equal(day.turn, 3);
+  assert.equal(day.turnIpv6Sim, 1);
+  assert.equal(day.turnIpv6Nao, 1);
+});
+
+test('transmissor pelo site não entra nas colunas de IPv6', () => {
+  const day = diaUnico([entrada(linhaIpv6({ v: 'a', rotaTransmissor: 'site', ipv6: 'sim' }) + ok('host/relay'))]);
+  assert.equal(day.turn, 1);
+  assert.equal(day.turnIpv6Sim, 0);
+  assert.equal(day.turnIpv6Nao, 0);
+});
+
+test('IPv6 numa linha e video=ok num aviso-tardio do mesmo par contam como TURN com IPv6', () => {
+  const day = diaUnico([
+    entrada(linhaIpv6({ v: 'a', ipv6: 'sim' })),
+    entrada(avisoTurn('a'), { timestamp: '2026-12-28T15:00:05Z' }),
+  ]);
+  assert.equal(day.pares, 1);
+  assert.equal(day.turn, 1);
+  assert.equal(day.turnIpv6Sim, 1);
+  assert.equal(day.turnIpv6Nao, 0);
+});
+
+test('linha gerada por createConnectionLog com IPv6 chega ao resumo ponta a ponta', () => {
+  const linhas = [];
+  let agora = Date.parse(DIA);
+  const log = createConnectionLog({
+    write: (message) => linhas.push(message),
+    now: () => agora,
+    setTimer: () => null,
+    clearTimer: () => {},
+  });
+  const sharer = { id: 's1', kind: 'app', version: '0.1.27' };
+  const viewerA = { id: 'va', kind: 'site', version: '1.0.0' };
+  const viewerB = { id: 'vb', kind: 'site', version: '1.0.0' };
+  log.requested({ linkId: 'LA', viewer: viewerA, sharer });
+  log.signal({ type: 'answer', linkId: 'LA', fromId: 'va', candidate: 'candidate:1 1 udp 2 2001:db8::1 9 typ host' });
+  agora += 300;
+  log.reported({
+    viewer: viewerA, sharer, outcome: 'video', localRoute: 'host', remoteRoute: 'relay', ice: 'connected', elapsedMs: 800,
+  });
+  log.requested({ linkId: 'LB', viewer: viewerB, sharer });
+  log.signal({ type: 'answer', linkId: 'LB', fromId: 'vb', candidate: 'candidate:5 1 udp 6 203.0.113.9 9 typ srflx raddr 0.0.0.0' });
+  log.reported({
+    viewer: viewerB, sharer, outcome: 'video', localRoute: 'srflx', remoteRoute: 'relay', ice: 'connected', elapsedMs: 900,
+  });
+
+  const texto = linhas.join('\n');
+  assert.ok(!texto.includes('2001:db8') && !texto.includes('203.0.113'));
+  const day = diaUnico(linhas.map((message, i) => entrada(message, { id: i + 1 })));
+  assert.equal(day.turn, 2);
+  assert.equal(day.turnIpv6Sim, 1);
+  assert.equal(day.turnIpv6Nao, 1);
+});
+
+test('histórico antigo sem os campos de IPv6 é aceito e aparece como n/d', () => {
+  const merged = mergeDays(
+    { version: 1, days: { '2026-12-20': totais(5, { turn: 2 }) } },
+    { '2026-12-28': comIpv6(totais(2, { turn: 1 }), 1, 0) },
+    ['2026-12-28'],
+  );
+  assert.deepEqual(merged.days['2026-12-20'], totais(5, { turn: 2 }));
+  const md = renderMarkdown(merged.days, '2026-12-29');
+  const antigo = md.split('\n').find((l) => l.startsWith('| 2026-12-20 |'));
+  const novo = md.split('\n').find((l) => l.startsWith('| 2026-12-28 |'));
+  assert.match(antigo, / \| n\/d \| n\/d \|$/);
+  assert.match(novo, / \| 1 \| 0 \|$/);
+  assert.match(md.split('\n').find((l) => l.startsWith('| **Total** |')), / \| 1 \| 0 \|$/);
+
+  const soAntigo = renderMarkdown({ '2026-12-20': totais(5, { turn: 2 }) }, '2026-12-29');
+  assert.match(soAntigo.split('\n').find((l) => l.startsWith('| **Total** |')), / \| n\/d \| n\/d \|$/);
+});
+
+test('valor negativo ou não inteiro de IPv6 é recusado sem gravar', () => {
+  assert.throws(() => mergeDays({ version: 1, days: { '2026-12-28': { ...totais(1), turnIpv6Sim: -1 } } }, {}, []), /inválido/);
+  assert.throws(() => mergeDays({ version: 1, days: { '2026-12-28': { ...totais(1), turnIpv6Nao: 1.5 } } }, {}, []), /inválido/);
+});
+
+test('colunas de IPv6 ficam no fim e a frase usa N e X', () => {
+  const md = renderMarkdown({
+    '2026-12-27': { ...totais(4, { turn: 4 }), turnIpv6Sim: 3, turnIpv6Nao: 1 },
+  }, '2026-12-28');
+  assert.match(md, /\| Abriu após falhar \| TURN com IPv6 \| TURN sem IPv6 \|/);
+  assert.match(md, /Dos 4 pares do app no TURN com IPv6 conhecido, 75\.0% têm espectador com IPv6\./);
+  assert.match(md, /só contam transmissões do app/);
+  const vazio = renderMarkdown({ '2026-12-27': totais(3, { semInformacao: 3 }) }, '2026-12-28');
+  assert.match(vazio, /Dos 0 pares do app no TURN com IPv6 conhecido, n\/d têm espectador com IPv6\./);
 });
 
 // ---------- fetchEntries ----------
@@ -327,6 +443,9 @@ test('falha de rede não vaza a mensagem do erro original nem a chave', async ()
 
 // ---------- mergeDays ----------
 
+// Dia novo da coleta traz os dois campos de IPv6 zerados.
+const comIpv6 = (t, sim = 0, nao = 0) => ({ ...t, turnIpv6Sim: sim, turnIpv6Nao: nao });
+
 // Totais coerentes: sem `direto` explícito, direto recebe o que sobra dos outros resultados.
 const totais = (pares, extra = {}) => {
   const t = {
@@ -348,13 +467,13 @@ test('mergeDays preserva dia antigo e troca o dia coberto, zerando o que a colet
   const merged = mergeDays(saved, fresh, ['2026-12-27', '2026-12-28']);
   assert.deepEqual(merged.days['2026-12-20'], totais(5));
   assert.deepEqual(merged.days['2026-12-26'], totais(4));
-  assert.deepEqual(merged.days['2026-12-27'], totais(0));
-  assert.deepEqual(merged.days['2026-12-28'], totais(3));
+  assert.deepEqual(merged.days['2026-12-27'], comIpv6(totais(0)));
+  assert.deepEqual(merged.days['2026-12-28'], comIpv6(totais(3)));
 });
 
 test('mergeDays sem histórico salvo começa do que a coleta trouxe', () => {
   const merged = mergeDays(null, {}, ['2026-12-28']);
-  assert.deepEqual(merged, { version: 1, days: { '2026-12-28': totais(0) } });
+  assert.deepEqual(merged, { version: 1, days: { '2026-12-28': comIpv6(totais(0)) } });
 });
 
 test('mergeDays recusa histórico salvo inválido sem apagar nada', () => {

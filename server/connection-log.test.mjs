@@ -40,7 +40,7 @@ test('sem offer, a linha diz sem-offer e fecha quando a janela acaba', () => {
   c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
   c.advance(20_000);
   assert.deepEqual(c.lines, [
-    '[conexao] espectador=p7(site) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- tempo=20000ms',
+    '[conexao] espectador=p7(site) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- ipv6-transmissor=- ipv6-espectador=- tempo=20000ms',
   ]);
   assert.equal(c.timers.size, 0);
 });
@@ -96,7 +96,7 @@ test('rotas vêm dos candidates e só das linhas a=candidate do SDP', () => {
     candidate: 'candidate:6 1 udp 7 7.7.7.7 7 typ prflx',
   });
   c.advance(20_000);
-  assert.match(c.lines[0], / rotas-transmissor=srflx,relay rotas-espectador=host,prflx tempo=/);
+  assert.match(c.lines[0], / rotas-transmissor=srflx,relay rotas-espectador=host,prflx ipv6-transmissor=nao ipv6-espectador=- tempo=/);
 });
 
 test('pedido repetido não reinicia o timer nem zera as etapas', () => {
@@ -217,7 +217,7 @@ test('aviso ok com tentativa aberta fecha a linha com o sufixo de imagem', () =>
   c.log.requested({ linkId: 'L1', viewer: app('p7', null), sharer: app('p3') });
   c.log.reported({ viewer: app('p7', null), sharer: app('p3'), outcome: 'video', elapsedMs: 2300, ice: 'connected', localRoute: 'host', remoteRoute: 'srflx', viaRelayPeer: false });
   assert.deepEqual(c.lines, [
-    '[conexao] espectador=p7(app) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- tempo=0ms video=ok rota=host/srflx ice=connected imagem=2300ms',
+    '[conexao] espectador=p7(app) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- ipv6-transmissor=- ipv6-espectador=- tempo=0ms video=ok rota=host/srflx ice=connected imagem=2300ms',
   ]);
   assert.equal(c.timers.size, 0);
 });
@@ -230,7 +230,7 @@ test('aviso sem vídeo com repasse fecha a tentativa com esperou e via=repasse',
   assert.equal(c.lines.length, 1);
   assert.equal(
     c.lines[0],
-    '[conexao] espectador=p7(site) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- tempo=15000ms video=nao rota=-/- ice=checking esperou=15000ms via=repasse',
+    '[conexao] espectador=p7(site) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- ipv6-transmissor=- ipv6-espectador=- tempo=15000ms video=nao rota=-/- ice=checking esperou=15000ms via=repasse',
   );
 });
 
@@ -300,7 +300,7 @@ test('valores inválidos ou maliciosos viram - e nunca chegam ao log', () => {
   assert.equal(c.lines.length, 1);
   assert.equal(
     c.lines[0],
-    '[conexao] espectador=p7(app) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- tempo=0ms video=ok rota=-/- ice=- imagem=-',
+    '[conexao] espectador=p7(app) transmissor=p3(app 0.1.42) etapa=sem-offer pedidos=1 offer=- answer=- rotas-transmissor=- rotas-espectador=- ipv6-transmissor=- ipv6-espectador=- tempo=0ms video=ok rota=-/- ice=- imagem=-',
   );
   assert.ok(!c.lines[0].includes('10.0.0.1') && !c.lines[0].includes('203.0.113.9') && !c.lines[0].includes('via='));
 });
@@ -418,6 +418,102 @@ async function linhaNoStdout(trecho) {
   throw new Error(`sem linha com ${trecho}`);
 }
 
+// ---------- IPv6 no log (issue #94): só os booleanos entram na linha ----------
+
+test('IPv6 global do espectador vira sim e o endereço não entra na linha', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'answer', linkId: 'L1', fromId: 'p7', candidate: 'candidate:1 1 udp 2 2001:db8::1 9 typ srflx raddr 0.0.0.0' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / rotas-espectador=srflx ipv6-transmissor=- ipv6-espectador=sim tempo=20000ms$/);
+  assert.ok(!c.lines[0].includes('2001:db8'));
+});
+
+test('IPv6 global em linha a=candidate do SDP também conta', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', sdp: 'v=0\r\na=candidate:1 1 udp 2 2001:db8::2 9 typ host\r\n' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / ipv6-transmissor=sim ipv6-espectador=- tempo=/);
+});
+
+test('só srflx IPv4 dá nao', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: 'candidate:1 1 udp 2 203.0.113.7 9 typ srflx raddr 0.0.0.0' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / ipv6-transmissor=nao ipv6-espectador=- tempo=/);
+});
+
+test('só mDNS dá -', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: 'candidate:1 1 udp 2 abc-123.local 9 typ host' });
+  c.log.signal({ type: 'answer', linkId: 'L1', fromId: 'p7', candidate: 'candidate:2 1 udp 2 def-456.local 9 typ host' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / ipv6-transmissor=- ipv6-espectador=- tempo=/);
+});
+
+test('relay IPv6 não conta, nem raddr', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: 'candidate:1 1 udp 2 2001:db8::3 9 typ relay raddr 2001:db8::4 rport 9' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / ipv6-transmissor=- ipv6-espectador=- tempo=/);
+});
+
+test('Teredo, 6to4, fe80 e fd00 não contam como IPv6 global', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({
+    type: 'offer',
+    linkId: 'L1',
+    fromId: 'p3',
+    sdp: [
+      'a=candidate:1 1 udp 2 2001:0:4136:e378:8000:63bf:3fff:fdd2 9 typ host',
+      'a=candidate:2 1 udp 2 2001:0000::5 9 typ host',
+      'a=candidate:3 1 udp 2 2001::7 9 typ srflx',
+      'a=candidate:4 1 udp 2 2002:cb00:7101::1 9 typ host',
+      'a=candidate:5 1 udp 2 fe80::1 9 typ host',
+      'a=candidate:6 1 udp 2 fd00::1 9 typ host',
+    ].join('\r\n'),
+  });
+  c.advance(20_000);
+  assert.match(c.lines[0], / ipv6-transmissor=- ipv6-espectador=- tempo=/);
+});
+
+test('sim não volta a nao', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: 'candidate:1 1 udp 2 2001:db8::1 9 typ host' });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: 'candidate:2 1 udp 2 203.0.113.7 9 typ srflx' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / ipv6-transmissor=sim ipv6-espectador=- tempo=/);
+});
+
+test('cada lado vale só pelos próprios candidatos', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: 'candidate:1 1 udp 2 203.0.113.7 9 typ srflx raddr 0.0.0.0' });
+  c.log.signal({ type: 'answer', linkId: 'L1', fromId: 'p7', candidate: 'candidate:2 1 udp 2 2001:db8::5 9 typ host' });
+  c.advance(20_000);
+  assert.match(c.lines[0], / ipv6-transmissor=nao ipv6-espectador=sim tempo=/);
+});
+
+test('candidato malformado não lança erro e não muda o valor', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  assert.doesNotThrow(() => {
+    c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: 42 });
+    c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', candidate: { candidate: null } });
+    c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', sdp: { sdp: 7 } });
+    c.log.signal({ type: 'offer', linkId: 'L1', fromId: 'p3', sdp: 'a=candidate:' });
+    c.log.signal({ type: 'answer', linkId: 'L1', fromId: 'p7', candidate: 'candidate:1 1 udp 2 ::1' });
+  });
+  c.advance(20_000);
+  assert.match(c.lines[0], / ipv6-transmissor=- ipv6-espectador=- tempo=/);
+});
+
 test('pedido, offer e answer de verdade viram uma linha com sinais-completos', async () => {
   const host = await connect();
   const viewer = await connect();
@@ -437,7 +533,7 @@ test('pedido, offer e answer de verdade viram uma linha com sinais-completos', a
     viewer.send({ type: 'stop-watching', sharerId: hostId });
 
     const linha = await linhaNoStdout('[conexao]');
-    assert.match(linha, /^\[conexao\] espectador=\S+\(site\) transmissor=\S+\(app 99\.0\.0\) etapa=sinais-completos pedidos=1 offer=\+\d+ms answer=\+\d+ms rotas-transmissor=host rotas-espectador=host tempo=\d+ms encerrou=espectador$/);
+    assert.match(linha, /^\[conexao\] espectador=\S+\(site\) transmissor=\S+\(app 99\.0\.0\) etapa=sinais-completos pedidos=1 offer=\+\d+ms answer=\+\d+ms rotas-transmissor=host rotas-espectador=host ipv6-transmissor=\S+ ipv6-espectador=\S+ tempo=\d+ms encerrou=espectador$/);
     assert.ok(!linha.includes(linkId));
     assert.ok(!linha.includes('1.2.3.4'));
     assert.ok(!linha.includes('5.6.7.8'));

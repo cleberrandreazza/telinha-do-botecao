@@ -29,12 +29,16 @@ const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const TOTAL_FIELDS = [
   'pares', 'direto', 'turn', 'repasse', 'rede', 'semImagem', 'semResposta', 'semInformacao', 'abriuDepoisDeFalhar',
 ];
+// Acrescentados depois (issue #94): históricos antigos não têm; ausente = n/d, não zero.
+const IPV6_FIELDS = ['turnIpv6Sim', 'turnIpv6Nao'];
 
 const dayFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
 });
 
 const zeroDay = () => Object.fromEntries(TOTAL_FIELDS.map((field) => [field, 0]));
+// Dia novo (coletado agora) já nasce com os campos de IPv6 em zero.
+const zeroDayComIpv6 = () => ({ ...zeroDay(), turnIpv6Sim: 0, turnIpv6Nao: 0 });
 
 /** Dia 'AAAA-MM-DD' no fuso de São Paulo. */
 export function dayKey(date) {
@@ -63,6 +67,8 @@ export function parseLine(message) {
     return found ? found[1] : null;
   };
   const video = field('video');
+  const ipv6 = field('ipv6-espectador');
+  const transmissor = /transmissor=[^\s()]+\(([^)]*)\)/.exec(message);
   return {
     viewer: pair[1],
     sharer: pair[2],
@@ -71,6 +77,8 @@ export function parseLine(message) {
     rota: field('rota'),
     ice: field('ice'),
     repasse: field('via') === 'repasse',
+    ipv6Espectador: ipv6 === 'sim' || ipv6 === 'nao' ? ipv6 : null,
+    transmissorApp: transmissor ? /^app\b/.test(transmissor[1]) : false,
   };
 }
 
@@ -127,11 +135,16 @@ export function summarize(entries) {
   for (const group of groups.values()) {
     group.sort((a, b) => a.time - b.time || a.seq - b.seq);
     const day = group[0].day;
-    days[day] ??= zeroDay();
+    days[day] ??= zeroDayComIpv6();
     days[day].pares += 1;
     const { result, abriu } = resultOf(group);
     days[day][result] += 1;
     if (abriu) days[day].abriuDepoisDeFalhar += 1;
+    // Só transmissão do app em TURN: pelo site o navegador já usa IPv6 e não diz nada da rede do app.
+    if (result === 'turn' && group.some((line) => line.transmissorApp)) {
+      if (group.some((line) => line.ipv6Espectador === 'sim')) days[day].turnIpv6Sim += 1;
+      else if (group.some((line) => line.ipv6Espectador === 'nao')) days[day].turnIpv6Nao += 1;
+    }
   }
   return days;
 }
@@ -252,7 +265,8 @@ function validateHistory(saved) {
   if (malformed) throw new Error('Histórico salvo inválido (formato inesperado). Nada foi apagado nem gravado.');
   for (const [day, totals] of Object.entries(saved.days)) {
     const ok = DAY_PATTERN.test(day) && totals && typeof totals === 'object'
-      && TOTAL_FIELDS.every((field) => Number.isInteger(totals[field]) && totals[field] >= 0);
+      && TOTAL_FIELDS.every((field) => Number.isInteger(totals[field]) && totals[field] >= 0)
+      && IPV6_FIELDS.every((field) => totals[field] === undefined || (Number.isInteger(totals[field]) && totals[field] >= 0));
     if (!ok) throw new Error('Histórico salvo inválido (dia com totais incorretos). Nada foi apagado nem gravado.');
   }
   return saved.days;
@@ -262,20 +276,26 @@ function validateHistory(saved) {
 export function mergeDays(saved, fresh, coveredDays) {
   const days = saved == null ? {} : { ...validateHistory(saved) };
   for (const day of coveredDays) {
-    days[day] = { ...zeroDay(), ...(fresh?.[day] ?? {}) };
+    days[day] = { ...zeroDayComIpv6(), ...(fresh?.[day] ?? {}) };
   }
   return { version: 1, days };
 }
 
 const COLUMNS = [
   'Dia', 'Pares', 'Direto', 'TURN', 'Repasse', 'Falha de rede', 'Conectou sem imagem',
-  'Sem resposta', 'Sem informação', 'Abriu após falhar',
+  'Sem resposta', 'Sem informação', 'Abriu após falhar', 'TURN com IPv6', 'TURN sem IPv6',
 ];
 
 const percent = (part, base) => (base > 0 ? `${((part / base) * 100).toFixed(1)}%` : 'n/d');
 
-function tableRow(label, totals) {
-  return `| ${[label, ...TOTAL_FIELDS.map((field) => totals[field])].join(' | ')} |`;
+/** Soma um campo só dos dias que o têm; null quando nenhum dia tem (n/d, não zero). */
+function sumDefined(keys, days, field) {
+  const values = keys.map((day) => days[day][field]).filter((value) => value !== undefined);
+  return values.length > 0 ? values.reduce((a, b) => a + b, 0) : null;
+}
+
+function tableRow(label, totals, extra = []) {
+  return `| ${[label, ...TOTAL_FIELDS.map((field) => totals[field]), ...extra].join(' | ')} |`;
 }
 
 /** Resumo em markdown, do dia mais novo ao mais antigo. Não mostra nenhum id. */
@@ -292,21 +312,28 @@ export function renderMarkdown(days, hoje) {
   for (const day of keys) {
     const totals = { ...zeroDay(), ...days[day] };
     for (const field of TOTAL_FIELDS) total[field] += totals[field];
-    out.push(tableRow(day === hoje ? `${day} (parcial)` : day, totals));
+    const ipv6 = IPV6_FIELDS.map((field) => days[day][field] ?? 'n/d');
+    out.push(tableRow(day === hoje ? `${day} (parcial)` : day, totals, ipv6));
   }
-  out.push(tableRow('**Total**', total));
+  const ipv6Total = Object.fromEntries(IPV6_FIELDS.map((field) => [field, sumDefined(keys, days, field)]));
+  out.push(tableRow('**Total**', total, IPV6_FIELDS.map((field) => ipv6Total[field] ?? 'n/d')));
 
   const comInformacao = total.pares - total.semInformacao;
   out.push('');
   out.push(`Porcentagens sobre os ${comInformacao} pares com informação (de ${total.pares}): `
     + `direto ${percent(total.direto, comInformacao)}, TURN ${percent(total.turn, comInformacao)}, `
     + `falha de rede ${percent(total.rede, comInformacao)}.`);
+  const sim = ipv6Total.turnIpv6Sim ?? 0;
+  const nao = ipv6Total.turnIpv6Nao ?? 0;
+  out.push('');
+  out.push(`Dos ${sim + nao} pares do app no TURN com IPv6 conhecido, ${percent(sim, sim + nao)} têm espectador com IPv6.`);
   out.push('');
   out.push('Legenda: **Direto** = vídeo chegou pela rota direta. **TURN** = um dos lados usou relay. '
     + '**Repasse** = chegou por outro espectador. **Falha de rede** = conexão parou em checking/failed/disconnected/closed. '
     + '**Conectou sem imagem** = ICE conectou, mas o vídeo não chegou. **Sem resposta** = nem chegou a conectar. '
     + '**Sem informação** = versão antiga ou a pessoa saiu antes do aviso. '
-    + '**Abriu após falhar** = o par falhou antes e depois deu certo (já conta em Direto, TURN ou Repasse).');
+    + '**Abriu após falhar** = o par falhou antes e depois deu certo (já conta em Direto, TURN ou Repasse). '
+    + '**TURN com IPv6** e **TURN sem IPv6** = só contam transmissões do app em TURN: com = algum espectador tem IPv6 global; sem = só IPv4.');
   return `${out.join('\n')}\n`;
 }
 
