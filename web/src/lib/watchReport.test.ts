@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createWatchReporter, probeFromStats, type WatchProbe, type WatchReportMessage } from './watchReport.ts';
+import { createWatchReporter, probeFromStats, type WatchMessage, type WatchProbe, type WatchReportMessage } from './watchReport.ts';
 import type { StatsReportLike } from './diagnostics/types.ts';
 
 type Probe = (sharerId: string) => Promise<WatchProbe | null> | WatchProbe | null;
@@ -10,7 +10,7 @@ function harness(probe: Probe) {
   let t = 1_000;
   let nextId = 1;
   const timers = new Map<number, { at: number; fn: () => void }>();
-  const sent: WatchReportMessage[] = [];
+  const sent: WatchMessage[] = [];
   const calls: string[] = [];
   const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   const reporter = createWatchReporter({
@@ -66,7 +66,8 @@ test('imagem que chega numa consulta envia video com o tempo, a rota e encerra',
     viaRelayPeer: false,
   }]);
   assert.equal(h.calls.length, 3);
-  assert.equal(h.timers.size, 0);
+  // só a segunda leitura de 15 s continua agendada
+  assert.equal(h.timers.size, 1);
 });
 
 test('sem imagem aos 15 s envia sem-video com a última rota conhecida', async () => {
@@ -104,8 +105,8 @@ test('start repetido mantém o relógio da tentativa em curso', async () => {
   h.reporter.start('p3');
   await h.advance(10_000);
   assert.equal(h.sent.length, 1);
-  assert.equal(h.sent[0].outcome, 'sem-video');
-  assert.equal(h.sent[0].elapsedMs, 15_000);
+  assert.equal((h.sent[0] as WatchReportMessage).outcome, 'sem-video');
+  assert.equal((h.sent[0] as WatchReportMessage).elapsedMs, 15_000);
 });
 
 test('cancelar e começar de novo abre um relógio novo', async () => {
@@ -117,7 +118,7 @@ test('cancelar e começar de novo abre um relógio novo', async () => {
   h.reporter.start('p3');
   await h.advance(0);
   assert.equal(h.sent.length, 1);
-  assert.equal(h.sent[0].elapsedMs, 0);
+  assert.ok(h.sent[0].type === 'watch-result' && h.sent[0].elapsedMs === 0);
 });
 
 test('consultas da mesma tentativa não se sobrepõem', async () => {
@@ -187,4 +188,109 @@ test('probeFromStats: zero quadro, áudio ou relatório ausente não contam como
   assert.equal(vazio.hasPicture, false);
   assert.equal(vazio.localRoute, null);
   assert.equal(vazio.remoteRoute, null);
+});
+
+// ---------- rota medida de novo 15 s depois da imagem ----------
+
+const ROTA_DEPOIS: WatchProbe = { hasPicture: true, ice: 'connected', localRoute: 'host', remoteRoute: 'host', viaRelayPeer: false };
+const rotas = (msgs: WatchMessage[]) => msgs.filter((m) => m.type === 'watch-route');
+
+test('15 s depois da imagem envia watch-route com a rota nova', async () => {
+  let depois = false;
+  const h = harness(() => (depois ? ROTA_DEPOIS : COM_IMAGEM));
+  h.reporter.start('p3');
+  await h.flush();
+  depois = true;
+  await h.advance(15_000);
+  assert.equal(h.sent.length, 2);
+  assert.deepEqual(h.sent[1], {
+    type: 'watch-route', sharerId: 'p3', localRoute: 'host', remoteRoute: 'host', viaRelayPeer: false,
+  });
+  assert.equal(h.timers.size, 0);
+});
+
+test('sem-video não agenda a segunda leitura', async () => {
+  const h = harness(() => SEM_IMAGEM);
+  h.reporter.start('p3');
+  await h.advance(15_000);
+  await h.advance(15_000);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].type, 'watch-result');
+  assert.equal(h.timers.size, 0);
+});
+
+test('cancel antes dos 15 s não envia a rota', async () => {
+  const h = harness(() => COM_IMAGEM);
+  h.reporter.start('p3');
+  await h.flush();
+  h.reporter.cancel('p3');
+  await h.advance(15_000);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.timers.size, 0);
+});
+
+test('destroy cancela a segunda leitura', async () => {
+  const h = harness(() => COM_IMAGEM);
+  h.reporter.start('p3');
+  await h.flush();
+  h.reporter.destroy();
+  await h.advance(15_000);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.timers.size, 0);
+});
+
+test('cancel com a consulta da segunda leitura em voo não envia depois', async () => {
+  let depois = false;
+  const pendente: { responder?: (p: WatchProbe) => void } = {};
+  const h = harness(() => (depois ? new Promise<WatchProbe>((resolve) => { pendente.responder = resolve; }) : COM_IMAGEM));
+  h.reporter.start('p3');
+  await h.flush();
+  depois = true;
+  await h.advance(15_000);
+  assert.ok(pendente.responder !== undefined);
+  h.reporter.cancel('p3');
+  pendente.responder?.(ROTA_DEPOIS);
+  await h.flush();
+  assert.equal(h.sent.length, 1);
+});
+
+test('segunda leitura sem imagem, com ice disconnected ou sem rota não envia', async () => {
+  for (const depoisDe of [
+    { ...ROTA_DEPOIS, hasPicture: false },
+    { ...ROTA_DEPOIS, ice: 'disconnected' },
+    { ...ROTA_DEPOIS, localRoute: null, remoteRoute: null },
+  ]) {
+    let depois = false;
+    const h = harness(() => (depois ? depoisDe : COM_IMAGEM));
+    h.reporter.start('p3');
+    await h.flush();
+    depois = true;
+    await h.advance(15_000);
+    assert.equal(rotas(h.sent).length, 0, JSON.stringify(depoisDe));
+  }
+});
+
+test('start novo cancela a segunda leitura pendente daquele sharer', async () => {
+  let modo: 'imagem' | 'nada' | 'depois' = 'imagem';
+  const h = harness(() => (modo === 'imagem' ? COM_IMAGEM : modo === 'nada' ? null : ROTA_DEPOIS));
+  h.reporter.start('p3');
+  await h.flush();
+  modo = 'nada';
+  h.reporter.start('p3');
+  modo = 'depois';
+  await h.advance(15_000);
+  assert.equal(rotas(h.sent).length, 0);
+});
+
+test('probe que rejeita na segunda leitura não quebra nem envia', async () => {
+  let depois = false;
+  const h = harness(() => {
+    if (depois) throw new Error('falhou');
+    return COM_IMAGEM;
+  });
+  h.reporter.start('p3');
+  await h.flush();
+  depois = true;
+  await h.advance(15_000);
+  assert.equal(h.sent.length, 1);
 });

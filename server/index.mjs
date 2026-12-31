@@ -1897,6 +1897,22 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      // Rota medida de novo 15 s depois da imagem: só vai para o diário; não responde nem repassa.
+      case 'watch-route': {
+        if (!peer.roomCode || peer.encoder || typeof msg.sharerId !== 'string') return;
+        const room = rooms.get(peer.roomCode);
+        const sharer = room?.peers.get(msg.sharerId);
+        if (!sharer || sharer.id === peer.id) return;
+        connectionLog.routeLater({
+          viewer: connectionSide(peer),
+          sharer: connectionSide(sharer),
+          localRoute: msg.localRoute,
+          remoteRoute: msg.remoteRoute,
+          viaRelayPeer: msg.viaRelayPeer,
+        });
+        break;
+      }
+
       case 'voice-channel-create': {
         if (!peer.roomCode || peer.encoder) return;
         const room = rooms.get(peer.roomCode);

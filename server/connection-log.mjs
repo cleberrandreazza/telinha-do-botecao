@@ -117,6 +117,7 @@ export function createConnectionLog({
   const attempts = new Map(); // "espectador>transmissor" -> tentativa aberta
   const byLink = new Map(); // linkId -> chave da tentativa
   const reportedAt = new Map(); // "espectador>transmissor resultado" -> instante do último aviso escrito
+  const routeAt = new Map(); // "espectador>transmissor" -> instante da última rota-depois escrita
 
   // Escreve a linha uma vez e apaga tudo o que a tentativa deixou nos mapas.
   function finish(attempt, encerrou, suffixo = '') {
@@ -236,5 +237,26 @@ export function createConnectionLog({
     write(`[conexao] espectador=${label(v)} transmissor=${label(s)} etapa=aviso-tardio${suffixo}`);
   }
 
-  return { requested, offered, signal, ended, sharerStopped, reported };
+  // Rota medida de novo 15 s depois da imagem: linha própria, sem mexer nas tentativas abertas.
+  // Mesmo teto de pares do aviso, mas num mapa separado: não briga com os resultados.
+  function routeLater(input) {
+    const { viewer, sharer, localRoute, remoteRoute, viaRelayPeer } = input ?? {};
+    if (typeof viewer?.id !== 'string' || !viewer.id || typeof sharer?.id !== 'string' || !sharer.id) return;
+    const v = side(viewer);
+    const s = side(sharer);
+    const key = `${v.id}>${s.id}`;
+    const at = now();
+    const last = routeAt.get(key);
+    if (last !== undefined && at - last < REPORT_GAP_MS) return;
+    if (last === undefined && routeAt.size >= maxOpen) {
+      for (const [k, t] of [...routeAt]) if (at - t >= REPORT_GAP_MS) routeAt.delete(k);
+      if (routeAt.size >= maxOpen) return;
+    }
+    routeAt.set(key, at);
+    const via = viaRelayPeer === true ? ' via=repasse' : '';
+    write(`[conexao] espectador=${label(v)} transmissor=${label(s)} etapa=rota-depois`
+      + ` rota-depois=${pick(localRoute, ROUTES)}/${pick(remoteRoute, ROUTES)}${via}`);
+  }
+
+  return { requested, offered, signal, ended, sharerStopped, reported, routeLater };
 }

@@ -542,3 +542,88 @@ test('pedido, offer e answer de verdade viram uma linha com sinais-completos', a
     viewer.ws.close();
   }
 });
+
+// ---------- rota medida de novo 15 s depois da imagem ----------
+
+test('routeLater escreve uma linha independente com a rota medida de novo', () => {
+  const c = clock();
+  c.log.routeLater({ viewer: site('p7'), sharer: app('p3'), localRoute: 'host', remoteRoute: 'relay', viaRelayPeer: false });
+  assert.deepEqual(c.lines, [
+    '[conexao] espectador=p7(site) transmissor=p3(app 0.1.42) etapa=rota-depois rota-depois=host/relay',
+  ]);
+});
+
+test('routeLater marca via=repasse quando o espectador chegou por outro espectador', () => {
+  const c = clock();
+  c.log.routeLater({ viewer: site('p7'), sharer: app('p3'), localRoute: 'srflx', remoteRoute: 'host', viaRelayPeer: true });
+  assert.match(c.lines[0], / rota-depois=srflx\/host via=repasse$/);
+});
+
+test('routeLater usa só a lista fechada: valor estranho vira -', () => {
+  const c = clock();
+  c.log.routeLater({ viewer: site('p7'), sharer: app('p3'), localRoute: 'banana', remoteRoute: 'srflx', viaRelayPeer: false });
+  c.log.routeLater({ viewer: site('p8'), sharer: app('p3'), localRoute: null, remoteRoute: undefined, viaRelayPeer: false });
+  assert.match(c.lines[0], / rota-depois=-\/srflx$/);
+  assert.match(c.lines[1], / rota-depois=-\/-$/);
+});
+
+test('routeLater escreve no máximo uma linha por par a cada 10 s', () => {
+  const c = clock();
+  const input = { viewer: site('p7'), sharer: app('p3'), localRoute: 'host', remoteRoute: 'host', viaRelayPeer: false };
+  c.log.routeLater(input);
+  c.advance(1_000);
+  c.log.routeLater(input);
+  assert.equal(c.lines.length, 1);
+  c.advance(10_000);
+  c.log.routeLater(input);
+  assert.equal(c.lines.length, 2);
+});
+
+test('routeLater não fecha a tentativa aberta do mesmo par', () => {
+  const c = clock();
+  c.log.requested({ linkId: 'L1', viewer: site('p7'), sharer: app('p3') });
+  c.log.routeLater({ viewer: site('p7'), sharer: app('p3'), localRoute: 'host', remoteRoute: 'host', viaRelayPeer: false });
+  assert.equal(c.lines.length, 1);
+  c.advance(20_000);
+  assert.equal(c.lines.length, 2);
+  assert.match(c.lines[0], /etapa=rota-depois/);
+  assert.match(c.lines[1], /etapa=sem-offer /);
+});
+
+test('routeLater ignora ids inválidos e entrada vazia sem lançar erro', () => {
+  const c = clock();
+  assert.doesNotThrow(() => {
+    c.log.routeLater({ viewer: { id: '' }, sharer: app('p3'), localRoute: 'host', remoteRoute: 'host' });
+    c.log.routeLater({ sharer: app('p3'), localRoute: 'host', remoteRoute: 'host' });
+    c.log.routeLater(undefined);
+  });
+  assert.equal(c.lines.length, 0);
+});
+
+test('o teto de pares de routeLater não bloqueia os avisos de resultado', () => {
+  const c = clock({ maxOpen: 1 });
+  c.log.routeLater({ viewer: site('p7'), sharer: app('p3'), localRoute: 'host', remoteRoute: 'host', viaRelayPeer: false });
+  c.log.routeLater({ viewer: site('p8'), sharer: app('p3'), localRoute: 'host', remoteRoute: 'host', viaRelayPeer: false });
+  assert.equal(c.lines.length, 1);
+  c.log.reported({ viewer: site('p9'), sharer: app('p3'), outcome: 'sem-video', localRoute: 'host', remoteRoute: 'host', ice: 'checking', elapsedMs: 15000 });
+  assert.equal(c.lines.length, 2);
+  assert.match(c.lines[1], /espectador=p9\(site\) .* etapa=aviso-tardio /);
+});
+
+test('watch-route pelo WebSocket vira linha rota-depois no diário', async () => {
+  const host = await connect();
+  const viewer = await connect();
+  try {
+    host.send({ type: 'create-room', nickname: 'host', isDesktop: true, clientType: 'desktop', clientVersion: '99.0.0' });
+    const { code, peerId: hostId } = await host.next('room-created');
+    host.send({ type: 'start-sharing', transmissionId: 't2' });
+    viewer.send({ type: 'join-room', code, nickname: 'web' });
+    await viewer.next('room-joined');
+    viewer.send({ type: 'watch-route', sharerId: hostId, localRoute: 'host', remoteRoute: 'relay', viaRelayPeer: false });
+    const linha = await linhaNoStdout('etapa=rota-depois');
+    assert.match(linha, /^\[conexao\] espectador=\S+\(site\) transmissor=\S+\(app 99\.0\.0\) etapa=rota-depois rota-depois=host\/relay$/);
+  } finally {
+    host.ws.close();
+    viewer.ws.close();
+  }
+});

@@ -9,6 +9,9 @@ import type { StatsReportLike } from './diagnostics/types.ts';
  * Só entra o que a lista fechada do servidor aceita: nada de IP, porta, apelido ou SDP.
  */
 export type WatchReportMessage = Extract<ClientMessage, { type: 'watch-result' }>;
+/** Segunda leitura de rota, 15 s depois da imagem. */
+export type WatchRouteMessage = Extract<ClientMessage, { type: 'watch-route' }>;
+export type WatchMessage = WatchReportMessage | WatchRouteMessage;
 
 /** Estado da conexão receptora no instante da consulta. `null` no resto: a conexão ainda não existe. */
 export interface WatchProbe {
@@ -20,7 +23,7 @@ export interface WatchProbe {
 }
 
 export interface WatchReporterDeps {
-  send: (msg: WatchReportMessage) => void;
+  send: (msg: WatchMessage) => void;
   probe: (sharerId: string) => Promise<WatchProbe | null> | WatchProbe | null;
   now: () => number;
   setTimer: (fn: () => void, ms: number) => unknown;
@@ -38,6 +41,8 @@ interface Attempt {
 }
 
 const POLL_MS = 1_000;
+// Rota medida de novo depois da imagem: o caminho pode ter passado do TURN para o direto.
+export const ROUTE_RECHECK_MS = 15_000;
 
 const NO_CONNECTION: WatchProbe = {
   hasPicture: false,
@@ -70,6 +75,8 @@ export function probeFromStats(reports: StatsReportLike[], ice: string | null, v
 
 export function createWatchReporter(deps: WatchReporterDeps) {
   const attempts = new Map<string, Attempt>();
+  // Segunda leitura pendente por sharer. `cancelled` impede o envio se a consulta já estiver em voo.
+  const rechecks = new Map<string, { timer: unknown; cancelled: boolean }>();
 
   // Fecha a tentativa uma vez. Com `outcome`, envia o aviso; sem ele, só encerra.
   function close(attempt: Attempt, outcome: WatchReportMessage['outcome'] | null) {
@@ -79,6 +86,7 @@ export function createWatchReporter(deps: WatchReporterDeps) {
     deps.clearTimer(attempt.deadlineTimer);
     if (attempts.get(attempt.sharerId) === attempt) attempts.delete(attempt.sharerId);
     if (!outcome) return;
+    if (outcome === 'video') scheduleRecheck(attempt.sharerId);
     try {
       deps.send({
         type: 'watch-result',
@@ -93,6 +101,47 @@ export function createWatchReporter(deps: WatchReporterDeps) {
     } catch {
       // Aviso de diagnóstico: falha de envio não pode derrubar a tela de quem assiste.
     }
+  }
+
+  // Uma única segunda leitura: mede a rota de novo ROUTE_RECHECK_MS depois da imagem.
+  function scheduleRecheck(sharerId: string) {
+    const pending = { timer: null as unknown, cancelled: false };
+    rechecks.set(sharerId, pending);
+    pending.timer = deps.setTimer(() => runRecheck(sharerId, pending), ROUTE_RECHECK_MS);
+  }
+
+  function runRecheck(sharerId: string, pending: { cancelled: boolean }) {
+    if (pending.cancelled || rechecks.get(sharerId) !== pending) return;
+    Promise.resolve()
+      .then(() => deps.probe(sharerId))
+      .catch(() => null)
+      .then((result) => {
+        // A entrada fica até a consulta acabar, para que cancel pegue a consulta em voo.
+        if (rechecks.get(sharerId) === pending) rechecks.delete(sharerId);
+        if (pending.cancelled || !result?.hasPicture) return;
+        if (result.ice !== 'connected' && result.ice !== 'completed') return;
+        if (result.localRoute === null && result.remoteRoute === null) return;
+        try {
+          deps.send({
+            type: 'watch-route',
+            sharerId,
+            localRoute: result.localRoute,
+            remoteRoute: result.remoteRoute,
+            viaRelayPeer: result.viaRelayPeer,
+          });
+        } catch {
+          // Aviso de diagnóstico: falha de envio não pode derrubar a tela de quem assiste.
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  function cancelRecheck(sharerId: string) {
+    const pending = rechecks.get(sharerId);
+    if (!pending) return;
+    pending.cancelled = true;
+    deps.clearTimer(pending.timer);
+    rechecks.delete(sharerId);
   }
 
   // Uma consulta por vez: se a anterior ainda não respondeu, o próximo tique só agenda.
@@ -119,6 +168,7 @@ export function createWatchReporter(deps: WatchReporterDeps) {
   /** Começa a contar para a live de `sharerId`. Se já há tentativa em curso, mantém o relógio dela. */
   function start(sharerId: string) {
     if (attempts.has(sharerId)) return;
+    cancelRecheck(sharerId);
     const attempt: Attempt = {
       sharerId,
       startedAt: deps.now(),
@@ -137,10 +187,12 @@ export function createWatchReporter(deps: WatchReporterDeps) {
   function cancel(sharerId: string) {
     const attempt = attempts.get(sharerId);
     if (attempt) close(attempt, null);
+    cancelRecheck(sharerId);
   }
 
   function destroy() {
     for (const attempt of [...attempts.values()]) close(attempt, null);
+    for (const sharerId of [...rechecks.keys()]) cancelRecheck(sharerId);
   }
 
   return { start, cancel, destroy };
