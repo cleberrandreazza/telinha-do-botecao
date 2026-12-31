@@ -91,6 +91,30 @@ async fn touch(dir: &Path) -> Result<(), String> {
     tokio::fs::write(dir.join("conferido"), []).await.map_err(|e| e.to_string())
 }
 
+/// `true` somente se o arquivo lê, o nome é `yt-dlp-<12 hex minúsculos>.exe`
+/// e os 12 primeiros hex do SHA-256 do conteúdo batem com os 12 do nome.
+fn trusted(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else { return false };
+    let Some(stem) = name.strip_prefix("yt-dlp-").and_then(|stem| stem.strip_suffix(".exe")) else { return false };
+    if stem.len() != 12 || !stem.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return false;
+    }
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let Ok(read) = file.read(&mut buffer) else { return false };
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    digest[..12] == *stem
+}
+
 /// Apaga os outros `yt-dlp-*.exe` e os `.part` desta pasta, sem reclamar de erro.
 fn clean(dir: &Path, keep: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -121,10 +145,14 @@ async fn update(dir: &Path) -> Result<(), String> {
     let hash = expected_hash(&sums).ok_or("SHA2-256SUMS sem a linha do yt-dlp.exe")?;
     let target = dir.join(format!("yt-dlp-{}.exe", &hash[..12]));
     if target.is_file() {
-        // Já instalado: regrava a conferência. A versão anterior só sai aqui, e não logo depois
-        // da troca, porque um vídeo pode estar abrindo com ela.
-        clean(dir, &target);
-        return touch(dir).await;
+        // Só conta como instalado se o SHA-256 conferir; exe corrompido/modificado sai daqui.
+        if crate::subtitle_translator::verified(target.clone(), hash.clone()).await? {
+            // Já instalado: regrava a conferência. A versão anterior só sai aqui, e não logo depois
+            // da troca, porque um vídeo pode estar abrindo com ela.
+            clean(dir, &target);
+            return touch(dir).await;
+        }
+        let _ = tokio::fs::remove_file(&target).await;
     }
     // O processo no nome: dois apps abertos não escrevem no mesmo arquivo.
     let part = dir.join(format!("yt-dlp-{}-{own}.part", &hash[..12]));
@@ -135,12 +163,19 @@ async fn update(dir: &Path) -> Result<(), String> {
     }
     tokio::fs::rename(&part, &target).await.map_err(|e| e.to_string())?;
     // Primeira execução: o antivírus examina o arquivo novo agora, e não na abertura do vídeo.
+    // Se o exe não rodou (bloqueio do antivírus etc.), não fica com nome de instalado.
     let warm = target.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
+    let warmup = tauri::async_runtime::spawn_blocking(move || {
         super::process::run_tool(&warm, &["--version".to_string()], Duration::from_secs(30))
     })
     .await;
-    touch(dir).await
+    match warmup {
+        Ok(Ok(output)) if output.ok => touch(dir).await,
+        _ => {
+            let _ = tokio::fs::remove_file(&target).await;
+            Err("o yt-dlp baixado não executou".into())
+        }
+    }
 }
 
 /// Garante a ferramenta: baixa ou atualiza no máximo uma vez por dia (ou com `force`).
@@ -155,11 +190,20 @@ pub async fn ensure(app: &tauri::AppHandle, force: bool) -> Result<(), String> {
     static DOWNLOAD: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     let _busy = DOWNLOAD.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     let dir = tool_dir(app).ok_or("pasta de dados indisponível")?;
-    if installed(&dir).is_some() && !stale(&dir) && !force {
-        return Ok(());
+    let exe = installed(&dir);
+    // Só pula a baixa se o exe instalado existir e o conteúdo conferir com o nome.
+    if let Some(exe) = &exe {
+        if !stale(&dir) && !force && trusted(exe) {
+            return Ok(());
+        }
     }
+    // Com `force` e conferência recente, só pula a baixa se o exe instalado existir e conferir.
     if force && checked_within(&dir, FORCE_MIN) {
-        return Ok(());
+        if let Some(exe) = exe {
+            if trusted(&exe) {
+                return Ok(());
+            }
+        }
     }
     tokio::time::timeout(UPDATE_LIMIT, update(&dir)).await.map_err(|_| "a baixa do yt-dlp demorou demais")?
 }
@@ -167,14 +211,18 @@ pub async fn ensure(app: &tauri::AppHandle, force: bool) -> Result<(), String> {
 /// Caminho para usar agora. Sem ferramenta, espera até 20 s pela primeira baixa.
 pub async fn wait_ready(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if let Some(path) = tool_path(&app) {
-        if let Some(dir) = tool_dir(&app) {
-            if stale(&dir) {
-                // Conferência de novo em segundo plano; o caminho já serve.
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move { let _ = ensure(&app, false).await; });
+        // O `yt-dlp.exe` ao lado do executável (legado) vale; o baixado só vale se o hash conferir.
+        let legacy = beside_exe().as_deref() == Some(path.as_path());
+        if legacy || trusted(&path) {
+            if let Some(dir) = tool_dir(&app) {
+                if stale(&dir) {
+                    // Conferência de novo em segundo plano; o caminho já serve.
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move { let _ = ensure(&app, false).await; });
+                }
             }
+            return Ok(path);
         }
-        return Ok(path);
     }
     let task_app = app.clone();
     let task = tauri::async_runtime::spawn(async move { ensure(&task_app, false).await });

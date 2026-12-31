@@ -54,9 +54,20 @@ Como o orquestrador divide o trabalho entre os subagentes. O guia técnico do pr
 - Compilar com `CARGO_INCREMENTAL=0`. Rodar `cargo clean` ao fim de uma leva, se ninguém estiver usando a pasta.
 - Não apagar arquivos de outro agente nem do usuário.
 
+## Projects
+
+- Todo card de issue trabalhado fica no GitHub Projects 1 (`cleberrandreazza/projects/1`). O card acompanha a tarefa, não só a entrega.
+- Colunas: ao começar a trabalhar, mover para `Fazendo`; ao abrir o PR (pronto para o usuário testar), mover para `Em testes`; ao juntar na release e aguardar publicação, `Aguardando publicação`; depois de lançado, `Publicado`; se a tarefa for descartada, `Não vou fazer`.
+- Se a issue ainda não estiver no projeto, adicionar antes (`gh project item-add 1 --owner cleberrandreazza --url <url-da-issue>`).
+- Editar o Status do item existente (não criar item duplicado):
+  `gh project item-edit --id <item-id> --field-id PVTSSF_lAHOAZUP884BxXqIzhvP_2c --project-id PVT_kwHOAZUP884BxXqI --single-select-option-id <id-da-coluna>`
+  IDs: `Fazendo` 47fc9ee4 · `Em testes` 2cca27d6 · `Aguardando publicação` 9b75740c · `Publicado` 98236657 · `Não vou fazer` 11d980cd · `Vou fazer` 5b02fe31.
+- Conferir com `gh project item-list 1 --owner cleberrandreazza --format json` antes de encerrar. Se o `gh` não tiver permissão, avisar na entrega que o card não foi movido.
+
 ## Entrega
 
 - Trabalho em branch própria e PR, com base na branch `release/vX.Y.Z` aberta. Só correção urgente do site ou do servidor vai direto para a `main`. Listar os arquivos no commit, sem `git add .`.
+- Nunca abrir PR com base numa release em publicação: antes de abrir ou trocar a base de um PR, conferir se a `release/vX.Y.Z` é a próxima versão ainda aberta — não a que já foi mergeada na `main`, nem a que está com o workflow `Release desktop` rodando ou a tag `vX.Y.Z` já criada. Se a release já entrou em publicação, aguardar a `release/vX.Y.(Z+1)` criada sozinha ao fim dela (ou criá-la a partir da `main` atualizada) e usar essa como base.
 - Juntar na `main` e lançar versão só depois de o usuário testar e aprovar. `push --force`, reescrever histórico enviado e apagar branches exigem pedido dele.
 - Mudança no app: gerar um exe de teste com as mesmas variáveis do `release-desktop.yml` (`VITE_RELAY_TREE=1` e `TELINHA_TRADUTOR_SHA256`). Sem o hash, a legenda traduzida não funciona.
 - Testes contra o servidor oficial exigem autorização. Usar o servidor local ou o `?mock`.
