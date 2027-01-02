@@ -21,7 +21,7 @@ function tauriShell(): boolean {
 }
 
 /**
- * Atualização obrigatória do .exe. Falha ao consultar o GitHub na abertura
+ * Atualização obrigatória do app desktop. Falha ao consultar o GitHub na abertura
  * não bloqueia o uso. Falha no meio do download fica no modal, com nova tentativa.
  */
 export function useDesktopUpdate(): {

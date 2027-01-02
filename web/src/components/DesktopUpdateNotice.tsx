@@ -11,7 +11,7 @@ interface DesktopUpdateNoticeProps {
   onRetry: () => void;
 }
 
-/** Troca obrigatória do .exe. Não há como dispensar: a instalação começa sozinha. */
+/** Troca obrigatória do app desktop. Não há como dispensar: a instalação começa sozinha. */
 export default function DesktopUpdateNotice({
   currentVersion,
   version,

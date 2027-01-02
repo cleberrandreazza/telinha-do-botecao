@@ -42,7 +42,8 @@ function setup() {
   };
   const opened = [];
   const shell = { openExternal: async (url) => { opened.push(url); } };
-  const app = { quit: () => { app.quitted = true; } };
+  const app = { quit: () => { app.quitted = true; }, relaunch: (options) => { app.relaunches.push(options); } };
+  app.relaunches = [];
   const commands = createCommands({
     windows, backend, shell, app,
     powerMonitor: { getSystemIdleTime: () => 12.5 },
@@ -190,4 +191,27 @@ test('recarregar a página esquece só os ouvintes dela', async () => {
   assert.equal(commands.listeners.size, 1);
   commands.forgetListeners(own.webContents);
   assert.equal(commands.listeners.size, 0);
+});
+
+test('atualização instalada reabre o app sem argumentos e fecha pelo before-quit', async () => {
+  const { windows, commands, sender, app } = setup();
+  const result = await commands.handle('install_portable_update', { x: 1 }, sender());
+  assert.deepEqual(result, { backend: 'install_portable_update' });
+  assert.deepEqual(app.relaunches, [{ args: [] }]);
+  assert.equal(app.quitted, true);
+  assert.equal(windows.get('main').calls.length, 0);
+});
+
+test('falha na atualização não reabre nem fecha o app', async () => {
+  const windows = new Map([['main', makeWindow('main')]]);
+  const backend = { invoke: async () => { throw new Error('A instalação foi cancelada.'); } };
+  const app = { quit: () => { app.quitted = true; }, relaunch: () => { app.relaunched = true; } };
+  const commands = createCommands({
+    windows, backend, shell: { openExternal: async () => {} }, app,
+    powerMonitor: { getSystemIdleTime: () => 0 },
+    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayMatching: () => ({ scaleFactor: 1 }) },
+  });
+  await assert.rejects(commands.handle('install_portable_update', {}, { webContents: windows.get('main').webContents, label: 'main' }), /cancelada/);
+  assert.equal(app.relaunched, undefined);
+  assert.equal(app.quitted, undefined);
 });

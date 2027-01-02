@@ -8,6 +8,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
+use crate::updater_linux;
+
 const USER_AGENT: &str = "telinha-do-botecao";
 const RELEASES_URL: &str =
     "https://api.github.com/repos/cleberrandreazza/telinha-do-botecao/releases/latest";
@@ -24,6 +26,9 @@ pub struct UpdateInfo {
     pub version: String,
     pub asset_name: String,
     pub download_url: String,
+    /// Hash do asset, da API do GitHub. Só o Linux confere; não vai para a interface.
+    #[serde(skip)]
+    pub sha256: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -40,9 +45,10 @@ struct GithubRelease {
 }
 
 #[derive(serde::Deserialize)]
-struct GithubAsset {
-    name: String,
-    browser_download_url: String,
+pub(crate) struct GithubAsset {
+    pub(crate) name: String,
+    pub(crate) browser_download_url: String,
+    pub(crate) digest: Option<String>,
 }
 
 /// Apaga `*.old.exe` deixados pela troca anterior. Não mexe no executável atual.
@@ -59,7 +65,7 @@ pub fn cleanup_old_executables() {
     }
 }
 
-fn remote_is_newer(tag_name: &str, local: &str) -> bool {
+pub(crate) fn remote_is_newer(tag_name: &str, local: &str) -> bool {
     let remote = tag_name.trim().trim_start_matches('v');
     let Ok(remote) = Version::parse(remote) else { return false };
     let Ok(local) = Version::parse(local) else { return false };
@@ -118,7 +124,7 @@ fn check_still_valid(found_update: bool, age: Duration) -> bool {
     found_update || age < Duration::from_secs(20)
 }
 
-async fn cached_latest_release() -> Result<Option<UpdateInfo>, String> {
+pub(crate) async fn cached_latest_release() -> Result<Option<UpdateInfo>, String> {
     let mut last = RELEASE_CHECK.lock().await;
     if let Some((at, result)) = last.as_ref() {
         if check_still_valid(matches!(result, Ok(Some(_))), at.elapsed()) {
@@ -151,15 +157,25 @@ async fn latest_release() -> Result<Option<UpdateInfo>, String> {
     if !remote_is_newer(&release.tag_name, local) {
         return Ok(None);
     }
-    let asset = pick_portable_exe(&release.assets)
-        .ok_or_else(|| "A release não tem um .exe portátil.".to_string())?;
+    let version = release.tag_name.trim().trim_start_matches('v').to_string();
+    let asset = if cfg!(target_os = "linux") {
+        // Release sem o .deb da versão não oferta atualização no Linux: não é erro.
+        match updater_linux::pick_deb(&release.assets, &version) {
+            Some(asset) => asset,
+            None => return Ok(None),
+        }
+    } else {
+        pick_portable_exe(&release.assets)
+            .ok_or_else(|| "A release não tem um .exe portátil.".to_string())?
+    };
     if !download_url_allowed(&asset.browser_download_url) {
         return Err("O asset da release não está no GitHub.".into());
     }
     Ok(Some(UpdateInfo {
-        version: release.tag_name.trim().trim_start_matches('v').to_string(),
+        version,
         asset_name: asset.name.clone(),
         download_url: asset.browser_download_url.clone(),
+        sha256: updater_linux::expected_sha256(asset.digest.as_deref()).ok(),
     }))
 }
 
@@ -195,7 +211,7 @@ fn swap_executable(current: &Path, downloaded: &Path) -> Result<(), String> {
     Ok(())
 }
 
-async fn download_update(app: &AppHandle, info: &UpdateInfo, destination: &Path) -> Result<(), String> {
+pub(crate) async fn download_update(app: &AppHandle, info: &UpdateInfo, destination: &Path) -> Result<(), String> {
     let response = http_client()?
         .get(&info.download_url)
         .header("User-Agent", USER_AGENT)
@@ -242,8 +258,8 @@ pub fn spawn_startup(app: AppHandle) {
     if cfg!(debug_assertions) {
         return;
     }
-    // Linux: o updater só conhece o .exe portátil; não oferta atualização.
-    if cfg!(target_os = "linux") {
+    // Linux: só o backend instalado pelo .deb em /opt se atualiza.
+    if cfg!(target_os = "linux") && !updater_linux::installed_here() {
         return;
     }
     tauri::async_runtime::spawn(async move {
@@ -260,7 +276,10 @@ pub fn spawn_startup(app: AppHandle) {
 
 #[tauri::command]
 pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
-    if cfg!(debug_assertions) || cfg!(target_os = "linux") {
+    if cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    if cfg!(target_os = "linux") && !updater_linux::installed_here() {
         return Ok(None);
     }
     cached_latest_release().await
@@ -268,9 +287,6 @@ pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
 
 #[tauri::command]
 pub async fn install_portable_update(app: AppHandle) -> Result<(), String> {
-    if cfg!(target_os = "linux") {
-        return Err("Atualização automática indisponível no Linux.".into());
-    }
     if cfg!(debug_assertions) {
         return Err("Atualização automática desligada no build de desenvolvimento.".into());
     }
@@ -279,6 +295,12 @@ pub async fn install_portable_update(app: AppHandle) -> Result<(), String> {
         .is_err()
     {
         return Err("Já há uma atualização em andamento.".into());
+    }
+
+    if cfg!(target_os = "linux") {
+        let result = updater_linux::install(&app).await;
+        INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
+        return result;
     }
 
     let local = env!("CARGO_PKG_VERSION");
@@ -342,14 +364,17 @@ mod tests {
             GithubAsset {
                 name: "Telinha-setup.exe".into(),
                 browser_download_url: "https://github.com/x/y/releases/download/v1/setup.exe".into(),
+                digest: None,
             },
             GithubAsset {
                 name: "notas.txt".into(),
                 browser_download_url: "https://github.com/x/y/releases/download/v1/notas.txt".into(),
+                digest: None,
             },
             GithubAsset {
                 name: "telinha-do-botecao.exe".into(),
                 browser_download_url: "https://github.com/x/y/releases/download/v1/app.exe".into(),
+                digest: None,
             },
         ];
         let picked = pick_portable_exe(&assets).unwrap();
@@ -362,10 +387,12 @@ mod tests {
             GithubAsset {
                 name: "telinha-do-botecao.exe".into(),
                 browser_download_url: "https://github.com/x/y/releases/download/v1/old.exe".into(),
+                digest: None,
             },
             GithubAsset {
                 name: "Telinha do Botecão.exe".into(),
                 browser_download_url: "https://github.com/x/y/releases/download/v1/new.exe".into(),
+                digest: None,
             },
         ];
         let picked = pick_portable_exe(&assets).unwrap();

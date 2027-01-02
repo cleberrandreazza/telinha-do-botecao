@@ -42,6 +42,7 @@ mod screen_mix;
 mod system_idle;
 mod window_border;
 mod updater;
+mod updater_linux;
 mod youtube_storyboard;
 
 #[cfg(target_os = "linux")]

@@ -223,6 +223,14 @@ export function createCommands({ windows, backend, shell, powerMonitor, screen, 
       app.quit();
       return null;
     }
+    if (cmd === 'install_portable_update') {
+      const result = await backend.invoke(cmd, args);
+      // Instalado o .deb: fecha o backend (before-quit de main.mjs) e reabre sem argumentos,
+      // para não repetir um link telinha:// de quando o app abriu. Falha não chega aqui.
+      app.relaunch({ args: [] });
+      app.quit();
+      return result;
+    }
     return backend.invoke(cmd, args);
   }
 
