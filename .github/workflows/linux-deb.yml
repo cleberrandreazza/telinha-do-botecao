@@ -39,6 +39,7 @@ jobs:
           workspaces: |
             src-tauri
             translator
+          cache-on-failure: true
 
       - name: Bibliotecas de compilação
         run: |
@@ -90,6 +91,8 @@ jobs:
 
       - run: npm ci --prefix web
       - run: npm ci --prefix desktop-linux
+      # O Electron não baixa mais o programa no npm ci; este passo baixa e confere o hash.
+      - run: node desktop-linux/node_modules/electron/install.js
       - name: Interface
         env:
           VITE_GIPHY_API_KEY: ${{ secrets.VITE_GIPHY_API_KEY }}

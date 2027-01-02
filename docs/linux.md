@@ -16,6 +16,7 @@ cargo build --release --manifest-path translator/Cargo.toml
 
 # 3. Dependências da casca Electron
 npm ci --prefix desktop-linux
+node desktop-linux/node_modules/electron/install.js   # baixa o Electron
 
 # 4. Pasta pronta para rodar
 node desktop-linux/pack.mjs /tmp/telinha-app
