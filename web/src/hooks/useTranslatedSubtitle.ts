@@ -50,6 +50,8 @@ interface Options {
   onRetimed: () => void;
   /** Posição, duração e até onde o vídeo já chegou, em segundos. */
   read: () => { position: number; duration: number; ready: number } | null;
+  /** Entrega a legenda ao player e devolve o endereço dela. Sem isto, vai para o mpv. */
+  publish?: (srt: string) => Promise<string>;
   /** A legenda entrou ou foi atualizada no player. */
   onPublished: () => void;
   /** Entrou depois de a pessoa já ter escolhido outra: devolve a escolha dela. */
@@ -325,6 +327,7 @@ export function useTranslatedSubtitle(options: Options) {
   // Filme trocado ou fechado: o tradutor devolve a memória.
   useEffect(() => {
     const { src } = options;
+    if (!src) return;
     const known = currentJob?.src === src ? currentJob.source : null;
     setSource(known);
     setSettled(known !== null);
@@ -508,7 +511,9 @@ export function useTranslatedSubtitle(options: Options) {
           shown = spans;
           return chunk !== null;
         }
-        const file = await invoke<string>('native_mpv_set_generated_subtitle', { text: toSrt(cues), title: 'Português (Brasil)', lang: 'pt-BR' });
+        const text = toSrt(cues);
+        const file = await (optionsRef.current.publish?.(text)
+          ?? invoke<string>('native_mpv_set_generated_subtitle', { text, title: 'Português (Brasil)', lang: 'pt-BR' }));
         if (stopped) {
           optionsRef.current.onStale();
           return false;

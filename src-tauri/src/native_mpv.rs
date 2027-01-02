@@ -187,7 +187,6 @@ pub(crate) unsafe fn load_symbol<T: Copy>(library: &libloading::Library, name: &
 }
 
 /// Só a rota de mídia do gateway local (127.0.0.1) ou um arquivo que existe.
-#[cfg(windows)]
 fn validated_media_source(source: &str) -> Result<String, String> {
     if source.trim().is_empty() || source.len() > 4096 || source.contains('\0') {
         return Err("A fonte de reprodução é inválida".into());
@@ -219,15 +218,7 @@ fn validated_media_source(source: &str) -> Result<String, String> {
 
 /// URL de mídia do gateway local (`http://127.0.0.1:porta/m/token`).
 pub fn is_gateway_media(source: &str) -> bool {
-    #[cfg(windows)]
-    {
-        source.starts_with("http://127.0.0.1:") && validated_media_source(source).is_ok()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = source;
-        false
-    }
+    source.starts_with("http://127.0.0.1:") && validated_media_source(source).is_ok()
 }
 
 #[cfg(windows)]

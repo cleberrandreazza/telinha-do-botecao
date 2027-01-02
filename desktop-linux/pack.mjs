@@ -36,6 +36,13 @@ fs.copyFileSync(path.join(root, 'src-tauri/icons/128x128.png'), path.join(app, '
 fs.cpSync(web, path.join(resources, 'web/dist'), { recursive: true });
 fs.copyFileSync(backend, path.join(resources, 'telinha-backend'));
 fs.chmodSync(path.join(resources, 'telinha-backend'), 0o755);
+const translator = path.join(root, 'translator/target/release/telinha-tradutor');
+if (fs.existsSync(translator)) {
+  fs.copyFileSync(translator, path.join(resources, 'telinha-tradutor'));
+  fs.chmodSync(path.join(resources, 'telinha-tradutor'), 0o755);
+} else {
+  console.warn('Sem tradutor de legendas: rode cargo build --release em translator/.');
+}
 const vaapi = process.env.TELINHA_NVIDIA_VAAPI;
 if (vaapi) {
   const va = path.join(resources, 'va');

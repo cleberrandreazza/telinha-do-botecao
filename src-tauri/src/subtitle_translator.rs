@@ -60,10 +60,14 @@ fn engine_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     }
     // Dev: o que `cargo build --release` deixou em translator/.
     if cfg!(debug_assertions) {
-        let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../translator/target/release/telinha-tradutor.exe");
+        let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../translator/target/release").join(format!("telinha-tradutor{}", std::env::consts::EXE_SUFFIX));
         if local.is_file() {
             return Some(local);
         }
+    }
+    // Linux: o motor vem na pasta do app, ao lado deste programa.
+    if cfg!(target_os = "linux") {
+        return std::env::current_exe().ok().map(|exe| exe.with_file_name("telinha-tradutor")).filter(|path| path.is_file());
     }
     downloaded_engine(app).filter(|path| path.is_file())
 }
@@ -157,8 +161,8 @@ pub(crate) async fn verified(path: PathBuf, expected: String) -> Result<bool, St
 pub async fn subtitle_translator_ensure(app: tauri::AppHandle) -> Result<bool, String> {
     static DOWNLOAD: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     let _busy = DOWNLOAD.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
-    if !cfg!(windows) {
-        return Err("a tradução de legendas está disponível somente no Windows".into());
+    if !cfg!(any(windows, target_os = "linux")) {
+        return Err("a tradução de legendas ainda não existe neste sistema".into());
     }
     let dir = model_dir(&app)?;
     let engine_missing = engine_path(&app).is_none();
@@ -205,6 +209,9 @@ pub async fn subtitle_translator_ensure(app: tauri::AppHandle) -> Result<bool, S
 }
 
 async fn download_engine(app: &tauri::AppHandle, client: &reqwest::Client) -> Result<(), String> {
+    if cfg!(target_os = "linux") {
+        return Err("o tradutor de legendas não veio na pasta do app".into());
+    }
     let (Some(target), Some(hash)) = (downloaded_engine(app), ENGINE_SHA256) else {
         return Err("tradutor não compilado: rode `cargo build --release` em translator/".into());
     };
@@ -268,6 +275,9 @@ impl Engine {
             command.creation_flags(0x0800_0000 | 0x0000_4000);
         }
         let mut child = command.spawn().map_err(|e| format!("abrir o tradutor: {e}"))?;
+        // Como no Windows, o filme e o jogo passam na frente. Recusa só deixa a prioridade normal.
+        #[cfg(target_os = "linux")]
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), 5) };
         let mut stdin = child.stdin.take().ok_or("tradutor sem entrada")?;
         let stdout = BufReader::new(child.stdout.take().ok_or("tradutor sem saída")?);
         let (input, requests) = mpsc::channel::<String>();
@@ -569,6 +579,15 @@ mod tests {
         sweep_dir(&dir, Some("telinha-tradutor-bbb"), |pid| pid == 10);
         assert_eq!(left(), ["legenda-10.srt", "opus-mt-tc-big-en-pt", "telinha-tradutor-bbb.exe"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn so_le_legenda_do_video_do_gateway() {
+        let aceita = crate::native_mpv::is_gateway_media;
+        assert!(aceita("http://127.0.0.1:44987/m/0123456789abcdef0123456789abcdef"));
+        assert!(!aceita("http://127.0.0.1:44987/t/0123456789abcdef/0.vtt"));
+        assert!(!aceita("http://192.168.0.2:44987/m/0123456789abcdef"));
+        assert!(!aceita("/etc/hostname"));
     }
 
     #[test]
