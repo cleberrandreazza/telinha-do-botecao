@@ -28,7 +28,10 @@ fs.rmSync(path.join(resources, 'default_app.asar'), { force: true });
 
 const app = path.join(resources, 'app');
 fs.mkdirSync(app);
-for (const name of ['main.mjs', 'backend.mjs', 'commands.mjs', 'protocol.mjs', 'media.mjs', 'deep-link.mjs', 'video-decode.mjs', 'preload.cjs', 'package.json']) {
+// Entra tudo que a casca usa; os scripts de montagem ficam de fora.
+const BUILD_ONLY = new Set(['pack.mjs', 'deb.mjs']);
+const shell = fs.readdirSync(here).filter((name) => /\.(mjs|cjs)$/.test(name) && !BUILD_ONLY.has(name));
+for (const name of [...shell, 'package.json']) {
   fs.copyFileSync(path.join(here, name), path.join(app, name));
 }
 fs.copyFileSync(path.join(root, 'src-tauri/icons/128x128.png'), path.join(app, 'icon.png'));
@@ -42,6 +45,14 @@ if (fs.existsSync(translator)) {
   fs.chmodSync(path.join(resources, 'telinha-tradutor'), 0o755);
 } else {
   console.warn('Sem tradutor de legendas: rode cargo build --release em translator/.');
+}
+// FFmpeg LGPL só com áudio: toca AC3, E-AC3 e DTS, que o Chromium não decodifica.
+const ffmpeg = process.env.TELINHA_FFMPEG;
+if (ffmpeg) {
+  fs.copyFileSync(ffmpeg, path.join(resources, 'telinha-ffmpeg'));
+  fs.chmodSync(path.join(resources, 'telinha-ffmpeg'), 0o755);
+} else {
+  console.warn('Sem TELINHA_FFMPEG: filmes com áudio AC3, E-AC3 ou DTS ficam mudos.');
 }
 const vaapi = process.env.TELINHA_NVIDIA_VAAPI;
 if (vaapi) {
