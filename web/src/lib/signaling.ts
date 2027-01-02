@@ -1,5 +1,5 @@
 import type { ClientMessage, ServerMessage } from './types';
-import { isTauriDesktop } from './utils.ts';
+import { isNativeStreamDesktop } from './utils.ts';
 import { PING_WINDOW, smoothPing } from './connectionQuality.ts';
 import { HeartbeatClock } from './party/partyClock.ts';
 
@@ -20,6 +20,12 @@ export function signalingIsStale(awaitingSince: number | null, now: number, limi
 }
 
 type MessageHandler = (msg: ServerMessage) => void;
+
+
+/** Quem se anuncia como app (com transmissão nativa) ou como site. O Linux anuncia site. */
+export function helloIdentity(nativeDesktop: boolean): { clientType: 'desktop' | 'web'; isDesktop: boolean } {
+  return nativeDesktop ? { clientType: 'desktop', isDesktop: true } : { clientType: 'web', isDesktop: false };
+}
 
 export class SignalingClient {
   private ws: WebSocket | null = null;
@@ -190,12 +196,10 @@ export class SignalingClient {
   }
 
   private helloMessage(): ClientMessage {
-    const desktop = isTauriDesktop();
     return {
       type: 'hello',
-      clientType: desktop ? 'desktop' : 'web',
+      ...helloIdentity(isNativeStreamDesktop()),
       clientVersion: __DESKTOP_VERSION__,
-      isDesktop: desktop,
     };
   }
 

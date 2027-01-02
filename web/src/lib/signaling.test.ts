@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
+import { helloIdentity } from './signaling.ts';
 
 (globalThis as unknown as { __DESKTOP_VERSION__: string }).__DESKTOP_VERSION__ = '0.0.0';
 
@@ -103,4 +104,13 @@ test('o servidor fechar o socket conta como queda uma vez', async () => {
   } finally {
     mock.timers.reset();
   }
+});
+
+
+test('hello do app com transmissão nativa se anuncia como desktop', () => {
+  assert.deepEqual(helloIdentity(true), { clientType: 'desktop', isDesktop: true });
+});
+
+test('hello do Linux e do site se anuncia como site', () => {
+  assert.deepEqual(helloIdentity(false), { clientType: 'web', isDesktop: false });
 });

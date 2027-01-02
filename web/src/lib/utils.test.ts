@@ -5,8 +5,10 @@ import {
   DESKTOP_PRODUCTION_SIGNALING_URL,
   getSignalingHost,
   isDesktopProduction,
+  isLinuxShell,
   isLoopbackHost,
   hostnameOnly,
+  isNativeStreamShell,
   panLimit,
   resolveSignalingUrl,
 } from './utils.ts';
@@ -104,4 +106,24 @@ test('o pan e limitado as bordas do quadro', () => {
 test('pan invalido vira zero', () => {
   const limit = panLimit(800, 400, 2);
   assert.deepEqual(clampPan({ x: Number.NaN, y: Number.POSITIVE_INFINITY }, limit), { x: 0, y: 0 });
+});
+
+const WINDOWS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36';
+const LINUX_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Electron/33.0 Safari/537.36';
+
+test('desktop Windows com Tauri faz transmissão nativa e não é Linux', () => {
+  assert.equal(isNativeStreamShell(true, WINDOWS_UA), true);
+  assert.equal(isLinuxShell(true, WINDOWS_UA), false);
+});
+
+test('desktop Linux com Tauri não faz transmissão nativa', () => {
+  assert.equal(isLinuxShell(true, LINUX_UA), true);
+  assert.equal(isNativeStreamShell(true, LINUX_UA), false);
+});
+
+test('site no Linux e site no Windows não são desktop', () => {
+  assert.equal(isLinuxShell(false, LINUX_UA), false);
+  assert.equal(isNativeStreamShell(false, LINUX_UA), false);
+  assert.equal(isLinuxShell(false, WINDOWS_UA), false);
+  assert.equal(isNativeStreamShell(false, WINDOWS_UA), false);
 });

@@ -17,7 +17,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { logSinal, readSinal, stampSinal } from './lib/sinalTrace';
-import { getSignalingHttpOrigin, getSignalingUrl, isTauriDesktop } from './lib/utils';
+import { getSignalingHttpOrigin, getSignalingUrl, isLinuxDesktop, isNativeStreamDesktop, isTauriDesktop } from './lib/utils';
 import { currentDeviceCanRunDesktopApp } from './lib/devicePlatform';
 import { startDesktopVisualPause } from './lib/desktopVisualPause';
 import { useHeldVisualDispatch } from './lib/useHeldVisualUpdate';
@@ -1218,15 +1218,18 @@ export default function App() {
    */
   const nativeShareGenerationRef = useRef<PetRoomGenerationTicket | null>(null);
   /** O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador. */
-  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => readNativeFallback());
-  const nativeUnavailableRef = useRef(nativeFallbackReason !== null);
+  // No Linux não há transmissão nativa: o ref nasce true e nada o volta a false. Não grava o storage.
+  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => (isLinuxDesktop() ? null : readNativeFallback()));
+  const nativeUnavailableRef = useRef(isLinuxDesktop() || nativeFallbackReason !== null);
   const markNativeFallback = useCallback((message: string) => {
-    const reason = message.replace(/^modo-compativel:\s*/i, '').trim();
     nativeUnavailableRef.current = true;
+    if (isLinuxDesktop()) return;
+    const reason = message.replace(/^modo-compativel:\s*/i, '').trim();
     rememberNativeFallback(reason);
     setNativeFallbackReason(reason);
   }, []);
   const clearNativeFallbackFlag = useCallback(() => {
+    if (isLinuxDesktop()) return;
     nativeUnavailableRef.current = false;
     clearNativeFallback();
     setNativeFallbackReason(null);
@@ -1434,7 +1437,7 @@ export default function App() {
           id: msg.peerId,
           nickname: nickRef.current,
           isSharing: false,
-          isDesktop: isTauriDesktop(),
+          isDesktop: isNativeStreamDesktop(),
           avatarUrl: peerAvatarSrc(msg.avatarUrl) ?? roomIdentity(createdNick).avatarUrl,
           micMuted: true,
           camOn: false,
@@ -1464,8 +1467,11 @@ export default function App() {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
           if (action === 'share') window.setTimeout(() => {
-            setDesktopPickerMode('start');
-            setShowDesktopPicker(true);
+            if (nativeUnavailableRef.current) setShowSettings(true);
+            else {
+              setDesktopPickerMode('start');
+              setShowDesktopPicker(true);
+            }
             void revealPetMainWithoutResize().catch(reportPetTransitionError);
           }, 500);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 500);
@@ -1491,7 +1497,7 @@ export default function App() {
           id: msg.peerId,
           nickname: joinedNick,
           isSharing: false,
-          isDesktop: isTauriDesktop(),
+          isDesktop: isNativeStreamDesktop(),
           avatarUrl: peerAvatarSrc(msg.avatarUrl),
           micMuted: true,
           camOn: false,
@@ -1570,8 +1576,11 @@ export default function App() {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
           if (action === 'share') window.setTimeout(() => {
-            setDesktopPickerMode('start');
-            setShowDesktopPicker(true);
+            if (nativeUnavailableRef.current) setShowSettings(true);
+            else {
+              setDesktopPickerMode('start');
+              setShowDesktopPicker(true);
+            }
             void revealPetMainWithoutResize().catch(reportPetTransitionError);
           }, 250);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 250);
@@ -2159,7 +2168,7 @@ export default function App() {
         type: 'create-room',
         nickname: nick,
         password,
-        isDesktop: isTauriDesktop(),
+        isDesktop: isNativeStreamDesktop(),
         clientVersion: __DESKTOP_VERSION__,
         clientId: myClientIdRef.current || undefined,
         ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
@@ -2190,7 +2199,7 @@ export default function App() {
         code,
         nickname: nick,
         password,
-        isDesktop: isTauriDesktop(),
+        isDesktop: isNativeStreamDesktop(),
         clientVersion: __DESKTOP_VERSION__,
         ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
         ...(ticket ? { ticket } : {}),
@@ -2244,6 +2253,8 @@ export default function App() {
   const handleRetryNative = useCallback(() => {
     clearNativeFallbackFlag();
     setShowSettings(false);
+    // Sem transmissão nativa (Linux), não há seletor próprio para reabrir.
+    if (nativeUnavailableRef.current) return;
     setDesktopPickerMode('start');
     setShowDesktopPicker(true);
   }, [clearNativeFallbackFlag]);
@@ -2263,7 +2274,7 @@ export default function App() {
     setError(null);
     if (webShareNeedsDesktopPrompt({
       // No app, só chega aqui quando o encoder de hardware não abriu: nada de sugerir o app.
-      isDesktopApp: isTauriDesktop(),
+      isDesktopApp: isNativeStreamDesktop(),
       peers: peersRef.current,
       myPeerId: myPeerIdRef.current,
     })) {
@@ -2776,7 +2787,7 @@ export default function App() {
   }, [localStream]);
 
   useEffect(() => {
-    if (isTauriDesktop()) {
+    if (isNativeStreamDesktop()) {
       browserLimitAcceptedRef.current = false;
       webQualityLimitedRef.current = false;
       setWebQualityLimited(false);
@@ -3889,7 +3900,7 @@ export default function App() {
           type: 'join-room',
           code: session.code,
           nickname: identity.nickname,
-          isDesktop: isTauriDesktop(),
+          isDesktop: isNativeStreamDesktop(),
           clientVersion: __DESKTOP_VERSION__,
           ...(roomSecretRef.current ? { password: roomSecretRef.current } : {}),
           ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
@@ -5067,12 +5078,12 @@ export default function App() {
           streamPreviews={streamPreviews}
           showDesktopCta={!isTauriDesktop() && currentDeviceCanRunDesktopApp()}
           showDesktopStabilityHint={webViewerShouldSuggestDesktop({
-            isDesktopApp: isTauriDesktop(),
+            isDesktopApp: isNativeStreamDesktop(),
             isSharing,
             peers,
           })}
           qualityLimited={webQualityLimited}
-          desktopCapture={isTauriDesktop()}
+          desktopCapture={isNativeStreamDesktop()}
           hideDiscordActivity={hideDiscord}
           discordConnected={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
@@ -5145,7 +5156,7 @@ export default function App() {
             setShowSettings(false);
           }}
           qualityLimited={webQualityLimited}
-          nativeFallback={isTauriDesktop() && nativeFallbackReason !== null}
+          nativeFallback={isNativeStreamDesktop() && nativeFallbackReason !== null}
           nativeFallbackReason={nativeFallbackReason}
           onRetryNative={handleRetryNative}
         />

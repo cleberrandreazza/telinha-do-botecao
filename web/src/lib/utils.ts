@@ -142,6 +142,28 @@ export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/** Linux: o shell Tauri roda dentro do Electron e não tem transmissão nativa nesta fase. */
+export function isLinuxShell(tauri: boolean, userAgent: string): boolean {
+  return tauri && /Linux/.test(userAgent);
+}
+
+/** Desktop que faz transmissão nativa (Windows). O Linux entra no caminho do site. */
+export function isNativeStreamShell(tauri: boolean, userAgent: string): boolean {
+  return tauri && !isLinuxShell(tauri, userAgent);
+}
+
+function currentUserAgent(): string {
+  return typeof navigator !== 'undefined' ? navigator.userAgent : '';
+}
+
+export function isLinuxDesktop(): boolean {
+  return isLinuxShell(isTauriDesktop(), currentUserAgent());
+}
+
+export function isNativeStreamDesktop(): boolean {
+  return isNativeStreamShell(isTauriDesktop(), currentUserAgent());
+}
+
 export function getSignalingUrl(): string {
   const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   return resolveSignalingUrl({
