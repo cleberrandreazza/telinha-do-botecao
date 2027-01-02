@@ -2142,6 +2142,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn pasta_temporaria_de_torrent_pode_ser_apagada() {
         assert!(is_ephemeral_torrent_dir(Path::new(r"C:\cache\torrent-abc")));
         assert!(!is_ephemeral_torrent_dir(Path::new(r"C:\Filmes")));

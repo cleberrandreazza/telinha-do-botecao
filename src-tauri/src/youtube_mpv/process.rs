@@ -165,6 +165,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn eco() {
         let out = run_tool(
             &Path::new("cmd.exe"),
@@ -177,6 +178,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn tempo() {
         let start = Instant::now();
         let err = match run_tool(
@@ -192,6 +194,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn neto_vivo_nao_segura_a_resposta() {
         let start = Instant::now();
         let args = ["/c", "start", "/b", "ping", "-n", "20", "127.0.0.1"].map(String::from);

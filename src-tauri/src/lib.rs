@@ -1,7 +1,17 @@
 mod ai_router;
+#[cfg(windows)]
 mod capture;
+#[cfg(not(windows))]
+#[path = "capture_stub.rs"]
+mod capture;
+#[cfg(windows)]
 #[allow(dead_code)]
 mod native_stream;
+#[cfg(not(windows))]
+#[allow(dead_code)]
+#[path = "native_stream_stub.rs"]
+mod native_stream;
+#[cfg(windows)]
 mod native_player_poc;
 mod native_mpv;
 mod webview_memory;
@@ -13,6 +23,7 @@ mod discord_rpc;
 mod chat_file;
 mod external_url;
 mod json_export;
+#[cfg(windows)]
 mod loopback;
 mod mkv_subs;
 mod packet_buffer;
@@ -21,7 +32,9 @@ mod party_local;
 mod party_storage;
 mod pet_overlay;
 mod subtitle_translator;
+#[cfg(windows)]
 mod screen_audio;
+#[cfg(windows)]
 mod screen_mix;
 mod system_idle;
 mod window_border;
@@ -54,7 +67,7 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     }
 
-    builder
+    let builder = builder
         .on_window_event(|window, event| {
             pet_overlay::on_window_event(window, event);
             webview_memory::on_window_event(window, event);
@@ -63,8 +76,10 @@ pub fn run() {
         .manage(chat_file::SavedChatFiles::default())
         .manage(packet_buffer::PacketHub::default())
         .manage(deep_link::PendingJoin::default())
-        .manage(party_local::PartyGateway::default())
-        .manage(native_player_poc::NativePlayerPocState::default())
+        .manage(party_local::PartyGateway::default());
+    #[cfg(windows)]
+    let builder = builder.manage(native_player_poc::NativePlayerPocState::default());
+    builder
         .manage(native_mpv::NativeMpvState::default())
         .manage(live_mpv::LiveMpvState::default())
         .invoke_handler(tauri::generate_handler![
