@@ -215,6 +215,13 @@ pub fn take_pending_invite(state: tauri::State<'_, PendingJoin>) -> Option<Strin
     state.1.lock().ok().and_then(|mut slot| slot.take())
 }
 
+/// No Linux quem recebe `telinha://` é o Electron, que entrega o link por aqui.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub fn accept_deep_link(app: AppHandle, url: String) {
+    accept_args(&app, &[url]);
+}
+
 /// Entrega o código da abertura. O `setup` já registrou `telinha://`.
 #[cfg(windows)]
 pub fn install(app: &tauri::App) {

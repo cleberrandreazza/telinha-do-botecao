@@ -26,7 +26,7 @@ fs.rmSync(path.join(resources, 'default_app.asar'), { force: true });
 
 const app = path.join(resources, 'app');
 fs.mkdirSync(app);
-for (const name of ['main.mjs', 'backend.mjs', 'commands.mjs', 'protocol.mjs', 'media.mjs', 'preload.cjs', 'package.json']) {
+for (const name of ['main.mjs', 'backend.mjs', 'commands.mjs', 'protocol.mjs', 'media.mjs', 'deep-link.mjs', 'preload.cjs', 'package.json']) {
   fs.copyFileSync(path.join(here, name), path.join(app, name));
 }
 fs.copyFileSync(path.join(root, 'src-tauri/icons/128x128.png'), path.join(app, 'icon.png'));

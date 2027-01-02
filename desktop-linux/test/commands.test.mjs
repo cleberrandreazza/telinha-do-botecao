@@ -73,9 +73,10 @@ test('pet indisponível no Linux', async () => {
   assert.equal(backendCalls.length, 0);
 });
 
-test('deep-link e global-shortcut rejeitam com mensagem em português', async () => {
+test('registro manual de link e global-shortcut rejeitam com mensagem em português', async () => {
   const { commands, sender } = setup();
-  await assert.rejects(commands.handle('plugin:deep-link|get_current', {}, sender()), /Deep link não está disponível/);
+  assert.equal(await commands.handle('plugin:deep-link|get_current', {}, sender()), null);
+  await assert.rejects(commands.handle('plugin:deep-link|register', {}, sender()), /registra telinha/);
   await assert.rejects(commands.handle('plugin:global-shortcut|register', {}, sender()), /Atalho global não está disponível/);
 });
 

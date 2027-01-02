@@ -6257,6 +6257,7 @@ dependencies = [
  "futures-util",
  "hmac",
  "image",
+ "libc",
  "libloading 0.7.4",
  "librqbit",
  "md-5",

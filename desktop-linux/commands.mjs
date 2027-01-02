@@ -187,7 +187,9 @@ export function createCommands({ windows, backend, shell, powerMonitor, screen, 
       if (cmd.startsWith('plugin:window|')) return windowCommand(cmd.slice(14), args, sender);
       if (cmd.startsWith('plugin:event|')) return eventCommand(cmd.slice(13), args, sender);
       if (cmd.startsWith('plugin:os|')) return osCommand(cmd.slice(10));
-      if (cmd.startsWith('plugin:deep-link|')) throw new Error('Deep link não está disponível no Linux nesta versão.');
+      // Os links chegam pelo Rust (`telinha-join`, `take_pending_join`), não pelo plugin.
+      if (cmd === 'plugin:deep-link|get_current') return null;
+      if (cmd.startsWith('plugin:deep-link|')) throw new Error('O app registra telinha:// sozinho no Linux.');
       if (cmd.startsWith('plugin:global-shortcut|')) throw new Error('Atalho global não está disponível no Linux nesta versão.');
       throw new Error(`Comando de plugin não suportado: ${cmd}`);
     }

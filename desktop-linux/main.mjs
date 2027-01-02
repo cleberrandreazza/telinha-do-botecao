@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { APP_URL, attachAppProtocol, isAppUrl } from './protocol.mjs';
 import { createBackend } from './backend.mjs';
 import { createCommands } from './commands.mjs';
+import { deepLinksFrom, registerDeepLink } from './deep-link.mjs';
 import { createDisplayMediaHandler, installEmbedReferer } from './media.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -29,6 +30,15 @@ if (!app.requestSingleInstanceLock()) {
       if (!win.isDestroyed() && win.webContents === webContents) return label;
     }
     return null;
+  }
+
+  // O Rust guarda o link até a página perguntar; com ela aberta, avisa na hora.
+  function openDeepLinks(argv) {
+    for (const url of deepLinksFrom(argv)) {
+      backend.invoke('accept_deep_link', { url }).catch((error) => {
+        console.error('[telinha] link não aberto:', error.message);
+      });
+    }
   }
 
   function isTrustedSender(event) {
@@ -128,6 +138,11 @@ if (!app.requestSingleInstanceLock()) {
       onEvent: (name, payload) => commands?.emitBackendEvent(name, payload),
     });
     backend.start();
+    openDeepLinks(process.argv);
+    if (app.isPackaged) {
+      registerDeepLink({ execPath: process.execPath, iconPath: path.join(__dirname, 'icon.png') })
+        .catch((error) => console.error('[telinha] telinha:// não registrado:', error.message));
+    }
 
     commands = createCommands({ windows, backend, shell, powerMonitor, screen, app });
 
@@ -146,7 +161,8 @@ if (!app.requestSingleInstanceLock()) {
     createMainWindow();
   }
 
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
+    if (backend) openDeepLinks(argv);
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
