@@ -3,8 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const isAppFrame = window.top === window
-  && location.protocol === 'telinha-app:'
-  && location.hostname === 'tauri.localhost';
+  && location.origin === 'http://tauri.localhost';
 
 if (isAppFrame) {
   const bridge = {

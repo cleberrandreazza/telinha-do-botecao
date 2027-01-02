@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createDisplayMediaHandler } from '../media.mjs';
 import { isAppUrl } from '../protocol.mjs';
 
-const APP = 'telinha-app://tauri.localhost';
+const APP = 'http://tauri.localhost';
 
 async function ask({ sources = [], response = 0, origin = APP }) {
   let dialogs = 0;

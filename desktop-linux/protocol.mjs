@@ -1,11 +1,11 @@
-// Protocolo próprio `telinha-app://` que serve só os arquivos de web/dist.
+// Serve web/dist em http://tauri.localhost, o mesmo endereço do app Windows: o servidor já aceita
+// essa origem. O nome nunca sai para a rede; os outros pedidos http seguem o caminho normal.
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
-export const APP_SCHEME = 'telinha-app';
 export const APP_HOST = 'tauri.localhost';
-export const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
+export const APP_ORIGIN = `http://${APP_HOST}`;
 export const APP_URL = `${APP_ORIGIN}/index.html`;
 
 const MIME = {
@@ -32,20 +32,6 @@ const MIME = {
   '.ogg': 'audio/ogg',
 };
 
-/** Prepara o esquema antes do app ficar pronto. */
-export function registerAppScheme(protocol) {
-  protocol.registerSchemesAsPrivileged([{
-    scheme: APP_SCHEME,
-    privileges: {
-      standard: true,
-      secure: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-      stream: true,
-    },
-  }]);
-}
-
 /** Resolve a URL para um arquivo real dentro de distDir; null se inválido ou fora. */
 export function resolveDistPath(distDir, requestUrl) {
   let url;
@@ -54,7 +40,7 @@ export function resolveDistPath(distDir, requestUrl) {
   } catch {
     return null;
   }
-  if (url.protocol !== `${APP_SCHEME}:` || url.hostname !== APP_HOST) return null;
+  if (url.origin !== APP_ORIGIN) return null;
   let pathname;
   try {
     pathname = decodeURIComponent(url.pathname);
@@ -96,14 +82,16 @@ export function createProtocolHandler(distDir) {
   };
 }
 
-export function attachAppProtocol(protocol, distDir) {
-  protocol.handle(APP_SCHEME, createProtocolHandler(distDir));
+export function attachAppProtocol(protocol, net, distDir) {
+  const serveApp = createProtocolHandler(distDir);
+  protocol.handle('http', (request) => (
+    isAppUrl(request.url) ? serveApp(request) : net.fetch(request, { bypassCustomProtocolHandlers: true })
+  ));
 }
 
 export function isAppUrl(raw) {
   try {
-    const url = new URL(raw);
-    return url.protocol === `${APP_SCHEME}:` && url.hostname === APP_HOST;
+    return new URL(raw).origin === APP_ORIGIN;
   } catch {
     return false;
   }

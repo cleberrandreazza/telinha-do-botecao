@@ -63,7 +63,7 @@ async function main() {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/json/list`);
       const list = await response.json();
-      target = list.find((item) => item.type === 'page' && String(item.url).startsWith('telinha-app://tauri.localhost/'));
+      target = list.find((item) => item.type === 'page' && String(item.url).startsWith('http://tauri.localhost/'));
     } catch { /* ainda subindo */ }
     if (!target) await sleep(150);
   }

@@ -2,10 +2,10 @@
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, powerMonitor, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, net, powerMonitor, protocol, screen, session, shell } = require('electron');
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_SCHEME, APP_URL, attachAppProtocol, isAppUrl, registerAppScheme } from './protocol.mjs';
+import { APP_URL, attachAppProtocol, isAppUrl } from './protocol.mjs';
 import { createBackend } from './backend.mjs';
 import { createCommands } from './commands.mjs';
 import { createDisplayMediaHandler, installEmbedReferer } from './media.mjs';
@@ -14,8 +14,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWED_PERMISSIONS = new Set([
   'media', 'display-capture', 'fullscreen', 'clipboard-sanitized-write', 'notifications',
 ]);
-
-registerAppScheme(protocol);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -43,21 +41,13 @@ if (!app.requestSingleInstanceLock()) {
     }
   }
 
-  function isAppOrigin(raw) {
-    try {
-      const url = new URL(raw);
-      return url.protocol === `${APP_SCHEME}:` && url.hostname === 'tauri.localhost';
-    } catch {
-      return false;
-    }
-  }
-
   function createMainWindow() {
     mainWindow = new BrowserWindow({
       width: 1280,
       height: 800,
       // Barra do sistema: no Wayland o app não consegue mover a própria janela.
       title: 'Telinha do Botecão',
+      icon: path.join(__dirname, app.isPackaged ? 'icon.png' : '../src-tauri/icons/128x128.png'),
       backgroundColor: '#0f0f12',
       show: true,
       webPreferences: {
@@ -114,24 +104,25 @@ if (!app.requestSingleInstanceLock()) {
 
   async function setup() {
     const distDir = path.resolve(process.env.TELINHA_DIST || path.join(__dirname, '../web/dist'));
-    attachAppProtocol(protocol, distDir);
+    attachAppProtocol(protocol, net, distDir);
 
     const ses = session.defaultSession;
     ses.setPermissionRequestHandler((wc, permission, callback, details) => {
       const origin = details?.requestingUrl || details?.securityOrigin || wc?.getURL() || '';
-      callback(ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin));
+      callback(ALLOWED_PERMISSIONS.has(permission) && isAppUrl(origin));
     });
     ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
       const origin = requestingOrigin || details?.requestingUrl || details?.securityOrigin || wc?.getURL() || '';
-      return ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin);
+      return ALLOWED_PERMISSIONS.has(permission) && isAppUrl(origin);
     });
     ses.setDisplayMediaRequestHandler(createDisplayMediaHandler({
       desktopCapturer, dialog, getWindow: () => mainWindow, isAppUrl,
     }));
     installEmbedReferer(ses);
 
-    const binaryPath = process.env.TELINHA_BACKEND
-      || path.resolve(__dirname, '../src-tauri/target/debug/telinha-do-botecao');
+    const binaryPath = process.env.TELINHA_BACKEND || (app.isPackaged
+      ? path.join(process.resourcesPath, 'telinha-backend')
+      : path.resolve(__dirname, '../src-tauri/target/debug/telinha-do-botecao'));
     backend = createBackend({
       binaryPath,
       onEvent: (name, payload) => commands?.emitBackendEvent(name, payload),
