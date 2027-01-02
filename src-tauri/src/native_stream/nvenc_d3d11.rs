@@ -13,7 +13,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 use crate::native_stream::convert::Gpu;
 
-pub use ID3D11Device as Device;
+pub type Device = ID3D11Device;
 
 /// `NV_ENC_DEVICE_TYPE_DIRECTX`.
 pub const DEVICE_TYPE: u32 = 0;
