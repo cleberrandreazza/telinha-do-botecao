@@ -15,6 +15,9 @@ import { SUBTITLE_OFFSET_FINE, applyCueTiming, nextSubtitleOffset, type Shiftabl
 import { loadSubtitleAutoSyncPref, parseSubtitleCues, saveSubtitleAutoSyncPref, voiceBandDb } from '../lib/party/subtitleAutoSync';
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
 import { useTranslatedSubtitle } from '../hooks/useTranslatedSubtitle';
+import { useEmbeddedSubtitle, useEmbeddedSubtitleTracks } from '../hooks/useEmbeddedSubtitle';
+import { embeddedTrackNumber, isEmbeddedSubtitleUrl } from '../lib/party/embeddedSubtitles';
+import { toSrt } from '../lib/party/subtitleTranslation';
 import { isLinuxDesktop, isTauriDesktop } from '../lib/utils';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { splitWatchTitle } from '../lib/party/titleShape';
@@ -172,11 +175,26 @@ function PartyVideoJsPlayer({
   subtitleTimingRef.current = { offset: subtitleOffset, scale: subtitleScale };
   const subtitleTrackRef = useRef<TextTrack | null>(null);
   const cueOriginalsRef = useRef(new WeakMap<ShiftableCue, { start: number; end: number }>());
-  const subtitleOptions = useMemo(() => presentSubtitles(listedSubtitles(media.subtitles)), [media.subtitles]);
-  // Tradução no PC: no Windows é do player nativo; aqui, só do app Linux, com o vídeo no gateway.
+  // Tradução e legendas do arquivo: no Windows é do player nativo; aqui, só do app Linux, no gateway.
   const translationSrc = isLinuxDesktop() && party.source.kind === 'stream' && src.startsWith('http://127.0.0.1:') ? src : '';
+  const embeddedTracks = useEmbeddedSubtitleTracks(translationSrc);
+  const subtitleOptions = useMemo(
+    () => presentSubtitles(listedSubtitles([...embeddedTracks, ...media.subtitles])),
+    [embeddedTracks, media.subtitles],
+  );
+  const embeddedTrack = subtitleIndex >= 0 ? embeddedTrackNumber(subtitleOptions[subtitleIndex]?.url ?? '') : null;
+  const embeddedCues = useEmbeddedSubtitle({
+    src: embeddedTrack !== null ? translationSrc : '',
+    track: embeddedTrack,
+    read: () => {
+      const video = videoRef.current;
+      if (!video || !(video.duration > 0)) return null;
+      return { position: video.currentTime, duration: video.duration };
+    },
+  });
   const originalLang = party.source.kind === 'stream' ? party.source.originalLang : undefined;
   const [translatedUrl, setTranslatedUrl] = useState<string | null>(null);
+  const [embeddedUrl, setEmbeddedUrl] = useState<string | null>(null);
   const [bundledSubtitles, setBundledSubtitles] = useState<{ src: string; items: PartySubtitle[] } | null>(null);
   const [renderedSubtitles, setRenderedSubtitles] = useState<PartyMedia['subtitles']>(media.subtitles);
   const [hlsSubtitleTracks, setHlsSubtitleTracks] = useState<Array<{ index: number; label: string }>>([]);
@@ -847,7 +865,7 @@ function PartyVideoJsPlayer({
   // Escuta o áudio antes do volume. Ajuste manual desliga para aquela legenda.
   const translatedLoose = subtitleIndex === TRANSLATED_INDEX && translation.source?.kind === 'download' && !translation.source.aligned
     ? translation.source : null;
-  const autoSyncAvailable = (subtitleIndex >= 0 || translatedLoose !== null) && renderedSubtitles.length > 0 && engineReady;
+  const autoSyncAvailable = embeddedTrack === null && (subtitleIndex >= 0 || translatedLoose !== null) && renderedSubtitles.length > 0 && engineReady;
   const autoSyncEnabled = autoSyncPref && !autoSyncPaused && autoSyncAvailable;
   const autoSyncEnabledRef = useRef(autoSyncEnabled);
   autoSyncEnabledRef.current = autoSyncEnabled;
@@ -917,6 +935,8 @@ function PartyVideoJsPlayer({
       setRenderedSubtitles([]);
       return;
     }
+    // A embutida é montada localmente, sem baixar nada.
+    if (isEmbeddedSubtitleUrl(track.url)) return;
     let cancelled = false;
     const objectUrls: string[] = [];
     void (async () => {
@@ -970,6 +990,24 @@ function PartyVideoJsPlayer({
       for (const url of objectUrls) URL.revokeObjectURL(url);
     };
   }, [subtitleIndex, subtitleOptions]);
+
+  // Falas da faixa embutida viram um WebVTT local, como a traduzida.
+  useEffect(() => {
+    if (embeddedTrack === null || embeddedCues.length === 0) {
+      setEmbeddedUrl(null);
+      return;
+    }
+    const text = toSrt(embeddedCues).replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+    const url = URL.createObjectURL(new Blob([`WEBVTT\n\n${text}`], { type: 'text/vtt;charset=utf-8' }));
+    setEmbeddedUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [embeddedTrack, embeddedCues]);
+
+  useEffect(() => {
+    if (embeddedTrack === null) return;
+    const track = subtitleOptions[subtitleIndex];
+    setRenderedSubtitles(embeddedUrl && track ? [{ ...track, url: embeddedUrl }] : []);
+  }, [embeddedTrack, embeddedUrl, subtitleIndex, subtitleOptions]);
 
   // O Video.js lê a aparência daqui a cada fala; o menu dele não é usado.
   useEffect(() => {

@@ -8,7 +8,7 @@ O menu do player nativo mostra:
 
 A legenda baixada é acertada pelos horários de outra legenda do arquivo; sem nenhuma que sirva, pela sincronia do áudio.
 
-O player do navegador segue o mesmo filtro, sem a tradução. No app Linux, que usa esse player, a tradução funciona; as legendas de dentro do arquivo ainda não aparecem no menu.
+O player do navegador segue o mesmo filtro, sem a tradução. No app Linux, que usa esse player, a tradução e as legendas de texto de dentro do arquivo também aparecem no menu.
 
 **Aparência** (botão no menu) troca cor, fundo e tamanho. Fica guardada no aparelho e só muda para a própria pessoa (`subtitleStyle.ts`). Vale nos dois players, não em YouTube e Vimeo. Legenda ASS mantém as cores dela até a pessoa escolher outra cor ou um fundo; em legenda em imagem (PGS), cor e fundo não valem.
 
