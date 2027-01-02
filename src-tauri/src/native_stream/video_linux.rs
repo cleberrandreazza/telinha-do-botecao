@@ -84,6 +84,7 @@ const EGL_VENDOR: c_int = 0x3053;
 const EGL_OPENGL_ES_API: c_uint = 0x30A0;
 const EGL_NONE: c_int = 0x3038;
 const EGL_CONTEXT_MAJOR: c_int = 0x3098;
+const EGL_CONTEXT_MINOR: c_int = 0x30FB;
 const EGL_LINUX_DMA_BUF: c_uint = 0x3270;
 const EGL_WIDTH: c_int = 0x3057;
 const EGL_HEIGHT: c_int = 0x3056;
@@ -488,7 +489,7 @@ impl Gpu {
         unsafe {
             let display = nvidia_display(&egl, &ext)?;
             (egl.bind_api)(EGL_OPENGL_ES_API);
-            let attributes = [EGL_CONTEXT_MAJOR, 3, EGL_NONE];
+            let attributes = [EGL_CONTEXT_MAJOR, 3, EGL_CONTEXT_MINOR, 2, EGL_NONE];
             let context = (egl.create_context)(display, ptr::null_mut(), ptr::null_mut(), attributes.as_ptr());
             if context.is_null() {
                 return Err(format!("eglCreateContext: {:#x}", (egl.get_error)()));
