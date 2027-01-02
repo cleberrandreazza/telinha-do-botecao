@@ -9,6 +9,8 @@ import {
   reopenStep,
   syncAction,
   type SyncAction,
+  holdMs,
+  leadFromLatency,
 } from './convertedAudio.ts';
 
 function rateOf(action: SyncAction): number {
@@ -116,4 +118,16 @@ test('reabertura: espera crescente e desiste no limite', () => {
 test('reabertura: depois de um tempo de calma a conta zera', () => {
   assert.deepEqual(reopenStep(5, 0, 60_000), { giveUp: false, wait: 0, count: 1 });
   assert.deepEqual(reopenStep(2, 10_000, 20_000), { giveUp: false, wait: 1000, count: 3 });
+});
+
+test('o audio espera o video chegar ao ponto pedido', () => {
+  assert.equal(holdMs(10, 11, 1), 1000);
+  assert.equal(holdMs(10, 11, 2), 500);
+  assert.equal(holdMs(12, 11, 1), 0);
+});
+
+test('a folga da proxima abertura segue a demora medida, com limites', () => {
+  assert.equal(leadFromLatency(0), 0.3);
+  assert.ok(Math.abs(leadFromLatency(1000) - 1.65) < 1e-9);
+  assert.equal(leadFromLatency(60_000), 8);
 });

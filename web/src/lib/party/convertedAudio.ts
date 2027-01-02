@@ -20,6 +20,24 @@ export const REOPEN_WAITS_MS = [0, 500, 1000, 2000, 4000];
 /** Sem reabrir por este tempo, a conta de tentativas volta a zero. */
 export const REOPEN_CALM_MS = 30_000;
 
+/**
+ * O conversor leva um instante para responder. Com o vídeo andando, o áudio é pedido de um ponto
+ * à frente (s) e espera o vídeo chegar nele; sem isso nasceria sempre atrasado.
+ */
+export const FIRST_LEAD_S = 1;
+const MIN_LEAD_S = 0.3;
+const MAX_LEAD_S = 8;
+
+/** Folga da próxima abertura, pelo tempo que esta levou para ter som. */
+export function leadFromLatency(latencyMs: number): number {
+  return Math.min(MAX_LEAD_S, Math.max(MIN_LEAD_S, (latencyMs / 1000) * 1.5 + 0.15));
+}
+
+/** Ms até o vídeo chegar ao começo do áudio (0 = já pode tocar). */
+export function holdMs(videoTime: number, start: number, videoRate: number): number {
+  return Math.max(0, ((start - videoTime) / (videoRate || 1)) * 1000);
+}
+
 const NEEDS_CONVERSION = new Set(['AC3', 'E-AC3', 'DTS', 'TrueHD']);
 
 export type AudioRoute = { kind: 'native' } | { kind: 'converted'; track: number };

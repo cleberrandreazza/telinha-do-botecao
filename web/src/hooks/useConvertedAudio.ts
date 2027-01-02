@@ -2,7 +2,10 @@ import { useEffect, useRef } from 'react';
 import {
   audioShouldPlay,
   convertedAudioUrl,
+  FIRST_LEAD_S,
+  holdMs,
   isConvertibleSource,
+  leadFromLatency,
   quietWait,
   reopenStep,
   SEEK_GROUP_MS,
@@ -37,9 +40,14 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
     if (!active || !video || track === null) return;
     const audio = document.createElement('audio');
     audio.preload = 'auto';
+    // O gateway é outra origem: sem isto o grafo de volume recebe silêncio.
+    audio.crossOrigin = 'anonymous';
     audioRef.current = audio;
     graphRef.current = createElementVolumeGraph(audio);
 
+    let lead = FIRST_LEAD_S;
+    let openedAt = 0;
+    let holdTimer = 0;
     let start = 0; // início do filme que o áudio atual cobre
     let count = 0; // tentativas de reabrir sem calma
     let lastRetry = 0;
@@ -56,13 +64,22 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
       timer = window.setTimeout(run, ms);
     };
     const play = () => {
-      if (audioShouldPlay(video.paused, video.ended, stalled)) void audio.play().catch(() => undefined);
-      else audio.pause();
+      window.clearTimeout(holdTimer);
+      if (!audioShouldPlay(video.paused, video.ended, stalled)) return audio.pause();
+      if (audio.ended) return;
+      const hold = holdMs(video.currentTime, start, video.playbackRate);
+      if (hold > 10) {
+        audio.pause();
+        holdTimer = window.setTimeout(play, hold);
+        return;
+      }
+      void audio.play().catch(() => undefined);
     };
     const open = (at: number) => {
       pending = false;
-      start = at;
-      audio.src = convertedAudioUrl(src, track, at);
+      start = audioShouldPlay(video.paused, video.ended, stalled) ? at + lead * video.playbackRate : at;
+      openedAt = Date.now();
+      audio.src = convertedAudioUrl(src, track, start);
       audio.playbackRate = video.playbackRate;
       play();
     };
@@ -90,7 +107,8 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
     };
     const tick = () => {
       if (disposed || giveUp || pending || video.seeking) return;
-      if (audio.paused || audio.readyState < 2) return;
+      if (audio.paused) return play();
+      if (audio.readyState < 2) return;
       const action = syncAction(video.currentTime, start + audio.currentTime, video.playbackRate);
       if (action.kind === 'reopen') return retry('desvio');
       audio.playbackRate = action.rate;
@@ -98,7 +116,12 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
     const onWaiting = () => { stalled = true; play(); };
     const onPlaying = () => { stalled = false; play(); };
     const onPlayState = () => play();
-    const onRate = () => { audio.playbackRate = video.playbackRate; };
+    const onRate = () => { audio.playbackRate = video.playbackRate; play(); };
+    const onCanPlay = () => {
+      if (!openedAt) return;
+      lead = leadFromLatency(Date.now() - openedAt);
+      openedAt = 0;
+    };
     const onSeeking = () => {
       seekAt = Date.now();
       schedule(SEEK_GROUP_MS, checkSeek);
@@ -114,6 +137,7 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
       [video, 'playing', onPlaying],
       [video, 'ratechange', onRate],
       [video, 'seeking', onSeeking],
+      [audio, 'canplay', onCanPlay],
       [audio, 'error', onAudioError],
     ];
     events.forEach(([target, name, handler]) => target.addEventListener(name, handler));
@@ -123,6 +147,7 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
     return () => {
       disposed = true;
       window.clearTimeout(timer);
+      window.clearTimeout(holdTimer);
       window.clearInterval(interval);
       events.forEach(([target, name, handler]) => target.removeEventListener(name, handler));
       audio.pause();
