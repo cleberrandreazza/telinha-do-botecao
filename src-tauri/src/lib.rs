@@ -7,12 +7,7 @@ mod capture;
 #[cfg(not(windows))]
 #[path = "capture_stub.rs"]
 mod capture;
-#[cfg(windows)]
 #[allow(dead_code)]
-mod native_stream;
-#[cfg(not(windows))]
-#[allow(dead_code)]
-#[path = "native_stream_stub.rs"]
 mod native_stream;
 #[cfg(windows)]
 mod native_player_poc;
@@ -27,6 +22,9 @@ mod chat_file;
 mod external_url;
 mod json_export;
 #[cfg(windows)]
+mod loopback;
+#[cfg(not(windows))]
+#[path = "loopback_linux.rs"]
 mod loopback;
 mod mkv_subs;
 mod packet_buffer;
