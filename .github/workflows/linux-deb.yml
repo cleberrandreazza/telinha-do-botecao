@@ -130,7 +130,9 @@ jobs:
             if ldd "$file" | grep 'not found'; then echo "::error::falta biblioteca para $file"; exit 1; fi
           done
           "$app/resources/telinha-ffmpeg" -version | head -1
-          sudo aa-status | grep -q telinha-do-botecao
+          # Sem o perfil, o Ubuntu 24.04 não deixa a janela abrir; o postinst engole o erro.
+          apparmor_parser -Q -K /etc/apparmor.d/telinha-do-botecao
+          sudo grep telinha-do-botecao /sys/kernel/security/apparmor/profiles
           dbus-run-session -- xvfb-run -a node desktop-linux/smoke.mjs /usr/bin/telinha-do-botecao
           sudo apt-get purge -y telinha-do-botecao
           for path in "$app" /usr/bin/telinha-do-botecao /etc/apparmor.d/telinha-do-botecao /usr/share/applications/telinha-do-botecao.desktop; do

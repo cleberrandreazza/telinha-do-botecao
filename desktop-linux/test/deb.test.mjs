@@ -22,7 +22,8 @@ test('perfil do AppArmor tem abi, include e flags unconfined', () => {
   assert.match(p, /^include <tunables\/global>$/m);
   assert.match(p, /^profile telinha-do-botecao \/opt\/telinha-do-botecao\/telinha flags=\(unconfined\) \{$/m);
   assert.match(p, /^\s+userns,$/m);
-  assert.match(p, /^\s+@\{exec_path\} mr,$/m);
+  // O AppArmor 4.0 do Ubuntu 24.04 não conhece exec_path e recusaria o perfil inteiro.
+  assert.doesNotMatch(p, /@\{/);
   assert.match(p, /^\s+include if exists <local\/telinha-do-botecao>$/m);
 });
 

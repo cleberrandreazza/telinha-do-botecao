@@ -31,7 +31,6 @@ export function apparmorProfile() {
     'include <tunables/global>',
     `profile ${PACKAGE} ${APP_DIR}/telinha flags=(unconfined) {`,
     '  userns,',
-    '  @{exec_path} mr,',
     `  include if exists <local/${PACKAGE}>`,
     '}',
     '',
