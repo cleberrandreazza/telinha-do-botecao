@@ -14,8 +14,8 @@ cd "$WORK"
 JOBS="${JOBS:-8}"
 
 # Versões fixas e hashes conferidos antes de descompactar.
-FFMPEG_VER="7.1"
-FFMPEG_SHA="40973d44970dbc83ef302b0609f2e74982be2d85916dd2ee7472d30678a7abe6"
+FFMPEG_VER="8.1.4"
+FFMPEG_SHA="8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"
 FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER}.tar.xz"
 FFMPEG_TAR="$WORK/ffmpeg-${FFMPEG_VER}.tar.xz"
 
@@ -50,7 +50,7 @@ tar -xzf "$OPUS_TAR" -C "$WORK"
   make install
 )
 
-# FFmpeg mínimo, sem GPL/nonfree e sem TLS.
+# FFmpeg mínimo, sem GPL/nonfree e sem TLS. Sem o protocolo file: só lê o gateway local.
 rm -rf "$WORK/ffmpeg-${FFMPEG_VER}"
 tar -xJf "$FFMPEG_TAR" -C "$WORK"
 cd "$WORK/ffmpeg-${FFMPEG_VER}"
@@ -73,13 +73,12 @@ CONFIGURE_ARGS=(
   --enable-swresample
   --enable-swscale
   --disable-avdevice
-  --disable-postproc
   --enable-libopus
   --pkg-config-flags=--static
   --extra-cflags="-I$WORK/opus-dest/include"
   --extra-ldflags="-L$WORK/opus-dest/lib -static-libgcc"
   --extra-libs="-lm"
-  --enable-protocol=http,tcp,pipe,file
+  --enable-protocol=http,tcp,pipe
   --enable-demuxer=matroska,mov,mpegts,ac3,eac3,dts
   --enable-decoder=ac3,eac3,dca,truehd,mlp,aac,flac,mp3,mp3float,opus,vorbis
   --enable-decoder=pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be
@@ -114,6 +113,9 @@ LIC="$WORK/LICENSE-FFMPEG.txt"
   echo "Configure: ./configure ${CONFIGURE_ARGS[*]}"
   echo
   cat "$WORK/ffmpeg-${FFMPEG_VER}/COPYING.LGPLv2.1"
+  echo
+  echo "Opus ${OPUS_VER}:"
+  cat "$WORK/opus-${OPUS_VER}/COPYING"
 } > "$LIC"
 
 echo "$OUT"
