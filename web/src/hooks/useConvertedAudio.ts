@@ -7,6 +7,7 @@ import {
   isConvertibleSource,
   leadFromLatency,
   quietWait,
+  REOPEN_CALM_MS,
   reopenStep,
   SEEK_GROUP_MS,
   SYNC_TICK_MS,
@@ -51,7 +52,7 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
     let start = 0; // início do filme que o áudio atual cobre
     let count = 0; // tentativas de reabrir sem calma
     let lastRetry = 0;
-    let giveUp = false;
+    let giveUp = false; // muitas falhas seguidas: descansa antes de tentar de novo
     let stalled = false; // o vídeo espera dados
     let seekAt = 0;
     let pending = false; // uma reabertura já está agendada
@@ -65,7 +66,7 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
     };
     const play = () => {
       window.clearTimeout(holdTimer);
-      if (!audioShouldPlay(video.paused, video.ended, stalled)) return audio.pause();
+      if (giveUp || !audioShouldPlay(video.paused, video.ended, stalled)) return audio.pause();
       if (audio.ended) return;
       const hold = holdMs(video.currentTime, start, video.playbackRate);
       if (hold > 10) {
@@ -98,7 +99,9 @@ export function useConvertedAudio({ enabled, video, src, track, volume, muted }:
       if (step.giveUp) {
         giveUp = true;
         audio.pause();
-        partyLog('áudio convertido: desisti de reabrir', { faixa: track, motivo: reason, tentativas: count }, 'error');
+        partyLog('áudio convertido: muitas falhas, nova tentativa daqui a pouco', { faixa: track, motivo: reason, tentativas: count }, 'error');
+        // O vídeo está mudo nesta rota: desistir de vez deixaria o filme sem som.
+        schedule(REOPEN_CALM_MS, checkSeek);
         return;
       }
       count = step.count;
