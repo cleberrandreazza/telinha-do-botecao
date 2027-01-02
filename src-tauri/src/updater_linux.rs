@@ -85,17 +85,31 @@ fn new_private_dir(cache: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Argumentos separados, nunca uma linha de shell. `--allow-downgrades=false` recusa rebaixar.
-pub fn install_args(deb: &Path) -> Vec<OsString> {
+/// Roda como root. O `.deb` baixado é do usuário e poderia ser trocado enquanto a janela da
+/// senha está aberta: o root copia para uma pasta só dele, confere a cópia e instala a cópia.
+/// A cópia fica fechada (0700) até o hash bater. `--force-confold`: sem terminal para
+/// perguntar, um perfil do AppArmor que a pessoa mudou fica como está.
+const ROOT_INSTALL: &str = r#"set -eu
+umask 077
+dir=$(mktemp -d /var/tmp/telinha-update.XXXXXXXX)
+trap 'rm -rf "$dir"' EXIT
+cat -- "$1" > "$dir/telinha.deb"
+echo "$2  $dir/telinha.deb" | sha256sum -c --status - || exit 65
+chmod 755 "$dir"
+chmod 644 "$dir/telinha.deb"
+"$3" install -y --allow-downgrades=false -o Dpkg::Options::=--force-confold "$dir/telinha.deb"
+"#;
+
+/// Caminho e hash vão como argumentos, nunca dentro do texto do script.
+pub fn install_args(deb: &Path, sha256: &str) -> Vec<OsString> {
     vec![
-        APT_GET.into(),
-        "install".into(),
-        "-y".into(),
-        "--allow-downgrades=false".into(),
-        // Sem terminal para perguntar: se a pessoa mexeu no perfil do AppArmor, fica o dela.
-        "-o".into(),
-        "Dpkg::Options::=--force-confold".into(),
+        "/bin/sh".into(),
+        "-c".into(),
+        ROOT_INSTALL.into(),
+        "telinha-update".into(),
         deb.as_os_str().to_owned(),
+        sha256.into(),
+        APT_GET.into(),
     ]
 }
 
@@ -106,6 +120,7 @@ pub fn pkexec_message(code: Option<i32>) -> String {
             "A instalação foi cancelada ou a senha não foi confirmada. O app continua aberto; tente de novo."
                 .into()
         }
+        Some(65) => "O pacote baixado não bate com o hash da release; a instalação foi recusada.".into(),
         Some(code) => format!("A instalação falhou (código {code}). O app continua aberto."),
         None => "A instalação foi interrompida. O app continua aberto.".into(),
     }
@@ -154,7 +169,7 @@ async fn download_and_install(
     let deb = dir.join(deb_name(&info.version));
     updater::download_update(app, info, &deb).await?;
     verify_file(&deb, expected)?;
-    let args = install_args(&deb);
+    let args = install_args(&deb, expected);
     tauri::async_runtime::spawn_blocking(move || run_pkexec(Path::new(PKEXEC), &args))
         .await
         .map_err(|error| error.to_string())?
@@ -228,13 +243,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cache);
     }
 
+    /// Roda o script de verdade, sem root, com um apt de mentira.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn argumentos_do_apt_vao_separados() {
-        let args = install_args(Path::new("/tmp/x/telinha-do-botecao_0.2.0_amd64.deb"));
-        let texts: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(texts[0], "/usr/bin/apt-get");
-        assert!(texts.contains(&"--allow-downgrades=false".to_string()));
-        assert_eq!(texts.last().unwrap(), "/tmp/x/telinha-do-botecao_0.2.0_amd64.deb");
+    fn root_instala_a_copia_conferida_e_recusa_pacote_trocado() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("telinha root {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (deb, apt, log) = (dir.join("pacote.deb"), dir.join("apt"), dir.join("apt.log"));
+        std::fs::write(&apt, "#!/bin/sh\nfor a; do f=$a; done\n{ echo \"$*\"; cat \"$f\"; } > \"$0.log\"\n").unwrap();
+        std::fs::set_permissions(&apt, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |hash: &str| {
+            let mut args = install_args(&deb, hash);
+            *args.last_mut().unwrap() = apt.as_os_str().to_owned();
+            run_pkexec(Path::new("/usr/bin/env"), &args)
+        };
+
+        std::fs::write(&deb, b"trocado").unwrap();
+        assert!(run(HASH_ABC).unwrap_err().contains("hash"));
+        assert!(!log.exists());
+
+        std::fs::write(&deb, b"abc").unwrap();
+        run(HASH_ABC).unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("--allow-downgrades=false") && text.ends_with("abc"));
+        let copy = text.lines().next().unwrap().rsplit(' ').next().unwrap();
+        assert!(copy.starts_with("/var/tmp/telinha-update."));
+        assert!(!Path::new(copy).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -259,14 +295,13 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let args = install_args(Path::new("/tmp/x/pacote.deb"));
+        let args = install_args(Path::new("/tmp/x/pacote.deb"), HASH_ABC);
 
         std::fs::write(dir.join("pkexec-falso.code"), "126").unwrap();
         let err = run_pkexec(&script, &args).unwrap_err();
         assert!(err.contains("cancelada"));
         let recebidos = std::fs::read_to_string(dir.join("pkexec-falso.args")).unwrap();
-        assert_eq!(recebidos.lines().count(), args.len());
-        assert_eq!(recebidos.lines().last(), Some("/tmp/x/pacote.deb"));
+        assert!(recebidos.ends_with(&format!("/tmp/x/pacote.deb\n{HASH_ABC}\n/usr/bin/apt-get\n")));
 
         std::fs::write(dir.join("pkexec-falso.code"), "0").unwrap();
         assert!(run_pkexec(&script, &args).is_ok());
