@@ -70,6 +70,15 @@ windows = { version = "0.62.2", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Ver se o Discord fechou o socket sem consumir dados.
 libc = "0.2"
+# Motor nativo (webrtc, sinalização, TURN, Opus) também no Linux. Captura e encoder
+# do Linux entram depois; aqui só as peças puras que o motor usa.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+opus-pure = "0.2.6"
+hmac = "0.12"
+sha1 = "0.10"
+md-5 = "0.10"
+str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
+tungstenite = { version = "0.26", default-features = false, features = ["handshake", "native-tls"] }
 
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
