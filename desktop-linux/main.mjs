@@ -27,6 +27,12 @@ const decodeEnv = videoDecodeEnv({
   env: process.env,
 });
 
+// Na live, o vídeo decodificado por esse driver pisca no Wayland. O processador abre 1080p60 sem
+// esforço; a placa continua nos filmes, onde o HEVC depende dela.
+if (process.env.LIBVA_DRIVER_NAME === 'nvidia') {
+  app.commandLine.appendSwitch('disable-features', 'webrtc-hw-decoding');
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else if (Object.keys(decodeEnv).length) {
