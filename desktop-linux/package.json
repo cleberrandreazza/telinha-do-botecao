@@ -1,0 +1,16 @@
+{
+  "name": "telinha-desktop-linux",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Casca Electron do Telinha do Botecão no Linux: interface React + backend Rust via --electron-bridge.",
+  "main": "main.mjs",
+  "desktopName": "telinha-do-botecao.desktop",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.3"
+  }
+}

@@ -11,9 +11,11 @@
 //! Com a mesma origem e o mesmo mapeamento, o par (NTP, RTP) de cada trilha aponta para
 //! o instante real da captura, e o navegador consegue alinhar som e imagem.
 
+#[cfg(windows)]
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 /// Relógio RTP do Opus.
@@ -23,6 +25,8 @@ pub const VIDEO_RATE: u64 = 90_000;
 /// Unidades de 100 ns por segundo.
 pub const UNITS_PER_SEC: i64 = 10_000_000;
 
+/// Frequência do contador: QPC no Windows; no Linux, nanossegundos do `CLOCK_MONOTONIC`.
+#[cfg(windows)]
 fn frequency() -> i64 {
     static FREQUENCY: OnceLock<i64> = OnceLock::new();
     *FREQUENCY.get_or_init(|| {
@@ -38,11 +42,33 @@ pub fn counts_to_100ns(counts: i64, frequency: i64) -> i64 {
     (i128::from(counts) * i128::from(UNITS_PER_SEC) / i128::from(frequency.max(1))) as i64
 }
 
-/// QPC de agora, em unidades de 100 ns.
-pub fn qpc_now_100ns() -> i64 {
+/// Frequência do contador no Linux: `CLOCK_MONOTONIC` conta em nanossegundos.
+#[cfg(not(windows))]
+fn frequency() -> i64 {
+    1_000_000_000
+}
+
+/// Contagem atual do contador de alta resolução (QPC no Windows).
+#[cfg(windows)]
+fn counter_now() -> i64 {
     let mut counts = 0i64;
     let _ = unsafe { QueryPerformanceCounter(&mut counts) };
-    counts_to_100ns(counts, frequency())
+    counts
+}
+
+/// Contagem atual do `CLOCK_MONOTONIC`, em nanossegundos. O `Instant` do Rust no Linux lê
+/// o mesmo relógio, então o par (relógio, `Instant`) continua valendo.
+#[cfg(not(windows))]
+fn counter_now() -> i64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` é uma variável local viva; CLOCK_MONOTONIC existe em todo Linux.
+    let _ = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec * 1_000_000_000 + ts.tv_nsec
+}
+
+/// Relógio de agora, em unidades de 100 ns (QPC no Windows, `CLOCK_MONOTONIC` no Linux).
+pub fn qpc_now_100ns() -> i64 {
+    counts_to_100ns(counter_now(), frequency())
 }
 
 /// Ticks de `rate` Hz em `delta_100ns`. Negativo vira zero.

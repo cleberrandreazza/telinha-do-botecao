@@ -3,11 +3,14 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::FILETIME;
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 /// CPU consumida pelo processo (kernel + usuário), em unidades de 100 ns. `None` se o
 /// Windows recusar a consulta.
+#[cfg(windows)]
 pub fn process_cpu_100ns() -> Option<u64> {
     let (mut created, mut exited, mut kernel, mut user) =
         (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
@@ -18,6 +21,23 @@ pub fn process_cpu_100ns() -> Option<u64> {
     }
     let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
     Some(ticks(kernel) + ticks(user))
+}
+
+/// CPU consumida pelo processo no Linux (usuário + sistema), em unidades de 100 ns.
+/// `None` se `getrusage` recusar a consulta.
+#[cfg(not(windows))]
+pub fn process_cpu_100ns() -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `usage` tem o tamanho de `rusage` e é escrito pelo kernel só se a chamada der 0.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: a chamada anterior devolveu 0, então a struct foi preenchida.
+    let usage = unsafe { usage.assume_init() };
+    let to_100ns = |time: libc::timeval| {
+        (time.tv_sec.max(0) as u64) * 10_000_000 + (time.tv_usec.max(0) as u64) * 10
+    };
+    Some(to_100ns(usage.ru_utime) + to_100ns(usage.ru_stime))
 }
 
 /// Volta mais lenta dos laços de vídeo desta máquina, em ms. Zero: nenhum laço rodou.

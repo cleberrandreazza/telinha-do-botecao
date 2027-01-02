@@ -8,7 +8,7 @@ O menu do player nativo mostra:
 
 A legenda baixada é acertada pelos horários de outra legenda do arquivo; sem nenhuma que sirva, pela sincronia do áudio.
 
-O player do navegador segue o mesmo filtro, sem a tradução.
+O player do navegador segue o mesmo filtro, sem a tradução. No app Linux, que usa esse player, a tradução e as legendas de texto de dentro do arquivo também aparecem no menu.
 
 **Aparência** (botão no menu) troca cor, fundo e tamanho. Fica guardada no aparelho e só muda para a própria pessoa (`subtitleStyle.ts`). Vale nos dois players, não em YouTube e Vimeo. Legenda ASS mantém as cores dela até a pessoa escolher outra cor ou um fundo; em legenda em imagem (PGS), cor e fundo não valem.
 
@@ -24,7 +24,7 @@ A tradução entra sozinha, menos em filme falado em português. Cada PC traduz 
 ## Como funciona
 
 - `src-tauri/src/mkv_subs.rs` lê as falas pelo índice do MKV, sem ler o vídeo. Só lê o que já está no disco: num torrent, o servidor local responde 425 na hora se faltar algum pedaço, em vez de baixá-lo e disputar a internet com o filme. Depois de um salto, começa no ponto novo.
-- `web/src/hooks/useTranslatedSubtitle.ts` coordena: acha o inglês, traduz a partir de onde se está e atualiza a legenda no mpv quando a de lá está acabando.
+- `web/src/hooks/useTranslatedSubtitle.ts` coordena: acha o inglês, traduz a partir de onde se está e atualiza a legenda no player quando a de lá está acabando: no mpv (Windows) ou como WebVTT no player do navegador (app Linux, em `PartyPlayer.tsx`).
 - `web/src/lib/party/subtitleTranslation.ts` limpa o texto, junta frase partida em várias legendas e devolve cada pedaço ao seu horário.
 - `web/src/lib/party/subtitleReference.ts` acerta os horários da legenda baixada comparando com qualquer outra legenda do arquivo, mesmo em imagem ou em outra língua. Sem nenhuma, vale a sincronia pelo áudio e o ajuste manual.
 - `translator/` é o motor: um executável à parte, que fecha quando o filme acaba. A legenda traduzida é apagada ao fechar o app (sair da sessão mantém). Ao abrir, o app apaga os tradutores de outras versões e as legendas que uma queda tenha deixado.
@@ -34,13 +34,13 @@ A tradução entra sozinha, menos em filme falado em português. Cada PC traduz 
 - Motor: [CTranslate2](https://github.com/OpenNMT/CTranslate2) (MIT) com oneDNN (Apache 2.0), pelo crate `ct2rs`.
 - Modelo: [opus-mt-tc-big-en-pt](https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-pt), do grupo Helsinki-NLP (Apache-2.0 / CC-BY 4.0), com LoRA de português do Brasil (v6) treinado com pares filtrados do OpenSubtitles2024 (ODC-BY) e 1.992 exemplos próprios de gírias e expressões americanas (alguns inspirados em termos do UrbanDictionary e em anotações do Genius/rapgenius), convertido para CTranslate2 int8. Arquivos publicados em [cleberandreazza/opus-mt-tc-big-en-pt-subtitulos-ptbr-ct2](https://huggingface.co/cleberandreazza/opus-mt-tc-big-en-pt-subtitulos-ptbr-ct2).
 - No primeiro uso o app baixa cerca de 240 MB para a pasta de dados. Tudo é conferido por SHA-256. Quando o app traz um modelo novo, confere o que já está no PC uma vez (`conferido.txt` guarda o resultado) e baixa só o que mudou; se o download falhar, segue com o anterior.
-- Em dev: `cargo build --release` em `translator/`. O app acha o executável sozinho.
+- Em dev: `cargo build --release` em `translator/`. O app acha o executável sozinho. No Linux, `desktop-linux/pack.mjs` põe o executável dentro da pasta do app, e só o modelo é baixado.
 
 ## Limites
 
 - Tradução automática erra, principalmente em gíria e em palavra com dois sentidos.
 - A legenda embutida só é lida em MKV. Nos outros formatos vale a do OpenSubtitles.
-- O site e o player do navegador não traduzem.
+- O site não traduz. No app Linux, só traduz filme aberto por torrent ou link direto.
 
 ## Conferir antes do play
 

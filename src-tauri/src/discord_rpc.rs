@@ -158,28 +158,21 @@ fn frame_rejected(value: &Value) -> bool {
     value.get("evt").and_then(|item| item.as_str()) == Some("ERROR")
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod ipc {
-    use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::FromRawHandle;
 
     use super::*;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, OPEN_EXISTING,
-    };
-    use windows::Win32::System::Pipes::{PeekNamedPipe, WaitNamedPipeW};
+    #[cfg(target_os = "linux")]
+    use super::unix_socket::{open_discord_pipe, stream_alive, Stream};
+    #[cfg(windows)]
+    use super::windows_pipe::{open_discord_pipe, stream_alive, Stream};
 
     const OP_HANDSHAKE: u32 = 0;
     const OP_FRAME: u32 = 1;
-    /// O pipe do Discord recusa GENERIC_* sem o nível de identificação.
-    const PIPE_QOS: u32 = 0x0010_0000 | 0x0001_0000;
 
     pub struct DiscordPipe {
-        file: File,
+        file: Stream,
     }
 
     impl DiscordPipe {
@@ -208,19 +201,7 @@ mod ipc {
         }
 
         pub fn alive(&self) -> bool {
-            use std::os::windows::io::AsRawHandle;
-            let mut available = 0u32;
-            unsafe {
-                PeekNamedPipe(
-                    windows::Win32::Foundation::HANDLE(self.file.as_raw_handle()),
-                    None,
-                    0,
-                    None,
-                    Some(&mut available),
-                    None,
-                )
-                .is_ok()
-            }
+            stream_alive(&self.file)
         }
 
         pub fn publish(&mut self, plan: &ActivityPlan) -> Result<(), ()> {
@@ -314,7 +295,35 @@ mod ipc {
         Rejected(String),
     }
 
-    fn open_discord_pipe() -> Result<File, String> {
+}
+
+#[cfg(windows)]
+mod windows_pipe {
+    use std::fs::{File, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+
+    use super::*;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Pipes::{PeekNamedPipe, WaitNamedPipeW};
+
+    /// O pipe do Discord recusa GENERIC_* sem o nível de identificação.
+    const PIPE_QOS: u32 = 0x0010_0000 | 0x0001_0000;
+
+    pub type Stream = File;
+
+    pub fn stream_alive(file: &Stream) -> bool {
+        let mut available = 0u32;
+        unsafe {
+            PeekNamedPipe(HANDLE(file.as_raw_handle()), None, 0, None, Some(&mut available), None).is_ok()
+        }
+    }
+
+    pub fn open_discord_pipe() -> Result<File, String> {
         let mut denied = false;
         let mut last = String::from("canal ausente");
         for index in 0..10 {
@@ -379,6 +388,74 @@ mod ipc {
             }
         }
         None
+    }
+}
+
+/// No Linux o Discord escuta num socket: direto na pasta de execução do usuário, ou numa
+/// subpasta quando veio por Flatpak ou Snap.
+#[cfg(target_os = "linux")]
+mod unix_socket {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    pub type Stream = UnixStream;
+
+    const SUBDIRS: [&str; 5] = [
+        "",
+        "app/com.discordapp.Discord",
+        "snap.discord",
+        "app/dev.vencord.Vesktop",
+        ".flatpak/dev.vencord.Vesktop/xdg-run",
+    ];
+    /// Menor que os 3 s que os comandos esperam pelo `worker`.
+    const IO_TIMEOUT: Duration = Duration::from_secs(2);
+
+    pub fn open_discord_pipe() -> Result<Stream, String> {
+        let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        open_in(&base)
+    }
+
+    pub(super) fn open_in(base: &Path) -> Result<Stream, String> {
+        let mut last = String::from("canal ausente");
+        for dir in SUBDIRS {
+            for index in 0..10 {
+                let path = base.join(dir).join(format!("discord-ipc-{index}"));
+                if !path.exists() {
+                    continue;
+                }
+                // Socket esquecido por um Discord que já fechou recusa a conexão: tenta o próximo.
+                let opened = UnixStream::connect(&path).and_then(|stream| {
+                    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+                    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+                    Ok(stream)
+                });
+                match opened {
+                    Ok(stream) => return Ok(stream),
+                    Err(err) => last = format!("discord-ipc-{index}: {err}"),
+                }
+            }
+        }
+        Err(last)
+    }
+
+    /// Olha o socket sem consumir nada: 0 bytes é o outro lado fechado.
+    pub fn stream_alive(stream: &Stream) -> bool {
+        let mut byte = 0u8;
+        let read = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                (&mut byte as *mut u8).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        match read {
+            0 => false,
+            1.. => true,
+            _ => std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock,
+        }
     }
 }
 
@@ -454,7 +531,7 @@ fn process_is_elevated() -> bool {
     false
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn connect_only(client: &mut Option<ipc::DiscordPipe>) -> bool {
     match ipc::DiscordPipe::connect() {
         Ok(pipe) => {
@@ -468,7 +545,7 @@ fn connect_only(client: &mut Option<ipc::DiscordPipe>) -> bool {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn is_handshake_up(client: &mut Option<ipc::DiscordPipe>, last: Option<&PresenceState>) -> bool {
     if client.as_ref().is_some_and(|pipe| pipe.alive()) {
         return true;
@@ -480,7 +557,7 @@ fn is_handshake_up(client: &mut Option<ipc::DiscordPipe>, last: Option<&Presence
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn apply(client: &mut Option<ipc::DiscordPipe>, plan: &ActivityPlan) -> Result<(), ()> {
     if client_id().is_none() {
         return Ok(());
@@ -498,19 +575,19 @@ fn apply(client: &mut Option<ipc::DiscordPipe>, plan: &ActivityPlan) -> Result<(
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn connect_only(client: &mut Option<()>) -> bool {
     *client = None;
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn is_handshake_up(client: &mut Option<()>, _last: Option<&PresenceState>) -> bool {
     *client = None;
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn apply(client: &mut Option<()>, _plan: &ActivityPlan) -> Result<(), ()> {
     *client = None;
     Err(())
@@ -534,9 +611,9 @@ enum PresenceJob {
     },
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 type PresenceClient = ipc::DiscordPipe;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 type PresenceClient = ();
 
 fn worker(rx: mpsc::Receiver<PresenceJob>) {
@@ -576,15 +653,15 @@ fn worker(rx: mpsc::Receiver<PresenceJob>) {
                 let result = if !is_handshake_up(&mut client, last.as_ref()) {
                     Err("Discord IPC desconectado".to_string())
                 } else {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     {
                         match client.as_mut() {
                             Some(ipc_client) => ipc_client.selected_voice_channel(),
                             None => Err("Discord IPC desconectado".to_string()),
                         }
                     }
-                    #[cfg(not(windows))]
-                    { Err("Discord IPC de voz disponível apenas no Windows".to_string()) }
+                    #[cfg(not(any(windows, target_os = "linux")))]
+                    { Err("Discord IPC de voz indisponível neste sistema".to_string()) }
                 };
                 let _ = reply.send(result);
             }
@@ -811,5 +888,24 @@ mod tests {
     fn private_room_has_no_open_button() {
         let activity = activity_value(&plan_activity(&sample(true)), ButtonShape::Objects).expect("atividade");
         assert!(activity.get("buttons").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_finds_the_socket_and_notices_when_discord_closes() {
+        use std::os::unix::net::UnixListener;
+        let base = std::env::temp_dir().join(format!("telinha-ipc-{}", std::process::id()));
+        let flatpak = base.join("app/com.discordapp.Discord");
+        std::fs::create_dir_all(&flatpak).unwrap();
+        assert!(unix_socket::open_in(&base).is_err());
+        // Socket morto na pasta principal não impede de achar o vivo.
+        drop(UnixListener::bind(base.join("discord-ipc-0")).unwrap());
+        let server = UnixListener::bind(flatpak.join("discord-ipc-0")).unwrap();
+        let stream = unix_socket::open_in(&base).unwrap();
+        let (peer, _) = server.accept().unwrap();
+        assert!(unix_socket::stream_alive(&stream));
+        drop(peer);
+        assert!(!unix_socket::stream_alive(&stream));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

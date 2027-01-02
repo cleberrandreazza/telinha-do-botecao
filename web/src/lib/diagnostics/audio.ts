@@ -451,15 +451,18 @@ export interface AudioScopeDecision {
  * `windowAudioFallback`: o navegador recusou `windowAudio: 'window' | 'system'`
  * e a captura saiu com `exclude`. Uma janela nesse caso não tem áudio
  * garantido no escopo pedido, então qualquer track é descartada.
+ * `systemAudioNode`: no app Linux a faixa vem de um nó próprio, que já deixa o app de
+ * fora. Ela não depende da superfície, que o Electron nem sempre informa.
  */
 export function decideAudioScope(
   mode: AudioMode,
   surface: string,
-  options: { windowAudioFallback?: boolean } = {},
+  options: { windowAudioFallback?: boolean; systemAudioNode?: boolean } = {},
 ): AudioScopeDecision {
   if (mode === 'off') {
     return { keepAudio: false, policy: 'off', message: disabledAudioMessage() };
   }
+  if (options.systemAudioNode) return { keepAudio: true, policy: 'linux-system-node', message: null };
   if (surface !== 'browser' && surface !== 'window' && surface !== 'monitor') {
     return {
       keepAudio: false,
@@ -550,6 +553,7 @@ export function commitPreparedShare(args: {
   scopeUnsupported?: boolean;
   /** A captura recuou de `windowAudio: 'window' | 'system'` para `exclude`. */
   windowAudioFallback?: boolean;
+  systemAudioNode?: boolean;
   assignLocal: (stream: ScopeStream, prepared: PreparedShare) => void;
   startSharing: () => void;
 }): PreparedShare {
@@ -560,7 +564,10 @@ export function commitPreparedShare(args: {
       policy: 'scope-unsupported',
       message: 'Navegador não oferece opções suficientes para garantir o escopo solicitado. A transmissão segue só com vídeo.',
     }
-    : decideAudioScope(args.mode, surface, { windowAudioFallback: args.windowAudioFallback });
+    : decideAudioScope(args.mode, surface, {
+      windowAudioFallback: args.windowAudioFallback,
+      systemAudioNode: args.systemAudioNode,
+    });
   const counts = stripDisallowedAudio(args.stream, decision.keepAudio);
   let message = decision.message;
   if (decision.keepAudio && counts.kept === 0) {

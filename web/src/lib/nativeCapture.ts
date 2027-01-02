@@ -49,6 +49,15 @@ export function streamConfigForShare(request: NativeShareRequest): StreamConfig 
   };
 }
 
+/**
+ * Linux: abre o seletor do sistema e devolve o pedido com a fonte escolhida, ou `null` se a
+ * pessoa cancelou. O número vale para uma transmissão ou uma troca.
+ */
+export async function pickSystemSource(options: NativeShareRequest): Promise<NativeShareRequest | null> {
+  const picked = await invoke<{ id: string; kind: CaptureSource['kind'] } | null>('pick_native_source');
+  return picked && { ...options, sourceId: picked.id, kind: picked.kind };
+}
+
 /** `showAll` desliga os filtros de overlay e de janela de ferramenta (opção "Mostrar todas as janelas"). */
 export async function listCaptureSources(showAll = false): Promise<CaptureSource[]> {
   const sources = await invoke<CaptureSource[]>('list_capture_sources', { showAll });

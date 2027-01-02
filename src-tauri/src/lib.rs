@@ -1,7 +1,15 @@
 mod ai_router;
+// Modo ponte (Electron no Linux): só com `--electron-bridge`; fora disso nada muda.
+#[cfg(target_os = "linux")]
+mod electron_bridge;
+#[cfg(windows)]
+mod capture;
+#[cfg(not(windows))]
+#[path = "capture_stub.rs"]
 mod capture;
 #[allow(dead_code)]
 mod native_stream;
+#[cfg(windows)]
 mod native_player_poc;
 mod native_mpv;
 mod webview_memory;
@@ -13,20 +21,45 @@ mod discord_rpc;
 mod chat_file;
 mod external_url;
 mod json_export;
+#[cfg(windows)]
 mod loopback;
 mod mkv_subs;
 mod packet_buffer;
+mod party_audio;
 mod party_guard;
 mod party_local;
 mod party_storage;
 mod pet_overlay;
 mod subtitle_translator;
+#[cfg(windows)]
 mod screen_audio;
+#[cfg(windows)]
 mod screen_mix;
 mod system_idle;
 mod window_border;
 mod updater;
+mod updater_linux;
 mod youtube_storyboard;
+
+#[cfg(target_os = "linux")]
+fn bridge_requested() -> bool {
+    electron_bridge::requested()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bridge_requested() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn bridge_setup(app: &tauri::App) -> tauri::Result<()> {
+    electron_bridge::setup(app)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bridge_setup(_app: &tauri::App) -> tauri::Result<()> {
+    Ok(())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -35,6 +68,12 @@ pub fn run() {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
     let profile_for_setup = profile.clone();
+    let bridge = bridge_requested();
+    // Na ponte a janela "main" não vem do tauri.conf.json: ela é criada escondida no setup.
+    let mut context = tauri::generate_context!();
+    if bridge {
+        context.config_mut().app.windows.clear();
+    }
 
     let mut builder = tauri::Builder::default().plugin(tauri_plugin_os::init());
 
@@ -54,7 +93,7 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     }
 
-    builder
+    let builder = builder
         .on_window_event(|window, event| {
             pet_overlay::on_window_event(window, event);
             webview_memory::on_window_event(window, event);
@@ -63,14 +102,18 @@ pub fn run() {
         .manage(chat_file::SavedChatFiles::default())
         .manage(packet_buffer::PacketHub::default())
         .manage(deep_link::PendingJoin::default())
-        .manage(party_local::PartyGateway::default())
-        .manage(native_player_poc::NativePlayerPocState::default())
+        .manage(party_local::PartyGateway::default());
+    #[cfg(windows)]
+    let builder = builder.manage(native_player_poc::NativePlayerPocState::default());
+    builder
         .manage(native_mpv::NativeMpvState::default())
         .manage(live_mpv::LiveMpvState::default())
         .invoke_handler(tauri::generate_handler![
             system_idle::system_idle_ms,
             updater::check_for_update,
             updater::install_portable_update,
+            #[cfg(target_os = "linux")]
+            native_stream::capture_linux::pick_native_source,
             native_stream::host::start_native_transmission,
             native_stream::host::stop_native_transmission,
             native_stream::host::switch_native_capture,
@@ -103,6 +146,8 @@ pub fn run() {
             external_url::open_external_url,
             deep_link::take_pending_join,
             deep_link::take_pending_invite,
+            #[cfg(target_os = "linux")]
+            deep_link::accept_deep_link,
             json_export::save_json_file,
             json_export::save_zip_file,
             desktop_prefs::desktop_prefs_get,
@@ -115,6 +160,7 @@ pub fn run() {
             party_local::party_local_audio_flags,
             party_local::party_local_stop,
             party_local::party_local_clear,
+            party_audio::party_audio_convert_available,
             #[cfg(windows)]
             native_player_poc::native_player_poc_start,
             #[cfg(windows)]
@@ -204,6 +250,12 @@ pub fn run() {
         ])
         .setup(move |app| {
             use tauri::Manager;
+            if bridge {
+                // Sem UI nativa: nada de bandeja, overlay do Pet nem mostrar a janela.
+                bridge_setup(app)?;
+                subtitle_translator::sweep_generated(app.handle());
+                return Ok(());
+            }
             #[cfg(windows)]
             if let Some(ref profile_name) = profile_for_setup {
                 if let Err(err) = recreate_main_for_profile(app, profile_name) {
@@ -246,11 +298,14 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("erro ao iniciar o Telinha do Botecao")
         .run(|app, event| {
             // Motor BitTorrent compartilhado: para com calma ao fechar (no máximo 3 s).
             if let tauri::RunEvent::Exit = event {
+                // Sair com a placa em uso trava no encerramento do driver da NVIDIA.
+                #[cfg(target_os = "linux")]
+                native_stream::host::stop();
                 subtitle_translator::remove_generated(app);
                 tauri::async_runtime::block_on(async {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), party_local::shutdown_shared_torrent()).await;

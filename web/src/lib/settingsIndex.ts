@@ -86,6 +86,14 @@ export const SETTING_ITEMS: SettingItem[] = [
   { anchor: 'report-manual', section: 'report', title: 'Criar issue manualmente', keywords: 'sugestão melhoria feedback bug issue github manual' },
 ];
 
+/** Partes do app que ainda não existem no Linux. */
+const MISSING_ON_LINUX = new Set(['pet', 'app']);
+
+export function forLinux<T extends { id?: string; section?: string; anchor?: string }>(entries: T[], linux: boolean): T[] {
+  if (!linux) return entries;
+  return entries.filter((entry) => !MISSING_ON_LINUX.has(entry.id ?? entry.section ?? '') && entry.anchor !== 'titlebar');
+}
+
 /** O que aparece nesta plataforma: na web, sem o que é só do app; com `support`, sem o que o navegador não oferece. */
 export function forPlatform<T extends { desktopOnly?: boolean; needs?: DeviceFeature }>(entries: T[], desktop: boolean, support?: DeviceSupport): T[] {
   return entries.filter((entry) => (!entry.desktopOnly || desktop) && (desktop || !support || !entry.needs || support[entry.needs]));

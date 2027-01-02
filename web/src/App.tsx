@@ -17,7 +17,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { logSinal, readSinal, stampSinal } from './lib/sinalTrace';
-import { getSignalingHttpOrigin, getSignalingUrl, isTauriDesktop } from './lib/utils';
+import { getSignalingHttpOrigin, getSignalingUrl, isLinuxDesktop, isNativeStreamDesktop, isTauriDesktop } from './lib/utils';
 import { currentDeviceCanRunDesktopApp } from './lib/devicePlatform';
 import { startDesktopVisualPause } from './lib/desktopVisualPause';
 import { useHeldVisualDispatch } from './lib/useHeldVisualUpdate';
@@ -74,7 +74,7 @@ import Room from './components/Room';
 import Reconnecting from './components/Reconnecting';
 import StreamSettings from './components/StreamSettings';
 import DesktopSourcePicker from './components/DesktopSourcePicker';
-import { captureQualityFromSettings, nativeTargetHeight, streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
+import { captureQualityFromSettings, nativeTargetHeight, pickSystemSource, streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
 import { clearNativePipelineError, noteNativePipelineError, readNativePipelineError } from './lib/nativePipeline';
 import {
   BROWSER_SHARE_LABEL,
@@ -385,6 +385,9 @@ function roomIdentity(localNickname: string) {
   return resolveIdentity(peekDiscordProfile(), { nickname: localNickname, avatarUrl: clientAvatarForSignaling() });
 }
 
+/** Só a casca Linux responde `missingAudio`: o nó de som do PC não subiu. */
+const MISSING_SYSTEM_AUDIO_NOTICE = 'Sua live está sem som: não consegui capturar o áudio do PC.';
+
 export default function App() {
   const version = useVersionCheck();
   const desktopUpdate = useDesktopUpdate();
@@ -666,7 +669,7 @@ export default function App() {
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
   const [sidebarExpanded, setSidebarExpanded] = useState(() => loadSettings().sidebarExpanded);
-  const [nativeTitlebar, setNativeTitlebar] = useState(() => isTauriDesktop() && loadSettings().titlebar === 'native');
+  const [nativeTitlebar, setNativeTitlebar] = useState(() => isLinuxDesktop() || (isTauriDesktop() && loadSettings().titlebar === 'native'));
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({ connected: false, adminRequired: false, isElevated: false });
   /** Dono da sala: expulsa (com ou sem prazo). */
   const [roomOwner, setRoomOwner] = useState(false);
@@ -1217,13 +1220,16 @@ export default function App() {
    * corrente na hora do evento carimbaria a sala errada.
    */
   const nativeShareGenerationRef = useRef<PetRoomGenerationTicket | null>(null);
-  /** O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador. */
-  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => readNativeFallback());
+  /**
+   * O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador.
+   * No Linux vale só até fechar o app: lá o motivo pode ser o seletor do sistema, que volta.
+   */
+  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => (isLinuxDesktop() ? null : readNativeFallback()));
   const nativeUnavailableRef = useRef(nativeFallbackReason !== null);
   const markNativeFallback = useCallback((message: string) => {
-    const reason = message.replace(/^modo-compativel:\s*/i, '').trim();
     nativeUnavailableRef.current = true;
-    rememberNativeFallback(reason);
+    const reason = message.replace(/^modo-compativel:\s*/i, '').trim();
+    if (!isLinuxDesktop()) rememberNativeFallback(reason);
     setNativeFallbackReason(reason);
   }, []);
   const clearNativeFallbackFlag = useCallback(() => {
@@ -1434,7 +1440,7 @@ export default function App() {
           id: msg.peerId,
           nickname: nickRef.current,
           isSharing: false,
-          isDesktop: isTauriDesktop(),
+          isDesktop: isNativeStreamDesktop(),
           avatarUrl: peerAvatarSrc(msg.avatarUrl) ?? roomIdentity(createdNick).avatarUrl,
           micMuted: true,
           camOn: false,
@@ -1464,8 +1470,11 @@ export default function App() {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
           if (action === 'share') window.setTimeout(() => {
-            setDesktopPickerMode('start');
-            setShowDesktopPicker(true);
+            if (isLinuxDesktop() && nativeUnavailableRef.current) setShowSettings(true);
+            else {
+              setDesktopPickerMode('start');
+              setShowDesktopPicker(true);
+            }
             void revealPetMainWithoutResize().catch(reportPetTransitionError);
           }, 500);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 500);
@@ -1491,7 +1500,7 @@ export default function App() {
           id: msg.peerId,
           nickname: joinedNick,
           isSharing: false,
-          isDesktop: isTauriDesktop(),
+          isDesktop: isNativeStreamDesktop(),
           avatarUrl: peerAvatarSrc(msg.avatarUrl),
           micMuted: true,
           camOn: false,
@@ -1570,8 +1579,11 @@ export default function App() {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
           if (action === 'share') window.setTimeout(() => {
-            setDesktopPickerMode('start');
-            setShowDesktopPicker(true);
+            if (isLinuxDesktop() && nativeUnavailableRef.current) setShowSettings(true);
+            else {
+              setDesktopPickerMode('start');
+              setShowDesktopPicker(true);
+            }
             void revealPetMainWithoutResize().catch(reportPetTransitionError);
           }, 250);
           if (action === 'party') window.setTimeout(openPetPartyFromPet, 250);
@@ -2159,7 +2171,7 @@ export default function App() {
         type: 'create-room',
         nickname: nick,
         password,
-        isDesktop: isTauriDesktop(),
+        isDesktop: isNativeStreamDesktop(),
         clientVersion: __DESKTOP_VERSION__,
         clientId: myClientIdRef.current || undefined,
         ...(discordSessionRef.current ? { discordSession: discordSessionRef.current } : {}),
@@ -2190,7 +2202,7 @@ export default function App() {
         code,
         nickname: nick,
         password,
-        isDesktop: isTauriDesktop(),
+        isDesktop: isNativeStreamDesktop(),
         clientVersion: __DESKTOP_VERSION__,
         ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
         ...(ticket ? { ticket } : {}),
@@ -2263,11 +2275,13 @@ export default function App() {
     setError(null);
     if (webShareNeedsDesktopPrompt({
       // No app, só chega aqui quando o encoder de hardware não abriu: nada de sugerir o app.
-      isDesktopApp: isTauriDesktop(),
+      isDesktopApp: isNativeStreamDesktop(),
       peers: peersRef.current,
       myPeerId: myPeerIdRef.current,
     })) {
-      setShowDesktopPrompt(true);
+      // O app de Linux não repassa: vale o limite de qualidade, sem oferecer o app de Windows.
+      if (isLinuxDesktop()) handleContinueInBrowser();
+      else setShowDesktopPrompt(true);
       return;
     }
     setShowSettings(true);
@@ -2287,7 +2301,8 @@ export default function App() {
     setNickname(nick);
     setDiscordFollow(settings.discordFollow);
     setSidebarExpanded(settings.sidebarExpanded);
-    if (isTauriDesktop()) {
+    // No Linux a barra é sempre a do sistema: no Wayland o app não move a própria janela.
+    if (isNativeStreamDesktop()) {
       setNativeTitlebar(settings.titlebar === 'native');
       void invoke('set_native_titlebar', { native: settings.titlebar === 'native' }).catch(() => {});
     }
@@ -2776,7 +2791,7 @@ export default function App() {
   }, [localStream]);
 
   useEffect(() => {
-    if (isTauriDesktop()) {
+    if (isNativeStreamDesktop()) {
       browserLimitAcceptedRef.current = false;
       webQualityLimitedRef.current = false;
       setWebQualityLimited(false);
@@ -2871,12 +2886,13 @@ export default function App() {
   const handleNativeSwitch = async (request: NativeShareRequest) => {
     const petActionStarted = petCaptureActionRef.current;
     try {
-      await invoke('switch_native_capture', {
+      const switched = await invoke<{ missingAudio?: boolean } | null>('switch_native_capture', {
         sourceId: request.sourceId,
         kind: request.kind,
         captureAudio: request.captureAudio,
       });
-      nativeCaptureAudioRef.current = request.captureAudio;
+      nativeCaptureAudioRef.current = request.captureAudio && !switched?.missingAudio;
+      if (switched?.missingAudio) setStreamerNotice(MISSING_SYSTEM_AUDIO_NOTICE);
       await invoke('set_native_resolution', { targetHeight: nativeTargetHeight(request.quality) });
       const resolution = streamConfigForShare(request).resolution;
       streamResolutionRef.current = resolution;
@@ -2889,6 +2905,40 @@ export default function App() {
       setStreamerNotice(shareErrorText(cause));
       if (petActionStarted) clearPetLockedAction(true);
     }
+  };
+
+  /**
+   * Sem encoder H.264 de hardware: a sessão segue pela captura do navegador (getDisplayMedia),
+   * o mesmo caminho da versão web. Se o navegador recusar por falta de clique recente,
+   * o próximo clique em Compartilhar já vem direto para cá.
+   */
+  const fallBackToBrowserCapture = async (message: string, request: NativeShareRequest) => {
+    nativeActiveRef.current = false;
+    markNativeFallback(message);
+    rtcRef.current?.setNativeHost(false);
+    setShareNotice(BROWSER_SHARE_LABEL);
+    setShareReason(message.replace(/^modo-compativel:\s*/i, ''));
+    setStreamerNotice(compatibleFallbackText(message));
+    setShowDesktopPicker(false);
+    await handleStartSharing(streamConfigForShare(request));
+  };
+
+  /** No Linux quem mostra as telas e janelas é o sistema. `null`: a pessoa cancelou lá. */
+  const handlePickedStart = async (options: NativeShareRequest) => {
+    const switching = desktopPickerMode === 'switch' && nativeActiveRef.current;
+    let request: NativeShareRequest | null = options;
+    if (isLinuxDesktop()) {
+      try {
+        request = await pickSystemSource(options);
+      } catch (cause) {
+        const message = shareErrorText(cause);
+        if (switching || !isCompatibleFallback(message)) throw cause;
+        await fallBackToBrowserCapture(message, options);
+        return;
+      }
+      if (!request) return;
+    }
+    await (switching ? handleNativeSwitch(request) : handleNativeStart(request));
   };
 
   const handleNativeStart = async (request: NativeShareRequest) => {
@@ -2905,8 +2955,9 @@ export default function App() {
     rtcRef.current?.setNativeHost(true);
     rtcRef.current?.stopScreenShare();
     setLocalStream(null);
+    let missingAudio = false;
     try {
-      await invoke('start_native_transmission', {
+      const started = await invoke<{ missingAudio?: boolean } | null>('start_native_transmission', {
         sourceId: request.sourceId,
         kind: request.kind,
         captureAudio: request.captureAudio,
@@ -2918,6 +2969,7 @@ export default function App() {
         fpsMode: request.fpsMode ?? 'auto',
         targetHeight: nativeTargetHeight(request.quality),
       });
+      missingAudio = started?.missingAudio === true;
     } catch (cause) {
       let message = shareErrorText(cause);
       try {
@@ -2936,27 +2988,17 @@ export default function App() {
         setStreamerNotice(`Transmissão nativa falhou: ${message.replace(/^modo-compativel:\s*/i, '')}`);
         throw cause;
       }
-      // Sem encoder H.264 de hardware: a sessão segue pela captura do navegador (getDisplayMedia),
-      // o mesmo caminho da versão web. Se o navegador recusar por falta de clique recente,
-      // o próximo clique em Compartilhar já vem direto para cá.
-      nativeActiveRef.current = false;
-      markNativeFallback(message);
-      rtcRef.current?.setNativeHost(false);
-      setShareNotice(BROWSER_SHARE_LABEL);
-      setShareReason(message.replace(/^modo-compativel:\s*/i, ''));
-      setStreamerNotice(compatibleFallbackText(message));
-      setShowDesktopPicker(false);
-      await handleStartSharing(streamConfigForShare(request));
+      await fallBackToBrowserCapture(message, request);
       return;
     }
     // Ok do Rust: fecha o seletor na hora, mesmo com banner antigo de list_capture_sources.
     clearNativeFallbackFlag();
     clearNativePipelineError();
-    setStreamerNotice(null);
+    setStreamerNotice(missingAudio ? MISSING_SYSTEM_AUDIO_NOTICE : null);
     setShareReason(null);
     setShowDesktopPicker(false);
     nativeActiveRef.current = true;
-    nativeCaptureAudioRef.current = request.captureAudio;
+    nativeCaptureAudioRef.current = request.captureAudio && !missingAudio;
     rtcRef.current?.setNativeHost(true);
     setIsSharing(true);
     const nativeFps: StreamFrameRate = request.fpsMode === '30' ? 30 : 60;
@@ -3889,7 +3931,7 @@ export default function App() {
           type: 'join-room',
           code: session.code,
           nickname: identity.nickname,
-          isDesktop: isTauriDesktop(),
+          isDesktop: isNativeStreamDesktop(),
           clientVersion: __DESKTOP_VERSION__,
           ...(roomSecretRef.current ? { password: roomSecretRef.current } : {}),
           ...(myClientIdRef.current ? { clientId: myClientIdRef.current } : {}),
@@ -4946,6 +4988,8 @@ export default function App() {
           progress={desktopUpdate.progress}
           error={desktopUpdate.error}
           onRetry={desktopUpdate.retry}
+          onPostpone={desktopUpdate.postpone}
+          asksPassword={isLinuxDesktop()}
         />
       )}
 
@@ -5072,7 +5116,7 @@ export default function App() {
             peers,
           })}
           qualityLimited={webQualityLimited}
-          desktopCapture={isTauriDesktop()}
+          desktopCapture={isNativeStreamDesktop()}
           hideDiscordActivity={hideDiscord}
           discordConnected={discordHideSwitchVisible(isTauriDesktop(), discordStatus.connected)}
           discordAdminRestart={discordAdminRestartVisible(isTauriDesktop(), discordStatus)}
@@ -5195,13 +5239,8 @@ export default function App() {
           skipEntrance={petActionRestored || Boolean(petLockedAction)}
           externalTransition={Boolean(petLockedAction)}
           initialCaptureAudio={desktopPickerMode === 'switch' && nativeActiveRef.current ? nativeCaptureAudioRef.current : true}
-          onNativeStart={async (request) => {
-            if (desktopPickerMode === 'switch' && nativeActiveRef.current) {
-              await handleNativeSwitch(request);
-              return;
-            }
-            await handleNativeStart(request);
-          }}
+          systemPicker={isLinuxDesktop()}
+          onNativeStart={handlePickedStart}
           onCancel={() => {
             if (petLockedAction) {
               clearPetLockedAction(true);

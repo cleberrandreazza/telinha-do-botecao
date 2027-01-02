@@ -24,7 +24,7 @@ export interface EmbeddedSubtitleTrack {
 }
 
 const COMMENTARY = /comment|coment[áa]rio|trivia/i;
-const PARTIAL = /forced|for[çc]ad|signs?\b|songs?\b|lyrics|karaoke/i;
+export const PARTIAL = /forced|for[çc]ad|signs?\b|songs?\b|lyrics|karaoke/i;
 const SDH = /\bsdh\b|\bcc\b|hearing|closed/i;
 
 function base(lang: string): string {

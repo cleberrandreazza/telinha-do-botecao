@@ -14,6 +14,7 @@
     "test:load": "node scripts/load-test.mjs",
     "test:party": "node scripts/viewer-bot/party-join-check.mjs && node --experimental-strip-types scripts/viewer-bot/native-join-check.mjs",
     "test:relay": "node scripts/viewer-bot/relay-bot.mjs",
+    "linux:start": "npm --prefix desktop-linux start",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --no-bundle"
   },

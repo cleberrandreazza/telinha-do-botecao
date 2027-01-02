@@ -94,8 +94,10 @@ const STR0M_PACING_FACTOR: f64 = 1.1;
 
 /// `timeBeginPeriod(1)` enquanto a thread do str0m existe. Sem isso o Windows
 /// acorda o `recv` na granularidade de ~15 ms e o pacer não esvazia.
+#[cfg(windows)]
 pub(crate) struct TimerPeriod;
 
+#[cfg(windows)]
 impl TimerPeriod {
     pub(crate) fn begin() -> Self {
         let status = unsafe { windows::Win32::Media::timeBeginPeriod(1) };
@@ -106,11 +108,23 @@ impl TimerPeriod {
     }
 }
 
+#[cfg(windows)]
 impl Drop for TimerPeriod {
     fn drop(&mut self) {
         unsafe {
             windows::Win32::Media::timeEndPeriod(1);
         }
+    }
+}
+
+/// No Linux o `recv` do str0m já acorda no prazo do `poll`; não há granularidade a trocar.
+#[cfg(not(windows))]
+pub(crate) struct TimerPeriod;
+
+#[cfg(not(windows))]
+impl TimerPeriod {
+    pub(crate) fn begin() -> Self {
+        Self
     }
 }
 
@@ -2543,6 +2557,21 @@ impl RtcLoop {
             {
                 UdpSend::Sent
             }
+            // No Linux o mesmo caso chega com outros nomes: origem que não alcança o destino
+            // (EINVAL), firewall (EPERM), placa que caiu (ENETDOWN, EADDRNOTAVAIL).
+            #[cfg(target_os = "linux")]
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::InvalidInput
+                        | ErrorKind::PermissionDenied
+                        | ErrorKind::NetworkDown
+                        | ErrorKind::AddrNotAvailable
+                        | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                UdpSend::Sent
+            }
             Err(err) => {
                 viewer.gone.get_or_insert_with(|| format!("udp: {err}"));
                 UdpSend::Dead
@@ -3438,6 +3467,38 @@ fn announced_hosts(bound: SocketAddr) -> Vec<SocketAddr> {
     hosts
 }
 
+/// IPv4 das interfaces ativas, no Linux, pelo `getifaddrs`.
+#[cfg(not(windows))]
+fn interface_ipv4s() -> Vec<Ipv4Addr> {
+    let mut ips = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: `getifaddrs` preenche `head` com uma lista que é liberada por `freeifaddrs`
+    // no fim desta função; nenhum ponteiro da lista é usado depois disso.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return ips;
+    }
+    let mut cursor = head;
+    while !cursor.is_null() {
+        // SAFETY: cada nó da lista é válido até `freeifaddrs`.
+        let entry = unsafe { &*cursor };
+        let up = entry.ifa_flags & (libc::IFF_UP as u32) != 0;
+        if up && !entry.ifa_addr.is_null() {
+            // SAFETY: `sa_family` está em todo `sockaddr`, então a leitura é válida.
+            let family = unsafe { (*entry.ifa_addr).sa_family } as libc::c_int;
+            if family == libc::AF_INET {
+                // SAFETY: a família é AF_INET, então o endereço é um `sockaddr_in`.
+                let v4 = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+                ips.push(Ipv4Addr::from(u32::from_be(v4.sin_addr.s_addr)));
+            }
+        }
+        cursor = entry.ifa_next;
+    }
+    // SAFETY: `head` veio de `getifaddrs` e não é mais usado.
+    unsafe { libc::freeifaddrs(head) };
+    ips
+}
+
+#[cfg(windows)]
 fn interface_ipv4s() -> Vec<Ipv4Addr> {
     use windows::Win32::NetworkManagement::IpHelper::{
         GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
@@ -3486,6 +3547,7 @@ fn interface_ipv4s() -> Vec<Ipv4Addr> {
     ips
 }
 
+#[cfg(windows)]
 fn allow_inbound_udp() {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -3540,6 +3602,10 @@ fn allow_inbound_udp() {
         Err(err) => eprintln!("[encode-poc] firewall: {err}"),
     }
 }
+
+/// No Linux não há regra de firewall para o app: o tráfego UDP segue como está.
+#[cfg(not(windows))]
+fn allow_inbound_udp() {}
 
 enum FirewallAdd {
     Added,
@@ -4662,7 +4728,7 @@ fn run_session(
     let video_units = Arc::new(VideoUnitQueue::default());
     let done = Arc::new(AtomicBool::new(false));
     crate::native_stream::host::set_boot_stage("escolhendo o encoder");
-    let (encoder_kind, encoder_reason) = chosen_encoder(config.encoder, gpu.device())?;
+    let (encoder_kind, encoder_reason) = choose_encoder(config.encoder, gpu)?;
     eprintln!(
         "[encode-poc] encoder escolhido={} motivo={encoder_reason}",
         encoder_kind.name()
@@ -4743,10 +4809,22 @@ fn run_session(
     result
 }
 
+/// Escolhe o encoder pelo adaptador D3D11 (Windows) ou pelo resolvedor do Linux.
+#[cfg(windows)]
+fn choose_encoder(kind: VideoEncoderKind, gpu: &Gpu) -> Result<(VideoEncoderKind, String), String> {
+    chosen_encoder(kind, gpu.device())
+}
+
+#[cfg(not(windows))]
+fn choose_encoder(kind: VideoEncoderKind, _gpu: &Gpu) -> Result<(VideoEncoderKind, String), String> {
+    crate::native_stream::convert::resolve_encoder(kind)
+}
+
 /// Codifica cada quadro novo da captura enquanto houver espectador. Sem quadro novo,
 /// não há encode; o IDR pedido com a tela parada recodifica o último quadro. Um encode só
 /// para todos os espectadores: Baseline / Constrained Baseline (42e02a, 42002a), sem
 /// B-frames; SPS/PPS repetidos antes de cada IDR para OpenH264.
+#[cfg(windows)]
 fn chosen_encoder(
     kind: VideoEncoderKind,
     device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
@@ -4811,6 +4889,7 @@ fn open_hardware_encoder(
     Err(message)
 }
 
+#[cfg(windows)]
 fn open_one_encoder(
     kind: VideoEncoderKind,
     gpu: &Gpu,
@@ -4841,6 +4920,19 @@ fn open_one_encoder(
         VideoEncoderKind::Ffmpeg => Err("o FFmpeg ficou de fora da transmissão nativa".into()),
         VideoEncoderKind::Auto => Err("encoder auto não foi resolvido".into()),
     }
+}
+
+#[cfg(not(windows))]
+fn open_one_encoder(
+    kind: VideoEncoderKind,
+    gpu: &Gpu,
+    width: u32,
+    height: u32,
+    bitrate: i64,
+    config: &RunConfig,
+) -> Result<Box<dyn LiveEncode>, String> {
+    let (width, height) = crate::native_stream::encode::encode_even_dims(width, height);
+    crate::native_stream::convert::open_encoder(kind, gpu, width, height, bitrate, config)
 }
 
 fn encode_frames(
@@ -7109,7 +7201,7 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         let mut state = test_loop_with(wake, false);
         let (_browser, offer, _pending) = Browser::offer(118, 0x42e02a);
         let (mut viewer, _answer) = state.accept(&offer, None, Instant::now(), 0).expect("offer");
-        // Socket em 127.0.0.1 não alcança a rede local: o Windows devolve 10051.
+        // Socket em 127.0.0.1 não alcança a rede: o Windows devolve 10051 e o Linux, EINVAL.
         let sent = state.write_udp(&mut viewer, b"stun", "192.0.2.1:9".parse().unwrap());
         assert!(matches!(sent, UdpSend::Sent));
         assert_eq!(viewer.gone, None);

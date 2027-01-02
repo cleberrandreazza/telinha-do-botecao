@@ -5,17 +5,24 @@ import { SEEK_THRESHOLD_S, expectedPosition, formatClock, guardCorrectionSeek, p
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
 import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, originalAudioIndex, type FileAudioTrack } from '../lib/party/audioTracks';
-import { partyLocalAudioFlags, partyLocalStatus, partyLocalSubtitle } from '../lib/party/partyLocal';
+import { audioRoute, isConvertibleSource, playablePosition } from '../lib/party/convertedAudio';
+import { useConvertedAudio } from '../hooks/useConvertedAudio';
+import { partyLocalAudioFlags, partyLocalStatus, partyLocalSubtitle, partyTorrentSubtitles } from '../lib/party/partyLocal';
 import { localStatusCopy, type PartyLocalStatus } from '../lib/party/localStatus';
 import { isBrazilianPortuguese, listedSubtitles, preferredSubtitleIndex, presentSubtitles, subtitleFailureNotice, subtitleLanguageName } from '../lib/party/subtitleLabels';
 import { loadSubtitleStyle, saveSubtitleStyle, videojsSubtitleStyle } from '../lib/party/subtitleStyle';
 import { SUBTITLE_OFFSET_FINE, applyCueTiming, nextSubtitleOffset, type ShiftableCue } from '../lib/party/subtitleOffset';
 import { loadSubtitleAutoSyncPref, parseSubtitleCues, saveSubtitleAutoSyncPref, voiceBandDb } from '../lib/party/subtitleAutoSync';
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
-import { isTauriDesktop } from '../lib/utils';
+import { useTranslatedSubtitle } from '../hooks/useTranslatedSubtitle';
+import { useEmbeddedSubtitle, useEmbeddedSubtitleTracks } from '../hooks/useEmbeddedSubtitle';
+import { embeddedTrackNumber, followChosen, isPartialOption, isEmbeddedSubtitleUrl } from '../lib/party/embeddedSubtitles';
+import { toSrt } from '../lib/party/subtitleTranslation';
+import { isLinuxDesktop, isTauriDesktop } from '../lib/utils';
 import { partyEventTitle } from '../lib/party/partyPoster';
 import { splitWatchTitle } from '../lib/party/titleShape';
-import type { PartyMedia, PartyState } from '../lib/party/partyTypes';
+import type { PartyMedia, PartyState, PartySubtitle } from '../lib/party/partyTypes';
+import { TRANSLATED_SUBTITLE_URL } from '../lib/party/nativeMpvTracks';
 import { createElementVolumeGraph, STREAM_VIEWER_GAIN_MAX, type StreamVolumeGraph } from '../lib/streamVolumeGraph';
 import { PlayerControlsBar } from './ui/PlayerControlsBar';
 import { PlayerErrorState } from './ui/PlayerErrorState';
@@ -63,6 +70,8 @@ import { partyLog } from '../lib/party/partyLog';
 import { usePlayerChrome } from '../hooks/usePlayerChrome';
 
 const VOLUME_KEY = 'botecao-party-volume';
+/** `subtitleIndex` da traduzida neste PC: fora da lista, para a lista poder crescer sem trocá-la. */
+const TRANSLATED_INDEX = -2;
 const SYNC_INTERVAL_MS = 500;
 /** Durante a entrada o passo é curto: o play sai junto com o relógio da sala. */
 const ENTRY_INTERVAL_MS = 50;
@@ -128,6 +137,7 @@ function PartyVideoJsPlayer({
   hidden = false,
   onControl,
   onReadyChange,
+  onSubtitleTiming,
   onQueueEnded,
   onLeave,
   canEnd = false,
@@ -158,12 +168,34 @@ function PartyVideoJsPlayer({
   const [subtitleOffset, setSubtitleOffset] = useState(0);
   /** Escala de framerate (1 = normal), só a sincronia automática muda. */
   const [subtitleScale, setSubtitleScale] = useState(1);
+  const [autoSyncPref, setAutoSyncPref] = useState(loadSubtitleAutoSyncPref);
+  const [autoSyncPaused, setAutoSyncPaused] = useState(false);
   const [subtitleStyle, setSubtitleStyle] = useState(loadSubtitleStyle);
   const subtitleTimingRef = useRef({ offset: 0, scale: 1 });
   subtitleTimingRef.current = { offset: subtitleOffset, scale: subtitleScale };
   const subtitleTrackRef = useRef<TextTrack | null>(null);
   const cueOriginalsRef = useRef(new WeakMap<ShiftableCue, { start: number; end: number }>());
-  const subtitleOptions = useMemo(() => presentSubtitles(listedSubtitles(media.subtitles)), [media.subtitles]);
+  // Tradução e legendas do arquivo: no Windows é do player nativo; aqui, só do app Linux, no gateway.
+  const translationSrc = isLinuxDesktop() && party.source.kind === 'stream' && src.startsWith('http://127.0.0.1:') ? src : '';
+  const embeddedTracks = useEmbeddedSubtitleTracks(translationSrc);
+  const subtitleOptions = useMemo(
+    () => presentSubtitles(listedSubtitles([...(embeddedTracks ?? []), ...media.subtitles])),
+    [embeddedTracks, media.subtitles],
+  );
+  const embeddedTrack = subtitleIndex >= 0 ? embeddedTrackNumber(subtitleOptions[subtitleIndex]?.url ?? '') : null;
+  const embeddedCues = useEmbeddedSubtitle({
+    src: embeddedTrack !== null ? translationSrc : '',
+    track: embeddedTrack,
+    read: () => {
+      const video = videoRef.current;
+      if (!video || !(video.duration > 0)) return null;
+      return { position: video.currentTime, duration: video.duration };
+    },
+  });
+  const originalLang = party.source.kind === 'stream' ? party.source.originalLang : undefined;
+  const [translatedUrl, setTranslatedUrl] = useState<string | null>(null);
+  const [embeddedUrl, setEmbeddedUrl] = useState<string | null>(null);
+  const [bundledSubtitles, setBundledSubtitles] = useState<{ src: string; items: PartySubtitle[] } | null>(null);
   const [renderedSubtitles, setRenderedSubtitles] = useState<PartyMedia['subtitles']>(media.subtitles);
   const [hlsSubtitleTracks, setHlsSubtitleTracks] = useState<Array<{ index: number; label: string }>>([]);
   const [hlsSubtitleIndex, setHlsSubtitleIndex] = useState(-1);
@@ -487,20 +519,40 @@ function PartyVideoJsPlayer({
     };
   }, [engineReady]);
 
+  // Faixa que o Chromium do Linux não toca: o som sai do <audio> convertido e o vídeo fica mudo.
+  const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
+  const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
+  const audioIndex = fileTracks.length
+    ? (filePick ?? Math.max(0, fileTracks.findIndex((track) => track.isDefault)))
+    : hlsAudioTracks.length
+      ? Math.max(0, hlsAudioIndex)
+      : Math.max(0, audioTrackIndex);
+  const route = fileTracks.length ? audioRoute(fileTracks, audioIndex) : null;
+  const convertedTrack = route?.kind === 'converted' && isLinuxDesktop() && isConvertibleSource(src) ? route.track : null;
+  const convertedAudio = useConvertedAudio({
+    enabled: isLinuxDesktop(),
+    video: fitVideo,
+    src,
+    track: convertedTrack,
+    volume,
+    muted: muted || forceMuted,
+  });
+
   useEffect(() => {
     const video = videoRef.current;
     const graph = volumeGraphRef.current;
+    const silent = forceMuted || muted || convertedTrack !== null;
     if (graph) {
-      graph.setForceMuted(forceMuted || muted);
+      graph.setForceMuted(silent);
       graph.setGain(volume);
       void graph.resume();
       return;
     }
     if (video) {
       video.volume = Math.min(1, volume);
-      video.muted = muted || forceMuted;
+      video.muted = silent;
     }
-  }, [volume, muted, forceMuted, src]);
+  }, [volume, muted, forceMuted, src, convertedTrack]);
 
   useEffect(() => {
     setSubtitleIndex(-1);
@@ -718,10 +770,100 @@ function PartyVideoJsPlayer({
   }, []);
   // Legenda pt-BR entra sozinha; sem pt-BR, fica sem legenda (não cai para inglês).
   // Legendas que chegam depois (pelo hash) também valem, enquanto a pessoa não escolher.
-  const preferredSubtitle = preferredSubtitleIndex(subtitleOptions);
+  const preferredSubtitle = preferredSubtitleIndex(subtitleOptions.map((option) => (isPartialOption(option) ? { lang: 'und' } : option)));
+  useEffect(() => {
+    if (!translationSrc) return;
+    let stopped = false;
+    void partyTorrentSubtitles(translationSrc).then((items) => {
+      if (!stopped) setBundledSubtitles({ src: translationSrc, items });
+    });
+    return () => { stopped = true; };
+  }, [translationSrc]);
+  const bundledItems = translationSrc && bundledSubtitles?.src === translationSrc ? bundledSubtitles.items : null;
+  const translation = useTranslatedSubtitle({
+    // Como no Windows: com pt-BR no próprio arquivo, não traduz.
+    enabled: Boolean(translationSrc) && engineReady && duration > 0 && bundledItems !== null && embeddedTracks !== null
+      && !embeddedTracks.some((track) => !isPartialOption(track) && isBrazilianPortuguese(track.lang, track.label)),
+    wanted: subtitleIndex === TRANSLATED_INDEX,
+    src: translationSrc,
+    instance: translationSrc,
+    external: media.subtitles,
+    bundled: bundledItems ?? [],
+    room: party.subtitleTiming ?? null,
+    locked: null,
+    followRoom: !autoSyncPaused,
+    // Ouvir o áudio adiantado é do mpv; aqui a sincronia escuta durante o filme.
+    mayListen: () => false,
+    onRetimed: () => {
+      if (subtitleIndex !== TRANSLATED_INDEX) return;
+      setSubtitleOffset(0);
+      setSubtitleScale(1);
+    },
+    read: () => {
+      const video = videoRef.current;
+      if (!video || !(video.duration > 0)) return null;
+      const position = video.currentTime;
+      const ahead = spansFromBuffered(video.buffered).find((span) => span.start <= position + 0.5 && span.end > position);
+      return { position, duration: video.duration, ready: ahead?.end ?? position };
+    },
+    publish: async (srt) => {
+      const text = srt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+      const url = URL.createObjectURL(new Blob([`WEBVTT\n\n${text}`], { type: 'text/vtt;charset=utf-8' }));
+      setTranslatedUrl(url);
+      return url;
+    },
+    onPublished: () => undefined,
+    onStale: () => undefined,
+  });
+  const translatedOption = translationSrc && translation.source ? {
+    lang: 'pob',
+    label: 'Português (Brasil)',
+    url: TRANSLATED_SUBTITLE_URL,
+    translated: [
+      translation.source.kind === 'embedded' ? 'Do inglês do arquivo' : translation.source.bundled ? 'Do inglês que veio com o vídeo' : 'Do inglês do OpenSubtitles',
+      translation.progress !== null ? `baixando o tradutor (só na primeira vez) ${translation.progress}%`
+        : translation.state === 'installing' || translation.state === 'working' ? 'traduzindo…'
+          : translation.state === 'failed' ? 'não funcionou, tentando de novo' : '',
+    ].filter(Boolean).join(' · '),
+  } : null;
+  // Cada trecho traduzido é um arquivo novo no lugar do anterior.
+  useEffect(() => () => { if (translatedUrl) URL.revokeObjectURL(translatedUrl); }, [translatedUrl]);
+  useEffect(() => setTranslatedUrl(null), [src]);
+  useEffect(() => {
+    if (subtitleIndex !== TRANSLATED_INDEX) return;
+    setRenderedSubtitles(translatedUrl ? [{ lang: 'pt-BR', label: 'Português (Brasil)', url: translatedUrl }] : []);
+  }, [subtitleIndex, translatedUrl]);
+  // A tradução entra antes das baixadas, como no Windows; filme falado em português, não.
+  const translationReady = translatedOption !== null && !/^pt\b/.test(originalLang ?? '');
+  useEffect(() => {
+    if (translationReady && !subtitleChosenRef.current) setSubtitleIndex(TRANSLATED_INDEX);
+  }, [translationReady, src]);
+  // Acertada pelos horários do arquivo: a sala inteira usa os mesmos tempos.
+  const measured = translation.source?.kind === 'download' && translation.source.timing ? translation.source : null;
+  useEffect(() => {
+    if (measured?.timing) onSubtitleTiming?.(party.partyId, { url: measured.url, ...measured.timing });
+  }, [measured, party.partyId]);
+  const menuSubtitles = translatedOption ? [translatedOption, ...subtitleOptions] : subtitleOptions;
+  const menuShift = translatedOption ? 1 : 0;
+  const menuSubtitleIndex = subtitleIndex === TRANSLATED_INDEX ? 0 : subtitleIndex >= 0 ? subtitleIndex + menuShift : -1;
+
+  const shownSubtitleRef = useRef<{ index: number; url: string | null }>({ index: -1, url: null });
+  useEffect(() => {
+    const shown = shownSubtitleRef.current;
+    if (shown.index === subtitleIndex) {
+      const next = followChosen(subtitleIndex, shown.url, subtitleOptions);
+      if (next !== subtitleIndex) {
+        shownSubtitleRef.current = { index: next, url: shown.url };
+        setSubtitleIndex(next);
+        return;
+      }
+    }
+    shownSubtitleRef.current = { index: subtitleIndex, url: subtitleOptions[subtitleIndex]?.url ?? null };
+  }, [subtitleIndex, subtitleOptions]);
+
   useEffect(() => {
     if (!engineReady || subtitleChosenRef.current || preferredSubtitle < 0) return;
-    setSubtitleIndex((current) => (current >= 0 && isBrazilianPortuguese(subtitleOptions[current]?.lang ?? '', subtitleOptions[current]?.label) ? current : preferredSubtitle));
+    setSubtitleIndex((current) => (current === TRANSLATED_INDEX || (current >= 0 && isBrazilianPortuguese(subtitleOptions[current]?.lang ?? '', subtitleOptions[current]?.label)) ? current : preferredSubtitle));
   }, [engineReady, src, preferredSubtitle, subtitleOptions]);
 
   // Outra legenda tem outro tempo: a sincronia começa do zero.
@@ -737,9 +879,9 @@ function PartyVideoJsPlayer({
 
   // Sincronia automática contínua: liga sozinha com legenda baixada (chave ligada por padrão).
   // Escuta o áudio antes do volume. Ajuste manual desliga para aquela legenda.
-  const [autoSyncPref, setAutoSyncPref] = useState(loadSubtitleAutoSyncPref);
-  const [autoSyncPaused, setAutoSyncPaused] = useState(false);
-  const autoSyncAvailable = subtitleIndex >= 0 && renderedSubtitles.length > 0 && engineReady;
+  const translatedLoose = subtitleIndex === TRANSLATED_INDEX && translation.source?.kind === 'download' && !translation.source.aligned
+    ? translation.source : null;
+  const autoSyncAvailable = embeddedTrack === null && (subtitleIndex >= 0 || translatedLoose !== null) && renderedSubtitles.length > 0 && engineReady;
   const autoSyncEnabled = autoSyncPref && !autoSyncPaused && autoSyncAvailable;
   const autoSyncEnabledRef = useRef(autoSyncEnabled);
   autoSyncEnabledRef.current = autoSyncEnabled;
@@ -757,8 +899,10 @@ function PartyVideoJsPlayer({
     collect: engineReady && subtitleOptions.length > 0,
     mediaKey: src ?? '',
     enabled: autoSyncEnabled,
-    resetKey: `${src}|${subtitleIndex}|${renderedSubtitles[0]?.url ?? ''}`,
+    resetKey: `${src}|${convertedTrack ?? ''}|${subtitleIndex}|${subtitleIndex === TRANSLATED_INDEX ? translatedLoose?.url ?? '' : renderedSubtitles[0]?.url ?? ''}`,
     loadCues: async () => {
+      // A traduzida chega aos poucos; o inglês de onde ela saiu já está inteiro.
+      if (translatedLoose) return translatedLoose.cues;
       const chosen = renderedSubtitles[0];
       if (!chosen) throw new Error('sem legenda carregada');
       const response = await fetch(chosen.url);
@@ -766,7 +910,8 @@ function PartyVideoJsPlayer({
       return parseSubtitleCues(await response.text());
     },
     prepare: async () => {
-      const graph = volumeGraphRef.current;
+      // Com a faixa convertida, o vídeo não tem som: a escuta vem do grafo do <audio>.
+      const graph = convertedTrack !== null ? convertedAudio.graphRef.current : volumeGraphRef.current;
       const node = graph?.createAnalyser?.() ?? null;
       if (!graph || !node) throw new Error('sem acesso ao áudio do vídeo');
       await graph.resume().catch(() => undefined);
@@ -799,12 +944,15 @@ function PartyVideoJsPlayer({
 
   // Só a legenda escolhida é baixada. A lista inteira fica no menu, com o nome da língua.
   useEffect(() => {
+    if (subtitleIndex === TRANSLATED_INDEX) return;
     const track = subtitleIndex >= 0 ? subtitleOptions[subtitleIndex] : undefined;
     setSubtitleNotice(null);
     if (!track) {
       setRenderedSubtitles([]);
       return;
     }
+    // A embutida é montada localmente, sem baixar nada.
+    if (isEmbeddedSubtitleUrl(track.url)) return;
     let cancelled = false;
     const objectUrls: string[] = [];
     void (async () => {
@@ -858,6 +1006,24 @@ function PartyVideoJsPlayer({
       for (const url of objectUrls) URL.revokeObjectURL(url);
     };
   }, [subtitleIndex, subtitleOptions]);
+
+  // Falas da faixa embutida viram um WebVTT local, como a traduzida.
+  useEffect(() => {
+    if (embeddedTrack === null || embeddedCues.length === 0) {
+      setEmbeddedUrl(null);
+      return;
+    }
+    const text = toSrt(embeddedCues).replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+    const url = URL.createObjectURL(new Blob([`WEBVTT\n\n${text}`], { type: 'text/vtt;charset=utf-8' }));
+    setEmbeddedUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [embeddedTrack, embeddedCues]);
+
+  useEffect(() => {
+    if (embeddedTrack === null) return;
+    const track = subtitleOptions[subtitleIndex];
+    setRenderedSubtitles(embeddedUrl && track ? [{ ...track, url: embeddedUrl }] : []);
+  }, [embeddedTrack, embeddedUrl, subtitleIndex, subtitleOptions]);
 
   // O Video.js lê a aparência daqui a cada fala; o menu dele não é usado.
   useEffect(() => {
@@ -1032,7 +1198,7 @@ function PartyVideoJsPlayer({
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
       // G/H (como no VLC): ajuste fino da sincronia, só com legenda externa ativa.
-      if (subtitleIndex < 0) return;
+      if (subtitleIndex < 0 && subtitleIndex !== TRANSLATED_INDEX) return;
       event.preventDefault();
       adjustSubtitleManually((current) => nextSubtitleOffset(current, fineKey * SUBTITLE_OFFSET_FINE));
     };
@@ -1080,19 +1246,23 @@ function PartyVideoJsPlayer({
   const showChrome = chrome.visible;
   const playbackRate = party.playbackRate ?? 1;
   const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
-  const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
-  const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
-  const audioIndex = fileTracks.length
-    ? (filePick ?? Math.max(0, fileTracks.findIndex((track) => track.isDefault)))
-    : hlsAudioTracks.length
-      ? Math.max(0, hlsAudioIndex)
-      : Math.max(0, audioTrackIndex);
   const audioLabel = shownAudio.length ? audioTrackLines(shownAudio[Math.min(audioIndex, shownAudio.length - 1)]!).title : 'Áudio';
 
   const chooseAudio = (index: number) => {
     audioChosenRef.current = true;
     if (index === audioIndex) return;
+    // Faixa convertida no Linux: o som sai do <audio>, e o vídeo já está mudo. Sem trocar o arquivo.
+    if (isLinuxDesktop() && isConvertibleSource(src) && fileTracks.length && audioRoute(fileTracks, index).kind === 'converted') {
+      setFilePick(index);
+      return;
+    }
     const nativeTracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
+    const playable = isLinuxDesktop() && nativeTracks ? playablePosition(fileTracks, index, nativeTracks.length) : null;
+    if (nativeTracks && playable !== null) {
+      for (let trackIndex = 0; trackIndex < nativeTracks.length; trackIndex += 1) nativeTracks[trackIndex]!.enabled = trackIndex === playable;
+      setFilePick(index);
+      return;
+    }
     if (fileTracks.length) {
       // O WebView2 (flag AudioVideoTracks) troca a faixa na hora, sem recarregar.
       // A lista do navegador segue a ordem do arquivo; só confia nela com a mesma contagem.
@@ -1132,7 +1302,6 @@ function PartyVideoJsPlayer({
 
   // O filme começa no áudio original, seja qual for a faixa padrão do arquivo. Uma vez por vídeo,
   // com o vídeo já aberto: antes disso o navegador ainda não tem as faixas para trocar.
-  const originalLang = party.source.kind === 'stream' ? party.source.originalLang : undefined;
   useEffect(() => {
     if (audioChosenRef.current || shownAudio.length < 2 || (videoRef.current?.readyState ?? 0) < 1) return;
     audioChosenRef.current = true;
@@ -1225,7 +1394,7 @@ function PartyVideoJsPlayer({
           </PartyPlayerSheet>
         )}
 
-        {subtitlesOpen && subtitleOptions.length === 0 && (
+        {subtitlesOpen && menuSubtitles.length === 0 && (
           <PartyPlayerSheet kind="subtitles" onClose={() => setSubtitlesOpen(false)}>
             <PartySubtitleMenu
               tracks={hlsSubtitleTracks.map((track) => ({ lang: track.label, label: track.label, url: '' }))}
@@ -1242,12 +1411,12 @@ function PartyVideoJsPlayer({
           </PartyPlayerSheet>
         )}
 
-        {subtitlesOpen && subtitleOptions.length > 0 && (
+        {subtitlesOpen && menuSubtitles.length > 0 && (
           <PartyPlayerSheet kind="subtitles" onClose={() => setSubtitlesOpen(false)}>
                 <PartySubtitleMenu
-                  tracks={subtitleOptions}
-                  selectedIndex={subtitleIndex}
-                  onSelect={chooseSubtitle}
+                  tracks={menuSubtitles}
+                  selectedIndex={menuSubtitleIndex}
+                  onSelect={(index) => chooseSubtitle(index < 0 ? -1 : index < menuShift ? TRANSLATED_INDEX : index - menuShift)}
                   onClose={() => setSubtitlesOpen(false)}
                   offset={subtitleOffset}
                   onOffsetChange={(next) => adjustSubtitleManually(() => next)}
@@ -1364,10 +1533,10 @@ function PartyVideoJsPlayer({
               } : undefined}
               audioLabel={shownAudio.length ? audioLabel : undefined}
               subtitles={{
-                available: subtitleOptions.length > 0 || hlsSubtitleTracks.length > 0,
-                on: subtitleIndex >= 0 || hlsSubtitleIndex >= 0,
-                label: subtitleIndex >= 0
-                  ? subtitleLanguageName(subtitleOptions[subtitleIndex]?.lang ?? '')
+                available: menuSubtitles.length > 0 || hlsSubtitleTracks.length > 0,
+                on: menuSubtitleIndex >= 0 || hlsSubtitleIndex >= 0,
+                label: menuSubtitleIndex >= 0
+                  ? subtitleLanguageName(menuSubtitles[menuSubtitleIndex]?.lang ?? '')
                   : hlsSubtitleTracks.find((track) => track.index === hlsSubtitleIndex)?.label,
               }}
               quality={qualityLevels.length > 1 ? {

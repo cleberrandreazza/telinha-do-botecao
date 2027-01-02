@@ -10,7 +10,7 @@ import {
   type NativeShareRequest,
 } from '../lib/nativeCapture';
 import { loadSettings, setShareResolutionPreference } from './SettingsModal';
-import { frameRateForNative, type NativeFpsMode } from '../lib/nativeSharePath';
+import { frameRateForNative, shareErrorText, type NativeFpsMode } from '../lib/nativeSharePath';
 import { isTauriDesktop } from '../lib/utils';
 import { AppTitlebar } from './ui/AppWindowControls';
 
@@ -20,15 +20,17 @@ interface DesktopSourcePickerProps {
   externalTransition?: boolean;
   /** Áudio marcado ao abrir (na troca de fonte, a escolha da live). */
   initialCaptureAudio?: boolean;
+  /** Linux: quem lista telas e janelas é o sistema, depois de `onNativeStart`. */
+  systemPicker?: boolean;
   /** A janela ou tela vai para a transmissão nativa (Rust + encoder H.264 de hardware). */
   onNativeStart: (request: NativeShareRequest) => Promise<void>;
 }
 
-export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntrance = false, externalTransition = false, initialCaptureAudio = true }: DesktopSourcePickerProps) {
+export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntrance = false, externalTransition = false, initialCaptureAudio = true, systemPicker = false }: DesktopSourcePickerProps) {
   const [tab, setTab] = useState<'window' | 'monitor'>('window');
   const [sources, setSources] = useState<CaptureSource[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!systemPicker);
   const [starting, setStarting] = useState(false);
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,12 +66,13 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
   // A primeira listagem captura a miniatura de cada janela e disputa a GPU: espera a entrada terminar.
   const listedRef = useRef(false);
   useEffect(() => {
+    if (systemPicker) return;
     const timer = window.setTimeout(() => {
       listedRef.current = true;
       void refresh();
     }, listedRef.current ? 0 : 260);
     return () => window.clearTimeout(timer);
-  }, [refresh]);
+  }, [refresh, systemPicker]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -83,12 +86,12 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
   const selected = visible.find((source) => source.id === selectedId) ?? null;
 
   const transmit = async () => {
-    if (!selected || starting) return;
+    if ((!selected && !systemPicker) || starting) return;
     setStarting(true);
     setError(null);
     const request = {
-      sourceId: selected.id,
-      kind: selected.kind,
+      sourceId: selected?.id ?? '',
+      kind: selected?.kind ?? 'monitor' as const,
       quality,
       fps: frameRateForNative(true, fpsMode),
       fpsMode,
@@ -99,8 +102,10 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
       await onNativeStart(request);
       setShareResolutionPreference(quality === '720' ? '720p' : '1080p');
       setError(null);
+      // Cancelado no seletor do sistema: a caixa continua aberta para tentar de novo.
+      setStarting(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível iniciar a captura.');
+      setError(shareErrorText(cause));
       setStarting(false);
     }
   };
@@ -121,7 +126,7 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
         role="dialog"
         aria-modal="true"
         aria-labelledby="desktop-source-title"
-        className="flex h-[min(90vh,680px)] max-h-[calc(100vh-2rem)] w-[min(56rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-overlay/15 bg-background shadow-2xl"
+        className={`flex ${systemPicker ? '' : 'h-[min(90vh,680px)]'} max-h-[calc(100vh-2rem)] w-[min(56rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-overlay/15 bg-background shadow-2xl`}
       >
         <AppTitlebar onClose={requestClose} showMinimize={false} showMaximize={false} tone="overlay" className="border-b border-overlay/10 px-4 py-3">
           <div>
@@ -129,7 +134,9 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
               Compartilhar tela
             </h2>
             <p className="font-body text-label text-overlay/50">
-              Uma janela leva só o som daquele programa; uma tela leva o som do Windows.
+              {systemPicker
+                ? 'O sistema mostra as telas e janelas no próximo passo. O som é o do PC, sem o da sala.'
+                : 'Uma janela leva só o som daquele programa; uma tela leva o som do Windows.'}
             </p>
           </div>
           {!isTauriDesktop() && <button
@@ -141,6 +148,9 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
           </button>}
         </AppTitlebar>
 
+        {systemPicker ? error && (
+          <div className="px-4 py-3"><FeedbackBanner tone="error" message={error} /></div>
+        ) : <>
         <div className="flex items-center gap-2 border-b border-overlay/10 bg-surface-container-low px-4 py-2">
           <div className="flex rounded-lg bg-black/30 p-1">
             <TabButton active={tab === 'window'} onClick={() => { setTab('window'); setSelectedId(null); }}>
@@ -224,6 +234,8 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
           )}
         </div>
 
+        </>}
+
         {selected?.minimized && (
           <div className="border-t border-overlay/10 px-4 py-3">
             <FeedbackBanner
@@ -264,10 +276,10 @@ export default function DesktopSourcePicker({ onCancel, onNativeStart, skipEntra
           <button
             type="button"
             onClick={() => void transmit()}
-            disabled={!selected || starting}
+            disabled={(!selected && !systemPicker) || starting}
             className="ml-auto rounded-lg bg-primary-container px-4 py-2 text-body font-semibold text-on-primary hover:bg-primary-container-hover disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {starting ? 'Conectando…' : 'Transmitir agora'}
+            {starting ? (systemPicker ? 'Escolha na janela do sistema…' : 'Conectando…') : systemPicker ? 'Escolher e transmitir' : 'Transmitir agora'}
           </button>
         </div>
       </m.div>

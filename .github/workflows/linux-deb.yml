@@ -1,0 +1,147 @@
+# Pacote .deb do app Linux: compila, instala de verdade numa máquina descartável, abre, e remove.
+# Só guarda o arquivo na execução; não publica release.
+# No Ubuntu 24.04 de propósito: o programa exige a glibc de quem compilou, ou mais nova.
+
+name: Linux (.deb)
+
+on:
+  pull_request:
+    paths:
+      - 'desktop-linux/**'
+      - 'translator/**'
+      - '.github/workflows/linux-deb.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-deb-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deb:
+    name: Compilar e provar o .deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop-linux/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            translator
+          cache-on-failure: true
+
+      - name: Bibliotecas de compilação
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake curl file pkg-config meson ninja-build \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libasound2-dev \
+            libva-dev libdrm-dev libegl-dev libffmpeg-nvenc-dev libgstreamer-plugins-bad1.0-dev \
+            xvfb dbus-x11
+
+      - name: Guardar o FFmpeg de áudio e o driver da NVIDIA
+        id: extras
+        uses: actions/cache@v4
+        with:
+          path: |
+            extras/telinha-ffmpeg
+            extras/LICENSE-FFMPEG.txt
+            extras/vaapi
+          key: linux-extras-${{ hashFiles('desktop-linux/build-ffmpeg.sh', '.github/workflows/linux-deb.yml') }}
+
+      - name: Compilar o FFmpeg de áudio
+        if: steps.extras.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)" desktop-linux/build-ffmpeg.sh "$RUNNER_TEMP/ffmpeg"
+          mkdir -p extras
+          cp "$RUNNER_TEMP/ffmpeg/telinha-ffmpeg" "$RUNNER_TEMP/ffmpeg/LICENSE-FFMPEG.txt" extras/
+
+      # nvidia-vaapi-driver 0.0.14 (MIT): faz a NVIDIA decodificar HEVC dentro do Chromium.
+      # Mesma organização de pastas do pacote Debian, que é o que o pack.mjs espera.
+      - name: Compilar o driver de vídeo da NVIDIA
+        if: steps.extras.outputs.cache-hit != 'true'
+        env:
+          DRIVER_COMMIT: effa3af05da4525d850a525ae2dedf5eb80351d7
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/nvidia-vaapi-driver"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/elFarto/nvidia-vaapi-driver "$DRIVER_COMMIT"
+          git -C "$src" checkout -q FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$DRIVER_COMMIT"
+          meson setup "$src/build" "$src" --buildtype=release
+          meson compile -C "$src/build"
+          dri=extras/vaapi/usr/lib/x86_64-linux-gnu/dri
+          doc=extras/vaapi/usr/share/doc/nvidia-vaapi-driver
+          mkdir -p "$dri" "$doc"
+          strip -o "$dri/nvidia_drv_video.so" "$src/build/nvidia_drv_video.so"
+          cp "$src/COPYING" "$doc/copyright"
+
+      - run: npm ci --prefix web
+      - run: npm ci --prefix desktop-linux
+      # O Electron não baixa mais o programa no npm ci; este passo baixa e confere o hash.
+      - run: node desktop-linux/node_modules/electron/install.js
+      - name: Interface
+        env:
+          VITE_GIPHY_API_KEY: ${{ secrets.VITE_GIPHY_API_KEY }}
+          VITE_RELAY_TREE: '1'
+        run: npm run build --prefix web
+
+      - name: Backend
+        run: cargo build --release --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+      # Dentro da pasta: o translator/.cargo/config.toml só vale a partir dela.
+      - name: Tradutor de legendas
+        working-directory: translator
+        run: cargo build --release --locked
+
+      - name: Testes do Rust no Linux
+        working-directory: src-tauri
+        run: cargo test --lib --locked -- --skip three_viewers_drain --skip tree_sim
+
+      - name: Montar o .deb
+        env:
+          TELINHA_FFMPEG: ${{ github.workspace }}/extras/telinha-ffmpeg
+          TELINHA_NVIDIA_VAAPI: ${{ github.workspace }}/extras/vaapi
+        run: |
+          set -euo pipefail
+          node desktop-linux/pack.mjs "$RUNNER_TEMP/telinha"
+          node desktop-linux/deb.mjs "$RUNNER_TEMP/telinha" deb-dist
+          (cd deb-dist && sha256sum ./*.deb | tee SHA256SUMS)
+          dpkg-deb -I deb-dist/*.deb
+
+      - name: Instalar, abrir e remover
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y ./deb-dist/*.deb
+          app=/opt/telinha-do-botecao
+          for file in "$app"/telinha "$app"/resources/telinha-{backend,tradutor,ffmpeg} "$app"/resources/va/*.so; do
+            if ldd "$file" | grep 'not found'; then echo "::error::falta biblioteca para $file"; exit 1; fi
+          done
+          "$app/resources/telinha-ffmpeg" -version | head -1
+          # Sem o perfil, o Ubuntu 24.04 não deixa a janela abrir; o postinst engole o erro.
+          apparmor_parser -Q -K /etc/apparmor.d/telinha-do-botecao
+          sudo grep telinha-do-botecao /sys/kernel/security/apparmor/profiles
+          dbus-run-session -- xvfb-run -a node desktop-linux/smoke.mjs /usr/bin/telinha-do-botecao
+          sudo apt-get purge -y telinha-do-botecao
+          for path in "$app" /usr/bin/telinha-do-botecao /etc/apparmor.d/telinha-do-botecao /usr/share/applications/telinha-do-botecao.desktop; do
+            if [ -e "$path" ] || [ -L "$path" ]; then echo "::error::sobrou $path"; exit 1; fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telinha-linux-deb
+          path: deb-dist
+          retention-days: 7
+          if-no-files-found: error

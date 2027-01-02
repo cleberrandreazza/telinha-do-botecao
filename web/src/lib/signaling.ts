@@ -1,5 +1,5 @@
 import type { ClientMessage, ServerMessage } from './types';
-import { isTauriDesktop } from './utils.ts';
+import { isLinuxDesktop, isNativeStreamDesktop } from './utils.ts';
 import { PING_WINDOW, smoothPing } from './connectionQuality.ts';
 import { HeartbeatClock } from './party/partyClock.ts';
 
@@ -20,6 +20,25 @@ export function signalingIsStale(awaitingSince: number | null, now: number, limi
 }
 
 type MessageHandler = (msg: ServerMessage) => void;
+
+/** Quem se anuncia como app (com transmissão nativa) ou como site. O Linux anuncia site. */
+export function helloIdentity(nativeDesktop: boolean): { clientType: 'desktop' | 'web'; isDesktop: boolean } {
+  return nativeDesktop ? { clientType: 'desktop', isDesktop: true } : { clientType: 'web', isDesktop: false };
+}
+
+/**
+ * O servidor só aceita "Seguir o Discord" de quem é app, e o app Linux fica na sala como site
+ * (não tem transmissão nativa nem repasse). Ele se anuncia como app só para este pedido e volta
+ * a site em seguida: o servidor confere a marca ao receber e não a usa depois.
+ */
+export function withDiscordIdentity(msg: ClientMessage, linuxApp: boolean, clientVersion: string): ClientMessage[] {
+  if (!linuxApp || msg.type !== 'discord-voice-state') return [msg];
+  return [
+    { type: 'hello', ...helloIdentity(true), clientVersion },
+    msg,
+    { type: 'hello', ...helloIdentity(false), clientVersion },
+  ];
+}
 
 export class SignalingClient {
   private ws: WebSocket | null = null;
@@ -154,9 +173,12 @@ export class SignalingClient {
   }
 
   send(msg: ClientMessage) {
-    if (this.ws?.readyState === WebSocket.OPEN) {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    if (msg.type !== 'discord-voice-state') {
       this.ws.send(JSON.stringify(msg));
+      return;
     }
+    for (const part of withDiscordIdentity(msg, isLinuxDesktop(), __DESKTOP_VERSION__)) this.ws.send(JSON.stringify(part));
   }
 
   onMessage(handler: MessageHandler): () => void {
@@ -190,12 +212,10 @@ export class SignalingClient {
   }
 
   private helloMessage(): ClientMessage {
-    const desktop = isTauriDesktop();
     return {
       type: 'hello',
-      clientType: desktop ? 'desktop' : 'web',
+      ...helloIdentity(isNativeStreamDesktop()),
       clientVersion: __DESKTOP_VERSION__,
-      isDesktop: desktop,
     };
   }
 

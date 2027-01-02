@@ -28,7 +28,7 @@ import {
   STREAM_VIEWER_GAIN_MAX,
   type StreamVolumeGraph,
 } from '../lib/streamVolumeGraph';
-import { isTauriDesktop } from '../lib/utils';
+import { isNativeStreamDesktop, isTauriDesktop } from '../lib/utils';
 import { liveMpvCanShow, liveMpvEnabled } from '../lib/liveMpv';
 import { useLiveMpv } from '../hooks/useLiveMpv';
 import { usePlayerChrome } from '../hooks/usePlayerChrome';
@@ -166,7 +166,7 @@ export default function StreamViewer({
     // No Desktop (WebView2) o elemento recebe um MediaStream novo com as
     // faixas: é assim que a v0.1.27 pintava. O stream remoto atribuído direto
     // deixa o decoder preto.
-    node.srcObject = isTauriDesktop() ? new MediaStream(stream.getTracks()) : stream;
+    node.srcObject = isNativeStreamDesktop() ? new MediaStream(stream.getTracks()) : stream;
     void node.play().catch(() => {});
   }, [stream]);
 
@@ -241,7 +241,7 @@ export default function StreamViewer({
         if (!receiverStreamHasLiveVideo(stream) && stream.getTracks().length === 0) return;
         // No Desktop (WebView2) um MediaStream novo com as mesmas faixas é o
         // que pinta; atribuir o stream do ontrack direto deixa o decoder preto.
-        video.srcObject = isTauriDesktop() ? new MediaStream(stream.getTracks()) : stream;
+        video.srcObject = isNativeStreamDesktop() ? new MediaStream(stream.getTracks()) : stream;
         void video.play().catch(() => {});
       };
       const describePlayError = (err: unknown) => {
@@ -500,7 +500,7 @@ export default function StreamViewer({
 
   // Prova do mpv atrás do WebView2: o <video> continua vivo para o som e como reserva.
   const liveMpvWanted = liveMpvCanShow({
-    enabled: liveMpvEnabled(isTauriDesktop()),
+    enabled: liveMpvEnabled(isNativeStreamDesktop()),
     compact,
     zoom,
     paused: isPaused,
@@ -799,7 +799,7 @@ export default function StreamViewer({
           icon="error"
           message={
             p2pBlocked
-              ? (isTauriDesktop() ? P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE : P2P_ROUTE_BLOCKED_MESSAGE)
+              ? (isNativeStreamDesktop() ? P2P_ROUTE_BLOCKED_DESKTOP_MESSAGE : P2P_ROUTE_BLOCKED_MESSAGE)
               : 'A conexão está ativa e o vídeo está sendo decodificado, mas a imagem não aparece. Peça para quem transmite parar e compartilhar de novo.'
           }
         />

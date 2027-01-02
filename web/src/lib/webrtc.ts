@@ -11,6 +11,7 @@ import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIce
 import { createWatchReporter, probeFromStats, type WatchProbe } from './watchReport';
 import type { StatsReportLike } from './diagnostics/types';
 import { initialMediaWatch, stepMediaWatch, type MediaWatchState } from './receiverMediaWatchdog';
+import { getDisplayMediaWithSystemAudio, hasSystemAudio } from './linuxSystemAudio';
 import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './diagnostics/recording';
 import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
 import { logSinal, readSinal, stampSinal } from './sinalTrace';
@@ -29,7 +30,7 @@ import {
   viewerHoldsVideo,
   type RelayWatch,
 } from './relayWatch';
-import { isTauriDesktop } from './utils';
+import { isNativeStreamDesktop } from './utils';
 import { liveMpvEnabled } from './liveMpv';
 import { applyLiveMpvStats } from './liveMpvStats';
 import {
@@ -126,7 +127,7 @@ const VIDEO_DEGRADATION_PREFERENCE = 'balanced';
 const EXPERIMENTAL_RELAY_ENABLED = false;
 /** Relay nativo str0m no desktop, ou no cliente marcado para o QA da fase 3b. */
 function nativeRelayEnabled(): boolean {
-  if (isTauriDesktop()) return true;
+  if (isNativeStreamDesktop()) return true;
   return relayQaMode();
 }
 
@@ -649,7 +650,7 @@ export class WebRTCManager {
     // O seletor ainda não disse a superfície. Sem width/height, janela e aba
     // não nascem cortadas. A tela inteira recebe o teto depois, em applyConstraints.
     const captured = await requestDisplayMedia(
-      (options) => navigator.mediaDevices.getDisplayMedia(options as DisplayMediaStreamOptions),
+      getDisplayMediaWithSystemAudio,
       captureFrameRateConstraints(fps),
       mode,
     );
@@ -679,6 +680,7 @@ export class WebRTCManager {
       mode,
       scopeUnsupported: captured.audioScopeFallback,
       windowAudioFallback: captured.windowAudioFallback,
+      systemAudioNode: hasSystemAudio(stream),
       assignLocal: (_ready, prepared) => {
         this.surfacePump = pump;
         const outboundVideo = pump?.engaged ? pump.track : videoTrack;
@@ -817,7 +819,7 @@ export class WebRTCManager {
 
     const capture = (video: Record<string, unknown>, fallbackToVideoOnly?: boolean) =>
       requestDisplayMedia(
-        (options) => navigator.mediaDevices.getDisplayMedia(options as DisplayMediaStreamOptions),
+        getDisplayMediaWithSystemAudio,
         video,
         mode,
         { fallbackToVideoOnly },
@@ -853,7 +855,10 @@ export class WebRTCManager {
           policy: 'scope-unsupported',
           message: 'Navegador não oferece opções suficientes para garantir o escopo solicitado. A transmissão segue só com vídeo.',
         }
-      : decideAudioScope(mode, surface, { windowAudioFallback: captured.windowAudioFallback });
+      : decideAudioScope(mode, surface, {
+        windowAudioFallback: captured.windowAudioFallback,
+        systemAudioNode: hasSystemAudio(stream),
+      });
     const audioCounts = stripDisallowedAudio(scope, decision.keepAudio);
     const audioMessage = decision.keepAudio && audioCounts.kept === 0
       ? captureUnavailableMessage(surface === 'unknown' ? null : surface)
@@ -1160,7 +1165,7 @@ export class WebRTCManager {
     this.signal.send({ type: 'request-stream', sharerId });
     this.watchReporter.start(sharerId);
     // Quem transmite só põe na árvore quem já se anunciou: versões antigas não sabem receber de um pai.
-    if (!isTauriDesktop()) this.sendLeafTelemetry();
+    if (!isNativeStreamDesktop()) this.sendLeafTelemetry();
     return true;
   }
 
@@ -1399,7 +1404,7 @@ export class WebRTCManager {
           break;
         }
         if (msg.purpose === 'relay-fanout') {
-          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.acceptRelayOffer(msg.from, msg.sdp);
+          if (EXPERIMENTAL_RELAY_ENABLED && isNativeStreamDesktop()) await this.acceptRelayOffer(msg.from, msg.sdp);
           break;
         }
         if (msg.purpose === 'chat-file') {
@@ -1432,7 +1437,7 @@ export class WebRTCManager {
           }
         }
         if (msg.purpose === 'relay-fanout') {
-          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.acceptRelayAnswer(msg.from, msg.sdp);
+          if (EXPERIMENTAL_RELAY_ENABLED && isNativeStreamDesktop()) await this.acceptRelayAnswer(msg.from, msg.sdp);
           break;
         }
         if (msg.purpose === 'chat-file') {
@@ -1492,7 +1497,7 @@ export class WebRTCManager {
           break;
         }
         if (msg.linkRole === 'relay') {
-          if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) await this.addRelayIce(msg.from, msg.candidate);
+          if (EXPERIMENTAL_RELAY_ENABLED && isNativeStreamDesktop()) await this.addRelayIce(msg.from, msg.candidate);
           break;
         }
         if (this.nativeHost && msg.linkRole !== 'receiver') break;
@@ -1663,7 +1668,7 @@ export class WebRTCManager {
 
     const ice = await this.readyIceConfig();
     const pc = this.createPeerConnection(viewerId, 'sender', ice, undefined, identity);
-    if (EXPERIMENTAL_RELAY_ENABLED && isTauriDesktop()) this.openRelayChannel(pc, viewerId);
+    if (EXPERIMENTAL_RELAY_ENABLED && isNativeStreamDesktop()) this.openRelayChannel(pc, viewerId);
 
     // Clona a video track para cada PC para que cada encoder opere de forma
     // independente. Sem o clone, Chrome compartilha o encoder interno e quando
@@ -1844,7 +1849,7 @@ export class WebRTCManager {
   private publishReceiverVideo(peerId: string, key: string, track: MediaStreamTrack, carried?: MediaStream) {
     if (this.holdRelayVideo(peerId, key, track, carried)) return;
     if (this.holdDirectVideo(peerId, key, track, carried)) return;
-    const desktop = isTauriDesktop();
+    const desktop = isNativeStreamDesktop();
     const carriedHasTrack = carried != null
       && carried.getTracks().length > 0
       && carried.getTracks().some((item) => item.id === track.id);
@@ -1956,7 +1961,7 @@ export class WebRTCManager {
       && [this.pendingRelaySwitch.get(msg.sharerId), this.relayActiveParent.get(msg.sharerId)].includes(msg.from)) {
       return 'screen';
     }
-    return relaySignalTarget({ desktop: isTauriDesktop(), nodes: this.nativeRelayConfig }, msg);
+    return relaySignalTarget({ desktop: isNativeStreamDesktop(), nodes: this.nativeRelayConfig }, msg);
   }
 
   /** Mede os quadros dos elos de relay e decide troca, "pronto", queda e socorro direto. */
@@ -2292,7 +2297,7 @@ export class WebRTCManager {
   }
 
   private armReceiverStallGuard(key: string, pc: RTCPeerConnection, track: MediaStreamTrack) {
-    if (isTauriDesktop()) return;
+    if (isNativeStreamDesktop()) return;
     this.clearReceiverStallGuard(key);
     const disarm = () => {
       this.clearReceiverStallGuard(key);
@@ -2433,7 +2438,7 @@ export class WebRTCManager {
       // decodifica. Podar a offer por essa lista deixava o H.264 da Web/str0m
       // sem perfil aceito. No Desktop a offer chega inteira; na Web continua
       // valendo o filtro (o navegador só recebe o que sabe tocar).
-      const decodable = isTauriDesktop()
+      const decodable = isNativeStreamDesktop()
         ? sdp.sdp || ''
         : offerWithDecodableH264(
           sdp.sdp || '',
@@ -2552,7 +2557,7 @@ export class WebRTCManager {
    * com `visibilitychange`) e um frame para o acelerador acordar.
    */
   private async waitForDesktopVisibility(): Promise<void> {
-    if (!isTauriDesktop() || typeof document === 'undefined') return;
+    if (!isNativeStreamDesktop() || typeof document === 'undefined') return;
     if (document.visibilityState === 'visible') return;
     await new Promise<void>((resolve) => {
       let settled = false;
@@ -2612,7 +2617,7 @@ export class WebRTCManager {
     await this.configureAudioSenders(pc);
     await this.configureVideoSender(pc, key);
     this.requestSenderKeyframe(pc);
-    if (isTauriDesktop()) void this.syncRelayPath();
+    if (isNativeStreamDesktop()) void this.syncRelayPath();
   }
 
   /** Quem entra no meio da live precisa de um quadro novo, sem reiniciar a captura. */
@@ -2818,7 +2823,7 @@ export class WebRTCManager {
       const eventStreamHasTrack = eventStream != null
         && eventStream.getTracks().length > 0
         && eventStream.getTracks().some((track) => track.id === event.track.id);
-      const choice = playerStreamChoice(isTauriDesktop(), eventStreamHasTrack, event.track.muted);
+      const choice = playerStreamChoice(isNativeStreamDesktop(), eventStreamHasTrack, event.track.muted);
       let remoteStream: MediaStream | null = null;
       if (choice === 'event' && eventStream && eventStreamHasTrack) {
         remoteStream = eventStream;
@@ -3883,14 +3888,14 @@ export class WebRTCManager {
   /** Desktop divide o teto entre as conexões diretas. Web e Safari ficam no teto da resolução. */
   private uplinkCap(peerId: string): number {
     const base = this.baseUplink();
-    if (!isTauriDesktop()) return base;
+    if (!isNativeStreamDesktop()) return base;
     if (relayTargetIds(this.relayPlan).includes(peerId)) return base;
     const directs = directSenderIds(this.senderPeerIds(), this.relayPlan);
     return directBitrateCeiling(base, Math.max(1, directs.length), this.measuredOutgoingBitrate(peerId));
   }
 
   private applyUplinkCaps() {
-    if (!isTauriDesktop()) return;
+    if (!isNativeStreamDesktop()) return;
     const now = Date.now();
     for (const peerId of this.senderPeerIds()) {
       const cap = this.uplinkCap(peerId);
@@ -3958,7 +3963,7 @@ export class WebRTCManager {
 
   /** Refaz o plano já, sem esperar o ciclo de 2 s: alguém entrou, falhou ou ficou pronto. */
   private scheduleReplan() {
-    if (!relayTreePublishEnabled(this.relayTreeAllowed) || !isTauriDesktop() || this.relayReplanTimer !== null) return;
+    if (!relayTreePublishEnabled(this.relayTreeAllowed) || !isNativeStreamDesktop() || this.relayReplanTimer !== null) return;
     if (!nativeHostIsBroadcasting(this.nativeHost, this.localStream != null)) return;
     this.relayReplanTimer = window.setTimeout(() => {
       this.relayReplanTimer = null;
@@ -3967,7 +3972,7 @@ export class WebRTCManager {
   }
 
   private async refreshRelayPlan() {
-    if (!isTauriDesktop()) {
+    if (!isNativeStreamDesktop()) {
       const inTree = [...this.relayPlans.values()].some((plan) => hopForPeer(plan, this.myPeerId));
       if (inTree) this.sendLeafTelemetry();
       return;
@@ -4210,7 +4215,7 @@ export class WebRTCManager {
 
   /** Com o mpv ligado, quem assiste pelo desktop recebe pelo próprio nó relay (só uma vez por live). */
   private watchThroughOwnNode(sharerId: string) {
-    if (!liveMpvEnabled(isTauriDesktop())) return;
+    if (!liveMpvEnabled(isNativeStreamDesktop())) return;
     if (this.localStream || this.nativeHost) return;
     if (this.nativeRelaySharers.size > 0 || this.leftLives.has(sharerId)) return;
     if (this.ownNodeWatched.has(sharerId)) return;
@@ -4285,7 +4290,7 @@ export class WebRTCManager {
     // Todo desktop atrás de outro (ou com filhos) assiste pelo próprio nó: trocar de pai ou
     // ganhar filhos depois não mexe na tela. Só há um nó por máquina, o da primeira live.
     const hasNode = this.nativeRelaySharers.has(sharerId);
-    const canRunNode = isTauriDesktop() && (hasNode || this.nativeRelaySharers.size === 0);
+    const canRunNode = isNativeStreamDesktop() && (hasNode || this.nativeRelaySharers.size === 0);
     if (canRunNode && (hasNode || (!!myHop && !relayBypassed && (behindRelayHop || childPeerIds.length > 0)))) {
       this.clearRelayPathDeadline(sharerId);
       // Plano calculado antes de quem transmite saber que este pai falhou: o nó fica como está.
@@ -4389,7 +4394,7 @@ export class WebRTCManager {
     const relaying = childPeerIds.length > 0;
     const behindRelay = behindRelayHop && !relayBypassed;
     const desktopNativeRelayNode =
-      isTauriDesktop() &&
+      isNativeStreamDesktop() &&
       nativeRelayEnabled() &&
       viewerOnly &&
       (relaying || behindRelay);
@@ -4630,7 +4635,7 @@ export class WebRTCManager {
   private sendEncodedFrame(peerId: string, frame: EncodedFrame) {
     const seq = this.relaySeq;
     this.relaySeq = (this.relaySeq + 1) & 0xffff;
-    if (!isTauriDesktop()) {
+    if (!isNativeStreamDesktop()) {
       this.dispatchPackets(peerId, packetizeEncodedFrame(frame, seq, 1));
       return;
     }
@@ -4728,7 +4733,7 @@ export class WebRTCManager {
       return;
     }
     if (!(data instanceof ArrayBuffer)) return;
-    if (!isTauriDesktop()) {
+    if (!isNativeStreamDesktop()) {
       this.forwardRelayBytes(fromPeerId, new Uint8Array(data));
       return;
     }
