@@ -34,6 +34,8 @@ node desktop-linux/deb.mjs /tmp/telinha-app /tmp/telinha-saida
 
 O pacote instala em `/opt/telinha-do-botecao`, cria o link `/usr/bin/telinha-do-botecao`, o atalho `.desktop` com o esquema `telinha://`, o ícone e o perfil AppArmor em `/etc/apparmor.d/telinha-do-botecao` (carregado no `postinst` só se o AppArmor estiver ativo e aceitar o perfil). A versão vem de `src-tauri/tauri.conf.json`; as dependências saem de uma lista base mais o que o `ldd` do backend mostrar (ex.: `libwebkit2gtk-4.1-0`).
 
+O fluxo `.github/workflows/linux-deb.yml` faz tudo isso no Ubuntu 24.04 e ainda instala, abre (`desktop-linux/smoke.mjs`) e remove o pacote. O `.deb` fica guardado 7 dias na execução; nada é publicado.
+
 Instalar depois (com o usuário, só se for testar):
 
 ```sh
