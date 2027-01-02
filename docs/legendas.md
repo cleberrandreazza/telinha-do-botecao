@@ -33,7 +33,7 @@ A tradução entra sozinha, menos em filme falado em português. Cada PC traduz 
 
 - Motor: [CTranslate2](https://github.com/OpenNMT/CTranslate2) (MIT) com oneDNN (Apache 2.0), pelo crate `ct2rs`.
 - Modelo: [opus-mt-tc-big-en-pt](https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-pt), do grupo Helsinki-NLP (Apache-2.0 / CC-BY 4.0), com LoRA de português do Brasil (v6) treinado com pares filtrados do OpenSubtitles2024 (ODC-BY) e 1.992 exemplos próprios de gírias e expressões americanas (alguns inspirados em termos do UrbanDictionary e em anotações do Genius/rapgenius), convertido para CTranslate2 int8. Arquivos publicados em [cleberandreazza/opus-mt-tc-big-en-pt-subtitulos-ptbr-ct2](https://huggingface.co/cleberandreazza/opus-mt-tc-big-en-pt-subtitulos-ptbr-ct2).
-- No primeiro uso o app baixa cerca de 240 MB para a pasta de dados. Tudo é conferido por SHA-256.
+- No primeiro uso o app baixa cerca de 240 MB para a pasta de dados. Tudo é conferido por SHA-256. Quando o app traz um modelo novo, confere o que já está no PC uma vez (`conferido.txt` guarda o resultado) e baixa só o que mudou; se o download falhar, segue com o anterior.
 - Em dev: `cargo build --release` em `translator/`. O app acha o executável sozinho. No Linux, `desktop-linux/pack.mjs` põe o executável dentro da pasta do app, e só o modelo é baixado.
 
 ## Limites
