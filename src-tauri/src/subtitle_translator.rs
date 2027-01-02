@@ -26,7 +26,8 @@ const ENGINE_SHA256: Option<&str> = option_env!("TELINHA_TRADUTOR_SHA256");
 const MODEL_URL: &str = "https://huggingface.co/cleberandreazza/opus-mt-tc-big-en-pt-subtitulos-ptbr-ct2/resolve/54cacbb9e7f3c7b223255adcf74c96a139c03221";
 /// Mesmo endereço (o modelo ajustado fica só nessa conta).
 const MODEL_MIRROR: &str = MODEL_URL;
-const MODEL_FILES: [(&str, u64, &str); 4] = [
+type ModelFile = (&'static str, u64, &'static str);
+const MODEL_FILES: [ModelFile; 4] = [
     ("source.spm", 802_741, "7a7fcf812cf03a5785daa35d4932bbbe69e7e605c0fe56fce5a3f731d6c355aa"),
     ("target.spm", 824_855, "b3cf20ccd4e48a89882cfdba157c05fa1cd71a6b69517dfc80e3a34d387ea91f"),
     ("shared_vocabulary.json", 1_063_207, "c27223d6d29d670bfab4f6b7e073694ba1479ca9a3a9e723a5d0996989a84ff0"),
@@ -74,9 +75,30 @@ fn downloaded_engine(app: &tauri::AppHandle) -> Option<PathBuf> {
     Some(data_dir(app).ok()?.join(format!("telinha-tradutor-{}.exe", hash.get(..12)?)))
 }
 
-fn model_ready(dir: &Path) -> bool {
+/// Guarda os hashes do modelo já conferido: um modelo novo pode ter o mesmo tamanho do antigo.
+const MODEL_MARK: &str = "conferido.txt";
+
+fn model_mark(files: &[ModelFile]) -> String {
+    files.iter().map(|(name, _, hash)| format!("{hash}  {name}\n")).collect()
+}
+
+/// Os arquivos estão todos lá, desta versão do modelo ou de uma anterior.
+fn model_complete(dir: &Path, files: &[ModelFile]) -> bool {
     dir.join("config.json").is_file()
-        && MODEL_FILES.iter().all(|(name, size, _)| dir.join(name).metadata().is_ok_and(|meta| meta.len() == *size))
+        && files.iter().all(|(name, size, _)| dir.join(name).metadata().is_ok_and(|meta| meta.len() == *size))
+}
+
+/// Completo e já conferido como sendo o modelo desta versão do app.
+fn model_ready(dir: &Path, files: &[ModelFile]) -> bool {
+    model_complete(dir, files) && std::fs::read_to_string(dir.join(MODEL_MARK)).is_ok_and(|mark| mark == model_mark(files))
+}
+
+/// O que falta, está cortado ou é de outro modelo. Lê os arquivos inteiros.
+fn model_outdated(dir: &Path, files: &[ModelFile]) -> Vec<ModelFile> {
+    files.iter().copied().filter(|(name, size, hash)| {
+        let path = dir.join(name);
+        !path.metadata().is_ok_and(|meta| meta.len() == *size) || !sha256(&path).is_ok_and(|digest| digest == *hash)
+    }).collect()
 }
 
 fn sha256(path: &Path) -> Result<String, String> {
@@ -162,7 +184,7 @@ pub async fn subtitle_translator_ensure(app: tauri::AppHandle) -> Result<bool, S
     }
     let dir = model_dir(&app)?;
     let engine_missing = engine_path(&app).is_none();
-    if !engine_missing && model_ready(&dir) {
+    if !engine_missing && model_ready(&dir, &MODEL_FILES) {
         return Ok(false);
     }
     tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("pasta do tradutor: {e}"))?;
@@ -170,38 +192,54 @@ pub async fn subtitle_translator_ensure(app: tauri::AppHandle) -> Result<bool, S
     if engine_missing {
         download_engine(&app, &client).await?;
     }
-    let total: u64 = MODEL_FILES.iter().map(|(_, size, _)| size).sum();
+    match update_model(&app, &client, &dir).await {
+        Ok(downloaded) => Ok(downloaded || engine_missing),
+        // Sem internet para o modelo novo, o antigo ainda traduz; tenta de novo na próxima vez.
+        Err(error) if model_complete(&dir, &MODEL_FILES) => {
+            eprintln!("[legenda] segue com o modelo anterior: {error}");
+            Ok(engine_missing)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Baixa só o que mudou e troca tudo no fim: um download cortado não estraga o modelo em uso.
+async fn update_model(app: &tauri::AppHandle, client: &reqwest::Client, dir: &Path) -> Result<bool, String> {
+    let checked = dir.to_path_buf();
+    let outdated = tauri::async_runtime::spawn_blocking(move || model_outdated(&checked, &MODEL_FILES)).await.map_err(|e| e.to_string())?;
+    let total: u64 = outdated.iter().map(|(_, size, _)| size).sum();
     let mut done = 0;
-    for (name, size, hash) in MODEL_FILES {
-        let target = dir.join(name);
-        if !target.metadata().is_ok_and(|meta| meta.len() == size) {
-            let part = dir.join(format!("{name}.part"));
-            let mut last_error = String::new();
-            let mut ok = false;
-            for base in [MODEL_URL, MODEL_MIRROR] {
-                let mut mark = 0;
-                let result = fetch(&client, &format!("{base}/{name}"), &part, size, |received| {
-                    if received - mark.min(received) >= 1 << 20 || received == size {
-                        mark = received;
-                        let _ = app.emit(PROGRESS_EVENT, Progress { received: done + received, total });
-                    }
-                }).await;
-                match result {
-                    Ok(()) if verified(part.clone(), hash.to_string()).await? => { ok = true; break; }
-                    // Conteúdo errado não serve de começo para a próxima tentativa.
-                    Ok(()) => { let _ = std::fs::remove_file(&part); last_error = "o arquivo não confere com o esperado".into(); }
-                    Err(error) => last_error = error,
+    for &(name, size, hash) in &outdated {
+        let part = dir.join(format!("{name}.part"));
+        let mut last_error = String::new();
+        let mut ok = false;
+        for base in [MODEL_URL, MODEL_MIRROR] {
+            let mut mark = 0;
+            let result = fetch(client, &format!("{base}/{name}"), &part, size, |received| {
+                if received - mark.min(received) >= 1 << 20 || received == size {
+                    mark = received;
+                    let _ = app.emit(PROGRESS_EVENT, Progress { received: done + received, total });
                 }
+            }).await;
+            match result {
+                Ok(()) if verified(part.clone(), hash.to_string()).await? => { ok = true; break; }
+                // Conteúdo errado não serve de começo para a próxima tentativa.
+                Ok(()) => { let _ = std::fs::remove_file(&part); last_error = "o arquivo não confere com o esperado".into(); }
+                Err(error) => last_error = error,
             }
-            if !ok {
-                return Err(format!("Não foi possível baixar o tradutor de legendas: {last_error}"));
-            }
-            std::fs::rename(&part, &target).map_err(|e| format!("instalar o tradutor: {e}"))?;
+        }
+        if !ok {
+            return Err(format!("Não foi possível baixar o tradutor de legendas: {last_error}"));
         }
         done += size;
     }
-    std::fs::write(dir.join("config.json"), MODEL_CONFIG).map_err(|e| format!("instalar o tradutor: {e}"))?;
-    Ok(true)
+    let install = |error: std::io::Error| format!("instalar o tradutor: {error}");
+    for (name, _, _) in &outdated {
+        std::fs::rename(dir.join(format!("{name}.part")), dir.join(name)).map_err(install)?;
+    }
+    std::fs::write(dir.join("config.json"), MODEL_CONFIG).map_err(install)?;
+    std::fs::write(dir.join(MODEL_MARK), model_mark(&MODEL_FILES)).map_err(install)?;
+    Ok(!outdated.is_empty())
 }
 
 async fn download_engine(app: &tauri::AppHandle, client: &reqwest::Client) -> Result<(), String> {
@@ -530,9 +568,36 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.json"), MODEL_CONFIG).unwrap();
         std::fs::write(dir.join("model.bin"), b"cortado").unwrap();
-        assert!(!model_ready(&dir));
+        assert!(!model_complete(&dir, &MODEL_FILES));
+        assert!(!model_ready(&dir, &MODEL_FILES));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(serde_json::from_str::<serde_json::Value>(MODEL_CONFIG).is_ok());
+    }
+
+    #[test]
+    fn modelo_antigo_do_mesmo_tamanho_e_trocado() {
+        // SHA-256 de "novo" e de "igual".
+        let files: [ModelFile; 2] = [
+            ("model.bin", 4, "332a35baaefc44113f815a691b78b5a28d94bb4074ff817e330138c3bd4cf5e2"),
+            ("source.spm", 5, "af5d4bb6359bb613b071279257b53113a6f78e18aa550db382ab30aaa345ce4a"),
+        ];
+        let dir = std::env::temp_dir().join(format!("telinha-modelo-antigo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), MODEL_CONFIG).unwrap();
+        std::fs::write(dir.join("model.bin"), b"velh").unwrap();
+        std::fs::write(dir.join("source.spm"), b"igual").unwrap();
+        // Serve de reserva, mas não conta como pronto, e só o que mudou é baixado.
+        assert!(model_complete(&dir, &files));
+        assert!(!model_ready(&dir, &files));
+        assert_eq!(model_outdated(&dir, &files), [files[0]]);
+
+        std::fs::write(dir.join("model.bin"), b"novo").unwrap();
+        assert!(model_outdated(&dir, &files).is_empty());
+        std::fs::write(dir.join(MODEL_MARK), model_mark(&files)).unwrap();
+        assert!(model_ready(&dir, &files));
+        // A próxima troca de modelo muda a marca e volta a conferir.
+        assert!(!model_ready(&dir, &[files[0]]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
