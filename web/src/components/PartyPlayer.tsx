@@ -5,6 +5,8 @@ import { SEEK_THRESHOLD_S, expectedPosition, formatClock, guardCorrectionSeek, p
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
 import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, originalAudioIndex, type FileAudioTrack } from '../lib/party/audioTracks';
+import { audioRoute, isConvertibleSource } from '../lib/party/convertedAudio';
+import { useConvertedAudio } from '../hooks/useConvertedAudio';
 import { partyLocalAudioFlags, partyLocalStatus, partyLocalSubtitle, partyTorrentSubtitles } from '../lib/party/partyLocal';
 import { localStatusCopy, type PartyLocalStatus } from '../lib/party/localStatus';
 import { isBrazilianPortuguese, listedSubtitles, preferredSubtitleIndex, presentSubtitles, subtitleFailureNotice, subtitleLanguageName } from '../lib/party/subtitleLabels';
@@ -499,20 +501,40 @@ function PartyVideoJsPlayer({
     };
   }, [engineReady]);
 
+  // Faixa que o Chromium do Linux não toca: o som sai do <audio> convertido e o vídeo fica mudo.
+  const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
+  const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
+  const audioIndex = fileTracks.length
+    ? (filePick ?? Math.max(0, fileTracks.findIndex((track) => track.isDefault)))
+    : hlsAudioTracks.length
+      ? Math.max(0, hlsAudioIndex)
+      : Math.max(0, audioTrackIndex);
+  const route = fileTracks.length ? audioRoute(fileTracks, audioIndex) : null;
+  const convertedTrack = route?.kind === 'converted' && isLinuxDesktop() && isConvertibleSource(src) ? route.track : null;
+  const convertedAudio = useConvertedAudio({
+    enabled: isLinuxDesktop(),
+    video: fitVideo,
+    src,
+    track: convertedTrack,
+    volume,
+    muted: muted || forceMuted,
+  });
+
   useEffect(() => {
     const video = videoRef.current;
     const graph = volumeGraphRef.current;
+    const silent = forceMuted || muted || convertedTrack !== null;
     if (graph) {
-      graph.setForceMuted(forceMuted || muted);
+      graph.setForceMuted(silent);
       graph.setGain(volume);
       void graph.resume();
       return;
     }
     if (video) {
       video.volume = Math.min(1, volume);
-      video.muted = muted || forceMuted;
+      video.muted = silent;
     }
-  }, [volume, muted, forceMuted, src]);
+  }, [volume, muted, forceMuted, src, convertedTrack]);
 
   useEffect(() => {
     setSubtitleIndex(-1);
@@ -843,7 +865,7 @@ function PartyVideoJsPlayer({
     collect: engineReady && subtitleOptions.length > 0,
     mediaKey: src ?? '',
     enabled: autoSyncEnabled,
-    resetKey: `${src}|${subtitleIndex}|${subtitleIndex === TRANSLATED_INDEX ? translatedLoose?.url ?? '' : renderedSubtitles[0]?.url ?? ''}`,
+    resetKey: `${src}|${convertedTrack ?? ''}|${subtitleIndex}|${subtitleIndex === TRANSLATED_INDEX ? translatedLoose?.url ?? '' : renderedSubtitles[0]?.url ?? ''}`,
     loadCues: async () => {
       // A traduzida chega aos poucos; o inglês de onde ela saiu já está inteiro.
       if (translatedLoose) return translatedLoose.cues;
@@ -854,7 +876,8 @@ function PartyVideoJsPlayer({
       return parseSubtitleCues(await response.text());
     },
     prepare: async () => {
-      const graph = volumeGraphRef.current;
+      // Com a faixa convertida, o vídeo não tem som: a escuta vem do grafo do <audio>.
+      const graph = convertedTrack !== null ? convertedAudio.graphRef.current : volumeGraphRef.current;
       const node = graph?.createAnalyser?.() ?? null;
       if (!graph || !node) throw new Error('sem acesso ao áudio do vídeo');
       await graph.resume().catch(() => undefined);
@@ -1169,18 +1192,16 @@ function PartyVideoJsPlayer({
   const showChrome = chrome.visible;
   const playbackRate = party.playbackRate ?? 1;
   const playbackLocked = party.playing ? !canSteer : (!canStart || waitingForPeers);
-  const elementAudio = audioTracks.map((track) => listedAudio(track.language, track.label));
-  const shownAudio = fileTracks.length ? fileTracks : hlsAudioTracks.length ? hlsAudioTracks : elementAudio;
-  const audioIndex = fileTracks.length
-    ? (filePick ?? Math.max(0, fileTracks.findIndex((track) => track.isDefault)))
-    : hlsAudioTracks.length
-      ? Math.max(0, hlsAudioIndex)
-      : Math.max(0, audioTrackIndex);
   const audioLabel = shownAudio.length ? audioTrackLines(shownAudio[Math.min(audioIndex, shownAudio.length - 1)]!).title : 'Áudio';
 
   const chooseAudio = (index: number) => {
     audioChosenRef.current = true;
     if (index === audioIndex) return;
+    // Faixa convertida no Linux: o som sai do <audio>, e o vídeo já está mudo. Sem trocar o arquivo.
+    if (isLinuxDesktop() && isConvertibleSource(src) && fileTracks.length && audioRoute(fileTracks, index).kind === 'converted') {
+      setFilePick(index);
+      return;
+    }
     const nativeTracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
     if (fileTracks.length) {
       // O WebView2 (flag AudioVideoTracks) troca a faixa na hora, sem recarregar.
