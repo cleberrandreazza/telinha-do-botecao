@@ -1,5 +1,7 @@
 // Monta a pasta pronta para uso do app Linux: Electron + interface + Rust de release.
 // Uso: node desktop-linux/pack.mjs <pasta-nova>
+// TELINHA_NVIDIA_VAAPI=<pasta do pacote nvidia-vaapi-driver aberto com dpkg-deb -x> leva junto o
+// driver (MIT) que faz a NVIDIA decodificar HEVC.
 // Antes: npm run build em web/ e cargo build --release --features tauri/custom-protocol.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,7 +28,7 @@ fs.rmSync(path.join(resources, 'default_app.asar'), { force: true });
 
 const app = path.join(resources, 'app');
 fs.mkdirSync(app);
-for (const name of ['main.mjs', 'backend.mjs', 'commands.mjs', 'protocol.mjs', 'media.mjs', 'deep-link.mjs', 'preload.cjs', 'package.json']) {
+for (const name of ['main.mjs', 'backend.mjs', 'commands.mjs', 'protocol.mjs', 'media.mjs', 'deep-link.mjs', 'video-decode.mjs', 'preload.cjs', 'package.json']) {
   fs.copyFileSync(path.join(here, name), path.join(app, name));
 }
 fs.copyFileSync(path.join(root, 'src-tauri/icons/128x128.png'), path.join(app, 'icon.png'));
@@ -34,4 +36,13 @@ fs.copyFileSync(path.join(root, 'src-tauri/icons/128x128.png'), path.join(app, '
 fs.cpSync(web, path.join(resources, 'web/dist'), { recursive: true });
 fs.copyFileSync(backend, path.join(resources, 'telinha-backend'));
 fs.chmodSync(path.join(resources, 'telinha-backend'), 0o755);
+const vaapi = process.env.TELINHA_NVIDIA_VAAPI;
+if (vaapi) {
+  const va = path.join(resources, 'va');
+  fs.mkdirSync(va);
+  fs.copyFileSync(path.join(vaapi, 'usr/lib/x86_64-linux-gnu/dri/nvidia_drv_video.so'), path.join(va, 'nvidia_drv_video.so'));
+  fs.copyFileSync(path.join(vaapi, 'usr/share/doc/nvidia-vaapi-driver/copyright'), path.join(va, 'LICENSE'));
+} else {
+  console.warn('Sem TELINHA_NVIDIA_VAAPI: na NVIDIA, vídeo HEVC depende do driver instalado no sistema.');
+}
 console.log(out);

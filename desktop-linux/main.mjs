@@ -9,6 +9,7 @@ import { APP_URL, attachAppProtocol, isAppUrl } from './protocol.mjs';
 import { createBackend } from './backend.mjs';
 import { createCommands } from './commands.mjs';
 import { deepLinksFrom, registerDeepLink } from './deep-link.mjs';
+import { gpuVendors, videoDecodeEnv } from './video-decode.mjs';
 import { createDisplayMediaHandler, installEmbedReferer } from './media.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,8 +17,21 @@ const ALLOWED_PERMISSIONS = new Set([
   'media', 'display-capture', 'fullscreen', 'clipboard-sanitized-write', 'notifications',
 ]);
 
+app.commandLine.appendSwitch('enable-features', 'VaapiOnNvidiaGPUs');
+// O processo da placa nasce antes deste arquivo e guarda o ambiente antigo: se falta o driver
+// de vídeo, o app reabre uma única vez já com ele (a segunda vez cai no `env` preenchido).
+const decodeEnv = videoDecodeEnv({
+  vendors: gpuVendors(),
+  bundledDir: path.join(process.resourcesPath, 'va'),
+  env: process.env,
+});
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
+} else if (Object.keys(decodeEnv).length) {
+  Object.assign(process.env, decodeEnv);
+  app.relaunch();
+  app.exit(0);
 } else {
   const windows = new Map();
   let mainWindow = null;
