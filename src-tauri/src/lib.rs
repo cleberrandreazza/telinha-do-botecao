@@ -30,6 +30,7 @@ mod json_export;
 mod loopback;
 mod mkv_subs;
 mod packet_buffer;
+mod party_audio;
 mod party_guard;
 mod party_local;
 mod party_storage;
@@ -162,6 +163,7 @@ pub fn run() {
             party_local::party_local_audio_flags,
             party_local::party_local_stop,
             party_local::party_local_clear,
+            party_audio::party_audio_convert_available,
             #[cfg(windows)]
             native_player_poc::native_player_poc_start,
             #[cfg(windows)]

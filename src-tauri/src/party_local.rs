@@ -22,6 +22,7 @@ use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
+use crate::party_audio;
 use crate::party_guard::{self, PinnedUrl};
 use crate::party_storage;
 
@@ -743,7 +744,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
-fn handle_client(socket: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
+fn handle_client(socket: &mut TcpStream, shared: &Arc<Shared>) -> std::io::Result<()> {
     let mut headers = Vec::new();
     let mut byte = [0u8; 1];
     while headers.len() < 8192 {
@@ -780,6 +781,13 @@ fn handle_client(socket: &mut TcpStream, shared: &Shared) -> std::io::Result<()>
         }
     });
     let only_ready = text.lines().any(|line| line.split_once(':').is_some_and(|(name, _)| name.eq_ignore_ascii_case(ONLY_READY_HEADER)));
+    if path.starts_with("/a/") {
+        // Áudio convertido (`party_audio`): a sessão precisa existir, e o FFmpeg lê o vídeo daqui.
+        let sessions = Arc::clone(shared);
+        let exists: party_audio::Exists = Arc::new(move |token: &str| sessions.sessions.lock().iter().any(|session| session.token == token));
+        let port = socket.local_addr()?.port();
+        return party_audio::serve(socket.try_clone()?, port, path, method == "HEAD", exists);
+    }
     if let Some(subtitle) = subtitle_target(path) {
         return write_subtitle(socket, shared, &subtitle.0, subtitle.1, method == "HEAD");
     }
