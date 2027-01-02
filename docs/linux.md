@@ -40,6 +40,8 @@ Instalar depois (com o usuário, só se for testar):
 sudo apt install ./telinha-do-botecao_<versao>_amd64.deb
 ```
 
+**Onde compilar:** os programas só rodam em sistemas com a glibc de quem compilou ou mais nova. Para publicar, compilar tudo no Ubuntu 24.04. O `.deb` declara a versão mínima sozinho. `desktop-linux/build-ffmpeg.sh <pasta>` gera o FFmpeg de áudio.
+
 ## Testes
 
 ```sh

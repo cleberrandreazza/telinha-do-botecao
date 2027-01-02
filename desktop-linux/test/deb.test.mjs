@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   apparmorProfile, buildDeb, controlFile, copyrightText, debName, dependsFromLdd,
   dependsList, desktopFile, normalizeTree, postinstScript, postrmScript, versionFromTauriConf,
+  glibcFromSymbols,
 } from '../deb.mjs';
 
 test('versão vem do tauri.conf.json e nome do arquivo segue o contrato', () => {
@@ -54,7 +55,7 @@ test('control traz pacote, arquitetura, Depends, Recommends e tamanho', () => {
   assert.match(c, /^Architecture: amd64$/m);
   assert.match(c, /^Installed-Size: 1234$/m);
   assert.match(c, /^Depends: .*libwebkit2gtk-4\.1-0$/m);
-  assert.match(c, /^Recommends: pipewire-bin$/m);
+  assert.match(c, /^Recommends: pipewire-bin, libgstreamer-plugins-bad1\.0-0$/m);
 });
 
 test('postinst só carrega o perfil se AppArmor estiver ligado e aceitar o perfil', () => {
@@ -71,7 +72,7 @@ test('postinst só carrega o perfil se AppArmor estiver ligado e aceitar o perfi
 test('postrm descarrega o perfil e apaga no purge', () => {
   const s = postrmScript();
   assert.match(s, /^#!\/bin\/sh\nset -e/m);
-  assert.match(s, /apparmor_parser -R -T -W/);
+  assert.match(s, /apparmor_parser -R/);
   assert.ok(s.includes('"$1" = purge'));
   assert.match(s, /rm -f \/etc\/apparmor\.d\/telinha-do-botecao/);
 });
@@ -127,4 +128,15 @@ test('monta um .deb pequeno de verdade e confere estrutura e permissões', { ski
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('o pacote exige a maior glibc pedida pelos binários', () => {
+  assert.equal(glibcFromSymbols('(GLIBC_2.4) a\n(GLIBC_2.39) b\n(GLIBCXX_3.4.30) c\n(GLIBC_2.38) d'), '2.39');
+  assert.equal(glibcFromSymbols(''), null);
+  assert.match(controlFile({ version: '1.0.0', installedKb: '1', glibc: '2.39' }), /^Depends: libc6 \(>= 2\.39\), /m);
+});
+
+test('atualizar o pacote não descarrega o perfil do app aberto', () => {
+  const script = postrmScript();
+  assert.ok(script.indexOf('exit 0') < script.indexOf('apparmor_parser -R'));
 });

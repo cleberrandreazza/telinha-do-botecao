@@ -12,7 +12,6 @@ const root = path.resolve(here, '..');
 export const PACKAGE = 'telinha-do-botecao';
 export const APP_DIR = '/opt/telinha-do-botecao';
 export const PROFILE_PATH = `/etc/apparmor.d/${PACKAGE}`;
-const WORK_DIR = `/usr/share/doc/${PACKAGE}`;
 
 export function versionFromTauriConf(jsonText) {
   const version = JSON.parse(jsonText).version;
@@ -94,17 +93,25 @@ export function dependsList(lddOutput) {
   return [...baseDepends(), ...dependsFromLdd(lddOutput).filter((d) => !baseDepends().includes(d))];
 }
 
-export function controlFile({ version, installedKb, backendLdd = '' }) {
+/** Maior glibc pedida pelos binários: num sistema mais antigo eles nem abrem, então o pacote recusa. */
+export function glibcFromSymbols(text) {
+  const versions = [...text.matchAll(/\bGLIBC_2\.(\d+)/g)].map((match) => Number(match[1]));
+  return versions.length ? `2.${Math.max(...versions)}` : null;
+}
+
+export function controlFile({ version, installedKb, backendLdd = '', glibc = null }) {
+  const depends = [...(glibc ? [`libc6 (>= ${glibc})`] : []), ...dependsList(backendLdd)];
   return [
     `Package: ${PACKAGE}`,
     `Version: ${version}`,
     'Architecture: amd64',
-    'Maintainer: Telinha do Botecão <contato@telinha-do-botecao.local>',
+    'Maintainer: Telinha do Botecão <cleberrandreazza@users.noreply.github.com>',
     'Section: video',
     'Priority: optional',
     `Installed-Size: ${installedKb}`,
-    `Depends: ${dependsList(backendLdd).join(', ')}`,
-    'Recommends: pipewire-bin',
+    `Depends: ${depends.join(', ')}`,
+    // gst: o driver que decodifica HEVC na NVIDIA precisa dela.
+    'Recommends: pipewire-bin, libgstreamer-plugins-bad1.0-0',
     'Homepage: https://github.com/cleberrandreazza/telinha-do-botecao',
     'Description: Telinha do Botecão',
     ' Assistir e compartilhar a tela entre amigos pela rede, sem conta.',
@@ -133,9 +140,13 @@ exit 0
 export function postrmScript() {
   return `#!/bin/sh
 set -e
+# Na atualização o perfil fica: o app aberto ainda usa.
+if [ "$1" != remove ] && [ "$1" != purge ]; then
+  exit 0
+fi
 if command -v apparmor_parser >/dev/null 2>&1 && command -v aa-enabled >/dev/null 2>&1; then
   if aa-enabled >/dev/null 2>&1 && [ -f ${PROFILE_PATH} ]; then
-    apparmor_parser -R -T -W ${PROFILE_PATH} >/dev/null 2>&1 || true
+    apparmor_parser -R ${PROFILE_PATH} >/dev/null 2>&1 || true
   fi
 fi
 if [ "$1" = purge ]; then
@@ -159,6 +170,9 @@ export function copyrightText(licenseText) {
 Arquivos de terceiros levados junto em ${APP_DIR}:
 - LICENSE: licença MIT do Electron.
 - LICENSES.chromium.html: licenças do Chromium embutido no Electron.
+- resources/LICENSE-FFMPEG.txt: FFmpeg (LGPL 2.1 ou posterior) e Opus (BSD), no programa telinha-ffmpeg.
+- resources/va/LICENSE: nvidia-vaapi-driver (MIT).
+- resources/telinha-tradutor: CTranslate2 (MIT) e oneDNN (Apache 2.0).
 `;
 }
 
@@ -196,6 +210,12 @@ function readLdd(binary) {
   }
 }
 
+function readSymbols(files) {
+  const isElf = (file) => fs.existsSync(file) && fs.readFileSync(file).subarray(1, 4).toString() === 'ELF';
+  return files.filter(isElf)
+    .map((file) => execFileSync('objdump', ['-T', file], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })).join('\n');
+}
+
 export function buildDeb(appDir, outDir) {
   appDir = path.resolve(appDir);
   outDir = path.resolve(outDir);
@@ -210,13 +230,16 @@ export function buildDeb(appDir, outDir) {
   const license = fs.readFileSync(path.join(root, 'LICENSE'), 'utf8');
   const backendLdd = readLdd(path.join(appDir, 'resources/telinha-backend'));
 
+  const glibc = glibcFromSymbols(readSymbols(['telinha', 'resources/telinha-backend', 'resources/telinha-tradutor', 'resources/telinha-ffmpeg']
+    .map((file) => path.join(appDir, file))));
+
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'telinha-deb-'));
   try {
     copyApp(appDir, path.join(stage, 'opt/telinha-do-botecao'));
     const mk = (rel) => path.join(stage, rel);
     fs.mkdirSync(mk('DEBIAN'), { recursive: true });
     const installedKb = execFileSync('du', ['-sk', mk('opt/telinha-do-botecao')], { encoding: 'utf8' }).split(/\s+/)[0];
-    fs.writeFileSync(mk('DEBIAN/control'), controlFile({ version, installedKb, backendLdd }));
+    fs.writeFileSync(mk('DEBIAN/control'), controlFile({ version, installedKb, backendLdd, glibc }));
     fs.writeFileSync(mk('DEBIAN/conffiles'), `${PROFILE_PATH}\n`);
     fs.writeFileSync(mk('DEBIAN/postinst'), postinstScript(), { mode: 0o755 });
     fs.writeFileSync(mk('DEBIAN/postrm'), postrmScript(), { mode: 0o755 });

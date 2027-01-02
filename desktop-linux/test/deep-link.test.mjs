@@ -29,6 +29,10 @@ test('registra o protocolo e atualiza o atalho quando a pasta muda', async () =>
     await register('/dois/telinha');
     assert.match(fs.readFileSync(path.join(data, 'applications/telinha-do-botecao.desktop'), 'utf8'), /Exec="\/dois\/telinha" %u/);
     assert.deepEqual(calls.at(-1), ['xdg-mime', 'default', 'telinha-do-botecao.desktop', 'x-scheme-handler/telinha']);
+    // Passou para o .deb: o atalho da pasta solta sai e o do sistema aparece.
+    await register('/opt/telinha-do-botecao/telinha');
+    assert.equal(fs.existsSync(path.join(data, 'applications/telinha-do-botecao.desktop')), false);
+    assert.deepEqual(calls.at(-1), ['xdg-mime', 'default', 'telinha-do-botecao.desktop', 'x-scheme-handler/telinha']);
   } finally {
     fs.rmSync(data, { recursive: true, force: true });
   }

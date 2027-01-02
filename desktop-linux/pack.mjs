@@ -51,6 +51,7 @@ const ffmpeg = process.env.TELINHA_FFMPEG;
 if (ffmpeg) {
   fs.copyFileSync(ffmpeg, path.join(resources, 'telinha-ffmpeg'));
   fs.chmodSync(path.join(resources, 'telinha-ffmpeg'), 0o755);
+  fs.copyFileSync(path.join(path.dirname(ffmpeg), 'LICENSE-FFMPEG.txt'), path.join(resources, 'LICENSE-FFMPEG.txt'));
 } else {
   console.warn('Sem TELINHA_FFMPEG: filmes com áudio AC3, E-AC3 ou DTS ficam mudos.');
 }

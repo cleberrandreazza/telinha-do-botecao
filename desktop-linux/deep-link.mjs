@@ -43,6 +43,12 @@ export async function registerDeepLink({ execPath, iconPath, env = process.env, 
   const dir = path.join(data, 'applications');
   const file = path.join(dir, DESKTOP_FILE);
   const entry = desktopEntry(execPath, iconPath);
+  // Instalado pelo .deb, quem manda é o atalho do sistema; um nosso, de uma pasta solta, o esconderia.
+  if (execPath.startsWith('/opt/telinha-do-botecao/')) {
+    fs.rmSync(file, { force: true });
+    await exec('xdg-mime', ['default', DESKTOP_FILE, MIME]);
+    return;
+  }
   let current = null;
   try { current = fs.readFileSync(file, 'utf8'); } catch { /* primeira abertura */ }
   if (current !== entry) {
