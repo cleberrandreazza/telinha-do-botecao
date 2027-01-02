@@ -57,6 +57,16 @@ export function audioRoute(tracks: ReadonlyArray<Pick<FileAudioTrack, 'codec'>>,
   return track && needsConversion(track.codec) ? { kind: 'converted', track: index } : { kind: 'native' };
 }
 
+/**
+ * Posição da faixa na lista do navegador, que só traz as que ele toca. `null` quando as contagens
+ * não batem ou a faixa precisa de conversão.
+ */
+export function playablePosition(tracks: ReadonlyArray<Pick<FileAudioTrack, 'codec'>>, index: number, listed: number): number | null {
+  const playable = tracks.flatMap((track, position) => (needsConversion(track.codec) ? [] : [position]));
+  const position = playable.indexOf(index);
+  return playable.length === listed && position >= 0 ? position : null;
+}
+
 /** Troca `/m/<token>` por `/a/<token>` e põe a faixa e o início do filme. */
 export function convertedAudioUrl(src: string, track: number, start: number): string {
   const url = new URL(src);

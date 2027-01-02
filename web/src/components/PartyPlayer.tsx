@@ -5,7 +5,7 @@ import { SEEK_THRESHOLD_S, expectedPosition, formatClock, guardCorrectionSeek, p
 import { displayedPlaybackTime } from '../lib/party/pendingSeek';
 import { usePendingSeek } from '../lib/party/usePendingSeek';
 import { audioSwitchFlags, audioTrackLines, loadFileAudioTracks, originalAudioIndex, type FileAudioTrack } from '../lib/party/audioTracks';
-import { audioRoute, isConvertibleSource } from '../lib/party/convertedAudio';
+import { audioRoute, isConvertibleSource, playablePosition } from '../lib/party/convertedAudio';
 import { useConvertedAudio } from '../hooks/useConvertedAudio';
 import { partyLocalAudioFlags, partyLocalStatus, partyLocalSubtitle, partyTorrentSubtitles } from '../lib/party/partyLocal';
 import { localStatusCopy, type PartyLocalStatus } from '../lib/party/localStatus';
@@ -1203,6 +1203,12 @@ function PartyVideoJsPlayer({
       return;
     }
     const nativeTracks = (videoRef.current as (HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
+    const playable = isLinuxDesktop() && nativeTracks ? playablePosition(fileTracks, index, nativeTracks.length) : null;
+    if (nativeTracks && playable !== null) {
+      for (let trackIndex = 0; trackIndex < nativeTracks.length; trackIndex += 1) nativeTracks[trackIndex]!.enabled = trackIndex === playable;
+      setFilePick(index);
+      return;
+    }
     if (fileTracks.length) {
       // O WebView2 (flag AudioVideoTracks) troca a faixa na hora, sem recarregar.
       // A lista do navegador segue a ordem do arquivo; só confia nela com a mesma contagem.

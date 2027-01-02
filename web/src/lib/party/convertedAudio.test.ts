@@ -11,6 +11,7 @@ import {
   type SyncAction,
   holdMs,
   leadFromLatency,
+  playablePosition,
 } from './convertedAudio.ts';
 
 function rateOf(action: SyncAction): number {
@@ -130,4 +131,13 @@ test('a folga da proxima abertura segue a demora medida, com limites', () => {
   assert.equal(leadFromLatency(0), 0.3);
   assert.ok(Math.abs(leadFromLatency(1000) - 1.65) < 1e-9);
   assert.equal(leadFromLatency(60_000), 8);
+});
+
+test('a lista do navegador pula as faixas que ele nao toca', () => {
+  const tracks = [{ codec: 'AAC' }, { codec: 'AC3' }, { codec: 'AAC' }];
+  assert.equal(playablePosition(tracks, 2, 2), 1);
+  assert.equal(playablePosition(tracks, 0, 2), 0);
+  assert.equal(playablePosition(tracks, 1, 2), null);
+  assert.equal(playablePosition(tracks, 2, 3), null);
+  assert.equal(playablePosition([], 0, 0), null);
 });
