@@ -157,3 +157,13 @@ test('sem como saber fica a faixa do arquivo, e comentario nunca entra', () => {
   assert.equal(originalAudioIndex([audio('und'), audio('und')]), -1);
   assert.equal(originalAudioIndex([audio('eng', '', 2), audio('eng', 'Director Commentary', 6)], 'en'), 0);
 });
+
+test('mkv do FFmpeg: espaço vazio com tamanho de 8 bytes não desalinha a leitura', () => {
+  // Como o FFmpeg grava: EC 01 00 00 00 00 00 00 51 e 81 bytes de enchimento antes das faixas.
+  const filler = [0xec, 0x01, 0, 0, 0, 0, 0, 0, 0x51, ...new Array<number>(0x51).fill(0)];
+  const track = element([0xae], [...uint([0x83], 2), ...text([0x86], 'A_AC3')]);
+  const segment = [...filler, ...element([0x16, 0x54, 0xae, 0x6b], track)];
+  const header = element([0x1a, 0x45, 0xdf, 0xa3], []);
+  const scan = scanAudioTracks(new Uint8Array([...header, ...element([0x18, 0x53, 0x80, 0x67], segment)]));
+  assert.deepEqual(scan.tracks.map((item) => item.codec), ['AC3']);
+});

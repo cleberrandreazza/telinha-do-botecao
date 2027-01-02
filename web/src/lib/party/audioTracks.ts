@@ -46,9 +46,9 @@ function readVint(data: Uint8Array, pos: number, keepMarker: boolean): { value: 
     mask >>= 1;
   }
   if (width > 8 || pos + width > data.length) return null;
-  let value = 0;
-  for (let index = 0; index < width; index += 1) value = value * 256 + data[pos + index]!;
-  if (!keepMarker) value -= 2 ** (7 * width);
+  // O marcador sai antes da soma: num tamanho de 8 bytes ele passa de 2^53 e arredonda o resto.
+  let value = keepMarker ? data[pos]! : data[pos]! & (mask - 1);
+  for (let index = 1; index < width; index += 1) value = value * 256 + data[pos + index]!;
   return { value, next: pos + width };
 }
 
