@@ -385,6 +385,9 @@ function roomIdentity(localNickname: string) {
   return resolveIdentity(peekDiscordProfile(), { nickname: localNickname, avatarUrl: clientAvatarForSignaling() });
 }
 
+/** Só a casca Linux responde `missingAudio`: o nó de som do PC não subiu. */
+const MISSING_SYSTEM_AUDIO_NOTICE = 'Sua live está sem som: não consegui capturar o áudio do PC.';
+
 export default function App() {
   const version = useVersionCheck();
   const desktopUpdate = useDesktopUpdate();
@@ -1217,13 +1220,16 @@ export default function App() {
    * corrente na hora do evento carimbaria a sala errada.
    */
   const nativeShareGenerationRef = useRef<PetRoomGenerationTicket | null>(null);
-  /** O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador. */
-  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => readNativeFallback());
+  /**
+   * O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador.
+   * No Linux vale só até fechar o app: lá o motivo pode ser o seletor do sistema, que volta.
+   */
+  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => (isLinuxDesktop() ? null : readNativeFallback()));
   const nativeUnavailableRef = useRef(nativeFallbackReason !== null);
   const markNativeFallback = useCallback((message: string) => {
     nativeUnavailableRef.current = true;
     const reason = message.replace(/^modo-compativel:\s*/i, '').trim();
-    rememberNativeFallback(reason);
+    if (!isLinuxDesktop()) rememberNativeFallback(reason);
     setNativeFallbackReason(reason);
   }, []);
   const clearNativeFallbackFlag = useCallback(() => {
@@ -2880,12 +2886,13 @@ export default function App() {
   const handleNativeSwitch = async (request: NativeShareRequest) => {
     const petActionStarted = petCaptureActionRef.current;
     try {
-      await invoke('switch_native_capture', {
+      const switched = await invoke<{ missingAudio?: boolean } | null>('switch_native_capture', {
         sourceId: request.sourceId,
         kind: request.kind,
         captureAudio: request.captureAudio,
       });
-      nativeCaptureAudioRef.current = request.captureAudio;
+      nativeCaptureAudioRef.current = request.captureAudio && !switched?.missingAudio;
+      if (switched?.missingAudio) setStreamerNotice(MISSING_SYSTEM_AUDIO_NOTICE);
       await invoke('set_native_resolution', { targetHeight: nativeTargetHeight(request.quality) });
       const resolution = streamConfigForShare(request).resolution;
       streamResolutionRef.current = resolution;
@@ -2948,8 +2955,9 @@ export default function App() {
     rtcRef.current?.setNativeHost(true);
     rtcRef.current?.stopScreenShare();
     setLocalStream(null);
+    let missingAudio = false;
     try {
-      await invoke('start_native_transmission', {
+      const started = await invoke<{ missingAudio?: boolean } | null>('start_native_transmission', {
         sourceId: request.sourceId,
         kind: request.kind,
         captureAudio: request.captureAudio,
@@ -2961,6 +2969,7 @@ export default function App() {
         fpsMode: request.fpsMode ?? 'auto',
         targetHeight: nativeTargetHeight(request.quality),
       });
+      missingAudio = started?.missingAudio === true;
     } catch (cause) {
       let message = shareErrorText(cause);
       try {
@@ -2985,11 +2994,11 @@ export default function App() {
     // Ok do Rust: fecha o seletor na hora, mesmo com banner antigo de list_capture_sources.
     clearNativeFallbackFlag();
     clearNativePipelineError();
-    setStreamerNotice(null);
+    setStreamerNotice(missingAudio ? MISSING_SYSTEM_AUDIO_NOTICE : null);
     setShareReason(null);
     setShowDesktopPicker(false);
     nativeActiveRef.current = true;
-    nativeCaptureAudioRef.current = request.captureAudio;
+    nativeCaptureAudioRef.current = request.captureAudio && !missingAudio;
     rtcRef.current?.setNativeHost(true);
     setIsSharing(true);
     const nativeFps: StreamFrameRate = request.fpsMode === '30' ? 30 : 60;

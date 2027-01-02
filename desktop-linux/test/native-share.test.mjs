@@ -14,15 +14,15 @@ function setup(ok = true) {
 
 test('o nó existe antes de a live começar e sai quando ela para', async () => {
   const { calls, share, run } = setup();
-  assert.equal(await share.handle('start_native_transmission', { captureAudio: true }, run), 'feito');
+  assert.deepEqual(await share.handle('start_native_transmission', { captureAudio: true }, run), { missingAudio: false });
   await share.handle('stop_native_transmission', {}, run);
   share.ended();
   assert.deepEqual(calls, ['retain', true, undefined, 'release']);
 });
 
-test('sem o nó a live começa muda', async () => {
+test('sem o nó a live começa muda e a interface fica sabendo', async () => {
   const { calls, share, run } = setup(false);
-  await share.handle('start_native_transmission', { captureAudio: true }, run);
+  assert.deepEqual(await share.handle('start_native_transmission', { captureAudio: true }, run), { missingAudio: true });
   assert.deepEqual(calls, ['retain', false]);
 });
 
@@ -46,6 +46,21 @@ test('troca que falha mantém o som; troca para mudo solta', async () => {
   assert.deepEqual(calls, ['retain', true]);
   await share.handle('switch_native_capture', { captureAudio: false }, run);
   assert.deepEqual(calls, ['retain', true, false, 'release']);
+});
+
+test('recarregar enquanto o nó abre não deixa live sem página', async () => {
+  const { calls, share, run } = setup();
+  const starting = share.handle('start_native_transmission', { captureAudio: true }, run);
+  share.forget();
+  await assert.rejects(starting);
+  assert.deepEqual(calls, ['retain', 'release']);
+});
+
+test('parada que falhou mantém o som da live que continua', async () => {
+  const { calls, share, run } = setup();
+  await share.handle('start_native_transmission', { captureAudio: true }, run);
+  await assert.rejects(share.handle('stop_native_transmission', {}, async () => { throw new Error('x'); }));
+  assert.deepEqual(calls, ['retain', true]);
 });
 
 test('outros comandos passam direto', async () => {

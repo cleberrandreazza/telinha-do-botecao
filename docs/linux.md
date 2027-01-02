@@ -50,3 +50,18 @@ sudo apt install ./telinha-do-botecao_<versao>_amd64.deb
 ```sh
 npm test --prefix desktop-linux
 ```
+
+## Transmissão nativa
+
+A live do Linux é capturada e comprimida pelo Rust, como no Windows. O modo do navegador (`getDisplayMedia`) fica de reserva quando a placa não serve; nele o erro chega com o prefixo `modo-compativel:`.
+
+- **Escolha da fonte:** no Wayland o app não lista telas nem janelas. `pick_native_source` abre o seletor do sistema (portal ScreenCast) e devolve um número que vale para uma captura só. Trocar de fonte pergunta de novo.
+- **Quadros:** PipeWire, com a imagem direto na placa (DMABUF → OpenGL → CUDA → NVENC) ou pela memória comum se o formato não servir. Hoje só NVIDIA; AMD e Intel usam a reserva.
+- **60 FPS:** o GNOME limita a captura quando recebe um teto de FPS, e um monitor de 60 Hz sai a cerca de 40. O app pede sem teto e controla o ritmo (`pacer.rs`).
+- **Som:** o Rust lê o nó virtual `telinha-som-do-pc`. `desktop-linux/native-share.mjs` liga o nó no começo da live e solta no fim.
+- **Fim da live:** janela fechada e "parar" na barra do sistema chegam pelo `Closed` da sessão do portal; o PipeWire só pausa.
+- **Eventos do Rust:** a ponte repassa só os listados em `EVENTS` (`src-tauri/src/electron_bridge.rs`). Evento novo que a interface ouve precisa entrar lá.
+- **NVIDIA, quem assiste:** `main.mjs` desliga a decodificação da live pela placa (piscava no Wayland) e o atalho de memória do vídeo (trocava as cores).
+- **Relay:** o app Linux ainda não repassa live de outros.
+
+Medido em 2 jan 2027 numa sessão isolada do GNOME 50 com NVIDIA, dois apps na mesma máquina: 60 FPS em 1080p e 720p, sem quadro perdido, cores corretas e som estéreo. A tela real com jogo ainda não foi medida.
