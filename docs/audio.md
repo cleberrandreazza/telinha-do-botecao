@@ -164,7 +164,7 @@ O app Linux (Electron) manda o som do PC sem o próprio Telinha, para o amigo n�
 - Enquanto houver captura com áudio, o módulo liga com `pw-link` a saída de todo programa fora da árvore do processo do app (pid principal e descendentes; o áudio do Chromium sai de processo filho). Só acrescenta ligações: as existentes e o dispositivo padrão não mudam.
 - `web/src/lib/linuxSystemAudio.ts` acrescenta a faixa do nó à mesma `MediaStream` do `getDisplayMedia` (`getUserMedia` no dispositivo pelo rótulo, sem filtros de voz). Sem PipeWire ou sem o dispositivo, compartilha só o vídeo e registra o motivo no console.
 - Essa faixa não passa pela regra de superfície (`systemAudioNode` em `decideAudioScope`): ela vem do nó, não da tela escolhida, e o Electron nem sempre informa `displaySurface`.
-- Programas de conversa (Discord e parecidos, `CALL_APPS`) ficam de fora, para a sala não ouvir a chamada.
+- Programas de conversa (Discord e parecidos, `CALL_APPS`) ficam de fora, para a sala não ouvir a chamada. Chamada aberta dentro do navegador não dá para separar das outras abas: ela entra.
 - A faixa é solta quando a captura termina ou é cancelada; recarregar a página ou fechar o app derruba o nó.
 
 Prova real (PipeWire 1.6.2, sink nulo próprio, nada nos alto-falantes): tom de 330 Hz de um processo de fora chegou ao nó virtual com amplitude 0,0115 (controle direto no nó: 0,0116); tom de 660 Hz de um processo filho do app ficou em 0,0005 (ruído: 0,0001 a 0,0005).

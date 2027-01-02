@@ -51,6 +51,43 @@ test('pares estéreo e mono', () => {
   assert.deepEqual(pairPorts([{ id: 3, channel: 'MONO' }], ins), [[3, 11], [3, 12]]);
 });
 
+test('som 5.1: cada lado no seu canal, centro nos dois e grave de fora', () => {
+  const outs = ['FL', 'FR', 'FC', 'LFE', 'RL', 'RR'].map((channel, id) => ({ id, channel }));
+  assert.deepEqual(pairPorts(outs, { FL: 11, FR: 12 }), [[0, 11], [1, 12], [2, 11], [2, 12], [4, 11], [5, 12]]);
+});
+
+function fakeAudio(dump) {
+  const spawned = [];
+  const spawnFn = (cmd) => {
+    const child = Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {} }), stdout: new EventEmitter(), killed: false });
+    child.kill = () => { child.killed = true; };
+    spawned.push([cmd, child]);
+    return child;
+  };
+  return { spawned, audio: createSystemAudio({ rootPid: 1, run: dump, spawnFn, readParents: () => new Map(), log() {} }) };
+}
+const READY = { stdout: JSON.stringify([node(10, NODE_NAME, 'Audio/Source/Virtual')]) };
+
+test('pw-cli que caiu não deixa o monitor antigo para trás', async () => {
+  const { spawned, audio } = fakeAudio(async () => READY);
+  await audio.retain();
+  spawned[0][1].emit('exit');
+  assert.equal((await audio.retain()).ok, true);
+  assert.deepEqual(spawned.map(([cmd, child]) => [cmd, child.killed]), [['pw-cli', false], ['pw-dump', true], ['pw-cli', false], ['pw-dump', false]]);
+  audio.stop();
+});
+
+test('fechar durante a espera do nó não deixa nada vivo nem diz que deu certo', async () => {
+  let answer;
+  const { spawned, audio } = fakeAudio(() => new Promise((resolve) => { answer = resolve; }));
+  const pending = audio.retain();
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  audio.stop();
+  answer(READY);
+  assert.equal((await pending).ok, false);
+  assert.deepEqual(spawned.map(([cmd, child]) => [cmd, child.killed]), [['pw-cli', true]]);
+});
+
 test('sem o nó virtual no dump, não há ligação', () => {
   assert.deepEqual(missingLinks(DUMP.slice(4), new Set()), { links: [], excluded: 0 });
 });

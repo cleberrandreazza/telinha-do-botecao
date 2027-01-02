@@ -47,15 +47,20 @@ export function ownerPid(node, clientPropsById) {
   return pid === undefined ? null : Number(pid);
 }
 
+/** Canais de um lado só. Os do centro, mono ou sem posição vão para os dois. */
+const SIDES = { FL: 'FL', SL: 'FL', RL: 'FL', FR: 'FR', SR: 'FR', RR: 'FR' };
+
 /**
- * Pares [saída, entrada] para um programa. Estéreo vai FL->FL e FR->FR; mono (ou canal
- * sem posição) vai para os dois canais do nó virtual.
+ * Pares [saída, entrada] para um programa. Cada lado vai para o seu canal do nó virtual e o
+ * centro para os dois. O grave (LFE) fica de fora: o pw-link não abaixa volume, e somado estoura.
  */
 export function pairPorts(outs, ins) {
   const stereo = outs.some((port) => port.channel === 'FR');
   const pairs = [];
   for (const port of outs) {
-    const targets = stereo && (port.channel === 'FL' || port.channel === 'FR') ? [port.channel] : ['FL', 'FR'];
+    if (stereo && port.channel === 'LFE') continue;
+    const side = stereo ? SIDES[port.channel] : undefined;
+    const targets = side ? [side] : ['FL', 'FR'];
     for (const target of targets) {
       if (ins[target] !== undefined) pairs.push([port.id, ins[target]]);
     }
@@ -190,9 +195,15 @@ export function createSystemAudio({ rootPid, run = defaultRun, spawnFn = spawn, 
     try {
       await waitForNode(child);
     } catch (error) {
-      stop();
+      if (pwCli === child) stop();
       throw error;
     }
+    // Recarregar ou fechar o app durante a espera já encerrou esta captura.
+    if (pwCli !== child) {
+      child.kill();
+      throw new Error('captura encerrada antes de o nó ficar pronto');
+    }
+    monitor?.kill(); // sobra de um pw-cli que caiu
     monitor = spawnFn('pw-dump', ['--monitor'], { stdio: ['ignore', 'pipe', 'ignore'] });
     monitor.stdout.on('data', schedule);
     await reconcile();
