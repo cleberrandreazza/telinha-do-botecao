@@ -26,6 +26,7 @@ export function createBackend(options = {}) {
     binaryPath = process.env.TELINHA_BACKEND || DEFAULT_BACKEND_PATH,
     spawnImpl = nodeSpawn,
     shutdownTimeoutMs = 5000,
+    readyTimeoutMs = 20000,
     onEvent = () => {},
     stderr = process.stderr,
   } = options;
@@ -34,6 +35,7 @@ export function createBackend(options = {}) {
   let ready = false;
   let dead = false;
   let closing = false;
+  let readyTimer = null;
   let buffer = '';
   // Um acento pode chegar cortado entre dois blocos.
   const decoder = new StringDecoder('utf8');
@@ -62,6 +64,7 @@ export function createBackend(options = {}) {
     if (!message || typeof message !== 'object') return;
     if (message.type === 'ready') {
       ready = true;
+      clearTimeout(readyTimer);
       for (const msg of queue.splice(0)) write(msg);
       return;
     }
@@ -99,6 +102,7 @@ export function createBackend(options = {}) {
     if (dead) return;
     dead = true;
     ready = false;
+    clearTimeout(readyTimer);
     failAll(closing
       ? 'O backend do Telinha foi encerrado.'
       : 'O processo de backend do Telinha encerrou inesperadamente.');
@@ -127,10 +131,16 @@ export function createBackend(options = {}) {
     child.on('error', () => onChildGone());
     child.on('exit', () => onChildGone());
     child.stdin.on('error', () => {});
+    // Sem o aviso de pronto, os pedidos ficariam na fila para sempre.
+    readyTimer = setTimeout(() => {
+      onChildGone();
+      try { child.kill('SIGTERM'); } catch { /* já saiu */ }
+    }, readyTimeoutMs);
+    readyTimer.unref?.();
   }
 
   function invoke(cmd, args = {}) {
-    if (dead) return Promise.reject(deadError());
+    if (dead || closing) return Promise.reject(deadError());
     if (!child) start();
     if (dead) return Promise.reject(deadError());
     const id = nextId++;

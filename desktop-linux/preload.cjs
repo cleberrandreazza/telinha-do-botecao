@@ -31,12 +31,15 @@ if (isAppFrame) {
     func: (os) => {
       const api = window.__telinha_bridge;
       const callbacks = new Map();
+      // O id do evento vem do processo principal; o do callback recomeça a cada página.
+      const callbackOfEvent = new Map();
       let nextCallbackId = 1;
 
       window.__TAURI_INTERNALS__ = {
         async invoke(cmd, args = {}, _options) {
           const reply = await api.invoke(cmd, args);
           if (!reply.ok) throw reply.error;
+          if (cmd === 'plugin:event|listen') callbackOfEvent.set(reply.value, args.handler);
           return reply.value;
         },
         transformCallback(callback, once = false) {
@@ -60,8 +63,9 @@ if (isAppFrame) {
       };
 
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-        unregisterListener(_event, id) {
-          callbacks.delete(id);
+        unregisterListener(_event, eventId) {
+          callbacks.delete(callbackOfEvent.get(eventId));
+          callbackOfEvent.delete(eventId);
         },
       };
       window.__TAURI_OS_PLUGIN_INTERNALS__ = os;

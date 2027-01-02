@@ -166,3 +166,14 @@ test('acento cortado entre dois blocos chega inteiro e o erro mantém o valor or
   child.stdout.emit('data', bytes.subarray(cut));
   await assert.rejects(call, (error) => error.commandError.msg === 'não');
 });
+
+test('filho que nunca fica pronto libera a fila; depois do fim nada fica pendurado', async () => {
+  const { backend } = setup({ readyTimeoutMs: 20 });
+  const keep = setTimeout(() => {}, 1000);
+  await assert.rejects(backend.invoke('x'));
+  clearTimeout(keep);
+  const other = setup({ shutdownTimeoutMs: 20 });
+  const end = other.backend.shutdown();
+  await assert.rejects(other.backend.invoke('y'));
+  await end;
+});

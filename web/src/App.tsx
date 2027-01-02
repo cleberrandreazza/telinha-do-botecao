@@ -1467,7 +1467,7 @@ export default function App() {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
           if (action === 'share') window.setTimeout(() => {
-            if (nativeUnavailableRef.current) setShowSettings(true);
+            if (isLinuxDesktop()) setShowSettings(true);
             else {
               setDesktopPickerMode('start');
               setShowDesktopPicker(true);
@@ -1576,7 +1576,7 @@ export default function App() {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
           if (action === 'share') window.setTimeout(() => {
-            if (nativeUnavailableRef.current) setShowSettings(true);
+            if (isLinuxDesktop()) setShowSettings(true);
             else {
               setDesktopPickerMode('start');
               setShowDesktopPicker(true);

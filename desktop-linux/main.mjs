@@ -2,13 +2,13 @@
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { app, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, powerMonitor, protocol, screen, session, shell } = require('electron');
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APP_SCHEME, APP_URL, attachAppProtocol, isAppUrl, registerAppScheme } from './protocol.mjs';
 import { createBackend } from './backend.mjs';
 import { createCommands } from './commands.mjs';
-import { installDisplayMedia, installEmbedReferer } from './media.mjs';
+import { createDisplayMediaHandler, installEmbedReferer } from './media.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWED_PERMISSIONS = new Set([
@@ -125,7 +125,9 @@ if (!app.requestSingleInstanceLock()) {
       const origin = requestingOrigin || details?.requestingUrl || details?.securityOrigin || wc?.getURL() || '';
       return ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin);
     });
-    installDisplayMedia(ses, desktopCapturer);
+    ses.setDisplayMediaRequestHandler(createDisplayMediaHandler({
+      desktopCapturer, dialog, getWindow: () => mainWindow, isAppUrl,
+    }));
     installEmbedReferer(ses);
 
     const binaryPath = process.env.TELINHA_BACKEND
