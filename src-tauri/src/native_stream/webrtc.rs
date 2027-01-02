@@ -2557,6 +2557,21 @@ impl RtcLoop {
             {
                 UdpSend::Sent
             }
+            // No Linux o mesmo caso chega com outros nomes: origem que não alcança o destino
+            // (EINVAL), firewall (EPERM), placa que caiu (ENETDOWN, EADDRNOTAVAIL).
+            #[cfg(target_os = "linux")]
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::InvalidInput
+                        | ErrorKind::PermissionDenied
+                        | ErrorKind::NetworkDown
+                        | ErrorKind::AddrNotAvailable
+                        | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                UdpSend::Sent
+            }
             Err(err) => {
                 viewer.gone.get_or_insert_with(|| format!("udp: {err}"));
                 UdpSend::Dead
@@ -7180,17 +7195,13 @@ a=fmtp:120 profile-level-id=64001f;packetization-mode=1\r\n";
         assert!(rx.recv_timeout(Duration::from_secs(20)).is_err());
     }
 
-    /// Só no Windows: um socket em 127.0.0.1 enviando para fora recebe 10051 (sem rota).
-    /// No Linux o mesmo envio dá EINVAL e o socket de produção (0.0.0.0) nunca chega a esse
-    /// caso sem rota; não há destino sem rota garantido neste sistema para reproduzir.
-    #[cfg(windows)]
     #[test]
     fn candidato_sem_rota_nao_derruba_o_espectador() {
         let (wake, _wakes) = mpsc::channel();
         let mut state = test_loop_with(wake, false);
         let (_browser, offer, _pending) = Browser::offer(118, 0x42e02a);
         let (mut viewer, _answer) = state.accept(&offer, None, Instant::now(), 0).expect("offer");
-        // Socket em 127.0.0.1 não alcança a rede local: o Windows devolve 10051.
+        // Socket em 127.0.0.1 não alcança a rede: o Windows devolve 10051 e o Linux, EINVAL.
         let sent = state.write_udp(&mut viewer, b"stun", "192.0.2.1:9".parse().unwrap());
         assert!(matches!(sent, UdpSend::Sent));
         assert_eq!(viewer.gone, None);
