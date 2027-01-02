@@ -12,6 +12,7 @@ import { deepLinksFrom, registerDeepLink } from './deep-link.mjs';
 import { gpuVendors, videoDecodeEnv } from './video-decode.mjs';
 import { createDisplayMediaHandler, installEmbedReferer } from './media.mjs';
 import { createSystemAudio } from './system-audio.mjs';
+import { createNativeShare } from './native-share.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWED_PERMISSIONS = new Set([
@@ -31,6 +32,8 @@ const decodeEnv = videoDecodeEnv({
 // esforço; a placa continua nos filmes, onde o HEVC depende dela.
 if (process.env.LIBVA_DRIVER_NAME === 'nvidia') {
   app.commandLine.appendSwitch('disable-features', 'webrtc-hw-decoding');
+  // Com o atalho de memória da placa, a tela converte BT.709 como BT.601 (vermelho 233, não 255).
+  app.commandLine.appendSwitch('disable-gpu-memory-buffer-video-frames');
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -47,6 +50,7 @@ if (!app.requestSingleInstanceLock()) {
   let quitting = false;
   // Som do PC: o nó virtual vive enquanto houver captura com áudio (ver system-audio.mjs).
   const systemAudio = createSystemAudio({ rootPid: process.pid });
+  const nativeShare = createNativeShare(systemAudio);
 
   function labelOf(webContents) {
     for (const [label, win] of windows) {
@@ -109,6 +113,8 @@ if (!app.requestSingleInstanceLock()) {
         commands.forgetListeners(wc);
         // Recarregar a página derruba a captura dela: o nó do som do PC também sai.
         systemAudio.stop();
+        nativeShare.forget();
+        void backend.invoke('stop_native_transmission').catch(() => {});
       }
     });
     wc.on('will-navigate', (event, url) => {
@@ -162,7 +168,10 @@ if (!app.requestSingleInstanceLock()) {
       : path.resolve(__dirname, '../src-tauri/target/debug/telinha-do-botecao'));
     backend = createBackend({
       binaryPath,
-      onEvent: (name, payload) => commands?.emitBackendEvent(name, payload),
+      onEvent: (name, payload) => {
+        if (name === 'native-share-ended') nativeShare.ended();
+        commands?.emitBackendEvent(name, payload);
+      },
     });
     backend.start();
     openDeepLinks(process.argv);
@@ -184,7 +193,8 @@ if (!app.requestSingleInstanceLock()) {
       if (!label) throw new Error('Janela não autorizada.');
       // O Electron embrulha exceções com texto próprio; o erro original viaja como valor.
       try {
-        return { ok: true, value: await commands.handle(cmd, args || {}, { webContents: event.sender, label }) };
+        const run = (finalArgs) => commands.handle(cmd, finalArgs, { webContents: event.sender, label });
+        return { ok: true, value: await nativeShare.handle(cmd, args || {}, run) };
       } catch (error) {
         return { ok: false, error: error?.commandError ?? error?.message ?? String(error) };
       }

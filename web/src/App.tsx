@@ -74,7 +74,7 @@ import Room from './components/Room';
 import Reconnecting from './components/Reconnecting';
 import StreamSettings from './components/StreamSettings';
 import DesktopSourcePicker from './components/DesktopSourcePicker';
-import { captureQualityFromSettings, nativeTargetHeight, streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
+import { captureQualityFromSettings, nativeTargetHeight, pickSystemSource, streamConfigForShare, type NativeShareRequest } from './lib/nativeCapture';
 import { clearNativePipelineError, noteNativePipelineError, readNativePipelineError } from './lib/nativePipeline';
 import {
   BROWSER_SHARE_LABEL,
@@ -1218,18 +1218,15 @@ export default function App() {
    */
   const nativeShareGenerationRef = useRef<PetRoomGenerationTicket | null>(null);
   /** O encoder de hardware não abriu neste PC: a sessão segue pela captura do navegador. */
-  // No Linux não há transmissão nativa: o ref nasce true e nada o volta a false. Não grava o storage.
-  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => (isLinuxDesktop() ? null : readNativeFallback()));
-  const nativeUnavailableRef = useRef(isLinuxDesktop() || nativeFallbackReason !== null);
+  const [nativeFallbackReason, setNativeFallbackReason] = useState<string | null>(() => readNativeFallback());
+  const nativeUnavailableRef = useRef(nativeFallbackReason !== null);
   const markNativeFallback = useCallback((message: string) => {
     nativeUnavailableRef.current = true;
-    if (isLinuxDesktop()) return;
     const reason = message.replace(/^modo-compativel:\s*/i, '').trim();
     rememberNativeFallback(reason);
     setNativeFallbackReason(reason);
   }, []);
   const clearNativeFallbackFlag = useCallback(() => {
-    if (isLinuxDesktop()) return;
     nativeUnavailableRef.current = false;
     clearNativeFallback();
     setNativeFallbackReason(null);
@@ -1467,7 +1464,7 @@ export default function App() {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
           if (action === 'share') window.setTimeout(() => {
-            if (isLinuxDesktop()) setShowSettings(true);
+            if (isLinuxDesktop() && nativeUnavailableRef.current) setShowSettings(true);
             else {
               setDesktopPickerMode('start');
               setShowDesktopPicker(true);
@@ -1576,7 +1573,7 @@ export default function App() {
           const action = pendingPetActionRef.current;
           pendingPetActionRef.current = null;
           if (action === 'share') window.setTimeout(() => {
-            if (isLinuxDesktop()) setShowSettings(true);
+            if (isLinuxDesktop() && nativeUnavailableRef.current) setShowSettings(true);
             else {
               setDesktopPickerMode('start');
               setShowDesktopPicker(true);
@@ -2253,8 +2250,6 @@ export default function App() {
   const handleRetryNative = useCallback(() => {
     clearNativeFallbackFlag();
     setShowSettings(false);
-    // Sem transmissão nativa (Linux), não há seletor próprio para reabrir.
-    if (nativeUnavailableRef.current) return;
     setDesktopPickerMode('start');
     setShowDesktopPicker(true);
   }, [clearNativeFallbackFlag]);
@@ -2905,6 +2900,40 @@ export default function App() {
     }
   };
 
+  /**
+   * Sem encoder H.264 de hardware: a sessão segue pela captura do navegador (getDisplayMedia),
+   * o mesmo caminho da versão web. Se o navegador recusar por falta de clique recente,
+   * o próximo clique em Compartilhar já vem direto para cá.
+   */
+  const fallBackToBrowserCapture = async (message: string, request: NativeShareRequest) => {
+    nativeActiveRef.current = false;
+    markNativeFallback(message);
+    rtcRef.current?.setNativeHost(false);
+    setShareNotice(BROWSER_SHARE_LABEL);
+    setShareReason(message.replace(/^modo-compativel:\s*/i, ''));
+    setStreamerNotice(compatibleFallbackText(message));
+    setShowDesktopPicker(false);
+    await handleStartSharing(streamConfigForShare(request));
+  };
+
+  /** No Linux quem mostra as telas e janelas é o sistema. `null`: a pessoa cancelou lá. */
+  const handlePickedStart = async (options: NativeShareRequest) => {
+    const switching = desktopPickerMode === 'switch' && nativeActiveRef.current;
+    let request: NativeShareRequest | null = options;
+    if (isLinuxDesktop()) {
+      try {
+        request = await pickSystemSource(options);
+      } catch (cause) {
+        const message = shareErrorText(cause);
+        if (switching || !isCompatibleFallback(message)) throw cause;
+        await fallBackToBrowserCapture(message, options);
+        return;
+      }
+      if (!request) return;
+    }
+    await (switching ? handleNativeSwitch(request) : handleNativeStart(request));
+  };
+
   const handleNativeStart = async (request: NativeShareRequest) => {
     clearNativePipelineError();
     nativeActiveRef.current = true;
@@ -2950,17 +2979,7 @@ export default function App() {
         setStreamerNotice(`Transmissão nativa falhou: ${message.replace(/^modo-compativel:\s*/i, '')}`);
         throw cause;
       }
-      // Sem encoder H.264 de hardware: a sessão segue pela captura do navegador (getDisplayMedia),
-      // o mesmo caminho da versão web. Se o navegador recusar por falta de clique recente,
-      // o próximo clique em Compartilhar já vem direto para cá.
-      nativeActiveRef.current = false;
-      markNativeFallback(message);
-      rtcRef.current?.setNativeHost(false);
-      setShareNotice(BROWSER_SHARE_LABEL);
-      setShareReason(message.replace(/^modo-compativel:\s*/i, ''));
-      setStreamerNotice(compatibleFallbackText(message));
-      setShowDesktopPicker(false);
-      await handleStartSharing(streamConfigForShare(request));
+      await fallBackToBrowserCapture(message, request);
       return;
     }
     // Ok do Rust: fecha o seletor na hora, mesmo com banner antigo de list_capture_sources.
@@ -5161,7 +5180,7 @@ export default function App() {
             setShowSettings(false);
           }}
           qualityLimited={webQualityLimited}
-          nativeFallback={isNativeStreamDesktop() && nativeFallbackReason !== null}
+          nativeFallback={isTauriDesktop() && nativeFallbackReason !== null}
           nativeFallbackReason={nativeFallbackReason}
           onRetryNative={handleRetryNative}
         />
@@ -5211,13 +5230,8 @@ export default function App() {
           skipEntrance={petActionRestored || Boolean(petLockedAction)}
           externalTransition={Boolean(petLockedAction)}
           initialCaptureAudio={desktopPickerMode === 'switch' && nativeActiveRef.current ? nativeCaptureAudioRef.current : true}
-          onNativeStart={async (request) => {
-            if (desktopPickerMode === 'switch' && nativeActiveRef.current) {
-              await handleNativeSwitch(request);
-              return;
-            }
-            await handleNativeStart(request);
-          }}
+          systemPicker={isLinuxDesktop()}
+          onNativeStart={handlePickedStart}
           onCancel={() => {
             if (petLockedAction) {
               clearPetLockedAction(true);

@@ -56,7 +56,7 @@ test('control traz pacote, arquitetura, Depends, Recommends e tamanho', () => {
   assert.match(c, /^Architecture: amd64$/m);
   assert.match(c, /^Installed-Size: 1234$/m);
   assert.match(c, /^Depends: .*libwebkit2gtk-4\.1-0$/m);
-  assert.match(c, /^Recommends: pipewire-bin, libgstreamer-plugins-bad1\.0-0$/m);
+  assert.match(c, /^Recommends: pipewire-bin, libpipewire-0\.3-0t64, libegl1, libgles2, libgstreamer-plugins-bad1\.0-0$/m);
 });
 
 test('postinst só carrega o perfil se AppArmor estiver ligado e aceitar o perfil', () => {

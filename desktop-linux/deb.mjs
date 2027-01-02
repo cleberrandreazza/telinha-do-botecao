@@ -110,7 +110,7 @@ export function controlFile({ version, installedKb, backendLdd = '', glibc = nul
     `Installed-Size: ${installedKb}`,
     `Depends: ${depends.join(', ')}`,
     // gst: o driver que decodifica HEVC na NVIDIA precisa dela.
-    'Recommends: pipewire-bin, libgstreamer-plugins-bad1.0-0',
+    'Recommends: pipewire-bin, libpipewire-0.3-0t64, libegl1, libgles2, libgstreamer-plugins-bad1.0-0',
     'Homepage: https://github.com/cleberrandreazza/telinha-do-botecao',
     'Description: Telinha do Botecão',
     ' Assistir e compartilhar a tela entre amigos pela rede, sem conta.',
