@@ -27,20 +27,21 @@ use std::ffi::{c_void, CStr};
 use std::ptr;
 use std::time::Instant;
 
-use windows::core::{s, w, Interface, Owned};
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+/// O que muda entre os sistemas: a biblioteca do driver e a memória que o encoder lê
+/// (textura D3D11 no Windows, NV12 do CUDA no Linux).
+#[cfg(windows)]
+#[path = "nvenc_d3d11.rs"]
+mod surface;
+#[cfg(not(windows))]
+#[path = "nvenc_cuda.rs"]
+mod surface;
+
+use surface::{Device, Library, Surface};
 
 use crate::native_stream::convert::Gpu;
 use crate::native_stream::encode::{
     encode_even_dims, EncodedFrame, FrameAction, H264_GOP_FRAMES, H264_LEVEL_IDC_42, LiveEncode,
 };
-use crate::native_stream::encode_mf::to_annexb;
 use crate::native_stream::schedule::vbv_bits;
 use crate::native_stream::webrtc::annexb_has_idr;
 
@@ -399,16 +400,14 @@ struct Api {
 }
 
 pub struct NvencEncoder {
-    /// Segura a DLL até o fim do encoder. O `Owned` chama `FreeLibrary` ao soltar o campo.
+    /// Segura a biblioteca do driver até o fim do encoder.
     #[allow(dead_code)]
-    library: Owned<HMODULE>,
+    library: Library,
     api: Api,
     session: *mut c_void,
     registered: *mut c_void,
     bitstream: *mut c_void,
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
-    texture: ID3D11Texture2D,
+    surface: Surface,
     width: u32,
     height: u32,
     api_version: u32,
@@ -427,17 +426,14 @@ impl Drop for NvencEncoder {
     }
 }
 
-/// Confere se o driver NVIDIA expõe a DLL. Não abre sessão.
+/// Confere se o driver NVIDIA expõe a biblioteca. Não abre sessão.
 pub fn probe_dll() -> Result<(), String> {
-    let library = unsafe { LoadLibraryW(w!("nvEncodeAPI64.dll")) }
-        .map_err(|err| format!("não achei nvEncodeAPI64.dll (driver NVIDIA): {err}"))?;
-    drop(unsafe { Owned::new(library) });
-    Ok(())
+    Library::open().map(drop)
 }
 
 impl NvencEncoder {
     pub fn open(
-        device: &ID3D11Device,
+        device: &Device,
         width: u32,
         height: u32,
         bitrate: i64,
@@ -447,20 +443,15 @@ impl NvencEncoder {
         if width == 0 || height == 0 {
             return Err("nvenc precisa de largura e altura".into());
         }
-        let library = unsafe { LoadLibraryW(w!("nvEncodeAPI64.dll")) }
-            .map_err(|err| format!("não achei nvEncodeAPI64.dll (driver NVIDIA): {err}"))?;
+        let library = Library::open()?;
         let (api, api_version) = load_api(&library)?;
-        let context = unsafe { device.GetImmediateContext() }
-            .map_err(|err| format!("GetImmediateContext: {err}"))?;
         let mut encoder = Self {
-            library: unsafe { Owned::new(library) },
+            library,
             api,
             session: ptr::null_mut(),
             registered: ptr::null_mut(),
             bitstream: ptr::null_mut(),
-            device: device.clone(),
-            context,
-            texture: nv12_texture(device, width, height)?,
+            surface: Surface::new(device, width, height)?,
             width,
             height,
             api_version,
@@ -482,11 +473,8 @@ impl NvencEncoder {
         Ok(encoder)
     }
 
-    pub fn encode_texture(
-        &mut self,
-        texture: &ID3D11Texture2D,
-        action: FrameAction,
-    ) -> Result<EncodedFrame, String> {
+    /// Codifica o que está em `surface`.
+    fn encode_surface(&mut self, action: FrameAction) -> Result<EncodedFrame, String> {
         let started = Instant::now();
         let ask_key = matches!(
             action,
@@ -498,13 +486,6 @@ impl NvencEncoder {
             }
             FrameAction::None | FrameAction::Keyframe => None,
         };
-        if Interface::as_raw(texture) != Interface::as_raw(&self.texture) {
-            unsafe {
-                self.context
-                    .CopySubresourceRegion(&self.texture, 0, 0, 0, 0, texture, 0, None);
-                self.context.Flush();
-            }
-        }
         if let Some(bps) = rate {
             self.reconfigure(bps)?;
         }
@@ -553,8 +534,8 @@ impl NvencEncoder {
     fn open_session(&mut self) -> Result<(), String> {
         let mut params = zeroed::<OpenSession>();
         params.version = struct_version(self.api_version, 1);
-        params.device_type = 0;
-        params.device = Interface::as_raw(&self.device) as *mut c_void;
+        params.device_type = surface::DEVICE_TYPE;
+        params.device = self.surface.device_ptr();
         params.api_version = self.api_version;
         let mut session = ptr::null_mut();
         let status = unsafe { (self.api.open_ex)(&mut params, &mut session) };
@@ -612,10 +593,11 @@ impl NvencEncoder {
     fn register_texture(&mut self) -> Result<(), String> {
         let mut params = zeroed::<RegisterResource>();
         params.version = struct_version(self.api_version, 5);
-        params.resource_type = 0;
+        params.resource_type = surface::RESOURCE_TYPE;
         params.width = self.width;
         params.height = self.height;
-        params.resource = Interface::as_raw(&self.texture) as *mut c_void;
+        params.pitch = self.surface.register_pitch();
+        params.resource = self.surface.resource_ptr();
         params.buffer_format = BUFFER_NV12;
         let status = unsafe { (self.api.register)(self.session, &mut params) };
         self.check(status, "nvEncRegisterResource")?;
@@ -693,7 +675,7 @@ impl NvencEncoder {
         pic.version = version_high(self.api_version, 7);
         pic.input_width = self.width;
         pic.input_height = self.height;
-        pic.input_pitch = self.width;
+        pic.input_pitch = self.surface.input_pitch();
         pic.encode_pic_flags = if ask_key { FORCE_IDR } else { 0 };
         pic.frame_idx = self.pts as u32;
         pic.input_time_stamp = self.pts;
@@ -736,7 +718,7 @@ impl NvencEncoder {
         if bytes.is_empty() {
             return Err("nvenc devolveu um quadro vazio".into());
         }
-        Ok((to_annexb(&bytes), delay_ms, qp, picture))
+        Ok((surface::to_annexb(bytes), delay_ms, qp, picture))
     }
 
     fn check(&self, status: i32, what: &str) -> Result<(), String> {
@@ -792,9 +774,8 @@ impl LiveEncode for NvencEncoder {
         slot: usize,
         action: FrameAction,
     ) -> Result<EncodedFrame, String> {
-        let texture = self.texture.clone();
-        gpu.copy_slot(slot, &texture, 0)?;
-        self.encode_texture(&texture, action)
+        self.surface.load_slot(gpu, slot)?;
+        self.encode_surface(action)
     }
 
     fn cap_qp(&mut self, max: Option<u32>) -> Result<bool, String> {
@@ -821,10 +802,11 @@ impl LiveEncode for NvencEncoder {
     }
 }
 
-fn load_api(library: &HMODULE) -> Result<(Api, u32), String> {
+fn load_api(library: &Library) -> Result<(Api, u32), String> {
     let api_version = driver_api_version(library)?;
     type Create = unsafe extern "system" fn(*mut FunctionList) -> i32;
-    let create: Create = fn_ptr(library)?;
+    let symbol = library.symbol(c"NvEncodeAPICreateInstance")?;
+    let create: Create = unsafe { std::mem::transmute_copy(&symbol) };
     let mut list = zeroed::<FunctionList>();
     list.version = struct_version(api_version, 2);
     let status = unsafe { create(&mut list) };
@@ -852,10 +834,9 @@ fn load_api(library: &HMODULE) -> Result<(Api, u32), String> {
     ))
 }
 
-fn driver_api_version(library: &HMODULE) -> Result<u32, String> {
+fn driver_api_version(library: &Library) -> Result<u32, String> {
     type GetMax = unsafe extern "system" fn(*mut u32) -> i32;
-    let symbol = unsafe { GetProcAddress(*library, s!("NvEncodeAPIGetMaxSupportedVersion")) }
-        .ok_or("nvEncodeAPI64.dll não exporta NvEncodeAPIGetMaxSupportedVersion")?;
+    let symbol = library.symbol(c"NvEncodeAPIGetMaxSupportedVersion")?;
     let get_max: GetMax = unsafe { std::mem::transmute_copy(&symbol) };
     let mut packed = 0u32;
     let status = unsafe { get_max(&mut packed) };
@@ -873,12 +854,6 @@ fn driver_api_version(library: &HMODULE) -> Result<u32, String> {
     Ok(major | (minor << 24))
 }
 
-fn fn_ptr<T>(library: &HMODULE) -> Result<T, String> {
-    let symbol = unsafe { GetProcAddress(*library, s!("NvEncodeAPICreateInstance")) }
-        .ok_or("nvEncodeAPI64.dll não exporta NvEncodeAPICreateInstance")?;
-    Ok(unsafe { std::mem::transmute_copy(&symbol) })
-}
-
 fn list_fn<T>(list: &FunctionList, index: usize, name: &str) -> Result<T, String> {
     let ptr = list.ptrs[index];
     if ptr.is_null() {
@@ -893,28 +868,6 @@ fn qp_all(value: u32) -> Qp {
         inter_b: value,
         intra: value,
     }
-}
-
-fn nv12_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D, String> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_NV12,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let mut texture = None;
-    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
-        .map_err(|err| format!("textura NV12 do nvenc: {err}"))?;
-    texture.ok_or_else(|| "CreateTexture2D devolveu vazio".into())
 }
 
 fn zeroed<T>() -> T {
@@ -997,11 +950,13 @@ mod tests {
 
     /// Tela que rola e para. Mede o QP: sem repetir o quadro parado, quem assiste fica com
     /// o último quadro da rolagem, o mais comprimido.
+    #[cfg(windows)]
     #[test]
     #[ignore = "precisa de uma placa NVIDIA"]
     fn repeating_a_still_frame_sharpens_it() {
         use crate::native_stream::convert::Gpu;
         use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
         const W: u32 = 1920;
         const H: u32 = 1080;
         let (device, context) =

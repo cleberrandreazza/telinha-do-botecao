@@ -23,9 +23,6 @@ mod external_url;
 mod json_export;
 #[cfg(windows)]
 mod loopback;
-#[cfg(not(windows))]
-#[path = "loopback_linux.rs"]
-mod loopback;
 mod mkv_subs;
 mod packet_buffer;
 mod party_audio;
@@ -115,6 +112,8 @@ pub fn run() {
             system_idle::system_idle_ms,
             updater::check_for_update,
             updater::install_portable_update,
+            #[cfg(target_os = "linux")]
+            native_stream::capture_linux::pick_native_source,
             native_stream::host::start_native_transmission,
             native_stream::host::stop_native_transmission,
             native_stream::host::switch_native_capture,

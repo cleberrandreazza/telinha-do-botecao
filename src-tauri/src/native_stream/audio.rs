@@ -670,6 +670,7 @@ struct AudioCapture {
     /// Loopback do dispositivo (sistema ou tela). Soltar o stream encerra os callbacks.
     pump: Option<LoopbackStream>,
     /// Loopback por processo (janela), com a sua thread.
+    #[cfg(windows)]
     process: Option<ProcessPump>,
     description: String,
 }
@@ -681,6 +682,7 @@ impl Capture for AudioCapture {
 
     fn finish(mut self) {
         drop(self.pump.take());
+        #[cfg(windows)]
         if let Some(process) = self.process.take() {
             process.finish();
         }
@@ -688,12 +690,14 @@ impl Capture for AudioCapture {
 }
 
 /// Áudio de uma janela: o loopback WASAPI do processo, o mesmo do app.
+#[cfg(windows)]
 struct ProcessPump {
     stop: Arc<AtomicBool>,
     pump: Option<crate::loopback::AudioPump>,
     bridge: Option<JoinHandle<()>>,
 }
 
+#[cfg(windows)]
 impl ProcessPump {
     fn finish(mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -706,6 +710,7 @@ impl ProcessPump {
     }
 }
 
+#[cfg(windows)]
 fn start_process(
     kind: &str,
     window_id: u32,
@@ -826,6 +831,7 @@ pub fn start_synthetic_silence(
 }
 
 /// Abre uma captura da fonte no canal dado. Roda na thread de `audio_switch`, que é dona dela.
+#[cfg(windows)]
 fn open_capture(
     source: AudioSource,
     tx: mpsc::SyncSender<PcmChunk>,
@@ -859,6 +865,23 @@ fn open_capture(
         }
         AudioSource::Muted => Err("a fonte muda não abre captura".into()),
     }
+}
+
+/// No Linux toda fonte é o nó `telinha-som-do-pc`, que já exclui o som deste app.
+#[cfg(not(windows))]
+fn open_capture(
+    source: AudioSource,
+    tx: mpsc::SyncSender<PcmChunk>,
+    stop: Arc<AtomicBool>,
+    counters: Arc<AudioCounters>,
+) -> Result<AudioCapture, String> {
+    if matches!(source, AudioSource::Muted) {
+        return Err("a fonte muda não abre captura".into());
+    }
+    Ok(AudioCapture {
+        pump: Some(loopback::start(tx, stop, counters)?),
+        description: "som do PC, sem o deste app".into(),
+    })
 }
 
 /// Liga o Opus, a thread de linha do tempo e a captura inicial da fonte. A troca depois

@@ -6554,6 +6554,7 @@ dependencies = [
 name = "telinha-do-botecao"
 version = "0.1.51"
 dependencies = [
+ "ashpd",
  "base64 0.22.1",
  "cpal",
  "flate2",

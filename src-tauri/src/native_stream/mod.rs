@@ -9,9 +9,11 @@
 
 mod audio;
 mod audio_switch;
+#[cfg(target_os = "linux")]
+pub(crate) mod capture_linux;
 mod clock;
 // No Windows, `convert.rs` é o conversor D3D11. No Linux, `video_linux.rs` ocupa o mesmo
-// nome (Gpu, Converted, WaitStats) e é o ponto de encaixe da captura e do encoder.
+// nome (Gpu, Converted, WaitStats), com EGL e CUDA.
 #[cfg(windows)]
 mod convert;
 #[cfg(not(windows))]
@@ -22,7 +24,6 @@ mod d3d11_device;
 mod encode;
 #[cfg(windows)]
 mod encode_mf;
-#[cfg(windows)]
 mod encode_nvenc;
 mod encoder_recovery;
 mod fps_controller;
@@ -38,6 +39,8 @@ mod loopback;
 mod loopback;
 mod opus;
 mod pacer;
+#[cfg(target_os = "linux")]
+mod pipewire_linux;
 mod preview;
 pub(crate) mod relay_node;
 mod rate;

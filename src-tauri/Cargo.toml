@@ -70,8 +70,11 @@ windows = { version = "0.62.2", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Ver se o Discord fechou o socket sem consumir dados.
 libc = "0.2"
-# Motor nativo (webrtc, sinalização, TURN, Opus) também no Linux. Captura e encoder
-# do Linux entram depois; aqui só as peças puras que o motor usa.
+# Seletor de tela do sistema (portal). Mesma versão e mesmo executor que o `rfd` já usa: o
+# `ashpd` não compila com os dois ligados.
+ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
+# Motor nativo (webrtc, sinalização, TURN, Opus). PipeWire, EGL, CUDA e NVENC entram por
+# `dlopen`, sem ligação na compilação.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 opus-pure = "0.2.6"
 hmac = "0.12"
