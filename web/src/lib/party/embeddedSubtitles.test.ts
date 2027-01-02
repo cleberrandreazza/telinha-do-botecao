@@ -2,19 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   embeddedSubtitleTracks, embeddedSubtitleUrl, embeddedTrackNumber, isEmbeddedSubtitleUrl, mergeEmbeddedCues,
-  nextEmbeddedRequest,
+  nextEmbeddedRequest, displayText, followChosen, isPartialOption,
 } from './embeddedSubtitles.ts';
 import type { EmbeddedSubtitleTrack } from './subtitleTranslation.ts';
 
 function track(over: Partial<EmbeddedSubtitleTrack>): EmbeddedSubtitleTrack {
-  return { number: 3, lang: 'por', name: '', codec: 'subrip', text: true, forced: false, hearing_impaired: false, indexed: 10, ...over };
+  return { number: 3, lang: 'por', name: '', codec: 'S_TEXT/UTF8', text: true, forced: false, hearing_impaired: false, indexed: 10, ...over };
 }
 
 test('só faixas de texto entram no menu, com url interna e detalhe', () => {
   const list = embeddedSubtitleTracks([
-    track({ number: 2, lang: 'eng', name: 'English', codec: 'subrip' }),
-    track({ number: 3, lang: 'por', name: '', codec: 'ass' }),
-    track({ number: 4, lang: 'por', name: 'PGS', codec: 'hdmv_pgs_subtitle', text: false }),
+    track({ number: 2, lang: 'eng', name: 'English', codec: 'S_TEXT/UTF8' }),
+    track({ number: 3, lang: 'por', name: '', codec: 'S_TEXT/ASS' }),
+    track({ number: 4, lang: 'por', name: 'PGS', codec: 'S_HDMV/PGS', text: false }),
   ]);
   assert.equal(list.length, 2);
   assert.equal(list[0]!.url, 'mkv-sub:2');
@@ -52,4 +52,26 @@ test('falas juntadas sem repetir e em ordem', () => {
   const b = { start: 1, end: 2, text: 'primeira' };
   const merged = mergeEmbeddedCues([b], [a, { ...b }, { start: 1, end: 2, text: 'outra' }, { start: 9, end: 10, text: '  ' }]);
   assert.deepEqual(merged, [b, { start: 1, end: 2, text: 'outra' }, a]);
+});
+
+test('legenda forçada fica por último e não conta como legenda do filme', () => {
+  const list = embeddedSubtitleTracks([track({ number: 2, lang: 'pt-BR', forced: true }), track({ number: 3, lang: 'pt-BR' })]);
+  assert.deepEqual(list.map((item) => [item.url, isPartialOption(item)]), [['mkv-sub:3', false], ['mkv-sub:2', true]]);
+});
+
+test('a escolhida continua a mesma quando as do arquivo entram na frente', () => {
+  const options = [{ url: 'mkv-sub:2' }, { url: 'a' }, { url: 'b' }];
+  assert.equal(followChosen(0, 'a', options), 1);
+  assert.equal(followChosen(1, 'a', options), 1);
+  assert.equal(followChosen(-1, null, options), -1);
+  assert.equal(followChosen(0, 'sumiu', options), 0);
+});
+
+test('comandos de ASS não aparecem na tela', () => {
+  assert.equal(displayText('{\\an8}Oi\\Ntudo bem?\n\n- <i>Sim</i>'), 'Oi\ntudo bem?\n- <i>Sim</i>');
+});
+
+test('faixa por com Brasil no nome é pt-BR', () => {
+  const list = embeddedSubtitleTracks([track({ name: 'Português (Brasil)' }), track({ number: 4 })]);
+  assert.deepEqual(list.map((item) => item.lang), ['pob', 'por']);
 });

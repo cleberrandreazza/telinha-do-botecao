@@ -6,8 +6,8 @@ import {
 } from '../lib/party/embeddedSubtitles';
 import type { EmbeddedSubtitleTrack, TimedText } from '../lib/party/subtitleTranslation';
 
-/** Lista as legendas de texto do arquivo. Erro vira lista vazia, sem aviso. */
-export function useEmbeddedSubtitleTracks(src: string): PartySubtitle[] {
+/** Legendas de texto do arquivo. `null` = ainda não lidas; erro vira lista vazia, sem aviso. */
+export function useEmbeddedSubtitleTracks(src: string): PartySubtitle[] | null {
   const [state, setState] = useState<{ src: string; tracks: PartySubtitle[] }>({ src: '', tracks: [] });
   useEffect(() => {
     if (!src) {
@@ -24,7 +24,7 @@ export function useEmbeddedSubtitleTracks(src: string): PartySubtitle[] {
       });
     return () => { stopped = true; };
   }, [src]);
-  return state.src === src ? state.tracks : [];
+  return state.src === src ? state.tracks : null;
 }
 
 interface EmbeddedReadOptions {
@@ -45,8 +45,6 @@ export function useEmbeddedSubtitle({ src, track, read }: EmbeddedReadOptions): 
     let stopped = false;
     let spans: Array<[number, number]> = [];
     let cues: TimedText[] = [];
-    let lastPosition = -1;
-    let lastAt = 0;
     const sleep = (ms: number) => new Promise<void>((resolve) => { window.setTimeout(resolve, ms); });
     void (async () => {
       while (!stopped) {
@@ -55,18 +53,7 @@ export function useEmbeddedSubtitle({ src, track, read }: EmbeddedReadOptions): 
           await sleep(300);
           continue;
         }
-        // Salto: recomeça da posição nova.
-        const at = Date.now();
-        if (lastAt > 0) {
-          const elapsed = (at - lastAt) / 1000;
-          if (now.position < lastPosition - 1 || now.position - lastPosition > elapsed * 4 + 3) {
-            spans = [];
-            cues = [];
-            setState({ key, cues });
-          }
-        }
-        lastPosition = now.position;
-        lastAt = at;
+        // Depois de um salto, pede a partir do ponto novo; o que já foi lido continua valendo.
         const chunk = nextEmbeddedRequest(spans, now.position, now.duration);
         if (!chunk) {
           await sleep(400);

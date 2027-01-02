@@ -16,7 +16,7 @@ import { loadSubtitleAutoSyncPref, parseSubtitleCues, saveSubtitleAutoSyncPref, 
 import { useSubtitleAutoSync } from '../hooks/useSubtitleAutoSync';
 import { useTranslatedSubtitle } from '../hooks/useTranslatedSubtitle';
 import { useEmbeddedSubtitle, useEmbeddedSubtitleTracks } from '../hooks/useEmbeddedSubtitle';
-import { embeddedTrackNumber, isEmbeddedSubtitleUrl } from '../lib/party/embeddedSubtitles';
+import { embeddedTrackNumber, followChosen, isPartialOption, isEmbeddedSubtitleUrl } from '../lib/party/embeddedSubtitles';
 import { toSrt } from '../lib/party/subtitleTranslation';
 import { isLinuxDesktop, isTauriDesktop } from '../lib/utils';
 import { partyEventTitle } from '../lib/party/partyPoster';
@@ -179,7 +179,7 @@ function PartyVideoJsPlayer({
   const translationSrc = isLinuxDesktop() && party.source.kind === 'stream' && src.startsWith('http://127.0.0.1:') ? src : '';
   const embeddedTracks = useEmbeddedSubtitleTracks(translationSrc);
   const subtitleOptions = useMemo(
-    () => presentSubtitles(listedSubtitles([...embeddedTracks, ...media.subtitles])),
+    () => presentSubtitles(listedSubtitles([...(embeddedTracks ?? []), ...media.subtitles])),
     [embeddedTracks, media.subtitles],
   );
   const embeddedTrack = subtitleIndex >= 0 ? embeddedTrackNumber(subtitleOptions[subtitleIndex]?.url ?? '') : null;
@@ -770,7 +770,7 @@ function PartyVideoJsPlayer({
   }, []);
   // Legenda pt-BR entra sozinha; sem pt-BR, fica sem legenda (não cai para inglês).
   // Legendas que chegam depois (pelo hash) também valem, enquanto a pessoa não escolher.
-  const preferredSubtitle = preferredSubtitleIndex(subtitleOptions);
+  const preferredSubtitle = preferredSubtitleIndex(subtitleOptions.map((option) => (isPartialOption(option) ? { lang: 'und' } : option)));
   useEffect(() => {
     if (!translationSrc) return;
     let stopped = false;
@@ -781,7 +781,9 @@ function PartyVideoJsPlayer({
   }, [translationSrc]);
   const bundledItems = translationSrc && bundledSubtitles?.src === translationSrc ? bundledSubtitles.items : null;
   const translation = useTranslatedSubtitle({
-    enabled: Boolean(translationSrc) && engineReady && duration > 0 && bundledItems !== null,
+    // Como no Windows: com pt-BR no próprio arquivo, não traduz.
+    enabled: Boolean(translationSrc) && engineReady && duration > 0 && bundledItems !== null && embeddedTracks !== null
+      && !embeddedTracks.some((track) => !isPartialOption(track) && isBrazilianPortuguese(track.lang, track.label)),
     wanted: subtitleIndex === TRANSLATED_INDEX,
     src: translationSrc,
     instance: translationSrc,
@@ -844,6 +846,20 @@ function PartyVideoJsPlayer({
   const menuSubtitles = translatedOption ? [translatedOption, ...subtitleOptions] : subtitleOptions;
   const menuShift = translatedOption ? 1 : 0;
   const menuSubtitleIndex = subtitleIndex === TRANSLATED_INDEX ? 0 : subtitleIndex >= 0 ? subtitleIndex + menuShift : -1;
+
+  const shownSubtitleRef = useRef<{ index: number; url: string | null }>({ index: -1, url: null });
+  useEffect(() => {
+    const shown = shownSubtitleRef.current;
+    if (shown.index === subtitleIndex) {
+      const next = followChosen(subtitleIndex, shown.url, subtitleOptions);
+      if (next !== subtitleIndex) {
+        shownSubtitleRef.current = { index: next, url: shown.url };
+        setSubtitleIndex(next);
+        return;
+      }
+    }
+    shownSubtitleRef.current = { index: subtitleIndex, url: subtitleOptions[subtitleIndex]?.url ?? null };
+  }, [subtitleIndex, subtitleOptions]);
 
   useEffect(() => {
     if (!engineReady || subtitleChosenRef.current || preferredSubtitle < 0) return;

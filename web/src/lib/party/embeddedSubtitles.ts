@@ -4,7 +4,8 @@
  * decidir o próximo trecho a ler.
  */
 import type { PartySubtitle } from './partyTypes.ts';
-import { addSpan, coveredUntil, type EmbeddedSubtitleTrack, type TimedText } from './subtitleTranslation.ts';
+import { isBrazilianPortuguese } from './subtitleLabels.ts';
+import { addSpan, coveredUntil, PARTIAL, type EmbeddedSubtitleTrack, type TimedText } from './subtitleTranslation.ts';
 
 const EMBEDDED_PREFIX = 'mkv-sub:';
 
@@ -14,9 +15,9 @@ export const EMBEDDED_AHEAD_SECONDS = 120;
 /** Nada pronto ainda: tenta de novo depois disto. */
 export const EMBEDDED_RETRY_MS = 3_000;
 
-const CODECS: Record<string, string> = {
-  subrip: 'SRT', srt: 'SRT', ass: 'ASS', ssa: 'SSA', webvtt: 'VTT', mov_text: 'MP4',
-};
+/** Nomes do Matroska (`S_TEXT/UTF8`), sem o prefixo. */
+const CODECS: Record<string, string> = { UTF8: 'SRT', ASCII: 'SRT', WEBVTT: 'VTT' };
+const FORCED = 'Forçada';
 
 export function embeddedSubtitleUrl(number: number): string {
   return `${EMBEDDED_PREFIX}${number}`;
@@ -33,17 +34,28 @@ export function embeddedTrackNumber(url: string): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
-function detail(track: EmbeddedSubtitleTrack): string {
-  const codec = track.codec ? CODECS[track.codec.toLowerCase()] ?? track.codec.toUpperCase() : '';
-  return [`Faixa ${track.number}`, codec, track.name?.trim() ?? ''].filter(Boolean).join(' · ').slice(0, 60);
+/** Só placas e trechos em outra língua: fica no menu, mas não entra sozinha. */
+function isPartial(track: EmbeddedSubtitleTrack): boolean {
+  return track.forced || PARTIAL.test(track.name);
 }
 
-/** Faixas de texto do MKV, na ordem do arquivo. Legenda em imagem fica de fora. */
+export function isPartialOption(option: { embedded?: string }): boolean {
+  return option.embedded?.includes(` · ${FORCED}`) ?? false;
+}
+
+function detail(track: EmbeddedSubtitleTrack): string {
+  const kind = track.codec.toUpperCase().replace(/^S_(TEXT\/)?/, '');
+  return [`Faixa ${track.number}`, CODECS[kind] ?? kind, isPartial(track) ? FORCED : '', track.name?.trim() ?? ''].filter(Boolean).join(' · ').slice(0, 60);
+}
+
+/** Faixas de texto do MKV, as completas antes das forçadas. Legenda em imagem fica de fora. */
 export function embeddedSubtitleTracks(tracks: readonly EmbeddedSubtitleTrack[]): PartySubtitle[] {
   return tracks
     .filter((track) => track.text)
+    .sort((a, b) => Number(isPartial(a)) - Number(isPartial(b)))
     .map((track) => ({
-      lang: track.lang || 'und',
+      // O arquivo costuma dizer só `por` e deixar o Brasil no nome da faixa.
+      lang: isBrazilianPortuguese(track.lang, track.name) ? 'pob' : track.lang || 'und',
       label: track.name?.trim() || track.lang || 'Legenda',
       url: embeddedSubtitleUrl(track.number),
       embedded: detail(track),
@@ -69,13 +81,33 @@ export function nextEmbeddedRequest(
   return to - from > 0.05 ? [from, to] : null;
 }
 
+/** Texto para a tela: sem comandos de ASS e sem linha vazia, que cortaria a fala no WebVTT. */
+export function displayText(raw: string): string {
+  return raw
+    .replace(/\{[^}]*\}/g, '')
+    .replace(/\\[Nn]/g, '\n')
+    .replace(/\\h/g, ' ')
+    .split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n');
+}
+
+/**
+ * A lista mudou (as do arquivo chegam depois e entram antes das baixadas): posição nova da
+ * legenda que estava escolhida. Sem ela na lista, fica como está.
+ */
+export function followChosen(index: number, url: string | null, options: readonly { url: string }[]): number {
+  if (index < 0 || url === null || options[index]?.url === url) return index;
+  const moved = options.findIndex((option) => option.url === url);
+  return moved < 0 ? index : moved;
+}
+
 /** Junta as falas já lidas, sem repetir e em ordem de horário. */
 export function mergeEmbeddedCues(existing: readonly TimedText[], incoming: readonly TimedText[]): TimedText[] {
   const map = new Map<string, TimedText>();
   for (const cue of [...existing, ...incoming]) {
-    if (!cue.text.trim()) continue;
-    const key = `${cue.start}|${cue.end}|${cue.text}`;
-    if (!map.has(key)) map.set(key, cue);
+    const text = displayText(cue.text);
+    if (!text) continue;
+    const key = `${cue.start}|${cue.end}|${text}`;
+    if (!map.has(key)) map.set(key, { ...cue, text });
   }
   return [...map.values()].sort((a, b) => a.start - b.start || a.end - b.end);
 }
