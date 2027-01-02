@@ -666,7 +666,7 @@ export default function App() {
   const [discordFollowRev, setDiscordFollowRev] = useState(0);
   const [hideDiscord, setHideDiscord] = useState(() => loadSettings().hideDiscordActivity);
   const [sidebarExpanded, setSidebarExpanded] = useState(() => loadSettings().sidebarExpanded);
-  const [nativeTitlebar, setNativeTitlebar] = useState(() => isTauriDesktop() && loadSettings().titlebar === 'native');
+  const [nativeTitlebar, setNativeTitlebar] = useState(() => isLinuxDesktop() || (isTauriDesktop() && loadSettings().titlebar === 'native'));
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus>({ connected: false, adminRequired: false, isElevated: false });
   /** Dono da sala: expulsa (com ou sem prazo). */
   const [roomOwner, setRoomOwner] = useState(false);
@@ -2278,7 +2278,9 @@ export default function App() {
       peers: peersRef.current,
       myPeerId: myPeerIdRef.current,
     })) {
-      setShowDesktopPrompt(true);
+      // O app de Linux não repassa: vale o limite de qualidade, sem oferecer o app de Windows.
+      if (isLinuxDesktop()) handleContinueInBrowser();
+      else setShowDesktopPrompt(true);
       return;
     }
     setShowSettings(true);
@@ -2298,7 +2300,8 @@ export default function App() {
     setNickname(nick);
     setDiscordFollow(settings.discordFollow);
     setSidebarExpanded(settings.sidebarExpanded);
-    if (isTauriDesktop()) {
+    // No Linux a barra é sempre a do sistema: no Wayland o app não move a própria janela.
+    if (isNativeStreamDesktop()) {
       setNativeTitlebar(settings.titlebar === 'native');
       void invoke('set_native_titlebar', { native: settings.titlebar === 'native' }).catch(() => {});
     }
@@ -5078,7 +5081,7 @@ export default function App() {
           streamPreviews={streamPreviews}
           showDesktopCta={!isTauriDesktop() && currentDeviceCanRunDesktopApp()}
           showDesktopStabilityHint={webViewerShouldSuggestDesktop({
-            isDesktopApp: isNativeStreamDesktop(),
+            isDesktopApp: isTauriDesktop(),
             isSharing,
             peers,
           })}

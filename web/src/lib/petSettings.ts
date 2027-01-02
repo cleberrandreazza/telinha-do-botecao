@@ -1,4 +1,5 @@
 import { petAppFromTitle } from './petApps.ts';
+import { isLinuxDesktop } from './utils.ts';
 
 export type PetSkin = 'none' | 'retro' | 'slot2' | 'slot3' | 'slot4' | 'custom';
 export type PetBehavior = 'free' | 'discord' | 'desktop';
@@ -29,6 +30,12 @@ export const DEFAULT_PET_SETTINGS: PetSettings = {
 };
 
 export function loadPetSettings(defaultBehavior: PetBehavior = DEFAULT_PET_SETTINGS.behavior): PetSettings {
+  const settings = readPetSettings(defaultBehavior);
+  // Ainda não há Pet no Linux. Visível, ele calaria os sons e avisos da janela principal.
+  return isLinuxDesktop() ? { ...settings, visible: false } : settings;
+}
+
+function readPetSettings(defaultBehavior: PetBehavior): PetSettings {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_PET_SETTINGS, behavior: defaultBehavior };

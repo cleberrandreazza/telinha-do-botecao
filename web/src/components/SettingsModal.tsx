@@ -13,7 +13,7 @@ import PartyPluginsSection from './PartyPluginsSection';
 import ProblemReportDialog from './ProblemReportDialog';
 import VideoMpvSettings from './VideoMpvSettings';
 import { currentDeviceSupport } from '../lib/deviceSupport';
-import { SECTIONS, SETTING_ITEMS, forPlatform, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
+import { SECTIONS, SETTING_ITEMS, forLinux, forPlatform, searchSettings, type SectionId, type SettingItem } from '../lib/settingsIndex';
 import { applyTheme, effectiveThemeId, loadThemePreference, saveThemePreference, type ThemePreference } from '../lib/theme';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '../lib/voiceSettings';
 import { loadProfile, saveProfile } from '../lib/profile';
@@ -27,7 +27,7 @@ import { nativeStreamEnabled, nativeStreamToStore } from '../lib/nativeStreamSet
 import { DEFAULT_SOUND_VOLUMES, normalizeSoundVolumes, resolveEventSounds, setSoundVolumes, setSoundsEnabled, type SoundVolumes } from '../lib/sounds';
 import SoundVolumesBox from './SoundVolumesBox';
 import { NATIVE_BETA_RESOLUTIONS, normalizeSettingsForSave } from '../lib/settingsModalEnv';
-import { isTauriDesktop } from '../lib/utils';
+import { isLinuxDesktop, isTauriDesktop } from '../lib/utils';
 import Icon from './ui/Icon';
 import IconButton from './ui/IconButton';
 import { AppTitlebar } from './ui/AppWindowControls';
@@ -232,11 +232,11 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
   const [navHasMore, setNavHasMore] = useState(false);
   const pendingAnchor = useRef<string | null>(initialAnchor);
   const [support] = useState(currentDeviceSupport);
-  const visibleSections = forPlatform(SECTIONS, desktop, support);
+  const visibleSections = forLinux(forPlatform(SECTIONS, desktop, support), isLinuxDesktop());
   const currentSection = visibleSections.find((sec) => sec.id === section) ?? visibleSections[0];
   const searching = query.trim().length > 0;
   const results = useMemo(
-    () => searchSettings(query, forPlatform(SETTING_ITEMS, desktop, support)),
+    () => searchSettings(query, forLinux(forPlatform(SETTING_ITEMS, desktop, support), isLinuxDesktop())),
     [query, desktop, support],
   );
   useEffect(() => {
@@ -917,7 +917,7 @@ export default function SettingsModal({ nickname, initialTab = 'profile', initia
                       <ThemeSettingsTab preference={themePref} onChange={changeTheme} />
                     </div>
                     <LayoutSettingsSection
-                      desktop={desktop}
+                      desktop={desktop && !isLinuxDesktop()}
                       titlebar={settings.titlebar}
                       sidebarExpanded={settings.sidebarExpanded}
                       onTitlebarChange={(titlebar) => update('titlebar', titlebar)}

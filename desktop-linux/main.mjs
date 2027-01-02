@@ -1,0 +1,176 @@
+// Ciclo principal da casca Electron no Linux.
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { app, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, protocol, screen, session, shell } = require('electron');
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { APP_SCHEME, APP_URL, attachAppProtocol, isAppUrl, registerAppScheme } from './protocol.mjs';
+import { createBackend } from './backend.mjs';
+import { createCommands } from './commands.mjs';
+import { installDisplayMedia, installEmbedReferer } from './media.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ALLOWED_PERMISSIONS = new Set([
+  'media', 'display-capture', 'fullscreen', 'clipboard-sanitized-write', 'notifications',
+]);
+
+registerAppScheme(protocol);
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  const windows = new Map();
+  let mainWindow = null;
+  let backend = null;
+  let commands = null;
+  let quitting = false;
+
+  function labelOf(webContents) {
+    for (const [label, win] of windows) {
+      if (!win.isDestroyed() && win.webContents === webContents) return label;
+    }
+    return null;
+  }
+
+  function isTrustedSender(event) {
+    try {
+      const frame = event.senderFrame;
+      if (!frame || !event.sender || frame !== event.sender.mainFrame) return false;
+      return isAppUrl(frame.url);
+    } catch {
+      return false;
+    }
+  }
+
+  function isAppOrigin(raw) {
+    try {
+      const url = new URL(raw);
+      return url.protocol === `${APP_SCHEME}:` && url.hostname === 'tauri.localhost';
+    } catch {
+      return false;
+    }
+  }
+
+  function createMainWindow() {
+    mainWindow = new BrowserWindow({
+      width: 1280,
+      height: 800,
+      // Barra do sistema: no Wayland o app não consegue mover a própria janela.
+      title: 'Telinha do Botecão',
+      backgroundColor: '#0f0f12',
+      show: true,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        // As mesmas opções da janela do Windows (tauri.conf.json).
+        autoplayPolicy: 'no-user-gesture-required',
+        backgroundThrottling: false,
+        enableBlinkFeatures: 'AudioVideoTracks',
+      },
+    });
+    mainWindow.removeMenu();
+    windows.set('main', mainWindow);
+    const wc = mainWindow.webContents;
+
+    wc.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    // Página nova numera os ouvintes do zero: os antigos chamariam a função errada.
+    wc.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) commands.forgetListeners(wc);
+    });
+    wc.on('will-navigate', (event, url) => {
+      if (isAppUrl(url)) return;
+      event.preventDefault();
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    });
+
+    const emitResize = () => {
+      if (mainWindow.isDestroyed()) return;
+      let scale = 1;
+      try { scale = screen.getDisplayMatching(mainWindow.getBounds()).scaleFactor || 1; } catch { /* monitor sumiu */ }
+      const [width, height] = mainWindow.getContentSize();
+      commands.emitWindowEvent('main', 'tauri://resize', {
+        width: Math.round(width * scale),
+        height: Math.round(height * scale),
+      });
+    };
+    mainWindow.on('resize', emitResize);
+    mainWindow.on('focus', () => commands.emitWindowEvent('main', 'tauri://focus', null));
+    mainWindow.on('blur', () => commands.emitWindowEvent('main', 'tauri://blur', null));
+    mainWindow.on('closed', () => {
+      windows.delete('main');
+      mainWindow = null;
+    });
+
+    const query = (process.env.TELINHA_START_QUERY || '').startsWith('?') ? process.env.TELINHA_START_QUERY : '';
+    void mainWindow.loadURL(APP_URL + query);
+  }
+
+  async function setup() {
+    const distDir = path.resolve(process.env.TELINHA_DIST || path.join(__dirname, '../web/dist'));
+    attachAppProtocol(protocol, distDir);
+
+    const ses = session.defaultSession;
+    ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+      const origin = details?.requestingUrl || details?.securityOrigin || wc?.getURL() || '';
+      callback(ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin));
+    });
+    ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+      const origin = requestingOrigin || details?.requestingUrl || details?.securityOrigin || wc?.getURL() || '';
+      return ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(origin);
+    });
+    installDisplayMedia(ses, desktopCapturer);
+    installEmbedReferer(ses);
+
+    const binaryPath = process.env.TELINHA_BACKEND
+      || path.resolve(__dirname, '../src-tauri/target/debug/telinha-do-botecao');
+    backend = createBackend({
+      binaryPath,
+      onEvent: (name, payload) => commands?.emitBackendEvent(name, payload),
+    });
+    backend.start();
+
+    commands = createCommands({ windows, backend, shell, powerMonitor, screen, app });
+
+    ipcMain.handle('telinha:ipc', async (event, cmd, args) => {
+      if (!isTrustedSender(event)) throw new Error('Origem não autorizada.');
+      const label = labelOf(event.sender);
+      if (!label) throw new Error('Janela não autorizada.');
+      // O Electron embrulha exceções com texto próprio; o erro original viaja como valor.
+      try {
+        return { ok: true, value: await commands.handle(cmd, args || {}, { webContents: event.sender, label }) };
+      } catch (error) {
+        return { ok: false, error: error?.commandError ?? error?.message ?? String(error) };
+      }
+    });
+
+    createMainWindow();
+  }
+
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+
+  void app.whenReady().then(setup).catch((error) => {
+    console.error('[telinha] falha ao iniciar:', error);
+    app.exit(1);
+  });
+
+  app.on('window-all-closed', () => app.quit());
+
+  app.on('before-quit', (event) => {
+    if (quitting || !backend) return;
+    event.preventDefault();
+    quitting = true;
+    backend.shutdown().finally(() => app.quit());
+  });
+}

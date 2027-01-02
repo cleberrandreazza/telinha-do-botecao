@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { m } from 'motion/react';
 import type { AudioMode } from '../lib/diagnostics/audio';
 import { clampBrowserStreamPreset } from '../lib/desktopPrompt';
-import { isTauriDesktop } from '../lib/utils';
+import { isLinuxDesktop, isTauriDesktop } from '../lib/utils';
 import { loadSettings, type BotecaoSettings } from './SettingsModal';
 import Icon from './ui/Icon';
 import { AppTitlebar } from './ui/AppWindowControls';
@@ -59,7 +59,8 @@ interface StreamSettingsProps {
 
 export default function StreamSettings({ onStart, onCancel, qualityLimited = false, skipEntrance = false, externalTransition = false, nativeFallback = false, nativeFallbackReason = null, onRetryNative }: StreamSettingsProps) {
   const [closing, setClosing] = useState(false);
-  const desktop = isTauriDesktop();
+  const linux = isLinuxDesktop();
+  const desktop = isTauriDesktop() && !(linux && qualityLimited);
   const saved = loadSettings();
   const savedRes = settingsResToStreamRes(saved.resolution);
   const initial = desktop
@@ -67,7 +68,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
     : clampBrowserStreamPreset(savedRes, saved.fps, qualityLimited);
   const [resolution, setResolution] = useState<StreamConfig['resolution']>(initial.resolution);
   const [frameRate, setFrameRate] = useState<StreamConfig['frameRate']>(initial.frameRate);
-  const [audioMode, setAudioMode] = useState<AudioMode>(saved.audioMode);
+  const [audioMode, setAudioMode] = useState<AudioMode>(linux ? 'off' : saved.audioMode);
   const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const resolutions = desktop
     ? RESOLUTIONS
@@ -191,7 +192,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
               </button>
             ))}
           </div>
-          {!desktop && (
+          {!desktop && !linux && (
             <p className="mt-2 text-caption leading-snug text-outline">
               4K e 60 FPS estão disponíveis no App Desktop (Windows).
             </p>
@@ -202,7 +203,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
 
         <div className="mb-5 flex flex-col gap-2">
           <span className="text-caption font-bold uppercase tracking-wider text-outline">Áudio</span>
-          {AUDIO_MODES.map((opt) => {
+          {AUDIO_MODES.filter((opt) => !linux || opt.value === 'off').map((opt) => {
             const active = audioMode === opt.value;
             return (
               <button
@@ -221,7 +222,9 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
             );
           })}
           <p className="text-caption leading-snug text-outline">
-            Aba: marque “Compartilhar áudio da guia”. Janela: sai o som só do programa se o navegador isolar; senão o vídeo sai sem áudio. O som de todo o Windows só vai no modo separado.
+            {linux
+              ? 'O som do computador ainda não vai na transmissão pelo Linux. O microfone funciona normalmente.'
+              : 'Aba: marque “Compartilhar áudio da guia”. Janela: sai o som só do programa se o navegador isolar; senão o vídeo sai sem áudio. O som de todo o Windows só vai no modo separado.'}
           </p>
         </div>
 

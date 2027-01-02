@@ -44,7 +44,7 @@ import { DESKTOP_ONLY_PARTY_MESSAGE, partyBlockedHere } from '../lib/party/brows
 import ScreenTransition, { useScreenDirection } from './ScreenTransition';
 import type { SectionId } from '../lib/settingsIndex';
 import BroadcasterSelfPip, { type NativePipFrame } from './BroadcasterSelfPip';
-import { isTauriDesktop } from '../lib/utils';
+import { isNativeStreamDesktop, isTauriDesktop } from '../lib/utils';
 import type { StreamPreviewSnapshot } from '../lib/types';
 import { capturePreviewFrameFromVideo } from '../lib/streamPreview';
 import { installAudioUnlock } from '../lib/sounds';
@@ -1734,7 +1734,7 @@ export default function Room({
           inVoiceChannel={false}
           showConnection={false}
           onOpenSettings={onOpenProfileSettings}
-          onTogglePet={isTauriDesktop() ? () => { void handleTogglePet(); } : undefined}
+          onTogglePet={isNativeStreamDesktop() ? () => { void handleTogglePet(); } : undefined}
           petVisible={petVisible}
           onVoiceSettingsChanged={onVoiceSettingsChanged}
           micMuted={roomComms?.micMuted}
