@@ -12,6 +12,8 @@ use tauri::ipc::{CallbackFn, InvokeBody, InvokeError, InvokeResponse, InvokeResp
 use tauri::webview::InvokeRequest;
 use tauri::{AppHandle, Listener, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
 
+use crate::native_stream::signal;
+
 pub const FLAG: &str = "--electron-bridge";
 const PREFIX: &str = "@telinha ";
 pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
@@ -19,13 +21,19 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 /// Eventos repassados ao Electron. `desktop-update-*`, `telinha-invite`, `telinha-join` vêm de
 /// updater.rs e deep_link.rs. Os dois últimos são constantes privadas de outros módulos: o nome
 /// está repetido aqui (mesmo texto de native_mpv.rs `RUNTIME_PROGRESS_EVENT` e subtitle_translator.rs `PROGRESS_EVENT`).
-const EVENTS: [&str; 6] = [
+const EVENTS: [&str; 12] = [
     "desktop-update-available",
     "desktop-update-progress",
     "telinha-invite",
     "telinha-join",
     "native-mpv-runtime-progress",
     "subtitle-translator-progress",
+    signal::APP_SIGNAL_EVENT,
+    signal::SHARE_ENDED_EVENT,
+    signal::STREAM_ERROR_EVENT,
+    signal::STREAM_PREVIEW_EVENT,
+    signal::STREAM_RUNNING_EVENT,
+    "broadcaster-preview",
 ];
 
 #[derive(Deserialize)]

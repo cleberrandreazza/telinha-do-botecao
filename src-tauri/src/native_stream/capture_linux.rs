@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -15,6 +15,7 @@ use std::time::Instant;
 use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError, Session as PortalSession};
 use ashpd::WindowIdentifier;
+use futures_util::StreamExt;
 
 use super::convert::{Gpu, Pixels, SourceFrame, FOURCC_ARGB, FOURCC_XRGB};
 use super::pacer::FramePacer;
@@ -47,15 +48,56 @@ pub(crate) struct Picked {
 }
 
 /// Mantém a permissão do portal. Ao soltar, encerra: o aviso de compartilhamento some.
-struct PortalLease(Option<PortalSession<'static, Screencast<'static>>>);
+///
+/// Janela fechada e "parar" na barra do sistema só chegam pelo `Closed` da sessão: o PipeWire
+/// apenas pausa, como faz com uma tela parada.
+struct PortalLease {
+    session: Arc<PortalSession<'static, Screencast<'static>>>,
+    closed: Arc<AtomicBool>,
+    watch: tauri::async_runtime::JoinHandle<()>,
+}
+
+impl PortalLease {
+    fn new(session: PortalSession<'static, Screencast<'static>>, bus: ashpd::zbus::Connection) -> Self {
+        let closed = Arc::new(AtomicBool::new(false));
+        // O caminho da sessão só sai da biblioteca por aqui.
+        let path = serde_json::to_value(&session).ok().and_then(|path| path.as_str().map(str::to_owned));
+        let watch = tauri::async_runtime::spawn({
+            let closed = Arc::clone(&closed);
+            async move {
+                match wait_closed(&bus, path.unwrap_or_default()).await {
+                    Ok(()) => closed.store(true, Ordering::SeqCst),
+                    Err(err) => eprintln!("[encode-poc] sem aviso de fim do portal: {err}"),
+                }
+            }
+        });
+        Self { session: Arc::new(session), closed, watch }
+    }
+}
+
+/// Espera o `Closed` da sessão. `Session::receive_closed` da biblioteca não serve: espera uma
+/// mensagem vazia e descarta calada a do portal, que traz um dicionário.
+async fn wait_closed(bus: &ashpd::zbus::Connection, path: String) -> ashpd::zbus::Result<()> {
+    let session = ashpd::zbus::Proxy::new(
+        bus,
+        "org.freedesktop.portal.Desktop",
+        path,
+        "org.freedesktop.portal.Session",
+    )
+    .await?;
+    match session.receive_signal("Closed").await?.next().await {
+        Some(_) => Ok(()),
+        None => Err(ashpd::zbus::Error::InputOutput(Arc::new(std::io::ErrorKind::BrokenPipe.into()))),
+    }
+}
 
 impl Drop for PortalLease {
     fn drop(&mut self) {
-        if let Some(session) = self.0.take() {
-            tauri::async_runtime::spawn(async move {
-                let _ = session.close().await;
-            });
-        }
+        self.watch.abort();
+        let session = Arc::clone(&self.session);
+        tauri::async_runtime::spawn(async move {
+            let _ = session.close().await;
+        });
     }
 }
 
@@ -67,7 +109,7 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 #[serde(rename_all = "camelCase")]
 pub struct PickedSource {
     id: String,
-    /// `screen` ou `window`, como as outras fontes do app.
+    /// `monitor` ou `window`, como as outras fontes do app.
     kind: &'static str,
 }
 
@@ -75,8 +117,10 @@ pub struct PickedSource {
 #[tauri::command]
 pub async fn pick_native_source() -> Result<Option<PickedSource>, String> {
     // Sem a placa certa nem vale perguntar: o app usa o modo do navegador, que pergunta sozinho.
-    let ready = tauri::async_runtime::spawn_blocking(|| Gpu::new().map(drop)).await;
-    ready.map_err(|err| err.to_string())??;
+    tauri::async_runtime::spawn_blocking(|| Gpu::new().map(drop))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| format!("modo-compativel: {err}"))?;
     match portal_pick().await {
         Ok(picked) => {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -85,16 +129,17 @@ pub async fn pick_native_source() -> Result<Option<PickedSource>, String> {
             Ok(Some(PickedSource { id: id.to_string(), kind }))
         }
         Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(None),
-        Err(err) => Err(format!("seletor de tela do sistema: {err}")),
+        Err(err) => Err(format!("modo-compativel: seletor de tela do sistema: {err}")),
     }
 }
 
 async fn portal_pick() -> ashpd::Result<Picked> {
     let proxy = Screencast::new().await?;
-    let session = proxy.create_session().await?;
+    let lease = PortalLease::new(proxy.create_session().await?, proxy.connection().clone());
+    let session = &*lease.session;
     proxy
         .select_sources(
-            &session,
+            session,
             CursorMode::Embedded,
             SourceType::Monitor | SourceType::Window,
             false,
@@ -102,14 +147,14 @@ async fn portal_pick() -> ashpd::Result<Picked> {
             PersistMode::DoNot,
         )
         .await?;
-    let response = proxy.start(&session, None::<&WindowIdentifier>).await?.response()?;
+    let response = proxy.start(session, None::<&WindowIdentifier>).await?.response()?;
     let stream = response.streams().first().ok_or(ashpd::Error::NoResponse)?;
-    let remote = proxy.open_pipe_wire_remote(&session).await?;
+    let remote = proxy.open_pipe_wire_remote(session).await?;
     Ok(Picked {
-        kind: if stream.source_type() == Some(SourceType::Window) { "window" } else { "screen" },
+        kind: if stream.source_type() == Some(SourceType::Window) { "window" } else { "monitor" },
         node: stream.pipe_wire_node_id(),
         remote,
-        lease: PortalLease(Some(session)),
+        lease,
     })
 }
 
@@ -134,7 +179,7 @@ pub(crate) fn still_picked(source_id: u32) -> bool {
 pub(crate) struct Capture {
     quit: Quit,
     thread: Option<JoinHandle<Result<(), String>>>,
-    _lease: Option<PortalLease>,
+    lease: Option<PortalLease>,
 }
 
 impl Capture {
@@ -175,11 +220,14 @@ impl Capture {
                 }
             })
             .map_err(|err| format!("thread da captura: {err}"))?;
-        Ok(Self { quit, thread: Some(thread), _lease: lease })
+        Ok(Self { quit, thread: Some(thread), lease })
     }
 
     /// A captura acabou sozinha? Devolve o motivo uma vez.
     pub(crate) fn finished(&mut self) -> Option<String> {
+        if self.lease.as_ref().is_some_and(|lease| lease.closed.load(Ordering::SeqCst)) {
+            return Some("o sistema encerrou o compartilhamento".into());
+        }
         if !self.thread.as_ref()?.is_finished() {
             return None;
         }

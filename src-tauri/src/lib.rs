@@ -303,6 +303,9 @@ pub fn run() {
         .run(|app, event| {
             // Motor BitTorrent compartilhado: para com calma ao fechar (no máximo 3 s).
             if let tauri::RunEvent::Exit = event {
+                // Sair com a placa em uso trava no encerramento do driver da NVIDIA.
+                #[cfg(target_os = "linux")]
+                native_stream::host::stop();
                 subtitle_translator::remove_generated(app);
                 tauri::async_runtime::block_on(async {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), party_local::shutdown_shared_torrent()).await;

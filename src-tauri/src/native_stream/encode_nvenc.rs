@@ -179,6 +179,15 @@ struct H264Config {
     reserved2: [*mut c_void; 64],
 }
 
+#[cfg(target_os = "linux")]
+impl H264Config {
+    /// Posições de `NV_ENC_CONFIG_H264_VUI_PARAMETERS`: tipo do sinal presente, formato não
+    /// especificado (5), faixa limitada, descrição de cor presente e BT.709 nos três campos.
+    fn mark_bt709_limited(&mut self) {
+        self.vui[2..9].copy_from_slice(&[1, 5, 0, 1, 1, 1, 1]);
+    }
+}
+
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -569,6 +578,10 @@ impl NvencEncoder {
         self.config.codec.level = H264_LEVEL_IDC_42;
         self.config.codec.idr_period = H264_GOP_FRAMES;
         self.config.codec.chroma_format_idc = 1;
+        // Sem a marca, o espectador supõe BT.601 e as cores saem erradas (vermelho 233 em vez de 255).
+        // No Windows o fluxo segue sem ela até ser medido lá.
+        #[cfg(target_os = "linux")]
+        self.config.codec.mark_bt709_limited();
         self.write_rate(bitrate)?;
 
         self.init = zeroed();
