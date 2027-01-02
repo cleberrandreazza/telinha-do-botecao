@@ -242,6 +242,10 @@ pub fn spawn_startup(app: AppHandle) {
     if cfg!(debug_assertions) {
         return;
     }
+    // Linux: o updater só conhece o .exe portátil; não oferta atualização.
+    if cfg!(target_os = "linux") {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         cleanup_old_executables();
         match cached_latest_release().await {
@@ -256,7 +260,7 @@ pub fn spawn_startup(app: AppHandle) {
 
 #[tauri::command]
 pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || cfg!(target_os = "linux") {
         return Ok(None);
     }
     cached_latest_release().await
@@ -264,6 +268,9 @@ pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
 
 #[tauri::command]
 pub async fn install_portable_update(app: AppHandle) -> Result<(), String> {
+    if cfg!(target_os = "linux") {
+        return Err("Atualização automática indisponível no Linux.".into());
+    }
     if cfg!(debug_assertions) {
         return Err("Atualização automática desligada no build de desenvolvimento.".into());
     }

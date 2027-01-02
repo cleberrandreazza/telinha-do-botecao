@@ -1,4 +1,7 @@
 mod ai_router;
+// Modo ponte (Electron no Linux): só com `--electron-bridge`; fora disso nada muda.
+#[cfg(target_os = "linux")]
+mod electron_bridge;
 #[cfg(windows)]
 mod capture;
 #[cfg(not(windows))]
@@ -41,6 +44,26 @@ mod window_border;
 mod updater;
 mod youtube_storyboard;
 
+#[cfg(target_os = "linux")]
+fn bridge_requested() -> bool {
+    electron_bridge::requested()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bridge_requested() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn bridge_setup(app: &tauri::App) -> tauri::Result<()> {
+    electron_bridge::setup(app)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bridge_setup(_app: &tauri::App) -> tauri::Result<()> {
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let profile = std::env::var("TELINHA_PROFILE")
@@ -48,6 +71,12 @@ pub fn run() {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
     let profile_for_setup = profile.clone();
+    let bridge = bridge_requested();
+    // Na ponte a janela "main" não vem do tauri.conf.json: ela é criada escondida no setup.
+    let mut context = tauri::generate_context!();
+    if bridge {
+        context.config_mut().app.windows.clear();
+    }
 
     let mut builder = tauri::Builder::default().plugin(tauri_plugin_os::init());
 
@@ -219,6 +248,12 @@ pub fn run() {
         ])
         .setup(move |app| {
             use tauri::Manager;
+            if bridge {
+                // Sem UI nativa: nada de bandeja, overlay do Pet nem mostrar a janela.
+                bridge_setup(app)?;
+                subtitle_translator::sweep_generated(app.handle());
+                return Ok(());
+            }
             #[cfg(windows)]
             if let Some(ref profile_name) = profile_for_setup {
                 if let Err(err) = recreate_main_for_profile(app, profile_name) {
@@ -261,7 +296,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("erro ao iniciar o Telinha do Botecao")
         .run(|app, event| {
             // Motor BitTorrent compartilhado: para com calma ao fechar (no máximo 3 s).
