@@ -11,6 +11,7 @@ import { createCommands } from './commands.mjs';
 import { deepLinksFrom, registerDeepLink } from './deep-link.mjs';
 import { gpuVendors, videoDecodeEnv } from './video-decode.mjs';
 import { createDisplayMediaHandler, installEmbedReferer } from './media.mjs';
+import { createSystemAudio } from './system-audio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALLOWED_PERMISSIONS = new Set([
@@ -38,6 +39,8 @@ if (!app.requestSingleInstanceLock()) {
   let backend = null;
   let commands = null;
   let quitting = false;
+  // Som do PC: o nó virtual vive enquanto houver captura com áudio (ver system-audio.mjs).
+  const systemAudio = createSystemAudio({ rootPid: process.pid });
 
   function labelOf(webContents) {
     for (const [label, win] of windows) {
@@ -96,7 +99,11 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Página nova numera os ouvintes do zero: os antigos chamariam a função errada.
     wc.on('did-start-navigation', (details) => {
-      if (details.isMainFrame && !details.isSameDocument) commands.forgetListeners(wc);
+      if (details.isMainFrame && !details.isSameDocument) {
+        commands.forgetListeners(wc);
+        // Recarregar a página derruba a captura dela: o nó do som do PC também sai.
+        systemAudio.stop();
+      }
     });
     wc.on('will-navigate', (event, url) => {
       if (isAppUrl(url)) return;
@@ -160,6 +167,11 @@ if (!app.requestSingleInstanceLock()) {
 
     commands = createCommands({ windows, backend, shell, powerMonitor, screen, app });
 
+    ipcMain.handle('telinha:system-audio', (event, action) => {
+      if (!isTrustedSender(event) || labelOf(event.sender) !== 'main') throw new Error('Origem não autorizada.');
+      return action === 'release' ? systemAudio.release() : systemAudio.retain();
+    });
+
     ipcMain.handle('telinha:ipc', async (event, cmd, args) => {
       if (!isTrustedSender(event)) throw new Error('Origem não autorizada.');
       const label = labelOf(event.sender);
@@ -191,6 +203,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
 
   app.on('before-quit', (event) => {
+    systemAudio?.stop();
     if (quitting || !backend) return;
     event.preventDefault();
     quitting = true;

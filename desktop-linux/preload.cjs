@@ -26,6 +26,11 @@ if (isAppFrame) {
   };
 
   contextBridge.exposeInMainWorld('__telinha_bridge', bridge);
+  // Som do PC: liga o nó virtual (retain) e solta o uso quando a captura acaba (release).
+  contextBridge.exposeInMainWorld('__telinha_system_audio', {
+    retain: () => ipcRenderer.invoke('telinha:system-audio', 'retain'),
+    release: () => ipcRenderer.invoke('telinha:system-audio', 'release'),
+  });
   contextBridge.executeInMainWorld({
     func: (os) => {
       const api = window.__telinha_bridge;

@@ -155,3 +155,14 @@ Este teste não foi feito nesta etapa e não aprova o áudio. Ele serve para com
 7. Compare sample rate e canais da captura, parâmetros Opus locais e remotos, clock rate e canais do relatório `codec`, energia e nível dos dois lados, perda, jitter e amostras ocultadas.
 
 Um teste A/B seguinte, também ainda não feito, compara a negociação Opus atual com a negociação nativa do navegador. Só uma variável muda de cada vez. Essa troca não está implementada.
+
+## Som do PC no app Linux
+
+O app Linux (Electron) manda o som do PC sem o próprio Telinha, para o amigo não ouvir a própria voz de volta.
+
+- `desktop-linux/system-audio.mjs` cria um nó virtual do PipeWire (`Audio/Source/Virtual`, "Telinha - som do PC") com um `pw-cli` vivo. Quando o `pw-cli` sai, o nó some: a limpeza é garantida pelo processo.
+- Enquanto houver captura com áudio, o módulo liga com `pw-link` a saída de todo programa fora da árvore do processo do app (pid principal e descendentes; o áudio do Chromium sai de processo filho). Só acrescenta ligações: as existentes e o dispositivo padrão não mudam.
+- `web/src/lib/linuxSystemAudio.ts` acrescenta a faixa do nó à mesma `MediaStream` do `getDisplayMedia` (`getUserMedia` no dispositivo pelo rótulo, sem filtros de voz). Sem PipeWire ou sem o dispositivo, compartilha só o vídeo e registra o motivo no console.
+- A faixa é solta quando a captura termina ou é cancelada; recarregar a página ou fechar o app derruba o nó.
+
+Prova real (PipeWire 1.6.2, sink nulo próprio, nada nos alto-falantes): tom de 330 Hz de um processo de fora chegou ao nó virtual com amplitude 0,0115 (controle direto no nó: 0,0116); tom de 660 Hz de um processo filho do app ficou em 0,0005 (ruído: 0,0001 a 0,0005).

@@ -11,6 +11,7 @@ import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIce
 import { createWatchReporter, probeFromStats, type WatchProbe } from './watchReport';
 import type { StatsReportLike } from './diagnostics/types';
 import { initialMediaWatch, stepMediaWatch, type MediaWatchState } from './receiverMediaWatchdog';
+import { getDisplayMediaWithSystemAudio } from './linuxSystemAudio';
 import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './diagnostics/recording';
 import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
 import { logSinal, readSinal, stampSinal } from './sinalTrace';
@@ -649,7 +650,7 @@ export class WebRTCManager {
     // O seletor ainda não disse a superfície. Sem width/height, janela e aba
     // não nascem cortadas. A tela inteira recebe o teto depois, em applyConstraints.
     const captured = await requestDisplayMedia(
-      (options) => navigator.mediaDevices.getDisplayMedia(options as DisplayMediaStreamOptions),
+      getDisplayMediaWithSystemAudio,
       captureFrameRateConstraints(fps),
       mode,
     );
@@ -817,7 +818,7 @@ export class WebRTCManager {
 
     const capture = (video: Record<string, unknown>, fallbackToVideoOnly?: boolean) =>
       requestDisplayMedia(
-        (options) => navigator.mediaDevices.getDisplayMedia(options as DisplayMediaStreamOptions),
+        getDisplayMediaWithSystemAudio,
         video,
         mode,
         { fallbackToVideoOnly },
