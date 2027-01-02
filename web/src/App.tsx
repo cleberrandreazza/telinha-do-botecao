@@ -4960,6 +4960,8 @@ export default function App() {
           progress={desktopUpdate.progress}
           error={desktopUpdate.error}
           onRetry={desktopUpdate.retry}
+          onPostpone={desktopUpdate.postpone}
+          asksPassword={isLinuxDesktop()}
         />
       )}
 

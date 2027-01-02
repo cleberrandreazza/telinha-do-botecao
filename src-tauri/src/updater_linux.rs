@@ -92,6 +92,9 @@ pub fn install_args(deb: &Path) -> Vec<OsString> {
         "install".into(),
         "-y".into(),
         "--allow-downgrades=false".into(),
+        // Sem terminal para perguntar: se a pessoa mexeu no perfil do AppArmor, fica o dela.
+        "-o".into(),
+        "Dpkg::Options::=--force-confold".into(),
         deb.as_os_str().to_owned(),
     ]
 }
@@ -111,6 +114,9 @@ pub fn pkexec_message(code: Option<i32>) -> String {
 fn run_pkexec(program: &Path, args: &[OsString]) -> Result<(), String> {
     let status = std::process::Command::new(program)
         .args(args)
+        // A saída padrão do backend é o canal da janela: o texto do apt ali derrubaria a conversa.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
         .status()
         .map_err(|error| format!("Não consegui pedir a senha para instalar: {error}"))?;
     if status.success() {

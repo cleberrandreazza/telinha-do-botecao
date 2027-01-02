@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isLinuxDesktop } from '../lib/utils';
 
 export interface DesktopUpdate {
   version: string;
@@ -34,6 +35,8 @@ export function useDesktopUpdate(): {
   blocking: boolean;
   require: () => void;
   retry: () => void;
+  /** Só no Linux, onde instalar pede a senha: fecha o aviso até abrir o app de novo. */
+  postpone: (() => void) | null;
 } {
   const active = tauriShell();
   const currentVersion = __DESKTOP_VERSION__;
@@ -43,6 +46,7 @@ export function useDesktopUpdate(): {
   const installingRef = useRef(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [postponed, setPostponed] = useState(false);
 
   const lookForUpdate = useCallback(async (demanded: boolean) => {
     if (!tauriShell()) return;
@@ -136,8 +140,9 @@ export function useDesktopUpdate(): {
     installing,
     progress,
     error,
-    blocking: active && (update !== null || serverRequired),
+    blocking: active && ((update !== null && !postponed) || serverRequired),
     require,
     retry,
+    postpone: isLinuxDesktop() && !serverRequired ? () => setPostponed(true) : null,
   };
 }

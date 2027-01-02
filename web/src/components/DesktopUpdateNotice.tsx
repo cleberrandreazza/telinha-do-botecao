@@ -9,6 +9,10 @@ interface DesktopUpdateNoticeProps {
   progress: number | null;
   error: string | null;
   onRetry: () => void;
+  /** Deixar para depois quando a instalação falhou ou a senha foi cancelada (Linux). */
+  onPostpone?: (() => void) | null;
+  /** O sistema pede a senha depois do download (Linux). */
+  asksPassword?: boolean;
 }
 
 /** Troca obrigatória do app desktop. Não há como dispensar: a instalação começa sozinha. */
@@ -19,6 +23,8 @@ export default function DesktopUpdateNotice({
   progress,
   error,
   onRetry,
+  onPostpone = null,
+  asksPassword = false,
 }: DesktopUpdateNoticeProps) {
   const percent = progress === null ? null : Math.min(100, Math.round(progress * 100));
   const next = version ? `versão ${version}` : 'versão nova';
@@ -47,7 +53,8 @@ export default function DesktopUpdateNotice({
               />
             </div>
             <p className="mt-2 text-label text-on-surface-variant">
-              {percent === null ? 'Baixando…' : `Baixando ${percent}%`}
+              {asksPassword && percent === 100 ? 'Instalando… o sistema vai pedir a sua senha.'
+                : percent === null ? 'Baixando…' : `Baixando ${percent}%`}
             </p>
           </div>
         )}
@@ -57,13 +64,24 @@ export default function DesktopUpdateNotice({
         {error && (
           <div className="mt-4 flex flex-col items-start gap-3">
             <FeedbackBanner tone="error" message={error} />
-            <button
-              type="button"
-              onClick={onRetry}
-              className="h-9 rounded-full bg-primary px-4 text-body font-semibold text-on-primary cursor-pointer"
-            >
-              Tentar novamente
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={onRetry}
+                className="h-9 rounded-full bg-primary px-4 text-body font-semibold text-on-primary cursor-pointer"
+              >
+                Tentar novamente
+              </button>
+              {onPostpone && (
+                <button
+                  type="button"
+                  onClick={onPostpone}
+                  className="h-9 rounded-full px-4 text-body font-semibold text-on-surface-variant cursor-pointer"
+                >
+                  Agora não
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
