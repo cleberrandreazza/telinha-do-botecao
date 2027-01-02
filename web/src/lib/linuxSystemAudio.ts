@@ -6,6 +6,13 @@ import { isLinuxDesktop } from './utils.ts';
 export const SYSTEM_AUDIO_LABEL = 'Telinha - som do PC';
 const DEVICE_WAIT_MS = 3000;
 
+/** Capturas cuja faixa de áudio veio do nó do som do PC, e não da superfície escolhida. */
+const systemAudioStreams = new WeakSet<MediaStream>();
+
+export function hasSystemAudio(stream: MediaStream): boolean {
+  return systemAudioStreams.has(stream);
+}
+
 type Bridge = {
   retain: () => Promise<{ ok: boolean; error?: string }>;
   release: () => Promise<unknown>;
@@ -79,6 +86,7 @@ export async function getDisplayMediaWithSystemAudio(options: Record<string, unk
     return stream;
   }
   stream.addTrack(audio);
+  systemAudioStreams.add(stream);
   const video = stream.getVideoTracks()[0];
   let released = false;
   let watch: ReturnType<typeof setInterval> | undefined;

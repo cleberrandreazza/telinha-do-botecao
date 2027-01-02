@@ -23,6 +23,11 @@ const AUDIO_MODES: { value: AudioMode; label: string; desc: string }[] = [
   { value: 'system', label: 'Áudio de todo o Windows', desc: 'Tela inteira ou janela. Leva todo o som do Windows.' },
 ];
 
+const LINUX_AUDIO_MODES: typeof AUDIO_MODES = [
+  AUDIO_MODES[0]!,
+  { value: 'system', label: 'Som do PC', desc: 'Jogos, músicas e vídeos. O Telinha e o Discord ficam de fora, para ninguém ouvir a própria voz.' },
+];
+
 /** Lista de resoluções — reutilizada pelo ResolutionControl (troca durante a live). */
 export const RESOLUTIONS = [
   { value: '2160', label: '4K', desc: '2160p' },
@@ -68,7 +73,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
     : clampBrowserStreamPreset(savedRes, saved.fps, qualityLimited);
   const [resolution, setResolution] = useState<StreamConfig['resolution']>(initial.resolution);
   const [frameRate, setFrameRate] = useState<StreamConfig['frameRate']>(initial.frameRate);
-  const [audioMode, setAudioMode] = useState<AudioMode>(linux ? 'off' : saved.audioMode);
+  const [audioMode, setAudioMode] = useState<AudioMode>(linux && saved.audioMode !== 'off' ? 'system' : saved.audioMode);
   const [audience, setAudience] = useState<'room' | 'channel'>('room');
   const resolutions = desktop
     ? RESOLUTIONS
@@ -203,7 +208,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
 
         <div className="mb-5 flex flex-col gap-2">
           <span className="text-caption font-bold uppercase tracking-wider text-outline">Áudio</span>
-          {AUDIO_MODES.filter((opt) => !linux || opt.value === 'off').map((opt) => {
+          {(linux ? LINUX_AUDIO_MODES : AUDIO_MODES).map((opt) => {
             const active = audioMode === opt.value;
             return (
               <button
@@ -223,7 +228,7 @@ export default function StreamSettings({ onStart, onCancel, qualityLimited = fal
           })}
           <p className="text-caption leading-snug text-outline">
             {linux
-              ? 'O som do computador ainda não vai na transmissão pelo Linux. O microfone funciona normalmente.'
+              ? 'Vale para tela inteira e janela. Discord aberto no navegador não é separado: o som dele vai junto.'
               : 'Aba: marque “Compartilhar áudio da guia”. Janela: sai o som só do programa se o navegador isolar; senão o vídeo sai sem áudio. O som de todo o Windows só vai no modo separado.'}
           </p>
         </div>

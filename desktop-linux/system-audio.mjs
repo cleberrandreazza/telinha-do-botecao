@@ -30,6 +30,16 @@ export function descendantsOf(rootPid, parentOf) {
   return tree;
 }
 
+/** Conversa por voz de outro programa: na live, cada amigo ouviria a própria voz de volta. */
+const CALL_APPS = /discord|vesktop|legcord|webcord|equibop/i;
+
+export function isCallApp(node, clientPropsById) {
+  const own = props(node);
+  const client = clientPropsById.get(own['client.id']) ?? {};
+  return [own['application.process.binary'], client['application.process.binary'], own['application.name'], client['application.name']]
+    .some((name) => CALL_APPS.test(String(name ?? '')));
+}
+
 /** Pid do programa dono do nó: o do próprio nó ou o do cliente que o criou. */
 export function ownerPid(node, clientPropsById) {
   const own = props(node);
@@ -73,7 +83,7 @@ export function missingLinks(objects, ownPids) {
   let excluded = 0;
   for (const node of streams) {
     const pid = ownerPid(node, clientProps);
-    if (pid === null || ownPids.has(pid)) {
+    if (pid === null || ownPids.has(pid) || isCallApp(node, clientProps)) {
       excluded += 1;
       continue;
     }

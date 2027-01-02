@@ -1111,3 +1111,11 @@ test('RMS e dBFS ficam null quando a energia não permite a conta', () => {
   equal(valid.rms, 1);
   equal(valid.dbFs, 0);
 });
+
+test('no Linux a faixa do som do PC fica mesmo sem a superficie informada', () => {
+  equal(decideAudioScope('system', 'unknown').keepAudio, false);
+  for (const surface of ['unknown', 'monitor', 'window']) {
+    equal(decideAudioScope('system', surface, { systemAudioNode: true }).keepAudio, true);
+  }
+  equal(decideAudioScope('off', 'monitor', { systemAudioNode: true }).keepAudio, false);
+});

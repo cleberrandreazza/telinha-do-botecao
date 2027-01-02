@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createSystemAudio, descendantsOf, missingLinks, pairPorts, parsePpid, NODE_NAME } from '../system-audio.mjs';
+import { createSystemAudio, descendantsOf, isCallApp, missingLinks, pairPorts, parsePpid, NODE_NAME } from '../system-audio.mjs';
 
 // Exemplo de pw-dump reduzido: nó virtual, um app (Zen, processo 500), um Discord sem pid
 // no nó (pid no cliente 92) e um programa sem pid conhecido.
@@ -72,4 +72,12 @@ test('duas capturas ao mesmo tempo usam um nó só, e ele sai com a última', as
   assert.equal(spawned[0][1].killed, false);
   audio.release();
   assert.ok(spawned.every(([, child]) => child.killed));
+});
+
+test('programa de conversa fica fora da live: nem pelo nó nem pelo cliente', () => {
+  const stream = (props) => ({ info: { props } });
+  const clients = new Map([[92, { 'application.process.binary': 'Discord' }]]);
+  assert.equal(isCallApp(stream({ 'client.id': 92, 'application.name': 'WEBRTC VoiceEngine' }), clients), true);
+  assert.equal(isCallApp(stream({ 'application.process.binary': 'discord-phoenix' }), clients), true);
+  assert.equal(isCallApp(stream({ 'application.process.binary': 'spotify' }), clients), false);
 });

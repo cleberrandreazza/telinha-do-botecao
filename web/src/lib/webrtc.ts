@@ -11,7 +11,7 @@ import { P2P_ROUTE_BLOCKED_MESSAGE, RECEIVER_PATH_STALL_MS } from './receiverIce
 import { createWatchReporter, probeFromStats, type WatchProbe } from './watchReport';
 import type { StatsReportLike } from './diagnostics/types';
 import { initialMediaWatch, stepMediaWatch, type MediaWatchState } from './receiverMediaWatchdog';
-import { getDisplayMediaWithSystemAudio } from './linuxSystemAudio';
+import { getDisplayMediaWithSystemAudio, hasSystemAudio } from './linuxSystemAudio';
 import { isDiagnosticsRecording, onDiagnosticsRecordingChange } from './diagnostics/recording';
 import { playerStreamChoice, receiverTrackCanPlay, receiverTrackShouldBind } from './receiverStream';
 import { logSinal, readSinal, stampSinal } from './sinalTrace';
@@ -680,6 +680,7 @@ export class WebRTCManager {
       mode,
       scopeUnsupported: captured.audioScopeFallback,
       windowAudioFallback: captured.windowAudioFallback,
+      systemAudioNode: hasSystemAudio(stream),
       assignLocal: (_ready, prepared) => {
         this.surfacePump = pump;
         const outboundVideo = pump?.engaged ? pump.track : videoTrack;
@@ -854,7 +855,10 @@ export class WebRTCManager {
           policy: 'scope-unsupported',
           message: 'Navegador não oferece opções suficientes para garantir o escopo solicitado. A transmissão segue só com vídeo.',
         }
-      : decideAudioScope(mode, surface, { windowAudioFallback: captured.windowAudioFallback });
+      : decideAudioScope(mode, surface, {
+        windowAudioFallback: captured.windowAudioFallback,
+        systemAudioNode: hasSystemAudio(stream),
+      });
     const audioCounts = stripDisallowedAudio(scope, decision.keepAudio);
     const audioMessage = decision.keepAudio && audioCounts.kept === 0
       ? captureUnavailableMessage(surface === 'unknown' ? null : surface)
